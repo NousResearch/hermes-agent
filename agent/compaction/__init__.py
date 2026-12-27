@@ -1,4 +1,4 @@
-"""Context compaction: one lazy PEP 562 public surface for policy, guard, cut planning, and row classification.
+"""Context compaction: one lazy PEP 562 public surface for policy, guard, session, cut planning, and row classification.
 
 Names are imported on first use: turn-loop checks read ``policy`` and ``guard`` on every turn;
 heavier summarization and commit modules load only when a compaction actually runs.
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
         find_last_user_idx,
         is_real_user_turn,
         real_user_indices_desc,
+        sanitize_tool_pairs,
         walk_tail_budget,
     )
     from agent.compaction.guard import (
@@ -38,10 +39,14 @@ if TYPE_CHECKING:
         compute_threshold,
         stated_window,
     )
-    from agent.compaction.row_kinds import RowKind, classify_row, is_real_user_message
+    from agent.compaction.row_kinds import RowKind, classify_row, is_real_user_message, is_summary_carrier
+    from agent.compaction.session import CompactionOutcome, CompactionReport, CompactionSession
 
 _LAZY: dict[str, tuple[str, str]] = {
+    "CompactionOutcome": ("agent.compaction.session", "CompactionOutcome"),
     "CompactionPolicy": ("agent.compaction.policy", "CompactionPolicy"),
+    "CompactionReport": ("agent.compaction.session", "CompactionReport"),
+    "CompactionSession": ("agent.compaction.session", "CompactionSession"),
     "CutWindow": ("agent.compaction.cut_plan", "CutWindow"),
     "DEFAULT_IMAGE_COST": ("agent.compaction.policy", "DEFAULT_IMAGE_COST"),
     "FALLBACK_CONTEXT_LENGTH": ("agent.compaction.policy", "FALLBACK_CONTEXT_LENGTH"),
@@ -61,8 +66,10 @@ _LAZY: dict[str, tuple[str, str]] = {
     "find_last_user_idx": ("agent.compaction.cut_plan", "find_last_user_idx"),
     "is_real_user_message": ("agent.compaction.row_kinds", "is_real_user_message"),
     "is_real_user_turn": ("agent.compaction.cut_plan", "is_real_user_turn"),
+    "is_summary_carrier": ("agent.compaction.row_kinds", "is_summary_carrier"),
     "is_tripped": ("agent.compaction.guard", "is_tripped"),
     "real_user_indices_desc": ("agent.compaction.cut_plan", "real_user_indices_desc"),
+    "sanitize_tool_pairs": ("agent.compaction.cut_plan", "sanitize_tool_pairs"),
     "stated_window": ("agent.compaction.policy", "stated_window"),
     "trigger_class": ("agent.compaction.guard", "trigger_class"),
     "walk_tail_budget": ("agent.compaction.cut_plan", "walk_tail_budget"),

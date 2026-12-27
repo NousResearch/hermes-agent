@@ -12,7 +12,7 @@ import pytest
 
 from agent.turn_api_call import perform_api_call
 from agent.turn_retry_state import TurnRetryState
-from agent.usage_anchor import anchored_reading
+from agent.compaction.usage_anchor import anchored_reading
 from tests.agent import test_early_exit_response_usage as _early_exit
 
 run = _early_exit.run

@@ -762,7 +762,7 @@ def recover_after_classification(
     # Shrink oversized native image parts in-place and retry once.
     if classified.reason == FailoverReason.image_too_large and not _retry.image_shrink_retry_attempted:
         _retry.image_shrink_retry_attempted = True
-        from agent.compaction.conversation_compression_image_shrink import shrink_and_cache_image_parts
+        from agent.compaction.media import shrink_and_cache_image_parts
         if shrink_and_cache_image_parts(agent, api_messages, max_dimension=_image_error_max_dimension(api_error) or 8000):
             _vlines(agent, "📐 Image(s) exceeded provider size limit — shrank and retrying...")
             return True, recovered_with_pool
@@ -1768,7 +1768,9 @@ def _is_genuine_nous_rate_limit(agent: Any, api_error: Exception, error_context:
     _genuine = False
     try:
         from agent.nous_rate_guard import (
-            is_genuine_nous_rate_limit, is_long_welcome_rate_limit, record_turn_rate_limit)
+            is_genuine_nous_rate_limit, is_long_welcome_rate_limit, on_chatgpt_plan, record_turn_rate_limit)
+        if on_chatgpt_plan(agent.api_key, agent.model):
+            return False  # OpenAI's limit; last-known state may be another model's
         _err_resp = getattr(api_error, "response", None)
         _err_hdrs = getattr(_err_resp, "headers", None)
         from hermes_cli.anon_auth import is_anonymous_agent

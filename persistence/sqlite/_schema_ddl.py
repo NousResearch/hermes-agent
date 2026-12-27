@@ -5,6 +5,7 @@ import re
 import sqlite3
 from typing import Sequence
 
+from persistence.authority.vocabulary import STEERING
 from persistence.housekeeping.maintenance import (
     SESSION_CHANGE_JOURNAL, SESSION_CHANGE_JOURNAL_ROWS, SESSION_PROJECTION_FIELDS, SESSIONS_LIST_REVISION_KEY,
     SESSIONS_LIST_REVISION_TRIGGERS,
@@ -369,6 +370,14 @@ CREATE INDEX IF NOT EXISTS session_admissions_pending
 -- The WHERE is built from CRON_PRINCIPAL_ID, the literal the run queries inline, so they cannot drift.
 CREATE INDEX IF NOT EXISTS idx_session_admissions_cron_request
     ON session_admissions(principal_id, request_id, target_session_id) WHERE principal_id = '{CRON_PRINCIPAL_ID}';
+-- Settled rows stay for good, so the lookups below scanned a table that only grows. Open rows are a handful:
+-- a query meets the partial index only when it repeats ``status != 'terminal'`` itself.
+CREATE INDEX IF NOT EXISTS idx_session_admissions_open
+    ON session_admissions(status, principal_id, target_session_id) WHERE status != 'terminal';
+CREATE INDEX IF NOT EXISTS idx_session_admissions_steering
+    ON session_admissions(outcome, owner_epoch) WHERE status = 'terminal' AND outcome = '{STEERING}';
+CREATE INDEX IF NOT EXISTS idx_session_admissions_request
+    ON session_admissions(request_id, principal_id, target_session_id);
 CREATE TABLE IF NOT EXISTS worker_executions (
     execution_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE RESTRICT,
@@ -383,6 +392,8 @@ CREATE TABLE IF NOT EXISTS worker_executions (
 -- inside the write transaction; without this each probe scanned the whole (only-growing) table.
 CREATE INDEX IF NOT EXISTS idx_worker_executions_session_status
     ON worker_executions(session_id, status);
+CREATE INDEX IF NOT EXISTS idx_worker_executions_open
+    ON worker_executions(status, owner_epoch) WHERE status != 'terminal';
 CREATE TABLE IF NOT EXISTS worker_receipts (
     execution_id TEXT NOT NULL REFERENCES worker_executions(execution_id) ON DELETE RESTRICT,
     sequence INTEGER NOT NULL CHECK (sequence > 0),

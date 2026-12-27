@@ -369,7 +369,7 @@ def _alias_credential(authority, result):
 
 
 def _persisted_selection_context(authority, snapshot, current):
-    from agent.usage_anchor import persisted_anchor_tokens
+    from agent.compaction.usage_anchor import persisted_anchor_tokens
     from gateway.session_persistence import authority_persistence
     from hermes_cli.model_selection_guards import SelectionContext
     target = snapshot.get('target') or snapshot['receipt']['session_id']

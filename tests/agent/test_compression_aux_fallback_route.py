@@ -43,7 +43,7 @@ def test_access_failed_aux_falls_back_to_named_main_route():
     assert (second.kwargs.get("model"), second.kwargs.get("provider")) == ("main-model", "main-provider")
 
 
-def test_fallen_back_route_names_main_for_micro_and_never_rides_into_a_pin():
+def test_fallen_back_route_names_main_and_never_rides_into_a_pin():
     compressor = _compressor()
     compressor._fallback_to_main_for_compression(_access_error(), "failed")
     captured = {}
@@ -54,10 +54,8 @@ def test_fallen_back_route_names_main_for_micro_and_never_rides_into_a_pin():
         return SimpleNamespace(choices=[SimpleNamespace(
             message=SimpleNamespace(content="merged " * 20), finish_reason="stop")])
 
-    with patch("agent.auxiliary_client.call_llm", side_effect=_capture), patch.object(
-        compressor, "_build_micro_summary_prompt", return_value=[{"role": "user", "content": "x"}]
-    ):
-        compressor._micro_summarize_one("an exchange")
+    with patch("agent.context_compressor.call_llm", side_effect=_capture):
+        compressor._call_summary_llm([{"role": "user", "content": "x"}], 0.0)
 
     assert (captured.get("model"), captured.get("provider")) == ("main-model", "main-provider")
 

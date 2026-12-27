@@ -15,7 +15,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional, Sequence
 
-from agent.compaction.compression_marker import elide
+from agent.compaction.stubs import elide
 from hermes_cli.plugins_capability_ctx import PluginCapabilityCtxMixin
 from hermes_cli.plugin_sdk.delivery import SdkCallback
 from hermes_cli.plugins_idle_tasks import PluginIdleTaskCtxMixin

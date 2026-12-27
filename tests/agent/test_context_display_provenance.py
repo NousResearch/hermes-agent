@@ -2,9 +2,9 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent.context_breakdown import compute_session_context_breakdown, render_context_breakdown_lines
+from agent.compaction.context_breakdown import compute_session_context_breakdown, render_context_breakdown_lines
 from agent.context_compressor import ContextCompressor
-from agent.usage_anchor import capture_usage_anchor
+from agent.compaction.usage_anchor import capture_usage_anchor
 
 
 def test_context_provenance_follows_the_selected_number():
@@ -38,6 +38,6 @@ def test_preflight_seed_does_not_label_actual_usage_estimated():
     assert _get_usage(agent)["context_used"] == 1234
     comp.last_prompt_tokens = -1
     assert "context_used" not in _get_usage(agent)
-    from agent.context_breakdown import context_display_source
+    from agent.compaction.context_breakdown import context_display_source
     # A cleared live gauge must not re-label a persisted provider fallback.
     assert context_display_source(comp) == "provider_usage"

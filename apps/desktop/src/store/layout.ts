@@ -25,6 +25,7 @@ import { type Codec, Codecs, persistentAtom } from '@/lib/persisted'
 import { arraysEqual, insertUniqueId, readKey } from '@/lib/storage'
 import { modeBound, modeLayout } from '@/store/interface-mode'
 
+import { $portalAgentChatExpansion } from './agent-sidebar-preferences'
 import { trackArea } from './desktop-metrics'
 import { $paneStates, ensurePaneRegistered, setPaneOpen, setPaneWidthOverride } from './panes'
 import { $pinnedSessionIds, withoutPinIntent } from './pinned-sessions'
@@ -42,6 +43,8 @@ export const FILE_BROWSER_MIN_WIDTH = '10rem'
 export const FILE_BROWSER_MAX_WIDTH = '20rem'
 
 export const SIDEBAR_SESSIONS_PAGE_SIZE = 50
+// The most rows one list read returns (`hermes_cli/web_routers/profiles.py`).
+const SIDEBAR_SESSIONS_MAX_WINDOW = 500
 // How deep the list reaches once a filter is on. A filter that only searches
 // the loaded page answers the wrong question — "6 merged PRs" really meant "6
 // among the last 50 rows" — so narrowing the view widens the window it reads.
@@ -445,7 +448,16 @@ export const $sidebarViewCustomized: ReadableAtom<boolean> = computed(
 // preview rail move to the left — a mirror of the default layout.
 export const $panesFlipped = modeLayout.atom(LAYOUT_KEYS.flipped, () => false, Codecs.bool)
 export const $isSidebarResizing = atom(false)
-export const $sessionsLimit = atom(SIDEBAR_SESSIONS_PAGE_SIZE)
+
+/** The window a fresh list starts from: one page, or as deep as the agent lists the user left
+ *  open with Show more / Load more need. */
+function startingSessionsLimit(): number {
+  const windows = Object.values($portalAgentChatExpansion.get()).map(entry => entry.window)
+
+  return Math.min(SIDEBAR_SESSIONS_MAX_WINDOW, Math.max(SIDEBAR_SESSIONS_PAGE_SIZE, ...windows))
+}
+
+export const $sessionsLimit = atom(startingSessionsLimit())
 
 // Live date/status divider ids (`list-group:yesterday`, …) currently in the
 // recents list. Not persisted — the open/closed choice lives on
@@ -1072,7 +1084,5 @@ export function raiseSessionsLimit(floor: number): boolean {
 }
 
 export function resetSessionsLimit() {
-  if ($sessionsLimit.get() !== SIDEBAR_SESSIONS_PAGE_SIZE) {
-    $sessionsLimit.set(SIDEBAR_SESSIONS_PAGE_SIZE)
-  }
+  $sessionsLimit.set(startingSessionsLimit())
 }

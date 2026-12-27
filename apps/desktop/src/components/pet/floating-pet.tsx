@@ -29,12 +29,13 @@ import {
 } from '@/store/pet'
 import { resetPetGallery, setPetScale } from '@/store/pet-gallery'
 import { $petOverlayActive, initPetOverlayBridge, popOutPet, restorePetOverlay } from '@/store/pet-overlay'
+import { $onBattery } from '@/store/power'
 import { $connection, $gatewayState } from '@/store/session'
 import { isSecondaryWindow } from '@/store/windows'
 import { useTheme } from '@/themes/context'
 
 import { clampPetPoint, loadPetPosition, PET_POSITION_KEY, type PetPoint, petViewport } from './pet-bounds'
-import { PET_STARTUP_RETRY_MS, petInfoPollIntervalMs } from './pet-info-poll'
+import { PET_FOCUS_MIN_GAP_MS, PET_STARTUP_RETRY_MS, petInfoPollIntervalMs } from './pet-info-poll'
 import { PetSprite, roamWalkRow } from './pet-sprite'
 import { PetVrm } from './pet-vrm'
 import { createPetDragMotion } from './pet-vrm-animation'
@@ -134,6 +135,7 @@ export function FloatingPet() {
     }
 
     let cancelled = false
+    let lastPullAt = -Infinity
 
     // pet.changed is a refresh hint, never a verdict: its payload names no
     // profile (it describes the backend's own agent), while the pet follows the
@@ -141,6 +143,7 @@ export function FloatingPet() {
     // pull below asks the shown agent; an unchanged revision still
     // short-circuits there via hasPetSpriteForMeta + mergePetInfoMeta.
     const pull = async () => {
+      lastPullAt = Date.now()
       try {
         if (active) {
           try {
@@ -216,14 +219,67 @@ export function FloatingPet() {
       }
     }
 
-    const pullIfVisible = () => {
-      if (document.visibilityState === 'visible') {
+    const isViewed = () => document.visibilityState === 'visible' && document.hasFocus()
+
+    const pullIfViewed = () => {
+      if (isViewed()) {
         void pull()
       }
     }
 
+    let timer: null | number = null
+
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer)
+        timer = null
+      }
+    }
+
+    const startTimer = () => {
+      if (timer === null) {
+        const intervalMs = petInfoPollIntervalMs(changeEventsAvailable, active, $onBattery.get())
+        timer = window.setInterval(pullIfViewed, intervalMs)
+      }
+    }
+
+    const restartTimerIfViewed = () => {
+      stopTimer()
+
+      if (isViewed()) {
+        startTimer()
+      }
+    }
+
+    const syncViewed = () => {
+      if (isViewed()) {
+        startTimer()
+
+        if (Date.now() - lastPullAt >= PET_FOCUS_MIN_GAP_MS) {
+          void pull()
+        }
+      } else {
+        stopTimer()
+      }
+    }
+
     void pull()
-    window.addEventListener('focus', pull)
+
+    if (isViewed()) {
+      startTimer()
+    }
+
+    const onPowerResume = () => {
+      if (!cancelled) {
+        void pull()
+      }
+    }
+
+    const stopBattery = $onBattery.listen(restartTimerIfViewed)
+    const stopPower = window.hermesDesktop?.onPowerResume?.(onPowerResume)
+    window.addEventListener('focus', syncViewed)
+    window.addEventListener('blur', syncViewed)
+    document.addEventListener('visibilitychange', syncViewed)
 
     // Cover the cold-start race where the first pull hit fail-open enabled:false
     // before the pet store was warm. Skip further retries once the mascot is live.
@@ -239,24 +295,23 @@ export function FloatingPet() {
           return
         }
 
-        pullIfVisible()
+        pullIfViewed()
       }, delay)
     )
 
-    // Always keep a timer. Event-capable backends use the slow backstop (same
-    // contract as cron/sessions in use-background-sync); legacy keeps the
-    // historical fast-while-inactive cadence.
-    const timer = window.setInterval(pullIfVisible, petInfoPollIntervalMs(changeEventsAvailable, active))
-
     return () => {
       cancelled = true
-      window.removeEventListener('focus', pull)
+      stopBattery()
+      stopPower?.()
+      window.removeEventListener('focus', syncViewed)
+      window.removeEventListener('blur', syncViewed)
+      document.removeEventListener('visibilitychange', syncViewed)
 
       for (const id of startupRetryTimers) {
         window.clearTimeout(id)
       }
 
-      window.clearInterval(timer)
+      stopTimer()
     }
   }, [gatewayState, active, changeEventsAvailable, petChange, petKey, modelOwner, requestGateway])
 

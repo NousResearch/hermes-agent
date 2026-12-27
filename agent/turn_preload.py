@@ -16,7 +16,7 @@ logger = logging.getLogger("agent.conversation_loop")
 
 POST_LLM_TURN_MODULES = (
     "agent.rate_limit_tracker",
-    "agent.context_pin",
+    "agent.compaction.context_pin",
     "agent.transports.video_read",
     "agent.tool_call_batches",
     "agent.tool_attempts",
@@ -111,3 +111,8 @@ def finish_boot_warmup() -> None:
         warm_auto_load_lookup()
     except Exception:  # health: allow BLE001 -- best effort: the first chat parses what is missing
         logger.debug("Auto-load skill lookup warm-up failed", exc_info=True)
+    try:
+        from agent.i18n import t
+        t("display.thinking_verbs")  # every turn's first model call reads it; parsing the catalog takes ~30 ms
+    except Exception:  # health: allow BLE001 -- best effort: the first turn parses it
+        logger.debug("Text catalog warm-up failed", exc_info=True)

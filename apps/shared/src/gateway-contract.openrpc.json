@@ -10249,6 +10249,19 @@
             ],
             "default": null,
             "title": "Replay Epoch"
+          },
+          "max_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Bytes"
           }
         },
         "required": [
@@ -10294,6 +10307,18 @@
           "count": {
             "title": "Count",
             "type": "integer"
+          },
+          "more": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "More"
           },
           "open_requests": {
             "anyOf": [
@@ -14291,6 +14316,11 @@
             "default": false,
             "title": "Device Bridge Allowlist",
             "type": "boolean"
+          },
+          "device_bridge_hardware": {
+            "default": false,
+            "title": "Device Bridge Hardware",
+            "type": "boolean"
           }
         },
         "required": [
@@ -14349,6 +14379,19 @@
             "maxProperties": 256,
             "title": "Session Profiles",
             "type": "object"
+          },
+          "replay_budget_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replay Budget Bytes"
           }
         },
         "title": "ClientHelloParams",
@@ -22128,6 +22171,18 @@
             ],
             "default": null,
             "title": "Resumed Handshake"
+          },
+          "replay_paging": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replay Paging"
           }
         },
         "required": [
@@ -43415,7 +43470,7 @@
       },
       "SessionContextBreakdownResult": {
         "additionalProperties": false,
-        "description": "``agent.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)\nplus the per-file context manifest (empty until the agent exists).",
+        "description": "``agent.compaction.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)\nplus the per-file context manifest (empty until the agent exists).",
         "properties": {
           "categories": {
             "items": {
@@ -45830,6 +45885,18 @@
           "count": {
             "title": "Count",
             "type": "integer"
+          },
+          "more": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "More"
           },
           "open_requests": {
             "anyOf": [
@@ -53949,7 +54016,7 @@
       },
       "Usage": {
         "additionalProperties": true,
-        "description": "``tui_gateway/server.py::_get_usage`` + ``agent/context_breakdown.py::context_usage_fields``.",
+        "description": "``tui_gateway/server.py::_get_usage`` + ``agent/compaction/context_breakdown.py::context_usage_fields``.",
         "properties": {
           "model": {
             "default": "",
@@ -54601,6 +54668,17 @@
             "title": "App Version",
             "type": "string"
           },
+          "hardware": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserDeviceHardware"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "off_profiles": {
             "default": [],
             "items": {
@@ -54650,6 +54728,44 @@
           "temp_dir"
         ],
         "title": "UserDeviceDescriptor",
+        "type": "object"
+      },
+      "UserDeviceHardware": {
+        "additionalProperties": false,
+        "description": "What the user's computer can take on, so the agent can pick a machine for a job. A value the app\ncould not read is left out.",
+        "properties": {
+          "cpu": {
+            "default": "",
+            "maxLength": 512,
+            "title": "Cpu",
+            "type": "string"
+          },
+          "cores": {
+            "default": 0,
+            "maximum": 65536,
+            "minimum": 0,
+            "title": "Cores",
+            "type": "integer"
+          },
+          "memory_gb": {
+            "default": 0,
+            "maximum": 1048576,
+            "minimum": 0,
+            "title": "Memory Gb",
+            "type": "integer"
+          },
+          "gpus": {
+            "default": [],
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Gpus",
+            "type": "array"
+          }
+        },
+        "title": "UserDeviceHardware",
         "type": "object"
       },
       "UserDeviceOff": {

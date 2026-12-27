@@ -2284,7 +2284,7 @@ def estimate_tokens_rough(text: str) -> int:
 
 def estimate_messages_tokens_rough(messages: list[dict[str, Any]], *, charge_stale_thinking: bool = True) -> int:
     """Rough token estimate for a message list (pre-flight only). Images cost the per-image price
-    learned from provider usage (``agent.image_token_cost``; flat default before calibration)
+    learned from provider usage (``agent.compaction.image_token_cost``; flat default before calibration)
     rather than their base64 length. ``charge_stale_thinking=False`` mirrors the tail-budget
     walk (``context_compressor._estimate_msg_budget_tokens``): on non-echo routes stale reasoning
     rides the wire only for the NEWEST assistant turn, so excluding it keeps the compaction TRIGGER
@@ -2296,7 +2296,7 @@ def estimate_messages_tokens_rough(messages: list[dict[str, Any]], *, charge_sta
 
 def message_token_weights(messages: list[dict[str, Any]]):
     """Price each row with one image cost and provider registry scope per walk."""
-    from agent.image_token_cost import current_image_token_cost
+    from agent.compaction.image_token_cost import current_image_token_cost
     from providers import bound_registry_key
     image_cost, scope = current_image_token_cost(), bound_registry_key()
     return (_estimate_message_tokens_cached(msg, image_cost, scope) for msg in messages)

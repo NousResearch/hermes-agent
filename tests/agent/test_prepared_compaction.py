@@ -174,11 +174,10 @@ def test_pass_leaves_live_transcript_and_compressor_untouched():
     lambda a, cc: setattr(a, "_persist_disabled", True),  # background-review fork
     lambda a, cc: setattr(a, "api_mode", "codex_app_server"),
     lambda a, cc: setattr(a, "codex_responses_native_compaction", True),
-    lambda a, cc: setattr(cc, "_micro_compact_enabled", True),
     lambda a, cc: setattr(cc, "_summary_failure_cooldown_until", time.monotonic() + 60),
     lambda a, cc: setattr(cc, "_fallback_compression_streak", 2),  # summary model benched
 ], ids=["below-band", "small-trigger-large-window", "awaiting-usage", "disabled", "fork", "app-server", "native",
-        "micro", "cooldown", "benched"])
+        "cooldown", "benched"])
 def test_gates_start_no_pass(setup):
     cc = _compressor()
     agent = _agent(cc)

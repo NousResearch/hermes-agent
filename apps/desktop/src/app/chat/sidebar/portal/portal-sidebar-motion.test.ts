@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import {
-  collapseDelay,
-  expansionDelay,
-  outlineDrawPlan,
-  PORTAL_DISCLOSURE_MOTION
-} from './portal-sidebar-motion'
+import { collapseDelay, expansionDelay, outlineDrawPlan, PORTAL_DISCLOSURE_MOTION } from './portal-sidebar-motion'
 
 describe('HADESK-436 disclosure timing', () => {
   it('handles empty and single-row disclosures without dividing by zero', () => {

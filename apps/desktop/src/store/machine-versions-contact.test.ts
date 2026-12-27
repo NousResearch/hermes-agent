@@ -16,9 +16,7 @@ it('a background version probe is passive contact; one the user waits on dials o
 
   await probeMachineVersion('studio', false, { sleep: () => Promise.resolve() })
   expect(api.mock.calls.length).toBeGreaterThan(1)
-  expect(api.mock.calls.every(([request]) => request.connectionId === 'studio' && request.passive === true)).toBe(
-    true
-  )
+  expect(api.mock.calls.every(([request]) => request.connectionId === 'studio' && request.passive === true)).toBe(true)
 
   api.mockClear()
   await probeMachineVersion('studio', false, { interactive: true, sleep: () => Promise.resolve() })

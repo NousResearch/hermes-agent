@@ -74,13 +74,21 @@ export function resetRemoteFsRenameSupport(): void {
 export function isUnsupportedRenameRouteError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
   const body =
-    typeof error === 'object' && error !== null && 'body' in error && typeof (error as { body?: unknown }).body === 'string'
+    typeof error === 'object' &&
+    error !== null &&
+    'body' in error &&
+    typeof (error as { body?: unknown }).body === 'string'
       ? (error as { body: string }).body
       : message
 
   let status: number | null = null
 
-  if (typeof error === 'object' && error !== null && 'status' in error && typeof (error as { status?: unknown }).status === 'number') {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    typeof (error as { status?: unknown }).status === 'number'
+  ) {
     status = (error as { status: number }).status
   } else {
     const match = message.match(/(?:^|Error:\s*)(404|405|501)(?:\b|:)/)

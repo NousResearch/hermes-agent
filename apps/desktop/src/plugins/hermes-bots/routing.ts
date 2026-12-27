@@ -498,7 +498,6 @@ function speaksAs(from: GroupMessageAuthor, bot: Partial<RosterRow>): boolean {
   return from.source ? (bot.connectionLabel || bot.connectionId) === from.source : !bot.remoteSource
 }
 
-
 /** The row a transcript line's speaker is named from. Seated members first; a
  *  former member (or a seat whose source has not painted yet) resolves against
  *  the live roster, else to a row carrying the line's own owner, so a remote

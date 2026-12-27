@@ -33,11 +33,13 @@ it('gives up on a final transcript that does not arrive in time, so the clip can
 it('a preview stream shows words but never supplies the transcript: the clip is transcribed', async () => {
   const partials: string[] = []
   const session = { cancel: vi.fn(), preview: true, pushAudio: vi.fn(), stop: vi.fn(async () => 'never used') }
-  const open = vi.fn(async (_owner, _rate, onPartial?: (text: string) => void, _purpose?: string, _preview?: boolean) => {
-    onPartial?.('hello there')
+  const open = vi.fn(
+    async (_owner, _rate, onPartial?: (text: string) => void, _purpose?: string, _preview?: boolean) => {
+      onPartial?.('hello there')
 
-    return session
-  })
+      return session
+    }
+  )
 
   const stream = startUtteranceStream({
     onPartial: text => partials.push(text),

@@ -149,7 +149,9 @@ it('reuses cached group signatures for settled turns while a later reply streams
 
     const settledId = settled[1]!.id
     const settledSerializations = stringifySpy.mock.calls.filter(
-      ([value]) => Array.isArray(value) && value.some(item => item && typeof item === 'object' && 'id' in item && item.id === settledId)
+      ([value]) =>
+        Array.isArray(value) &&
+        value.some(item => item && typeof item === 'object' && 'id' in item && item.id === settledId)
     )
     expect(settledSerializations).toHaveLength(0)
   } finally {

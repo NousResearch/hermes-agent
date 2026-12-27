@@ -84,6 +84,10 @@ const isGatewayReady = (event: GatewayEvent): event is GatewayEvent<'gateway.rea
 // Replay fetch after reconnect: bounded so a wedged backend can't hold the
 // guard open; generous enough for a 512-frame ring to drain.
 const REPLAY_REQUEST_TIMEOUT_MS = 10_000
+/** Missed events the reconnect's first answer carries: about 5 ms at 100 Mbit/s, 50 ms at 10. */
+const REPLAY_PAGE_BYTES = 64 * 1024
+/** Each further page, once the chat on screen has its first. */
+const REPLAY_NEXT_PAGE_BYTES = 256 * 1024
 // A reconnect after sleep/wake must not hang forever in 'connecting' (which
 // keeps the composer disabled and stuck on "Starting Hermes..."). If the open
 // handshake doesn't land in this window, fail to 'error' so callers can retry.
@@ -161,6 +165,11 @@ interface SessionReplay {
   events: GatewayEvent[]
   promise: Promise<boolean>
   resolve: (valid: boolean) => void
+  /**
+   * A same-epoch `snapshot_required` stopped this window but the cursor still gates the frames
+   * parked behind it. Retire it after the flush, if nothing newer moved it on.
+   */
+  retireAfterFlush?: boolean
 }
 
 /**
@@ -174,6 +183,8 @@ interface ReplayFrame {
   events?: GatewayEvent[]
   latest_seq?: number
   replay_epoch?: unknown
+  /** The size limit left newer events out: read on from the last seq. */
+  more?: boolean | null
   session_id?: string
   snapshot_required?: unknown
   truncated?: boolean
@@ -906,6 +917,11 @@ export class JsonRpcGatewayClient {
     return undefined
   }
 
+  /** The session whose missed events a reconnect should bring first; none by default. */
+  protected replayFirst(): string | undefined {
+    return undefined
+  }
+
   /**
    * The folded handshake's params: this client's capabilities and, when this generation's replay
    * waits for the fold, the held sessions' watermarks and the per-session epochs it holds — the
@@ -918,7 +934,11 @@ export class JsonRpcGatewayClient {
     const epochs: Record<string, string> = {}
     const sessionProfiles: Record<string, string> = {}
 
-    for (const sid of held?.keys() ?? []) {
+    // The budget is spent in this order: the chat the user looks at first, then the most recently busy.
+    const first = this.replayFirst()
+    const order = [...(held?.keys() ?? [])].reverse().sort((a, b) => Number(b === first) - Number(a === first))
+
+    for (const sid of order) {
       const epoch = this.replayEpochBySession.get(sid)
       const profile = this.resolveHelloReplayProfile(sid, epoch)
 
@@ -942,6 +962,7 @@ export class JsonRpcGatewayClient {
     return {
       capabilities: { server_requests: true, ...(client ? { client } : {}) },
       watermarks,
+      ...(this.channel.replayPaging && order.length > 0 ? { replay_budget_bytes: REPLAY_PAGE_BYTES } : {}),
       ...(this.replayEpoch ? { replay_epoch: this.replayEpoch } : {}),
       ...(Object.keys(epochs).length > 0 ? { session_epochs: epochs } : {}),
       ...(Object.keys(sessionProfiles).length > 0 ? { session_profiles: sessionProfiles } : {})
@@ -965,6 +986,8 @@ export class JsonRpcGatewayClient {
     }
 
     const windows = Array.isArray(result.per_session_replay) ? (result.per_session_replay as unknown[]) : []
+    // Windows the size limit cut: their hold stays until the last page, the first one asked for first.
+    const paged = new Set<string>()
     let firstError: unknown
     let hasError = false
 
@@ -980,6 +1003,10 @@ export class JsonRpcGatewayClient {
         if (sid && this.replayHold?.has(sid)) {
           try {
             this.applyReplayWindow(sid, window, generation)
+
+            if (window.more === true && window.snapshot_required !== true) {
+              paged.add(sid)
+            }
           } catch (error) {
             if (!hasError) {
               firstError = error
@@ -989,25 +1016,48 @@ export class JsonRpcGatewayClient {
         }
       }
     } finally {
-      for (const sid of [...(this.replayHold?.keys() ?? [])]) {
-        if (this.replayGeneration !== generation) {
-          break
-        }
+      const flushError = this.finishHelloHolds(paged, generation)
 
-        try {
-          this.flushReplayHold(sid, generation)
-        } catch (error) {
-          if (!hasError) {
-            firstError = error
-            hasError = true
-          }
-        }
+      if (flushError !== undefined && !hasError) {
+        firstError = flushError
+        hasError = true
       }
     }
 
     if (hasError) {
       throw firstError
     }
+  }
+
+  /** Kick off follow-up pages for cut windows and release holds for every other held session. */
+  private finishHelloHolds(paged: ReadonlySet<string>, generation: number): unknown {
+    let firstError: unknown
+    let hasError = false
+
+    for (const sid of paged) {
+      void this.fetchSessionReplay(sid, this.lastSeenSeq.get(sid) ?? 0, generation, true)
+    }
+
+    for (const sid of [...(this.replayHold?.keys() ?? [])]) {
+      if (this.replayGeneration !== generation) {
+        break
+      }
+
+      if (paged.has(sid)) {
+        continue
+      }
+
+      try {
+        this.flushHeldAndRetire(sid, generation, this.replayHold?.get(sid)?.retireAfterFlush === true)
+      } catch (error) {
+        if (!hasError) {
+          firstError = error
+          hasError = true
+        }
+      }
+    }
+
+    return hasError ? firstError : undefined
   }
 
   /**
@@ -1061,10 +1111,13 @@ export class JsonRpcGatewayClient {
     }
   }
 
-  private async fetchSessionReplay(sid: string, lastSeen: number, replayGeneration: number): Promise<void> {
+  /** *partial*: a first page is already applied, so what follows must arrive or be named as a gap. */
+  private async fetchSessionReplay(sid: string, lastSeen: number, replayGeneration: number, partial = false): Promise<void> {
     if (this.replayGeneration !== replayGeneration) {
       return
     }
+
+    let retireCursor = false
 
     try {
       // Only a canonical session's own epoch qualifies the watermark on the wire. The legacy
@@ -1074,11 +1127,39 @@ export class JsonRpcGatewayClient {
       const sessionEpochBefore = this.replayEpochBySession.get(sid)
 
       // `open_requests` on the answer are re-delivered by the channel itself.
-      const result = await this.request<ReplayFrame>(
-        'session.events.since',
-        { session_id: sid, last_seen: lastSeen, ...(sessionEpochBefore ? { replay_epoch: sessionEpochBefore } : {}) },
-        REPLAY_REQUEST_TIMEOUT_MS
-      )
+      let since = lastSeen
+      let result: ReplayFrame | undefined
+
+      for (;;) {
+        result = await this.request<ReplayFrame>(
+          'session.events.since',
+          {
+            session_id: sid,
+            last_seen: since,
+            ...(sessionEpochBefore ? { replay_epoch: sessionEpochBefore } : {}),
+            ...(partial && this.channel.replayPaging ? { max_bytes: REPLAY_NEXT_PAGE_BYTES } : {})
+          },
+          REPLAY_REQUEST_TIMEOUT_MS
+        )
+
+        if (this.replayGeneration !== replayGeneration || result?.more !== true) { break }
+
+        this.applyReplayWindow(sid, result, replayGeneration)
+
+        // A same-epoch `snapshot_required` page kept the cursor for its flush; there is no later
+        // page to read under a window the authority just rejected.
+        if (this.replayHold?.get(sid)?.retireAfterFlush) {
+          result = undefined
+          break
+        }
+
+        const reached = this.lastSeenSeq.get(sid) ?? 0
+
+        // A backend that cannot move the cursor on has nothing more to give.
+        if (reached <= since) { throw new Error('replay page did not advance') }
+
+        since = reached
+      }
 
       // The socket that owned this replay was dropped while its requests were
       // settling. Its results and cleanup must not consume the replacement
@@ -1093,15 +1174,54 @@ export class JsonRpcGatewayClient {
       // `not_found` is an answer, not a lost request: the session is gone (deleted, pruned),
       // nothing will ever replay under that cursor, and keeping it re-asked on every reconnect
       // while each session ever observed stayed in both maps for the client's lifetime.
-      if (this.replayGeneration === replayGeneration && replaySessionGone(error)) {
+      if (partial && this.replayGeneration === replayGeneration) {
+        // Once a partial first page landed, any failure (including not_found) leaves a gap.
+        // Emit top-level replay_epoch so normalizeCanonicalEvent routes recovery to the owning
+        // profile before reattachment, and keep the cursor until flushReplayHold deduplicates.
+        const epoch = this.replayEpochBySession.get(sid)
+        retireCursor = true
+        this.dispatchEvent({
+          type: 'session.replay_gap',
+          session_id: sid,
+          ...(epoch ? { replay_epoch: epoch } : {}),
+          payload: { replay_epoch: epoch }
+        })
+      } else if (this.replayGeneration === replayGeneration && replaySessionGone(error)) {
+        retireCursor = true
+      }
+    } finally {
+      this.finishSessionReplay(sid, replayGeneration, retireCursor)
+    }
+  }
+
+  /**
+   * Flush *sid*'s held frames, then retire its cursor only when `retireCursor` asked and neither
+   * the seq nor the epoch moved while flushing. A parked frame newer than the window just dropped
+   * legitimately moves the cursor on and keeps it.
+   */
+  private flushHeldAndRetire(sid: string, replayGeneration: number, retireCursor: boolean): void {
+    const seqBefore = this.lastSeenSeq.get(sid)
+    const epochBefore = this.replayEpochBySession.get(sid)
+
+    try {
+      this.flushReplayHold(sid, replayGeneration)
+    } finally {
+      const unchanged = this.lastSeenSeq.get(sid) === seqBefore && this.replayEpochBySession.get(sid) === epochBefore
+
+      if (retireCursor && this.replayGeneration === replayGeneration && unchanged) {
         this.lastSeenSeq.delete(sid)
         this.replayEpochBySession.delete(sid)
       }
-    } finally {
-      if (this.replayGeneration === replayGeneration) {
-        this.flushReplayHold(sid, replayGeneration)
-      }
     }
+  }
+
+  /** Flush held frames for *sid*, retiring the cursor the window asked for if nothing moved it. */
+  private finishSessionReplay(sid: string, replayGeneration: number, retireCursor: boolean): void {
+    if (this.replayGeneration !== replayGeneration) {
+      return
+    }
+
+    this.flushHeldAndRetire(sid, replayGeneration, retireCursor || this.replayHold?.get(sid)?.retireAfterFlush === true)
   }
 
   /** Adopt the replay answer's epoch identity; true when the window must not be dispatched. */
@@ -1121,9 +1241,27 @@ export class JsonRpcGatewayClient {
       // The session's epoch goes with its cursor: it only ever qualifies that cursor, and the
       // re-resumed session's next live frame re-establishes both. Keeping it leaked one entry per
       // session ever observed on this client.
-      this.lastSeenSeq.delete(sid)
-      this.replayEpochBySession.delete(sid)
-      this.dispatchEvent({ type: 'session.replay_gap', session_id: sid, payload: { replay_epoch: sessionEpoch, latest_seq: result.latest_seq } })
+      // Route the gap by the cursor's owner even if the server now reports a new epoch.
+      const ownerEpoch = this.replayEpochBySession.get(sid)
+      const replay = this.replayHold?.get(sid)
+
+      if (replay && typeof sessionEpoch === 'string' && sessionEpoch && sessionEpoch === ownerEpoch) {
+        // Same numbering: the cursor still describes the events already delivered, and the live
+        // frames parked behind this window overlap it. Retiring it now would let dispatchIfNewer
+        // send those overlaps a second time, so leave it in place and let the hold's flush retire
+        // it (finishSessionReplay) unless a newer parked frame legitimately moved it on.
+        replay.retireAfterFlush = true
+      } else {
+        this.replayEpochBySession.delete(sid)
+        this.lastSeenSeq.delete(sid)
+      }
+
+      this.dispatchEvent({
+        type: 'session.replay_gap',
+        session_id: sid,
+        ...(ownerEpoch ? { replay_epoch: ownerEpoch } : {}),
+        payload: { replay_epoch: sessionEpoch, latest_seq: result.latest_seq }
+      })
 
       return true
     }

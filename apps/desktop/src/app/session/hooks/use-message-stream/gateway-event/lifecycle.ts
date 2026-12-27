@@ -98,7 +98,7 @@ function onGatewayReady(
 
   // Backends with the change watcher broadcast pet/cron/sessions change
   // events; consumers demote their legacy polls to slow backstops.
-  setChangeEventsAvailable(Boolean(ready?.change_events))
+  setChangeEventsAvailable(Boolean(ready?.change_events), connectionId)
   noteChangeNoticeConnectionReady(connectionId, ready?.replay_epoch)
 
   if (activeSource) {

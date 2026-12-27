@@ -30,7 +30,8 @@ from tui_gateway import git_probe
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_gateway import _strip_session_list_rows
-from hermes_cli.web_server_sessions import _session_count, _session_latest_descendant, _session_rows
+from hermes_cli.web_server_sessions import (
+    _session_count, _session_latest_descendant, _session_rows, drop_dead_turn_clock)
 from hermes_cli.web_models import (
     BulkDeleteSessions, SessionImport, SessionOwnerBackfill, SessionPrune, SessionRename)
 from hermes_cli.web_routers._common import (
@@ -40,6 +41,7 @@ from hermes_cli.web_routers._common import (
 from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
 from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
+from session_rules.activity import session_is_active
 from persistence.core.health import StorageState
 from persistence.housekeeping.maintenance import PruneCriteria
 from persistence_assembly import profile_scope, storage_health, store_location
@@ -145,22 +147,48 @@ def _prune_sessions(body: SessionPrune):
         return {"ok": True, "removed": outcome.count, "skipped_open": skipped_open}
 
 
-_ACTIVE_WINDOW_S = 300
-
-
 def _csv(value: Optional[str]) -> list[str]:
     """Split a comma-separated query param into stripped, non-empty items."""
     return [s.strip() for s in (value or "").split(",") if s.strip()]
 
 
 def _is_active(row: dict, now: float) -> bool:
-    if row.get("ended_at") is not None:
-        return False
     last_active = row["last_active"] if "last_active" in row else row.get("started_at")
-    return (
-        isinstance(last_active, (int, float))
-        and not isinstance(last_active, bool)
-        and (now - last_active) < _ACTIVE_WINDOW_S)
+    return session_is_active(row.get("ended_at"), last_active, now)
+
+
+def _encode_conditional_list(payload: dict) -> tuple[bytes, str]:
+    """Serialize a list payload to compact UTF-8 JSON bytes and its raw SHA-256 hex digest.
+
+    Encoded identically to FastAPI's default JSON response (trying ``json.dumps`` directly
+    for plain-JSON payloads and falling back to ``jsonable_encoder`` only on ``TypeError``).
+    Storing the raw digest without the ``-gzip`` suffix lets one cached encoding serve both
+    compressed and identity callers.
+    """
+    try:
+        encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=None, separators=(",", ":"))
+    except TypeError:
+        encoded = ""
+    # jsonable_encoder defaults to sqlalchemy_safe=True and strips dict keys starting with "_sa".
+    # Scan the encoded text in C; fall back only when `"_sa` appears (matches nested keys verbatim).
+    if not encoded or '"_sa' in encoded:
+        encoded = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False,
+                             indent=None, separators=(",", ":"))
+    body = encoded.encode("utf-8")
+    return body, hashlib.sha256(body).hexdigest()
+
+
+def _conditional_response_from_encoded(request: Optional[Request], body: bytes, digest: str) -> Response:
+    """Build a 200 or 304 response from pre-encoded bytes and their SHA-256 hex digest."""
+    minimum = request.scope.get("hermes.gzip_minimum") if request is not None else None
+    variant = "-gzip" if minimum is not None and len(body) >= minimum else ""
+    etag = f'"{digest}{variant}"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+
+    if _if_none_match_hits(request, etag):
+        return Response(status_code=304, headers={**headers, "Vary": "Accept-Encoding"})
+
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 def _conditional_list_response(request: Optional[Request], payload: dict) -> Response:
@@ -178,17 +206,8 @@ def _conditional_list_response(request: Optional[Request], payload: dict) -> Res
     the saved ETag is exactly the cheap path this route offers. The body is
     encoded exactly as FastAPI's default JSON response would encode it.
     """
-    body = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False,
-                      indent=None, separators=(",", ":")).encode("utf-8")
-    minimum = request.scope.get("hermes.gzip_minimum") if request is not None else None
-    variant = "-gzip" if minimum is not None and len(body) >= minimum else ""
-    etag = f'"{hashlib.sha256(body).hexdigest()}{variant}"'
-    headers = {"ETag": etag, "Cache-Control": "no-cache"}
-
-    if _if_none_match_hits(request, etag):
-        return Response(status_code=304, headers={**headers, "Vary": "Accept-Encoding"})
-
-    return Response(content=body, media_type="application/json", headers=headers)
+    body, digest = _encode_conditional_list(payload)
+    return _conditional_response_from_encoded(request, body, digest)
 
 
 def _if_none_match_hits(request: Optional[Request], etag: str) -> bool:
@@ -408,6 +427,7 @@ def get_sessions(
             row_profile = profile_name or _cron_default_profile()
             for s in sessions:
                 s["is_active"] = _is_active(s, now)
+                drop_dead_turn_clock(s)
                 s["profile"] = row_profile
                 s["is_default_profile"] = row_profile == "default"
                 # SQLite stores the flags as 0/1; expose real JSON booleans.
@@ -795,6 +815,7 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None, req
         if entry is not None:
             session = entry.as_list_row()
             session["is_active"] = _is_active(session, time.time())
+            drop_dead_turn_clock(session)
         else:
             record = store.sessions.get(sid) if sid else None
             if record is None:
@@ -833,7 +854,7 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None, req
         return session
 
     detail = await asyncio.to_thread(_detail_with_repo_root)
-    return detail if request is None else _conditional_list_response(request, detail)
+    return detail if request is None else await asyncio.to_thread(_conditional_list_response, request, detail)
 
 
 @manage_router.get("/api/sessions/{session_id}/mutation-snapshot")
@@ -939,9 +960,10 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     every retry (``refusing truncation without fallback``). Hide them the same way the
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
-    from agent.compaction_display import project_compaction_message_for_display
+    from agent.compaction.compaction_display import project_compaction_message_for_display
     from session_rules.turns import (
-        is_compaction_summary_message, is_compression_continuation_marker, steer_display_text, withheld_prompt_text,
+        describe_skill_invocation, is_compaction_summary_message, is_compression_continuation_marker,
+        steer_display_text, withheld_prompt_text,
     )
     from agent.history_commentary import project_history_commentary
     from agent.prompt_builder import STEER_DISPLAY_KIND
@@ -982,6 +1004,10 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             projected_compaction = project_compaction_message_for_display(message)
             if projected_compaction is not None and projected_compaction["content"] != message.get("content"):
                 message = {**message, "display_content": projected_compaction["content"]}
+        # A /skill, /plan, /learn, /init or /blueprint turn shows the command, not its prompt (same as session.resume).
+        if message.get("role") == "user" and (command := describe_skill_invocation(
+                message.get("display_content", message.get("content")), separator=" ")):
+            message = {**message, "display_content": command}
         # Mid-turn steer: the user's own words, not the model-facing marker (same as session.resume).
         if message.get("role") == "user" and message.get("display_kind") == STEER_DISPLAY_KIND and (
                 steer_text := steer_display_text(message)):
@@ -1133,7 +1159,7 @@ async def get_session_messages(
         "messages": projected_messages,
         "pagination": pagination,
     }
-    return payload if request is None else _conditional_list_response(request, payload)
+    return payload if request is None else await _on_transcript_pool(_conditional_list_response, request, payload)
 
 
 def _timeline_session_id(store, session_id: str, owner: str) -> tuple[str, str]:
@@ -1352,10 +1378,16 @@ async def export_session_endpoint(session_id: str, profile: Optional[str] = None
     def _prepare_export(store):
         sid = _resolve_session_id(store, session_id)
         record = store.sessions.get(sid) if sid else None
-        return (sid, None if record is None else record.as_session_row()) if sid else None
+        if record is None:
+            return None
+        session = record.as_session_row()
+        if session["turn_started_at"] is not None and not _is_active(
+                {"ended_at": session["ended_at"], "last_active": store.sessions.last_active(sid)}, time.time()):
+            session["turn_started_at"] = None  # its process was killed mid-turn
+        return sid, session
 
     prepared = await asyncio.to_thread(_with_db, profile, _prepare_export, read_only=True)
-    if prepared is None or prepared[1] is None:
+    if prepared is None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
 
     sid, session = prepared

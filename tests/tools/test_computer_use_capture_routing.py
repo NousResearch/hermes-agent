@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -88,6 +89,52 @@ def _make_capture(
         window_title=window_title,
         png_bytes_len=len(raw),
     )
+
+
+@pytest.mark.parametrize("rows, extra", [(40, ""), (40, "x"), (41, "")])
+def test_screenshot_preview_recovers_only_when_clipped(tmp_path, monkeypatch, rows, extra):
+    from tools.computer_use import tool
+    from tools.computer_use.backend import CaptureResult, UIElement
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(tool, "_should_route_through_aux_vision", lambda: False)
+    labels = ["A" * 60 + extra, "A" * 60] + [f"choice {i}" for i in range(3, rows + 1)]
+    elements = [UIElement(i, "Button", label, (1, i, 9, 9)) for i, label in enumerate(labels, 1)]
+    out = tool._capture_response(_make_capture(elements=elements))
+    assert out["text_summary"].count("[label cut]") == bool(extra)
+    if extra or rows > 40:
+        path = out["meta"]["elements_file"]
+        assert path in out["text_summary"]
+        with open(path, encoding="utf-8-sig") as f:
+            assert [e["label"] for e in json.load(f)["elements"]] == labels
+    else:
+        assert "elements_file" not in out["meta"]
+    ax = tool._capture_response(CaptureResult("ax", 100, 100, elements=elements))
+    assert "elements_file" not in json.loads(ax)
+
+
+@pytest.mark.parametrize("route", ["native", "analysis", "vision_unavailable"])
+def test_repeated_dense_captures_keep_an_older_recovery_file(tmp_path, monkeypatch, route):
+    """Only a result that lost rows writes a file, so repeats cannot push an earlier one out of the bounded cache."""
+    from tools.computer_use import tool
+    from tools.computer_use.backend import UIElement
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(tool, "_last_screenshot_state", {})
+    monkeypatch.setattr(tool, "_should_route_through_aux_vision", lambda: route != "native")
+    reply = AsyncMock(return_value=json.dumps({"success": route == "analysis", "analysis": "a list"}))
+    monkeypatch.setattr("tools.vision_tools.vision_analyze_tool", reply)
+    rows = [UIElement(i, "Button", f"choice {i}", (1, i, 9, 9), attributes={"enabled": i != 41}) for i in range(1, 102)]
+    older = Path(json.loads(tool._capture_response(_make_capture(mode="ax", elements=rows)))["elements_file"])
+    results = [tool._capture_response(_make_capture(elements=rows[:41]), session_id="dense") for _ in range(20)]
+    texts = [json.loads(r) for r in results if isinstance(r, str)]
+    assert all(len(r["elements"]) == 41 and "elements_file" not in r for r in texts)
+    images = [r for r in results if isinstance(r, dict)]
+    assert bool(images) == (route == "native")
+    for r in images:  # the row past the preview, with its state, is in the file the result names
+        last = json.loads(Path(r["meta"]["elements_file"]).read_text(encoding="utf-8"))["elements"][-1]
+        assert last["label"] == "choice 41" and last["enabled"] is False
+    assert older.exists() and len(list(older.parent.glob("elements_*.json"))) == 1 + len(images)
 
 
 def _stub_aux_analysis(text: str):

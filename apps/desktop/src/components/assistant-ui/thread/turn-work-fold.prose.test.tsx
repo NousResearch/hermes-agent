@@ -52,7 +52,7 @@ afterEach(() => {
   $activeSessionId.set(null)
 })
 
-describe('a settled turn folds its steps, never its prose', () => {
+describe('a settled turn folds its steps and notes, never its final message', () => {
   it('keeps the user’s typed directory answer visible while other work folds', async () => {
     const said = 'Use the local files instead.'
     const directory = {
@@ -84,8 +84,8 @@ describe('a settled turn folds its steps, never its prose', () => {
       'report, call and closer each in their own bubble',
       [settled('a-1', [text(REPORT)]), settled('a-2', [thought, call]), settled('a-3', [text(CLOSER)])]
     ]
-  ])('keeps a report written before the last call in view (%s)', async (_shape, messages) => {
-    const { container, getAllByText, queryAllByRole } = render(
+  ])('folds a report written before the last call, and opens onto it (%s)', async (_shape, messages) => {
+    const { container, getAllByText, queryAllByRole, queryAllByText } = render(
       <ThreadRuntime messages={[userMessage(), ...messages]}>
         <Thread />
       </ThreadRuntime>
@@ -95,7 +95,7 @@ describe('a settled turn folds its steps, never its prose', () => {
     const checkFold = (open: boolean) => {
       expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(open ? 1 : 0)
       expect(queryAllByRole('button', { name: /thought/i })).toHaveLength(open ? 1 : 0)
-      expect(getAllByText(REPORT)).toHaveLength(1)
+      expect(queryAllByText(REPORT)).toHaveLength(open ? 1 : 0)
       expect(getAllByText(CLOSER)).toHaveLength(1)
     }
     const toggle = () => within(summary(container)!).getByRole('button')
@@ -104,9 +104,50 @@ describe('a settled turn folds its steps, never its prose', () => {
     checkFold(true)
     fireEvent.click(toggle())
     checkFold(false)
-    // Only a bubble of nothing but folded work is hidden whole (styles.css), never one holding prose.
+    // Only a bubble of nothing but folded work is hidden whole (styles.css), never one holding the final message.
     const hiddenWhole = [...container.querySelectorAll('[data-slot="aui_work-folded-message"]')]
-    expect(hiddenWhole.filter(mark => mark.closest('[data-message-id]')?.textContent?.includes(REPORT))).toHaveLength(0)
+    expect(hiddenWhole.filter(mark => mark.closest('[data-message-id]')?.textContent?.includes(CLOSER))).toHaveLength(0)
+  })
+})
+
+describe('a settled turn that closes with less than its full answer', () => {
+  const FIRST = `Earlier findings. ${'Every shard was opened and counted. '.repeat(25)}`.trim()
+  const ANSWER = `Full answer. ${'The dataset is complete and ready to train on. '.repeat(20)}`.trim()
+  const LINKED = `Reading [the log](https://example.com/${'signed'.repeat(150)}) next.`
+  const step = (id: string) => ({ ...call, toolCallId: id })
+
+  // Live, a turn spans several bubbles; a reload reads it back as one.
+  const shapes = (...parts: { type: string }[]) => [
+    [settled('a-1', parts)],
+    parts.map((part, index) => settled(`a-${index}`, [part]))
+  ]
+
+  const inView = async (messages: ThreadMessage[], texts: string[]) => {
+    const { container, unmount } = render(
+      <ThreadRuntime messages={[userMessage(), ...messages]}>
+        <Thread />
+      </ThreadRuntime>
+    )
+
+    await waitFor(() => expect(summary(container)).not.toBeNull())
+    const page = container.textContent ?? ''
+    unmount()
+
+    return texts.map(value => page.includes(value.replace(/\]\(.*?\)|\[/g, '')))
+  }
+
+  it('keeps that answer in view, and only the last one', async () => {
+    const parts = [text(FIRST), step('one'), text(ANSWER), step('two'), text(LINKED), step('three'), text(CLOSER)]
+
+    for (const messages of shapes(...parts)) {
+      expect(await inView(messages, [FIRST, ANSWER, LINKED, CLOSER])).toEqual([false, true, false, true])
+    }
+  })
+
+  it('folds a long note when the final message says more', async () => {
+    for (const messages of shapes(text(FIRST), step('one'), text(`${ANSWER} ${ANSWER}`))) {
+      expect(await inView(messages, [FIRST, ANSWER])).toEqual([false, true])
+    }
   })
 })
 

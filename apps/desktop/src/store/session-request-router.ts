@@ -3,7 +3,7 @@ import type { GatewayRequestOptions } from '@/store/gateway'
 import { requestGatewayForAgent, requestGatewayForProfile, retainGatewayForSessionTurn } from '@/store/gateway'
 import { retainGatewayForSessionTurnNow } from '@/store/gateway-turn-leases'
 
-import { resetBackgroundPollingGuardAfterRebind } from './session-gone-latch'
+import { nextSessionClock, resetBackgroundPollingGuardAfterRebind } from './session-gone-latch'
 
 /**
  * The ONE authoritative exact owner of a session: the registry connection whose
@@ -180,8 +180,9 @@ async function withRoutedTurnLease<T>(
     (await retainGatewayForSessionTurn(connectionId, profile, sessionId))
 
   try {
+    const startedAt = nextSessionClock()
     const result = await request()
-    resetBackgroundPollingGuardAfterRebind(method, params, result)
+    resetBackgroundPollingGuardAfterRebind(method, params, result, startedAt)
 
     if (!turnKeepsRunning(result)) {
       release()
@@ -199,8 +200,9 @@ async function requestWithRebindGuard<T>(
   params: Record<string, unknown>,
   request: () => Promise<T>
 ): Promise<T> {
+  const startedAt = nextSessionClock()
   const result = await request()
-  resetBackgroundPollingGuardAfterRebind(method, params, result)
+  resetBackgroundPollingGuardAfterRebind(method, params, result, startedAt)
 
   return result
 }

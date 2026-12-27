@@ -41,6 +41,7 @@ from tools.mcp.errors import (
     _handshake_answered_with_unsupported_version,
     _is_method_not_found_error,
     _is_streamable_http_rejection,
+    _jsonrpc_matches,
     _resolve_client_cert,
     liveness_for,
     node_abi_error,
@@ -1051,6 +1052,10 @@ class MCPServerTask:
             return await call("discover")
         except Exception as exc:
             if isinstance(exc, asyncio.TimeoutError) or self._credentials_rejection_recorded():
+                raise
+            # discover() already retries at a mutual version. A -32022 reply means the peer
+            # understands discovery; a legacy handshake would mask its version rejection.
+            if _jsonrpc_matches(_unwrap_exception_group(exc), (-32022,), ()):
                 raise
             logger.info("MCP server '%s': server/discover rejected (%s) under protocol=%s — falling back to legacy initialize", self.name, exc, mode)
             try:

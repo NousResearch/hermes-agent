@@ -738,6 +738,7 @@ import {
   reportFailedMacUpdate
 } from './updater/relaunch'
 import { startUpdateRelaunchWaiter } from './updater/relaunch-waiter'
+import { localUpdateAllRow, runningWorkRefusal } from './updater/running-work'
 import { preflightStateDb } from './updater/state-db-preflight'
 import { filenameFromUrl } from './url-filename'
 import { registerUserDeviceIpc } from './user-device/ipc'
@@ -4131,7 +4132,7 @@ const declinedRestartForUnsavedEdits = (action: UnsavedEditsAction = 'update') =
 //
 // Detection (checkUpdates / commit changelog / "N behind") stays in the UI;
 // only this apply action changed.
-async function applyUpdates(): Promise<UpdaterApplyResultWire> {
+async function applyUpdates(opts?: { confirmActiveWork?: boolean }): Promise<UpdaterApplyResultWire> {
   return updateOperation.apply(async (): Promise<UpdaterApplyResultWire> => {
     const declined = await declinedRestartForUnsavedEdits()
 
@@ -4157,7 +4158,8 @@ async function applyUpdates(): Promise<UpdaterApplyResultWire> {
 
       const packaged: UpdaterStrategy | null = await resolvePackagedUpdateStrategy()
       const strategy: UpdaterStrategy = packaged ?? (await resolveCheckoutUpdateStrategy())
-      const result: UpdaterApplyResultWire = await desktopMetrics.trackUpdateApply(packaged, strategy)
+      const refusal = await runningWorkRefusal(strategy.mechanism, opts?.confirmActiveWork === true, async () => fetchJsonForBackend(await localGatewayDescriptor(true), '/api/hermes/update/active-work'))
+      const result: UpdaterApplyResultWire = refusal ?? (await desktopMetrics.trackUpdateApply(packaged, strategy))
       handedOff = result.handedOff === true
 
       return result
@@ -13813,9 +13815,7 @@ ipcMain.handle('hermes:connections:update-all', async (_event, payload) => {
         if (connection.kind === 'local') {
           // The app-managed runtime updates through the same pipeline as the
           // Settings → Updates button (marker + venv gate + relaunch flow).
-          const result: any = await applyUpdates()
-
-          return { ...base, ok: result?.ok !== false, detail: result?.message || 'update started' }
+          return localUpdateAllRow(base, await applyUpdates())
         }
 
         if (connection.kind === 'ssh') {
@@ -15771,7 +15771,7 @@ ipcMain.handle(
 )
 
 ipcMain.handle('hermes:updates:apply', async (_event, payload) =>
-  applyUpdates().catch(error => ({
+  applyUpdates(payload).catch(error => ({
     ok: false,
     error: 'apply-failed',
     message: error?.message || String(error)

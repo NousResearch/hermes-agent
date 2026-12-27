@@ -7956,6 +7956,7 @@
     "updates.wait.waitingCountdown",
     "updates.wait.waitingForAnswer",
     "updates.wait.waitingTitle",
+    "updates.wait.windowsAppBody",
     "webhooks.all",
     "webhooks.copy",
     "webhooks.create",

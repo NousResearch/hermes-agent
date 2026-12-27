@@ -1586,7 +1586,7 @@ language in the redesign only while it pitches or installs an update (E2 18677:2
 18677:29591, `updates-portal-views.tsx`): the column's width, the title and line, the update's real
 notes (or changelog) as numbered rows, Update now and Maybe later, the release notes link; while
 installing, each updater stage reached as a row, done or under way, over the real progress. A Windows
-app update lists the running work that will keep Hermes closed (`store/windows-update-work.ts`) in the
+app update stops once to list the running work that will keep Hermes closed (`$updateRunningWork`) in the
 same notice a backend update uses, in both looks. Every other view of the dialog is classic's.
 
 The **first-time splash** ("Welcome to Hermes", Figma "Prod - Desktop" › Onboarding 18695:17147) is

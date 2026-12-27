@@ -246,8 +246,11 @@ KANBAN_REQUEST_REVIEW_SCHEMA = _schema(
                 "the whole diff; the reviewer has the board and the PR."
         )),
         "reviewer": _prop("string", (
-                "Optional reviewer profile. When provided, the task is "
-                "reassigned to that profile before review dispatch."
+                "Reviewer profile; the task is reassigned to it before "
+                "review dispatch. Required for implementation handoffs "
+                "(coder/planner tasks, or metadata with head_sha, branch, "
+                "worktree or verify_command) unless a prior reviewer is on "
+                "record, and it cannot be the implementer. Optional otherwise."
         )),
         "metadata": {
             "type": "object",

@@ -106,11 +106,15 @@ def test_extra_names_track_the_platform_configs_e2ee_mode(monkeypatch):
     """The updater must ask for [matrix-e2ee] only when the config the adapter connects with turns E2EE on."""
     from gateway.config import PlatformConfig
 
+    monkeypatch.setattr(pm_extras, "_PLATFORM_GATES", {})
     monkeypatch.setenv("MATRIX_E2EE_MODE", "required")  # the platform config's explicit mode wins
     assert matrix_adapter._extra_names(PlatformConfig(extra={"e2ee_mode": "off"})) == ["matrix"]
     for mode in ("optional", "required"):
         monkeypatch.setenv("MATRIX_E2EE_MODE", "off")
         assert matrix_adapter._extra_names(PlatformConfig(extra={"e2ee_mode": mode})) == ["matrix", "matrix-e2ee"]
+    # Where pm refuses [matrix-e2ee], an update must not recommend installing it.
+    monkeypatch.setattr(pm_extras, "_PLATFORM_GATES", {"matrix-e2ee": "sys_platform == 'never'"})
+    assert matrix_adapter._extra_names(PlatformConfig(extra={"e2ee_mode": "optional"})) == ["matrix"]
 
 
 def _locked_closure(extras) -> set[str]:

@@ -69,6 +69,31 @@ def _make_codex_agent(**kwargs):
 
 
 class TestRunConversationCodexPath:
+    @pytest.mark.parametrize("provider,base,enabled", [
+        ("openai-codex", "https://chatgpt.com/backend-api/codex", True),
+        ("openai-codex", "https://proxy.example", None),
+        ("openai", "https://api.openai.com/v1", None),
+        ("custom", "https://proxy.example", None),
+    ])
+    def test_only_chatgpt_turns_pass_the_owners_daybreak_choice(self, monkeypatch, provider, base, enabled):
+        turns = []
+
+        def run_turn(self, user_input, **kwargs):
+            turns.append((kwargs["model"], kwargs.get("daybreak")))
+            return TurnResult(final_text="done", projected_messages=[{"role": "assistant", "content": "done"}])
+
+        monkeypatch.setattr(CodexAppServerSession, "run_turn", run_turn)
+        monkeypatch.setattr(CodexAppServerSession, "ensure_started", lambda self: "thread-stub")
+        agent = _make_codex_agent(model="gpt-6-sol-900k")
+        agent.provider = provider
+        agent.base_url = base
+        agent.daybreak = True
+        with patch.object(agent, "_spawn_background_review", return_value=None):
+            agent.run_conversation("hello")
+            agent.daybreak = False
+            agent.run_conversation("again")
+        assert turns == [("gpt-6-sol", enabled), ("gpt-6-sol", False if enabled else None)]
+
     @pytest.mark.parametrize(
         "reasoning_config,service_tier,expected_effort,expected_tier",
         [

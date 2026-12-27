@@ -694,6 +694,20 @@ def _reasoning_catalog_reader(slug: str):
     return read
 
 
+def _app_server_daybreak_options(row: dict) -> set[str]:
+    """Match picker aliases to the subscription wire slug used by agent.codex_runtime._codex_wire_model."""
+    from agent.codex_headers import is_official_codex_base_url
+    from agent.model_metadata import strip_codex_context_variant_suffix
+    from hermes_cli.codex_models import app_server_daybreak_models
+    from hermes_cli.model_normalize import normalize_model_for_provider
+
+    if row.get("slug") != "openai-codex" or (row.get("api_url") and not is_official_codex_base_url(row["api_url"])):
+        return set()
+    offered = app_server_daybreak_models()
+    return {model for model in row.get("models") or [] if offered
+            and normalize_model_for_provider(strip_codex_context_variant_suffix(model), "openai-codex") in offered}
+
+
 def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None) -> None:
     """Attach ``{model: {fast, reasoning, ...}}`` per row. ``reasoning`` defaults True when the catalog is
     silent (the dial is a no-op on models that ignore it; hiding it from a capable model is worse). A
@@ -718,7 +732,6 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     except Exception:
         get_model_capabilities = None  # type: ignore[assignment]
 
-    # Daybreak rides the Responses request; the opt-in codex app-server runtime never sends it.
     _model_cfg = (metadata_config or {}).get("model")
     _app_server = isinstance(_model_cfg, dict) and str(
         _model_cfg.get("openai_runtime") or "").strip().lower() == "codex_app_server"
@@ -731,6 +744,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
             row["capabilities"] = {m: {"fast": False, "reasoning": False} for m in row.get("models") or []}
             continue
         caps: dict[str, dict[str, Any]] = {}
+        app_daybreak = _app_server_daybreak_options(row) if _app_server else None
         read_reasoning_catalog = _reasoning_catalog_reader(slug.lower())
         for model in row.get("models") or []:
             reasoning = True
@@ -748,7 +762,8 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
             if fast and model_supports_ultrafast(model) and ultrafast_offered(
                     model, provider=slug, base_url=row.get("api_url")):
                 entry["ultrafast"] = True
-            if not _app_server and daybreak_offered(model, provider=slug, base_url=row.get("api_url")):
+            if (model in app_daybreak if app_daybreak is not None
+                    else daybreak_offered(model, provider=slug, base_url=row.get("api_url"))):
                 entry["daybreak"] = True
             if (window := extended_context_window(model, provider=slug, base_url=row.get("api_url"))):
                 entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget

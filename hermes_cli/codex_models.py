@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import tomllib
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import List, Optional
 
@@ -177,31 +180,104 @@ def _fetch_models_from_api(access_token: str, base_url: Optional[str] = None) ->
     return _finalize_codex_models(_ranked_slugs(entries), _catalog_windows(entries))
 
 
-def _read_default_model(codex_home: Path) -> Optional[str]:
-    config_path = codex_home / "config.toml"
-    if not config_path.exists():
-        return None
+def _read_codex_config(codex_home: Path) -> dict | None:
+    """An absent config selects Codex defaults. An unreadable one proves no route."""
     try:
-        import tomllib
-        import tomllib
-        payload = tomllib.loads(config_path.read_text(encoding="utf-8-sig"))
-    except Exception:
+        return tomllib.loads((codex_home / "config.toml").read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError):
         return None
-    model = payload.get("model") if isinstance(payload, dict) else None
+
+
+def _read_default_model(codex_home: Path) -> Optional[str]:
+    model = (_read_codex_config(codex_home) or {}).get("model")
     return model.strip() if isinstance(model, str) and model.strip() else None
 
 
-def _read_cache_models(codex_home: Path) -> list[str]:
-    cache_path = codex_home / "models_cache.json"
-    if not cache_path.exists():
-        return []
+def _read_catalog_cache(codex_home: Path) -> dict:
     try:
-        raw = json.loads(cache_path.read_text(encoding="utf-8-sig"))
-    except Exception:
-        return []
+        raw = json.loads((codex_home / "models_cache.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
-    entries = raw.get("models") if isinstance(raw, dict) else None
+
+def _read_cache_models(codex_home: Path) -> list[str]:
+    entries = _read_catalog_cache(codex_home).get("models")
     return _ranked_slugs(entries if isinstance(entries, list) else [])
+
+
+def uses_codex_subscription_route(config: object, *, require_file_login: bool = False) -> bool:
+    """Check both config.toml (picker) and config/read (effective thread config, including project layers)."""
+    if not isinstance(config, dict):
+        return False
+    if config.get("profile") is not None:
+        profiles, name = config.get("profiles"), config["profile"]
+        if not isinstance(profiles, dict) or not isinstance(name, str) or not isinstance(profiles.get(name), dict):
+            return False
+        config = {**config, **profiles[name]}
+    providers = config.get("model_providers", {})
+    return (config.get("model_provider") in (None, "openai")
+            and isinstance(providers, dict) and "openai" not in providers
+            and config.get("forced_login_method") in (None, "chatgpt")
+            and (not require_file_login or config.get("cli_auth_credentials_store", "file") == "file")
+            and config.get("chatgpt_base_url") in (None, "https://chatgpt.com/backend-api/", "https://chatgpt.com/backend-api")
+            and config.get("openai_base_url") is None and config.get("model_catalog_json") is None)
+
+
+def _current_codex_login(home: Path, fetched: datetime) -> bool:
+    """Local hints only. Never refresh, log or cache the credential."""
+    from hermes_cli.auth_constants import _decode_jwt_claims
+
+    path = home / "auth.json"
+    auth = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(auth, dict) or auth.get("auth_mode") != "chatgpt" or auth.get("OPENAI_API_KEY"):
+        return False
+    tokens = auth.get("tokens")
+    if not isinstance(tokens, dict) or path.stat().st_mtime > fetched.timestamp():
+        return False
+    claims = _decode_jwt_claims(tokens.get("access_token"))
+    account, expires = tokens.get("account_id"), claims.get("exp")
+    workspace = claims.get("https://api.openai.com/auth")
+    return (isinstance(account, str) and bool(account.strip()) and isinstance(workspace, dict)
+            and workspace.get("chatgpt_account_id") == account
+            and isinstance(expires, int) and expires > datetime.now(UTC).timestamp())
+
+
+def app_server_daybreak_models() -> set[str]:
+    """Picker hints only: don't launch an app-server or use Hermes' OAuth account on a menu read.
+
+    Codex owns this snapshot. Discard unscoped, stale and pre-login snapshots; the active thread
+    must independently confirm the login and program through account/read and model/list.
+    """
+    from agent.codex_service_tiers import DAYBREAK_PROGRAM, _advertised_cyber_programs
+    from terminal_backends.local import served_model_cli_env
+
+    try:
+        env = served_model_cli_env()
+        home = Path(env.get("CODEX_HOME") or Path(env.get("HOME") or Path.home()) / ".codex").expanduser()
+        if env.get("CODEX_API_KEY") or env.get("OPENAI_BASE_URL"):
+            return set()
+        if not uses_codex_subscription_route(_read_codex_config(home), require_file_login=True):
+            return set()
+        cache = _read_catalog_cache(home)
+        entries, identity = cache.get("models"), cache.get("identity")
+        # Codex's models_identity.rs writes an opaque provider/auth digest, not an account ID.
+        if not isinstance(entries, list) or not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{64}", identity):
+            return set()
+        fetched = datetime.fromisoformat(cache["fetched_at"])
+        if not 0 <= (datetime.now(UTC) - fetched).total_seconds() < 3600:
+            return set()
+        if not _current_codex_login(home, fetched):
+            return set()
+    except (KeyError, OSError, TypeError, ValueError, OverflowError, RuntimeError):
+        return set()
+    return {entry["slug"] for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("slug"), str)
+            and entry.get("visibility", "list") == "list"
+            and DAYBREAK_PROGRAM in (_advertised_cyber_programs(entry) or ())
+            and entry["available_access_programs"].get("daybreak_availability", "default") in ("available", "default")}
 
 
 def get_codex_model_ids(access_token: Optional[str] = None, base_url: Optional[str] = None) -> list[str]:

@@ -1,6 +1,8 @@
 """Daybreak follows the signed-in account's Codex catalog, per model and per request (no live accounts)."""
 import base64
+from datetime import UTC, datetime, timedelta
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -27,8 +29,8 @@ CATALOG = {
 }
 
 
-def token(account):
-    payload = {"https://api.openai.com/auth": {"chatgpt_account_id": account}}
+def token(account, **claims):
+    payload = {"https://api.openai.com/auth": {"chatgpt_account_id": account}, **claims}
     return "test." + base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=") + ".test"
 
 
@@ -206,8 +208,70 @@ def test_model_menu_capability_marks_only_listed_subscription_models(catalog, mo
         return {m: c.get("daybreak", False) for row in rows for m, c in row["capabilities"].items()}
 
     assert caps() == {"gpt-6-sol": True, "gpt-6.1-sol": False, "gpt-6-luna": False, "openai/gpt-6-sol": False}
-    # The opt-in codex app-server runtime never sends the Responses field, so it never offers the switch.
-    assert not any(caps({"model": {"openai_runtime": "codex_app_server"}}).values())
+
+
+def _app_catalog(tmp_path, monkeypatch, *, mode="chatgpt", account="B", expires_in=3600, login_age=60,
+                 identity="a" * 64, age=1, config="", env=None):
+    child_env = {"CODEX_HOME": str(tmp_path), **(env or {})}
+    monkeypatch.setattr("terminal_backends.local.served_model_cli_env", lambda: child_env)
+    now = datetime.now(UTC)
+    if mode:
+        auth = tmp_path / "auth.json"
+        auth.write_text(json.dumps({"auth_mode": mode, "tokens": {
+            "account_id": account, "access_token": token("B", exp=int(now.timestamp()) + expires_in)}}))
+        os.utime(auth, (now.timestamp() - login_age,) * 2)
+    if config:
+        (tmp_path / "config.toml").write_text(config)
+    programs = {"cyber": ["standard", "daybreak_blue"], "daybreak_availability": "available"}
+    cache = {"identity": identity, "fetched_at": (now - timedelta(seconds=age)).isoformat(), "models": [
+        {"slug": "gpt-6-luna", "available_access_programs": programs},
+        {"slug": "hidden", "visibility": "hide", "available_access_programs": programs},
+        {"slug": "gpt-6-sol", "available_access_programs": {**programs, "daybreak_availability": "unavailable_for_model"}},
+    ]}
+    (tmp_path / "models_cache.json").write_text(json.dumps(cache))
+
+
+def test_app_server_picker_uses_only_the_subscription_wire_model(tmp_path, catalog, monkeypatch):
+    from hermes_cli.inventory import _apply_capabilities
+
+    # The app-server login can differ from Hermes' own OAuth account. Never borrow its catalog.
+    _app_catalog(tmp_path, monkeypatch)
+    monkeypatch.setattr("hermes_cli.auth_codex.resolve_codex_runtime_credentials", lambda **kw: {"api_key": token("A")})
+    variants = ["gpt-6-luna", "openai/gpt-6-luna-900k", "openai:gpt-6-luna-900k"]
+    rows = [{"slug": "openai-codex", "models": [*variants, "gpt-6-sol", "hidden"]},
+            {"slug": "openai-codex", "api_url": "https://proxy.example/codex", "models": variants},
+            {"slug": "openai-api", "models": variants}, {"slug": "custom:local", "models": variants}]
+    _apply_capabilities(rows, metadata_config={"model": {"openai_runtime": "codex_app_server"}})
+    assert [[m for m, c in row["capabilities"].items() if c.get("daybreak")] for row in rows] == [variants, [], [], []]
+
+
+@pytest.mark.parametrize("change", [
+    {"mode": None}, {"mode": "apikey"}, {"expires_in": -60}, {"account": "A"}, {"login_age": 0},
+    {"identity": "not-a-catalog-digest"}, {"age": 3601, "login_age": 7200}, {"age": -60},
+    {"config": 'model_provider = "custom"'}, {"config": 'profile = "local"\n[profiles.local]\nmodel_provider = "custom"'},
+    {"config": 'model_catalog_json = "custom.json"'}, {"config": 'openai_base_url = "https://proxy.example"'},
+    {"config": '[model_providers.openai]\nbase_url = "https://proxy.example"'}, {"config": "malformed ="},
+    {"env": {"CODEX_API_KEY": "dummy"}}, {"config": 'cli_auth_credentials_store = "keyring"'},
+])
+def test_app_server_picker_drops_unverified_catalogs(tmp_path, change, monkeypatch):
+    from hermes_cli.codex_models import app_server_daybreak_models
+
+    _app_catalog(tmp_path, monkeypatch, **change)
+    assert app_server_daybreak_models() == set()
+
+
+def test_app_server_picker_is_passive_and_rechecks_logout(tmp_path, monkeypatch):
+    from hermes_cli.codex_models import app_server_daybreak_models
+
+    def unexpected_io(*args, **kwargs):
+        pytest.fail("picker must not launch Codex or contact a server")
+
+    monkeypatch.setattr("subprocess.Popen", unexpected_io)
+    monkeypatch.setattr("socket.socket.connect", unexpected_io)
+    _app_catalog(tmp_path, monkeypatch, config='model_provider = "openai"')
+    assert app_server_daybreak_models() == {"gpt-6-luna"}
+    (tmp_path / "auth.json").unlink()
+    assert app_server_daybreak_models() == set()
 
 
 def test_a_refreshed_catalog_publishes_programs_with_its_timestamp(catalog):

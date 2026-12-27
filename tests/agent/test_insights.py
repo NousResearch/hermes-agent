@@ -217,21 +217,16 @@ class TestDeepSeekPeakBillingTimeInvariance:
         """Seed a session and return its ``started_at`` so callers can derive a
         query window that contains it (the timestamp is a fixed instant, and a
         hardcoded ``days=30`` window would drop it as wall-clock time advances)."""
-        db.create_session(
-            session_id="ds1", source="cli",
+        seed_session(
+            db, session_id="ds1", source="cli",
             model="deepseek-v4-flash", user_id="user1",
         )
-        db._conn.execute(
-            "UPDATE sessions SET started_at = ? WHERE id = 'ds1'", (started_at,)
+        _sql(db, "UPDATE sessions SET started_at = ?, billing_provider = 'deepseek' WHERE id = 'ds1'", (started_at,))
+        db.sessions.end("ds1", "user_exit")
+        seed_usage(
+            db, "ds1", model="deepseek-v4-flash", billing_provider="deepseek",
+            input_tokens=1_000_000, output_tokens=1_000_000,
         )
-        db._conn.execute(
-            "UPDATE sessions SET billing_provider = 'deepseek' WHERE id = 'ds1'"
-        )
-        db.end_session("ds1", end_reason="user_exit")
-        db.update_token_counts(
-            "ds1", input_tokens=1_000_000, output_tokens=1_000_000
-        )
-        db._conn.commit()
         return started_at
 
     def test_overview_cost_invariant_to_report_time(self, db, monkeypatch):
@@ -243,7 +238,7 @@ class TestDeepSeekPeakBillingTimeInvariance:
         started_at = self._seed_deepseek_session(
             db, datetime(2026, 8, 10, 2, 0, tzinfo=UTC).timestamp()
         )
-        engine = InsightsEngine(db)
+        engine = InsightsEngine(db, persistence=db)
         # Window derived from the seeded instant, not from "now": the fixture
         # timestamp is fixed and 30 days would eventually exclude it.
         cutoff = started_at - 86400
@@ -267,16 +262,12 @@ class TestDeepSeekPeakBillingTimeInvariance:
 
     def test_model_breakdown_cost_invariant_to_report_time(self, db, monkeypatch):
         """session_model_usage rows (model breakdown) also price by the
-        session's started_at — exercises the s.started_at SELECT addition.
-        update_token_counts already writes the usage row, so no explicit
-        insert is needed."""
+        session's started_at."""
         started_at = self._seed_deepseek_session(
             db, datetime(2026, 8, 10, 2, 0, tzinfo=UTC).timestamp()
         )
-        rows = db._conn.execute(
-            "SELECT session_id FROM session_model_usage WHERE session_id = 'ds1'"
-        ).fetchall()
-        assert rows, "expected update_token_counts to write a usage row"
+        rows = InsightsEngine(db, persistence=db)._get_model_usage(started_at - 86400)
+        assert any(r["session_id"] == "ds1" for r in rows), "expected seed_usage to write a usage row"
         # Span from the seeded instant to now so the fixed timestamp stays
         # inside generate()'s window however much wall-clock time passes.
         days = int((time.time() - started_at) / 86400) + 2
@@ -289,7 +280,7 @@ class TestDeepSeekPeakBillingTimeInvariance:
                     2026, 8, 17, report_hour, 0, tzinfo=UTC
                 ),
             )
-            report = InsightsEngine(db).generate(days=days)
+            report = InsightsEngine(db, persistence=db).generate(days=days)
             costs.append(sum(m["cost"] for m in report["models"]))
         assert costs[0] == pytest.approx(costs[1], abs=0.0001)
         # 1M in + 1M out at the live snapshot's off-peak rates ($0.15 + $0.60).

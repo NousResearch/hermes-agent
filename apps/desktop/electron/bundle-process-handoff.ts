@@ -127,7 +127,9 @@ export async function runBundledSourceMigrationCli(
       }
     }
 
-    opts.log(`[migration] bundle_migration ${args[0] ?? ''} failed: ${err.stderr?.trim() || err.message || String(error)}`)
+    opts.log(
+      `[migration] bundle_migration ${args[0] ?? ''} failed: ${err.stderr?.trim() || err.message || String(error)}`
+    )
     throw error
   }
 }
@@ -419,8 +421,9 @@ function retargetMissingPrivateLauncher(unitText: string, payloadRoot: string): 
       return line
     }
 
-    const out = line.replace(exeField, (match, prefix: string) =>
-      prefix + (match.slice(prefix.length).startsWith('"') ? quotedPublic : publicExe)
+    const out = line.replace(
+      exeField,
+      (match, prefix: string) => prefix + (match.slice(prefix.length).startsWith('"') ? quotedPublic : publicExe)
     )
 
     if (out !== line) {
@@ -499,7 +502,8 @@ async function restoreUnreloadedUnits(written: UnitRewrite[], log: (message: str
 
 async function reloadUserSystemd(reloadDaemon: (() => Promise<void>) | undefined, log: (m: string) => void) {
   const reload =
-    reloadDaemon ?? (async () => void (await execFileAsync('systemctl', ['--user', 'daemon-reload'], { timeout: 5_000 })))
+    reloadDaemon ??
+    (async () => void (await execFileAsync('systemctl', ['--user', 'daemon-reload'], { timeout: 5_000 })))
   let lastError: unknown = null
 
   for (let attempt = 0; attempt < 2; attempt += 1) {

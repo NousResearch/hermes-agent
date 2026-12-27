@@ -54,9 +54,7 @@ export interface GithubPrPreview {
 export type GithubPrPreviewEntry =
   /** `retryable`: the failure says nothing about the PR (network, rate limit, 5xx), so a hover or
    *  focus asks again before the error's TTL runs out. */
-  | { retryable: boolean; status: 'error' }
-  | { status: 'loading' }
-  | { data: GithubPrPreview; status: 'ready' }
+  { retryable: boolean; status: 'error' } | { status: 'loading' } | { data: GithubPrPreview; status: 'ready' }
 
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/
 const REPO_RE = /^[A-Za-z0-9._-]{1,100}$/

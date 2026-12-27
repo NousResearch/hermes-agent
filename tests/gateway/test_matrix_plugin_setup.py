@@ -96,26 +96,28 @@ _OLM_GATED_OFF = "sys_platform == 'never'"
 @pytest.mark.parametrize(("e2ee_gate", "existing", "answers", "mode"), [
     # python-olm installs: E2EE is offered, and a yes on a fresh setup turns it on.
     (None, {}, [True], "required"),
-    # The saved mode is the default, and a no turns E2EE off instead of leaving it required.
-    (None, {"MATRIX_ENCRYPTION": "true"}, [False], "off"),
+    # A no, or just Enter, leaves the saved encryption alone.
+    (None, {"MATRIX_ENCRYPTION": "true"}, [False], "required"),
     # A yes also beats an explicit MATRIX_E2EE_MODE=off, which outranks MATRIX_ENCRYPTION.
     (None, {"MATRIX_E2EE_MODE": "off"}, [True], "required"),
     # python-olm can't install: never offered, even though olm imports in this venv (hand-installed).
     (_OLM_GATED_OFF, {}, [], "off"),
-    # A required mode saved before this gate existed (the #62401 state) is offered for removal.
-    (_OLM_GATED_OFF, {"MATRIX_ENCRYPTION": "true"}, [True], "off"),
+    # A saved required mode stays required: turning encryption off is never setup's decision.
+    (_OLM_GATED_OFF, {"MATRIX_ENCRYPTION": "true"}, [], "required"),
 ])
 def test_e2ee_setup_follows_the_python_olm_gate(monkeypatch, tmp_path, e2ee_gate, existing, answers, mode):
     """#62401: a yes on macOS stored MATRIX_ENCRYPTION=true, then the adapter refused to start because
     E2EE was required and python-olm cannot install there. The wizard asks pm's ``matrix-e2ee`` gate,
-    not the running venv, and the mode the adapter resolves from the .env it leaves behind is the one
-    its answers chose, whatever was saved before. It prepares the plaintext deps either way."""
+    not the running venv, and only an explicit yes changes the mode the adapter resolves from the .env
+    it leaves behind. It prepares the plaintext deps either way."""
     from plugins.platforms.matrix.adapter import _resolve_e2ee_mode
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(extras_mod, "_PLATFORM_GATES", {"matrix-e2ee": e2ee_gate} if e2ee_gate else {})
     monkeypatch.setattr(extras_mod, "_importable", lambda _anchor: True)
     env, saved, synced = dict(existing), {}, []
+    # E2EE lives in its own extra, so only a yes prepares both.
+    expected = ["matrix", "matrix-e2ee"] if True in answers else ["matrix"]
     answers = iter(answers)
     _patch_setup_io(monkeypatch, _PROMPTS_BLANK, answers, saved, [], existing=env, synced=synced)
     interactive_setup()
@@ -127,9 +129,6 @@ def test_e2ee_setup_follows_the_python_olm_gate(monkeypatch, tmp_path, e2ee_gate
         else:
             monkeypatch.delenv(key, raising=False)
     assert _resolve_e2ee_mode() == mode
-    # E2EE lives in its own extra now, so a Linux yes prepares both; a no, or a host where
-    # python-olm cannot install, prepares the plaintext set only.
-    expected = ["matrix", "matrix-e2ee"] if (e2ee_gate is None and mode != "off") else ["matrix"]
     assert synced == [(expected, {"explicit": True})]
 
 

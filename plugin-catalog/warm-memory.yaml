@@ -1,0 +1,26 @@
+name: warm-memory
+title: WARM memory
+repo: https://github.com/writerslogic/warm
+sha: 238669ea7b3c59df138d0da8f92de670297aff71
+subdir: integrations/hermes
+version: "0.1.0"
+description: >-
+  Long-term memory in an encrypted store on your own machine. Disclosure: conversation turns are saved
+  automatically to $HERMES_HOME/warm-memory, relevant ones are added to later prompts, and the agent can recall,
+  add or permanently erase memories. The engine and its embedding model run inside Hermes from Python
+  packages, with no server, account, network calls, telemetry or self-updater.
+maintainer: writerslogic
+tier: community
+category: memory
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/writerslogic/warm/blob/238669ea7b3c59df138d0da8f92de670297aff71/integrations/hermes/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - warm_forget
+    - warm_recall
+    - warm_remember
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

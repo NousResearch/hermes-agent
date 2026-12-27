@@ -111,6 +111,9 @@ _READ_WRITER_LOCK_TIMEOUT_S = 5.0
 _STATE_DB_GUARD_BYPASS = False
 _STATE_DB_GUARD_EXTRA_DENY_ROOTS: tuple[Path, ...] = ()
 
+# Stores whose last drift check was clean: file identity and ``PRAGMA schema_version`` at that time.
+_DRIFT_FREE_STORES: dict[Path, tuple[tuple[int, int], int]] = {}
+
 
 def _ensure_test_isolation(db_path: Path) -> None:
     """Raise before any connection/mkdir/pragma/byte probe when a pytest-context process
@@ -557,10 +560,12 @@ class StoreHolder:
         leaked tracked connection cannot block the forensic backup the writable heal takes next."""
         for attempt in range(_READ_ONLY_IOERR_RETRY_ATTEMPTS + 1):
             try:
+                # Before the open: a file replaced after it must not be taken for the one checked here.
+                identity = _stat_db_file_identity(self.db_path) if self._check_drift else None
                 self._conn = conn = self._connect_read_only(timeout=self._read_busy_timeout_s)
                 try:
                     apply_database_pragmas(conn, db_label="state.db")
-                    if self._check_drift and (drift := declared_schema_drift(conn, self.db_path.parent)):
+                    if self._check_drift and (drift := self._schema_drift(conn, identity)):
                         raise DeclarativeDrift(drift)
                     cursor = conn.cursor()
                     self._fts_enabled = _fts_table_probe(self, cursor, "messages_fts") is True
@@ -584,6 +589,21 @@ class StoreHolder:
                 if attempt >= _READ_ONLY_IOERR_RETRY_ATTEMPTS or not transient:
                     raise
                 time.sleep(_READ_ONLY_IOERR_RETRY_BACKOFF_S)
+
+    def _schema_drift(self, conn: sqlite3.Connection, identity: Optional[tuple[int, int]]) -> Optional[str]:
+        """``declared_schema_drift``, skipped while this file's schema is the one last found complete.
+        *identity*: the file's, read before *conn* opened it. A restore into the same file is seen too:
+        SQLite's backup raises ``schema_version`` (only a version set by hand could hide it)."""
+        if identity is None:
+            return declared_schema_drift(conn, self.db_path.parent)
+        # Read before the check, so a schema change during it is checked again on the next open.
+        seen = (identity, conn.execute("PRAGMA schema_version").fetchone()[0])
+        if _DRIFT_FREE_STORES.get(self.db_path) == seen:
+            return None
+        drift = declared_schema_drift(conn, self.db_path.parent)
+        if drift is None:
+            _DRIFT_FREE_STORES[self.db_path] = seen
+        return drift
 
     def _connect_read_only(self, timeout: float) -> sqlite3.Connection:
         """``mode=ro`` tracked connection with Row factory. check_same_thread=False: pooled connections

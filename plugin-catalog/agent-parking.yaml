@@ -1,7 +1,9 @@
 name: agent-parking
 repo: https://github.com/hi4c0ck/agent-parking
 sha: 3a1037a35a32c3aaa21e4a26258897f4c94e80ca
-description: Visual Hermes Desktop control panel for profile park/wake state, activity, and an optional 8-bit Drive mode.
+description: >-
+  Visual Hermes Desktop control panel for profile park/wake state, activity, and an optional 8-bit Drive mode.
+  Disclosure — Local-only: reads Hermes profile configs, gateway state, read-only session databases, cron metadata, Desktop Local Storage LevelDB, avatar assets and OS process memory; writes the park/wake audit log, profile avatar files and local avatar cache; park/wake invokes the local Hermes CLI (gateway stop/start, 45-second timeout) on a bounded two-worker in-process pool; optional avatar decoding invokes ffmpeg (30-second timeout); no third-party network calls, telemetry or stored credentials; parking unserves the profile's adapters and excludes its cron jobs until woken.
 maintainer: hi4c0ck
 title: Agent Parking
 tier: community

@@ -187,3 +187,24 @@ def test_a_catalog_dir_the_caller_names_is_not_stored(tmp_path, monkeypatch):
     parsed.clear()
     catalog.load_catalog(root)
     assert len(parsed) == 3
+
+
+def test_a_named_profiles_process_reads_the_catalog_another_profile_parsed(tmp_path, monkeypatch):
+    """The store holds the checkout's own files, so each profile's first start does not parse them again."""
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+
+    _root, parsed = _shipped_catalog(tmp_path, monkeypatch)
+    _next_process(monkeypatch)
+    catalog.load_catalog()
+    profile = get_hermes_home() / "profiles" / "work"
+    profile.mkdir(parents=True)
+    _next_process(monkeypatch)
+    parsed.clear()
+
+    token = set_hermes_home_override(profile)
+    try:
+        entries = catalog.load_catalog()
+    finally:
+        reset_hermes_home_override(token)
+
+    assert parsed == [] and [e.name for e in entries] == ["alpha", "beta", "gamma"]

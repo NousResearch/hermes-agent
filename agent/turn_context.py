@@ -48,6 +48,7 @@ from agent.model_metadata import (
 from agent.compaction.context_accounting import anchored_context_tokens, bind_image_token_cost, restore_usage_anchor
 from tools.connectors.data_use import record_data_use
 from agent.turn_author import parse_turn_author
+from agent.turn_surface_tools import bind_turn_tools, request_tools
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ def _preflight_request_tokens(
         agent._request_pressure_anchored = reading is not None
         if reading is not None:
             return reading
-    tools = getattr(agent, "tools", None) or None
+    tools = request_tools(agent, getattr(agent, "tools", None)) or None
     try:
         from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
 
@@ -1691,6 +1692,7 @@ def build_turn_context(
     # `/delegation <backend> --now`: after the pin restore, so a fresh agent rebuilds too.
     from agent.delegation_backends import apply_requested_tool_rebuild
     apply_requested_tool_rebuild(agent)
+    bind_turn_tools(agent)
 
     # Bot Mode DM tool — injected ONLY into a bot's canonical "Bot Chat" session (same
     # gate as the protocol section); gate is session-stable, so cache-safe.

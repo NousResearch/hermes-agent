@@ -115,8 +115,11 @@ def _verify_password(password: str, encoded: str) -> bool:
 
 
 # Verified against when the username is unknown so "no such user" and "wrong
-# password" take comparable time.
-_DUMMY_HASH = hash_password("dummy-password-for-constant-time-verify")
+# password" take comparable time: the cost is in the parameters, so any salt and digest do. Not hashed here,
+# because every served profile imports this module, login configured or not.
+_DUMMY_HASH = "$".join(("scrypt", str(_SCRYPT_N), str(_SCRYPT_R), str(_SCRYPT_P),
+                        base64.b64encode(bytes(_SCRYPT_SALT_BYTES)).decode(),
+                        base64.b64encode(bytes(_SCRYPT_DKLEN)).decode()))
 
 
 # ---- Token signing (stateless HMAC-signed blobs) ----

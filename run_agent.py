@@ -121,6 +121,7 @@ from agent.rate_limit_credits import RateLimitCreditsMixin
 from agent.session_persistence import SessionPersistenceMixin
 from agent.compaction.turn.runtime_bridge import CompressionFacadeMixin
 from agent.turn_facade import TurnFacadeMixin
+from agent.turn_surface_tools import TurnSurfaceToolsMixin
 from agent.vision_message_prep import VisionMessagePrepMixin
 from agent.reasoning_params import ReasoningParamsMixin
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
@@ -220,8 +221,11 @@ class AIAgent(
     ClientLifecycleMixin, StreamDeliveryMixin, StatusOutputMixin, ApiRequestHooksMixin, ApiErrorSummaryMixin,
     InterruptControlMixin, TurnExplainersMixin, ActivityTrackingMixin, RateLimitCreditsMixin,
     SessionPersistenceMixin, CompressionFacadeMixin, TurnFacadeMixin, VisionMessagePrepMixin, ReasoningParamsMixin,
+    TurnSurfaceToolsMixin,
 ):
     """AI Agent with tool calling capabilities."""
+
+    _pre_agent_fallback: bool = False
 
     _TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER = (
         "[hermes-agent: tool call arguments were corrupted in this session and "

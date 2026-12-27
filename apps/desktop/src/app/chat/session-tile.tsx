@@ -429,19 +429,26 @@ function TileChat({
     storedSessionId
   })
 
+  // One object for the tile's lifetime: every attach, paste and pick callback is keyed on it, so
+  // a fresh one per render rebuilt them all and redrew the hidden tab's whole chat with them.
+  const actionsScope = useMemo(
+    () => ({
+      add: attachments.add,
+      remove: attachments.remove,
+      target: scope.target,
+      update: attachments.update,
+      updateIfCurrent: attachments.updateIfCurrent
+    }),
+    [attachments, scope.target]
+  )
+
   // The same attach/pick/paste/drop pipeline the primary composer uses,
   // pointed at this tile's chips + session.
   const composer = useComposerActions({
     activeSessionId: runtimeId,
     currentCwd: cwd,
     requestGateway: requestTileGateway,
-    scope: {
-      add: attachments.add,
-      remove: attachments.remove,
-      target: scope.target,
-      update: attachments.update,
-      updateIfCurrent: attachments.updateIfCurrent
-    },
+    scope: actionsScope,
     storedSessionId
   })
 

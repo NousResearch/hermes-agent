@@ -70,7 +70,7 @@ import {
   type SourceMigrationExecutionResult,
   type SourceMigrationGuardResult
 } from './source-migration-guard'
-import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guard'
+import { bundleStampVersion, isStableBundledDesktop, isStableBundledStamp } from './stable-bundle-guard'
 import {
   checkBundledPayloadStateCompat,
   checkPayloadStateCompat,
@@ -210,9 +210,10 @@ function shouldHandoffLinuxSecondary(check: SecondaryBundleHandoffCheck, env: No
     return false
   }
 
-  const ownerBuild = payloadCopyKey((check.readProcessInstallStamp ?? readLinuxProcessInstallStamp)(lockPid))
+  // A Desktop built from source holds the same lock; it has no AppImage to update.
+  const owner = (check.readProcessInstallStamp ?? readLinuxProcessInstallStamp)(lockPid)
 
-  return ownerBuild !== null && ownerBuild !== payloadCopyKey(check.installStamp)
+  return isStableBundledStamp(owner) && payloadCopyKey(owner) !== payloadCopyKey(check.installStamp)
 }
 
 /**

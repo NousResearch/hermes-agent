@@ -3,72 +3,109 @@ import { acceptsPromptSuggestion, offeredPromptSuggestion } from '@hermes/shared
 import { useStore } from '@nanostores/react'
 import { type KeyboardEvent, type RefObject, useMemo } from 'react'
 
+import { isImeComposing } from '@/lib/ime'
 import { dismissSessionPromptSuggestion, sessionPromptSuggestionTrack } from '@/store/prompt-suggestion'
 
 import { liveComposerDraft } from '../composer-utils'
+
+import { predictionTurnReady, usePredictionCycle } from './use-prediction-cycle'
 
 interface UsePromptSuggestionOptions {
   attachmentCount: number
   /** Any prompt, picker, dictation or disabled state that owns the composer right now. */
   blocked: boolean
   busy: boolean
+  composingRef: RefObject<boolean>
   draftRef: RefObject<string>
   editorRef: RefObject<HTMLDivElement | null>
   /** The draft engine's insert: on an empty draft it becomes the text, caret at its end. */
   insertText: (text: string) => void
   /** A completion menu owns Tab and the arrows. */
   menuOpen: boolean
+  paintDraft: (text: string, focus: boolean) => void
   recordUndoPoint: () => void
   sessionId: null | string | undefined
 }
 
 export interface PromptSuggestion {
   accept: () => void
+  cycling: boolean
   /** Overrides for the editor's placeholder attributes while a suggestion is painted. */
   editorProps: { 'aria-placeholder'?: string; 'data-placeholder'?: string; 'data-prompt-suggestion'?: '' }
   text: null | string
-  /** Runs ahead of the editor's own key handler: Tab / Right arrow accept, Esc dismisses; every
-   *  other key, and every key while nothing is painted, reaches `handler` untouched. */
+  /** Tab / Right accept the ghost. Only an untouched multi-choice fill keeps Tab. */
   withKeys: (handler: (event: KeyboardEvent<HTMLDivElement>) => void) => (event: KeyboardEvent<HTMLDivElement>) => void
 }
-
-const plainKey = (event: KeyboardEvent) =>
-  !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.nativeEvent.isComposing
 
 /** The gateway's next-prompt suggestion for this composer's session, painted as its placeholder. */
 export function usePromptSuggestion({
   attachmentCount,
   blocked,
   busy,
+  composingRef,
   draftRef,
   editorRef,
   insertText,
   menuOpen,
+  paintDraft,
   recordUndoPoint,
   sessionId
 }: UsePromptSuggestionOptions): PromptSuggestion {
-  const track = useStore(useMemo(() => sessionPromptSuggestionTrack(sessionId), [sessionId]))
+  const source = useMemo(() => sessionPromptSuggestionTrack(sessionId), [sessionId])
+  const track = useStore(source)
   // Any character hides it, whitespace included: the ghost is for an empty composer only.
   const hasText = useAuiState(s => s.composer.text.length > 0)
-  const text = offeredPromptSuggestion(track, { blocked, busy, hasDraft: hasText || attachmentCount > 0 })
+  const cycle = usePredictionCycle({
+    composingRef,
+    draftRef,
+    editorRef,
+    enabled: !blocked && !busy && !menuOpen && !attachmentCount && predictionTurnReady(track),
+    paintDraft,
+    sessionId,
+    track: source,
+    turnId: track.turnId
+  })
+  const native = offeredPromptSuggestion(track, { blocked, busy, hasDraft: hasText || attachmentCount > 0 })
+  const text = native ?? (hasText ? null : cycle.fallback)
 
   // The store's text lags a fast keystroke by a frame; the live editor is the truth here.
-  const painted = () => Boolean(text) && !liveComposerDraft(editorRef.current, draftRef.current ?? '').trim()
+  const painted = () =>
+    Boolean(text) &&
+    (native ? track === source.get() : cycle.stillOffered()) &&
+    !draftRef.current &&
+    !liveComposerDraft(editorRef.current, '')
 
   const accept = () => {
     if (text && painted()) {
       recordUndoPoint()
       insertText(text)
+      cycle.accept(text)
     }
   }
 
   const consumeKey = (event: KeyboardEvent<HTMLDivElement>): boolean => {
+    if (
+      event.defaultPrevented ||
+      isImeComposing(event) ||
+      composingRef.current ||
+      menuOpen ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    ) {
+      cycle.release()
+      return false
+    }
+    if (cycle.consume(event)) {
+      return true
+    }
     if (!painted()) {
       return false
     }
 
-    if (event.key === 'Escape' && plainKey(event)) {
+    if (event.key === 'Escape' && !event.shiftKey) {
       event.preventDefault()
+      cycle.dismiss()
       dismissSessionPromptSuggestion(sessionId)
 
       return true
@@ -97,5 +134,5 @@ export function usePromptSuggestion({
     ? { 'aria-placeholder': text, 'data-placeholder': text, 'data-prompt-suggestion': '' }
     : {}
 
-  return { accept, editorProps, text, withKeys }
+  return { accept, cycling: cycle.cycling, editorProps, text, withKeys }
 }

@@ -160,9 +160,9 @@ function portalScopeKey(activeQueueSessionKey: string | null | undefined, freshD
   return activeQueueSessionKey ?? freshDraftKey ?? 'new'
 }
 
-/** The history ghost is off with the input, or when the user turns composer autopredict off. */
-function historyGhostDisabled(inputDisabled: boolean, autopredict: boolean): boolean {
-  return inputDisabled || !autopredict
+/** History's native Tab listener runs before React. Don't let a matching prefix steal a cycle. */
+function historyGhostDisabled(inputDisabled: boolean, autopredict: boolean, cycling: boolean): boolean {
+  return inputDisabled || !autopredict || cycling
 }
 
 /** Grid areas for the menu / input / controls row: one row when roomy, input
@@ -1525,10 +1525,12 @@ export const ChatBar = memo(function ChatBar({
       !composerAutopredict
     ].some(Boolean),
     busy,
+    composingRef,
     draftRef,
     editorRef,
     insertText,
     menuOpen: Boolean(trigger),
+    paintDraft: draft.paintDraft,
     recordUndoPoint,
     sessionId
   })
@@ -1649,7 +1651,7 @@ export const ChatBar = memo(function ChatBar({
       />
       <HistoryGhost
         candidates={historySuggest.candidates}
-        disabled={historyGhostDisabled(inputDisabled, composerAutopredict)}
+        disabled={historyGhostDisabled(inputDisabled, composerAutopredict, promptSuggestion.cycling)}
         editorRef={editorRef}
         onBeforeAccept={recordUndoPoint}
         trigger={trigger}

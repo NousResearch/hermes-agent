@@ -818,6 +818,75 @@ For your own key handlers, `OVERLAY_SURFACE_SELECTOR` is the selector the app us
 while a dialog, menu, listbox or popper layer is open, `isEditableTarget` tells a text field from
 other targets, and `isImeComposing` flags a key that belongs to an IME composition.
 
+### Composer predictions — alternatives to the next prompt
+
+Offer **complete drafts**, not suffixes. Desktop paints the native suggestion first when
+available, otherwise the first plugin suggestion. Tab or Right accepts the visible hint.
+With multiple distinct choices, Tab and Shift+Tab then move forward and back, wrapping
+at either end. Escape clears an untouched cycle; Escape on the empty hint dismisses it.
+Editing, moving the caret or leaving the editor ends cycling. A single choice leaves the
+next Tab to normal focus navigation. Publishing does not focus, insert, send or call a model.
+
+A minimal `desktop-plugins/prompt-alternatives/plugin.js`:
+
+```javascript
+import { COMPOSER_AREAS, host, useValue } from '@hermes/plugin-sdk'
+import { useEffect } from 'react'
+import { jsx } from 'react/jsx-runtime'
+
+function Alternatives() {
+  const sessionId = useValue(host.state.focusedSessionId)
+  const owner = useValue(host.state.focusedSessionOwner)
+  const busy = useValue(host.state.busy)
+  const profile = owner?.profile
+  const connectionId = owner?.connectionId
+  useEffect(() => {
+    if (busy || !sessionId || !profile || !connectionId) return
+    const handle = host.composer.beginPredictions({ sessionId, profile, connectionId })
+    if (handle == null) return
+    host.composer.setPredictions(handle, [
+      'Show me an example.', 'What could go wrong?', 'Summarize the trade-offs.'
+    ])
+    return () => { host.composer.clearPredictions(handle) }
+  }, [busy, sessionId, profile, connectionId])
+  return null
+}
+
+export default {
+  id: 'prompt-alternatives',
+  name: 'Prompt alternatives',
+  register(ctx) {
+    if (!host.composer?.beginPredictions) return
+    ctx.register({ id: 'offers', area: COMPOSER_AREAS.bottom, render: () => jsx(Alternatives, {}) })
+  }
+}
+```
+
+Call `beginPredictions(scope)` **before** starting any history lookup or generation.
+It returns an opaque handle or `null`. A new request supersedes pending work, not
+visible choices. Pass that same handle to `setPredictions(handle, suggestions)` when
+ready. It returns `true` for one successful publication, `false` for invalid input or
+an expired handle. Supply 1–8 nonblank strings of at most 16,384 UTF-16 code units
+each. Matching ignores case and repeated whitespace.
+
+Switching away (even briefly), starting another turn, rebinding the runtime or
+turning autopredict off invalidates outstanding work. Never acquire a new handle
+for an old result. `clearPredictions(handle)` cancels a pending publication or
+withdraws its visible batch, returning `false` for stale cleanup. This does not
+abort model requests; cancel them separately if supported.
+
+Only the visible, idle primary composer with autopredict enabled and a resolved owner
+on this connection accepts offers. Use the current runtime or stored session ID, never
+`null` or `'new'`. Tiles and ambiguous owners are not supported. Keep the plugin's
+ordinary buttons available if the host declines the offer or lacks this API.
+
+For an optional row of buttons, `predictionSelection` is a readable store of
+`{ sessionId, text, index, total, native }` (zero-based index) or `null`. On a focused
+button, `predictionNeighbor(handle, text, reverse)` returns the adjacent choice or
+`null` without writing. Only after a user-initiated `setDraft` succeeds on an empty
+editor, call `notePredictionFill(handle, text)` to let that exact fill join the cycle.
+Do not intercept keys on the document or search the composer DOM.
+
 ### Session rows — decorations + the session list API
 
 `SESSION_ROW_AREAS` (`leading`, `trailing`) let a plugin decorate sidebar

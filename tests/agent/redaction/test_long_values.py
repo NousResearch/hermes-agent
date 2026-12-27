@@ -52,3 +52,9 @@ def test_the_shadow_maps_every_kept_character_to_its_place():
         shadow, noise, index = _strip_shadow(text)
         assert (shadow, list(index)) == ("".join(text[k] for k in kept), kept)
         assert [k for k in range(len(text)) if not noise[k]] == kept
+
+
+@pytest.mark.parametrize("value", ["/ab${V", "~/ab${V", "$(/ab${V-"])
+def test_a_secret_with_an_unclosed_reference_is_hidden(value):
+    """It is no path or variable. CPython 3.11.3 took it for one while the whole group was possessive."""
+    assert value not in redact.redact_sensitive_text(f"API_SECRET={value}", force=True)

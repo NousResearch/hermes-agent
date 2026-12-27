@@ -232,8 +232,8 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
                 plugins_dir: Optional[Path] = None) -> list[dict]:
     """Apply each update row the tick may move; one ``{name, status, detail, current, latest}`` per row.
     ``status`` is ``updated`` / ``current`` / ``held`` (left where the user or the running Hermes keeps it)
-    / ``needs_review`` (a widened plugin, new dependencies or a caution scan: never decided on the
-    user's behalf) / ``failed``. A pending review is one line naming the command that walks it, no
+    / ``needs_review`` (a widened plugin, new dependencies, a caution scan, an older version or the
+    user's own git work: never decided on their behalf) / ``failed``. A pending review is one line naming the command that walks it, no
     traceback every tick; other refusals are one line too."""
     from hermes_cli.plugins_auto_update import HELD_WITH_REF, HeldWithRef, held_with_ref
     from hermes_cli.plugins_cmd import PluginOperationError
@@ -245,6 +245,7 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
         if getattr(r, "klass", "") not in ("git", "catalog"):
             continue
         row = {"name": r.name, "detail": "", "current": str(r.current or ""), "latest": str(r.latest or "")}
+        kept = str(getattr(r, "reason", "") or "")  # an older version, or the user's own git work
         held = (HELD_WITH_REF.format(name=r.name) if held_with_ref(checked_installs.get(r.name))
                 else held_for_newer_hermes(r))
         if held:
@@ -252,6 +253,10 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
             # a --ref hold is the user's own choice; a too-new requires_hermes is news they can act on
             outcomes.append({**row, "status": "held" if held_with_ref(checked_installs.get(r.name))
                              else "needs_hermes", "detail": held})
+            continue
+        if kept:
+            log.info("plugin %s not auto-updated: %s", r.name, kept)
+            outcomes.append({**row, "status": "needs_review", "detail": kept})
             continue
         try:
             changed = apply_updates_fn(r.name)
@@ -293,8 +298,9 @@ def _installed_revision(plugins_dir: Optional[Path], name: str) -> str | None:
 
 def _needs_review(exc: Exception) -> bool:
     """A refusal a person resolves by running the update in a terminal (new dependencies to consent to,
-    a scan verdict to read), as opposed to a failure to retry."""
-    return getattr(exc, "failure_class", "") in ("deps_declined", "scan_blocked")
+    a scan verdict to read, an installed copy it would undo), as opposed to a failure to retry."""
+    from hermes_cli.plugins_cmd import InstalledCopyKept
+    return isinstance(exc, InstalledCopyKept) or getattr(exc, "failure_class", "") in ("deps_declined", "scan_blocked")
 
 
 def _short(rev: str) -> str:

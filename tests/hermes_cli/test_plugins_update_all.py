@@ -30,7 +30,7 @@ def fleet(monkeypatch, tmp_path):
     ]
     calls = []
 
-    def fake_update(name, target, console, *, interactive=True):
+    def fake_update(name, target, console, *, interactive=True, named=True):
         calls.append((name, interactive))
         if name == "cat":
             raise TimeoutError("catalog pin refused")  # not a typed refusal: the batch must still go on

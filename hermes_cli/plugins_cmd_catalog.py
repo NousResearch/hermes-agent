@@ -14,6 +14,7 @@ import os
 import shutil
 import stat
 import sys
+import time
 import urllib.parse
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -784,6 +785,8 @@ def repin_catalog_plugin(
     *,
     interactive: bool = False,
     consent_cb=None,
+    surface_gate=None,
+    announce=None,
 ) -> RepinResult:
     """Re-pin a catalog install to the current catalog SHA (never ``git pull``).
 
@@ -803,6 +806,10 @@ def repin_catalog_plugin(
     list, ``requires_hermes``, :func:`stale_catalog_pin`, inactive-to-``model-provider`` activation
     checks, and the separate host-capability grant store. The gate runs on the update transaction's
     own staged clone, so the pin is cloned once (sparse for a monorepo subdirectory).
+    *surface_gate(manifest, tree)* may refuse the pin first (updates that did not name the plugin).
+    *announce(line)* says, before anything changes, that this goes back to an older version or replaces a
+    checkout the user worked in (its ``.git`` is copied to ``plugins-backup`` first); by default those
+    lines join the result's warnings.
     """
     from hermes_cli.plugins_cmd import (
         PluginOperationError,
@@ -845,7 +852,10 @@ def repin_catalog_plugin(
     official_active = entry.tier == "official" and _is_installed_active()
     local, modified = _local_changes(target)
     old_sha8 = str(sidecar.get("sha") or "old")[:8]
-    installed_surface = plugin_surface(_read_manifest(target), target)
+    installed_manifest = _read_manifest(target)
+    installed_surface = plugin_surface(installed_manifest, target)
+    scan_notes: list[str] = []
+    announce = announce or scan_notes.append
 
     # Outside the plugins dir: the discovery scanners recurse into every subdirectory there.
     backup = _plugins_dir().parent / "plugins-backup" / f"{target.name}-{old_sha8}"
@@ -856,15 +866,26 @@ def repin_catalog_plugin(
         # Active official catalog pins are Nous-maintained and reviewed in hermes-agent, so widening
         # skips the prompt while tracked local-file backup still runs; recheck installed activity so
         # a concurrent disable during clone (like disabled or inactive installs) still requires consent.
+        if surface_gate is not None:
+            surface_gate(manifest, tree)
+        older = older_version(installed_manifest.get("version"), manifest.get("version"))
+        if older:
+            announce(f"Moving {catalog_name} back: the catalog's {older}.")
+        work = local_git_work(target, str(sidecar.get("sha") or ""))
+        history = backup.with_name(f"{backup.name}-git-{time.strftime('%Y%m%d-%H%M%S')}")
+        if work:
+            announce(f"{catalog_name}: {work}. The update replaces that checkout; its git history is kept in {history}.")
         if not (official_active and _is_installed_active()):
             delta = surface_delta(installed_surface, plugin_surface(manifest, tree))
             if delta and not (consent_cb is not None and consent_cb(delta)):
                 raise RepinConsentRequired(catalog_name, entry.sha, delta)
         _stash_local_files(target, modified, backup)
+        if work and (target / ".git").is_dir():
+            shutil.copytree(target / ".git", history / ".git", symlinks=True)
 
+    from hermes_cli.plugins_auto_update import local_git_work, older_version
     from hermes_cli.plugins_transaction import update_plugin
 
-    scan_notes: list[str] = []
     update_plugin(
         target,
         catalog_entry=entry,
@@ -914,7 +935,8 @@ def repin_catalog_plugin(
     return RepinResult(entry.sha, True, installed_name, warnings)
 
 
-def cmd_update_catalog(name: str, target: Path, sidecar: dict, console, *, interactive: bool = True) -> bool:
+def cmd_update_catalog(name: str, target: Path, sidecar: dict, console, *, interactive: bool = True,
+                       surface_gate=None) -> bool:
     """Re-pin a catalog install, printing progress; True when the pin moved. Refusals raise
     :class:`RepinConsentRequired` / ``PluginOperationError`` with nothing changed (the caller reports them)."""
     from hermes_cli.plugins_cmd import (
@@ -931,7 +953,9 @@ def cmd_update_catalog(name: str, target: Path, sidecar: dict, console, *, inter
             return False
         return _ask_yes("  Apply this update? [y/N]: ")
 
-    result = repin_catalog_plugin(target, sidecar, interactive=interactive, consent_cb=_confirm_widening)
+    result = repin_catalog_plugin(
+        target, sidecar, interactive=interactive, consent_cb=_confirm_widening, surface_gate=surface_gate,
+        announce=lambda line: console.print(line, style="yellow", markup=False, highlight=False))
     verb = "updated to" if result.changed else "is already at catalog pin"
     console.print(f"[green]✓[/green] Plugin [bold]{result.installed_name}[/bold] {verb} {result.sha[:8]}.")
     for warning in result.warnings:

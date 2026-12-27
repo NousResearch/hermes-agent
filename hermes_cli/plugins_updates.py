@@ -188,6 +188,9 @@ def check_provenanced(
             stale = stale_catalog_pin(prov.path, entry)
             if stale:  # never offer (or auto-apply) a pin that may be older than the install
                 result.update_available, result.reason = None, stale
+            else:  # offered, but only naming the plugin moves it
+                from hermes_cli.plugins_auto_update import kept_reason
+                result.reason = kept_reason(prov.path, row, entry.version)
         return result
     result = check_local_provenance(prov)
     if result.reason or result.needs_fixing:

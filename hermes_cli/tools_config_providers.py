@@ -518,10 +518,19 @@ def _unset_stt_row(config: dict) -> str:
     return "nous" if get_nous_subscription_features(config).features["stt"].managed_by_nous else "local"
 
 
+def _active_stt_provider(config: dict) -> str:
+    provider = cfg_get(config, "stt", "provider")
+    if isinstance(provider, str):
+        normalized = provider.strip().lower()
+        if normalized in ("mimo", "xiaomi-mimo"):
+            return "xiaomi"
+    return provider or _unset_stt_row(config)
+
+
 # Non-managed active checks, evaluated in order; the first marker the row carries decides (see ``_has_marker``).
 _ACTIVE_CHECKS: tuple[tuple[str, Callable[[dict, dict], bool]], ...] = (
     ("tts_provider", lambda p, c: cfg_get(c, "tts", "provider") == p["tts_provider"]),
-    ("stt_provider", lambda p, c: (cfg_get(c, "stt", "provider") or _unset_stt_row(c)) == p["stt_provider"]),
+    ("stt_provider", lambda p, c: _active_stt_provider(c) == p["stt_provider"]),
     ("browser_provider", _browser_provider_active),
     ("web_backend", _web_backend_active),
     ("computer_use_backend", lambda p, c: cfg_get(c, "computer_use", "backend") == p["computer_use_backend"]),
@@ -1007,9 +1016,11 @@ def _prompt_env_vars(env_vars: list, *, reconfigure: bool) -> bool:
     keys without asking and reports False on any skipped key."""
     all_configured = True
     for var in env_vars:
-        if not reconfigure and get_env_value(var["key"]):
-            _print_success(f"  {var['key']}: already configured")
-            continue
+        if not reconfigure:
+            existing_key = next((k for k in [var["key"], *var.get("aliases", ())] if get_env_value(k)), None)
+            if existing_key:
+                _print_success(f"  {existing_key}: already configured")
+                continue
         ok = _prompt_secret(var["key"], var.get("prompt", var["key"]), var.get("url", ""), var.get("default", ""),
                             reconfigure=reconfigure, url_label="Get yours at")
         all_configured = all_configured and ok

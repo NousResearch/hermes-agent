@@ -313,13 +313,22 @@ def _strategy_trimmed_boundary(content: str, pattern: str) -> list[Span]:
 
 
 def _strategy_unicode_normalized(content: str, pattern: str) -> list[Span]:
-    """Strategy 7: exact/line-trimmed match after Unicode->ASCII normalisation of both sides."""
+    """Strategy 7: exact match after Unicode->ASCII normalisation of both sides."""
+    return _match_unicode_normalized(content, pattern, _strategy_exact)
+
+
+def _strategy_unicode_line_trimmed(content: str, pattern: str) -> list[Span]:
+    """Strategy 7, second pass: line-trimmed match after the same normalisation."""
+    return _match_unicode_normalized(content, pattern, _strategy_line_trimmed)
+
+
+def _match_unicode_normalized(content: str, pattern: str,
+                              match: Callable[[str, str], list[Span]]) -> list[Span]:
     norm_pattern = _unicode_normalize(pattern)
     norm_content = _unicode_normalize(content)
     if norm_content == content and norm_pattern == pattern:
         return []
-    norm_matches = (_strategy_exact(norm_content, norm_pattern)
-                    or _strategy_line_trimmed(norm_content, norm_pattern))
+    norm_matches = match(norm_content, norm_pattern)
     if not norm_matches:
         return []
     return _map_positions_norm_to_orig(_build_orig_to_norm_map(content), norm_matches)
@@ -395,6 +404,7 @@ STRATEGIES: list[tuple[str, Callable[[str, str], list[Span]]]] = [
     ("escape_normalized", _strategy_escape_normalized),
     ("trimmed_boundary", _strategy_trimmed_boundary),
     ("unicode_normalized", _strategy_unicode_normalized),
+    ("unicode_normalized", _strategy_unicode_line_trimmed),
     ("whitespace_collapsed", _strategy_whitespace_collapsed),
     ("block_anchor", _strategy_block_anchor),
     ("context_aware", _strategy_context_aware)]
@@ -405,6 +415,21 @@ SIMILARITY_STRATEGIES = frozenset({"block_anchor", "context_aware"})
 _PRECISE_STRATEGIES = [entry for entry in STRATEGIES if entry[0] not in SIMILARITY_STRATEGIES]
 _SIMILARITY_TIER = [entry for entry in STRATEGIES if entry[0] in SIMILARITY_STRATEGIES]
 _WHOLE_LINE_STRATEGIES = [entry for entry in STRATEGIES if entry[0] == "line_trimmed"]
+_LINE_WINDOW_STRATEGIES = frozenset({
+    _strategy_line_trimmed, _strategy_indentation_flexible, _strategy_trimmed_boundary,
+    _strategy_unicode_line_trimmed, _strategy_block_anchor, _strategy_context_aware})
+
+
+def _find_spans(strategy: Callable[[str, str], list[Span]], content: str, old_string: str) -> list[Span]:
+    """``strategy``'s spans, reading a trailing newline of ``old_string`` as its last line's end.
+
+    The line-window strategies split on newlines, so they would read it as one more, blank, line:
+    a file whose last line has no newline never matched, and a copy not followed by a blank line
+    was left out of the ambiguity count. The span takes in the line break the file has there."""
+    if strategy not in _LINE_WINDOW_STRATEGIES or not old_string.endswith("\n"):
+        return strategy(content, old_string)
+    return [(start, min(end + 1, len(content))) for start, end in strategy(content, old_string[:-1])
+            if end < len(content) or not content.endswith("\n")]
 
 
 def boundary_note(strategies: Iterable[Optional[str]], target: str = "old_string's",
@@ -532,8 +557,11 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
                         strategies: list[tuple[str, Callable[[str, str], list[Span]]]],
                         keep_line_endings: KeepEndings = False) -> Optional[tuple]:
     """Apply the first strategy in ``strategies`` that matches; None when none does."""
+    # V4A hunks (explicit kept_lines) are joined rows: there a trailing newline is a real blank row.
+    joined_rows = isinstance(keep_line_endings, list)
     for strategy_name, strategy_fn in strategies:
-        matches = strategy_fn(content, old_string)
+        matches = (strategy_fn(content, old_string) if joined_rows
+                   else _find_spans(strategy_fn, content, old_string))
         if not matches:
             continue
 
@@ -563,6 +591,10 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
                 f"'{strategy_name}' strategy; replace_all only applies to exact "
                 f"matches. Provide the precise text (whitespace included) so an "
                 f"exact/line-trimmed match can be made.")
+        # Line windows can overlap (repeated rows). Splicing both would duplicate text, so take
+        # them left to right like str.replace. Counted above first: overlaps are still ambiguous.
+        taken = 0
+        matches = [(start, taken := end) for start, end in sorted(matches) if start >= taken]
 
         # Non-exact matches came through some normalization, so new_string may
         # carry serialization drift the file doesn't have.
@@ -915,6 +947,12 @@ def _apply_replacements(content: str, matches: list[Span],
         adjusted = new_string
         if old_string is not None:
             region = content[start:end]
+            # A whole-line old_string on an unterminated last line: shape the edit as a whole
+            # line, then leave the file without a final newline, as it was.
+            unterminated = (end == len(content) and old_string.endswith("\n") and not region.endswith("\n")
+                            and not isinstance(keep_line_endings, list))
+            if unterminated:
+                region += "\n"
             if unicode_plan is not None:
                 # Each occurrence may use different typographic characters even
                 # though all normalize to the same old_string.
@@ -923,6 +961,8 @@ def _apply_replacements(content: str, matches: list[Span],
                 region, old_string, adjusted,
                 match_starts_mid_line=_match_starts_mid_line(content, start, end),
             )
+            if unterminated and adjusted.endswith("\n"):
+                adjusted = adjusted[:-1].removesuffix("\r")
         if keep_line_endings is not False:
             # An LF at the start of a nonempty match owns the entire CRLF,
             # even when the replacement joins the two lines or deletes text.

@@ -1,6 +1,6 @@
 name: project-suggest
 repo: https://github.com/tony-simons-aiowa/hermes-project-suggest
-sha: 5d6037c346507917908262057d9058a8359f43cb
+sha: 0014f6aac8d1a851538de458a59ddeafe6feb75c
 title: Project Suggest
 description: 'Offers to save a repeatedly used local chat folder as a Hermes Project: when a later chat reuses a folder you already chatted in, a banner above the Desktop composer offers Save as Project or Not now. Desktop-only, opt-in; user-home folders on macOS, Linux/WSL and Windows; desktop/plugin.js inside the plugin SDK surface; no agent tools, hooks, middleware or env vars.'
 maintainer: tony-simons-aiowa
@@ -9,12 +9,12 @@ category: desktop
 version: "0.3.0"
 requires_hermes: ">=1.1.1"
 docs_url: https://github.com/tony-simons-aiowa/hermes-project-suggest#readme
-image: https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/5d6037c346507917908262057d9058a8359f43cb/docs/banner.png
+image: https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/0014f6aac8d1a851538de458a59ddeafe6feb75c/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/5d6037c346507917908262057d9058a8359f43cb/docs/live-offer.png
-  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/5d6037c346507917908262057d9058a8359f43cb/docs/live-saved.png
-  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/5d6037c346507917908262057d9058a8359f43cb/docs/live-offer-linux.png
-  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/5d6037c346507917908262057d9058a8359f43cb/docs/live-saved-linux.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/0014f6aac8d1a851538de458a59ddeafe6feb75c/docs/live-offer.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/0014f6aac8d1a851538de458a59ddeafe6feb75c/docs/live-saved.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/0014f6aac8d1a851538de458a59ddeafe6feb75c/docs/live-offer-linux.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/0014f6aac8d1a851538de458a59ddeafe6feb75c/docs/live-saved-linux.png
 platforms: [macos, windows, linux]
 capabilities:
   provides_tools: []

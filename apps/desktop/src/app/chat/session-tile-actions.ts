@@ -55,11 +55,11 @@ import {
   applyRewindOptimistic,
   deepCutConfirmRequest,
   durableRowIdsForRebind,
-  planConfirmedEdit,
+  type EditAttempt,
   planConfirmedReload,
+  planEditAfterConfirm,
   planRestore,
   rebindSurvivorRowIds,
-  revalidateEditPlan,
   type RewindInterrupt,
   runRewindSubmit,
   sealAcceptedCorrection,
@@ -799,31 +799,33 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   )
 
   const runEdit = useCallback(
-    async (edited: AppendMessage, answeredFor?: ChatMessage[]): Promise<void> => {
+    async (edited: AppendMessage, answeredFor?: ChatMessage[], attempt?: EditAttempt): Promise<void> => {
       const planning = readMessages()
       const runtimeAtPlan = runtimeIdRef.current
       const confirmDeep = () => confirm(deepCutConfirmRequest(t.assistant.thread))
-      const forceDeep = answeredFor !== undefined && answeredFor === planning
-      const planned = await planConfirmedEdit(planning, edited, forceDeep ? async () => true : confirmDeep)
-      const forced = planned && forceDeep ? { ...planned, confirmDeepTruncate: true } : planned
+      const planned = await planEditAfterConfirm({
+        answeredFor,
+        attempt,
+        confirmDeep,
+        current: readMessages,
+        edited,
+        planning,
+        requestGateway: requestSessionGateway,
+        sessionId: runtimeAtPlan,
+        storedSessionId: storedIdRef.current,
+        stillOwned: () => runtimeIdRef.current === runtimeAtPlan
+      })
 
-      // A confirm is a wait of user length: an answer given after a runtime rebind is not for this one.
-      if (!forced || runtimeIdRef.current !== runtimeAtPlan) {
-        return
-      }
-
-      // Same re-aim as the primary edit: a stream may have grown the transcript during the confirm.
-      const messages = forced.confirmDeepTruncate ? readMessages() : planning
-      const plan = messages === planning ? forced : revalidateEditPlan(forced, planning, messages, edited)
-
-      if (!plan) {
-        // The edited turn moved while the confirm was open: nothing was sent.
+      if (planned === 'moved') {
         notify({ kind: 'warning', message: copy.editFailed })
+      }
 
+      if (!planned || planned === 'moved' || runtimeIdRef.current !== runtimeAtPlan) {
         return
       }
 
-      const sessionId = runtimeIdRef.current
+      const { messages, plan } = planned
+      const sessionId = runtimeAtPlan
 
       clearSessionTodos(sessionId)
       resetSessionBackground(sessionId)
@@ -866,16 +868,19 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         } else if ((await confirmDeep()) && runtimeIdRef.current === sessionId) {
           // Re-run from the top: the session is re-read and re-validated after this wait. The answer
           // belongs to this runtime: a rebind during the dialog drops it.
-          await runEditRef.current(edited, planning)
+          await runEditRef.current(edited, planning, attempt)
         }
       }
     },
-    [applySurvivorRowIds, copy.editFailed, readMessages, readState, submitRewind, t, update]
+    [applySurvivorRowIds, copy.editFailed, readMessages, readState, requestSessionGateway, submitRewind, t, update]
   )
 
   const runEditRef = useRef(runEdit)
   runEditRef.current = runEdit
-  const editMessage = useCallback((edited: AppendMessage) => runEdit(edited), [runEdit])
+  const editMessage = useCallback(
+    (edited: AppendMessage, attempt?: EditAttempt) => runEdit(edited, undefined, attempt),
+    [runEdit]
+  )
 
   // Branch-visibility sync (assistant-ui hides non-active branches).
   const handleThreadMessagesChange = useCallback(

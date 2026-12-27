@@ -5,6 +5,7 @@ import { hermesApi } from '@/api/client'
 import { type ChatMessage, finalizeInterruptedMessages, textPart, toChatMessages } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
+import { $connectionWires, recordConnectionWire } from '@/store/connection-wire'
 import { $connection } from '@/store/session'
 
 import {
@@ -16,6 +17,7 @@ import {
   planConfirmedEdit,
   planConfirmedReload,
   planEdit,
+  planEditAfterConfirm,
   planReload,
   planRestore,
   rebindSurvivorRowIds,
@@ -996,6 +998,49 @@ describe('edit and server-refusal confirms (#133716 review)', () => {
 
   const editOf = (sourceId: string) =>
     ({ role: 'user', sourceId, parentId: null, content: [{ type: 'text', text: 'edited' }] }) as never
+
+  it('binds a live attachment edit by its send, not an older identical caption', async () => {
+    const previous = $connectionWires.get()
+    const planning = [row('user-new', 'user', 'same', { attachmentRefs: ['@file:notes.txt'], submissionId: 'new' })]
+    const old = { display_metadata: { submission_id: 'old' }, role: 'user', row_id: 11, text: 'same' }
+    const target = {
+      display_metadata: { submission_id: 'new' },
+      role: 'user',
+      row_id: 15,
+      text: 'same\n\n--- Attached Context ---\nfile contents'
+    }
+    const restore = vi.fn()
+    const lookup = (messages: unknown[], current = () => planning) =>
+      planEditAfterConfirm({
+        attempt: { current: () => true, restore },
+        confirmDeep: async () => false,
+        current,
+        edited: editOf('user-new'),
+        planning,
+        requestGateway: vi.fn().mockResolvedValue({ messages }),
+        sessionId: 'sid',
+        stillOwned: () => true
+      })
+
+    try {
+      recordConnectionWire($connection.get(), 'canonical')
+      const resolved = await lookup([old, target])
+      expect(resolved).toMatchObject({ plan: { truncateRowId: 15, submissionId: expect.any(String) } })
+      expect(resolved).not.toMatchObject({ plan: { submissionId: 'new' } })
+      expect(restore).not.toHaveBeenCalled()
+
+      expect(await lookup([old])).toBe('moved')
+      expect(restore).toHaveBeenCalledExactlyOnceWith('new')
+      expect(await lookup([{ ...target, archived: true }])).toBe('moved')
+      expect(await lookup([{ ...target, row_id: 0 }])).toBe('moved')
+      expect(await lookup([target, old])).toBe('moved')
+      expect(await lookup([target, { ...target, row_id: 17 }])).toBe('moved')
+      expect(await lookup([{ ...target, display_metadata: { submission_ids: ['new', 'other'] } }])).toBe('moved')
+      expect(await lookup([target], () => [...planning, row('later', 'user', 'later')])).toBe('moved')
+    } finally {
+      $connectionWires.set(previous)
+    }
+  })
 
   it('asks before an edit that archives later user turns; a tail edit sends no deep confirm', async () => {
     let asked = 0

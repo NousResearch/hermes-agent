@@ -23,6 +23,7 @@ import {
   chatMessageText,
   finalizeInterruptedMessages,
   hasUnresolvedToolCall,
+  storedSubmissionIds,
   textPart
 } from '@/lib/chat-messages'
 import { readDesktopFileDataUrl, readDesktopFileDataUrlLocalFirst } from '@/lib/desktop-fs'
@@ -210,6 +211,8 @@ export function truncateSubmitParams(
 }
 
 interface DurableHistoryMessage {
+  archived?: boolean
+  display_metadata?: Parameters<typeof storedSubmissionIds>[0]
   display_kind?: string
   role?: string
   row_id?: unknown
@@ -1067,6 +1070,11 @@ export function planRestore(messages: ChatMessage[], messageId: string, target?:
 // Edit (revert + resubmit with new text)
 // ---------------------------------------------------------------------------
 
+export interface EditAttempt {
+  current: (submissionId?: string) => boolean
+  restore: (submissionId: string) => void
+}
+
 export interface EditPlan {
   /** The edited turn's `@file:` / `@image:` refs: an edit changes the text, not the attachments. */
   attachmentRefs?: string[]
@@ -1172,20 +1180,55 @@ export function revalidateEditPlan<P extends EditPlan>(
   return { ...plan, ...fresh, confirmDeepTruncate: (plan as P & { confirmDeepTruncate?: boolean }).confirmDeepTruncate }
 }
 
+// Admission precedes persistence. A live prompt has its original submission id even when
+// an attachment changed the stored text. A missing or shared row is not a text fallback.
+async function editRowForSend(request: RequestGateway, sessionId: string, id: string, deep: boolean) {
+  try {
+    const history = await request<{ messages: DurableHistoryMessage[] }>('session.history', { session_id: sessionId })
+    const users = history.messages.filter(m => m.role === 'user')
+    const matches = users.filter(m => storedSubmissionIds(m.display_metadata).includes(id))
+    const row = matches[0]
+
+    if (matches.length !== 1 || row.display_kind || row.archived) {
+      return undefined
+    }
+
+    // A single stored row can represent a whole batch. Editing one send must not drop its siblings.
+    if (storedSubmissionIds(row.display_metadata).length !== 1) {
+      return undefined
+    }
+
+    // An unconfirmed edit must not archive a later turn missing from the live view.
+    if (!deep && users.at(-1) !== row) {
+      return undefined
+    }
+
+    const value = row.row_id
+
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Edit's plan step around the deep-cut confirm. Returns the plan and the transcript it is aimed at,
  * null when there is nothing to send (declined, nothing changed, or the confirm was answered after
- * the session switched away), or 'moved' when the edited turn moved during the confirm.
+ * the session switched away), or 'moved' when we can no longer verify the clicked turn.
  * *answeredFor* is the transcript an earlier answer already covers (a 4033 re-run, or a stale-target
  * retry whose refresh kept the same later turns): the deep cut is forced only while *planning* is
  * still exactly that transcript.
  */
 export async function planEditAfterConfirm(opts: {
   answeredFor?: ChatMessage[]
+  attempt?: EditAttempt
   confirmDeep: () => Promise<boolean>
   current: () => ChatMessage[]
   edited: AppendMessage
   planning: ChatMessage[]
+  requestGateway: RequestGateway
+  sessionId: string
+  storedSessionId?: null | string
   stillOwned: () => boolean
 }): Promise<'moved' | null | { messages: ChatMessage[]; plan: EditPlan & { confirmDeepTruncate: boolean } }> {
   const { answeredFor, confirmDeep, current, edited, planning, stillOwned } = opts
@@ -1193,7 +1236,7 @@ export async function planEditAfterConfirm(opts: {
   const planned = await planConfirmedEdit(planning, edited, forceDeep ? async () => true : confirmDeep)
   const forced = planned && forceDeep ? { ...planned, confirmDeepTruncate: true } : planned
 
-  if (!forced || !stillOwned()) {
+  if (!forced || !stillOwned() || (opts.attempt && !opts.attempt.current())) {
     return null
   }
 
@@ -1202,7 +1245,38 @@ export async function planEditAfterConfirm(opts: {
   const messages = forced.confirmDeepTruncate ? current() : planning
   const plan = messages === planning ? forced : revalidateEditPlan(forced, planning, messages, edited)
 
-  return plan ? { messages, plan } : 'moved'
+  if (!plan) {
+    return 'moved'
+  }
+
+  // Use the clicked send, not the fresh id planEdit minted for its replacement.
+  const original = planning[forced.sourceIndex].submissionId
+
+  if (
+    !original ||
+    plan.isFailedTurn ||
+    plan.truncateRowId !== undefined ||
+    !isSyntheticRendererId(plan.truncateMessageId) ||
+    !serverOwnsComposerQueue(opts.storedSessionId ?? opts.sessionId)
+  ) {
+    return { messages, plan }
+  }
+
+  const row = await editRowForSend(opts.requestGateway, opts.sessionId, original, plan.confirmDeepTruncate)
+
+  if (!stillOwned() || (opts.attempt && !opts.attempt.current(original))) {
+    return null
+  }
+
+  const latest = current()
+  const checked = latest === messages ? plan : revalidateEditPlan(plan, messages, latest, edited)
+
+  if (!row || !checked || latest[checked.sourceIndex].submissionId !== original) {
+    opts.attempt?.restore(original)
+    return 'moved'
+  }
+
+  return { messages: latest, plan: { ...checked, truncateRowId: row } }
 }
 
 /**

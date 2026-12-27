@@ -71,6 +71,7 @@ import {
   applyRewindOptimistic,
   deepCutConfirmRequest,
   durableRowIdsForRebind,
+  type EditAttempt,
   type EditPlan,
   finalizeStoppedMessages,
   planConfirmedReload,
@@ -1529,6 +1530,9 @@ export function usePromptActions({
           confirmDeep: () => confirm(deepCutConfirmRequest(t.assistant.thread)),
           current: () => currentMessages(sessionId),
           edited,
+          requestGateway,
+          sessionId,
+          storedSessionId: storedId,
           planning: refreshed,
           stillOwned: () => activeSessionIdRef.current === sessionId
         })
@@ -1583,6 +1587,7 @@ export function usePromptActions({
       activeSessionIdRef,
       applySurvivorRowIds,
       copy.editFailed,
+      requestGateway,
       resumeStoredSession,
       rollBackEdit,
       selectedStoredSessionIdRef,
@@ -1592,7 +1597,7 @@ export function usePromptActions({
   )
 
   const runEdit = useCallback(
-    async (edited: AppendMessage, answeredFor?: ChatMessage[]): Promise<void> => {
+    async (edited: AppendMessage, answeredFor?: ChatMessage[], attempt?: EditAttempt): Promise<void> => {
       // Ref, not the closure-captured prop — an edit rewinds and resubmits, so
       // a stale target rewrites the wrong session's history.
       const sessionId = activeSessionIdRef.current
@@ -1608,15 +1613,19 @@ export function usePromptActions({
 
       const planned = await planEditAfterConfirm({
         answeredFor,
+        attempt,
         confirmDeep,
         current: () => currentMessages(sessionId),
         edited,
+        requestGateway,
+        sessionId,
+        storedSessionId: selectedStoredSessionIdRef.current,
         planning,
         stillOwned: () => activeSessionIdRef.current === sessionId
       })
 
       if (planned === 'moved') {
-        // The edited turn moved while the confirm was open: nothing was sent.
+        // No edit was sent: the target moved or its row could not be verified.
         notify({ kind: 'warning', message: copy.editFailed })
       }
 
@@ -1695,7 +1704,7 @@ export function usePromptActions({
           // Re-run from the top: the session is re-read and re-validated after this wait. The answer
           // belongs to this session (a switch during the dialog drops it) and to *planning*: after a
           // refresh the transcript differs, so the re-run asks once more.
-          await runEditRef.current(edited, planning)
+          await runEditRef.current(edited, planning, attempt)
         }
       }
     },
@@ -1705,6 +1714,7 @@ export function usePromptActions({
       busyRef,
       copy.editFailed,
       copy.editTurnUnavailable,
+      requestGateway,
       resumeStoredSession,
       selectedStoredSessionIdRef,
       retryStaleEdit,
@@ -1717,7 +1727,10 @@ export function usePromptActions({
 
   const runEditRef = useRef(runEdit)
   runEditRef.current = runEdit
-  const editMessage = useCallback((edited: AppendMessage) => runEdit(edited), [runEdit])
+  const editMessage = useCallback(
+    (edited: AppendMessage, attempt?: EditAttempt) => runEdit(edited, undefined, attempt),
+    [runEdit]
+  )
 
   const handleThreadMessagesChange = useCallback(
     (nextMessages: readonly ThreadMessage[]) => {

@@ -1053,10 +1053,16 @@ class MCPServerTask:
         except Exception as exc:
             if isinstance(exc, asyncio.TimeoutError) or self._credentials_rejection_recorded():
                 raise
-            # discover() already retries at a mutual version. A -32022 reply means the peer
-            # understands discovery; a legacy handshake would mask its version rejection.
-            if _jsonrpc_matches(_unwrap_exception_group(exc), (-32022,), ()):
-                raise
+            # discover() already retried any shared modern version. Only initialize if
+            # the peer offers a version the SDK can negotiate through a legacy handshake.
+            root = _unwrap_exception_group(exc)
+            if _jsonrpc_matches(root, (-32022,), ()):
+                from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS  # health: allow PLC0415 -- keep the optional SDK lazy
+
+                data = getattr(getattr(root, "error", None), "data", None)
+                supported = data.get("supported") if isinstance(data, dict) else None
+                if not isinstance(supported, list) or not any(v in supported for v in HANDSHAKE_PROTOCOL_VERSIONS):
+                    raise
             logger.info("MCP server '%s': server/discover rejected (%s) under protocol=%s — falling back to legacy initialize", self.name, exc, mode)
             try:
                 return await call("initialize")

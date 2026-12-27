@@ -4682,6 +4682,8 @@ export const zhOverrides = {
     popOut: '弹出',
     linkHint: '⌘/Ctrl+点击在预览面板打开',
     sourceLineTitle: '点击选择 · shift 点击扩展 · 拖到输入框',
+    wrap: '换行',
+    wrapLongLines: '长行自动换行',
     source: '源码',
     renderedPreview: '预览',
     diff: '差异',

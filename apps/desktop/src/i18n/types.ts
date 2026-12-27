@@ -4150,6 +4150,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     popOut: string
     linkHint: string
     sourceLineTitle: string
+    wrap: string
+    wrapLongLines: string
     source: string
     renderedPreview: string
     diff: string

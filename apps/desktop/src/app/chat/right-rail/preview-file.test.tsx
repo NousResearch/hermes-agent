@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setAlwaysExternalLinks } from '@/store/external-links'
 import { $previewTabs } from '@/store/preview'
 
 import { MarkdownPreview } from './preview-file'
+import { $previewWrapLongLines } from './preview-wrap-pref'
 
 // Behavior tests for the .md file preview renderer: input markdown goes
 // through normalizeFilePreviewMath -> Streamdown (+ KaTeX math plugin) and must
@@ -115,5 +116,28 @@ describe('MarkdownPreview', () => {
 
     expect(container.querySelector('a[href^="javascript:"]')).toBeNull()
     expect($previewTabs.get()).toEqual([])
+  })
+})
+
+// The "Wrap" header toggle (preview-wrap-pref) drives a class on the markdown
+// container: prose always breaks unbreakable tokens (styles.css), and with the
+// pref on the container also soft-wraps fenced code instead of scrolling it.
+describe('MarkdownPreview wrap pref', () => {
+  afterEach(() => {
+    cleanup()
+    $previewWrapLongLines.set(false)
+  })
+
+  it('adds preview-wrap-lines only while the pref is on', () => {
+    $previewWrapLongLines.set(false)
+    const { container } = render(<MarkdownPreview text="hello" />)
+
+    const md = () => container.querySelector('[data-preview-markdown]')
+    expect(md()?.classList.contains('preview-wrap-lines')).toBe(false)
+
+    act(() => {
+      $previewWrapLongLines.set(true)
+    })
+    expect(md()?.classList.contains('preview-wrap-lines')).toBe(true)
   })
 })

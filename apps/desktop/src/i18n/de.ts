@@ -5280,6 +5280,8 @@ export const deOverrides = {
     popOut: 'Abdocken',
     linkHint: '⌘/Strg-Klick für das Vorschau-Fenster',
     sourceLineTitle: 'Zum Auswählen klicken · zum Erweitern Umschalt-Klick · zum Composer ziehen',
+    wrap: 'Umbruch',
+    wrapLongLines: 'Lange Zeilen umbrechen',
     source: 'QUELLE',
     renderedPreview: 'VORSCHAU',
     diff: 'DIFF',

@@ -5289,6 +5289,8 @@ export const frOverrides = {
     popOut: 'Détacher',
     linkHint: "⌘/Ctrl-clic pour le panneau d'aperçu",
     sourceLineTitle: 'Clic pour sélectionner · shift-clic pour étendre · glisser vers le compositeur',
+    wrap: 'Ajuster',
+    wrapLongLines: 'Ajuster les lignes longues',
     source: 'SOURCE',
     renderedPreview: 'APERÇU',
     diff: 'DIFF',

@@ -3947,6 +3947,8 @@ export const ruOverrides = {
     openInBrowser: 'Открыть в браузере',
     linkHint: '⌘/Ctrl-клик — панель предпросмотра',
     sourceLineTitle: 'Клик — выбрать · Shift-клик — расширить · перетащите в композер',
+    wrap: 'Перенос',
+    wrapLongLines: 'Переносить длинные строки',
     source: 'ИСТОЧНИК',
     renderedPreview: 'ПРЕДПРОСМОТР',
     diff: 'DIFF',

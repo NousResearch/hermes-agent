@@ -4777,6 +4777,8 @@ export const en: Translations = {
     popOut: 'Pop out',
     linkHint: '⌘/Ctrl-click for preview pane',
     sourceLineTitle: 'Click to select · shift-click to extend · drag to composer',
+    wrap: 'Wrap',
+    wrapLongLines: 'Wrap long lines',
     source: 'SOURCE',
     renderedPreview: 'PREVIEW',
     diff: 'DIFF',

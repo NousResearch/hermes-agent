@@ -3738,6 +3738,8 @@ export const jaOverrides = {
     popOut: 'ポップアウト',
     linkHint: '⌘/Ctrl+クリックでプレビューペイン',
     sourceLineTitle: 'クリックして選択 · Shift クリックで拡張 · コンポーザーにドラッグ',
+    wrap: '折り返し',
+    wrapLongLines: '長い行を折り返す',
     source: 'ソース',
     renderedPreview: 'プレビュー',
     diff: '差分',

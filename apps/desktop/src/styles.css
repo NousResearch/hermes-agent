@@ -2592,6 +2592,12 @@ body.guest-pointer-lock :is(webview, iframe) {
   overflow-wrap: anywhere;
 }
 
+/* "Wrap" toggle: soft-wrap fenced code in the rendered preview instead of
+   scrolling it inside its box. */
+.preview-markdown.preview-wrap-lines pre {
+  white-space: pre-wrap;
+}
+
 /* Highlighted surfaces in the inline file diff + source preview: strip the theme's
    own background/margins, and lay each `.line` on its own grid row so the
    inter-line `\n` text nodes can't double-space full-width rows. Empty lines

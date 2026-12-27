@@ -14,6 +14,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import SPILL_CAP_NOTICE
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.clean_truncation import capped_spill, truncate_middle
@@ -203,9 +204,9 @@ def _redact_spill_file(path, total_chars, hide, after="") -> tuple[list[tuple[st
     try:
         from utils.spill_safety import write_text_exclusive
         whole = Path(path).read_text(encoding="utf-8-sig", errors="replace")
-        raw_spill = strip_ansi(capped_spill(whole, after, SPILL_CAP_NOTICE, hide))
-        redacted = hide(raw_spill)
-        clean = redacted == raw_spill and not after and len(whole) >= (total_chars or 0)
+        raw_spill = capped_spill(whole, after, SPILL_CAP_NOTICE, hide)
+        redacted = hide(strip_codes(raw_spill, hide))
+        clean = redacted == strip_ansi(raw_spill) and not after and len(whole) >= (total_chars or 0)
         # lstat-checked unlink + exclusive create: the redacted copy can't
         # be diverted through a symlink planted since the collector's write.
         write_text_exclusive(Path(path), redacted, private=True, overwrite=True, errors="replace")
@@ -275,7 +276,7 @@ def finalize_foreground_result(
     # Strip ANSI so the model never copies escapes into file writes, then
     # redact secrets; redact_terminal_output is command-aware (env-dump
     # commands get the KEY=value pass, source/config dumps skip it).
-    output = strip_ansi(output)
+    output = strip_codes(output, hide)
     # For source/config dumps (MAX_TOKENS=100, "apiKey": "x" fixtures, postgresql:// f-string templates) the
     # ENV/JSON/template passes are skipped to avoid false positives (code_file=True). But for env-dump
     # commands (env/printenv/set/export/declare) the output IS a KEY=value credential dump, so

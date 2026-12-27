@@ -161,10 +161,7 @@ export function replaceAppImage(
   const record = readRecord(userDataDir)
   const { wayBack, id, replacedBy, connected } = record
   const [oldId, runningId] = [fileId(old) ?? '', fileId(running) ?? '']
-  // Going back to a kept version and installing it again: it works already, and the record follows the file.
-  const isKept = wayBack !== null && id === runningId && record.replaced.some(kept => kept.id === runningId)
-  const again = isKept && connected[runningId]
-  const result = swap(!again && mustKeep(record, oldId, build))
+  const result = swap(mustKeep(record, oldId, build))
 
   // The swap can have copied either file. The new one counts as not connected from here on, so that a version
   // that crashes before it gets any further does too.
@@ -180,15 +177,16 @@ export function replaceAppImage(
   if (result.previous === undefined) {
     // There was nothing to replace, so whoever set the earlier ones aside still cleans them up.
     writeRecord(userDataDir, { ...record, connected: next })
-  } else if (again) {
-    const active = result.activeAppImage
-    writeRecord(userDataDir, { wayBack: active, id: fileId(active), replacedBy: null, replaced: [], connected: next })
   } else if (result.previous) {
     const replaced = [...(replacedBy === build ? record.replaced : []), { file: result.previous, id: previousId }]
     writeRecord(userDataDir, { wayBack: result.previous, id: previousId, replacedBy: build, replaced, connected: next })
   } else {
     // Removing the version it replaced makes this build the one that cleans up the earlier ones.
-    writeRecord(userDataDir, { ...record, replacedBy: replacedBy && build, connected: next })
+    const cleaner = replacedBy && build
+    const active = result.activeAppImage
+    // The way back can be the running file, installed again: follow it to where it is now.
+    const now = wayBack && id === runningId ? { wayBack: active, id: fileId(active) } : { wayBack, id }
+    writeRecord(userDataDir, { ...record, ...now, replacedBy: cleaner, connected: next })
   }
 
   return result

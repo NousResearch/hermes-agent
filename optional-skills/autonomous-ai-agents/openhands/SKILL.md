@@ -55,6 +55,12 @@ For Claude-native, prefer `claude-code`. For OpenAI-native, prefer `codex`. For 
 
 Always invoke through the `terminal` tool. Always pass `--headless --json --override-with-envs --exit-without-confirmation` for automation.
 
+**Headless runs approve every action, shell commands included, and that cannot be turned off.** Run every
+example below, the verification one included, inside a container or VM that holds only the project and the
+keys the task needs. Run it straight on the user's machine only when they have accepted that OpenHands can
+then reach whatever their account can. A git worktree isolates file edits only; it is not a filesystem,
+network or credential sandbox.
+
 ### One-shot task
 
 ```

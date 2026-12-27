@@ -103,9 +103,16 @@ roots with repeatable `--add-dir`.
 Background it and get notified on completion, the same as the `codex` skill:
 
 ```
-terminal(command="agy -p 'Implement the change described in TASK.md and run the tests' --dangerously-skip-permissions", workdir="/path/to/repo", background=true, notify_on_complete=true)
+terminal(command="agy -p 'Implement the change described in TASK.md' --mode accept-edits", workdir="/path/to/repo", background=true, notify_on_complete=true)
 # then: process(action="poll"/"log"/"wait", session_id=<id>)
 ```
+
+`--mode accept-edits` lets `agy` edit files and refuses shell commands it would have to ask about, so
+read the diff and run the tests yourself afterwards.
+
+`--dangerously-skip-permissions` approves every permission request for the whole run, shell included. Use it
+only when the user asked for it and the whole `agy` process runs in a container or VM. A git worktree
+isolates file edits only; it is not a filesystem, network or credential sandbox.
 
 ### Interactive multi-turn (PTY + tmux)
 
@@ -166,7 +173,8 @@ another agent's plan or diff.
 - `--add-dir`
 - `--continue` / `-c`
 - `--conversation`
-- `--dangerously-skip-permissions`
+- `--dangerously-skip-permissions` (container or VM only, see "Long / bounded runs")
+- `--mode` (`accept-edits`, `auto`, `plan`)
 - `--print` / `-p`
 - `--print-timeout`
 - `--prompt`

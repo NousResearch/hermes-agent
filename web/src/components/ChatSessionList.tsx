@@ -114,7 +114,7 @@ export function ChatSessionList({
           setError(err instanceof Error && err.message ? err.message : "failed to load sessions");
         }
       } finally {
-        if (foreground && !signal.aborted) setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     }]);
   }, [isActive, scopeKey, reloadNonce]);

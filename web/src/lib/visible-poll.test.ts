@@ -64,3 +64,20 @@ it("reads once in a tab opened in the background, so it is filled in when first 
   expect(poll).toHaveBeenCalledTimes(1);
   stop();
 });
+
+it("gives up a read that never ends, drops its late answer, and keeps polling", async () => {
+  const signals: AbortSignal[] = [];
+  const poll = vi.fn((signal: AbortSignal) => {
+    signals.push(signal);
+    return signals.length === 1 ? new Promise<void>(() => undefined) : Promise.resolve();
+  });
+  const stop = pollWhileVisible(5_000, [poll]);
+  show("hidden");
+  show("visible");
+  await vi.advanceTimersByTimeAsync(59_000);
+  expect(poll).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(signals[0]!.aborted).toBe(true);
+  expect(poll.mock.calls.length).toBeGreaterThan(2);
+  stop();
+});

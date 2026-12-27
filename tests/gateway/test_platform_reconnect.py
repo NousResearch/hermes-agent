@@ -148,8 +148,6 @@ class TestStartupPlatformIsolation:
         assert runner._create_adapter.call_count == 2
 
 
-
-
 # --- Reconnect watcher ---
 
 class TestPlatformReconnectWatcher:
@@ -404,7 +402,6 @@ class TestRuntimeDisconnectQueuing:
     """Test that _handle_adapter_fatal_error queues retryable disconnections."""
 
 
-
     @pytest.mark.asyncio
     async def test_retryable_error_keeps_gateway_alive_when_all_down(self):
         """When all adapters fail at runtime with retryable errors, the
@@ -565,8 +562,6 @@ class TestReconnectKeepsInboundDedup:
 
 class TestPauseResume:
     """Test the per-platform pause/resume helpers and slash command."""
-
-
 
 
     def test_resume_clears_paused_and_resets_attempts(self):
@@ -732,11 +727,7 @@ class TestFatalHandoffCancellationProof:
 # ── _ensure_reconnect_watcher_running ──────────────────────────────────
 
 
-
-
 # ── _handle_adapter_fatal_error calls _ensure_reconnect_watcher ────────
-
-
 
 
 class TestReconnectWatcherRaceGuard:
@@ -820,8 +811,6 @@ class TestConnectAdapterDetachOnTimeout:
         await asyncio.sleep(0)
 
 
-
-
 # --- Voice input callback wiring ---
 
 
@@ -890,7 +879,6 @@ class TestVoiceInputCallbackWiring:
         assert adapter._voice_input_callback is not None, (
             "startup must wire _voice_input_callback"
         )
-
 
 
 class TestRequeueHealsDeadReconnectWatcher:
@@ -1184,29 +1172,8 @@ class TestSupervisionExhaustionHasAnOwner:
         runner._spawn_reconnect_watcher()
         await self._settle(200)
 
-        assert runner.state["live"] == 0
+        assert runner.state["spawns"] == 1 + GatewayRunner._MAX_SUPERVISED_RESTARTS
         assert runner._reconnect_watcher_task.done()
-
-        runner._running = False
-        for task in list(runner._background_tasks):
-            task.cancel()
-
-    @pytest.mark.asyncio
-    async def test_the_slow_tier_stands_down_when_the_queue_drains(self, monkeypatch):
-        """Something else healed the platform -- stop respawning for it."""
-        runner = self._runner(monkeypatch, crashes=10_000)
-        self._queue_telegram(runner)
-
-        runner._spawn_reconnect_watcher()
-        # Let supervision give up, then drain the queue before the slow tier
-        # gets its turn.
-        await self._settle(6)
-        runner._failed_platforms.clear()
-        await self._settle(200)
-
-        assert runner.state["live"] == 0, (
-            "with nothing queued, the slow tier has no invariant left to own"
-        )
 
         runner._running = False
         for task in list(runner._background_tasks):

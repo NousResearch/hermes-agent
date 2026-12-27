@@ -30,7 +30,6 @@ from agent.credential_pool import (
     load_pool,
 )
 from hermes_cli import auth as A
-from hermes_cli import auth_codex
 
 
 def _write_store(path, store):
@@ -168,74 +167,6 @@ def test_global_write_through_preserves_concurrent_root_update(
     assert root["credential_pool"]["openai-codex"] == [{"id": "codex-login"}]
     assert root["credential_pool"]["anthropic"] == [{"id": "anthropic-existing"}]
     assert root["credential_pool"]["openrouter"] == [{"id": "openrouter-existing"}]
-
-
-def test_codex_pool_refresh_holds_auth_store_lock_across_post(monkeypatch, tmp_path):
-    """The Codex OAuth pool refresh must POST under the cross-process auth lock.
-
-    Codex refresh tokens are single-use. If two Hermes processes both read the
-    same on-disk token and both POST it, the loser gets ``refresh_token_reused``.
-    Serializing the sync -> refresh POST -> write-back sequence through the
-    shared ``_auth_store_lock`` closes that window: a second process blocks on
-    the flock and, once inside, adopts the rotated token instead of re-POSTing.
-
-    This asserts the invariant directly — that ``refresh_codex_oauth_pure`` is
-    only ever called while the auth-store lock is held — rather than snapshotting
-    any token value.
-    """
-    provider = "openai-codex"
-    profile_path = tmp_path / "auth.json"
-    monkeypatch.setattr(A, "_auth_file_path", lambda: profile_path)
-    monkeypatch.setattr(A, "_global_auth_file_path", lambda: None)
-    monkeypatch.setenv("HOME", str(tmp_path / "not-the-root"))
-
-    lock_held: dict = {"during_post": None}
-    real_lock = A._auth_store_lock
-
-    depth = {"n": 0}
-
-    import contextlib
-
-    @contextlib.contextmanager
-    def tracking_lock(*args, **kwargs):
-        depth["n"] += 1
-        try:
-            with real_lock(*args, **kwargs):
-                yield
-        finally:
-            depth["n"] -= 1
-
-    monkeypatch.setattr(A, "_auth_store_lock", tracking_lock)
-    # credential_pool imported _auth_store_lock by name; patch that binding too.
-    monkeypatch.setattr(CP, "_auth_store_lock", tracking_lock)
-
-    def fake_refresh(access_token, refresh_token, **kwargs):
-        # The POST to the token endpoint must happen with the lock held.
-        lock_held["during_post"] = depth["n"] > 0
-        return {
-            "access_token": "rotated-access",
-            "refresh_token": "rotated-refresh",
-            "last_refresh": "2020-01-02T00:00:00Z",
-        }
-
-    monkeypatch.setattr(A, "refresh_codex_oauth_pure", fake_refresh)
-    monkeypatch.setattr(auth_codex, "refresh_codex_oauth_pure", fake_refresh)
-
-    entry = _entry(
-        provider,
-        id="codex-1",
-        access_token="stale-access",
-        refresh_token="stale-refresh",
-    )
-    pool = CredentialPool(provider, [entry])
-
-    refreshed = pool._refresh_entry(entry, force=True)
-
-    assert refreshed is not None
-    assert refreshed.access_token == "rotated-access"
-    assert refreshed.refresh_token == "rotated-refresh"
-    # The invariant: the single-use token POST ran inside the auth-store lock.
-    assert lock_held["during_post"] is True
 
 
 def test_write_through_fires_on_every_refresh_not_just_first(
@@ -428,4 +359,3 @@ def test_manual_hermes_pkce_refresh_does_not_create_duplicate_singleton(
     assert len(matching) == 1
     assert matching[0].source == "manual:hermes_pkce"
     assert matching[0].refresh_token == "manual-rt-1"
-

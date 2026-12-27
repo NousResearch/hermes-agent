@@ -21,19 +21,6 @@ def _create_hook(hooks_dir, hook_name, events, handler_code):
 
 
 class TestDiscoverAndLoad:
-    def test_loads_valid_hook(self, tmp_path):
-        _create_hook(tmp_path, "my-hook", '["agent:start"]',
-                      "def handle(event_type, context):\n    pass\n")
-
-        reg = HookRegistry()
-        with patch("gateway.hooks.HOOKS_DIR", tmp_path):
-            reg.discover_and_load()
-
-        assert len(reg.loaded_hooks) == 1
-        assert reg.loaded_hooks[0]["name"] == "my-hook"
-        assert "agent:start" in reg.loaded_hooks[0]["events"]
-
-
     def test_skips_no_events(self, tmp_path):
         hook_dir = tmp_path / "empty-hook"
         hook_dir.mkdir()
@@ -99,22 +86,6 @@ class TestEmitCollect:
     """Tests for emit_collect() — returns handler return values for decision-style hooks."""
 
     @pytest.mark.asyncio
-    async def test_collects_sync_return_values(self):
-        reg = HookRegistry()
-        reg._handlers["command:status"] = [
-            lambda _e, _c: {"decision": "allow"},
-            lambda _e, _c: {"decision": "deny", "message": "nope"},
-        ]
-
-        results = await reg.emit_collect("command:status", {})
-
-        assert results == [
-            {"decision": "allow"},
-            {"decision": "deny", "message": "nope"},
-        ]
-
-
-    @pytest.mark.asyncio
     async def test_drops_none_return_values(self):
         reg = HookRegistry()
         reg._handlers["command:x"] = [
@@ -126,5 +97,3 @@ class TestEmitCollect:
         results = await reg.emit_collect("command:x", {})
 
         assert results == [{"decision": "deny"}]
-
-

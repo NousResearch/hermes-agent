@@ -2120,6 +2120,7 @@ dependencies = [
     { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "pywinpty", marker = "sys_platform == 'win32'" },
     { name = "qrcode" },
+    { name = "quickjs-ng", marker = "(implementation_name == 'cpython' and platform_machine == 'aarch64' and 'android' not in platform_release and sys_platform == 'linux') or (implementation_name == 'cpython' and platform_machine == 'x86_64' and 'android' not in platform_release and sys_platform == 'linux') or (implementation_name == 'cpython' and platform_machine == 'arm64' and sys_platform == 'darwin') or (implementation_name == 'cpython' and platform_machine == 'AMD64' and sys_platform == 'win32')" },
     { name = "requests" },
     { name = "resvg-py" },
     { name = "rich" },
@@ -2523,6 +2524,7 @@ requires-dist = [
     { name = "qrcode", marker = "python_full_version >= '3.14'", specifier = "==7.4.2" },
     { name = "qrcode", marker = "extra == 'feishu'", specifier = "==7.4.2" },
     { name = "qrcode", marker = "extra == 'messaging'", specifier = "==7.4.2" },
+    { name = "quickjs-ng", marker = "(python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'aarch64' and 'android' not in platform_release and sys_platform == 'linux') or (python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'x86_64' and 'android' not in platform_release and sys_platform == 'linux') or (python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'AMD64' and sys_platform == 'win32')", specifier = "==0.18.0.2" },
     { name = "reportlab", marker = "extra == 'documents'", specifier = "==5.1.3" },
     { name = "requests", marker = "python_full_version >= '3.14'", specifier = "==2.34.2" },
     { name = "resvg-py", marker = "python_full_version >= '3.14'", specifier = "==0.5.0" },
@@ -5573,6 +5575,24 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/30/35/ad6d4c5a547fe9a5baf85a9edbafff93fc6394b014fab30595877305fa59/qrcode-7.4.2.tar.gz", hash = "sha256:9dd969454827e127dbd93696b20747239e6d540e082937c90f14ac95b30f5845", size = 535974, upload-time = "2023-02-05T22:11:46.548Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/24/79/aaf0c1c7214f2632badb2771d770b1500d3d7cbdf2590ae62e721ec50584/qrcode-7.4.2-py3-none-any.whl", hash = "sha256:581dca7a029bcb2deef5d01068e39093e80ef00b4a61098a2182eac59d01643a", size = 46197, upload-time = "2023-02-05T22:11:43.4Z" },
+]
+
+[[package]]
+name = "quickjs-ng"
+version = "0.18.0.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a8/1d/70ad022abc62a1cdacac1c5b50947e48453d4a3af88724cc5d04a3851247/quickjs_ng-0.18.0.2.tar.gz", hash = "sha256:a1a890300a5c460d7735481bc38e8ab10e6f06b733a517f7fa9887f6d121df40", size = 557490, upload-time = "2026-11-17T02:00:58.402Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d6/90/1799736c403e8435c90734d1e2970656f093db7f2cc72cfba36ab93e6378/quickjs_ng-0.18.0.2-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:aefe7e0ecd999a6717b976ae51eeaef3dd6621811c7af4fa24d17775b2bb35a5", size = 546860, upload-time = "2026-11-17T02:00:31.087Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/8c/26dbc6f07cf30cbc2636f0cc09853f246e0d969e9d5f7013fa498bf0da2b/quickjs_ng-0.18.0.2-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a81c102d6f59e715b6119c76b41a0bd26f9d506b9438e19c5f96125cd28beacf", size = 2476495, upload-time = "2026-11-17T02:00:32.81Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/46/9e38d94a42f3f257663f1d55bb795bf0b551d9ab0fd54b53bc515aeb9492/quickjs_ng-0.18.0.2-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:46f6d9e0340a00e091b07b34000ad88fcc647e39f65302b74bbfb3603e96f378", size = 2534112, upload-time = "2026-11-17T02:00:35.907Z" },
+    { url = "https://files.pythonhosted.org/packages/19/c1/fd0d800c55e7ba3d86d09064ec89814659467928ba723c450f4534556f50/quickjs_ng-0.18.0.2-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:91725e97a7109e135b223d9f1d2f071324e27ba45af17e38bd5f616fbc64f62d", size = 2460517, upload-time = "2026-11-17T02:00:37.247Z" },
+    { url = "https://files.pythonhosted.org/packages/13/36/82fe75dbfda8f7cf7ed113d77d512b993a073a82e330c4db6c9c99adcfd3/quickjs_ng-0.18.0.2-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:c65455f7339eb13e453188c299ac56a2481cf252b4af81164ed2970c87d14999", size = 2521427, upload-time = "2026-11-17T02:00:40.43Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/a4/0ae05fdc11814a2ef93a9cb18f271bd4399f2c2bf166825bb88506d10f91/quickjs_ng-0.18.0.2-cp310-abi3-win_amd64.whl", hash = "sha256:b8d7376657094402ea6c214c9017633fb015568d0242ed1cb41c19620388864d", size = 401365, upload-time = "2026-11-17T02:00:43.557Z" },
+    { url = "https://files.pythonhosted.org/packages/47/4b/8094bc84b15e9ff9ff15d1502db5393a5b8655db9de70ab5ac695ee340c9/quickjs_ng-0.18.0.2-pp311-pypy311_pp80-macosx_11_0_arm64.whl", hash = "sha256:2c447d6d12b2820c7bde7aecb17e925e079fd3b9203fc491fd03f574a2fcfbcc", size = 489961, upload-time = "2026-11-17T02:00:51.791Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/b1/e658e2e4907f0ddc20f8d576261505529dd945982625bc3c9bdb6c4a9a0e/quickjs_ng-0.18.0.2-pp311-pypy311_pp80-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:6cfdaebd49e145c013be6188c6e2267c93ca91cd8e664aeb08c229cc961b01ba", size = 523037, upload-time = "2026-11-17T02:00:53.106Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/7d/2d2ff11ff44082b8297c5438ea123ee7d7a65426b21bbd190d59b6ef63c4/quickjs_ng-0.18.0.2-pp311-pypy311_pp80-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6c49181555fd0add7a5bade1fee2af1ce73a64c868a2d2d4ec7a7779502f8e9d", size = 547911, upload-time = "2026-11-17T02:00:55.818Z" },
+    { url = "https://files.pythonhosted.org/packages/8e/0b/1281ce35beb2e5296ddbc1f061e7a3e9dc0418a76be374b6488101c3b185/quickjs_ng-0.18.0.2-pp311-pypy311_pp80-win_amd64.whl", hash = "sha256:4b040d52a923a41dedaa93c12ec90b0c23b3db0fe71ac930069b4dd2dd7efabd", size = 462634, upload-time = "2026-11-17T02:00:57.138Z" },
 ]
 
 [[package]]

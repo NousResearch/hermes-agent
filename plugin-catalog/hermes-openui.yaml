@@ -1,0 +1,17 @@
+name: hermes-openui
+title: Hermes OpenUI
+repo: https://github.com/kvnloo/hermes-openui
+sha: 42f3b6259ed343057027870e65a08abbbb13f643
+description: "Kevin Rajan's OpenUI reply cards for Hermes Desktop. One tool, `openui_card`, encodes a small OpenUI Lang card for the transcript, with a plain answer for the terminal and messaging; the user picks a follow-up or submits a short note, and Desktop sends it as an ordinary chat message. Disclosure: no network calls, no account sign-in, no credentials, no telemetry, no shell commands, no background processes, no tool override and no reads outside the plugin's own files; generated JavaScript is never evaluated. Uses the Ephemeral UI card shell and theme (GPL-3.0), the Glide static program gate (MIT) and OpenUI Lang (MIT); see NOTICE.md at the pin."
+maintainer: kvnloo
+tier: community
+category: desktop
+requires_hermes: ">=0.23.5"
+docs_url: https://github.com/kvnloo/hermes-openui#readme
+version: "0.1.0"
+platforms: []
+capabilities:
+  provides_tools: [openui_card]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

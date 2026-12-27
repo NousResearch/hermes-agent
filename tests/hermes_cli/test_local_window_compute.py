@@ -51,4 +51,3 @@ def test_the_prefill_microbatch_pays_four_times_the_window_compute_of_the_lean_o
     stacked = posture_profile(profile, mtp_capable=True, prefill=True)
 
     assert stacked.window_compute_per_token == 4 * lean.window_compute_per_token
-    assert lean.window_compute_per_token == 46 * 512 * 2

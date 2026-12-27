@@ -200,7 +200,7 @@ def _assert_pre_uid(folder):
 
 
 def _assert_durable_identity(db, folder):
-    from agent.conversation_compression_archive import commit_compaction
+    from agent.compaction.conversation_compression_archive import commit_compaction
     from persistence_assembly import open_persistence, profile_scope
 
     store = open_persistence(profile_scope(home=folder))
@@ -237,7 +237,7 @@ def _assert_durable_identity(db, folder):
 
 def _assert_legacy_anchor(db, folder, steps, backfill):
     from agent.conversation_compression import _ensure_compressed_has_user_turn
-    from agent.conversation_compression_archive import commit_compaction, coverage_for_commit
+    from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
     from persistence.sqlite._schema import _advance_message_uid_backfill, _delete_meta
     from persistence.sqlite.conversation._store.search import _search_messages_like_fallback
     from persistence_assembly import open_persistence, profile_scope
@@ -331,7 +331,7 @@ def _assert_lineage_and_search(db):
 
 
 def _assert_reasoning_carry(db, folder):
-    from agent.conversation_compression_archive import commit_compaction
+    from agent.compaction.conversation_compression_archive import commit_compaction
     from persistence_assembly import open_persistence, profile_scope
 
     for sid in ("named-reason", "watermark-reason"):

@@ -634,6 +634,9 @@ def _close_leaked_session_dbs():
             pass
 
 
+from tests._fixtures.turn_pool_teardown import _shut_down_leaked_turn_executors  # autouse fixture
+
+
 @pytest.fixture(autouse=True)
 def _neutralize_webbrowser(monkeypatch):
     """Record browser-open attempts instead of opening real browser windows."""
@@ -1360,7 +1363,8 @@ def _configure_hypothesis(config) -> None:
         "hermes",
         database=None,
         deadline=None,
-        derandomize=True,
+        # Hypothesis checks derandomize before a forced seed, so with a seed it must be off to redraw.
+        derandomize=config.getoption("hypothesis_seed", None) is None,
         print_blob=True,
     )
     settings.load_profile("hermes")

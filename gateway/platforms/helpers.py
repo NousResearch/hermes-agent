@@ -271,6 +271,13 @@ def skipped_attachment_notice(platform: str, label: str, size: Any, limit: int, 
     return f"{platform} attachment {label} ({detail}) was not downloaded: {reason}."
 
 
+def capped_attachment_notice(platform: str, label: str, limit: int) -> str:
+    """The notice line for a file the streaming cap stopped (its reported size was missing or too
+    small, so the size gate let it through). ``label`` is neutralized like above."""
+    label = label.replace("@", "_")
+    return f"{platform} attachment {label} was not downloaded: it is over the {format_bytes(limit)} attachment limit."
+
+
 def bounded_put(store: MutableMapping[str, Any], key: str, value: Any, cap: int) -> None:
     """Insert into an insertion-ordered mapping with a hard size bound, evicting the oldest keys. A
     re-put moves the key to the newest position so live entries outlast stale ones."""
@@ -1427,6 +1434,25 @@ async def hand_off_split(adapter: Any, chat_id: str, content: str, messages: Any
             if not await adapter.delete_message(chat_id, str(message_id)):
                 logger.warning("Long reply: could not delete earlier part %s", message_id)
     return result
+
+
+def defer_turn_cleanup(loop, adapter, key, guard, owner, typing_task, finish) -> None:
+    """GC can run on a registry worker. Only the owning loop may drive turn cleanup."""
+    def resume() -> None:
+        current = adapter._session_tasks.get(key)
+        owned = adapter._active_sessions.get(key) is guard and (current is None or current is owner)
+        if typing_task is not None:  # stop refresh before even a slow marker release can yield
+            typing_task.cancel()
+        task = loop.create_task(finish(owned))
+        if owned and current is not None:
+            adapter._track_session_task(key, task)
+        else:
+            adapter._background_tasks.add(task)
+            task.add_done_callback(adapter._background_tasks.discard)
+        task.add_done_callback(consume_detached_task_result)
+
+    with contextlib.suppress(RuntimeError):  # the loop may already have closed
+        loop.call_soon_threadsafe(resume)
 
 
 def consume_detached_handler_exception(task: asyncio.Task) -> None:

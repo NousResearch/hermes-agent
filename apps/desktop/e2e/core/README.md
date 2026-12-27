@@ -100,11 +100,33 @@ by the turn's own marker), no visual baselines, `retries: 0`, one worker,
 sandboxed `HOME`/`HERMES_HOME`/user-data per test, all `HERMES_*` and
 credential env stripped from the spawned app.
 
+## PR deflake gate (`--repeat-each=5`)
+
+A pull request with fewer than 300 changed files that adds, modifies, or renames 1–6 existing
+`apps/desktop/e2e/core/*.spec.ts` files automatically triggers the required
+`Desktop core E2E / Desktop core E2E deflake (Linux)` job before it can merge.
+It builds the same packaged Linux app + Webapp renderer as the full sharded
+suite and runs only the touched spec files with `--repeat-each=5 --retries=0`,
+uploading failure traces and HTML reports on failure. Deleted specs and
+`*.unit.test.ts` files are ignored.
+
+The stress pass skips PRs with more than 6 core specs to avoid runner timeouts.
+It also skips PRs with 300 or more changed files because GitHub's compare API
+may truncate the list. If a core spec is visible, the job summary and a
+`::notice::` explain the skip. Pushes to `main`, manual dispatches, and
+release runs never run this PR job. Releases and full dispatches run ten
+balanced shards. A direct dispatch with selected specs runs one shard and
+can reuse a saved app build.
+
 Run locally (Linux, after `pnpm run build` in `apps/desktop`):
 
 ```sh
 cd apps/desktop
 xvfb-run -a pnpm exec playwright test -c e2e/core/playwright.config.ts
+
+# Same stress pass CI runs on PRs for one or more touched specs:
+xvfb-run -a pnpm exec playwright test -c e2e/core/playwright.config.ts \
+  --repeat-each=5 --retries=0 e2e/core/<spec>.spec.ts
 ```
 
 `HERMES_E2E_CORE_ROOT` picks the sandbox parent dir (default: OS tmpdir);

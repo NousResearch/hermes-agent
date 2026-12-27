@@ -21,6 +21,8 @@ export const frPluginUpdate: PluginUpdateTranslations = {
   },
   updateToPin: (sha: string) => `Mettre à jour vers ${sha}`,
   updateFailed: (name: string) => `Impossible de mettre à jour ${name}`,
+  updateDesktopHalfFailed: (name: string, reason: string) =>
+    `${name} a été mis à jour dans Hermes, mais pas sa page dans cette app : ${reason}`,
   updated: (name: string) =>
     `${name} mis à jour vers l’épinglage actuel du catalogue. Redémarrez le gateway pour l’appliquer.`,
   updateConsentTitle: (name: string) => `${name} demande davantage`,

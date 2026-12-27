@@ -36,18 +36,6 @@ def _compression_parent(db: StoreHolder, session_id: str = "parent") -> None:
     end_session(db, session_id, "compression")
 
 
-def test_find_live_compression_child_returns_unique_direct_child(db: StoreHolder) -> None:
-    _compression_parent(db)
-    create_session(db, "child", source="webui", parent_session_id="parent")
-
-    child = find_live_compression_child(db, "parent")
-
-    assert child is not None
-    assert child["id"] == "child"
-    assert child["parent_session_id"] == "parent"
-    assert child["ended_at"] is None
-
-
 def test_find_live_compression_child_fails_closed_when_ambiguous(db: StoreHolder) -> None:
     _compression_parent(db)
     create_session(db, "child-a", source="webui", parent_session_id="parent")

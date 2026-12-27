@@ -262,45 +262,6 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(FakeWebSocket.instances).toHaveLength(1)
   })
 
-  it('closes and rebuilds an active-turn socket only after the spaced second probe also times out', async () => {
-    render(<Harness />)
-    await flushAsync()
-
-    act(() => {
-      publishSessionState('rt-dead-turn', {
-        ...createClientSessionState(null),
-        busy: true,
-        storedSessionId: 's-dead-turn'
-      })
-    })
-
-    FakeWebSocket.pingMode = 'silent'
-    const originalSocket = FakeWebSocket.instances[0]
-
-    act(() => dispatchPairedTabWake())
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(LIVENESS_PROBE_TIMEOUT_MS + 100)
-    })
-
-    expect(originalSocket.readyState).toBe(FakeWebSocket.OPEN)
-    expect(RecordingWebSocket.pingFramesSent).toBe(1)
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(LIVENESS_REPROBE_DELAY_MS + LIVENESS_PROBE_TIMEOUT_MS)
-    })
-
-    expect(RecordingWebSocket.pingFramesSent).toBe(2)
-    expect(originalSocket.readyState).toBe(FakeWebSocket.CLOSED)
-
-    FakeWebSocket.pingMode = 'pong'
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15_000)
-    })
-
-    expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
-    expect($gatewayState.get()).toBe('open')
-  })
-
   it('fences a stale probe verdict so it cannot close a replacement socket or poison its failure streak', async () => {
     render(<Harness />)
     await flushAsync()

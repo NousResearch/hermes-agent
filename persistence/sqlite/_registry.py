@@ -37,6 +37,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, Generator, List, Optional, Tuple
 
+from persistence.core.errors import StoreReplaced
 from persistence.sqlite._state.common import path_is_under as _path_is_under
 from persistence.sqlite._state.common import stat_db_file_identity as _stat_db_file_identity
 
@@ -104,6 +105,17 @@ def _open_holder(path: Path) -> StoreHolder:
     from persistence.sqlite._holder import StoreHolder
 
     return StoreHolder(db_path=path)
+
+
+def _open_repair_holder(path: Path, identity: tuple[int, int]) -> StoreHolder:
+    """Never publish an old connection under a replacement's inode."""
+    from persistence.sqlite._holder import StoreHolder
+
+    db = StoreHolder(path, fts_repair_identity=identity, record_init_error=False)
+    if db._db_file_identity != identity or _stat_db_file_identity(path) != identity:
+        _teardown(db)
+        raise StoreReplaced(f"{path} is not the file that was checked")
+    return db
 
 
 def _teardown(db: StoreHolder) -> None:
@@ -193,7 +205,7 @@ def _finish_opening(path: Path, opening: threading.Event) -> None:
     opening.set()
 
 
-def acquire(db_path: Path) -> StoreHolder:
+def acquire(db_path: Path, *, fts_repair_identity: Optional[tuple[int, int]] = None) -> StoreHolder:
     """Return the shared StoreHolder for *db_path*, incrementing its refcount. If the file was
     replaced (different inode) since the generation opened, that generation is RETIRED
     but stays alive for its holders, and a fresh one is opened in its place. Raises
@@ -245,9 +257,13 @@ def acquire(db_path: Path) -> StoreHolder:
         # serialising other files, the lifecycle mutex keeps the open off a same-path close.
         try:
             with lifecycle_lock:
-                db = _open_holder(path)
+                if fts_repair_identity is None:
+                    db = _open_holder(path)
+                    identity = _stat_db_file_identity(path)
+                else:
+                    db = _open_repair_holder(path, fts_repair_identity)
+                    identity = fts_repair_identity  # A later swap retires this generation on the next acquire.
                 db._shared_registry_owned = True
-                identity = _stat_db_file_identity(path)
         except BaseException:
             with _lock:
                 _finish_opening(path, opening)

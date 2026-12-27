@@ -81,6 +81,7 @@ def _worker(dispatcher: _ConsumerDispatcher) -> None:
                 get_plugin_manager()._report_hook_failure(dispatcher.hook_name, dispatcher.callback, payload, exc)
         finally:
             dispatcher.events.task_done()
+        item = context = payload = None  # waiting for the next event must not pin this one's payload
 
 
 def _registered_callbacks(hook_name: str) -> tuple[Callable[..., Any], ...]:

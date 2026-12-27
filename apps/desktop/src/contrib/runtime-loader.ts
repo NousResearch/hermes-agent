@@ -2,7 +2,7 @@
  * Runtime plugin loader — plugins as CODE, not registry edits, loaded after
  * build time. The pipeline every non-bundled plugin takes:
  *
- *   source (plain ESM js) -> import allowlist (`@hermes/plugin-sdk` / `react*`
+ *   source (plain ESM js) -> import allowlist (SDK barrel, status and React
  *   only) -> bare-specifier rewrite to live shim blobs (see sdk/runtime.ts)
  *   -> blob `import()` -> validate default HermesPlugin -> register(ctx)
  *
@@ -331,19 +331,19 @@ function inCode(ranges: Array<[number, number]>, at: number): boolean {
   return false
 }
 
-/** Rewrite ONLY mapped import specifiers (@hermes/plugin-sdk, react*) to their
+/** Rewrite ONLY exact entries from sdkImportMap() to their
  *  live shim blob URLs — never occurrences inside strings/comments. */
 function rewriteSpecifiers(source: string): string {
   const map = sdkImportMap()
   const ranges = codeRanges(source)
 
   return source.replace(importSpecifierRe(), (whole, pre, quote, spec, offset) =>
-    map[spec] && inCode(ranges, Number(offset)) ? `${pre}${quote}${map[spec]}${quote}` : whole
+    Object.hasOwn(map, spec) && inCode(ranges, Number(offset)) ? `${pre}${quote}${map[spec]}${quote}` : whole
   )
 }
 
 /** Import specifiers outside the SDK map. Everything that is not
- *  `@hermes/plugin-sdk` / `react*` is refused up-front: a bare package would
+ *  explicitly mapped is refused up-front: a bare package would
  *  only fail later as a cryptic native "Failed to resolve module specifier",
  *  a relative path cannot resolve against the blob: base the module is
  *  evaluated from, and a URL scheme (`import 'https://…'`) is a second stage
@@ -362,7 +362,7 @@ function unsupportedImports(source: string): string[] {
       continue
     }
 
-    if (!map[spec]) {
+    if (!Object.hasOwn(map, spec)) {
       unsupported.add(spec)
     }
   }
@@ -404,7 +404,7 @@ export async function loadRuntimePlugin(
     if (unsupported.length > 0) {
       throw new Error(
         `unsupported import${unsupported.length > 1 ? 's' : ''}: ${unsupported.join(', ')} — ` +
-          `runtime plugins may only import @hermes/plugin-sdk and react`
+          `runtime plugins may only import ${Object.keys(sdkImportMap()).join(', ')}`
       )
     }
 
@@ -580,7 +580,7 @@ export async function loadRuntimePlugin(
 // collapse -> appear, never a placeholder flash.
 // ---------------------------------------------------------------------------
 
-const DISK_POLL_MS = 5_000
+const DISK_POLL_MS = 30_000
 
 interface DiskRoot {
   dir: string
@@ -1207,26 +1207,57 @@ export function watchRuntimePlugins(): void {
     return all
   }
 
+  let lastPollAt = Date.now()
   void scanDiskPlugins().then(() => $diskPluginsScanPending.set(false))
   void startDirWatches().then(watched => {
     if (watched) {
       return
     }
 
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') {
+    let retired = false
+    const retireFallbackPoll = () => {
+      if (retired) {
         return
       }
 
+      retired = true
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onWindowReturn)
+      document.removeEventListener('visibilitychange', onWindowReturn)
+    }
+
+    const runFallbackPoll = () => {
+      // Older shells / Webapp without watchDirectory fall back to this poll.
+      // Skip while unfocused or hidden (macOS keeps a background BrowserWindow
+      // "visible") so an idle window does not issue root/list pairs for nothing.
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) {
+        return
+      }
+
+      lastPollAt = Date.now()
       void scanDiskPlugins()
 
       // A root may have appeared since — upgrade to the watches and retire
       // this poll once every root is covered.
       void startDirWatches().then(upgraded => {
         if (upgraded) {
-          window.clearInterval(timer)
+          retireFallbackPoll()
         }
       })
-    }, DISK_POLL_MS)
+    }
+
+    // Catch up promptly when the user returns from dropping/installing a plugin
+    // externally, while coalescing rapid focus/blur flickers.
+    const onWindowReturn = () => {
+      if (Date.now() - lastPollAt < 5_000) {
+        return
+      }
+
+      runFallbackPoll()
+    }
+
+    const timer = window.setInterval(runFallbackPoll, DISK_POLL_MS)
+    window.addEventListener('focus', onWindowReturn)
+    document.addEventListener('visibilitychange', onWindowReturn)
   })
 }

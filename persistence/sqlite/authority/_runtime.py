@@ -13,8 +13,9 @@ import hashlib
 import json
 from collections.abc import Mapping
 from contextlib import contextmanager
-from typing import Any, Generator, Optional
+from typing import Any, Generator, Optional, get_args
 
+from persistence.authority.admissions import SteerEvidence, SteerTransfers
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, ProofRejected, StaleFenceKind, UnknownExecution
@@ -24,6 +25,7 @@ from .._holder import StoreHolder
 from ..conversation._errors import refusals
 from ..conversation._store.terminal import (
     ADMISSION_PREFIX, IDENTITY_PREFIX, RESULT_PREFIX, WORKER_PREFIX, encode_result, identity_key, load_result,
+    steer_evidence_key,
 )
 
 __all__ = [
@@ -182,6 +184,7 @@ def _row(row):
     result.pop('payload_digest')
     result.pop('lineage_json')
     result.pop('retired_at', None)  # tombstone retention stamp, not admission state
+    result.setdefault('started_at', None)  # a tombstone or an unmigrated store has none
     return result
 
 
@@ -195,17 +198,31 @@ def _requeue_transfer(conn, *, admission_id: str, epoch: int, generation: int) -
                         "AND generation=?", (admission_id, STEERING, epoch, generation)).rowcount == 1
 
 
-def settle_steer_transfers(conn, *, epoch: int, generation: int, transfers, outcome: str) -> None:
+def settle_steer_transfers(conn, *, epoch: int, generation: int, transfers: SteerTransfers | None, outcome: str) -> None:
     """In the receiving claim's terminal write: each admission bound to it settles ``steered`` only if
     its text reached the claim's agent (``transfers[id]``) and the claim completed; a delivered text
-    under any other ending is ``interrupted`` (never replayed); an undelivered one is queued again."""
+    under any other ending is ``interrupted`` (never replayed) and keeps its delivery evidence
+    (``transfers[id]`` when it is a state, else ``unknown``) by admission id; an undelivered one is
+    queued again."""
     for admission_id, delivered in (transfers or {}).items():
         if not delivered:
             _requeue_transfer(conn, admission_id=admission_id, epoch=epoch, generation=generation)
             continue
-        conn.execute("UPDATE session_admissions SET outcome=? WHERE admission_id=? AND status='terminal' "
-                     "AND outcome=? AND owner_epoch=? AND generation=?",
-                     ('steered' if outcome == 'completed' else 'interrupted', admission_id, STEERING, epoch, generation))
+        settled = conn.execute("UPDATE session_admissions SET outcome=? WHERE admission_id=? AND status='terminal' "
+                               "AND outcome=? AND owner_epoch=? AND generation=?",
+                               ('steered' if outcome == 'completed' else 'interrupted', admission_id, STEERING, epoch,
+                                generation)).rowcount
+        if settled and outcome != 'completed':
+            conn.execute('INSERT OR REPLACE INTO state_meta(key,value) VALUES(?,?)',
+                         (steer_evidence_key(admission_id), json.dumps(steer_evidence_state(delivered))))
+
+
+STEER_EVIDENCE_STATES = frozenset(get_args(SteerEvidence))
+
+
+def steer_evidence_state(delivered) -> str:
+    """A delivered transfer's evidence: the agent's per-ticket state, else ``unknown`` (a bare True)."""
+    return delivered if delivered in STEER_EVIDENCE_STATES else 'unknown'
 
 
 REPLACEMENT_PREFIX = 'gateway.queued_replacement.v1.'
@@ -271,8 +288,10 @@ def _linked_worker_execution(conn, session_id, generation, owner_epoch, statuses
     ``(owner_epoch, generation)``, in FIFO order; a grouped claim's members share one target. Rows
     of two targets are ``admission_conflict``."""
     placeholders = ','.join('?' for _ in statuses)
+    # The partial index of open rows serves only a query that repeats its predicate.
+    unsettled = '' if 'terminal' in statuses else "status!='terminal' AND "
     rows = conn.execute(f"""SELECT * FROM session_admissions
-        WHERE generation=? AND owner_epoch=? AND status IN ({placeholders})
+        WHERE {unsettled}generation=? AND owner_epoch=? AND status IN ({placeholders})
           AND (target_session_id=? OR EXISTS (
               SELECT 1 FROM json_each(session_admissions.lineage_json) WHERE value=?
           )) ORDER BY seq""",

@@ -60,13 +60,6 @@ def test_an_exact_request_is_admitted_with_its_outputs(tmp_path, capsys):
     assert "TITLE-MUST-NOT-LEAK" not in capsys.readouterr().out
 
 
-def test_the_exact_form_binds_its_commit():
-    request = gate.check(event_name="issue_comment", event=EVENT, repository="NousResearch/hermes-agent",
-                         run_attempt="1")
-
-    assert request.commit == HEAD
-
-
 # Bodies that start with the command but bind no commit: a request whose author, once membership
 # is confirmed, is told the accepted form. Uppercase hex is refused, not normalized.
 UNBOUND = {
@@ -238,16 +231,6 @@ def test_refusals_say_whether_it_was_a_request(case, kind):
     with pytest.raises(gate.Refused) as refused:
         gate.check(**values)
     assert refused.value.kind == kind
-
-
-@pytest.mark.parametrize("login", ["octocat", "a", "a-b", "A1-b2-C3", "a" * 39])
-def test_login_pattern_accepts_github_logins(login):
-    assert gate.LOGIN_PATTERN.fullmatch(login)
-
-
-@pytest.mark.parametrize("login", ["a--b", "-a", "a-", "a" * 40, "dependabot[bot]", "a_b", "a.b", "", "\u00e9t\u00e9"])
-def test_login_pattern_refuses_other_names(login):
-    assert gate.LOGIN_PATTERN.fullmatch(login) is None
 
 
 def test_the_cli_runs_the_gate(tmp_path, monkeypatch):

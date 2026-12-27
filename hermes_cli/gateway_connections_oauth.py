@@ -101,8 +101,10 @@ def status_supports_native_flow(status_body: Any) -> bool:
     return isinstance(flows, list) and NATIVE_FLOW_ID in flows
 
 
-def parse_token_response(body: Any) -> dict:
-    """A remote ``/auth/native/token|refresh`` body as a ``NativeTokenSet``."""
+def parse_token_response(response: httpx.Response) -> dict:
+    """A remote ``/auth/native/token|refresh`` answer as a ``NativeTokenSet``. The login id is in a
+    header; a v1.1.0 remote has it only in the body, an older one nowhere."""
+    body = response.json()
     body = body if isinstance(body, dict) else {}
     access = str(body.get("access_token") or "")
     if not access:
@@ -111,7 +113,9 @@ def parse_token_response(body: Any) -> dict:
         expires_at = float(body.get("expires_at"))
     except (TypeError, ValueError):
         expires_at = 0
+    login = response.headers.get("X-Hermes-Login-Id") or body.get("login_id")
     return {"accessToken": access, "refreshToken": str(body.get("refresh_token") or ""),
+            **({"loginId": login} if login else {}),
             "expiresAt": int(expires_at), "provider": str(body.get("provider") or ""),
             "userId": str(body.get("user_id") or "")}
 
@@ -268,7 +272,7 @@ def _redeem(flight: _Flight, code: str, error: str, error_description: str) -> d
         raise OAuthSignInError(f"Could not reach {flight.base_url} to finish signing in: {exc}") from exc
     if response.status_code != 200:
         raise OAuthSignInError(f"{flight.base_url} refused the sign-in code ({response.status_code}).")
-    tokens = parse_token_response(response.json())
+    tokens = parse_token_response(response)
     _store_tokens(flight.connection_id, flight.base_url, tokens)
     return {"connectionId": flight.connection_id, "provider": tokens["provider"], "userId": tokens["userId"]}
 
@@ -381,7 +385,12 @@ def _refresh(connection_id: str, headers: dict, tokens: dict) -> Grant:
         raise NotSignedIn("The gateway ended this sign-in; sign in again.")
     if response.status_code != 200:
         raise OAuthSignInError(f"{base_url} could not renew the sign-in ({response.status_code}).")
-    rotated = parse_token_response(response.json())
+    rotated = parse_token_response(response)
+    # A renewal continues the same login, so a reply that names none (a proxy dropped the header) keeps its id.
+    if tokens.get("loginId"):
+        rotated.setdefault("loginId", tokens["loginId"])
+    elif not rotated.get("loginId"):
+        rotated["legacyKey"] = tokens.get("legacyKey") or hashlib.sha256(tokens["accessToken"].encode()).hexdigest()
     current = _snapshot(connection_id)
     if not current["tokens"]:
         # Signed out, or re-pointed at another gateway meanwhile: this rotation belongs to neither.

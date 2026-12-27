@@ -84,6 +84,23 @@ def _upsert_entry(entries: list[PooledCredential], provider: str, source: str, p
         return True
 
     existing = entries[existing_idx]
+    incoming_owner_fp = payload.get("claude_owner_fp")
+    existing_owner_fp = existing.extra.get("claude_owner_fp")
+    if (
+        source == "claude_code"
+        and incoming_owner_fp
+        and existing_owner_fp
+        and incoming_owner_fp != existing_owner_fp
+    ):
+        # Owner changed while pool was unloaded: mint a new id so stale bound ids never follow the new account.
+        replacement = {
+            **payload,
+            "id": uuid.uuid4().hex[:6],
+            "priority": existing.priority,
+            "label": payload.get("label") or source,
+        }
+        entries[existing_idx] = PooledCredential.from_dict(provider, replacement)
+        return True
     field_updates: dict[str, Any] = {}
     extra_updates: dict[str, Any] = {}
     _field_names = {f.name for f in fields(existing)}
@@ -213,6 +230,7 @@ def _seed_anthropic_singletons(seed: _Seeder) -> None:
         return
 
     from agent.anthropic_credentials import (
+        claude_owner_fingerprint,
         read_claude_code_credentials,
         read_hermes_oauth_credentials,
     )
@@ -226,11 +244,14 @@ def _seed_anthropic_singletons(seed: _Seeder) -> None:
         seed.changed |= _retain_sources_not_in(seed.entries, {"claude_code"})
     for source_name, creds in sources:
         if creds and creds.get("accessToken"):
+            owner = creds.get("_owner") if source_name == "claude_code" else None
             seed.upsert(source_name, {
                 "auth_type": AUTH_TYPE_OAUTH,
                 "access_token": creds.get("accessToken", ""),
                 "refresh_token": creds.get("refreshToken"),
                 "expires_at_ms": creds.get("expiresAt"),
+                "claude_owner": owner,
+                **({"claude_owner_fp": fp} if (fp := claude_owner_fingerprint(owner)) else {}),
                 "label": label_from_token(creds.get("accessToken", ""), source_name),
             })
 

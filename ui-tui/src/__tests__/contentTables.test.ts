@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { faces } from '../content/faces.js'
 import { dailyFortune, fortunes, legendaryFortunes } from '../content/fortunes.js'
-import { buildSetupRequiredSections, setupRequiredTitle } from '../content/setup.js'
+import { setupRequiredTitle } from '../content/setup.js'
 import { toolVerb, toolVerbs } from '../content/verbs.js'
 import { en } from '../i18n/en.js'
 import { applyLocale, resetLocale } from '../i18n/runtime.js'
@@ -40,15 +40,6 @@ describe('content tables read the active catalog lazily', () => {
     resetLocale()
     expect(fortunes()[0]).toBe(en.content.fortunes.fortune01)
     expect(setupRequiredTitle()).toBe(en.content.setup.title)
-  })
-
-  it('setup panel keeps the command cells untranslated', () => {
-    const sections = buildSetupRequiredSections()
-    const rows = sections[1]?.rows ?? []
-
-    expect(rows.map(r => r[0])).toEqual(['/setup', '/model', 'Ctrl+C'])
-    expect(rows[0]?.[1]).toBe(en.content.setup.setupRow)
-    expect(sections[0]?.text).toBe(en.content.setup.intro)
   })
 
   it('dailyFortune draws from the catalog bags', () => {

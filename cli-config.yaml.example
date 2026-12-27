@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 60
+_config_version: 61
 
 # =============================================================================
 # Database Configuration
@@ -80,6 +80,10 @@ plugins:
   # unattended through the same scan and consent checks as `hermes plugins update`; updates that
   # need your consent are skipped and reported. To turn this off (`hermes plugins auto-update off`):
   # auto_apply: false
+  # Characters all plugin system-prompt sections share in one prompt. 0 = the limit a context
+  # file such as AGENTS.md gets for the session's model. A section that does not fit is replaced
+  # by a short note naming the file with its full text.
+  # system_prompt_sections_max_chars: 0
 
 # =============================================================================
 # Model Configuration
@@ -697,8 +701,7 @@ compression:
   # compaction attempt errors with BLOCKED_MISSING_PREREQUISITE and the
   # uncompressed transcript is preserved for a later retry. The gate binds to
   # every compaction authority the host runs: server-side native compaction
-  # (codex_responses_native) is suppressed while armed, post-turn
-  # micro-compaction is forced off (no checkpoint hook in its path), the
+  # (codex_responses_native) is suppressed while armed, the
   # proactive tool-result prune (proactive_prune_tokens) is suppressed at its
   # call site, and the codex_app_server API mode is refused at agent init (the
   # codex agent compacts its own thread — no checkpoint can be guaranteed

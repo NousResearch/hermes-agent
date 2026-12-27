@@ -89,7 +89,7 @@ def idle_admitted(agent: Any, history: list) -> bool:
     """The turn-start idle gates (``idle_compaction_admission``) on the stored transcript: above the
     post-compaction floor, grown since the last compaction, no failure cooldown. The gap is measured
     from the transcript, so a row another process wrote since the claim counts as activity."""
-    from agent.turn_context_compaction import (
+    from agent.compaction.turn_context_compaction import (
         _codex_native_auto_compaction, idle_compaction_admission, idle_reference_timestamp,
     )
 

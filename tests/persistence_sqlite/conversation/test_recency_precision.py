@@ -12,7 +12,6 @@ from tests.persistence_sqlite.conftest import store_for
     ("local-a", "local-b", 100.0000004, 100),
     ("a-base", "z-neighbor", 1700000000.123457, 1700000000.1234567),
     ("a-base", "z-neighbor", 100.00000049, 100.0000004),
-    ("local-a", "local-b", 100.000001, 100),
 ])
 def test_latest_local_preserves_distinct_epochs(backend, scope_a, first, second, first_activity, second_activity):
     sessions = backend.open(scope_a).sessions

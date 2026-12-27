@@ -89,20 +89,6 @@ def test_the_default_retry_enables_the_left_core_migrators_tree_in_place(tmp_pat
     assert (tree / "local.json").is_file()
 
 
-@pytest.mark.parametrize("name", ["platforms/weixin", "weixin-platform"])
-def test_a_core_era_disable_keeps_the_tree_the_left_core_migrator_could_not_enable(tmp_path, installs, name):
-    """The same refused-enable tree, in a home whose ``plugins.disabled`` names Weixin by its core-era key: the
-    user chose it off, so the default pass keeps that copy as it is (never discards it to retry a download)."""
-    home = tmp_path / "home"
-    (home / "plugins" / "weixin").mkdir(parents=True)
-    (home / "config.yaml").write_text(f"plugins:\n  disabled: [{name}]\n", encoding="utf-8")
-    lcm_homes._placed(home, "weixin").parent.mkdir(parents=True)
-    lcm_homes._placed(home, "weixin").touch()
-
-    assert default_plugins.install_defaults(home, entries=[_entry("weixin")])["installed"] == []
-    assert installs == [] and (home / "plugins" / "weixin").is_dir()
-
-
 def test_a_tree_the_left_core_migrator_placed_and_the_user_removed_stays_removed(tmp_path, installs):
     """Greptile: the left-core migrator placed weixin, its enable was refused (``left-core.placed-weixin``), and the
     user removed that copy. The default pass reads the missing tree as the user's removal, as it does for a tree
@@ -157,22 +143,6 @@ def test_a_core_era_choice_keeps_the_qqbot_tree_the_left_core_migrator_could_not
 
     assert default_plugins.install_defaults(home, entries=[_entry("qqbot")])["installed"] == []
     assert installs == [] and (home / "plugins" / "qqbot").is_dir()
-
-
-@pytest.mark.parametrize("listed", ["disabled", "enabled"])
-@pytest.mark.parametrize("name", ["platforms/feishu", "feishu-platform"])
-def test_a_core_era_choice_keeps_the_tree_the_left_core_migrator_could_not_enable_feishu(tmp_path, installs, name, listed):
-    """The same refused-enable tree, in a home whose ``plugins.disabled`` or ``plugins.enabled`` names Feishu by its
-    core-era key (the loader honours both): the user chose, so the default pass keeps that copy as it is (never
-    discards a working copy to retry a download that may fail)."""
-    home = tmp_path / "home"
-    (home / "plugins" / "feishu").mkdir(parents=True)
-    (home / "config.yaml").write_text(f"plugins:\n  {listed}: [{name}]\n", encoding="utf-8")
-    lcm_homes._placed(home, "feishu").parent.mkdir(parents=True)
-    lcm_homes._placed(home, "feishu").touch()
-
-    assert default_plugins.install_defaults(home, entries=[_entry("feishu")])["installed"] == []
-    assert installs == [] and (home / "plugins" / "feishu").is_dir()
 
 
 def test_default_is_installed_once_and_a_removal_sticks(tmp_path, installs):

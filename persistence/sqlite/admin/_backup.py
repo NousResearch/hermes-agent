@@ -19,6 +19,7 @@ from persistence.sqlite._state.holders import foreign_state_db_holders, read_onl
 from hermes_cli.sqlite_safe_read import connect_tracked, read_header_bytes_preopen
 
 from .._backend import _store_error, translated
+from ..authority.state_compat import read_state_compat_facts
 
 from . import _recovery
 from ._base import AdminFile
@@ -786,6 +787,18 @@ class BackupAdmin(AdminFile):
         waiting at most ``timeout_s`` for a lock; an unreadable file raises the store error."""
         with _file_read_errors(), _read_only_file(path, timeout_s) as conn:
             return frozenset(row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"))
+
+    @staticmethod
+    def state_compat_facts(path: Path, *, timeout_s: float = 5.0) -> dict[str, Any]:
+        """Read ``declared``, ``schema_version``, ``writer_raw`` and ``runtime_epoch`` from ``path`` on one
+        ``mode=ro`` snapshot transaction waiting at most ``timeout_s`` for a lock; never creates or migrates it."""
+        with _file_read_errors(), _read_only_file(path, timeout_s) as conn:
+            conn.execute("BEGIN DEFERRED")
+            try:
+                return read_state_compat_facts(conn)
+            finally:
+                with suppress(sqlite3.Error):
+                    conn.rollback()
 
     @staticmethod
     def recover_transcripts(

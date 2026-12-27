@@ -33,6 +33,7 @@ from agent.errors import EmptyStreamError, RedirectRefusedError
 from agent.tool_history_as_text import tool_history_for_request
 
 from hermes_cli.version_info import get_version_info
+from agent.served_model import install_llm_response_hook
 
 
 # ``import anthropic`` is deliberately NOT at module top: the SDK costs ~220 ms of imports and
@@ -104,7 +105,10 @@ _NO_XHIGH_CLAUDE_SUBSTRINGS = ("claude-opus-4-6", "claude-opus-4.6", "claude-son
 # Adaptive families where thinking is mandatory: ``thinking: {"type": "disabled"}`` answers HTTP
 # 400 (Portal flags them ``reasoning.mandatory``). The failure is asymmetric — a missing entry
 # 400s the turn, a spurious one only leaves thinking on — so when in doubt, add the family.
-_MANDATORY_THINKING_CLAUDE_SUBSTRINGS = ("claude-fable", "claude-mythos", "claude-opus-5-5", "claude-opus-5.5")
+_MANDATORY_THINKING_CLAUDE_SUBSTRINGS = (
+    "claude-fable", "claude-mythos", "claude-opus-5-5", "claude-opus-5.5",
+    "claude-opus-5-6", "claude-opus-5.6", "claude-sonnet-5-6", "claude-sonnet-5.6",
+)
 # Families whose documented "off" is ``thinking: {"type": "between_tools"}`` (no up-front thinking,
 # short notes between tool calls): ``disabled`` 400s there with a message pointing at it.
 _BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS = ("claude-sonnet-5-5", "claude-sonnet-5.5")
@@ -423,6 +427,20 @@ def _client_timeout(timeout):
     return Timeout(timeout=float(read), connect=10.0)
 
 
+def stream_timeout_kwargs(agent: Any, stale: float | None) -> dict[str, Any]:
+    """The ``timeout`` one ``messages.stream()`` call needs over its client's own. The client reads with the
+    provider's request timeout; when that is the profile's default it must not end a stream before the *stale*
+    deadline, nor before a local server has read the prompt. Empty when the client's own timeout is right."""
+    from agent.process_transport import waits_like_local
+    from hermes_cli.timeouts import get_provider_request_timeout, get_stream_read_timeout
+    request = get_provider_request_timeout(agent.provider, agent.model)
+    if request is None:
+        return {}
+    read = get_stream_read_timeout(agent.provider, agent.model, request, stale=stale,
+                                   local=waits_like_local(agent.base_url, agent.provider))
+    return {"timeout": _client_timeout(read)} if read > request else {}
+
+
 def _request_origin(url) -> tuple[str, str, int | None]:
     """``(scheme, host, port)`` exactly as httpx compares origins: host verbatim, and only an absent
     port means the scheme default (an explicit ``:0`` is its own origin)."""
@@ -534,9 +552,10 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     merged.update(_custom_provider_extra_headers(route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
     if merged:
         kwargs["default_headers"] = merged
+    client = install_llm_response_hook(sdk.Anthropic(**kwargs))
     if "http_client" in kwargs:  # the caller's transport (Entra bearer) keeps its own redirect policy
-        return sdk.Anthropic(**kwargs)
-    return _refuse_cross_origin_redirects(sdk.Anthropic(**kwargs))
+        return client
+    return _refuse_cross_origin_redirects(client)
 
 
 def _custom_provider_extra_headers(base_url, provider=None, requested_provider=None, api_key=None) -> dict[str, str]:
@@ -660,7 +679,7 @@ def _pin_bedrock_auth(client: Any, auth: dict[str, Any], sdk_copy: Any) -> Any:
         return _pin_bedrock_auth(_refuse_cross_origin_redirects(sdk_copy(template, **overrides)), auth, sdk_copy)
 
     client.copy = client.with_options = copy
-    return client
+    return install_llm_response_hook(client)
 
 
 def _normalize_to_mcp_wire(name: str) -> str:

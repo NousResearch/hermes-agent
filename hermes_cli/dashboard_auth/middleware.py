@@ -6,9 +6,9 @@ the auth-bootstrap routes and static assets through unauthenticated; for
 everything else demands a bearer token or a valid session cookie and attaches
 the verified :class:`Session` to ``request.state.session``. On the gateway's
 Webapp a cookie session also needs its sign-in binding to the browser credential
-(``hermes_cli.webapp_sign_in``), and its cookie writes, sign-out included, must come
-from the Webapp's own origin; elsewhere a cookie write the browser marks as another page's
-(``Sec-Fetch-Site``) is refused. HTML routes are
+(``hermes_cli.webapp_sign_in``), and both Webapp and standalone dashboard require
+browser cookie writes, sign-out included, to come from their own origin. Elsewhere a
+cookie write the browser marks as another page's (``Sec-Fetch-Site``) is refused. HTML routes are
 redirected to ``/login``; ``/api/*`` routes get a 401 JSON envelope.
 """
 from __future__ import annotations
@@ -37,6 +37,8 @@ from hermes_cli.dashboard_auth.request_utils import (
     access_token_max_age as _expires_in_seconds, client_ip as _client_ip,
     cookie_origin_is_allowed, extract_bearer as _extract_bearer, is_safe_next_path, keyed_identity,
     scan_session_providers, unreachable_response)
+from hermes_cli.inline_http_middleware import serve_with_headers
+from hermes_cli.web_server_surface import surface
 
 _log = logging.getLogger(__name__)
 
@@ -45,7 +47,7 @@ _log = logging.getLogger(__name__)
 # one page matched exactly, so ``/login`` does not also exempt ``/loginX`` or ``/login/x``.
 _GATE_PUBLIC_PREFIXES: tuple[str, ...] = (
     "/auth/login", "/auth/callback", "/auth/native/authorize", "/auth/native/token",
-    "/auth/native/refresh", "/auth/password-login", "/auth/logout", "/login",
+    "/auth/native/refresh", "/auth/native/logout", "/auth/password-login", "/auth/logout", "/login",
     "/api/auth/providers", "/api/mcp/oauth/callback/",
     # A saved gateway's sign-in redirect: its one-use state is the credential (gateway_connections_oauth).
     "/webapp/gateway-connections/oauth/callback",
@@ -85,13 +87,15 @@ def _safe_next_target(request: Request) -> str:
     return quote(f"{path}?{query}" if query else path, safe="")
 
 
-#: The 403 detail for a cookie write from another origin; only the gateway's Webapp checks
-#: (``SurfacePolicy.own_origin_cookie_writes``), so it names the public URL that listener reads.
+#: Name the public URL setting the listener actually reads.
+_DASHBOARD_WRITE_DETAIL = (
+    "Cookie-authenticated writes must come from the dashboard's own origin. "
+    "Set dashboard.public_url or forward the external X-Forwarded-Host and X-Forwarded-Proto.")
 _CROSS_ORIGIN_WRITE_DETAIL = ("Cookie-authenticated writes must come from the Webapp's own origin. "
                               "Behind a reverse proxy, set webapp.public_url to the URL the browser uses.")
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 #: The 403 detail for a cookie write the browser itself says another page made, on a surface
-#: without the Webapp's own-origin check.
+#: without an own-origin check.
 _OTHER_PAGE_WRITE_DETAIL = "Cookie-authenticated writes must come from this dashboard's own page."
 #: ``Sec-Fetch-Site`` verdicts naming a request another page made. ``same-site`` is a sibling
 #: (another port or subdomain) that ``SameSite=Lax`` still sends the session cookies from.
@@ -261,16 +265,18 @@ async def _serve_refreshed(request: Request, call_next, new_session, provider: s
     the ROTATED RT is mandatory: Portal runs reuse detection, so replaying the stale RT would
     revoke the session."""
     request.state.session = new_session
-    response = await call_next(request)
-    set_session_cookies(
-        response, access_token=new_session.access_token, refresh_token=new_session.refresh_token,
-        access_token_expires_in=_expires_in_seconds(new_session), use_https=detect_https(request),
-        prefix=prefix_from_request(request), provider=provider,
-        gateway=webapp_sign_in.cookie_gateway(request))
-    webapp_sign_in.renew(response, request)
-    audit_log(AuditEvent.REFRESH_SUCCESS, provider=provider, user_id=new_session.user_id,
-              ip=_client_ip(request))
-    return response
+
+    def write_rotated_cookies(response: Response) -> None:
+        set_session_cookies(
+            response, access_token=new_session.access_token, refresh_token=new_session.refresh_token,
+            access_token_expires_in=_expires_in_seconds(new_session), use_https=detect_https(request),
+            prefix=prefix_from_request(request), provider=provider,
+            gateway=webapp_sign_in.cookie_gateway(request))
+        webapp_sign_in.renew(response, request)
+        audit_log(AuditEvent.REFRESH_SUCCESS, provider=provider, user_id=new_session.user_id,
+                  ip=_client_ip(request))
+
+    return await serve_with_headers(request, call_next, write_rotated_cookies)
 
 
 def _session_expired_response(request: Request) -> Response:
@@ -286,10 +292,8 @@ def _session_expired_response(request: Request) -> Response:
 
 def _cookie_write_refusal(
         request: Request, *, own_origin: bool, other_page: bool, has_cookies: bool) -> Response | None:
-    """The 403 for a cookie write from the wrong page, or ``None``. Where writes must come from the
-    listener's own origin, any other origin is refused. Elsewhere main's rule stands (a
-    Host-rewriting plain-HTTP proxy's page sends no Fetch Metadata and still writes), but a write
-    the browser itself says another page made is refused."""
+    """The 403 for a cookie write from the wrong page, or ``None``. Other surfaces
+    rely on the browser's Fetch Metadata verdict alone."""
     if not has_cookies:
         return None
     if request.method in _SAFE_METHODS:
@@ -297,7 +301,9 @@ def _cookie_write_refusal(
             return JSONResponse(status_code=403, content={"detail": _OTHER_PAGE_WRITE_DETAIL})
         return None
     if own_origin and not cookie_origin_is_allowed(request):
-        return JSONResponse(status_code=403, content={"detail": _CROSS_ORIGIN_WRITE_DETAIL})
+        detail = (_DASHBOARD_WRITE_DETAIL if surface(request.app.state) == "dashboard"
+                  else _CROSS_ORIGIN_WRITE_DETAIL)
+        return JSONResponse(status_code=403, content={"detail": detail})
     if other_page:
         return JSONResponse(status_code=403, content={"detail": _OTHER_PAGE_WRITE_DETAIL})
     return None
@@ -396,12 +402,11 @@ async def gated_auth_middleware(
         return await _serve_refreshed(request, call_next, *refreshed)
 
     request.state.session = session
-    response = await call_next(request)
-    if not provider_hint and session.provider:
-        set_session_provider_cookie(
-            response, provider=session.provider, use_https=detect_https(request),
-            prefix=prefix_from_request(request), gateway=gateway)
-    return response
+    if provider_hint or not session.provider:
+        return await call_next(request)
+    return await serve_with_headers(request, call_next, lambda response: set_session_provider_cookie(
+        response, provider=session.provider, use_https=detect_https(request),
+        prefix=prefix_from_request(request), gateway=gateway))
 
 
 def _attempt_refresh(request: Request, *, refresh_token, provider_hint: str | None = None):

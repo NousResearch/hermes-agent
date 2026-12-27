@@ -1,8 +1,10 @@
-"""``hermes connectors``: list, connect, rename and remove hosted connector accounts, and turn apps on or
-off for one profile (agent)."""
+"""``hermes connectors``: list, connect, rename and remove hosted connector accounts, turn apps on or
+off for one profile (agent), and run one read-only call for a script."""
 
 from __future__ import annotations
 
+import contextlib
+import json
 import re
 import sys
 import time
@@ -10,6 +12,8 @@ from typing import Any, Callable, NoReturn
 
 _POLL_SECONDS = 2.0
 _DONE_STATES = frozenset({"connected", "skipped", "failed", "expired", "not_connected"})
+# `hermes connectors call`: a person must sign in before the script can work.
+EXIT_SIGN_IN = 3
 _SIGN_IN = "Run `hermes auth upgrade` to sign in."
 
 
@@ -236,8 +240,25 @@ def _set_allowed(args, allowed: bool) -> int:
     return 0
 
 
-# Local profile settings: no sign-in needed.
+def _call(args) -> int:
+    from tools.connectors.read import ConnectorReadError, read_connector
+
+    rc = 0
+    # Only the JSON document reaches stdout, whatever a plugin or library prints meanwhile.
+    with contextlib.redirect_stdout(sys.stderr):
+        try:
+            payload = read_connector(args.connector, args.tool, args.call_args)
+        except ConnectorReadError as exc:
+            payload, rc = exc.payload(), EXIT_SIGN_IN if exc.sign_in else 1
+        except Exception:  # health: allow BLE001 -- CLI boundary: keep library diagnostics out of script output
+            payload, rc = ConnectorReadError("READ_FAILED", "The connector read failed.").payload(), 1
+    print(json.dumps(payload, ensure_ascii=False))
+    return rc
+
+
+# Actions that need no Nous sign-in, or (call) report a missing one themselves.
 _LOCAL_ACTIONS: dict[str, Callable[[Any], int]] = {
+    "call": _call,
     "enable": lambda args: _set_allowed(args, True),
     "disable": lambda args: _set_allowed(args, False),
 }

@@ -1,8 +1,10 @@
 import { useStore } from '@nanostores/react'
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 
+import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { useI18n } from '@/i18n'
 import { $backendTransitions, transitionProfileKey } from '@/store/backend-transition'
+import { $hermesStarting } from '@/store/boot'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { ensureGatewayForAgent } from '@/store/gateway'
@@ -18,7 +20,12 @@ export interface ChatConnectionStatus {
   connectionName: null | string
   /** This chat's machine cannot take a send (offline, dialing, or a dead resume). */
   connectionUnusable: boolean
-  /** Inline copy for the composer strip, null when the chat can send. */
+  /** The visible composer strip, after a quiet window for normal switches. */
+  banner: null | string
+  /** The strip is a calm "reconnecting this chat" (the machine answers and a
+   *  re-attach is under way), not a failure. */
+  reconnecting?: boolean
+  /** Immediate reason for read-only history and blocked Enter feedback. */
   notice: null | string
   /** The bounded retry gave up with nothing painted: the full-pane wall owns it. */
   blocksFullPane: boolean
@@ -76,6 +83,43 @@ function connectionNotice({
   return (resumeError || resumeExhausted) && hasPaintedTranscript ? t.desktop.sessionReconnectFailed : null
 }
 
+/** Retry for one chat: re-arm its resume, and redial only a machine that is
+ *  not open (or when there is no resume to re-arm). An open machine is healthy
+ *  transport; tearing its socket down would stall every other chat on it for
+ *  one stuck resume. A secondary/remote machine is re-dialed on its own, never
+ *  through the window's primary socket. */
+function retryChat({
+  connectionId,
+  isWindow,
+  onRetryResume,
+  profile,
+  resumeId,
+  state
+}: {
+  connectionId: null | string
+  isWindow: boolean
+  onRetryResume: (sessionId: string) => void
+  profile: string
+  resumeId: null | string
+  state: string
+}): void {
+  if (resumeId) {
+    onRetryResume(resumeId)
+  }
+
+  if (state === 'open' && resumeId) {
+    return
+  }
+
+  if (isWindow) {
+    void reconnectGateway().catch(() => undefined)
+
+    return
+  }
+
+  void ensureGatewayForAgent(connectionId, profile, { wake: true }).catch(() => undefined)
+}
+
 /** The composer's own pull of the machine flag: a helper, so ChatBar's branch
  *  budget stays flat. */
 export function composerConnectionUnusable(connection: ChatConnectionStatus | undefined): boolean {
@@ -127,6 +171,7 @@ export function useChatConnectionStatus({
   const activeConnectionId = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
   const transition = useStore($backendTransitions)[transitionProfileKey(resolvedProfile || activeProfile)]?.kind
+  const starting = useStore($hermesStarting)
   const restarting = isRestarting(transition)
   const exhaustedSessionId = useStore($resumeExhaustedSessionId)
   const effectiveProfile = String(resolvedProfile || activeProfile).trim() || 'default'
@@ -147,24 +192,42 @@ export function useChatConnectionStatus({
   const failure = connectionNotice({
     connectionLost, connectionName, hasPaintedTranscript, restarting, resumeError, resumeExhausted, t
   })
-  const notice = !restarting && pending && !resumeFailed && !connectionLost
-    ? t.desktop.chatUpdatesPaused
-    : failure
-  const retry = useCallback(() => {
-    if (resumeId) {
-      onRetryResume(resumeId)
-    }
+  // A launch still starting Hermes is waiting for all of it, which the composer says.
+  const waiting = pending && ![starting, restarting, resumeFailed, connectionLost].includes(true)
+  // Pending on a reachable machine is progress, not an error: say what is
+  // happening in calm words. Failures keep their own specific copy.
+  const notice = waiting ? t.desktop.chatReconnecting : failure
+  const slow = useDelayedLoading(waiting && JSON.stringify([resolvedConnectionId, effectiveProfile, resumeId]), 2_000)
+  const banner = slow ? notice : failure
+  const retry = useCallback(
+    () =>
+      retryChat({
+        connectionId: resolvedConnectionId,
+        isWindow: isWindowMachine(resolvedConnectionId, activeConnectionId, connections?.primary ?? null),
+        onRetryResume,
+        profile: effectiveProfile,
+        resumeId,
+        state
+      }),
+    [activeConnectionId, connections?.primary, effectiveProfile, onRetryResume, resumeId, resolvedConnectionId, state]
+  )
 
-    if (isWindowMachine(resolvedConnectionId, activeConnectionId, connections?.primary ?? null)) {
-      void reconnectGateway().catch(() => undefined)
+  const reconnecting = waiting && Boolean(banner)
 
-      return
-    }
-
-    // A secondary/remote machine is re-dialed on its own; reconnecting the
-    // primary here would tear down a healthy window socket.
-    void ensureGatewayForAgent(resolvedConnectionId, effectiveProfile, { wake: true }).catch(() => undefined)
-  }, [activeConnectionId, connections?.primary, effectiveProfile, onRetryResume, resumeId, resolvedConnectionId])
-
-  return { blocksFullPane, connectionLost, connectionName, connectionUnusable, notice, resumeExhausted, retry }
+  // ChatViewContent re-renders for its own atoms; a fresh status object here
+  // would defeat ChatBar's memo boundary on every one of those passes.
+  return useMemo<ChatConnectionStatus>(
+    () => ({
+      banner,
+      blocksFullPane,
+      connectionLost,
+      connectionName,
+      connectionUnusable,
+      notice,
+      reconnecting,
+      resumeExhausted,
+      retry
+    }),
+    [banner, blocksFullPane, connectionLost, connectionName, connectionUnusable, notice, reconnecting, resumeExhausted, retry]
+  )
 }

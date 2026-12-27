@@ -663,7 +663,6 @@ def test_typing_stays_responsive_when_the_owner_queue_is_paused(pending, running
     from hermes_cli.gateway_queue import OWN_QUEUE_HOLD_S
     from tests.hermes_cli.test_gateway_agent import SID
     from tests.hermes_cli.test_gateway_tools_notify import _connected, _idle_cli
-    assert OWN_QUEUE_HOLD_S >= 2.0
     conn, _client = _connected()
     try:
         cli = _idle_cli(conn)

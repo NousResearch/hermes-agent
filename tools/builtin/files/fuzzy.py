@@ -173,6 +173,67 @@ def _map_normalized_positions(original: str, normalized: str,
     return original_matches
 
 
+# ── Omitted blank lines ──────────────────────────────────────────────────
+
+_BLANK_LINE = re.compile(r"(?:\n|\r(?!\n))[^\S\r\n]*(?=[\r\n])")
+OMITTED_BLANK_LINE_ERROR = (
+    "The matched text contains blank lines that the search text leaves out, and it is not certain where "
+    "they belong in the replacement. Nothing was changed. Re-read the block and include its blank lines in "
+    "old_string and new_string (in a patch hunk: as context lines holding a single space).")
+
+
+def _omits_blank_line(region: str, old_string: str) -> bool:
+    """Whether any whitespace run of ``region`` has more blank lines than the same run of ``old_string``."""
+    runs = zip(re.findall(r"\s+", region), re.findall(r"\s+", old_string))
+    return any(len(_BLANK_LINE.findall(ours)) > len(_BLANK_LINE.findall(shown)) for ours, shown in runs)
+
+
+def _rows(text: str) -> tuple[list[tuple[str, list[str]]], list[str]]:
+    """``([(line, blank lines above it)], trailing blank lines)`` for the non-blank lines of ``text``."""
+    rows: list[tuple[str, list[str]]] = []
+    blanks: list[str] = []
+    for line in text.split("\n"):
+        if line.strip():
+            rows.append((line, blanks))
+            blanks = []
+        else:
+            blanks.append(line)
+    return rows, blanks
+
+
+def _keep_blank_lines(region: str, old_string: str, new_string: str) -> Optional[str]:
+    """``new_string`` plus the blank lines of ``region`` that ``old_string`` left out; None when their
+    place is not certain. A gap is placed between the same two lines when that pair is unique in both
+    strings, or at the same line number when the line count is unchanged and a neighbour is too."""
+    if "\r" in old_string + new_string:
+        return None
+    (ours, _), (old, _), (new, tail) = map(_rows, (region.replace("\r\n", "\n"), old_string, new_string))
+    if [line.split() for line, _ in ours] != [line.split() for line, _ in old]:
+        return None  # wrapped differently: there is no line to put the gap next to
+
+    def spots(rows: list[tuple[str, list[str]]], k: int) -> list[int]:
+        return [j for j in range(1, len(rows)) if (rows[j - 1][0], rows[j][0]) == (old[k - 1][0], old[k][0])]
+
+    for k in range(1, len(ours)):
+        kept, shown = ours[k][1], old[k][1]
+        if len(kept) <= len(shown):
+            continue
+        found = spots(new, k)
+        if len(new) == len(old) and (k in found or not found and (
+                new[k - 1][0] == old[k - 1][0] or new[k][0] == old[k][0])):
+            at = k
+        elif len(found) == len(spots(old, k)) == 1:
+            at = found[0]
+        else:
+            return None
+        line, asked = new[at]
+        if len(asked) < len(shown):
+            return None  # the edit removes blank lines here, but not the ones the file has
+        if len(kept) > len(asked):
+            new[at] = (line, kept)
+    return "\n".join([row for line, blanks in new for row in (*blanks, line)] + tail)
+
+
 # ── Strategies ───────────────────────────────────────────────────────────
 # Each takes ``(content, pattern)`` and returns ``(start, end)`` spans in the
 # ORIGINAL content.
@@ -180,7 +241,17 @@ def _map_normalized_positions(original: str, normalized: str,
 def _strategy_exact(content: str, pattern: str) -> list[Span]:
     """Strategy 1: exact, non-overlapping occurrences (str.replace semantics —
     overlapping spans would corrupt the file under replace_all)."""
-    return [m.span() for m in re.finditer(re.escape(pattern), content)]
+    # A bare LF also matches CRLF: models usually send LF. Otherwise a CRLF copy is only seen by
+    # looser strategies that ignore indentation, or is hidden by an LF copy. An explicit CRLF in
+    # the pattern still matches only CRLF.
+    literal = re.escape(pattern)
+    if "\n" in pattern and "\r\n" in content:
+        # Only promote whole rows. A suffix could otherwise outrank the intended line or bypass reindentation.
+        block = r"\r?\n".join(map(re.escape, re.split(r"(?<!\r)\n", pattern)))
+        end = "" if pattern.endswith("\n") else r"(?=\r?\n|\Z)"
+        start = "" if pattern.startswith(("\n", "\r\n")) else "^"
+        literal = rf"{literal}|(?m:{start}{block}{end})"
+    return [m.span() for m in re.finditer(literal, content)]
 
 
 def _strategy_line_trimmed(content: str, pattern: str) -> list[Span]:
@@ -359,9 +430,13 @@ def boundary_note(strategies: Iterable[Optional[str]], target: str = "old_string
 
 # ── Orchestrator ─────────────────────────────────────────────────────────
 
-def is_already_applied(content: str, old_string: str, new_string: str) -> bool:
+def is_already_applied(content: str, old_string: str, new_string: str, error: Optional[str] = None) -> bool:
     """True when the edit is already present (re-sent edit -> success-shaped no-op).
-    Conservative: new_string non-trivial (>= 8 chars) and present EXACTLY; old_string gone."""
+    Conservative: new_string non-trivial (>= 8 chars) and present EXACTLY; old_string gone.
+    ``error``: a match refused over its blank lines was found and still holds the old text, so
+    new_string elsewhere in the file says nothing about it."""
+    if error == OMITTED_BLANK_LINE_ERROR:
+        return False
     if not new_string or len(new_string.strip()) < 8 or new_string not in content:
         return False
     return old_string == new_string or old_string not in content
@@ -460,6 +535,18 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
         if not matches:
             continue
 
+        if strategy_name == "whitespace_collapsed":
+            regions = [content[start:end] for start, end in matches]
+            if any(_omits_blank_line(region, old_string) for region in regions):
+                # Decide for the whole edit: filtering spans could redirect it to another block or a weaker strategy.
+                landed = _strategy_exact(content, new_string)  # a re-sent edit: rewrite the region as it is
+                kept = {region if any(s <= start and end <= e for s, e in landed)
+                        else _keep_blank_lines(region, old_string, new_string)
+                        for region, (start, end) in zip(regions, matches)}
+                if None in kept or len(kept) > 1 or (len(matches) > 1 and not replace_all):
+                    return content, 0, None, OMITTED_BLANK_LINE_ERROR
+                new_string = kept.pop() or ""
+                keep_line_endings = keep_line_endings is not False  # kept_lines indexes the shorter old_string
         if len(matches) > 1 and not replace_all:
             _note_edit_match(None, "ambiguous")
             locations = _format_match_locations(content, matches)
@@ -693,9 +780,14 @@ def _maybe_unescape_new_string(new_string: str, content: str, matches: list[Span
     alone (no real tab in the region); ``\\n`` is excluded: it would mangle source literals."""
     if "\\t" not in new_string and "\\r" not in new_string:
         return new_string
-    matched_regions = _matched_regions(content, matches)
+    # An escaped CR immediately before a newline can be line-ending drift. A CRLF on disk
+    # is not evidence for unescaping unrelated backslashes in Windows paths.
+    if "\\r\n" in old_string and all("\\r\n" not in content[a:b] and "\r\n" in content[a:b] for a, b in matches):
+        new_string = new_string.replace("\\r\n", "\r\n")
     for literal, control, typed in _UNESCAPABLE:
-        if (literal in new_string and control in matched_regions
+        # A trimmed span can stop between CR and LF. Allow lookahead but never count the next character.
+        if (literal in new_string and any((hit := typed.search(content, start, end + 1)) and hit.start() < end
+                                         for start, end in matches)
                 and (literal in old_string or typed.search(old_string))):
             new_string = new_string.replace(literal, control)
     return new_string

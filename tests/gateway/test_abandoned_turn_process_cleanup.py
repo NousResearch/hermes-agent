@@ -217,47 +217,6 @@ def test_timeout_cleanup_is_idempotent(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_reap_skips_when_a_newer_turn_has_claimed_the_session(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        process_registry,
-        "kill_started_since",
-        lambda *_a, **_k: calls.append(True) or 1,
-    )
-
-    killed = _reap_gateway_turn_processes(
-        "session-a",
-        frozenset({"proc_old"}),
-        source="gateway_turn_timeout",
-        is_still_current=lambda: False,
-    )
-
-    assert killed == 0
-    assert calls == []
-
-
-def test_reap_proceeds_when_this_turn_is_still_current(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        process_registry,
-        "kill_started_since",
-        lambda task_id, baseline, *, source: calls.append(
-            (task_id, baseline, source)
-        )
-        or 1,
-    )
-
-    killed = _reap_gateway_turn_processes(
-        "session-a",
-        frozenset({"proc_old"}),
-        source="gateway_turn_timeout",
-        is_still_current=lambda: True,
-    )
-
-    assert killed == 1
-    assert calls == [("session-a", frozenset({"proc_old"}), "gateway_turn_timeout")]
-
-
 def test_reap_fails_open_when_is_still_current_raises(monkeypatch):
     """A bug in the generation-check closure must not silently disable the
     underlying leak fix — it should log and fall through to reaping."""

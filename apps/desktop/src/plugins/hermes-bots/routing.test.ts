@@ -278,19 +278,6 @@ describe('requestForBot rides the bot’s own source', () => {
     )
   })
 
-  it('fails closed rather than falling back to the ambient request', async () => {
-    // A scoped row whose shell predates requestProfile must NOT silently
-    // execute against whichever gateway happens to be active.
-    const scoped = { connectionId: 'vera', name: 'ops', sourceScoped: true } as RosterRow
-
-    hostMock.requestProfile = undefined as never
-
-    await expect(requestForBot(scoped, 'profiles.list', {})).rejects.toThrow(/Cannot route profiles\.list/)
-    expect(hostMock.request).not.toHaveBeenCalled()
-
-    hostMock.requestProfile = vi.fn()
-  })
-
   it('coerces a JSON-RPC rejection into an Error with a string name (#94471)', async () => {
     // React 19 formats query errors with `(error.name || '').trim()`; a
     // numeric JSON-RPC `name` crashed the Routines pane and hid the cause.

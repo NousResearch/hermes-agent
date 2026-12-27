@@ -511,6 +511,51 @@ foreign transcript in parallel with its live owner. To work on a chat from
 another surface, attach through the gateway WebSocket (a `prompt.submit` on the
 shared session) instead of the OpenAI-compatible routes.
 
+#### Busy sessions: `if_busy`
+
+A run aimed at a `session_id` whose turn is still running waits in that session's queue and starts
+when the turn ends. Send `if_busy` to choose, for that one request, what happens instead:
+
+| `if_busy` | Session busy with your own run | `delivery` in the 202 |
+| --- | --- | --- |
+| absent | the run waits its turn (unchanged; no `delivery` field) | — |
+| `queue` | the run waits its turn | `queued` |
+| `steer` | the text joins the running turn at its next tool boundary, like `POST /v1/runs/{run_id}/steer`; this run settles `completed` with that turn | `steered` |
+| `interrupt` | the running turn is stopped (its run settles `cancelled`) and this run keeps its FIFO queue position (any runs queued ahead of it still run first) | `interrupted` |
+
+An idle session answers `delivery: "started"`. `steer` and `interrupt` only act on a running turn
+started with the same API credential and profile (the scope `/stop` and `/steer` already require);
+behind anyone else's turn, behind a non-API turn, or for image input they fall back to `queued`,
+and a steer the running turn cannot take yet (it is still building its agent) stays `queued`.
+A steer hands the running turn the text only, so a run that carries something that turn lacks
+(its own `instructions`, `model`, `conversation_history`, author or options) also stays `queued`
+and runs as its own turn with them.
+
+`delivery` always says where the run actually is: if the running turn ends before the steer or
+stop lands, the run reports `started` once the queue has already picked it up, and a storage
+failure while acting still answers `202` (the run is already admitted and will run; it never
+answers an error that would invite a second submission). The decision is stored with the run:
+`GET /v1/runs/{run_id}` and an exact `Idempotency-Key` retry return the same `delivery` (and
+`delivery` survives status-cache eviction and restarts for keyed runs).
+
+An accepted `steer` that the running turn consumes settles with that turn: `completed` when it
+completes, or `cancelled` with `"steer_evidence"` (`"consumed"`, `"needs_confirmation"`, or
+`"unknown"`) if that turn is interrupted after the text reached it (check what changed before
+sending it again). If the running turn ends before consuming the buffered correction, the
+correction returns losslessly to its FIFO place and runs once as its own turn.
+
+`if_busy` is part of the `Idempotency-Key` fingerprint: a retry with a different value is
+`409 idempotency_key_conflict`. Any other value is `400 invalid_if_busy`. The gateway-wide
+`display.busy_input_mode` setting governs chat surfaces only; it never changes `/v1/runs`.
+Feature-detect `features.run_if_busy` in `GET /v1/capabilities`.
+
+### POST /v1/runs/\{run_id\}/cancel
+
+Withdraw a run that is still `queued` behind its session's running turn. Answers `200` with the
+run status (`"status": "cancelled"`, `"reason": "withdrawn"`); the run never executes. A run that
+already started, settled or was steered answers `409 run_not_cancellable` (use
+`POST /v1/runs/{run_id}/stop` to interrupt a running one). Advertised as `features.run_cancel`.
+
 ### GET /v1/runs/\{run_id\}
 
 Poll the current run state. This is useful for dashboards that need status without holding an SSE connection open, or for UIs that reconnect after navigation.
@@ -653,7 +698,9 @@ this recovery control does not promise global exactly-once execution.
 Interrupt a running agent turn. The endpoint returns immediately with `{"status": "stopping"}` while Hermes asks the active agent to stop at the next safe interruption point.
 The run stays tracked as `stopping` until the executor-backed work exits, then
 settles as `cancelled`; requesting stop never hides a worker that is still
-running.
+running. A Stop that arrives after the turn already finished does not answer
+`stopping`: it answers the run's current state (`running` while its answer is
+being saved, then `completed`).
 
 ### POST /v1/runs/\{run_id\}/approval
 
@@ -942,6 +989,7 @@ In Open WebUI, add each as a separate connection. The model dropdown shows `alic
 
 ## Limitations
 
+- **Message size** — a request body may be up to 10 MB. A message inside an accepted request reaches the agent whole, never cut.
 - **Response storage** — stored responses (for `previous_response_id`) are persisted in SQLite and survive gateway restarts. Max 100 stored responses (LRU eviction).
 - **No file upload** — inline images are supported on both `/v1/chat/completions` and `/v1/responses`, but uploaded files (`file`, `input_file`, `file_id`) and non-image document inputs are not supported through the API.
 - **Simple OpenAI clients still see an alias** — `/v1/models` advertises the

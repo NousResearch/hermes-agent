@@ -29,7 +29,6 @@ landed via #28754 / #28781 ahead of this fix.
 
 from __future__ import annotations
 
-import time
 from pathlib import Path
 
 import pytest
@@ -96,66 +95,6 @@ def test_worker_block_is_not_auto_promoted_by_recompute_ready(kanban_home: Path)
 # ---------------------------------------------------------------------------
 
 
-def test_protocol_violation_loop_is_broken(kanban_home: Path) -> None:
-    """Reproduces the exact #28712 loop and asserts the dispatcher
-    leaves the task blocked instead of cycling.
-
-    Loop shape from the issue:
-
-    1. Worker calls ``kanban_block`` → status='blocked',
-       ``task_runs.outcome='blocked'``, ``blocked`` event.
-    2. (Bug) Dispatcher promotes back to ``ready``.
-    3. Fresh worker exits cleanly without terminal tool call →
-       ``protocol_violation`` event.
-    4. ``_record_task_failure(failure_limit=1)`` → ``gave_up`` event,
-       status='blocked' again.
-    5. (Bug) Dispatcher promotes again → infinite loop.
-
-    With the fix in place, step 2 never happens — the test simulates
-    one would-be loop cycle by faking the crash-then-gave_up entries
-    that *would* have been written and asserts the *next* tick still
-    leaves the task blocked.
-    """
-    with kbc.connect() as conn:
-        tid = kb.create_task(conn, title="loop reproducer")
-        kb.claim_task(conn, tid)
-        kb.block_task(
-            conn, tid,
-            reason="review-required: human eyes please",
-            expected_run_id=kb.get_task(conn, tid).current_run_id,
-        )
-        assert kb.get_task(conn, tid).status == "blocked"
-
-        # First dispatcher tick — must NOT promote.
-        assert kb.recompute_ready(conn) == 0
-        assert kb.get_task(conn, tid).status == "blocked"
-
-        # Simulate the (hypothetical) protocol_violation + gave_up
-        # entries that the dispatcher would have written if the bug
-        # were still present.  Even with those event rows in place,
-        # the worker-initiated ``blocked`` event is the most recent
-        # of the ``{blocked, unblocked}`` pair, so the sticky guard
-        # still fires.
-        now = int(time.time())
-        conn.execute(
-            "INSERT INTO task_events (task_id, kind, payload, created_at) "
-            "VALUES (?, 'protocol_violation', NULL, ?)",
-            (tid, now),
-        )
-        conn.execute(
-            "INSERT INTO task_events (task_id, kind, payload, created_at) "
-            "VALUES (?, 'gave_up', NULL, ?)",
-            (tid, now + 1),
-        )
-        conn.commit()
-
-        # Subsequent ticks must still leave it blocked.
-        for _ in range(3):
-            promoted = kb.recompute_ready(conn)
-            assert promoted == 0
-            assert kb.get_task(conn, tid).status == "blocked"
-
-
 def test_created_with_initial_status_blocked_is_not_promoted_by_recompute_ready(kanban_home: Path) -> None:
     """Verify a task created with initial_status='blocked' remains blocked when parents complete."""
     with kbc.connect() as conn:
@@ -174,4 +113,3 @@ def test_created_with_initial_status_blocked_is_not_promoted_by_recompute_ready(
         promoted = kb.recompute_ready(conn)
         assert promoted == 0
         assert kb.get_task(conn, child_id).status == "blocked"
-

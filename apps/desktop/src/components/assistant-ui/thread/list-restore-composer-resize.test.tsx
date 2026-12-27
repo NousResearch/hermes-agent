@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { rescopeConnectionScopedStores } from '@/lib/connection-scoped'
 import { setActiveProfile } from '@/store/profile'
-import { saveThreadScrollPosition, threadScrollTargetTop } from '@/store/thread-scroll'
+import { notifyThreadEditOpen, saveThreadScrollPosition, threadScrollTargetTop } from '@/store/thread-scroll'
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
 
@@ -762,7 +762,19 @@ describe('only reader input changes follow (#171390)', () => {
     expect(failures).toEqual([])
   })
 
-  it('never re-pins an open inline editor, in StrictMode (the real UserEditComposer)', async () => {
+  it('restores another session after an edit gesture that never mounted an editor', () => {
+    const { container, rerender } = render(<ScrollHarness messages={sessionMessages('from')} sessionKey="from" />)
+    const vp = viewportEl(container)
+    // Pointerdown broadcasts this intent even if a selection prevents the click.
+    act(() => notifyThreadEditOpen())
+    expect(vp.hasAttribute('data-editing')).toBe(true)
+
+    saveThreadScrollPosition('to', { fromBottom: FROM_BOTTOM, kind: 'offset' })
+    rerender(<ScrollHarness messages={sessionMessages('to')} sessionKey="to" />)
+    expect(viewportEl(container).scrollTop).toBe(SCROLL_H - CLIENT_H - FROM_BOTTOM)
+  })
+
+  it('never re-pins an open inline editor, in StrictMode (the real UserEditComposer)', async ({ onTestFinished }) => {
     function EditHarness() {
       const runtime = useExternalStoreRuntime<ThreadMessage>({
         isRunning: true,
@@ -778,6 +790,13 @@ describe('only reader input changes follow (#171390)', () => {
       )
     }
 
+    // Hold the first frame until the editor opens. Timer ticks alone don't tell us
+    // whether the session restore is still settling when the viewport shrinks.
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+
     const { container } = render(
       <StrictMode>
         <EditHarness />
@@ -785,19 +804,28 @@ describe('only reader input changes follow (#171390)', () => {
     )
 
     const vp = viewportEl(container)
-    await settleScroll(3, 5)
     fireEvent.click(screen.getAllByRole('button', { name: 'Edit message' }).at(-1)!)
     await screen.findByRole('textbox', { name: 'Edit message' })
-    await settleScroll(3, 5)
     const top = vp.scrollTop
 
     // The window shrinks while the editor is open (inline.py): layout, but the editor stays put.
     viewportClientHeight = CLIENT_H - 84
     fireResizeOf(vp, viewportClientHeight)
     act(() => void vp.dispatchEvent(new Event('scroll')))
-    await settleScroll(3, 20)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(64)
+    })
 
     expect(container.querySelector('[data-slot="aui_edit-composer-root"]')).toBeTruthy()
+    expect(vp.scrollTop).toBe(top)
+
+    // The regular resize path must respect the editor after restore settles too.
+    viewportClientHeight -= 84
+    fireResizeOf(vp, viewportClientHeight)
+    act(() => void vp.dispatchEvent(new Event('scroll')))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(64)
+    })
     expect(vp.scrollTop).toBe(top)
   })
 })

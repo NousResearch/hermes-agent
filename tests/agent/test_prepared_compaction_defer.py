@@ -2,7 +2,7 @@
 prepared-compaction pass is still running, reusing #175172's full-wire fit guard."""
 from __future__ import annotations
 
-from agent.compaction.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn.compaction_guard import TurnCompactionGuard
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,7 +24,7 @@ from agent.compaction.prepared_compaction import (
     note_output_reserve,
     prefix_identities,
 )
-from agent.compaction.turn_preflight import compress_after_tool_results
+from agent.compaction.turn.preflight import compress_after_tool_results
 from run_agent import AIAgent
 from tests.waiting import wait_until
 
@@ -433,7 +433,7 @@ def test_tool_jump_prepares_only_after_local_relief_and_with_headroom(tmp_path, 
     monkeypatch.setattr(cc, "_generate_summary", generate)
     monkeypatch.setattr("agent.prompt_cache_clock.cache_window", lambda _: {"guaranteed_until": 1e12 if warm else 0})
     monkeypatch.setattr("agent.compaction.usage_anchor.anchored_context_tokens", lambda *_: 10500)
-    monkeypatch.setattr("agent.compaction.turn_preflight._project_instead_of_summary",
+    monkeypatch.setattr("agent.compaction.turn.preflight._project_instead_of_summary",
                         lambda *_a, **_kw: list(msgs) if guard == "projection" else msgs)
     inline = MagicMock(return_value=(msgs, "sys"))
     agent._compress_context = inline
@@ -476,7 +476,7 @@ def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch)
     try:
         with (
             patch.object(agent, "_warn_context_overflow_blocked") as warn_blocked,
-            patch("agent.compaction.turn_preflight._proactive_tool_result_prune") as proactive_prune,
+            patch("agent.compaction.turn.preflight._proactive_tool_result_prune") as proactive_prune,
         ):
             verdict = compress_after_tool_results(
                 agent,

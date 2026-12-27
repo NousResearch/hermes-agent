@@ -139,6 +139,9 @@ class _InputMixin:
         def _changed_refusal(self, name: str, args: dict[str, Any]) -> Optional[ActionResult]: ...
         def _gws_args(self) -> dict[str, Any]: ...
         def _wire(self, name: str) -> str: ...
+        def _held_paths_need_helper(self) -> bool: ...
+        def _drag_path_by_helper(self, path: list[list[int]], target: dict[str, Any],
+                                 fence: Callable[[], None]) -> ActionResult: ...
         def _call_capture_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]: ...
 
     def _target_args(self, action: str, *, need_window: bool = False) -> tuple[Optional[ActionResult], dict[str, Any]]:
@@ -368,7 +371,10 @@ class _InputMixin:
         if len(path) < 2:
             return _refuse("drag_path", "A held path requires at least two points.")
         if self._session._has_tool("drag") and not self._session._has_tool("mouse_button_down"):
-            # cua-driver 0.86 has no separate press, move and release. Its one drag is the same hold along a line.
+            # cua-driver 0.86 has no separate press, move and release.
+            if self._held_paths_need_helper():
+                return self._drag_path_by_helper(path, target, fence)
+            # Its one drag is the same hold along a line, though on Linux it takes over the real pointer.
             if not _is_straight(path):
                 return _refuse("drag_path", "This driver can only hold the button along one straight line, so a bent path "
                                "is unavailable. No input was sent. Separate drags would release between them.",

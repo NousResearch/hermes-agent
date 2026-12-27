@@ -28,6 +28,7 @@ from tools.computer_use.cua_backend_daemon import _EmbeddedCuaDaemon
 from tools.computer_use.cua_backend_driver import (
     _CUA_DRIVER_CMD_ENV, cua_driver_binary_available, cua_driver_runtime_contract_status,
     resolve_cua_driver_cmd)
+from tools.computer_use.cua_backend_held import _HeldPathMixin
 from tools.computer_use.cua_backend_input import _InputMixin
 from tools.computer_use.cua_backend_parse import _RENAMED_TOOLS, _action_result_from
 from tools.computer_use.cua_backend_session import _AsyncBridge, _CuaDriverSession
@@ -312,7 +313,7 @@ def _x11_probe(env: dict[str, str], *args: str) -> str:
                           text=True, encoding="utf-8", timeout=0.5, env=env).stdout
 
 
-class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
+class CuaDriverBackend(_CaptureMixin, _InputMixin, _HeldPathMixin, ComputerUseBackend):
     """Default computer-use backend. Cross-platform via cua-driver MCP."""
 
     def __init__(self, permission_mode: str = "standard") -> None:
@@ -410,10 +411,14 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             max_dim = _computer_use_max_image_dimension()
             if max_dim:  # smaller screenshots cost less over the daemon socket and per turn
                 self._best_effort("set_config(max_image_dimension) failed",
-                                  self.set_config, max_image_dimension=max_dim)
+                                  self._limit_images, max_dim)
             if _cua_no_overlay():  # belt-and-suspenders when --no-overlay is unsupported or ignored
                 self._best_effort("set_agent_cursor_enabled failed",
                                   self.set_agent_cursor_enabled, False, cursor_id=self._session_id)
+
+    def _limit_images(self, max_dim: int) -> None:
+        if self.set_config(max_image_dimension=max_dim).ok:  # a manifest can refuse the setting
+            self._image_cap = max_dim
 
     def stop(self) -> None:
         if hasattr(self, "notebook"):
@@ -427,6 +432,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             self._embedded_daemon is None or teardown.callback(self._embedded_daemon.stop)
             teardown.callback(self._bridge.stop)
             teardown.callback(self._session.stop)
+            teardown.callback(self._drop_held_helper)
 
     @staticmethod
     def _best_effort(what: str, fn, *args: Any, **kwargs: Any) -> None:

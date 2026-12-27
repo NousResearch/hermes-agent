@@ -79,6 +79,7 @@ from agent.memory_delta import drop_superseded_notes
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
+from agent.turn_surface_tools import rebind_turn_tools, request_tools
 from agent.prompt_refresh import refresh_if_seeded
 from agent.system_prompt import RequestState
 from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
@@ -755,6 +756,7 @@ def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str, tool_und
     # object (identity matters to provider-side tool-block caching on some backends).
     try:
         _refresh_agent_tool_definitions(agent, tool_undo)
+        rebind_turn_tools(agent)
     except Exception:
         logger.warning(
             "compaction tool-definition refresh failed; keeping the session's existing tool snapshot", exc_info=True
@@ -937,7 +939,7 @@ def _finish_compaction_boundary(
     # Diagnostics only, not provider usage: schema-heavy rough estimates can stay
     # above threshold even after the next real request fits.
     _compressed_est = estimate_request_tokens_rough(
-        compressed, system_prompt=new_system_prompt or "", tools=agent.tools or None
+        compressed, system_prompt=new_system_prompt or "", tools=request_tools(agent, agent.tools) or None
     )
     compressor.last_compression_rough_tokens = _compressed_est
     compressor.last_prompt_tokens = -1

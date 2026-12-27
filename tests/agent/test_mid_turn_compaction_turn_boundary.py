@@ -1,8 +1,8 @@
-from agent.compaction.turn.compaction_guard import TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from agent.compaction.turn.preflight import compress_after_tool_results
+from agent.compaction.turn.preflight_flow import compress_after_tool_results
 from run_agent import AIAgent
 
 
@@ -32,7 +32,7 @@ def test_post_tool_compression_reanchors_the_active_user_boundary(monkeypatch):
         _current_turn_message_uid=None,
     )
     monkeypatch.setattr(
-        "agent.compaction.turn.preflight.conversation_history_after_compression",
+        "agent.conversation_compression.conversation_history_after_compression",
         lambda _agent, _messages, _history: [],
     )
     monkeypatch.setattr(

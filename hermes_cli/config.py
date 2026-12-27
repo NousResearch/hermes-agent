@@ -48,8 +48,7 @@ from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structure
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import (
     _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_ref_scan_text, env_snapshot_current,
-    expand_config_refs, one_override_scope_per_read, process_env_key, typed_ref_unchanged,
-    _preserve_env_ref_list, with_legacy_fallback_rows)
+    expand_config_refs, one_override_scope_per_read, process_env_key, typed_ref_unchanged)
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials,
     takes_literal_env_quotes)
@@ -1401,7 +1400,14 @@ def _preserve_env_ref_templates(current, raw, loaded_expanded=None):
                     item, raw_by_name.get(item.get("name")),
                     loaded_by_name.get(item.get("name")) if loaded_by_name is not None else None)
                 for item in current]
-        return _preserve_env_ref_list(current, raw, loaded_expanded, _preserve_env_ref_templates)
+        return [
+            _preserve_env_ref_templates(
+                item,
+                raw[index] if index < len(raw) else None,
+                loaded_expanded[index]
+                if isinstance(loaded_expanded, list) and index < len(loaded_expanded)
+                else None)
+            for index, item in enumerate(current)]
 
     return current
 
@@ -2045,9 +2051,9 @@ def save_config(
             normalized = current_normalized = _canonicalize_config(config)
             canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
             if _raw_for_paths:
-                normalized = _preserve_env_ref_templates(
-                    normalized, with_legacy_fallback_rows(canonical_raw, normalized),
-                    _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)))
+                from hermes_cli.fallback_config import restore_fallback_env_refs
+                normalized = restore_fallback_env_refs(
+                    normalized, canonical_raw, _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)), _preserve_env_ref_templates)
 
             if strip_defaults:
                 effective_preserve_keys = _explicit_config_paths(_raw_for_paths) | set(preserve_keys or ())

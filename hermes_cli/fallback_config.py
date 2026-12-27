@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Any
+from itertools import product, zip_longest
+from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +229,60 @@ def get_fallback_chain(config: dict[str, Any] | None) -> list[dict[str, Any]]:
 def _different_accounts(entry: dict[str, Any], earlier: dict[str, Any]) -> bool:
     from agent.backend_identity import different_accounts, entry_credential
     return different_accounts(entry_credential(entry), entry_credential(earlier))
+
+
+# What ties a saved fallback entry to the row it came from, strongest first: the whole row, its route
+# (provider, model, URL), then what one edit leaves alone. A shared key ranks above a partly matching
+# route, because the wrong guess there would write the key itself into config.yaml.
+_SOURCE_MATCHES = (
+    ("row",), ("provider", "model", "url", "key"), ("provider", "model", "url"), ("provider", "model", "key"),
+    ("provider", "url", "key"), ("model", "url", "secret"), ("provider", "secret"),
+    ("model", "secret"), ("url", "secret"), ("secret",), ("provider", "model"), ("provider", "url"), ("place",))
+
+
+def _source_facts(row: Any, place: int) -> dict[str, Any]:
+    from hermes_cli.config_env_refs import _expand_env_vars
+
+    row = _expand_env_vars(row)
+    if not isinstance(row, dict):
+        return {"row": row, "place": place}
+    provider, model, url = _entry_identity(row)
+    key = row.get("api_key")
+    return {"row": {**row, "provider": provider, "model": model, "base_url": url}, "place": place,
+            "provider": provider, "model": model, "url": url, "key": key, **({"secret": key} if key else {})}
+
+
+def restore_fallback_env_refs(
+    current: dict[str, Any], raw: dict[str, Any], loaded: Any, restore: Callable[[Any, Any, Any], Any],
+) -> dict[str, Any]:
+    """*current* (a config about to be saved) with its ``${VAR}`` references put back by *restore*; a fallback
+    entry's come, field by field, from the one *raw* row that describes the same fallback, wherever it moved.
+    ``hermes fallback`` folds the legacy ``fallback_model`` into ``fallback_providers``; a row from there only
+    serves an entry of its own provider."""
+    def rows(config: Any, key: str) -> list[Any]:
+        value = config.get(key) if isinstance(config, dict) else None
+        return value if isinstance(value, list) else [value] if value else []
+
+    restored: dict[str, Any] = {}
+    for key in ("fallback_providers", "fallback_model"):
+        entries = current.get(key)
+        if not isinstance(entries, list):
+            continue
+        folded = key == "fallback_providers" and not current.get("fallback_model")
+        old = [(row, was) for name in ((key, "fallback_model") if folded else (key,))
+               for row, was in zip_longest(rows(raw, name), rows(loaded, name)[:len(rows(raw, name))])]
+        own = len(rows(raw, key))
+        now = [_source_facts(entry, i) for i, entry in enumerate(entries)]
+        before = [_source_facts(row, j) for j, (row, _was) in enumerate(old)]
+        source: dict[int, int] = {}
+        for fields, in_place in product(_SOURCE_MATCHES, (True, False)):
+            for i, j in product(range(len(now)), range(len(old))):
+                if (i not in source and j not in source.values() and (i == j or not in_place)
+                        and (j < own or fields == ("row",) or "provider" in fields)
+                        and all(f in now[i] and f in before[j] and now[i][f] == before[j][f] for f in fields)):
+                    source[i] = j
+        restored[key] = [restore(entry, *old[source[i]]) if i in source else entry for i, entry in enumerate(entries)]
+    return {**restore(current, raw, loaded), **restored}
 
 
 def apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:

@@ -410,31 +410,69 @@ async def test_a_non_durable_webhook_for_a_parked_profile_is_refused_before_its_
 
 
 @pytest.mark.asyncio
-async def test_a_coalesced_batch_whose_admission_fails_releases_its_delivery_ids(tmp_path, monkeypatch):
-    """The provider got 202 ``coalesced`` for every delivery of the batch. If the flush cannot admit
-    it, a resend of any of them must be processed, not answered as a duplicate."""
-    from gateway.platforms import webhook_ingress
-    from gateway.platforms.webhook import _INSECURE_NO_AUTH, _WebhookDeliveryIdentity
+async def test_a_coalesced_batch_whose_admission_fails_is_kept_until_it_is_admitted(tmp_path, monkeypatch):
+    """The provider got 202 ``coalesced`` for every delivery of the batch and never resends one, so a busy
+    store must not cost the event."""
+    from gateway.platforms import webhook_coalesce, webhook_ingress
+    from gateway.platforms.webhook import _INSECURE_NO_AUTH
     homes = _homes(tmp_path, monkeypatch)
     runner = await _runner_with_beta_parked(tmp_path, monkeypatch, homes)
     await _serve_beta_again(runner, homes[1][1].resolve())
     adapter = _webhook(runner, {'events': {'secret': _INSECURE_NO_AUTH, 'prompt': 'event {id}', 'profile': 'beta',
                                            'coalesce': {'key': 'id', 'window_seconds': 0.1}}})
 
-    async def store_busy(adapter_, event):
-        raise sqlite3.OperationalError('database is locked')
+    admit, attempts = webhook_ingress.admit_producer, []
 
-    monkeypatch.setattr(webhook_ingress, 'admit_producer', store_busy)
+    async def store_busy_once(adapter_, event):
+        attempts.append(event.message_id)
+        if len(attempts) == 1:
+            raise sqlite3.OperationalError('database is locked')
+        return await admit(adapter_, event)
+
+    monkeypatch.setattr(webhook_coalesce, 'RETRY_SECONDS', 0.05)
+    monkeypatch.setattr(webhook_ingress, 'admit_producer', store_busy_once)
     settled = lambda: not adapter._coalescer.pending and not adapter._background_tasks
     try:
         for delivery in ('delivery-1', 'delivery-2'):  # one entity: delivery-2 supersedes delivery-1
             accepted = await adapter._handle_webhook(_webhook_request(delivery, {'id': 17}))
             assert json.loads(accepted.text)['status'] == 'coalesced', accepted.text
-        await async_wait_until(settled, what='the batch flushed')
-        held = [identity for identity in adapter._seen_deliveries
-                if identity in {_WebhookDeliveryIdentity.from_parts('beta', 'events', d)
-                                for d in ('delivery-1', 'delivery-2')}]
-        assert held == [], f'a failed batch still holds its delivery ids: {held}'
+        await async_wait_until(settled, what='the batch admitted')
+        assert attempts == ['delivery-2', 'delivery-2']
+        assert _admissions(homes[1][1].resolve()) == 1
     finally:
+        _cancel(adapter)
+        _close(runner, homes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prefix', ['beta', None])
+async def test_a_group_saved_for_a_parked_profile_runs_once_the_profile_is_served(tmp_path, monkeypatch, prefix):
+    """The user stopped beta (``gateway.parked``) and the gateway restarted. Serving beta again does not
+    reconnect the shared listener. The URL names beta, or ``profile_routes`` sends the bare route there."""
+    from gateway.platforms import webhook_coalesce
+    from gateway.platforms.webhook import _INSECURE_NO_AUTH
+    from gateway.profile_routing import ProfileRoute
+    kept, save = [], webhook_coalesce.save_group
+    monkeypatch.setattr(webhook_coalesce, 'save_group', lambda home, group: (save(home, group), kept.append(group)))
+    monkeypatch.setattr(webhook_coalesce, 'RETRY_SECONDS', 0.05)
+    homes = _homes(tmp_path, monkeypatch)
+    beta = homes[1][1].resolve()
+    save(beta if prefix else homes[0][1].resolve(), webhook_coalesce.CoalescedGroup(
+        group_id='g1', key='events|17', route_name='events', profile=prefix, event_type='push', payload={'id': 17},
+        prompt='event 17', delivery_id='delivery-1', first_at=0.0, last_at=0.0, window_seconds=30, max_wait_seconds=60))
+    runner = await _runner_with_beta_parked(tmp_path, monkeypatch, homes, profile_routes=[
+        ProfileRoute(name='events-to-beta', platform='webhook', profile='beta', user_id='webhook:events')])
+    adapter = _webhook(runner, {'events': {'secret': _INSECURE_NO_AUTH, 'prompt': 'event {id}',
+                                           'profile': prefix or 'default', 'coalesce': {'key': 'id'}}})
+    (beta / 'gateway.parked').touch()
+    try:
+        assert await adapter.connect()
+        await async_wait_until(lambda: kept, what='the parked group tried and kept')
+        assert kept[0].refusals == 0  # time spent parked costs no retry budget
+        (beta / 'gateway.parked').unlink()
+        await _serve_beta_again(runner, beta)
+        await async_wait_until(lambda: _admissions(beta) == 1, what='the group admitted on beta')
+    finally:
+        await adapter.disconnect()
         _cancel(adapter)
         _close(runner, homes)

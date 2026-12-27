@@ -26,7 +26,8 @@ import uuid
 from collections import deque
 from datetime import datetime, timezone, UTC
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, Deque, Dict, List, Optional
 
 if TYPE_CHECKING:
@@ -48,10 +49,12 @@ from gateway.platforms.tcp_site import start_tcp_site
 from gateway.platforms import webhook_replay
 from gateway.platforms.webhook_batch import (
     CronEventBatcher, handle_batch_control, queue_cron_event, run_cron_batch, validate_batch_config)
-from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
+from gateway.platforms.webhook_coalesce import (
+    DEFAULT_MAX_WAIT_SECONDS, DEFAULT_WINDOW_SECONDS, MAX_REFUSALS, CoalescedGroup, WebhookCoalescer,
+    discard_group, load_groups, save_group, validate_coalesce_config)
 from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
 from gateway.platforms.webhook_mcp_events import (
-    handle_mcp_event_control, mcp_event_delivery_id, render_mcp_event_prompt)
+    handle_mcp_event_control, mcp_event_delivery_id, remember_cursor, render_mcp_event_prompt)
 from gateway.response_filters import is_autonomous_silence_response
 from gateway.session_context import mask_session_context
 from gateway.webhook_targets import is_dispatchable_target, is_known_platform as _is_known_platform
@@ -297,8 +300,10 @@ class WebhookAdapter(BasePlatformAdapter):
         self._max_body_bytes: int = int(extra.get("max_body_bytes", 1_048_576))  # 1MB
         self._script_timeout_seconds: int = int(extra.get("script_timeout_seconds", DEFAULT_SCRIPT_TIMEOUT_SECONDS))
         self._route_processor = WebhookRouteProcessor(script_timeout_seconds=self._script_timeout_seconds)
+        self._refused_mcp_events: dict[str, set[str]] = {}  # by route: they hold its replay cursor back
         # Opt-in per-route debounce of rapid same-entity events (route ``coalesce`` block). #92066
-        self._coalescer = WebhookCoalescer(dispatch=self._spawn_agent_run, render=self._render_prompt)
+        self._coalescer = WebhookCoalescer(admit=self._admit_group, render=self._render_prompt, home_of=self._receipt_home,
+                                           spawn=self._in_background, claims=self._replay_claim_lock)
         # Opt-in queue of distinct events for one cron job run (cron_job route ``batch`` block).
         self._batcher = CronEventBatcher(run=lambda key, events: run_cron_batch(self, key, events), clock=time.time)
 
@@ -341,6 +346,7 @@ class WebhookAdapter(BasePlatformAdapter):
         self._reload_dynamic_routes()
         for name, route in self._routes.items():
             self._validate_route(name, route)
+        await self._restore_coalesced_groups()
         # client_max_size enforces the cap on every read path, including chunked bodies without
         # Content-Length that bypass the header check.
         app = web.Application(client_max_size=self._max_body_bytes)
@@ -360,6 +366,7 @@ class WebhookAdapter(BasePlatformAdapter):
         except OSError as exc:
             await self._runner.cleanup()
             self._runner = None
+            self._coalescer.close()
             logger.error("[webhook] Could not bind %s:%d: %s. Set a different host or port in config.yaml under "
                          "platforms.webhook.extra.", self._host or "all IPv4+IPv6 interfaces", self._port, exc)
             return False
@@ -379,7 +386,7 @@ class WebhookAdapter(BasePlatformAdapter):
             if runner:
                 await runner.cleanup()
         finally:
-            await self._coalescer.flush()  # buffered events are dispatched, not dropped, on shutdown/reconnect
+            await self._coalescer.flush()
             await self._batcher.flush_all()
             self._mark_disconnected()
             logger.info("[webhook] Disconnected")
@@ -462,9 +469,10 @@ class WebhookAdapter(BasePlatformAdapter):
         if len(self._seen_deliveries) > max(self._rate_limit * 2, 128):
             self._prune_seen_deliveries(now)
 
-    async def _claim_non_durable_delivery(self, identity: _WebhookDeliveryIdentity, home, now: float
-                                          ) -> Optional[_WebResponse]:
-        """None when this delivery may act; else the duplicate (or retryable storage-failure) reply.
+    async def _claim_non_durable_delivery(self, identity: _WebhookDeliveryIdentity, home, now: float,
+                                          coalesced: Optional[CoalescedGroup] = None) -> Optional[_WebResponse]:
+        """None when this delivery may act; else the duplicate (or retryable storage-failure) reply. A
+        *coalesced* event is saved in its group before the receipt is written, and waits there from here on.
 
         The in-memory id is recorded only after the receipt is on disk, under one claim lock: an
         overlapping retry waits for the first claim instead of reading a half-made one, so it is
@@ -476,24 +484,46 @@ class WebhookAdapter(BasePlatformAdapter):
                 logger.info("[webhook] Skipping duplicate delivery %s on route %s", identity.delivery_id,
                             identity.route)
                 return duplicate
+            waiting = self._coalescer.pending.get(coalesced.key) if coalesced is not None else None
+            group = self._coalescer.joined(coalesced) if coalesced is not None else None
+            save = partial(save_group, home, group) if group is not None else None
             try:
                 receipt = await asyncio.to_thread(webhook_replay.claim, home, identity.route, identity.delivery_id,
-                                                  now, self._idempotency_ttl)
+                                                  now, self._idempotency_ttl, save)
             except OSError:
                 logger.exception("[webhook] Could not persist the replay receipt for route %s", identity.route)
+                if group is not None:
+                    await self._undo_group_save(home, group, waiting)
                 return _json_error("Replay receipt unavailable; retry this delivery", 503)
             self._remember_delivery(identity, receipt.at, now)
+            if group is not None and receipt.fresh:
+                self._coalescer.hold(group, group.due_in(now))
         if not receipt.fresh:
             logger.info("[webhook] Skipping delivery %s on route %s: receipt from before a restart",
                         identity.delivery_id, identity.route)
             return duplicate
         return None
 
+    @staticmethod
+    async def _undo_group_save(home, group: CoalescedGroup, waiting: Optional[CoalescedGroup]) -> None:
+        try:
+            if waiting is None:
+                await asyncio.to_thread(discard_group, home, group.group_id)
+            else:
+                await asyncio.to_thread(save_group, home, waiting)
+        except OSError:
+            logger.exception("[webhook] Could not undo the save of coalesced group %s", group.group_id)
+
+    def _in_background(self, coroutine) -> asyncio.Task:
+        task = asyncio.create_task(coroutine)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return task
+
     async def _release_deliveries(self, profile, route_name: str, delivery_ids) -> None:
         """Forget deliveries whose effect never happened (memory and disk receipt) so a resend,
         even one after a restart, is processed instead of answered as a duplicate."""
-        with self._profile_scope(profile):
-            home = get_hermes_home()
+        home = self._receipt_home(profile)
         async with self._replay_claim_lock:
             try:
                 await asyncio.to_thread(webhook_replay.release, home, route_name, tuple(delivery_ids))
@@ -652,6 +682,10 @@ class WebhookAdapter(BasePlatformAdapter):
         from hermes_cli.profiles import get_profile_dir
         return _profile_runtime_scope(get_profile_dir(profile))
 
+    def _receipt_home(self, profile: Optional[str]):
+        with self._profile_scope(profile):
+            return get_hermes_home()
+
     async def _read_authenticated_body(self, request: web.Request, route_name: str, route_config: dict
                                        ) -> tuple[bytes, Optional[str], Optional[web.Response]]:
         """Auth-before-body: size-cap, read, then HMAC-validate. Returns ``(body, family, None)`` (family
@@ -806,8 +840,8 @@ class WebhookAdapter(BasePlatformAdapter):
         route_name, route_config, profile, error_response = self._resolve_route(request)
         if error_response is None:
             raw_body, family, error_response = await self._read_authenticated_body(request, route_name, route_config)
-        if error_response is not None:
-            return error_response
+        if error_response is not None or route_config is None:
+            return error_response or _json_error("Route not found", 404)
         headers = request.headers
         delivery_id = _delivery_id(family, headers, raw_body)
         # A parked profile is retried, before any delivery id is recorded. The check resolves
@@ -830,7 +864,14 @@ class WebhookAdapter(BasePlatformAdapter):
         mcp_delivery_id = mcp_event_delivery_id(route_config, payload)  # ty: ignore[invalid-argument-type]
         # An MCP event's own id was its key on earlier builds too: no pre-upgrade lookup for it.
         pre_upgrade_id = None if mcp_delivery_id else _pre_upgrade_delivery_id(family, headers)
-        delivery_id = mcp_delivery_id or delivery_id
+        response = await self._run_event(request, route_name, route_config, profile, payload,
+                                         mcp_delivery_id or delivery_id, pre_upgrade_id)
+        await remember_cursor(self._refused_mcp_events, route_name, route_config, payload, response)
+        return response
+
+    async def _run_event(self, request, route_name: str, route_config: dict, profile, payload: Any,
+                         delivery_id: str, pre_upgrade_id: Optional[str]) -> _WebResponse:
+        headers = request.headers
         event_type = (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
                       or payload.get("event_type", "") or payload.get("type", "") or "unknown")
         allowed_events = route_config.get("events", [])
@@ -871,12 +912,24 @@ class WebhookAdapter(BasePlatformAdapter):
         now = time.time()  # idempotency: skip duplicate deliveries (webhook retries)
         delivery_identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
         coalesce = route_config.get("coalesce")
-        # deliver_only, cron_job and coalesced events act before (or without) a durable admission, so
-        # the ledger cannot dedupe a provider retry or a replayed signed delivery; the route-scoped
-        # guard (in memory, plus a receipt persisted before the effect so a restart
-        # cannot re-arm it) is their replay defence.
-        non_durable = bool(deliver_only or route_config.get("cron_job")
-                           or isinstance(coalesce, dict))
+        if isinstance(coalesce, dict) and (
+                group_key := self._coalescer.group_key(route_name, coalesce["key"], payload, event_type)) is not None:
+            event = CoalescedGroup(
+                group_id=uuid.uuid4().hex, key=group_key, route_name=route_name, profile=profile, event_type=event_type,
+                payload=payload, prompt=prompt, delivery_id=delivery_id, first_at=now, last_at=now,
+                window_seconds=float(coalesce.get("window_seconds", DEFAULT_WINDOW_SECONDS)),
+                max_wait_seconds=float(coalesce.get("max_wait_seconds", DEFAULT_MAX_WAIT_SECONDS)))
+            claim = self._in_background(
+                self._claim_non_durable_delivery(delivery_identity, receipt_home, now, event))
+            # A stopping listener cancels its requests: the event is still saved, receipted and held as one step.
+            if refused := await asyncio.shield(claim):
+                return refused
+            return web.json_response({"status": "coalesced", "route": route_name, "event": event_type,  # ty: ignore[missing-union-attribute]
+                                      "delivery_id": delivery_id}, status=202)
+        # deliver_only and cron_job events act without a durable admission, so the ledger cannot dedupe a
+        # provider retry or a replayed signed delivery; the route-scoped guard (in memory, plus a receipt
+        # persisted before the effect so a restart cannot re-arm it) is their replay defence.
+        non_durable = bool(deliver_only or route_config.get("cron_job"))
         if non_durable and (refused := await self._claim_non_durable_delivery(delivery_identity, receipt_home, now)):
             return refused
         if route_config is not None and route_config.get("cron_job"):
@@ -887,16 +940,8 @@ class WebhookAdapter(BasePlatformAdapter):
         if deliver_only:
             return await self._handle_deliver_only(prompt, payload, route_config, route_name, event_type, delivery_id,
                                                    profile)
-        if isinstance(coalesce, dict) and self._coalescer.enqueue(
-                route_name=route_name, coalesce=coalesce, payload=payload, event_type=event_type, prompt=prompt,
-                delivery_id=delivery_id, now=now, route_config=route_config, profile=profile):
-            return web.json_response({"status": "coalesced", "route": route_name, "event": event_type,
-                                      "delivery_id": delivery_id}, status=202)
-        resp = await self._dispatch_agent_run(request, route_config, route_name, profile, payload, prompt, event_type,
+        return await self._dispatch_agent_run(request, route_config, route_name, profile, payload, prompt, event_type,
                                               delivery_id, now, pre_upgrade_id=pre_upgrade_id)
-        if non_durable and resp.status == 503:
-            await self._release_deliveries(profile, route_name, (delivery_id,))
-        return resp
 
     async def _dispatch_agent_run(self, request, route_config: dict, route_name: str, profile, payload: Any, prompt: str,
                             event_type: str, delivery_id: str, now: float,
@@ -914,22 +959,55 @@ class WebhookAdapter(BasePlatformAdapter):
         return web.json_response({"status": "accepted", "route": route_name, "event": event_type,
                                   "delivery_id": delivery_id}, status=202)
 
-    def _spawn_agent_run(self, payload: Any, prompt: str, delivery_id: str, now: float, *, route_config: dict,
-                         route_name: str, profile, event_type: str, superseded=()) -> asyncio.Task:
-        """Coalesced-path dispatch (settled timer / disconnect flush): admit the merged event as a task
-        so ``WebhookCoalescer.flush`` can await the hand-off. The HTTP ack for these deliveries was
-        already ``coalesced``: an admission failure is logged and gives back the batch's delivery ids
-        (*superseded* too), so a resend of any of them is processed, not answered as a duplicate."""
-        async def _admit_or_log():
-            outcome = await self._admit_agent_run(payload, prompt, delivery_id, now, route_config=route_config,
-                                                  route_name=route_name, profile=profile, event_type=event_type)
-            if outcome is None:
-                logger.error("[webhook] Coalesced delivery %s on route %s was not admitted", delivery_id, route_name)
-                await self._release_deliveries(profile, route_name, (*superseded, delivery_id))
-        task = asyncio.create_task(_admit_or_log())
-        self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
-        return task
+    async def _restore_coalesced_groups(self) -> None:
+        from hermes_cli.profiles import profiles_to_serve
+        multiplex = getattr(getattr(self.gateway_runner, "config", None), "multiplex_profiles", False) is True
+        names: dict[Any, set[Optional[str]]] = {self._receipt_home(None).resolve(): {None}}
+        for name, home in profiles_to_serve(multiplex=multiplex, include_parked=True):
+            names.setdefault(home.resolve(), set()).add(name)
+
+        def _load_all() -> list[CoalescedGroup]:
+            loaded: list[CoalescedGroup] = []
+            for home, profiles in names.items():
+                # Without multiplexing every route is this gateway's own, however an earlier run addressed it.
+                loaded += [group if multiplex else replace(group, profile=None)
+                           for group in load_groups(home) if group.profile in profiles]
+            return loaded
+
+        await self._coalescer.restore(await asyncio.to_thread(_load_all))
+
+    async def _admit_group(self, group: CoalescedGroup) -> Optional[CoalescedGroup]:
+        """None once the group's run is admitted or given up, else the group that is still owed: its sender
+        was already answered ``coalesced`` and will not send again. Giving up gives back every delivery id,
+        so a resend is processed, not answered as a duplicate."""
+        route_config = self._routes.get(group.route_name)
+        if (route_config is None or route_config.get("enabled", True) is False
+                or not self._route_allows_profile(route_config, group.profile)):
+            logger.warning("[webhook] Dropping coalesced delivery %s: route %s was removed or turned off",
+                           group.delivery_id, group.route_name)
+            await self._release_deliveries(group.profile, group.route_name, group.delivery_ids)
+            return None
+        if getattr(self.gateway_runner, "_draining", False) is True or self._profile_is_stopped(group):
+            return group  # not a refusal: a stopping gateway or an unserved profile costs no retry budget
+        if await self._admit_agent_run(
+                group.payload, group.prompt_with_note(), group.delivery_id, time.time(), route_config=route_config,
+                route_name=group.route_name, profile=group.profile, event_type=group.event_type) is not None:
+            return None
+        if group.refusals + 1 < MAX_REFUSALS:
+            return replace(group, refusals=group.refusals + 1)
+        logger.error("[webhook] Coalesced delivery %s on route %s was refused %d times; dropping it",
+                     group.delivery_id, group.route_name, MAX_REFUSALS)
+        await self._release_deliveries(group.profile, group.route_name, group.delivery_ids)
+        return None
+
+    def _profile_is_stopped(self, group: CoalescedGroup) -> bool:
+        """True while the existing profile that admission would run *group* on, named by the URL or by
+        ``profile_routes``, is not served."""
+        from gateway.platforms.webhook_ingress import prefix_not_served
+        from hermes_cli.profiles import profile_exists
+        source = self._admission_source(group.route_name, group.profile, group.delivery_id)
+        profile = source.profile or source._rejected_route_profile
+        return bool(profile) and profile_exists(profile) and prefix_not_served(self.gateway_runner, profile)
 
     def _admission_source(self, route_name: str, profile, delivery_id: str):
         """The ``SessionSource`` admission builds for one delivery, ``profile_routes`` resolved on it.

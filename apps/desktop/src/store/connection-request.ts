@@ -27,6 +27,7 @@ import { connectorText } from '@/lib/connector-tools'
 import { $gateway, requestGatewayForAgent } from './gateway'
 import { registerParkedCardAnswer } from './parked-card-answers'
 import { $activeGatewayProfile } from './profile'
+import { setConnectionCardOpen } from './session-card-wait'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
 import { isSessionOwnerRoute } from './session-request-router'
 
@@ -434,6 +435,7 @@ export function setConnectionRequest(request: ConnectionRequest): void {
   }
 
   $connectionRequests.set({ ...requests, [key]: request })
+  setConnectionCardOpen(key, !request.settled)
 }
 
 export function updateConnectionRequest(sessionId: string | null, update: ConnectionUpdatePayload): void {
@@ -461,6 +463,7 @@ export function clearConnectionRequest(opId?: string, sessionId?: string | null)
 
   if (current.length !== entries.length) {
     $connectionRequests.set(Object.fromEntries(current))
+    entries.filter(cleared).forEach(([key]) => setConnectionCardOpen(key, false))
   }
 
   const keptBefore = $keptConnectionRequests.get()

@@ -71,7 +71,7 @@ def parked_profile_refusal(runner, profile, route_config, admission_source):
     replay guard, and a recorded id would answer the provider's retry as a duplicate once the profile
     is served again."""
     from aiohttp import web
-    if _prefix_not_served(runner, profile):
+    if prefix_not_served(runner, profile):
         error = f'Profile {profile} is not being served; retry this delivery'
     else:
         refusal = _coalesced_route_refusal(runner, profile, route_config, admission_source)
@@ -85,7 +85,7 @@ def parked_profile_refusal(runner, profile, route_config, admission_source):
     return web.json_response({'error': error}, status=ParkedRouteRefused.status, headers=ParkedRouteRefused.headers)
 
 
-def _prefix_not_served(runner, profile):
+def prefix_not_served(runner, profile):
     """Parked, or on disk with no serving authority here (its own gateway still runs, or it is not
     picked up yet): the URL prefix resolves against the profiles on disk, the registry says what is
     served."""
@@ -121,7 +121,7 @@ def _coalesced_route_refusal(runner, profile, route_config, admission_source):
         return None
     if profile_parked(runner, routed):
         return 'parked'
-    return 'refused' if _prefix_not_served(runner, routed) else None
+    return 'refused' if prefix_not_served(runner, routed) else None
 
 
 class _NeedsLiveRouting(Exception):

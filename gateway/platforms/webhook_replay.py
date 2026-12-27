@@ -14,6 +14,7 @@ import json
 import logging
 import math
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -75,8 +76,13 @@ def _read(path: Path) -> dict[str, float]:
     return receipts
 
 
-def claim(home: Path, route: str, delivery_id: str, now: float, ttl: float) -> Receipt:
+def claim(home: Path, route: str, delivery_id: str, now: float, ttl: float,
+          before_receipt: Callable[[], None] | None = None) -> Receipt:
     """Record a receipt for this route's delivery unless a fresh one already exists.
+
+    *before_receipt* saves work the receipt answers for (a coalesced group). It runs only for a new
+    delivery and before the receipt is written: a crash between the two leaves saved work the sender
+    retries into, never a receipt that refuses the retry of work nobody holds.
 
     Raises ``OSError`` (``LedgerUnavailable`` for an unreadable ledger) when the receipt cannot be
     read or persisted, so the caller refuses (retryable) rather than firing an effect a restart
@@ -87,6 +93,8 @@ def claim(home: Path, route: str, delivery_id: str, now: float, ttl: float) -> R
         receipts = {k: t for k, t in _read(path).items() if now - t < ttl}
         if key in receipts:
             return Receipt(fresh=False, at=receipts[key])
+        if before_receipt is not None:
+            before_receipt()
         receipts[key] = now
         if len(receipts) > MAX_RECEIPTS:
             receipts = dict(sorted(receipts.items(), key=lambda kv: kv[1])[-MAX_RECEIPTS:])

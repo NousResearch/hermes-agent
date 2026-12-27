@@ -41,6 +41,8 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import {
   $boardSlug,
   addComment,
+  boardKeyPrefix,
+  decomposeTask,
   deleteTask,
   estimateTask,
   fetchLog,
@@ -53,6 +55,7 @@ import {
   reclaimTask,
   rereadBoards,
   routedToScope,
+  specifyTask,
   taskKey,
   uploadAttachment,
   useKanbanScope
@@ -83,6 +86,7 @@ import {
   Section,
   shortId,
   StatusMenu,
+  triageOutcomeMessage,
   useDefaultAssignee,
   useKanban
 } from './ui'
@@ -647,6 +651,63 @@ function EstimateSection({ id }: { id: string }) {
   )
 }
 
+// Triage actions: the specifier and the decomposer — the two auxiliary-model
+// passes that turn a rough idea into a concrete spec (promoted to Todo) or a
+// graph of child tasks routed across profiles. The backend only accepts them
+// while the card sits in Triage, so the row renders exactly then — the same
+// gating as the web dashboard's drawer action row. Mutation + toast pattern
+// mirrors EstimateSection (model call, explicit click, reason on failure).
+function TriageActions({ id, onDone }: { id: string; onDone: () => void }) {
+  const k = useKanban()
+
+  const specifyMut = useMutation({
+    mutationFn: () => specifyTask(id),
+    onError: err => host.notify({ kind: 'error', message: errText(err) }),
+    onSuccess: r => {
+      const toast = triageOutcomeMessage(k, 'specify', r)
+
+      host.notify({ kind: toast.kind, message: toast.message })
+      onDone()
+    }
+  })
+
+  const decomposeMut = useMutation({
+    mutationFn: () => decomposeTask(id),
+    onError: err => host.notify({ kind: 'error', message: errText(err) }),
+    onSuccess: r => {
+      const toast = triageOutcomeMessage(k, 'decompose', r)
+
+      host.notify({ kind: toast.kind, message: toast.message })
+      onDone()
+    }
+  })
+
+  // One model call at a time: either button running disables the other.
+  const busy = specifyMut.isPending || decomposeMut.isPending
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <Tip label={k.specifyTip}>
+        <Button disabled={busy} onClick={() => specifyMut.mutate()} size="xs" variant="outline">
+          <Codicon name={specifyMut.isPending ? 'loading' : 'sparkle'} size="0.75rem" spinning={specifyMut.isPending} />
+          {specifyMut.isPending ? k.specifying : k.specify}
+        </Button>
+      </Tip>
+      <Tip label={k.decomposeTip}>
+        <Button disabled={busy} onClick={() => decomposeMut.mutate()} size="xs" variant="outline">
+          <Codicon
+            name={decomposeMut.isPending ? 'loading' : 'beaker'}
+            size="0.75rem"
+            spinning={decomposeMut.isPending}
+          />
+          {decomposeMut.isPending ? k.decomposing : k.decompose}
+        </Button>
+      </Tip>
+      <span className="text-[0.625rem] text-(--ui-text-quaternary)">{k.makesModelCall}</span>
+    </div>
+  )
+}
+
 // Sidebar dependency chips: one wrap of title-labeled buttons per side
 // (Blocked by = parents, Blocks = children). Titles come from the backend's
 // `link_tasks`; ids remain in the tooltip + as the fallback label.
@@ -1049,6 +1110,10 @@ export function TaskDrawer({
             <div className="flex min-h-0 flex-1">
               <div className="min-w-0 flex-1 overflow-y-auto px-5 pb-5">
                 <div className="flex flex-col gap-5">
+                  {/* Triage-only actions: specify / decompose. Gated on status
+                      because the backend refuses both outside triage. */}
+                  {task.status === 'triage' && <TriageActions id={task.id} onDone={invalidate} />}
+
                   {task.status === 'ready' && !task.assignee && !defaultAssignee && (
                     <Callout title={k.readyUnassignedTitle} tone={SEVERITY_TONE.warning}>
                       <p className="text-[0.6875rem] leading-relaxed text-(--ui-text-secondary)">

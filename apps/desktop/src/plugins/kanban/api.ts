@@ -41,7 +41,9 @@ import type {
   KanbanTask,
   KanbanTaskDetail,
   OrchestrationSettings,
+  TaskDecomposeOutcome,
   TaskEstimate,
+  TaskSpecifyOutcome,
   WorkerLog
 } from './types'
 
@@ -647,6 +649,21 @@ export const estimateTask = (id: string) =>
 /** Estimate from typed title/body before a task exists (create dialog). */
 export const estimateNew = (title: string, body: string) =>
   call<TaskEstimate>('/estimate', { method: 'POST', body: { title, body: body || undefined } })
+
+/** Triage specifier: an auxiliary-model pass that fleshes a rough idea's title
+ *  + body into a concrete spec and promotes the task triage → todo. Makes a
+ *  model call — gate behind an explicit user action. `ok:false` is not an HTTP
+ *  error; the human-readable reason rides in the body. Nudges because the
+ *  promotion can hand work to the dispatcher. */
+export const specifyTask = (id: string) =>
+  nudged(call<TaskSpecifyOutcome>(withBoard(`/tasks/${id}/specify`), { method: 'POST', body: {} }))
+
+/** Decomposer: an auxiliary-model pass that splits a triage task into a graph
+ *  of child tasks routed across the profiles. Makes a model call — gate behind
+ *  an explicit user action. `ok:false` carries the reason in the body. Nudges
+ *  because the children may land ready. */
+export const decomposeTask = (id: string) =>
+  nudged(call<TaskDecomposeOutcome>(withBoard(`/tasks/${id}/decompose`), { method: 'POST', body: {} }))
 
 /** Edit a board's display metadata + default project directory. Pass
  *  `default_workdir: ''` to clear it. Slug is immutable. */

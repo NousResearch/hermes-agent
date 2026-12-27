@@ -30,6 +30,10 @@ let client: QueryClient
 let disposeApi: () => void
 let disposeLocales: () => void
 
+// Configurable verdicts for the triage-action endpoints (see 'triage actions').
+let specifyResult: object = { ok: true, task_id: 't_example' }
+let decomposeResult: object = { ok: true, task_id: 't_example', fanout: true, child_ids: [] }
+
 const rest = vi.fn(async (path: string, options?: PluginRestOptions): Promise<unknown> => {
   if (path === '/tasks/t_example/attachments' && options?.method === 'POST') {
     detail = { ...legacyDetail, attachments: [{ id: 1, filename: options.upload?.filename }] }
@@ -39,6 +43,19 @@ const rest = vi.fn(async (path: string, options?: PluginRestOptions): Promise<un
 
   if (path.startsWith('/tasks/t_example/comments') && options?.method === 'POST') {
     return { ok: true }
+  }
+
+  if (path === '/tasks/t_example/specify' && options?.method === 'POST') {
+    return specifyResult
+  }
+
+  if (path === '/tasks/t_example/decompose' && options?.method === 'POST') {
+    return decomposeResult
+  }
+
+  // Every board write nudges the dispatcher (debounced); keep the nudge quiet.
+  if (path === '/dispatch' && options?.method === 'POST') {
+    return { spawned: [] }
   }
 
   if (path === '/tasks/t_example') {
@@ -428,6 +445,104 @@ describe('blocked task detail', () => {
         '/tasks/t_example',
         expect.objectContaining({ method: 'PATCH', body: { status: 'ready' } })
       )
+    )
+  })
+})
+
+// Triage actions: Specify / Decompose render only while the card sits in
+// Triage — the backend refuses both on any other status — POST the matching
+// endpoint, and report the verdict as a toast (success prose or the backend's
+// own reason on ok:false).
+describe('triage actions', () => {
+  const triageDetail = {
+    ...legacyDetail,
+    attachments: [] as [],
+    task: { ...legacyDetail.task, status: 'triage' }
+  }
+
+  beforeEach(() => {
+    specifyResult = { ok: true, task_id: 't_example', new_title: 'Concrete spec' }
+    decomposeResult = { ok: true, task_id: 't_example', fanout: true, child_ids: ['t_c1', 't_c2'] }
+  })
+
+  it('offers Specify and Decompose on a triage task', async () => {
+    detail = triageDetail
+    openDrawer()
+
+    expect(await screen.findByRole('button', { name: en.specify })).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.decompose })).toBeTruthy()
+  })
+
+  it('hides both actions outside triage', async () => {
+    detail = { ...legacyDetail, attachments: [] }
+    openDrawer()
+
+    await screen.findByRole('heading', { name: legacyDetail.task.title })
+    expect(screen.queryByRole('button', { name: en.specify })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.decompose })).toBeNull()
+  })
+
+  it('runs the specifier and reports the retitled result', async () => {
+    detail = triageDetail
+    openDrawer()
+
+    fireEvent.click(await screen.findByRole('button', { name: en.specify }))
+
+    await waitFor(() =>
+      expect(rest).toHaveBeenCalledWith('/tasks/t_example/specify', expect.objectContaining({ method: 'POST' }))
+    )
+    await waitFor(() =>
+      expect($notifications.get()[0]).toMatchObject({
+        kind: 'success',
+        message: en.specified('Concrete spec')
+      })
+    )
+  })
+
+  it('runs the decomposer and lists the children it created', async () => {
+    detail = triageDetail
+    openDrawer()
+
+    fireEvent.click(await screen.findByRole('button', { name: en.decompose }))
+
+    await waitFor(() =>
+      expect(rest).toHaveBeenCalledWith('/tasks/t_example/decompose', expect.objectContaining({ method: 'POST' }))
+    )
+    await waitFor(() =>
+      expect($notifications.get()[0]).toMatchObject({
+        kind: 'success',
+        message: en.decomposed(2, 't_c1, t_c2')
+      })
+    )
+  })
+
+  it('reports the single-task path when the decomposer does not fan out', async () => {
+    decomposeResult = { ok: true, task_id: 't_example', fanout: false, new_title: 'Rewritten in place' }
+    detail = triageDetail
+    openDrawer()
+
+    fireEvent.click(await screen.findByRole('button', { name: en.decompose }))
+
+    await waitFor(() =>
+      expect($notifications.get()[0]).toMatchObject({
+        kind: 'success',
+        message: en.singleTask('Rewritten in place')
+      })
+    )
+  })
+
+  it('surfaces the backend reason when the action fails', async () => {
+    specifyResult = { ok: false, task_id: 't_example', reason: 'no auxiliary model configured' }
+    detail = triageDetail
+    openDrawer()
+
+    fireEvent.click(await screen.findByRole('button', { name: en.specify }))
+
+    await waitFor(() =>
+      expect($notifications.get()[0]).toMatchObject({
+        kind: 'warning',
+        message: en.actionFailed(en.specify, 'no auxiliary model configured')
+      })
     )
   })
 })

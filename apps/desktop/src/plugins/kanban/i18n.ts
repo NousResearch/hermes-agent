@@ -80,6 +80,22 @@ type KanbanMessages = {
   parent: string
   noParent: string
   goalMode: string
+  // Triage actions — Specify / Decompose. Both are auxiliary-model passes the
+  // backend only accepts while a card sits in Triage, so the UI offers them
+  // exactly then (new-task dialog when the lane is Triage; drawer on triage
+  // cards). Same gating as the web dashboard's drawer action row.
+  specify: string
+  specifying: string
+  specifyTip: string
+  decompose: string
+  decomposing: string
+  decomposeTip: string
+  createAndSpecify: string
+  createAndDecompose: string
+  specified: (title: null | string) => string
+  decomposed: (count: number, ids: string) => string
+  singleTask: (title: null | string) => string
+  actionFailed: (action: string, reason?: string) => string
   creating: string
   createTask: string
   cancel: string
@@ -312,6 +328,18 @@ export const en: KanbanMessages = {
   parent: "Parent (blocks until it's done)",
   noParent: '— no parent —',
   goalMode: "Goal mode (worker loops until a judge agrees it's done)",
+  specify: 'Specify',
+  specifying: 'Specifying…',
+  specifyTip: 'Fleshes the rough idea into a concrete spec (title + body) and promotes it to Todo. Makes an auxiliary-model call — can take up to a minute.',
+  decompose: 'Decompose',
+  decomposing: 'Decomposing…',
+  decomposeTip: 'Splits the triage task into a graph of child tasks routed across your profiles. Makes an auxiliary-model call — can take a couple of minutes.',
+  createAndSpecify: 'Create & specify',
+  createAndDecompose: 'Create & decompose',
+  specified: title => (title ? `Specified — retitled: ${title}` : 'Specified — promoted to Todo'),
+  decomposed: (count, ids) => `Decomposed into ${count} ${count === 1 ? 'child' : 'children'}: ${ids}`,
+  singleTask: title => (title ? `Single task (no fanout) — retitled: ${title}` : 'Single task (no fanout)'),
+  actionFailed: (action, reason) => (reason ? `${action} failed: ${reason}` : `${action} failed`),
   creating: 'Creating…',
   createTask: 'Create task',
   cancel: 'Cancel',
@@ -545,6 +573,18 @@ const ja: KanbanMessages = {
   parent: '親（完了するまでブロック）',
   noParent: '— 親なし —',
   goalMode: 'ゴールモード（ジャッジが完了と認めるまでワーカーがループ）',
+  specify: '仕様化',
+  specifying: '仕様化中…',
+  specifyTip: '大まかなアイデアを具体的な仕様（タイトル＋本文）に仕上げ、Todo へ昇格します。補助モデルを呼び出すため、1分程度かかる場合があります。',
+  decompose: '分解',
+  decomposing: '分解中…',
+  decomposeTip: 'トリアージタスクをプロフィールに振り分け子タスクのグループに分割します。補助モデルを呼び出すため、数分かかる場合があります。',
+  createAndSpecify: '作成して仕様化',
+  createAndDecompose: '作成して分解',
+  specified: title => (title ? `仕様化完了 — タイトル変更: ${title}` : '仕様化完了 — Todo へ昇格しました'),
+  decomposed: (count, ids) => `${count} 件の子タスクに分解: ${ids}`,
+  singleTask: title => (title ? `単一タスク（分割なし）— タイトル変更: ${title}` : '単一タスク（分割なし）'),
+  actionFailed: (action, reason) => (reason ? `${action}に失敗: ${reason}` : `${action}に失敗しました`),
   creating: '作成中…',
   createTask: 'タスクを作成',
   cancel: 'キャンセル',
@@ -776,6 +816,18 @@ const zh: KanbanMessages = {
   parent: '父任务（完成前会阻塞）',
   noParent: '— 无父任务 —',
   goalMode: '目标模式（工作单元循环直到评判代理认可完成）',
+  specify: '细化规格',
+  specifying: '细化中…',
+  specifyTip: '把大致想法补全为具体规格（标题＋正文），并提升为待办。会调用辅助模型 — 可能需要约一分钟。',
+  decompose: '分解',
+  decomposing: '分解中…',
+  decomposeTip: '把分诊任务拆分为按配置档路由的子任务图。会调用辅助模型 — 可能需要几分钟。',
+  createAndSpecify: '创建并细化',
+  createAndDecompose: '创建并分解',
+  specified: title => (title ? `已细化 — 标题改为: ${title}` : '已细化 — 提升为待办'),
+  decomposed: (count, ids) => `已分解为 ${count} 个子任务: ${ids}`,
+  singleTask: title => (title ? `单个任务（未拆分）— 标题改为: ${title}` : '单个任务（未拆分）'),
+  actionFailed: (action, reason) => (reason ? `${action}失败: ${reason}` : `${action}失败`),
   creating: '创建中…',
   createTask: '创建任务',
   cancel: '取消',
@@ -1005,6 +1057,18 @@ const zhHant: KanbanMessages = {
   parent: '父任務（完成前會阻擋）',
   noParent: '— 無父任務 —',
   goalMode: '目標模式（工作單元循環直到評判代理認可完成）',
+  specify: '細化規格',
+  specifying: '細化中…',
+  specifyTip: '把大致想法補全為具體規格（標題＋正文），並提升為待辦。會呼叫輔助模型 — 可能需要約一分鐘。',
+  decompose: '分解',
+  decomposing: '分解中…',
+  decomposeTip: '把分類任務拆分為依設定檔路由的子任務圖。會呼叫輔助模型 — 可能需要幾分鐘。',
+  createAndSpecify: '建立並細化',
+  createAndDecompose: '建立並分解',
+  specified: title => (title ? `已細化 — 標題改為: ${title}` : '已細化 — 提升為待辦'),
+  decomposed: (count, ids) => `已分解為 ${count} 個子任務: ${ids}`,
+  singleTask: title => (title ? `單一任務（未拆分）— 標題改為: ${title}` : '單一任務（未拆分）'),
+  actionFailed: (action, reason) => (reason ? `${action}失敗: ${reason}` : `${action}失敗`),
   creating: '建立中…',
   createTask: '建立任務',
   cancel: '取消',

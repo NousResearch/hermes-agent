@@ -72,6 +72,7 @@ import {
   boardsKey,
   bulkTasks,
   createTask,
+  decomposeTask,
   deleteTask,
   estimateNew,
   fetchBoards,
@@ -79,6 +80,7 @@ import {
   patchTask,
   profilesKey,
   rereadBoards,
+  specifyTask,
   taskKey,
   undoEdit,
   useKanbanScope
@@ -104,6 +106,7 @@ import {
   PriorityGlyph,
   RunClock,
   shortId,
+  triageOutcomeMessage,
   useDefaultAssignee,
   useKanban,
   useOrchestration
@@ -590,7 +593,7 @@ function ParentField({
   )
 }
 
-function NewTaskDialog({
+export function NewTaskDialog({
   onClose,
   parents,
   target
@@ -632,6 +635,8 @@ function NewTaskDialog({
   const [modelOverride, setModelOverride] = useState<TaskModelOverride>(EMPTY_OVERRIDE)
   const [goalMode, setGoalMode] = useState(false)
   const [busy, setBusy] = useState(false)
+  // Which create-and-run triage action is in flight (null = plain create or idle).
+  const [action, setAction] = useState<null | 'decompose' | 'specify'>(null)
   const [error, setError] = useState<null | string>(null)
   const [estimate, setEstimate] = useState<null | TaskEstimate>(null)
 
@@ -666,9 +671,35 @@ function NewTaskDialog({
       setGoalMode(false)
       setError(null)
       setBusy(false)
+      setAction(null)
       setEstimate(null)
     }
   }, [target, boardDefaultKind])
+
+  // The create payload, shared by plain create and create-and-run so both
+  // paths send identical fields. `triage: isTriage` is what lands the card in
+  // the Triage lane — the only lane the specify/decompose actions accept.
+  const createBody = (trimmedTitle: string): Record<string, unknown> => {
+    const skillList = skills
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean)
+
+    return {
+      assignee: assignee === PARKED ? undefined : assignee || resolvedDefault,
+      body: bodyText.trim() || undefined,
+      goal_mode: goalMode,
+      parents: parent ? [parent] : undefined,
+      priority: Number(priority) || 0,
+      skills: skillList.length ? skillList : undefined,
+      title: trimmedTitle,
+      triage: isTriage,
+      workspace_kind: workspaceKind,
+      ...overrideCreateFields(modelOverride),
+      // Empty → backend inherits the board's default project dir.
+      workspace_path: workspaceKind !== 'scratch' && workspacePath.trim() ? workspacePath.trim() : undefined
+    }
+  }
 
   const submit = async () => {
     const trimmed = title.trim()
@@ -681,27 +712,9 @@ function NewTaskDialog({
     setError(null)
 
     try {
-      const skillList = skills
-        .split(',')
-        .map(s => s.trim())
-        .filter(Boolean)
-
       // create() derives status (triage flag → 'triage', else 'ready'); move to
       // the requested column when they differ, so a per-column add lands right.
-      const { task, warning } = await createTask({
-        assignee: assignee === PARKED ? undefined : assignee || resolvedDefault,
-        body: bodyText.trim() || undefined,
-        goal_mode: goalMode,
-        parents: parent ? [parent] : undefined,
-        priority: Number(priority) || 0,
-        skills: skillList.length ? skillList : undefined,
-        title: trimmed,
-        triage: isTriage,
-        workspace_kind: workspaceKind,
-        ...overrideCreateFields(modelOverride),
-        // Empty → backend inherits the board's default project dir.
-        workspace_path: workspaceKind !== 'scratch' && workspacePath.trim() ? workspacePath.trim() : undefined
-      })
+      const { task, warning } = await createTask(createBody(trimmed))
 
       if (task && task.status !== target) {
         await patchTask(task.id, { status: target })
@@ -719,6 +732,60 @@ function NewTaskDialog({
       setError(errText(err))
       setBusy(false)
     }
+  }
+
+  // Create in Triage, then immediately run a triage action on the new card —
+  // the one-step "rough idea → spec / child graph" flow. The action is
+  // fire-and-report: if it fails the task still exists in Triage (the drawer
+  // can retry it), so the dialog closes either way and the toast carries the
+  // verdict. Only offered when the target lane is Triage — the backend
+  // refuses both actions on any other status.
+  const submitAndRun = async (kind: 'decompose' | 'specify') => {
+    const trimmed = title.trim()
+
+    if (!trimmed || !target || busy) {
+      return
+    }
+
+    setBusy(true)
+    setAction(kind)
+    setError(null)
+
+    let created: KanbanTask | null = null
+
+    try {
+      const { task, warning } = await createTask(createBody(trimmed))
+
+      created = task
+
+      if (warning) {
+        host.notify({ kind: 'warning', message: warning })
+      }
+    } catch (err) {
+      // Creation itself failed — nothing to act on; keep the dialog open.
+      setError(errText(err))
+      setBusy(false)
+      setAction(null)
+
+      return
+    }
+
+    if (created) {
+      try {
+        const outcome = kind === 'specify' ? await specifyTask(created.id) : await decomposeTask(created.id)
+        const toast = triageOutcomeMessage(k, kind, outcome)
+
+        host.notify({ kind: toast.kind, message: toast.message })
+      } catch (err) {
+        host.notify({
+          kind: 'warning',
+          message: k.actionFailed(kind === 'specify' ? k.specify : k.decompose, errText(err))
+        })
+      }
+    }
+
+    await qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) })
+    onClose()
   }
 
   return (
@@ -866,11 +933,48 @@ function NewTaskDialog({
               </Tip>
             )}
           </div>
+          {/* Triage-lane only: create the card and immediately run the
+              specifier / decomposer on it. Hidden for other lanes — the
+              backend refuses both actions outside Triage. */}
+          {isTriage && (
+            <>
+              <Tip label={k.specifyTip}>
+                <Button
+                  disabled={!title.trim() || busy}
+                  onClick={() => void submitAndRun('specify')}
+                  size="sm"
+                  variant="outline"
+                >
+                  <Codicon
+                    name={busy && action === 'specify' ? 'loading' : 'sparkle'}
+                    size="0.75rem"
+                    spinning={busy && action === 'specify'}
+                  />
+                  {busy && action === 'specify' ? k.specifying : k.createAndSpecify}
+                </Button>
+              </Tip>
+              <Tip label={k.decomposeTip}>
+                <Button
+                  disabled={!title.trim() || busy}
+                  onClick={() => void submitAndRun('decompose')}
+                  size="sm"
+                  variant="outline"
+                >
+                  <Codicon
+                    name={busy && action === 'decompose' ? 'loading' : 'beaker'}
+                    size="0.75rem"
+                    spinning={busy && action === 'decompose'}
+                  />
+                  {busy && action === 'decompose' ? k.decomposing : k.createAndDecompose}
+                </Button>
+              </Tip>
+            </>
+          )}
           <Button onClick={onClose} variant="text">
             {k.cancel}
           </Button>
           <Button disabled={!title.trim() || busy} onClick={() => void submit()}>
-            {busy ? k.creating : k.createTask}
+            {busy && !action ? k.creating : k.createTask}
           </Button>
         </DialogFooter>
       </DialogContent>

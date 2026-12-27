@@ -1206,7 +1206,7 @@ class AuthorityConnection:
         if ref.session_id not in self.subscriptions:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
-                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
+                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside', 'hud_origin',
                                    'display_kind', 'title_preview', 'reply_to',
                                    'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer'}
         if forbidden or (params.get('observe_computer') and not self.native_owner):

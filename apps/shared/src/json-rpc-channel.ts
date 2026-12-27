@@ -308,6 +308,7 @@ export class JsonRpcRequestChannel {
   /** The bound generation's backend counts `decline` as one client abstaining (see `ServerRequest.decline`). */
   private backendCountsDeclines = false
   private backendReplySurface = false
+  private backendHudOrigin = false
   /** The bound generation's canonical owner admits `clarify_batch` on `prompt.submit` (`client.capabilities`). */
   private backendClarifyBatch = false
   /** The generation the client label was announced on: once per connection, not per `gateway.ready`. */
@@ -435,6 +436,7 @@ export class JsonRpcRequestChannel {
     this.lastLivenessAt = Date.now()
     this.backendCountsDeclines = false
     this.backendReplySurface = false
+    this.backendHudOrigin = false
     this.backendClarifyBatch = false
     this.backendClientActivity = false
     this.backendClientActivityConnection = false
@@ -489,6 +491,12 @@ export class JsonRpcRequestChannel {
     if (method !== 'prompt.submit' && method !== 'prompt.replace_queued') {
       return params
     }
+    // An older gateway refuses the unknown key; without it the live-voice turn runs as before.
+    if ('hud_origin' in params && !this.backendHudOrigin) {
+      const { hud_origin: _unsupported, ...rest } = params
+      params = rest
+    }
+
     if (!this.backendReplySurface || !this.options.replySurface || params.surface != null) {
       return params
     }
@@ -821,6 +829,7 @@ export class JsonRpcRequestChannel {
    */
   private handshake(ready: GatewayEvent<'gateway.ready'>): void {
     this.backendReplySurface = ready.payload?.reply_surface === true
+    this.backendHudOrigin = ready.payload?.hud_origin === true
     this.backendReplayPaging = (ready.payload as { replay_paging?: boolean | null } | undefined)?.replay_paging === true
     const transport = this.transport
     const hello = this.options.helloHandshake

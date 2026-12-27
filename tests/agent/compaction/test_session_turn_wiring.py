@@ -25,7 +25,7 @@ from agent.compaction.session import (
     CompactionSession,
     EngineResult,
 )
-from agent.compaction.turn.session_host import agent_compaction_session, engine_policy
+from agent.compaction.turn.runtime_bridge import agent_compaction_session, engine_policy
 from agent.context_compressor import ContextCompressor
 from agent.context_engine.contract import ContextEngine
 from agent.model_metadata import parse_context_limit_from_error
@@ -352,7 +352,7 @@ def test_package_import_and_session_never_load_heavy_engines():
         "import agent.compaction.session; "
         "assert 'agent.context_compressor' not in sys.modules, 'context_compressor loaded'; "
         "assert 'agent.conversation_compression' not in sys.modules, 'conversation_compression loaded'; "
-        "assert 'agent.compaction.turn.session_host' not in sys.modules, 'session_host loaded'"
+        "assert 'agent.compaction.turn.runtime_bridge' not in sys.modules, 'session_host loaded'"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr

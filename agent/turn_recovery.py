@@ -43,6 +43,7 @@ from agent.turn_failure_copy import (
 from agent.route_verdicts import route_visit
 from agent.turn_interrupt_exit import end_turn_on_compression_interrupt, is_interrupt_requested, restart_after_compression
 from agent.turn_retry_state import TurnRetryState
+from agent.turn_surface_tools import request_tools
 from agent.turn_recovery_codex import (
     _codex_soft_failure_error, _is_codex_token_expired, _is_xai_bad_credentials_403, _recover_stale_codex_reasoning,
 )
@@ -496,7 +497,7 @@ def _recover_format_errors(
         _retry.llama_cpp_grammar_retry_attempted = True
         try:
             from tools.schema_sanitizer import strip_pattern_and_format
-            _, _stripped = strip_pattern_and_format(agent.tools)
+            _, _stripped = strip_pattern_and_format(request_tools(agent, agent.tools))
         except Exception as _strip_exc:  # pragma: no cover — defensive
             logger.warning("%sllama.cpp grammar recovery: strip helper failed: %s", agent.log_prefix, _strip_exc)
             _stripped = 0
@@ -1883,7 +1884,7 @@ def route_classified_error(
                 # last_prompt_tokens — which is 0 in the no-usage fallback, hiding the true request size
                 # from the engine's overflow guard (upstream PR #77169 review).
                 messages, system_message,
-                approx_tokens=estimate_request_tokens_rough(api_messages, tools=agent.tools or None),
+                approx_tokens=estimate_request_tokens_rough(api_messages, tools=request_tools(agent, agent.tools) or None),
                 task_id=effective_task_id, bypass_cooldown=True, trigger="overflow",
                 overflow_reason=classified.reason.value,
             )

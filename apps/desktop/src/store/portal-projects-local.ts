@@ -16,11 +16,7 @@ import {
 } from '@/store/portal-projects'
 import { scopeForPortalOwner, sessionRowMatchesPortalOwner } from '@/store/portal-projects-sync'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
-import {
-  captureSessionTombstoneGenerations,
-  sessionRemovalIntersected,
-  tombstoneRowIds
-} from '@/store/session-removal'
+import { captureSessionTombstoneGenerations, sessionRemovalIntersected, tombstoneRowIds } from '@/store/session-removal'
 
 // Chats filed in a local-only project that `$sessions` had not loaded when the project was opened.
 // The backend cannot list a local-only project (its membership is the local filing), so the filed

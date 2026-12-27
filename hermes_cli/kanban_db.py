@@ -2114,12 +2114,12 @@ def _claim_and_open_run(
 
 def claim_task(
     conn: sqlite3.Connection, task_id: str, *, ttl_seconds: Optional[int] = None,
-    claimer: Optional[str] = None, expect_assignee: Optional[str] = None,
+    claimer: Optional[str] = None, expect_assignee: Optional[str] = None, failure_limit: Optional[int] = None,
 ) -> Optional[Task]:
     """Atomically transition ``ready -> running``.
 
-    Returns the claimed ``Task`` on success, ``None`` if the task was
-    already claimed (or is not ``ready``, or no longer ``expect_assignee``'s).
+    Returns the claimed ``Task``, ``None`` if already claimed (or not ``ready``, or no longer
+    ``expect_assignee``'s). The claim keeps the dispatcher's ``failure_limit`` for its worker.
     """
     now = int(time.time())
     lock = claimer or _claimer_id()
@@ -2139,7 +2139,8 @@ def claim_task(
         _reclaim_dangling_run(
             conn, task_id, statuses=("ready",), now=now, note="invariant recovery on re-claim",
         )
-        run_id = _claim_and_open_run(conn, task_id, "ready", lock, expires, now, expect_assignee=expect_assignee)
+        run_id = _claim_and_open_run(conn, task_id, "ready", lock, expires, now, expect_assignee=expect_assignee,
+                                     event_extra={"failure_limit": failure_limit})
         if run_id is None:
             return None
         claimed = get_task(conn, task_id)
@@ -2149,11 +2150,10 @@ def claim_task(
 
 def claim_review_task(
     conn: sqlite3.Connection, task_id: str, *, ttl_seconds: Optional[int] = None,
-    claimer: Optional[str] = None, expect_assignee: Optional[str] = None,
+    claimer: Optional[str] = None, expect_assignee: Optional[str] = None, failure_limit: Optional[int] = None,
 ) -> Optional[Task]:
-    """Atomic ``review -> running`` (None when lost). Parents are re-checked
-    (one may have reopened meanwhile) and a NEW run tracks the reviewer
-    separately from the implementer."""
+    """Atomic ``review -> running`` (None when lost). Parents are re-checked (one may have
+    reopened meanwhile) and a NEW run tracks the reviewer apart from the implementer."""
     now = int(time.time())
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
@@ -2170,8 +2170,8 @@ def claim_review_task(
                 )
             return None
         run_id = _claim_and_open_run(
-            conn, task_id, "review", lock, expires, now, event_extra={"source_status": "review"},
-            expect_assignee=expect_assignee)
+            conn, task_id, "review", lock, expires, now, expect_assignee=expect_assignee,
+            event_extra={"source_status": "review", "failure_limit": failure_limit})
         if run_id is None:
             return None
         return get_task(conn, task_id)

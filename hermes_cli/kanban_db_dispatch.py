@@ -1356,7 +1356,7 @@ def _record_task_failure(
     open run — restore source phase or ``blocked``, release claim, close run). Both False:
     timeout/crash path (caller already restored the phase and closed the run; only the
     counter moves, a trip flips to ``blocked`` + ``gave_up``). Threshold: per-task
-    ``max_retries`` > ``failure_limit`` > ``DEFAULT_FAILURE_LIMIT``. ``force_trip`` trips
+    ``max_retries`` > ``failure_limit``, else the claim's > ``DEFAULT_FAILURE_LIMIT``. ``force_trip`` trips
     unconditionally (caller applied its own bounded-retry policy). ``expected_run_id``, when
     given, no-ops unless that run is the task's active run.
 
@@ -1365,16 +1365,16 @@ def _record_task_failure(
     true`` but ``consecutive_failures`` is left alone and the breaker never trips; the card
     stays retryable and :func:`check_respawn_guard` spaces the retries.
     """
-    failure_limit = DEFAULT_FAILURE_LIMIT if failure_limit is None else failure_limit
+    if failure_limit is None:  # the dispatcher's, from the claim: a worker's own profile may set another
+        claim = _kb._json_dict(_kb._row_get(_kb._latest_event(conn, task_id, "claimed"), "payload"))
+        failure_limit = claim.get("failure_limit") or DEFAULT_FAILURE_LIMIT
     error = error[:500]
     with _kb.write_txn(conn):
         row = conn.execute(
             "SELECT consecutive_failures, status, max_retries, current_run_id "
             "FROM tasks WHERE id = ?", (task_id,),
         ).fetchone()
-        if row is None:
-            return False
-        if expected_run_id is not None and row["current_run_id"] != expected_run_id:
+        if row is None or (expected_run_id is not None and row["current_run_id"] != expected_run_id):
             return False
         retry_status = (
             _kb._retry_status_for_run(conn, task_id, row["current_run_id"])
@@ -1937,7 +1937,7 @@ def _dispatch_lane_task(
         _count_spawn(assignee)
         return True
     claim = _kb.claim_review_task if lane == "review" else _kb.claim_task  # reassigned since the gates: CAS loses (#147534)
-    claimed = claim(conn, task_id, ttl_seconds=ttl_seconds, expect_assignee=assignee)
+    claimed = claim(conn, task_id, ttl_seconds=ttl_seconds, expect_assignee=assignee, failure_limit=failure_limit)
     if claimed is None:
         return False
     try:

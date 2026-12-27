@@ -1,104 +1,54 @@
-"""Regression for #177332 — a late budget-exhausted wake must not book a timeout
-onto whatever run is currently active on the same kanban task.
+"""A worker that ran out of turns books that on its own run, under its dispatcher's limit (#177332).
 
-The worker pins its own run via ``HERMES_KANBAN_RUN_ID``; ``_record_task_failure``
-now accepts ``expected_run_id`` and no-ops when that run is no longer the task's
-active run, leaving a newer worker's claim and failure counter untouched.
+The worker's real bookkeeping (``_record_kanban_budget_exhausted``) on a real board.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
+import logging
 
 import pytest
 
+from agent.turn_finalizer import _record_kanban_budget_exhausted
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
-from hermes_cli import kanban_db_dispatch as kbd
 
 
 @pytest.fixture
-def conn(tmp_path: Path):
-    db = kbc.connect(tmp_path / "kanban.db")
-    try:
+def conn(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "kanban.db"))
+    with kbc.connect_closing() as db:
         yield db
-    finally:
-        db.close()
 
 
-def _claimed_review(conn):
-    task_id = kb.create_task(conn, title="late wake", assignee="qa")
-    implementation = kb.claim_task(conn, task_id, claimer="dev:test")
-    assert implementation is not None
-    old_run_id = implementation.current_run_id
-    assert kb.request_review(
-        conn,
-        task_id,
-        summary="ready for review",
-        reviewer="qa",
-        expected_run_id=old_run_id,
-    )
+def _run_out_of_turns(monkeypatch, task_id, run_id):
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run_id))
+    _record_kanban_budget_exhausted(task_id, 60, 60, logging.getLogger(__name__))
+
+
+def test_a_handed_over_card_keeps_its_next_run(conn, monkeypatch):
+    task_id = kb.create_task(conn, title="late wake", assignee="dev")
+    old_run = kb.claim_task(conn, task_id).current_run_id
+    assert kb.request_review(conn, task_id, summary="ready", reviewer="qa", expected_run_id=old_run)
+
+    _run_out_of_turns(monkeypatch, task_id, old_run)  # before the reviewer starts
+    waiting = kb.get_task(conn, task_id)
+    assert (waiting.status, waiting.consecutive_failures) == ("review", 0)
+
     review = kb.claim_review_task(conn, task_id)
-    assert review is not None
-    return task_id, old_run_id, review.current_run_id
-
-
-def test_stale_run_budget_exhaustion_is_not_booked_onto_active_run(conn):
-    task_id, old_run_id, active_run_id = _claimed_review(conn)
-    assert old_run_id != active_run_id
-
-    blocked = kbd._record_task_failure(
-        conn,
-        task_id,
-        "Iteration budget exhausted (60/60)",
-        outcome="timed_out",
-        failure_limit=2,
-        expected_run_id=old_run_id,
-        release_claim=True,
-        end_run=True,
-        event_payload_extra={"budget_used": 60, "budget_max": 60},
-    )
-
-    assert blocked is False
+    _run_out_of_turns(monkeypatch, task_id, old_run)  # and after
     task = kb.get_task(conn, task_id)
-    assert task is not None
-    assert task.status == "running"
-    assert task.current_run_id == active_run_id
-    assert task.claim_lock is not None
+    assert (task.status, task.current_run_id, task.claim_lock) == ("running", review.current_run_id, review.claim_lock)
     assert task.consecutive_failures == 0
-    runs = {run.id: run for run in kb.list_runs(conn, task_id)}
-    assert runs[active_run_id].ended_at is None
-    assert runs[active_run_id].outcome is None
-    assert not [e for e in kb.list_events(conn, task_id) if e.kind == "timed_out"]
+    assert {run.id: run.outcome for run in kb.list_runs(conn, task_id)} == {
+        old_run: "review_requested", review.current_run_id: None}
 
 
-def test_matching_run_still_records_budget_exhaustion(conn):
-    task_id = kb.create_task(conn, title="own run", assignee="dev")
-    claimed = kb.claim_task(conn, task_id, claimer="dev:test")
-    assert claimed is not None
-    run_id = claimed.current_run_id
-
-    blocked = kbd._record_task_failure(
-        conn,
-        task_id,
-        "Iteration budget exhausted (60/60)",
-        outcome="timed_out",
-        failure_limit=2,
-        expected_run_id=run_id,
-        release_claim=True,
-        end_run=True,
-        event_payload_extra={"budget_used": 60, "budget_max": 60},
-    )
-
-    assert blocked is False
-    task = kb.get_task(conn, task_id)
-    assert task is not None
-    assert task.status == "ready"
-    assert task.current_run_id is None
-    assert task.claim_lock is None
-    assert task.consecutive_failures == 1
-    run = next(r for r in kb.list_runs(conn, task_id) if r.id == run_id)
-    assert run.outcome == "timed_out"
-    assert run.ended_at is not None
-    timed_out = [e for e in kb.list_events(conn, task_id) if e.kind == "timed_out"]
-    assert len(timed_out) == 1 and timed_out[0].run_id == run_id
+def test_the_dispatchers_limit_decides_when_the_card_is_given_up(conn, monkeypatch):
+    task_id = kb.create_task(conn, title="long card", assignee="dev")
+    outcomes = []
+    for _ in range(3):
+        run_id = kb.claim_task(conn, task_id, failure_limit=3).current_run_id
+        _run_out_of_turns(monkeypatch, task_id, run_id)
+        outcomes.append((kb.list_runs(conn, task_id)[-1].outcome, kb.get_task(conn, task_id).status))
+    assert outcomes == [("timed_out", "ready"), ("timed_out", "ready"), ("gave_up", "blocked")]

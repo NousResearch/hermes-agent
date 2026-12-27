@@ -55,16 +55,6 @@ def _pinned_kanban_run_id() -> Optional[int]:
         return None
 
 
-def _configured_kanban_failure_limit(kbd) -> int:
-    """``kanban.failure_limit`` when valid, else the dispatcher default."""
-    raw = kbd._kanban_config().get("failure_limit")
-    try:
-        limit = int(raw)
-    except (TypeError, ValueError):
-        return kbd.DEFAULT_FAILURE_LIMIT
-    return limit if limit >= 1 else kbd.DEFAULT_FAILURE_LIMIT
-
-
 def _record_kanban_budget_exhausted(
     kanban_task: str, api_call_count: int, max_iterations: int, logger: logging.Logger
 ) -> None:
@@ -72,7 +62,8 @@ def _record_kanban_budget_exhausted(
 
     Routed via ``_record_task_failure`` (not ``kanban_block``) so it counts toward the
     consecutive-failure circuit breaker. Idempotent via the ``_end_run`` CAS
-    (``WHERE ended_at IS NULL``), so safe from multiple exit paths.
+    (``WHERE ended_at IS NULL``), so safe from multiple exit paths. It names this worker's own run:
+    one that already handed its card on must not end the next worker's (#177332).
 
     This is a bounded fallback (#87096): the CAS invariant in ``_end_run`` (``WHERE ended_at IS NULL``)
     guarantees idempotence — if another path already closed the run this is a no-op — so it is safe to call
@@ -92,7 +83,6 @@ def _record_kanban_budget_exhausted(
                     "task could not complete within the allowed iterations"
                 ),
                 outcome="timed_out",
-                failure_limit=_configured_kanban_failure_limit(_kbd),
                 expected_run_id=_pinned_kanban_run_id(),
                 release_claim=True,
                 end_run=True,

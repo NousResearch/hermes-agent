@@ -223,7 +223,7 @@ export default {
 
     await cdp.send('Runtime.enable')
 
-    const ok = await cdp.eval(setup(tiles, seedTurns))
+    const ok = await cdp.eval(seedBusyTiles(tiles, seedTurns))
 
     if (ok !== 'ok') {
       throw new Error(`idle-cost setup failed (${ok}) — needs a dev renderer with src/debug installed.`)

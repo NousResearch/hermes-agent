@@ -40,7 +40,7 @@ function withTimeout(promise, ms, what) {
 
 /** One CDP command over a raw WebSocket, resolving `{ result, error }`. */
 function sendCdp(ws, method, params, idCounter) {
-  return new Promise((resolveFn, reject) => {
+  return new Promise(resolveFn => {
     const id = ++idCounter.n
     const onMessage = event => {
       const data = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data))

@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeAll, expect, it } from 'vitest'
 
-import { allPaneIds, group } from '@/components/pane-shell/tree/model'
+import { allPaneIds, group, split } from '@/components/pane-shell/tree/model'
 import {
   $layoutTree,
   adoptContributedPanes,
@@ -14,11 +14,12 @@ import {
 import { registry } from '@/contrib/registry'
 import { $routeTiles, closeRouteTile, openRouteTile } from '@/store/route-tiles'
 
-import { CONNECTIONS_ROUTE } from '../routes'
+import { CONNECTIONS_ROUTE, SETTINGS_ROUTE } from '../routes'
 
 import { watchRouteTiles } from './route-tile'
 
 const PAGE_PANE = `route-tile:${CONNECTIONS_ROUTE}`
+const SETTINGS_PANE = `route-tile:${SETTINGS_ROUTE}`
 
 beforeAll(() => {
   registry.register({
@@ -50,4 +51,28 @@ it('re-docks a page on the edge it was moved to when the layout resets', () => {
 
   resetLayoutTree()
   expect(order()).toEqual(['workspace', PAGE_PANE])
+})
+
+it('keeps two pages side by side through a tree edit', () => {
+  resetLayoutTree()
+
+  openRouteTile(CONNECTIONS_ROUTE, 'right')
+  openRouteTile(SETTINGS_ROUTE, 'right')
+  adoptContributedPanes()
+
+  const tree = $layoutTree.get()!
+
+  expect(allPaneIds(tree)).toEqual(expect.arrayContaining([PAGE_PANE, SETTINGS_PANE]))
+  expect(tree.type === 'split' && tree.orientation).toBe('row')
+
+  // A tab drag or a restored layout is a tree edit; it must not prune a page.
+  $layoutTree.set(
+    split('row', [
+      group(['workspace'], { id: 'grp-main' }),
+      group([PAGE_PANE], { id: 'grp-page' }),
+      group([SETTINGS_PANE], { id: 'grp-settings' })
+    ])
+  )
+
+  expect($routeTiles.get().map(tile => tile.path)).toEqual([CONNECTIONS_ROUTE, SETTINGS_ROUTE])
 })

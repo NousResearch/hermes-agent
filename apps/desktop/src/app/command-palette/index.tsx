@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 
 import { useConnectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
 import { toolsRoute } from '@/app/capabilities/tools-route'
@@ -87,6 +87,7 @@ import {
   requestStartWorkSession,
   scanAndRecordRepos
 } from '@/store/projects'
+import { openRouteTile } from '@/store/route-tiles'
 import { $cronSessions, $gatewayState, $messagingSessions, $sessions } from '@/store/session'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
@@ -105,11 +106,13 @@ import { buildSessionByAnyId, resolvePinnedSessions } from '../chat/sidebar/sess
 import { openSessionFromPicker, openSessionIntentFromModifiers } from '../open-session'
 import {
   AGENTS_ROUTE,
+  appViewForPath,
   ARTIFACTS_ROUTE,
   CAPABILITIES_ROUTE,
   COMMAND_CENTER_ROUTE,
   CONNECTIONS_ROUTE,
   CRON_ROUTE,
+  isOverlayView,
   MESSAGING_ROUTE,
   navigateToWorkspacePage,
   NEW_CHAT_ROUTE,
@@ -144,11 +147,7 @@ function startPortalProjectChat(project: SidebarProjectTree): void {
   }
 }
 
-function runProjectRow(
-  portal: boolean,
-  project: SidebarProjectTree,
-  event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }
-): void {
+function runProjectRow(portal: boolean, project: SidebarProjectTree, event?: PaletteModifiers): void {
   if (portal) {
     startPortalProjectChat(project)
 
@@ -156,6 +155,37 @@ function runProjectRow(
   }
 
   goToProject(project.id, { newSession: Boolean(event?.metaKey || event?.ctrlKey) })
+}
+
+/** Modifiers read from the row's click or keydown (cmdk's select event drops them). */
+export interface PaletteModifiers {
+  altKey?: boolean
+  ctrlKey?: boolean
+  metaKey?: boolean
+  shiftKey?: boolean
+}
+
+/** Open a destination row: plain Enter navigates full-width; Shift/Alt+Enter docks the
+ *  page beside the chat as a split pane. An overlay route covers (and inerts) the whole
+ *  layout tree, so a split opened from one returns to the chat to make it visible. The
+ *  one rule every page row shares. */
+export function openPalettePage(
+  navigate: (to: string, options?: { replace?: boolean }) => void,
+  path: string,
+  event: PaletteModifiers | undefined,
+  pathname: string
+): void {
+  if (event?.shiftKey || event?.altKey) {
+    openRouteTile(path, 'right')
+
+    if (isOverlayView(appViewForPath(pathname))) {
+      navigate(NEW_CHAT_ROUTE)
+    }
+
+    return
+  }
+
+  navigateToWorkspacePage(navigate, path)
 }
 
 interface PaletteItem {
@@ -189,7 +219,7 @@ interface PaletteItem {
    * window — matching sidebar session rows. Plain select stays in-place.
    * Receives the last selector event so the modifiers can be read.
    */
-  runWithEvent?: (event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) => void
+  runWithEvent?: (event?: PaletteModifiers) => void
   /** Action to run when selected. Mutually exclusive with `to`. */
   run?: () => void
   /** Open a nested palette page (VS Code-style "choose X → options"). */
@@ -376,7 +406,7 @@ const PaletteGroups = memo(function PaletteGroups({
   modHeld: boolean
   noResultsLabel: string
   onSelectItem: (item: PaletteItem) => void
-  onSelectMods: (event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => void
+  onSelectMods: (event: PaletteModifiers) => void
   search: string
 }) {
   const deferred = useDeferredValue(groups, EMPTY_GROUPS)
@@ -421,7 +451,7 @@ const PaletteRow = memo(function PaletteRow({
   bindings: Record<string, string[]>
   item: PaletteItem
   modHeld: boolean
-  onSelectMods: (event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => void
+  onSelectMods: (event: PaletteModifiers) => void
   onSelectItem: (item: PaletteItem) => void
   search: string
 }) {
@@ -719,6 +749,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const projectTree = useStore($projectTree)
   const dismissedAutoProjects = useStore($dismissedAutoProjectIds)
   const navigate = useNavigate()
+  const { pathname } = useLocation()
 
   const { availableThemes, clearThemePreview, mode, previewTheme, resolvedMode, setMode, setTheme, themeName } =
     useTheme()
@@ -741,14 +772,11 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
   // cmdk's onSelect doesn't forward the triggering event — keep the last
   // click/keydown modifiers so session rows can honour ⌘-Enter / ⌘-click.
-  const lastSelectMods = useRef<{ ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }>({
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false
-  })
+  const lastSelectMods = useRef<PaletteModifiers>({ altKey: false, ctrlKey: false, metaKey: false, shiftKey: false })
 
-  const noteSelectMods = (event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => {
+  const noteSelectMods = (event: PaletteModifiers) => {
     lastSelectMods.current = {
+      altKey: event.altKey,
       ctrlKey: event.ctrlKey,
       metaKey: event.metaKey,
       shiftKey: event.shiftKey
@@ -861,6 +889,9 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   }, [pendingSeed])
 
   const go = useCallback((path: string) => () => navigateToWorkspacePage(navigate, path), [navigate])
+
+  // Page rows: plain Enter navigates, Shift/Alt+Enter opens the page in a split pane.
+  const goPage = useCallback((path: string) => (event?: PaletteModifiers) => openPalettePage(navigate, path, event, pathname), [navigate, pathname])
 
   // The active agent's own settings pages: ⌘K is the settings search everywhere.
   const agentSettingsItems = useAgentSettingsItems(go, locale, t, portal)
@@ -985,8 +1016,9 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             action: 'nav.settings',
             icon: Settings,
             id: 'nav-settings',
+            comboHint: 'shift+enter',
             label: cc.nav.settings.title,
-            run: go(SETTINGS_ROUTE)
+            runWithEvent: goPage(SETTINGS_ROUTE)
           },
           ...(portal
             ? [
@@ -994,9 +1026,10 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
                   action: 'nav.connections' as const,
                   icon: Plug,
                   id: 'nav-connections',
+                  comboHint: 'shift+enter',
                   keywords: connections.connectors.keywords,
                   label: connections.connectors.title,
-                  run: go(CONNECTIONS_ROUTE)
+                  runWithEvent: goPage(CONNECTIONS_ROUTE)
                 },
                 {
                   action: 'nav.capabilities' as const,
@@ -1004,7 +1037,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
                   id: 'nav-capabilities',
                   keywords: ['skills', 'plugins', 'tools', 'capabilities', 'hermes market', 'market'],
                   label: REDESIGN_CAPABILITIES_LABEL,
-                  run: go(CAPABILITIES_ROUTE)
+                  comboHint: 'shift+enter',
+                  runWithEvent: goPage(CAPABILITIES_ROUTE)
                 }
               ]
             : [
@@ -1014,34 +1048,45 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
                   id: 'nav-skills',
                   keywords: ['skills', 'tools', 'toolsets', 'mcp', 'capabilities', 'connectors', 'connections'],
                   label: cc.nav.capabilities.title,
-                  run: go(CAPABILITIES_ROUTE)
+                  comboHint: 'shift+enter',
+                  runWithEvent: goPage(CAPABILITIES_ROUTE)
                 }
               ]),
           {
             action: 'nav.messaging',
             icon: MessageCircle,
             id: 'nav-messaging',
+            comboHint: 'shift+enter',
             label: cc.nav.messaging.title,
-            run: go(MESSAGING_ROUTE)
+            runWithEvent: goPage(MESSAGING_ROUTE)
           },
           // The redesign names destinations as its rail does; the other name still finds them.
           {
             action: 'nav.artifacts',
             icon: Package,
             id: 'nav-artifacts',
+            comboHint: 'shift+enter',
             keywords: [cc.nav.artifacts.title, t.simplifiedAgents.library],
             label: portal ? t.simplifiedAgents.library : cc.nav.artifacts.title,
-            run: go(ARTIFACTS_ROUTE)
+            runWithEvent: goPage(ARTIFACTS_ROUTE)
           },
           {
             action: 'nav.cron',
             icon: Clock,
             id: 'nav-cron',
+            comboHint: 'shift+enter',
             keywords: ['schedule', 'jobs', t.cron.title],
             label: portal ? t.cron.title : t.shell.statusbar.cron,
-            run: go(CRON_ROUTE)
+            runWithEvent: goPage(CRON_ROUTE)
           },
-          { action: 'nav.profiles', icon: Users, id: 'nav-profiles', label: t.profiles.title, run: go(PROFILES_ROUTE) },
+          {
+            action: 'nav.profiles',
+            comboHint: 'shift+enter',
+            icon: Users,
+            id: 'nav-profiles',
+            label: t.profiles.title,
+            runWithEvent: goPage(PROFILES_ROUTE)
+          },
           { action: 'nav.agents', icon: Cpu, id: 'nav-agents', label: t.agents.title, run: go(AGENTS_ROUTE) },
           {
             icon: Starmap,
@@ -1197,6 +1242,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     contributedItems,
     dismissedAutoProjects,
     go,
+    goPage,
     interfaceMode,
     locale,
     portal,
@@ -1739,7 +1785,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     }
 
     // Clear stashed modifiers so a plain Enter after a ⌘-click isn't sticky.
-    lastSelectMods.current = { ctrlKey: false, metaKey: false, shiftKey: false }
+    lastSelectMods.current = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false }
 
     if (!item.keepOpen) {
       closeCommandPalette()

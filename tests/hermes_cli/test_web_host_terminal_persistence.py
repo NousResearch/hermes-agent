@@ -650,6 +650,25 @@ def test_route_lost_initial_delivery_detaches_and_expires(host_app, fake_bridges
         assert not registry._sessions and fake_bridges[0].closed.is_set()
 
 
+def test_a_detached_shell_outlives_the_retention_while_its_program_runs(host_app, fake_bridges):
+    from hermes_cli.web_host_terminal_sessions import BUSY_RETENTION_SECONDS
+    with TestClient(host_app) as client:
+        with client.websocket_connect(url()) as ws:
+            metadata(ws)
+        registry = host_app.state.host_terminals
+        session = next(iter(registry._sessions.values()))
+        assert client.portal is not None
+        wait_until(lambda: not session.attached)
+        past_retention = session.last_detached_at + registry._ttl + 1
+
+        fake_bridges[0].runs_program = lambda: True
+        client.portal.call(registry.reap_idle, past_retention)
+        assert registry._sessions and not fake_bridges[0].closed.is_set()
+
+        client.portal.call(registry.reap_idle, session.last_detached_at + BUSY_RETENTION_SECONDS + 1)
+        assert not registry._sessions and fake_bridges[0].closed.is_set()
+
+
 def test_host_policy_and_missing_profile_do_not_spawn(host_app, fake_bridges, monkeypatch):
     with TestClient(host_app) as client:
         rejection(client, url("&profile=missing"), 4410)

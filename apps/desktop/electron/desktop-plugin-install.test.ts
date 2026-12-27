@@ -299,6 +299,22 @@ describe('installDesktopPluginFromGit', () => {
     return repo
   }
 
+  it('stamps the checked-out unified package commit and catalog name', async () => {
+    const repo = pluginRepo('media')
+    const appRoot = mkdtemp('hermes-plugin-root-')
+    roots.push(appRoot)
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo }).toString().trim()
+
+    const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, {
+      sha,
+      catalogName: 'catalog-media'
+    })
+
+    expect(result.ok).toBe(true)
+    const marker = JSON.parse(fs.readFileSync(path.join(appRoot, result.pluginName!, PACKAGE_MARKER), 'utf8'))
+    expect(marker).toMatchObject({ package: 'media', sha, catalogName: 'catalog-media' })
+  })
+
   it('installs the commit the dialog reviewed after the branch moved, and refuses one the source lacks', async () => {
     const repo = pluginRepo(null, { 'panel.js': 'reviewed\n' })
     const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' }).toString().trim()

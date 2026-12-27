@@ -11,6 +11,9 @@ CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
 SUBSCRIPTION_REQUIRED = {'field': 'subscription', 'detail': 'resume required'}
 
 
+ExecutionState = Literal["idle", "running", "waiting", "unknown", "terminal"]
+
+
 @dataclass(frozen=True)
 class SessionActor:
     subject: str
@@ -32,7 +35,7 @@ class SessionHandle:
     authority_epoch: int
     revision: int
     execution_generation: int
-    execution_state: Literal["idle", "running", "waiting", "unknown", "terminal"]
+    execution_state: ExecutionState
 
 
 @dataclass(frozen=True)
@@ -100,6 +103,8 @@ class SubscriptionSnapshot:
     prompts: tuple[JsonObject, ...]
     # The physical transcript a history-less attach read with the rest of its snapshot (``history=False``).
     transcript_target: str | None = None
+    # Epoch seconds the running turn was claimed; None while the session is idle.
+    turn_started_at: float | None = None
 
 
 class SessionAuthority(Protocol):

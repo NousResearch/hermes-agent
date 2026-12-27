@@ -13,14 +13,18 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .change_notice_log import ChangeNoticeLog
 from .method_ctx import HandlerRegistry, bind_module
 
 if TYPE_CHECKING:
     _served_profile_homes: set[Path]
+    _live_transports: set[Any]
+    _live_transports_lock: threading.Lock
+    _stdio_is_rpc_channel: bool
 
+    def _active_config_path() -> Path: ...
     def profile_name_for_home(home: Path) -> str | None: ...
     def _launch_home() -> Path: ...
     def _event_frame(event_type: str, session_id: str, payload: dict) -> dict: ...
@@ -163,9 +167,13 @@ def _files_sig(paths) -> tuple:
 def _skin_sig() -> tuple[str, float | None]:
     """(active skin name, its user-file mtime). Built-ins have no file, so only
     their name moves; a user skin's mtime lets an in-place color edit repaint too."""
+    from hermes_cli.config_effective import load_user_config_effective
     from hermes_cli.skin_engine import configured_skin_name
 
-    name = configured_skin_name(_load_cfg())
+    config: dict = {}
+    with contextlib.suppress(Exception):  # as _load_cfg, without copying every served home's config twice a second
+        config = load_user_config_effective(_active_config_path(), want_deepcopy=False)
+    name = configured_skin_name(config)
     try:
         return name, (_watcher_home() / "skins" / f"{name}.yaml").stat().st_mtime
     except OSError:
@@ -442,6 +450,35 @@ _MTIME_FALLBACK = "mtime-fallback"
 # All profiles share one watcher thread. Opening the reader can hit a lock before the first query.
 _WATCH_READ_TIMEOUT_S = 0.05
 
+# watched home -> (its ``(st_dev, st_ino)``, the store scope built then)
+_watched_scopes: dict[str, tuple[tuple[int, int], Any]] = {}
+
+
+def _watched_store(root: Path) -> Path | None:
+    """The file holding ``root``'s session store, or None for a provider without one. Building the scope walks every
+    component of the path for links, and two watches ask for every served home twice a second: the scope is reused
+    while ``root`` still leads to the folder it was built for and the folder it names is still that one."""
+    from persistence_assembly import profile_scope, store_location
+    key = str(root)
+    try:
+        st = os.stat(root)
+    except OSError:
+        _watched_scopes.pop(key, None)
+        return store_location(profile_scope(home=root))
+    identity = (st.st_dev, st.st_ino)
+    known = _watched_scopes.get(key)
+    if known is not None and known[0] == identity:
+        folder = known[1].profile_dir
+        with contextlib.suppress(OSError):
+            if str(folder) == key or os.path.samestat(os.stat(folder), st):
+                return store_location(known[1])
+    scope = profile_scope(home=root)
+    if st.st_ino:  # 0: the filesystem reports no file id
+        if len(_watched_scopes) >= _RESOLVED_PATHS_MAX:
+            _watched_scopes.clear()
+        _watched_scopes[key] = (identity, scope)
+    return store_location(scope)
+
 
 def _db_identity(db_path: Path):
     """The database file's ``(st_dev, st_ino)``, None when it is gone: a store swapped in by rename is a
@@ -594,6 +631,7 @@ def _reset_change_notice_state() -> None:
     _change_notice_log.reset()
     _change_backoff.clear()
     _resolved_paths_cache.clear()
+    _watched_scopes.clear()
     _watched_homes_cache = None
 
 
@@ -605,12 +643,11 @@ def _sessions_sig():
     change signal. Hashing only those rows avoids false Desktop refreshes from
     unrelated state.db writes such as gateway heartbeats.
     """
-    from persistence_assembly import profile_scope, store_location
     from tui_gateway.change_notice_log import ProfileSessionSig
 
     sigs: dict[str, ProfileSessionSig] = {}
     for profile, root in _watched_profile_homes().items():
-        location = store_location(profile_scope(home=root))
+        location = _watched_store(root)
         db_identity = None if location is None else _db_identity(location)
         content_sig = None if location is None else _session_db_content_sig(location)
         sigs[profile] = ProfileSessionSig(
@@ -812,15 +849,15 @@ def _groups_sig() -> dict:
     from functools import partial
 
     from gateway.hosted_rooms import default_db_path
-    from persistence_assembly import profile_scope, store_location
+    from hermes_constants import get_hermes_home
     from tui_gateway.hosted_room_service import live_room_services
     services = live_room_services()
     # Each file with how it is read: a served home's own store, the install's shared room store through the
     # active home, and each room service's store through its own handle; a store with no file is skipped.
     stores = {_resolve_path_cached(Path(path)): reader for path, reader in (
         *((location, (location, "profile"))
-          for location in (store_location(profile_scope(home=root)) for root in _watched_homes())),
-        (default_db_path(), (store_location(profile_scope()), "shared")),
+          for location in map(_watched_store, _watched_homes())),
+        (default_db_path(), (_watched_store(get_hermes_home()), "shared")),
         *((service.db_path, (service.store, service.placement)) for service in services)) if reader[0] is not None}
     rooms: dict[str, list] = {}
     for store, (target, placement) in stores.items():
@@ -966,6 +1003,10 @@ _PROBE_COST_BACKOFF_FACTOR = 20.0
 _MAX_PROBE_BACKOFF_S = 60.0
 _IDLE_BACKOFF_MAX_S: dict[str, float] = {"skills.changed": 30.0}
 
+# Watches that act beyond the broadcast, so they run with nobody connected: ``skills.changed`` retires this process's
+# command catalogs, and ``groups.changed`` reads the stores ``_wake_room_drivers`` wakes a room's driver from.
+_UNATTENDED_WATCHES = frozenset({"skills.changed", "groups.changed"})
+
 _change_sigs: dict[str, Any] = {}
 _change_checked_at: dict[str, float] = {}
 _change_broadcast_at: dict[str, float] = {}
@@ -1045,12 +1086,17 @@ def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_f
         _broadcast_global_event(event, payload)
 
 
-def _broadcast_watched_changes(now: float | None = None) -> None:
+def _broadcast_watched_changes(now: float | None = None, *, attended: bool = True) -> None:
     """One pass: recompute due signatures, broadcast events whose signature moved.
     First sighting seeds silently so a gateway boot never fires a refresh storm. *now* pins the
-    clock for the whole pass (same due/backoff rules as the live ``time.monotonic()`` loop)."""
+    clock for the whole pass (same due/backoff rules as the live ``time.monotonic()`` loop).
+
+    Not *attended* (no client to send to): a seeded broadcast-only watch rests. It keeps its last signature, so the
+    first pass after a client connects reports whatever moved meanwhile."""
     clock = time.monotonic if now is None else (lambda: now)
     for event, (interval, sig_fn, payload_fn, *diff_slot) in _CHANGE_WATCHES.items():
+        if not attended and event in _change_sigs and event not in _UNATTENDED_WATCHES:
+            continue
         check_now = clock()
         due_interval = _due_watch_interval(event, interval)
         if check_now - _change_checked_at.get(event, -due_interval) < due_interval:
@@ -1077,6 +1123,22 @@ def _push_approval_mode_changes() -> None:
 _skin_watcher_started = False
 
 
+def _has_broadcast_client() -> bool:
+    """Whether ``_broadcast_global_event`` would reach anyone."""
+    with _live_transports_lock:
+        return bool(_live_transports) or _stdio_is_rpc_channel
+
+
+def _watch_pass() -> None:
+    """One tick of the change watcher. A failed skin pass or wake must never end its thread: every push (skin,
+    sessions, groups...) runs on it."""
+    with contextlib.suppress(Exception):  # health: allow BLE001 -- the next pass re-reads every skin signature
+        _broadcast_skin_if_changed()
+    _broadcast_watched_changes(attended=_has_broadcast_client())
+    with contextlib.suppress(Exception):  # health: allow BLE001 -- the driver's own idle poll still runs
+        _wake_room_drivers()
+
+
 def _ensure_skin_watcher() -> None:
     """Start the process's one change watcher (named for its original skin-only duty): cheap
     on-disk signatures → broadcast events, so changes go live without client polling. Idempotent."""
@@ -1092,13 +1154,7 @@ def _ensure_skin_watcher() -> None:
     def _loop() -> None:
         while True:
             time.sleep(0.5)
-            # A failed skin pass or wake must never end this thread: every push (skin, sessions,
-            # groups...) runs on it.
-            with contextlib.suppress(Exception):  # health: allow BLE001 -- the next pass re-reads every skin signature
-                _broadcast_skin_if_changed()
-            _broadcast_watched_changes()
-            with contextlib.suppress(Exception):  # health: allow BLE001 -- the driver's own idle poll still runs
-                _wake_room_drivers()
+            _watch_pass()
     threading.Thread(target=_loop, name="hermes-change-watcher", daemon=True).start()
 
 

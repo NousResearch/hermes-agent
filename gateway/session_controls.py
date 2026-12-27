@@ -17,6 +17,7 @@ from gateway.session_contract import (
 )
 from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
+from gateway.session_queue_hold import in_flight
 from gateway.session_runtime_workers import cancel_turn_warmup
 from hermes_constants import profile_name_for_home
 from persistence.core.answering import answers_client, to_thread
@@ -1018,13 +1019,15 @@ class AuthorityConnection:
             transcript['messages'] = await to_thread(_project_for_display, history, home=self.authority.profile_id)
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id, **transcript, **display,
                 'running': snapshot.handle.execution_state == 'running',
+                'turn_started_at': snapshot.turn_started_at,
                 'authority_epoch': snapshot.handle.authority_epoch,
                 'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,
                 'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,
                 'execution_generation': snapshot.handle.execution_generation,
                 'pending': (pending := [asdict(r) for r in snapshot.pending]),
                 'queue_held': queue_held(self.authority.sessions[snapshot.handle.ref.session_id], pending),
-                'prompts': list(snapshot.prompts), 'info': info,
+                'prompts': list(snapshot.prompts),
+                'info': {**info, 'turn_started_at': snapshot.turn_started_at},  # one read: never two answers
                 'pending_connection': pending_connection(self.authority, ref.session_id),
                 # Still-waiting server→client requests: the event ring cannot say "still open".
                 'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
@@ -1080,11 +1083,13 @@ class AuthorityConnection:
         self.authority.authorize(self.actor, ref, 'session:read')
         sequence = params.get('last_sequence', params.get('last_seen', 0))
         epoch = params.get('replay_epoch')
-        if type(sequence) is not int or sequence < 0 or (epoch is not None and not isinstance(epoch, str)):
+        max_bytes = params.get('max_bytes')
+        if (type(sequence) is not int or sequence < 0 or (epoch is not None and not isinstance(epoch, str))
+                or (max_bytes is not None and (type(max_bytes) is not int or max_bytes < 0))):
             raise AuthorityRefusal('invalid_params')
         from gateway.session_server_requests import open_requests
         stream = self.authority.sessions[ref.session_id].event_stream
-        replay = stream.since(epoch, sequence)
+        replay = stream.since(epoch, sequence, max_bytes=max_bytes)
         # A read by a viewer holding the session (clarify recovery), or one this connection itself
         # detached (a backgrounded tab's probe), is no reconnect: its next resume is a real open. A
         # read from a connection that never held it cannot be told from a reconnect's, and counts as one.
@@ -1097,6 +1102,15 @@ class AuthorityConnection:
 
     async def submit(self, ref, params):
         cancel_turn_warmup(self.authority.runner)
+        live, key = self.authority.sessions.get(ref.session_id), self._voice_stop_key(ref, params)
+        if live is None or key is None:  # nothing here to Stop, or refused below without a wait
+            return await self._submit_arrived(ref, params)
+        # Reserved before the waits below (a voice phrase check, a finished inbox run's conversion): a Stop
+        # that lands in one holds this input, which then never lifts that Stop.
+        with in_flight(live, key[-1], self.actor.subject):
+            return await self._submit_arrived(ref, params, live, live.hold_stops)
+
+    async def _submit_arrived(self, ref, params, live=None, stops=None):
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
@@ -1119,8 +1133,10 @@ class AuthorityConnection:
         await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
-        receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
-                                              resumes_hold=True)
+        # A session closed and restored during those waits is a new ``LiveSession`` with its own Stop count.
+        receipt = await self.authority.submit(
+            self.actor, submission, queue_while_restarting=self._operator is True, resumes_hold=True,
+            stops=stops if self.authority.sessions.get(ref.session_id) is live else None)
         if explicit_attachments:
             self.staged_images.pop(ref.session_id, None)
         elif records_staged:
@@ -1325,7 +1341,7 @@ class AuthorityConnection:
         def arm_hold(_stopped=None):  # also on_stopped: the hold is armed whether or not it landed
             nonlocal store_task
             queued = hold(self.authority, ref, generation)
-            if queued:
+            if queued is not None:
                 # Start the ordered hold write as a tracked mutation in the same loop step as hold()
                 # so caller cancellation or wait_for_hold_stop errors never drop the durable hold.
                 from gateway.session_runtime_workers import track_mutation

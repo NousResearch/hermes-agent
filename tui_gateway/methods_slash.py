@@ -259,7 +259,7 @@ def _format_live_context_output(sid: str, session: dict, arg: str) -> str:
 
     breakdown_lines: list[str] = []
     if (agent := session.get("agent")) is not None:
-        # Live agent: the desktop gauge's engine (agent.context_breakdown) —
+        # Live agent: the desktop gauge's engine (agent.compaction.context_breakdown) —
         # full Cursor-style breakdown, provider-anchored, no provider calls.
         # `all` expands per-skill / per-toolset costs, matching the CLI.
         with session["history_lock"]:
@@ -269,7 +269,7 @@ def _format_live_context_output(sid: str, session: dict, arg: str) -> str:
             # prompt build inside would key its workspace pin on the backend's cwd.
             tokens = _set_session_context(session["session_key"], cwd=_session_cwd(session))
             try:
-                from agent.context_breakdown import (
+                from agent.compaction.context_breakdown import (
                     compute_context_details,
                     compute_session_context_breakdown,
                     render_context_breakdown_lines)

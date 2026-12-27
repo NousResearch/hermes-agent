@@ -115,6 +115,16 @@ describe('preprocessMarkdown', () => {
     expect(output).toContain('<https://example.com/foo(>')
   })
 
+  it('routes a padded local image after remote images without changing their destinations', () => {
+    const remote = '![chart](https://example.com/chart.png)'
+    const local = '![plot [2]](\t<FILE:///tmp/plot (2).png> "caption")'
+
+    expect(preprocessMarkdown(remote)).toBe(remote)
+    expect(preprocessMarkdown(`${remote}\n${local}`)).toBe(
+      `${remote}\n[plot [2]](#media-image:FILE%3A%2F%2F%2Ftmp%2Fplot%20%282%29.png)`
+    )
+  })
+
   it('does not rewrite local file image markdown inside code', () => {
     const input = [
       '`![Iceland](file:///tmp/iceland.png)`',

@@ -1080,8 +1080,14 @@ def _cancelled_effects(result: Any, *, newer_same_thread: bool, **_: Any) -> Eff
     return {"reason": _terminal_text(result, field="reason", fallback="member turn cancelled")}, []
 
 
-def _deferred_effects(result: Any, *, execution_generation: int | None, **_: Any) -> Effects:
+def _deferred_effects(
+        result: Any, *, task: DiscussionTaskPlan, execution_generation: int | None, **_: Any) -> Effects:
     reason = _terminal_text(result, field="reason", fallback="member_unavailable")
+    if reason == driver.NOT_REACHED_REASON:
+        # The member saw nothing: leave these messages to its next turn, whichever message that answers.
+        context = task.payload.get("input_context")
+        unseen = {} if context is None else {"seen_through_seq": max(1, int(context["watermark"]))}
+        return {"execution_generation": execution_generation, "reason": "member_unavailable", **unseen}, []
     return {"execution_generation": execution_generation, "reason": reason}, []
 
 

@@ -246,28 +246,23 @@ def _after(line: str, prefix: str) -> str:
     return line[len(prefix):].strip()
 
 
-_EXA_LABELS = ("Title:", "URL:", "Highlights:", "Published:", "Author:")
+# One result: ``Title:`` (a page title may wrap onto more lines), ``URL:``, then the other fields, with the
+# excerpt last. A bare ``---`` does not separate results: excerpts carry their own (front matter, tables, rules).
+_EXA_RESULT_RE = re.compile(
+    r"(?:\A|\n---\n)\s*Title:(?P<title>[^\n]*(?:\n(?!(?:URL|Highlights):|---\n)[^\n]*){0,5}?)\nURL:(?P<url>[^\n]*)"
+    r"(?=\n(?:Published|Author|Highlights):|\n---\n\s*Title:|\s*\Z)"
+)
 
 
 def _parse_exa_search_text(text: str, limit: int) -> list[dict[str, Any]]:
     """Parse Exa's ``---``-separated ``Title:/URL:/Published:/Author:/Highlights:`` blocks."""
     results: list[dict[str, Any]] = []
-    for block in text.split("\n---\n"):
-        title = url = ""
-        highlight_lines: list[str] = []
-        in_highlights = False
-        for stripped in map(str.strip, block.splitlines()):
-            if stripped.startswith("Title:"):
-                title = _after(stripped, "Title:")
-            elif stripped.startswith("URL:"):
-                url = _after(stripped, "URL:")
-            elif in_highlights and stripped and not stripped.startswith(_EXA_LABELS):
-                highlight_lines.append(stripped)
-            # Highlights run until the next labelled field.
-            if stripped.startswith(_EXA_LABELS):
-                in_highlights = stripped.startswith("Highlights:")
-        if url:
-            results.append(_row(url, title, " ".join(highlight_lines), len(results) + 1))
+    headers = list(_EXA_RESULT_RE.finditer(text))
+    for i, header in enumerate(headers):
+        end = headers[i + 1].start() if i + 1 < len(headers) else len(text)
+        excerpt = text[header.end():end].partition("\nHighlights:")[2]
+        if url := header["url"].strip():
+            results.append(_row(url, " ".join(header["title"].split()), " ".join(filter(None, map(str.strip, excerpt.splitlines()))), len(results) + 1))
         if limit and len(results) >= limit:
             break
     return results

@@ -266,6 +266,33 @@ def test_search_distinguishes_personal_results_from_another_service():
         registry.deregister(name)
 
 
+def test_provider_name_casing_does_not_change_results():
+    """#177401: ``OPNsense`` split into ``op nsense``, lost the provider anchor and ranked another
+    service's tool. Camel case outside a provider name still splits."""
+    from tools.deferral import CatalogEntry, search_catalog
+    from tools.tool_search_catalog import Service, resolve_search
+
+    def entry(server, tool, description=""):
+        name = f"mcp__{server}__{tool}"
+        return CatalogEntry(name, description, _td(name, description), "mcp", f"mcp-{server}")
+
+    status = entry("opnsense", "opn_gateway_status")
+    chats = entry("open-webui", "list_chats")
+    catalog = [status, chats, entry("other", "gateway_status", "Read OPNsense gateway status."),
+               entry("other", "list_chats", "List Open WebUI chats.")]
+
+    def lookup(query, entries=catalog, services=()):
+        result = resolve_search(entries, query, 5, loaded=[], services=set(services))
+        return result.outcome, [hit.entry.name for hit in result.hits]
+
+    assert lookup("OPNsense gateway status") == ("found", [status.name])
+    assert lookup("OPNsense gatewayStatus") == ("found", [status.name])
+    assert lookup("Open WebUI chats") == ("found", [chats.name])
+    offline = [Service("opnsense", connected=False)]
+    assert lookup("OPNsense gateway status", catalog[1:], offline) == ("not_connected", [])
+    assert search_catalog([status, entry("other", "backup")], "OPNsense backup") == [status]
+
+
 def test_search_combines_native_hints_with_vendor_rank_and_connection_status():
     from tools.connectors.gateway.bridge import ConnectorLeg
     from tools.connectors.gateway.wire import ConnectorSearchResponse

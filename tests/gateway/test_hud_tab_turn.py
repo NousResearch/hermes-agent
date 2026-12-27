@@ -1,4 +1,6 @@
 """Which admitted turns may be answered as a HUD tab switch, and what is saved for one."""
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -6,6 +8,7 @@ import pytest
 from gateway.hud_tab_turn import _computer_use_call, hud_tab_result, hud_words_scope
 from gateway.session_cli_turn import admit_cli_turn
 from gateway.session_surface import admit_surface, surface_turn_scope
+from tests.waiting import wait_until
 
 DESKTOP = admit_cli_turn({'clarify_batch': True})  # what Desktop really sends with every prompt
 HUD, VOICE = {'surface': 'hud'}, {'surface': 'hud', 'voice_turn': True}
@@ -21,7 +24,8 @@ def switched(monkeypatch):
 
         def run(self):
             return 'On “Inbox”.'
-    lease = SimpleNamespace(try_acquire_turn_lease=lambda **k: True, release_turn_lease=lambda **k: None)
+    lease = SimpleNamespace(try_acquire_turn_lease=lambda **k: True, release_turn_lease=lambda **k: None,
+                            turn_lease_expires_at=lambda **k: None)
     monkeypatch.setattr('agent.agent_init_session.agent_interface', lambda agent: SimpleNamespace(coordination=lease))
     monkeypatch.setattr('agent.turn_context._bind_interrupt_scope', lambda *a: None)
     monkeypatch.setattr('agent.turn_finalizer._settle_leftover_steer', lambda *a: None)
@@ -35,6 +39,7 @@ def _agent(tools=('computer_use',), **fields):
     agent = SimpleNamespace(session_id='s', platform='local', valid_tool_names=set(tools), enabled_toolsets=['computer_use'],
                             disabled_toolsets=None, _interrupt_requested=False, _pending_steer=None,
                             _tool_guardrails=SimpleNamespace(reset_for_turn=lambda: None),
+                            _liveness_activity_lock=threading.Lock, _reset_activity_labels_after_turn=lambda: None,
                             _touch_activity=lambda *a: None, _persist_session=lambda messages, history: True)
     agent._gateway_turn_context_notes = surface_turn_note(agent)
     vars(agent).update(fields)
@@ -149,3 +154,64 @@ def test_a_plugin_cannot_run_it_twice(called):
     except RuntimeError:
         pass
     assert len(ran) == 1
+
+
+@pytest.fixture
+def held(switched, monkeypatch, tmp_path):
+    """A turn whose approval card stays open while *during(halted, coordination, holder)* runs, on a real store."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+    store = open_persistence(profile_scope(home=tmp_path))
+    seed_session(store, 's', 'test')
+    monkeypatch.setattr('agent.agent_init_session.agent_interface', lambda agent: store)
+
+    def turn(ttl, interval, during):
+        monkeypatch.setattr('agent.turn_facade_lease.LEASE_TTL_SECONDS', ttl)
+        monkeypatch.setattr('agent.turn_facade_lease._REFRESH_EXPIRY_MARGIN_S', 0.1)
+        with surface_turn_scope(admit_surface(HUD)['surface_v1']):
+            agent = _agent(_session_turn_lease_refresh_interval=interval, _session_db=None, _interrupt_message=None,
+                           _execution_thread_id=None)
+
+        def interrupt(message, **_):
+            agent._interrupt_requested, agent._interrupt_message = True, message
+        agent.interrupt = interrupt
+
+        class Card:
+            def __init__(self, *_a, halted, **_k):
+                self.halted = halted
+
+            def run(self):
+                during(self.halted, store.coordination, agent._active_session_turn_lease_holder)
+                return 'Stopped.' if self.halted() else 'Clicked.'
+        monkeypatch.setattr('tools.computer_use.tab_switch.TabSwitch', Card)
+        return _turn(HUD, agent=agent), agent, store.coordination
+    return turn
+
+
+def test_a_card_open_for_longer_than_the_lease_keeps_the_chat(held):
+    taken = []
+
+    def during(halted, coordination, holder):
+        first = coordination.turn_lease_expires_at(session_id='s', holder=holder)
+        wait_until(lambda: time.time() > first + 0.1, timeout=15)
+        taken.append(coordination.try_acquire_turn_lease(session_id='s', holder='other'))
+    result, _, coordination = held(3.0, 0.2, during)
+    assert taken == [False] and result['final_response'] == 'Clicked.' and not result['interrupted']
+    assert coordination.try_acquire_turn_lease(session_id='s', holder='other')  # and lets go of it afterwards
+
+
+def test_a_chat_another_process_took_over_gets_no_click(held):
+    def during(halted, coordination, holder):
+        assert not halted()
+        coordination.refresh_turn_lease(session_id='s', holder=holder, ttl_seconds=0.1)
+        wait_until(lambda: coordination.try_acquire_turn_lease(session_id='s', holder='other'), timeout=1.5)
+        wait_until(halted, timeout=15)
+    result, agent, coordination = held(60.0, 2.0, during)  # the first renewal comes after the takeover
+    assert result['final_response'] == 'Stopped.' and result['interrupted'] and not agent._interrupt_requested
+    assert coordination.turn_lease_expires_at(session_id='s', holder='other')  # the new owner's row is left alone
+
+
+def test_a_lease_that_ran_out_before_any_renewal_counts_as_lost(held):
+    """The computer slept with the card open: the answer can arrive before the next renewal notices."""
+    result, *_ = held(0.3, 60.0, lambda halted, *_: wait_until(halted, timeout=5))
+    assert result['final_response'] == 'Stopped.' and result['interrupted']

@@ -300,7 +300,7 @@ class TabSwitch:
         return strip, want
 
     @staticmethod
-    def _require_in_front(windows: list[dict[str, Any]], window: dict[str, Any]) -> None:
+    def _require_in_front(windows: list[dict[str, Any]], window: dict[str, Any] | None) -> None:
         """With another app over the browser, "next tab" may well mean that app's. The HUD itself is always on top."""
         real = [w for w in windows if not w.get("off_screen") and _is_real_app_window(w)
                 and "hermes" not in str(w.get("app_name") or "").casefold()]
@@ -317,6 +317,9 @@ class TabSwitch:
         if (not anchor or not fresh.still(strip, want) or _pick(self.command, fresh) != want
                 or fresh.indices[want] != strip.indices[want]):  # the row that was checked is the row clicked
             raise _Unclear("the tabs changed since the approval")
+        # Last, so that little time is left for another app to come up before the input.
+        windows = backend.list_windows()
+        self._require_in_front(windows, lookup(windows, self.target))
         # Every fence in there runs before the input, so one that raises means nothing was sent.
         receipt = json.loads(tool._do_run_steps(
             backend, {**self._click_args(), "steps": [{"action": "click", "element": fresh.indices[want]}]}, fence,

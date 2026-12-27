@@ -126,6 +126,14 @@ def test_the_hud_over_the_browser_does_not_hide_it(chrome):
     assert say("next tab") == "On “Budget 2025”."
 
 
+def test_an_app_brought_in_front_while_the_card_is_open_gets_no_click_behind_it(chrome):
+    _while_asked(chrome, over=["Code"])
+    assert say("next tab") is None and not chrome.clicks
+    chrome.over = []
+    _while_asked(chrome, over=["Hermes"])  # where the card itself was answered
+    assert say("next tab") == "On “Budget 2025”." and chrome.clicks == [1]
+
+
 def test_nothing_is_sent_once_the_approved_situation_is_gone(chrome):
     stop = []
     chrome.on_prompt = lambda: "deny"

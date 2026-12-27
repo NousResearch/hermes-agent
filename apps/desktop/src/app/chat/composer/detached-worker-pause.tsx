@@ -39,7 +39,11 @@ function progressFailed(part: Extract<ChatMessage['parts'][number], { type: 'too
   return toolCallFailed(part) || (typeof exit === 'number' && exit !== 0)
 }
 
-function ProgressDialog({ queueKey, sessionId, close }: Pick<WorkerPauseProps, 'queueKey' | 'sessionId'> & { close: () => void }) {
+function ProgressDialog({
+  queueKey,
+  sessionId,
+  close
+}: Pick<WorkerPauseProps, 'queueKey' | 'sessionId'> & { close: () => void }) {
   const { t } = useI18n()
   const [messages, setMessages] = useState<ChatMessage[] | null>()
   const transcript = useRef<HTMLDivElement>(null)
@@ -47,18 +51,30 @@ function ProgressDialog({ queueKey, sessionId, close }: Pick<WorkerPauseProps, '
   useEffect(() => {
     const view = transcript.current
 
-    if (messages && view) { view.scrollTop = view.scrollHeight }
+    if (messages && view) {
+      view.scrollTop = view.scrollHeight
+    }
   }, [messages])
 
   useEffect(() => {
     let current = true
 
     void readProgress(queueKey, sessionId).then(
-      rows => { if (current) { setMessages(rows) } },
-      () => { if (current) { setMessages(null) } }
+      rows => {
+        if (current) {
+          setMessages(rows)
+        }
+      },
+      () => {
+        if (current) {
+          setMessages(null)
+        }
+      }
     )
 
-    return () => { current = false }
+    return () => {
+      current = false
+    }
   }, [queueKey, sessionId])
 
   return (
@@ -74,11 +90,15 @@ function ProgressDialog({ queueKey, sessionId, close }: Pick<WorkerPauseProps, '
           {messages?.map(message => (
             <div className={message.role === 'user' ? 'rounded-md bg-muted p-2' : undefined} key={message.id}>
               <p className="whitespace-pre-wrap">{chatMessageText(message)}</p>
-              {message.parts.map(part => part.type === 'tool-call' && (
-                <div className="font-mono text-xs text-muted-foreground" key={part.toolCallId}>
-                  {part.toolName} · {part.result === undefined ? '…' : progressFailed(part) ? t.common.failed : t.common.done}
-                </div>
-              ))}
+              {message.parts.map(
+                part =>
+                  part.type === 'tool-call' && (
+                    <div className="font-mono text-xs text-muted-foreground" key={part.toolCallId}>
+                      {part.toolName} ·{' '}
+                      {part.result === undefined ? '…' : progressFailed(part) ? t.common.failed : t.common.done}
+                    </div>
+                  )
+              )}
             </div>
           ))}
         </div>
@@ -97,18 +117,24 @@ export function DetachedWorkerPause({ admissionId, gateway, hold, queueKey, sess
   const remaining = Math.max(0, hold.deadline - now)
 
   useEffect(() => {
-    if (!remaining) { return }
+    if (!remaining) {
+      return
+    }
     const timer = window.setTimeout(() => setNow(Date.now()), Math.min(remaining, 1000))
 
     return () => window.clearTimeout(timer)
   }, [remaining])
 
   async function check() {
-    if (!gateway || state === 'checking') { return }
+    if (!gateway || state === 'checking') {
+      return
+    }
     setState('checking')
     try {
       const result = await requestForOwnedSession<PromptRecheckDetachedHoldResult>(
-        queueKey, gateway.request.bind(gateway), 'prompt.recheck_detached_hold',
+        queueKey,
+        gateway.request.bind(gateway),
+        'prompt.recheck_detached_hold',
         { session_id: sessionId, admission_id: admissionId }
       )
       // Only the owner's pending fanout can lift the hold in this or another window.
@@ -128,13 +154,23 @@ export function DetachedWorkerPause({ admissionId, gateway, hold, queueKey, sess
             {c.workerChecking}
             <span className="tabular-nums">{seconds.format(Math.ceil(remaining / 1000))}</span>
           </div>
-          <progress aria-label={c.workerChecking} className="h-1 w-full" max={hold.duration} value={hold.duration - remaining} />
+          <progress
+            aria-label={c.workerChecking}
+            className="h-1 w-full"
+            max={hold.duration}
+            value={hold.duration - remaining}
+          />
         </div>
       </StatusRow>
     )
   }
 
-  const message = { idle: c.workerPaused, checking: c.workerChecking, unverified: c.workerStillPaused, failed: c.workerCheckFailed }
+  const message = {
+    idle: c.workerPaused,
+    checking: c.workerChecking,
+    unverified: c.workerStillPaused,
+    failed: c.workerCheckFailed
+  }
 
   if (compact) {
     return (
@@ -150,9 +186,15 @@ export function DetachedWorkerPause({ admissionId, gateway, hold, queueKey, sess
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
         <span role="status">{message[state]}</span>
         <div className="flex flex-wrap items-center gap-1">
-          <Button disabled={!gateway || state === 'checking'} onClick={check} size="sm" type="button">{c.workerCheckAgain}</Button>
-          <Button disabled={!gateway} onClick={() => setInspect(true)} size="sm" type="button" variant="text">{c.workerInspect}</Button>
-          <Button onClick={() => setCompact(true)} size="sm" type="button" variant="text">{c.workerLeavePaused}</Button>
+          <Button disabled={!gateway || state === 'checking'} onClick={check} size="sm" type="button">
+            {c.workerCheckAgain}
+          </Button>
+          <Button disabled={!gateway} onClick={() => setInspect(true)} size="sm" type="button" variant="text">
+            {c.workerInspect}
+          </Button>
+          <Button onClick={() => setCompact(true)} size="sm" type="button" variant="text">
+            {c.workerLeavePaused}
+          </Button>
         </div>
       </div>
       {inspect && <ProgressDialog close={() => setInspect(false)} queueKey={queueKey} sessionId={sessionId} />}

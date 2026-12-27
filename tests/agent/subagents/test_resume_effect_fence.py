@@ -157,8 +157,7 @@ def test_bridged_call_fenced_and_write_file_readback(remote, tmp_path):
     assert effect_fence._readback("write_file", args) == effect_fence.UNRESOLVED
     assert effect_fence.refusal(SESSION, "write_file", args)
     assert target.read_text(encoding="utf-8") == "newer edit"
-    from agent.conversation_compression import _hand_off_session_segment
-    _hand_off_session_segment(SESSION, "rotated-child")
+    effect_fence.carry_fence(SESSION, "rotated-child")
     try:
         assert effect_fence.refusal("rotated-child", "write_file", args)
         assert not effect_fence.refusal("different-child", "write_file", args)

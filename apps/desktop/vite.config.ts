@@ -245,6 +245,10 @@ export default defineConfig(({ command }) => ({
   resolve: {
     alias: {
       '@/debug/dev-only': debugEntry(command, process.env as Record<string, string>),
+      // Keep Radix focus guards permanently mounted (toggling tabIndex instead of
+      // inserting/removing before #root on every open/close, which restyles the
+      // entire document subtree).
+      '@radix-ui/react-focus-guards': path.resolve(__dirname, './src/lib/radix-focus-guards.tsx'),
       '@': path.resolve(__dirname, './src'),
       '@hermes/plugin-sdk': path.resolve(__dirname, './src/sdk/index.ts'),
       '@hermes/shared/billing': path.resolve(__dirname, '../shared/src/billing-types.ts'),

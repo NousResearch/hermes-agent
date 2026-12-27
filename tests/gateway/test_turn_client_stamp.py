@@ -138,3 +138,19 @@ async def test_a_sibling_profile_turn_on_the_same_socket_carries_the_same_stamp(
     assert _rows(beta)['routed']['surface_v1'] == {'client': DESKTOP}
     assert 'routed' not in _rows(launch)
     assert seen == [('hi', DESKTOP, '')]
+
+
+def test_hud_note_counts_desktop_tools_deferred_behind_tool_call():
+    """Real toolset resolution and defer list: a default Desktop turn on the gateway path gets the note."""
+    from gateway import session_surface
+    from tools.registry import discover_builtin_tools
+    from tui_gateway import server
+
+    discover_builtin_tools()
+    agent = SimpleNamespace(enabled_toolsets=server._load_enabled_toolsets("desktop"), disabled_toolsets=None,
+                            valid_tool_names={"tool_search", "tool_describe", "tool_call"})
+
+    with session_surface.surface_turn_scope({"surface": "hud"}):
+        note = session_surface.surface_turn_note(agent)
+
+    assert "read_window_below" in note and "through the tool_call bridge" in note

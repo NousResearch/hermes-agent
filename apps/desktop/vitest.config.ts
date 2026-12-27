@@ -53,7 +53,18 @@ export function createUiTestProjects(
       isolate: false,
       sequence: { shuffle: true },
       // Keep padding and wrapping regressions observable instead of mocking the stylesheets away.
-      css: { include: [/status-stack\.css$/, /github-pr-link\.css$/, /linear-issue-link\.css$/, /portal-sidebar\.css$/] },
+      css: {
+        include: [
+          /status-stack\.css$/,
+          /github-pr-link\.css$/,
+          /linear-issue-link\.css$/,
+          /portal-sidebar\.css$/,
+          /portal-controls\.css\?inline$/
+        ]
+      },
+      // Inline Radix packages and cmdk so Vite's `@radix-ui/react-focus-guards` alias
+      // applies to nested imports in Vitest (including cmdk's nested 1.1.6 copy).
+      server: { deps: { inline: [/[/\\](radix-ui|@radix-ui|cmdk)[/\\]/] } },
       setupFiles: ['./vitest.setup.ts'],
       include: ['src/**/*.test.tsx', ...jsdomTsFiles],
       globals: true,

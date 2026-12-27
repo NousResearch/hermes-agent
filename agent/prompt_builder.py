@@ -533,6 +533,9 @@ def hud_surface_note(valid_tool_names: set[str] | None = None,
     names = direct | deferred
     if "read_window_below" not in names:
         return ""
+    # browser_navigate comes from the Camofox plugin, which replaces core's browser_exec.
+    own_browsers = " or ".join(
+        name for name in ("browser_exec", "browser_navigate", "desktop_preview") if name in names)
     gated = (
         (True,
          "[Note: this message came from HUD mode — a small floating Hermes "
@@ -546,9 +549,9 @@ def hud_surface_note(valid_tool_names: set[str] | None = None,
         ("computer_use" in names,
          "Prefer carrying the work out in that same app — computer_use "
          "takes its name in `app` — over pulling the task into a surface of your own."),
-        ("computer_use" in names and "browser_navigate" in names,
+        ("computer_use" in names and bool(own_browsers),
          "When the app underneath is a browser, that means driving the "
-         "user's browser rather than opening yours with browser_navigate."),
+         f"user's browser rather than opening yours with {own_browsers}."),
         (True, "This is a prior, not a rule: when the request names its own target, follow the request."),
     )
     note = " ".join(text for ok, text in gated if ok)

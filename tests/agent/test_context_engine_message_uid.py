@@ -116,10 +116,9 @@ def test_compress_input_after_a_cold_restore_carries_every_rows_uid(db):
     assert [m.get("message_uid") for m in compressed] == [r["message_uid"] for r in active]
 
 
-@pytest.mark.parametrize("in_place", [True, False], ids=["in_place", "rotation"])
-def test_an_engine_authored_uid_survives_the_commit(db, in_place):
+def test_an_engine_authored_uid_survives_the_commit(db):
     """An engine that pre-stamps ``message_uid`` on the rows it emits gets that value written through the
-    commit (in place and on rotation), so it can recognise its own rows by uid afterwards."""
+    in-place commit, so it can recognise its own rows by uid afterwards."""
     from agent.conversation_compression import compress_context
 
     class _PreStamping(_CapturingEngine):
@@ -128,21 +127,18 @@ def test_an_engine_authored_uid_survives_the_commit(db, in_place):
                        "message_uid": "e" * UID_LEN}
             return [summary] + [dict(m) for m in messages[-2:]]
 
-    sid = f"20260928_120050_{'inplace' if in_place else 'rotate'}"
+    sid = "20260928_120050_inplace"
     stored = _seed(db, sid)
     restored = conversation(db, sid)
     agent = _make_agent(db, sid)
     agent.context_compressor = _PreStamping()
-    agent.compression_in_place = in_place
     agent._session_db_created = True
     agent._last_flushed_db_idx = len(restored)
 
     compressed, _sp = compress_context(agent, restored, approx_tokens=100_000, system_message="sys")
 
-    committed_sid = agent.session_id
-    if not in_place:
-        assert committed_sid != sid  # rotation published a child session
-    active = conversation(db, committed_sid)
+    assert agent.session_id == sid  # compaction keeps the session id
+    active = conversation(db, sid)
     assert [m["content"] for m in active][:1] == ["[CONTEXT COMPACTION] summary of prior turns"]
     assert active[0]["message_uid"] == "e" * UID_LEN
     assert [m["message_uid"] for m in active[1:3]] == [stored[4]["message_uid"], stored[5]["message_uid"]]

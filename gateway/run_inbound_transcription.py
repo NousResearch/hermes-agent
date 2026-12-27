@@ -250,7 +250,8 @@ class GatewayInboundTranscriptionMixin:
         from speech.transcription.transcriber import is_stt_enabled
         if not await asyncio.to_thread(is_stt_enabled):
             return
-        if (voice := await self.async_session_store.latest_observed_voice(session_key)) is None:
+        store = self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if (voice := await store.latest_observed_voice(session_key)) is None:
             return
         transcript = None
         # A reply to this very clip already carries its words in the message itself.
@@ -262,7 +263,7 @@ class GatewayInboundTranscriptionMixin:
                 return
         if transcript:
             _add_observed_transcript(history, voice.note, transcript)
-        await self.async_session_store.record_observed_transcript(voice, transcript or "")
+        await store.record_observed_transcript(voice, transcript or "")
 
     def _busy_interrupt_text(self, event) -> Optional[str]:
         """What ``agent.interrupt()`` carries for a busy follow-up: its caption, else the media

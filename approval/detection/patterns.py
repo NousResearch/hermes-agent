@@ -29,7 +29,7 @@ from approval.detection.fetch_exec import (
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
-from approval.detection.shell_tokens import _shell_tokens_with_spans
+from approval.detection.shell_tokens import _built_program_commands, _names_literal_backslash_shell, _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.quoted_args import unquoted_word_variant
@@ -37,6 +37,7 @@ from approval.detection.quoted_newlines import _mask_quoted_newlines
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
+from utils.text import strip_ansi
 
 
 # Sensitive write targets, matched via ~ / $HOME / $HERMES_HOME spellings. The resolved absolute
@@ -464,11 +465,14 @@ def _detect_hardline_command(command: str) -> tuple:
     # The malformed-quoting verdict needs the author's quote state. Normalization strips escapes
     # (`\"` -> `"`), so a shell-valid pattern like `grep -o "[^\"]*"` lexed as unterminated and was
     # reported as a hardline block (118 of 125 hardline blocks in one week of real use, every one a
-    # benign grep). Only quoted newlines are masked: they are data, and masking keeps quoting intact.
+    # benign grep). Only quote-preserving normalization and quoted-newline masking run here, keeping
+    # quoting intact.
     # Read the floors' sources: the raw command (a body may be a script something runs later) and the
     # body-dropped copies (a body quote can hide a grep after the terminator from the raw read).
     for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=True):
-        if _grep_safe_detection_variant(_mask_quoted_newlines(expand_ansi_c_quotes(source)))[1]:
+        if _grep_safe_detection_variant(
+            _mask_quoted_newlines(_normalize_preserving_quotes(expand_ansi_c_quotes(source)))
+        )[1]:
             return (True, _MALFORMED_EXEC_DESCRIPTION)
     from approval.detection.wrappers import hardline_detection_variants
 
@@ -974,10 +978,57 @@ def _approval_key_aliases(pattern_key: str) -> set[str]:
 
 
 # ---- Detection ----------------------------------------------------------------------------
+# Unicode chars whose NFKC fold produces a quote, backslash, or backtick (` U+1FEF, ﹨ U+FE68,
+# ＂ U+FF02, ＇ U+FF07, ＼ U+FF3C, ｀ U+FF40): left unfolded before quote-aware scans so fullwidth
+# quotes stay literal while fullwidth separators and letters (（reboot）, echo hi；reboot) still fold.
+_NON_QUOTE_NFKC_RUN_RE = re.compile(r"[^\u1fef\ufe68\uff02\uff07\uff3c\uff40]+")
+_UNQUOTED_IFS_RE = re.compile(r"\$\{IFS\b[^}\"'\\]*\}|\$IFS\b")
+
+
+def _strip_continuations_and_unquoted_ifs(text: str, start: int = 0, end: int | None = None) -> str:
+    """Drop backslash-newline continuations outside single quotes and collapse unquoted ``$IFS``
+    to a space, recursing into ``$(...)`` and backticks."""
+    limit = len(text) if end is None else end
+    out: list[str] = []
+    skip_until = start
+    for kind, i, j, quote in _scan_shell(text, start, limit, subst="uq", comments=True):
+        if i < skip_until:
+            continue
+        if kind == "esc":
+            nxt = text[i + 1]
+            if nxt == "\n":
+                continue
+            if nxt == "\r" and j < limit and text[j] == "\n":
+                skip_until = j + 1
+                continue
+            out.append(text[i:j])
+        elif kind == "subst" and j is not None:
+            opener = 2 if text.startswith("$(", i) else 1
+            out.append(text[i:i + opener])
+            out.append(_strip_continuations_and_unquoted_ifs(text, i + opener, j - 1))
+            out.append(text[j - 1:j])
+        elif kind == "char" and quote is None and text[i] == "$" and (match := _UNQUOTED_IFS_RE.match(text, i, limit)):
+            out.append(" ")
+            skip_until = match.end()
+        else:
+            out.append(text[i:j])
+    return "".join(out)
+
+
+def _normalize_preserving_quotes(command: str) -> str:
+    """Normalization steps safe to run before quote-aware passes; escapes (``\\"``) and empty quotes
+    stay intact for :func:`_normalize_command_for_detection` afterward."""
+    cleaned = strip_ansi(command).replace("\x00", "")
+    if not cleaned.isascii():
+        cleaned = _NON_QUOTE_NFKC_RUN_RE.sub(lambda match: unicodedata.normalize("NFKC", match.group(0)), cleaned)
+    if "\\\n" in cleaned or "\\\r\n" in cleaned or "$IFS" in cleaned or "${IFS" in cleaned:
+        cleaned = _strip_continuations_and_unquoted_ifs(cleaned)
+    return cleaned
+
+
 def _normalize_command_for_detection(command: str) -> str:
     """Normalize a command before pattern matching so ANSI escapes, null bytes, Unicode fullwidth
     forms, and shell splicing tricks cannot bypass detection."""
-    from utils.text import strip_ansi
     # Decode $'...' first: the escape strip below would turn $'\x72\x6d' into $'x72x6d', and the
     # home fold must see the decoded absolute path.
     command = expand_ansi_c_quotes(command)
@@ -1434,9 +1485,25 @@ def _replace_simple_shell_expansions(word: str) -> str:
 
 def _strip_shell_word_syntax(word: str) -> str:
     return "".join(
-        word[i + 1] if kind == "esc" else word[i]
+        "" if kind == "esc" and word[i + 1] == "\n"
+        else (word[i + 1] if kind == "esc" else word[i])
         for kind, i, _, _ in _scan_shell(word) if kind != "quote"
     )
+
+
+def _has_unquoted_brace_alternation(word: str) -> bool:
+    """True when *word* opens and closes with unquoted ``{`` / ``}`` and contains an unquoted ``,``."""
+    if not (word.startswith("{") and word.endswith("}")):
+        return False
+    has_comma, last_unquoted_close = False, False
+    for kind, i, _, quote in _scan_shell(word):
+        if kind == "char" and quote is None:
+            if word[i] == ",":
+                has_comma = True
+            last_unquoted_close = i == len(word) - 1 and word[i] == "}"
+        else:
+            last_unquoted_close = False
+    return has_comma and last_unquoted_close
 
 
 # A brace word in COMMAND position expands to its comma-separated alternatives as separate words:
@@ -1455,11 +1522,14 @@ def _deobfuscate_shell_word_for_detection(word: str) -> str:
 def _deobfuscate_shell_word(word: str) -> str:
     if brace := _BRACE_ALTERNATION_RE.fullmatch(word):
         return brace.group(1).replace(",", " ")
+    unquoted_brace = _has_unquoted_brace_alternation(word)
     for _ in range(2):
         previous = word
         word = _strip_shell_word_syntax(_replace_simple_shell_expansions(word))
         if word == previous:
             break
+    if unquoted_brace and (brace := _BRACE_ALTERNATION_RE.fullmatch(word)):
+        return brace.group(1).replace(",", " ")
     return word
 
 
@@ -1505,15 +1575,19 @@ def _iter_shell_command_starts(command: str):
             starts.append(end)
 
 
+def _command_start_offsets(command: str, skip=()) -> list[int]:
+    skip_starts = [a for a, _ in skip]  # sorted, non-overlapping spans
+    return sorted(o for o in _iter_shell_command_starts(command) if o > 0 and not (
+        (k := bisect.bisect_right(skip_starts, o) - 1) >= 0 and o < skip[k][1]))
+
+
 def _mark_command_starts(command: str, marker: str = "\n", skip=()) -> str:
     """Insert *marker* (a newline) before each real (quote-aware) command start.
     ``\\n`` is already a ``_CMDPOS`` separator, so this exposes subshell ``(cmd)`` and brace-group
     ``{ cmd; }`` openers — which the flat pattern class omits — to the anchored patterns WITHOUT the
     quoted-prose false positives that adding ``(`` / ``{`` to ``_CMDPOS`` would cause: starts inside
     quotes are never produced, so ``--title "block (reboot)"`` is left as-is."""
-    skip_starts = [a for a, _ in skip]  # sorted, non-overlapping spans
-    offsets = sorted(o for o in _iter_shell_command_starts(command) if o > 0 and not (
-        (k := bisect.bisect_right(skip_starts, o) - 1) >= 0 and o < skip[k][1]))
+    offsets = _command_start_offsets(command, skip=skip)
     return _splice(command, [(o, o, marker) for o in offsets]) if offsets else command
 
 
@@ -1581,7 +1655,8 @@ def _shell_command_segment(command: str, start: int) -> str:
 
 
 def _command_detection_variants(
-        command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False):
+        command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False,
+        literal_backslash: bool = False):
     """Variants of the command with provably inert heredoc bodies dropped (#140704).
 
     A quote in a body (`it's`) desynced every quote-aware pass and hid the command after the
@@ -1593,24 +1668,27 @@ def _command_detection_variants(
     """
     seen: set[str] = set()
     for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=floors):
-        for variant in _single_command_detection_variants(source, eval_depth, capped, floors=floors):
+        for variant in _single_command_detection_variants(
+                source, eval_depth, capped, floors=floors, literal_backslash=literal_backslash):
             if variant not in seen:
                 seen.add(variant)
                 yield variant
 
 
 def _single_command_detection_variants(
-        command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False):
+        command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False,
+        literal_backslash: bool = False):
     from approval.detection.wrappers import literal_heredoc_bodies
-    # Mask quoted newlines BEFORE normalization: normalization strips escapes (\" -> ") and ""
-    # pairs, corrupting quote tracking (`echo "a\""` becomes an unterminated quote) so masking
-    # afterwards could swallow a REAL unquoted newline separator. The raw command carries faithful quote state
-    # once $'...' is rewritten as plain single quotes (`$'\''` otherwise desyncs every quote-aware scanner).
+    # Run quote-aware passes BEFORE full normalization strips `\"` -> `"` and `''`/`""` (#85922, #171514):
+    # flipping quote parity both hides commands after `\"` (`cat "f\"n.txt"; rm -rf /`) and turns quoted
+    # alternation like `sg dialout -c "grep -aE \"A|SHUTDOWN\" log"` into phantom command starts.
     command = expand_ansi_c_quotes(command)
-    normalized = _normalize_command_for_detection(_mask_quoted_newlines(command))
+    preserved = _mask_quoted_newlines(_normalize_preserving_quotes(command))
+    normalized = _normalize_command_for_detection(preserved)
     # Quote-aware grep parsing hides only structurally identified pattern operands; malformed or
     # ambiguous input stays byte-for-byte intact.
-    grep_safe, _ = _grep_safe_detection_variant(normalized)
+    grep_safe_preserved, _ = _grep_safe_detection_variant(preserved)
+    grep_safe = normalized if grep_safe_preserved == preserved else _normalize_command_for_detection(grep_safe_preserved)
     seen = {grep_safe}
     yield grep_safe
 
@@ -1625,55 +1703,48 @@ def _single_command_detection_variants(
     # path, also yield a variant with backslashes flattened to `/` BEFORE normalization. Gated on a real path shape so
     # POSIX escape semantics (`echo a\"b`) are untouched elsewhere.
     # See #69472.
-    pending = [(normalized, eval_depth)]
     if re.search(r"(?:[A-Za-z]:|\\\\)[\\\\]", command) or re.search(r"[A-Za-z]:\\", command):
         win_variant = _normalize_command_for_detection(_mask_quoted_newlines(command.replace("\\", "/")))
+        win_pending = []
         if fresh(win_variant):
             yield win_variant
             # Its payloads too: from the normalized text `pwsh -c "ls; ri -r C:\\"` loses the root's slash.
-            pending.append((win_variant, eval_depth))
+            win_pending.append((win_variant, eval_depth))
         # Its command starts (`a; rd /s /q C:\`): marked on the RAW command (faithful quote state), then flattened.
         marked_win = _normalize_command_for_detection(
             _mark_command_starts(_mask_quoted_newlines(command), marker=" \n").replace("\\", "/"))
         if fresh(marked_win):
             yield marked_win
-    # Program-bearing options are parsed in their owning command's context; surfacing only the payload lets the
-    # hardline floor inspect what will actually run without promoting similar flags or quoted prose.
-    while pending:
-        source, depth = pending.pop()
-        for payload, payload_depth in _nested_payloads(source, depth, capped):
-            if fresh(payload):
-                yield payload
-                # A payload may start with an option-looking program and then invoke a hardline command
-                # after a separator; mark its starts.
-                marked_payload = _mark_command_starts(payload)
-                if marked_payload != payload and fresh(marked_payload):
-                    yield marked_payload
-                pending.append((payload, payload_depth))
+        while win_pending:
+            source, depth = win_pending.pop()
+            for payload, payload_depth in _nested_payloads(source, depth, capped):
+                if fresh(payload):
+                    yield payload
+                    marked_payload = _mark_command_starts(payload)
+                    if marked_payload != payload and fresh(marked_payload):
+                        yield marked_payload
+                    win_pending.append((payload, payload_depth))
+    # cmd and PowerShell read `\` literally, so in `cmd /c "dir \"logs\\\" & shutdown /s /t 0"` the `&`
+    # is unquoted for cmd: keep the escape-stripped starts there, and in that text's payloads.
+    command_words = functools.cache(lambda: list(_iter_shell_command_word_spans(preserved)))  # `pending` reuses it
+    literal_backslash = literal_backslash or _names_literal_backslash_shell(preserved)
+    sources = [normalized] if literal_backslash else [] if capped else _built_program_commands(command, preserved, command_words)
+    yield from filter(fresh, (_mark_command_starts(_grep_safe_detection_variant(source)[0]) for source in sources))
     if capped:  # the caller fails closed; the passes below would only rescan the chain
         return
-    # Payloads parsed from NORMALIZED text lost their escapes before their own quote expansion ran
-    # (`bash -c "$'\\x72\\x6d' -rf /"` reached the patterns as `$'x72x6d'`). Parse the raw argument
-    # too and treat it as new shell input; each payload is shorter than its source, so recursion ends.
-    for payload, payload_depth in _nested_payloads(_mask_quoted_newlines(command), eval_depth, capped):
-        if payload != command:
-            for variant in _command_detection_variants(payload, payload_depth, capped, floors=floors):
+    # Recurse into program-bearing options and `eval` payloads; each payload is shorter than its source.
+    for payload, payload_depth in _nested_payloads(preserved, eval_depth, capped):
+        if payload != command and payload != preserved:
+            for variant in _command_detection_variants(
+                    payload, payload_depth, capped, floors=floors, literal_backslash=literal_backslash):
                 if fresh(variant):
                     yield variant
     # Subshell `(cmd)` / brace-group `{ cmd; }` openers put `cmd` at a real command position the flat `_CMDPOS`
-    # patterns can't see (adding `(`/`{` there would match quoted prose like `--title "(reboot)"`). Insert a newline
-    # at each start the QUOTE-AWARE tokenizer found instead; this covers every `_CMDPOS` rule in one place.
-    marked = _mark_command_starts(grep_safe)
-    if marked != grep_safe and fresh(marked):
+    # patterns can't see (adding `(`/`{` there would match quoted prose like `--title "(reboot)"`). Leading space
+    # keeps the marker from being eaten as a `\<newline>` continuation after a trailing backslash.
+    marked = _normalize_command_for_detection(_mark_command_starts(grep_safe_preserved, marker=" \n"))
+    if fresh(marked):
         yield marked
-    # Every variant above tracks quotes on NORMALIZED text, where `\"` has already become `"`. That
-    # flips quote parity, so in `cat "f\"n.txt"; rm -rf /` the `; rm` start sat "inside" a phantom
-    # quote, no start was marked, and the hardline floor let it through. Mark starts on the RAW
-    # command (only quoted newlines masked), then normalize; the leading space keeps the marker
-    # from being eaten as a `\<newline>` continuation when the preceding text ends in a backslash.
-    faithful = _normalize_command_for_detection(_mark_command_starts(_mask_quoted_newlines(command), marker=" \n"))
-    if fresh(faithful):
-        yield faithful
     # An escaped separator is literal text inside its word (`git push -o ci\;skip -f`), but
     # normalization strips the backslash and leaves a real `;` that ends a segment-bounded match.
     # The same holds for an escaped space or quote inside an option value (`git -C my\\ repo push -f`).
@@ -1690,10 +1761,13 @@ def _single_command_detection_variants(
     # backtick word and the command inside it), so apply them sorted; spans overlapping an applied
     # one wait for the next round, one combined variant per nesting level.
     pending = sorted(
-        ((word_start, word_end, deobfuscated) for word_start, word_end, word in _iter_shell_command_word_spans(normalized)
+        ((word_start, word_end, deobfuscated)
+         for word_start, word_end, word in command_words()
          if (deobfuscated := _deobfuscate_shell_word_for_detection(word)) and deobfuscated != word),
         key=lambda span: span[:2],
     )
+    # Skip quoted-delimiter heredoc bodies fed to non-shells (that body is literal data).
+    start_offsets = _command_start_offsets(preserved, skip=literal_heredoc_bodies(preserved)) if pending else []
     while pending:
         applied, carry, cursor = [], [], 0
         for span in pending:
@@ -1702,10 +1776,20 @@ def _single_command_detection_variants(
             else:
                 applied.append(span)
                 cursor = span[1]
-        variant = _splice(normalized, applied)
-        # A dequoted verb after a separator (`ls; "reboot"`) reaches _CMDPOS only once its start is marked; not inside
-        # a quoted-delimiter heredoc fed to a non-shell (that body is literal data).
-        yield from filter(fresh, (variant, _mark_command_starts(variant, skip=literal_heredoc_bodies(variant))))
+        spliced = _splice(preserved, applied)
+        # Splice start markers from `preserved` rather than re-lexing `spliced`, whose dequoted
+        # words can end in `\` or `"`.
+        applied_starts = [a for a, _, _ in applied]
+        start_edits = [
+            (o, o, " \n") for o in start_offsets
+            if not ((k := bisect.bisect_left(applied_starts, o) - 1) >= 0 and o < applied[k][1])
+        ]
+        merged = sorted([*applied, *start_edits], key=lambda edit: (edit[0], edit[1]))
+        marked_spliced = _splice(preserved, merged)
+        yield from filter(
+            fresh,
+            (_normalize_command_for_detection(spliced), _normalize_command_for_detection(marked_spliced)),
+        )
         pending = carry
 
 

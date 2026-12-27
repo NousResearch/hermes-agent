@@ -3,7 +3,39 @@
 Moved verbatim from :mod:`approval.detection.patterns` (size ratchet); see `_quoted_grep_pattern_spans` there.
 """
 
+import re
+
 from approval.detection.parser_budget import _scan_shell
+
+# Wholly single-quoted operand, allowing \' / "'" apostrophe joins (as expand_ansi_c_quotes emits).
+_INERT_SINGLE_QUOTED_RE = re.compile(r"(?:'[^']*'|\\'|\"'\")+")
+# cmd and PowerShell take a backslash literally, and ssh hands its text to a remote shell that may be
+# either. Matched with quotes removed and backslashes both dropped and turned into `/`, so `c\md`,
+# `"cmd"` and `C:\Windows\System32\cmd.exe` count.
+_LITERAL_BACKSLASH_SHELL_RE = re.compile(r"(?i)(?<![\w-])(?:cmd|comspec|pwsh|powershell|ssh|winrs)(?![\w-])")
+
+
+def _names_literal_backslash_shell(text: str) -> bool:
+    """True when *text* names cmd, PowerShell or ssh, which may run it with backslashes literal."""
+    unquoted = re.sub(r"""['"]""", "", text)
+    return any(_LITERAL_BACKSLASH_SHELL_RE.search(unquoted.replace("\\", sep)) for sep in ("", "/"))
+
+
+# A command word expanded at run time (`${C}md`, `$SHELL_BIN`, `[c]md`, `c{m..m}d`), not a `[` / `[[` test
+# or a `{` group.
+_BUILT_WORD_RE = re.compile(r"[$`*?]|\[(?!\[?$)|\{(?!$)")
+
+
+def _built_program_commands(text: str, preserved: str, command_words) -> list[str]:
+    """Normalized commands of *preserved* whose program name is built at run time and so may be cmd,
+    PowerShell or ssh. Bash still splits the arguments, so only that command needs their reading of
+    `\\"`; doing it on the whole text would rescan long scripts. *command_words* (a budgeted scan of
+    *preserved*) runs only when *text* has an escaped quote."""
+    from approval.detection.patterns import _normalize_command_for_detection, _shell_command_segment
+    if not re.search(r"""\\["']""", text):
+        return []
+    return [_normalize_command_for_detection(_shell_command_segment(preserved, start))
+            for start, _, word in command_words() if _BUILT_WORD_RE.search(word)]
 
 
 def _backtick_end_from(segment: str, i: int) -> int | None:
@@ -33,9 +65,15 @@ def _shell_tokens_with_spans(segment: str, start: int):
 
     def flush(end: int) -> None:
         raw = segment[token_start:end]
-        # Only a wholly single-quoted operand is inert shell data. Double quotes still execute $()
-        # and backticks; unquoted substitutions do too.
-        inert = (raw.startswith("'") and raw.endswith("'")) or ("='" in raw and raw.endswith("'"))
+        # Only a wholly single-quoted operand is inert shell data. Double-quoted or unquoted pieces
+        # (including concatenated forms like `'a'"$(rm -rf /)"'b'`) still execute substitutions.
+        if raw.startswith("'"):
+            inert = bool(_INERT_SINGLE_QUOTED_RE.fullmatch(raw))
+        elif "='" in raw:
+            prefix, _, rhs = raw.partition("=")
+            inert = prefix.startswith("-") and bool(_INERT_SINGLE_QUOTED_RE.fullmatch(rhs))
+        else:
+            inert = False
         tokens.append(("".join(value), token_start, end, inert))
 
     end_at = len(segment)

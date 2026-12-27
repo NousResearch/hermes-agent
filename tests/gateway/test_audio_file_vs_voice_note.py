@@ -1,6 +1,7 @@
 """An attached audio FILE arrives as MessageType.AUDIO (file attachment, native audio or a path note);
 a recorded voice message stays VOICE (speech-to-text), and so does audio the platform does not label."""
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -29,6 +30,7 @@ async def test_signal_audio_file_vs_voice_note(monkeypatch, flag, expected):
     adapter.handle_message = AsyncMock(side_effect=seen.append)
     adapter._fetch_attachment = AsyncMock(return_value=("/tmp/song.mp3", ".mp3"))
     await adapter._handle_envelope(_make_dm_envelope("+15559876543", [att]))
+    await asyncio.gather(*adapter._background_tasks)
     assert seen and seen[0].message_type == expected
 
 

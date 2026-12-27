@@ -1,5 +1,6 @@
 """Tests for GatewayRunner._resolve_profile_home_for_source — profile resolution logic."""
 
+import asyncio
 import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -253,6 +254,7 @@ class TestGatewayRunnerInjection:
                     },
                 },
             })
+        await asyncio.gather(*adapter._background_tasks)
         source = captured["event"].source
         assert source.profile == "ops"
         assert build_session_key(source, profile=source.profile).startswith("agent:ops:")

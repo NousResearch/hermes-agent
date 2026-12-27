@@ -36,16 +36,17 @@ import {
   $updateOverlayTarget,
   $updateStatus,
   applyBackendUpdate,
-  applyUpdates,
   cancelBackendUpdate,
   checkBackendUpdates,
   checkUpdates,
   dismissDiscontinuedNotice,
   forceBackendUpdate,
+  installClientUpdate,
   resetUpdateApplyState,
   setUpdateOverlayOpen,
   type UpdateApplyState
 } from '@/store/updates'
+import { checkWindowsUpdateWork, clearWindowsUpdateWork } from '@/store/windows-update-work'
 
 import { BackendUpdateWaitingView } from './backend-update-wait-panel'
 import { DiscontinuedNotice } from './retirement-view'
@@ -226,7 +227,6 @@ export function UpdatesOverlay() {
   const checking = isBackend ? backendChecking : clientChecking
   const apply = isBackend ? backendApply : clientApply
   const check = isBackend ? checkBackendUpdates : checkUpdates
-  const install = isBackend ? applyBackendUpdate : applyUpdates
 
   useEffect(() => {
     if (open && !status && !checking) {
@@ -245,6 +245,16 @@ export function UpdatesOverlay() {
       void refreshBackendUpdatePreflight()
     }
   }, [isBackend, open, phase])
+
+  const mechanism = clientStatus?.mechanism
+
+  useEffect(() => {
+    if (open && !isBackend) {
+      void checkWindowsUpdateWork(mechanism)
+
+      return clearWindowsUpdateWork
+    }
+  }, [isBackend, mechanism, open])
 
   const canCloseApplying = isBackend
   const dialogClassName = updatesDialogClass(portal, phase, status, updateAvailable, isBackend)
@@ -271,7 +281,7 @@ export function UpdatesOverlay() {
       return
     }
 
-    void install()
+    void installClientUpdate()
   }
 
   const handleForceInstall = () => {

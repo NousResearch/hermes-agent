@@ -4,6 +4,8 @@ export const deUpdateWait: UpdateWaitCopy = {
   preflightHeading: count => (count === 1 ? '1 aktive Aufgabe läuft' : `${count} aktive Aufgaben laufen`),
   preflightBody:
     'Laufende Arbeit wird nie unterbrochen. Ein Update wartet vor dem Neustart, bis diese abgeschlossen sind.',
+  windowsAppBody:
+    'Hermes wird geschlossen, während diese Arbeit zu Ende läuft (höchstens 10 Minuten), dann aktualisiert und wieder geöffnet. Was danach noch läuft, wird beendet.',
   preflightErrorHeading: 'Aktive Aufgaben konnten nicht geprüft werden',
   retryCheck: 'Erneut prüfen',
   updateWhenIdle: 'Aktualisieren, wenn im Leerlauf',

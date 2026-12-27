@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 
 import type { ResolvedOwner } from '@/api/client'
 import { openSession } from '@/app/open-session'
@@ -197,6 +197,42 @@ function ForceConfirmBlock({
   )
 }
 
+/** What is running, and what this update does about it. */
+export function ActiveWorkNotice({
+  body,
+  children,
+  items,
+  owner,
+  ownerMode
+}: {
+  body: string
+  children?: ReactNode
+  items: readonly UpdateActiveWorkUnit[]
+  owner?: ResolvedOwner | null
+  ownerMode?: BackendUpdateOwnerMode
+}) {
+  const { t } = useI18n()
+
+  return (
+    <div
+      className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 rounded-lg border border-ds-warning/40 bg-ds-warning/10 p-3 text-left"
+      data-testid="backend-update-preflight"
+    >
+      <div className="flex items-start gap-2">
+        <AlertCircle className="mt-0.5 size-4 shrink-0 text-ds-warning" />
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold text-foreground">{t.updates.wait.preflightHeading(items.length)}</p>
+          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{body}</p>
+        </div>
+      </div>
+
+      <ActiveWorkList embedded items={items} owner={owner} ownerMode={ownerMode} />
+
+      {children}
+    </div>
+  )
+}
+
 export function BackendUpdatePreflightNotice({
   error,
   forcing,
@@ -250,20 +286,7 @@ export function BackendUpdatePreflightNotice({
   }
 
   return (
-    <div
-      className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 rounded-lg border border-ds-warning/40 bg-ds-warning/10 p-3 text-left"
-      data-testid="backend-update-preflight"
-    >
-      <div className="flex items-start gap-2">
-        <AlertCircle className="mt-0.5 size-4 shrink-0 text-ds-warning" />
-        <div className="min-w-0 flex-1">
-          <p className="text-xs font-semibold text-foreground">{w.preflightHeading(items.length)}</p>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{w.preflightBody}</p>
-        </div>
-      </div>
-
-      <ActiveWorkList embedded items={items} owner={owner} ownerMode={ownerMode} />
-
+    <ActiveWorkNotice body={w.preflightBody} items={items} owner={owner} ownerMode={ownerMode}>
       {confirmForce ? (
         <ForceConfirmBlock
           count={items.length}
@@ -286,7 +309,7 @@ export function BackendUpdatePreflightNotice({
           </Button>
         </div>
       )}
-    </div>
+    </ActiveWorkNotice>
   )
 }
 

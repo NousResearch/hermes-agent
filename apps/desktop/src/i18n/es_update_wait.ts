@@ -4,6 +4,8 @@ export const esUpdateWait: UpdateWaitCopy = {
   preflightHeading: count => (count === 1 ? '1 tarea activa en curso' : `${count} tareas activas en curso`),
   preflightBody:
     'El trabajo en curso nunca se interrumpe. Iniciar la actualización ahora espera a que terminen antes de reiniciar.',
+  windowsAppBody:
+    'Hermes se cierra mientras esto termina, durante un máximo de 10 minutos; después se actualiza y vuelve a abrirse. Lo que siga en curso pasado ese tiempo se detiene.',
   preflightErrorHeading: 'No se pudo comprobar si hay tareas activas',
   retryCheck: 'Reintentar comprobación',
   updateWhenIdle: 'Actualizar al quedar inactivo',

@@ -246,8 +246,11 @@ export function updateHermes(options?: {
     : hermesApi<ActionResponse>({ ...profileScoped(), ...request })
 }
 
-export function getUpdateActiveWork(owner?: ResolvedOwner): Promise<UpdateActiveWorkResponse> {
-  const request = { path: '/api/hermes/update/active-work' }
+export function getUpdateActiveWork(
+  owner?: ResolvedOwner,
+  options: { passive?: true; timeoutMs?: number } = {}
+): Promise<UpdateActiveWorkResponse> {
+  const request = { path: '/api/hermes/update/active-work', ...options }
 
   return owner
     ? hermesApiAs<UpdateActiveWorkResponse>(owner, request)

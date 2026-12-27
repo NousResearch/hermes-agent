@@ -500,11 +500,20 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
 
     The agent's ``CompactionSession`` decides: ``on_overflow`` reads the stated window and
     clamps (never grows) the session policy; the engine then adopts the clamped window."""
+    from agent.compaction.policy import stated_window
     from agent.compaction.turn.runtime_bridge import agent_compaction_session
-    from agent.model_metadata import save_provider_context_length
+    from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, save_provider_context_length
 
     agent = st.agent
     compressor = agent.context_compressor
+    stated = stated_window(error_msg)
+    if stated is not None and stated < MINIMUM_CONTEXT_LENGTH:
+        # Adopting it would raise mid-turn, and saving it would refuse the model even after a reload with more context.
+        agent._buffer_vprint(
+            f"⚠️  The server's context window for {agent.model} is {stated:,} tokens; Hermes needs at least "
+            f"{MINIMUM_CONTEXT_LENGTH:,}. Load the model with a larger context length."
+        )
+        return None
     policy, decision = agent_compaction_session(agent).on_overflow(
         error_msg, st.approx_tokens, now_monotonic=time.monotonic(), now_wall=time.time(),
     )

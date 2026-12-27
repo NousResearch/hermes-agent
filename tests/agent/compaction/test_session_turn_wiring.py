@@ -38,6 +38,17 @@ _OVERFLOW_TEMPLATES = (
     "context length of {n} exceeded",
     "request (999999 tokens) exceeds the available context size ({n} tokens), try increasing it",
     "input (999999 tokens) is larger than the max context size ({n} tokens). skipping",
+    "Your request is longer than the model's context length ({n} tokens)",
+    "Trying to keep the first 999999 tokens when context the overflows. However, the model is loaded with "
+    "context length of only {n} tokens, which is not enough.",
+    "The number of tokens to keep from the initial prompt is greater than the context length "
+    "(n_keep: 999999 >= n_ctx: {n})",
+    "Cannot truncate prompt with n_keep (999999) >= n_ctx ({n})",
+    "Input length 999999 exceeds the maximum allowed input length of {n} tokens.",
+    "requested input length 999999 exceeds maximum input length {n}",
+    "length of prompt_tokens (999999) must be less than max_seq_len ({n})",
+    "Range of input length should be [1, {n}]",
+    "`inputs` must have less than {n} tokens. Given: 999999",
 )
 _NOISE = (
     "Request too large for gpt in organization: Limit 30000 tokens per minute (TPM)",

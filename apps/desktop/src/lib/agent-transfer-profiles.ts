@@ -68,7 +68,9 @@ export function suggestAgentName(agent: LocalAgent, taken: string[], host: strin
     return agent.name
   }
   const candidates =
-    agent.name === 'default' ? [slug(agent.displayName), slug(host), 'agent'] : [slug(`${agent.name}-${host}`), agent.name]
+    agent.name === 'default'
+      ? [slug(agent.displayName), slug(host), 'agent']
+      : [slug(`${agent.name}-${host}`), agent.name]
   const base = candidates.find(validAgentName) ?? 'agent'
   let candidate = base
   for (let number = 2; used.has(candidate) || !validAgentName(candidate); number += 1) {
@@ -266,15 +268,24 @@ export async function transferAgents(
   let uploaded: { size: number; uploadId: string }
   try {
     onProgress({ fraction: 0, phase: 'upload' })
-    uploaded = await copyArchive(request, source, target, pack.archive, fraction => onProgress({ fraction, phase: 'upload' }), {
-      signal,
-      timing
-    })
+    uploaded = await copyArchive(
+      request,
+      source,
+      target,
+      pack.archive,
+      fraction => onProgress({ fraction, phase: 'upload' }),
+      {
+        signal,
+        timing
+      }
+    )
   } finally {
     // It holds the agents' API keys; the cloud machine has it now.
-    void request(source, { body: { archive: pack.archive }, method: 'POST', path: '/api/ops/transfer/pack/discard' }).catch(
-      () => undefined
-    )
+    void request(source, {
+      body: { archive: pack.archive },
+      method: 'POST',
+      path: '/api/ops/transfer/pack/discard'
+    }).catch(() => undefined)
   }
   signal?.throwIfAborted()
   onProgress({ phase: 'restore' })
@@ -289,7 +300,11 @@ export async function transferAgents(
   let started: { action_id: string } | undefined
   for (let attempt = 0; !started; attempt += 1) {
     try {
-      started = await request<{ action_id: string }>(target, { body, method: 'POST', path: '/api/ops/transfer/profiles' })
+      started = await request<{ action_id: string }>(target, {
+        body,
+        method: 'POST',
+        path: '/api/ops/transfer/profiles'
+      })
     } catch (error) {
       if (attempt >= 4 || /^4\d\d:/.test(String(error instanceof Error ? error.message : error))) {
         throw error
@@ -298,16 +313,17 @@ export async function transferAgents(
     }
   }
   onAccepted?.(started.action_id)
-  const done = await waitForRun(request, target, started.action_id, line => onProgress({ line, phase: 'restore' }), timing)
+  const done = await waitForRun(
+    request,
+    target,
+    started.action_id,
+    line => onProgress({ line, phase: 'restore' }),
+    timing
+  )
   return agentsResult(started.action_id, done, choices, pack.profiles)
 }
 
-function agentsResult(
-  actionId: string,
-  done: RunStatus,
-  choices: AgentChoice[],
-  packed: PackedAgent[]
-): AgentsResult {
+function agentsResult(actionId: string, done: RunStatus, choices: AgentChoice[], packed: PackedAgent[]): AgentsResult {
   const created = (done.result?.created ?? []).filter(row => !row.pending).map(row => row.name)
   const signIns: Record<string, string[]> = {}
   for (const choice of choices) {
@@ -332,7 +348,13 @@ async function resumeRun(
   request: TransferRequestFn,
   target: TransferEndpoint,
   requestKey: string,
-  { choices, onAccepted, onProgress, packed = [], timing }: {
+  {
+    choices,
+    onAccepted,
+    onProgress,
+    packed = [],
+    timing
+  }: {
     choices: AgentChoice[]
     onAccepted?: (actionId: string) => void
     onProgress: (progress: TransferProgress) => void
@@ -343,7 +365,9 @@ async function resumeRun(
   const actionId = await runIdFor(requestKey)
   let first: RunStatus
   try {
-    first = await request<RunStatus>(target, { path: `/api/ops/transfer/profiles/status?action_id=${encodeURIComponent(actionId)}` })
+    first = await request<RunStatus>(target, {
+      path: `/api/ops/transfer/profiles/status?action_id=${encodeURIComponent(actionId)}`
+    })
   } catch (error) {
     if (/^404:.*unknown_action/s.test(String(error instanceof Error ? error.message : error))) {
       return undefined
@@ -364,7 +388,11 @@ async function resumeRun(
 export async function undoAgentsTransfer(request: TransferRequestFn, target: TransferEndpoint, actionId: string) {
   let done: { failed?: { error: string; name: string }[]; ok: boolean }
   try {
-    done = await request(target, { body: { action_id: actionId }, method: 'POST', path: '/api/ops/transfer/profiles/undo' })
+    done = await request(target, {
+      body: { action_id: actionId },
+      method: 'POST',
+      path: '/api/ops/transfer/profiles/undo'
+    })
   } catch (error) {
     if (/^404:.*unknown_action/s.test(String(error instanceof Error ? error.message : error))) {
       return

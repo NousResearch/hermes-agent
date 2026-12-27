@@ -56,7 +56,12 @@ describe.each(['direct', 'bridged'] as const)('the cron row title (%s)', path =>
   })
 
   it('reads "Scheduling a job" while it runs', () => {
-    const part = { args: { action: 'create', name: 'Call the bank' }, toolCallId: 'p', type: 'tool-call', ...PATHS[path] }
+    const part = {
+      args: { action: 'create', name: 'Call the bank' },
+      toolCallId: 'p',
+      type: 'tool-call',
+      ...PATHS[path]
+    }
     expect(buildToolView(part as ToolPart, '').title).toBe('Scheduling a job')
   })
 
@@ -94,7 +99,13 @@ describe.each(['direct', 'bridged'] as const)('the cron row title (%s)', path =>
   })
 
   it('distinguishes a saved job from a failed registration', () => {
-    const result = { success: false, job_saved: true, job_id: 'water', retry_create: false, error: 'Registration failed' }
+    const result = {
+      success: false,
+      job_saved: true,
+      job_id: 'water',
+      retry_create: false,
+      error: 'Registration failed'
+    }
     const part = { args: { action: 'create' }, toolCallId: 'f', type: 'tool-call', ...PATHS[path], result }
     expect(buildToolView(part as ToolPart, '')).toMatchObject({ status: 'error', title: 'Saved but not scheduled' })
   })
@@ -111,17 +122,23 @@ describe('the group header of a batched card answer', () => {
   const saved = { success: true, name: 'Check-in' }
 
   it('does not count a left-out job as a failed call', () => {
-    const summary = summarizeToolRun([
-      { args: { action: 'create' }, result: saved, toolCallId: 'a', toolName: 'cronjob_manage' },
-      { args: { action: 'create' }, result: LEFT_OUT, toolCallId: 'b', toolName: 'cronjob_manage' }
-    ], false)
+    const summary = summarizeToolRun(
+      [
+        { args: { action: 'create' }, result: saved, toolCallId: 'a', toolName: 'cronjob_manage' },
+        { args: { action: 'create' }, result: LEFT_OUT, toolCallId: 'b', toolName: 'cronjob_manage' }
+      ],
+      false
+    )
 
     expect(summary).not.toMatch(/failed/)
   })
 
   it('does not count it through the tool_call bridge either, but still counts a real failure', () => {
     const bridged = (results: unknown[]) =>
-      summarizeToolRun([{ args: {}, isError: true, result: { results }, toolCallId: 'c', toolName: 'tool_call' }], false)
+      summarizeToolRun(
+        [{ args: {}, isError: true, result: { results }, toolCallId: 'c', toolName: 'tool_call' }],
+        false
+      )
 
     expect(bridged([saved, LEFT_OUT])).not.toMatch(/failed/)
     expect(bridged([LEFT_OUT, { success: false, error: 'boom' }])).toMatch(/1 tool call failed/)

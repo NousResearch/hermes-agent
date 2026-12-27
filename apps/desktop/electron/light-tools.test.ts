@@ -18,7 +18,10 @@ import { zipSync } from 'fflate'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
 vi.mock('electron', () => ({ app: { getName: () => 'Hermes Light', getPath: () => '/app-data' } }))
-vi.mock('./install-stamp', async importOriginal => ({ ...(await importOriginal<object>()), isLightVariant: () => true }))
+vi.mock('./install-stamp', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  isLightVariant: () => true
+}))
 const disk = vi.hoisted(() => ({
   rename: null as (() => Promise<void>) | null,
   hold: null as ((dir: string) => Promise<void> | undefined) | null,

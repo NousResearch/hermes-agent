@@ -4,15 +4,18 @@
 ``tier: official`` and ``tier: verified`` are a trust claim Hermes shows at install time (and the
 only tiers that may set ``default: true``, which installs an entry in every home), so only Nous
 may grant them. A PR needs an approval from one of ``APPROVERS`` when it grants that trust: adds
-an entry at a trusted tier, moves an entry onto one, points an entry at a trusted tier at another
-``repo`` or ``subdir``, sets or changes ``default`` (``true`` or a version spec like ``">=0.24.0"``),
-or takes a plugin off ``removed.yaml``. The same holds
+an entry at a trusted tier, moves an entry onto one, changes the ``name``, ``repo`` or ``subdir`` of an
+entry at a trusted tier (also while moving it off that tier), sets or changes ``default`` (``true`` or a
+version spec like ``">=0.24.0"``), changes ``platforms``, ``requires_hermes`` or ``category`` on an entry
+with ``default`` on (they decide which homes install it, and when), or takes a plugin off
+``removed.yaml``. The same holds
 for ``reviewed_scan_findings`` (scanner findings a maintainer read and let through at the pin): a PR
 that leaves an entry carrying the list and changes anything in it beyond display-only keys (the
 list itself, repo, sha, subdir, ...) is a maintainer's review statement about that content, so a
 named approver makes it. Pin bumps and other edits of an
-entry already at its tier do not. A rename counts as a new entry. An entry
-that cannot be read, or a PR file list GitHub truncated, is gated (fail closed).
+entry already at its tier, dropping a ``default`` and a move off a trusted tier that keeps the source do
+not. A rename counts as a new entry. An entry that cannot be read, before or after the change, or a PR
+file list GitHub truncated, is gated (fail closed).
 
 The verdict is a commit status (``CONTEXT``) on the head commit, so it is shared by every open PR
 into the default branch with that head, and is judged across all of them (``verdict``). It is posted by
@@ -117,20 +120,33 @@ def _entry(fetch: Fetch, repo: str, path: str, ref: str) -> dict | str | None:
     return entry if isinstance(entry, dict) else _UNREADABLE
 
 
+def _changed(before: dict, new: dict, *keys: str) -> bool:
+    """Whether Hermes reads any of ``keys`` differently in ``new``: a missing key, ``""`` and ``[]`` are
+    one value, and an entry without a ``category`` is a ``desktop`` one."""
+    missing = {"category": "desktop"}
+    return any((before.get(key) or missing.get(key)) != (new.get(key) or missing.get(key)) for key in keys)
+
+
 def _grant(old: dict | str | None, new: dict | str) -> str | None:
     """What trust the change grants: a move onto a trusted tier, a trusted entry pointed at another
-    source, or ``default`` (installed in every home) set or changed. None when it grants none."""
-    if not isinstance(new, dict):
+    source, ``default`` (installed in every home) set or changed, or a default entry's reach changed.
+    None when it grants none."""
+    if isinstance(old, str) or isinstance(new, str):
         return f"{_UNREADABLE} entry"
-    before = old if isinstance(old, dict) else {}
+    before = old or {}
     tier, old_tier = str(new.get("tier", "community")), before.get("tier", "community")
     if tier in TRUSTED_TIERS and (tier != old_tier or not before):
         return f"{old_tier if before else 'new entry'} -> {tier}"
-    if tier in TRUSTED_TIERS and any((before.get(key) or "") != (new.get(key) or "") for key in ("repo", "subdir")):
-        return f"{tier} entry points at another repo or subdir"
+    # Judged by the tier it had: installs follow the entry by name, whatever its tier becomes.
+    if old_tier in TRUSTED_TIERS and _changed(before, new, "name", "repo", "subdir"):
+        return f"{old_tier} entry points at another name, repo or subdir"
     default = new.get("default")
-    if default not in (None, False) and default != before.get("default"):
-        return "default: true newly set" if default is True else "default: version spec set or changed"
+    if default not in (None, False):
+        if default != before.get("default"):
+            return "default: true newly set" if default is True else "default: version spec set or changed"
+        # What ``hermes_cli.default_plugins`` reads, besides ``default`` and ``tier``, to pick the homes.
+        if _changed(before, new, "platforms", "requires_hermes", "category"):
+            return "default entry changes platforms, requires_hermes or category"
     if new.get("reviewed_scan_findings") and _beyond_display(before, new):
         return "reviewed_scan_findings applied at this pin"
     return None

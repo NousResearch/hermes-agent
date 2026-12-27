@@ -154,9 +154,10 @@ def hermes_desktop(tmp_path, request):
     app.write_text(_APP.format(python=sys.executable, log=str(log)), encoding="utf-8")
     app.chmod(0o755)
     pipe_reader, pipe = os.pipe()
+    without_stdout = ["sh", "-c", 'exec "$@" >&-', "sh"] if getattr(request, "param", "") == "closed" else []
     with output.open("wb") as stream:
         process = subprocess.Popen(
-            [sys.executable, "-X", "utf8", "-c", _HERMES_DESKTOP, str(tmp_path / "hermes-agent")],
+            [*without_stdout, sys.executable, "-X", "utf8", "-c", _HERMES_DESKTOP, str(tmp_path / "hermes-agent")],
             stdout=pipe if getattr(request, "param", "") == "piped" else stream, stderr=stream, start_new_session=True,
         )
     os.close(pipe)
@@ -203,8 +204,8 @@ def test_a_second_ctrl_c_closes_the_app_without_an_answer(hermes_desktop):
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("hermes_desktop", ["piped"], indirect=True)
-def test_the_launcher_keeps_waiting_when_its_output_pipe_is_gone(hermes_desktop):
+@pytest.mark.parametrize("hermes_desktop", ["piped", "closed"], indirect=True)
+def test_the_launcher_keeps_waiting_when_nobody_can_read_its_output(hermes_desktop):
     process, _app_pid, app_log, output = hermes_desktop
 
     os.kill(process.pid, signal.SIGINT)

@@ -32,7 +32,8 @@ def tolerate_lost_stdout(print_last_lines):
     def wrapper(*args, **kwargs):
         try:
             print_last_lines(*args, **kwargs)
-            sys.stdout.flush()  # a pipe buffers the message: its loss must surface here, not at shutdown
+            if sys.stdout is not None:  # None when the process started without a stdout (``>&-``)
+                sys.stdout.flush()  # a pipe buffers the message: its loss must surface here, not at shutdown
         except OSError as exc:
             if exc.errno not in (errno.EIO, errno.EPIPE):
                 raise

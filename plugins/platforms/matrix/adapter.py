@@ -612,8 +612,9 @@ def check_matrix_requirements() -> bool:
 
 def _extra_names(config: Any) -> list[str]:
     """``extra_names_fn``: ``[matrix-e2ee]`` joins ``[matrix]`` only with E2EE on (#139398), resolved
-    from the platform config the adapter connects with, so install and connect agree on the mode."""
-    return ["matrix", "matrix-e2ee"] if _resolve_e2ee_mode(config.extra) != "off" else ["matrix"]
+    from the platform config the adapter connects with, so install and connect agree on the mode.
+    Where pm refuses it, naming it would make every update recommend an install that cannot work."""
+    return ["matrix", "matrix-e2ee"] if _resolve_e2ee_mode(config.extra) != "off" and _e2ee_installable() else ["matrix"]
 
 
 def ensure_matrix_deps() -> bool:
@@ -3106,9 +3107,9 @@ def interactive_setup() -> None:
         if _e2ee_installable():
             want_e2ee = prompt_yes_no("Enable end-to-end encryption (E2EE)?", False)
             if want_e2ee:
-                saved_mode = get_env_value("MATRIX_E2EE_MODE")
-                if saved_mode and _normalize_e2ee_mode(saved_mode) == "off":
-                    remove_env_value("MATRIX_E2EE_MODE")  # an explicit off outranks the flag below
+                # Spelled out, not only the flag below: an off in .env or config.yaml outranks the flag.
+                if _normalize_e2ee_mode(get_env_value("MATRIX_E2EE_MODE")) == "off":
+                    save_env_value("MATRIX_E2EE_MODE", "required")
                 save_env_value("MATRIX_ENCRYPTION", "true")
                 print_success("E2EE enabled")
         else:

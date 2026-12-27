@@ -1,0 +1,92 @@
+"""Context-engine bindings for ``agent.conversation_compression``.
+
+The ``session_db`` / ``persistence`` a context engine hook binds, and the compaction-boundary notification
+(immediate, or deferred for an outer host transaction). Split from the facade (FILE_LINES cap), which
+re-exports every name, including the pinned ``finalize_context_engine_compression_notification``. Names tests
+patch on ``agent.conversation_compression`` are read through :func:`_facade` at call time.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from agent.compaction.summary import accepts_keyword_argument
+from agent.context_engine.host import PENDING_CONTEXT_ENGINE_NOTIFICATION, DeferredEngineNotice
+
+logger = logging.getLogger("agent.conversation_compression")
+
+
+def _facade():
+    """The facade module, imported lazily: it imports this module at load time."""
+    import agent.conversation_compression as facade
+    return facade
+
+
+def context_engine_persistence(hook, persistence):
+    """``{"persistence": persistence}`` for a context engine hook that accepts that keyword, else ``{}``."""
+    return {"persistence": persistence} if accepts_keyword_argument(hook, "persistence") else {}
+
+
+def context_engine_session_db(agent, session_db):
+    """The ``session_db`` the agent's context engine binds. The built-in compressor takes the agent's store; a plugin
+    engine is outside code written against ``SessionDB``, so over a storage interface handle it takes the deprecated
+    ``hermes_state.SessionDB`` on the same profile's store, one per agent (``close_context_engine_session_db``)."""
+    from agent.context_compressor import ContextCompressor
+    from persistence_assembly import Persistence
+
+    if type(agent.context_compressor) is ContextCompressor or not isinstance(session_db, Persistence):
+        return session_db
+    plugin_db = getattr(agent, "_context_engine_session_db", None)
+    if plugin_db is None:
+        import hermes_state
+
+        plugin_db = agent._context_engine_session_db = hermes_state._engine_session_db(
+            agent.context_compressor, session_db.scope.profile_dir / "state.db", read_only=session_db.read_only)
+    return plugin_db
+
+
+def close_context_engine_session_db(agent):
+    """Close the plugin context engine's ``SessionDB`` this agent opened, if any."""
+    plugin_db, agent._context_engine_session_db = getattr(agent, "_context_engine_session_db", None), None
+    if plugin_db is not None:
+        plugin_db.close()
+
+
+def _notify_context_engine_compression_complete(agent: Any, *, new_session_id: str, old_session_id: str) -> bool:
+    """Notify observers after durable compression; relay failure must not undo the commit."""
+    with _facade()._swallow('relay segment rotation notification failed', exc_info=True):
+        from agent import relay_runtime
+        relay_runtime.SESSION_COORDINATOR.notify_session_compacted(
+            profile_key=relay_runtime.current_profile_key(), session_id=new_session_id, old_session_id=old_session_id
+        )
+    callback = getattr(agent.context_compressor, "on_session_start", None)
+    if not callable(callback):
+        return False
+    try:
+        callback(
+            new_session_id, boundary_reason="compression", old_session_id=old_session_id,
+            platform=getattr(agent, "platform", None) or "cli",
+            conversation_id=getattr(agent, "_gateway_session_key", None),
+        )
+        return True
+    except Exception:
+        # Context-engine hooks are observers. A callback failure must not undo
+        # history that the core or an outer host transaction already committed.
+        logger.debug("context engine on_session_start (compression) failed", exc_info=True)
+        return False
+
+
+def _queue_context_engine_compression_notification(agent: Any, *, new_session_id: str, old_session_id: str) -> None:
+    """Stage exactly one existing hook call for an outer host transaction."""
+    if isinstance(getattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, None), DeferredEngineNotice):
+        raise RuntimeError("a compression notification is already pending")
+    setattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, DeferredEngineNotice(agent, lambda: _facade()._notify_context_engine_compression_complete(
+        agent, new_session_id=new_session_id, old_session_id=old_session_id)))
+
+
+def finalize_context_engine_compression_notification(agent: Any, *, committed: bool) -> bool:
+    """Emit or discard a deferred notification; repeated calls are no-ops."""
+    pending = getattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, None)
+    setattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, None)
+    return pending.settle(committed) if isinstance(pending, DeferredEngineNotice) else False

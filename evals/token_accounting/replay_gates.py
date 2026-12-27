@@ -216,7 +216,7 @@ def scenario(wire: _FakeChat, *, shape: str, real: int, chars: int, tmp: Path) -
     persisted = [m.as_openai_message() for m in reopened.messages.read_conversation(sid)]
     compress_by_turn = [calls_t1]
     fresh = _make_agent(wire.base_url, session_id=sid, persistence=reopened)
-    from agent.usage_anchor import restore_usage_anchor
+    from agent.compaction.usage_anchor import restore_usage_anchor
 
     probe = _make_agent(wire.base_url, session_id=sid, persistence=reopened)
     restore_usage_anchor(probe, persisted)

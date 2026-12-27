@@ -78,7 +78,15 @@ const releasePointer = () => {
 function selectionOutsideComposer(): boolean {
   const selection = window.getSelection()
 
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+  if (!selection || selection.rangeCount === 0) {
+    return false
+  }
+
+  if (selection.rangeCount === 1 && selection.getRangeAt(0).collapsed) {
+    return false
+  }
+
+  if (selection.isCollapsed) {
     return false
   }
 

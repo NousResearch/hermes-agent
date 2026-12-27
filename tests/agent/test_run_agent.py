@@ -1056,7 +1056,7 @@ class TestBuildAssistantMessage:
         agent.context_compressor.note_native_compaction_checkpoint = MagicMock()
         self._enable_native_compaction(agent)
 
-        from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
+        from agent.compaction.usage_anchor import capture_usage_anchor, set_usage_anchor
 
         history = [{"role": "user", "content": "before compaction"}]
         set_usage_anchor(agent, capture_usage_anchor(255_000, 100, history), turn_base=True)

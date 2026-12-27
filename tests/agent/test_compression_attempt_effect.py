@@ -38,7 +38,6 @@ class _Agent:
         self.provider = "test-provider"
         self.tools = []
         self._compression_feasibility_checked = True
-        self.compression_in_place = False
         self._memory_manager = None
         self._session_db = None
         self._todo_store = _TodoStore()
@@ -351,47 +350,10 @@ def test_aborted_record_after_a_commit_describes_its_own_attempt(caplog, abort, 
     assert [aborted.get(key) for key in ("tokens_before", "tokens_after", "tokens_reclaimed")] == [None] * 3
 
 
-def _adopt_child(agent, _db, _parent_sid, _store=None):
-    agent.session_id = "adopted-child"
-    return [{"role": "user", "content": "child transcript"}]
-
-
-def _unreadable_ownership(_db, _sid, _store=None):
-    raise OSError("database is locked")
-
-
-@pytest.mark.parametrize(
-    ("ownership_patch", "expected"),
-    [
-        # The lease found the parent already rotated and adopted the live child.
-        ({"_session_was_rotated_by_compression": lambda _db, _sid, _store=None: True, "_adopt_live_compression_child": _adopt_child},
-         ("skipped", "session_ownership_lost")),
-        # The ownership lookup itself failed: ownership is unknown, not lost.
-        ({"_session_was_rotated_by_compression": _unreadable_ownership}, ("aborted", "session_ownership_unreadable")),
-    ],
-)
-def test_ownership_exit_records_the_session_the_attempt_ran_in(caplog, tmp_path, ownership_patch, expected):
-    agent = _Agent(_compressor())
-    agent._session_db = storage_handle(tmp_path)
-    agent.persistence = agent._session_db
-    seed_session(agent._session_db, agent.session_id, "cli", model="test/main-model")
-
-    with patch.multiple("agent.conversation_compression", **ownership_patch), \
-            patch.object(agent.context_compressor, "_generate_summary") as summary:
-        with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
-            compress_context(agent, _messages(), "system prompt", approx_tokens=80_000, trigger="post_tool")
-
-    summary.assert_not_called()
-    [record] = _attempt_records(caplog)
-    assert (record["commit_status"], record["failure_class"]) == expected
-    assert (record["session_id"], record["trigger_source"]) == ("session-effect-test", "post_tool")
-
-
-@pytest.mark.parametrize("in_place", [True, False])
-def test_session_backed_commit_keeps_the_attempts_own_record(caplog, tmp_path, monkeypatch, in_place):
+def test_session_backed_commit_keeps_the_attempts_own_record(caplog, tmp_path, monkeypatch):
     """The commit's memory flush ends the engine session, and that resets the compressor's telemetry
     before the record is emitted (#118580). The record must still describe this attempt and name the
-    session it started in, in both commit modes."""
+    session it started in."""
     from run_agent import AIAgent
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
@@ -401,7 +363,6 @@ def test_session_backed_commit_keeps_the_attempts_own_record(caplog, tmp_path, m
         skip_context_files=True, skip_memory=True,
     )
     seed_session(agent.persistence, agent.session_id, "cli", model=agent.model)
-    agent.compression_in_place = in_place
     agent.context_compressor.tail_token_budget = 10
     try:
         with patch.object(agent.context_compressor, "_generate_summary", return_value="SANITIZED SUMMARY"):
@@ -416,10 +377,7 @@ def test_session_backed_commit_keeps_the_attempts_own_record(caplog, tmp_path, m
     assert record["tokens_after"] is not None and record["middle_window_tokens"] is not None
 
 
-@pytest.mark.parametrize("in_place", [True, False])
-def test_committed_effect_includes_the_retained_partial_compression_tail(
-    caplog, tmp_path, monkeypatch, in_place,
-):
+def test_committed_effect_includes_the_retained_partial_compression_tail(caplog, tmp_path, monkeypatch):
     from agent.model_metadata import estimate_messages_tokens_rough
     from run_agent import AIAgent
 
@@ -430,7 +388,6 @@ def test_committed_effect_includes_the_retained_partial_compression_tail(
         skip_context_files=True, skip_memory=True,
     )
     seed_session(agent.persistence, agent.session_id, "cli", model=agent.model)
-    agent.compression_in_place = in_place
     agent.context_compressor.tail_token_budget = 10
     messages = _messages()
     head, tail = messages[:-4], messages[-4:]
@@ -468,3 +425,39 @@ def test_engine_that_returns_an_empty_transcript_logs_one_aborted_record(caplog,
     assert (record["commit_status"], record["failure_class"]) == ("aborted", "empty_transcript")
     assert (record["trigger_source"], record["method"]) == ("pre_api", "none")
     assert [(row["outcome"], row["failure_class"]) for row in shared_metric_rows] == [("failed", "empty_transcript")]
+
+
+def _adopt_child(agent, _db, _parent_sid, _store=None):
+    agent.session_id = "adopted-child"
+    return [{"role": "user", "content": "child transcript"}]
+
+
+def _unreadable_ownership(_db, _sid, _store=None):
+    raise OSError("database is locked")
+
+
+@pytest.mark.parametrize(
+    ("ownership_patch", "expected"),
+    [
+        # The lease found the parent already rotated and adopted the live child.
+        ({"_session_was_rotated_by_compression": lambda _db, _sid, _store=None: True, "_adopt_live_compression_child": _adopt_child},
+         ("skipped", "session_ownership_lost")),
+        # The ownership lookup itself failed: ownership is unknown, not lost.
+        ({"_session_was_rotated_by_compression": _unreadable_ownership}, ("aborted", "session_ownership_unreadable")),
+    ],
+)
+def test_ownership_exit_records_the_session_the_attempt_ran_in(caplog, tmp_path, ownership_patch, expected):
+    agent = _Agent(_compressor())
+    agent._session_db = storage_handle(tmp_path)
+    agent.persistence = agent._session_db
+    seed_session(agent._session_db, agent.session_id, "cli", model="test/main-model")
+
+    with patch.multiple("agent.conversation_compression", **ownership_patch), \
+            patch.object(agent.context_compressor, "_generate_summary") as summary:
+        with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+            compress_context(agent, _messages(), "system prompt", approx_tokens=80_000, trigger="post_tool")
+
+    summary.assert_not_called()
+    [record] = _attempt_records(caplog)
+    assert (record["commit_status"], record["failure_class"]) == expected
+    assert (record["session_id"], record["trigger_source"]) == ("session-effect-test", "post_tool")

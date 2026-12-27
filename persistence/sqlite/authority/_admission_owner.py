@@ -14,6 +14,7 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.api_payloads import compacted_api_payload
 from session_rules.automation import folded_payload
 
+from ..conversation._store.turn_clock import sync_turn_clock
 from ._runtime import (
     _execution_rows,
     ADMISSION_PREFIX,
@@ -220,6 +221,7 @@ def _mark_unknown(holder, *, epoch, admission_id, generation, transfers: SteerTr
         for member in _execution_rows(conn, current):
             conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=? AND status='started'",
                          (member['admission_id'],))
+        sync_turn_clock(conn, current['target_session_id'])
         # A steer it carried is never replayed: interrupted if delivered, else queued again.
         settle_steer_transfers(conn, epoch=epoch, generation=generation,
                                transfers=transfers, outcome='unknown')
@@ -255,6 +257,13 @@ def admission_result(holder, admission_id):
         return (_row(row), load_result(saved[0])) if saved else None
 
 
+def _status_in(statuses) -> str:
+    """``status IN (...)`` with one ``?`` each. Repeating the partial index's own predicate when it holds is what lets
+    SQLite use ``idx_session_admissions_open``; it does not derive it from the list."""
+    listed = f"status IN ({','.join('?' * len(statuses))})"
+    return listed if 'terminal' in statuses else f"status!='terminal' AND {listed}"
+
+
 def match_admissions(holder, *, request_id=None, admission_id=None, principal_id=None, session_id=None,
                      include_retired=False):
     """Live rows matching every given filter in ``seq`` order, then (``include_retired`` with a request id) the
@@ -279,8 +288,7 @@ def pending_targets(holder, *, statuses, principal_id=None):
     and the API turn path read them."""
     statuses = sorted(statuses)
     sql = ("SELECT DISTINCT target_session_id FROM session_admissions WHERE "
-           + ("principal_id=? AND " if principal_id is not None else "")
-           + f"status IN ({','.join('?' * len(statuses))})")
+           + ("principal_id=? AND " if principal_id is not None else "") + _status_in(statuses))
     params = ((principal_id,) if principal_id is not None else ()) + tuple(statuses)
     return frozenset(row[0] for row in holder._read_all(sql, params))
 
@@ -289,7 +297,7 @@ def pending_targets(holder, *, statuses, principal_id=None):
 def list_unknown(holder):
     with holder._read_ctx() as conn:
         return [_row(r) for r in conn.execute(
-            "SELECT * FROM session_admissions WHERE status='unknown' ORDER BY seq").fetchall()]
+            "SELECT * FROM session_admissions WHERE status!='terminal' AND status='unknown' ORDER BY seq").fetchall()]
 
 
 def has_pending(holder, *, session_ids=(), statuses=None):
@@ -302,7 +310,7 @@ def has_pending(holder, *, session_ids=(), statuses=None):
         params.extend(session_ids)
     if statuses is not None:
         statuses = sorted(statuses)
-        clauses.append(f"status IN ({','.join('?' * len(statuses))})")
+        clauses.append(_status_in(statuses))
         params.extend(statuses)
     sql = "SELECT 1 FROM session_admissions" + (" WHERE " + " AND ".join(clauses) if clauses else "") + " LIMIT 1"
     return bool(holder._read_all(sql, params))

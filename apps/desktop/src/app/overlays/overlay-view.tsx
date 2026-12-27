@@ -39,6 +39,8 @@ function usePageOverlayFocus(page: boolean) {
   const ref = useRef<HTMLDivElement>(null)
   const restoreTo = useRef<HTMLElement | null>(null)
 
+  // Capture the opener and restore it in useLayoutEffect cleanup so restore runs
+  // before CoveredRegion's useFocusReturn (route-cover.tsx) claims focus on body.
   useLayoutEffect(() => {
     const root = ref.current
 
@@ -52,11 +54,6 @@ function usePageOverlayFocus(page: boolean) {
       restoreTo.current = active
     }
 
-    // A descendant that already autofocused itself owns focus; don't yank it back to the container.
-    if (!root.contains(document.activeElement)) {
-      root.focus({ preventScroll: true })
-    }
-
     return () => {
       const target = restoreTo.current
       restoreTo.current = null
@@ -64,12 +61,27 @@ function usePageOverlayFocus(page: boolean) {
       // Hand focus back unless the user has since moved it somewhere real. The overlay's own
       // container counts as ours to give up: browsers drop focus to `<body>` when the focused node is
       // removed, and jsdom may leave the (now detached) node named.
-      const active = document.activeElement
-      const ours = !active || !active.isConnected || active === document.body || root.contains(active)
+      const current = document.activeElement
+      const ours = !current || !current.isConnected || current === document.body || root.contains(current)
 
       if (target?.isConnected && !target.closest('[inert]') && ours) {
         target.focus({ preventScroll: true })
       }
+    }
+  }, [page])
+
+  // Keep the initial root.focus in a passive effect so it does not force a
+  // synchronous style/layout flush immediately after inserting the overlay DOM.
+  useEffect(() => {
+    const root = ref.current
+
+    if (!page || !root) {
+      return
+    }
+
+    // A descendant that already autofocused itself owns focus; don't yank it back to the container.
+    if (!root.contains(document.activeElement)) {
+      root.focus({ preventScroll: true })
     }
   }, [page])
 

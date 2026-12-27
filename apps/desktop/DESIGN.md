@@ -1216,7 +1216,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-motion-tray-wing` | `600ms` | ″ | The notifications tray's wing artwork fades in once, with the tray (HADESK-1076). |
 | `--portal-motion-spin` | `1.2s` | ″ |  |
 | `--portal-motion-orbit` | `2.2s` | ″ |  |
-| `--portal-ease-indicator-spin` | `steps(29)` | ″ | The live status glyph's turn advances 24 times a second (29 steps of the 1.2s spin, 53 of the 2.2s orbit) instead of on every display frame. At 11px a step moves the arc under a pixel, so it still reads as a smooth turn, while a 144Hz screen renders the glyph 24 times a second, not 144 (HADESK-759). Keep each count at its period × 24 when a period changes. |
+| `--portal-ease-indicator-spin` | `steps(29)` | ″ | The live status glyph's turn advances 24 times a second (29 steps of the 1.2s spin, 53 of the 2.2s orbit) instead of on every display frame. At 11px a step moves the arc under a pixel, so it still reads as a smooth turn, while a 144Hz screen renders the glyph 24 times a second, not 144 (HADESK-759). Keep each count at its period × 24 and aligned with portal-status-glyph.tsx. |
 | `--portal-ease-indicator-orbit` | `steps(53)` | ″ |  |
 | `--portal-motion-type-erase-step` | `14ms` | ″ |  |
 | `--portal-motion-type-out` | `70ms` | ″ |  |
@@ -1243,6 +1243,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | Token | Dark | Light | Note |
 |---|---|---|---|
 | `--portal-layer-tray-veil` | `2` | ″ | The notifications tray's scroll veil, over the list but under its pinned header (HADESK-1076). |
+| `--portal-layer-frame-corners` | `2` | ″ | Layout-tree corner-spandrel masks: over layout-cover's z-index: 1 top highlight without clipping. |
 | `--portal-layer-dock` | `5` | ″ | The docked composer's own top layer (its spectrum edge over the card). |
 | `--portal-layer-stage-overlay` | `20` | ″ | What floats over the transcript inside the stage (the conversation header row). |
 | `--portal-layer-sheet-scrim` | `44` | ″ | Sheets below wide (the chat sidebar, a page panel) and their scrim: over the stage and the band, under menus and popovers (z-50), so a row's menu opens over its sheet. The rail joins a compact sheet from outside the page layer, so it alone sits just over route pages and z-50 surfaces. |

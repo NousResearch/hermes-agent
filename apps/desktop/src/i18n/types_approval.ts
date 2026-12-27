@@ -38,6 +38,11 @@ export interface ApprovalCopy {
   effect: ApprovalEffectCopy
   /** The tool row badge for a call that ran on the user's computer, and the first-use card. */
   device: UserDeviceBadgeCopy
+  /** A write to a guarded file (`ApprovalRequest.fileDiff`): the card shows the diff. */
+  fileEdit: {
+    title: string
+    partial: string
+  }
   schedule: {
     title: string
     allowSession: string

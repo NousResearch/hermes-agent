@@ -117,14 +117,14 @@ def test_the_loader_graph_does_not_outlive_the_parse(monkeypatch, pure):
     here, so a loader that is still alive after ``_load`` returns is exactly the leak."""
     loaders = []
 
-    class _Recording(yaml.YAML):
+    class _Recording(yaml._BuiltinYAML):
         def load(self, stream):
             try:
                 return super().load(stream)
             finally:
                 loaders.append(weakref.ref(self._scanner))
 
-    monkeypatch.setattr(yaml, "YAML", _Recording)
+    monkeypatch.setattr(yaml, "_BuiltinYAML", _Recording)
     gc.collect()
     gc.disable()
     try:
@@ -185,3 +185,26 @@ def test_comment_lines_above_an_emptied_value_stay_after_it(empty):
     text = stream.getvalue()
     assert yaml.safe_load(text)["z"] == 1 and not yaml.safe_load(text)["sec"]
     assert text.startswith(("sec: {}\n" + above, "sec: []\n" + above))
+
+
+def test_parsing_and_dumping_never_scan_the_ruamel_install_dir(monkeypatch):
+    """Ruamel looks for add-on types on disk in every constructor; only built-in types are used here."""
+    import glob
+    from io import StringIO
+
+    import hermes_yaml
+
+    from ruamel.yaml import YAML
+    assert hermes_yaml.YAML is YAML  # External callers retain plug-in discovery.
+    scans = []
+    real_glob = glob.glob
+    monkeypatch.setattr(glob, "glob", lambda *a, **kw: scans.append(a) or real_glob(*a, **kw))
+    assert hermes_yaml.safe_load("a: [1, on]") == {"a": [1, True]}
+    assert hermes_yaml.safe_load("[{url: http://h}]") == [{"url": "http://h"}]  # C rejection, re-read pure
+    assert hermes_yaml.text_load("v: 1.10") == {"v": "1.10"}
+    assert hermes_yaml.safe_dump({"a": "off"}) == "a: 'off'\n"
+    out = StringIO()
+    editor = hermes_yaml.roundtrip_yaml()
+    editor.dump(editor.load("a: 1  # keep\n"), out)
+    assert out.getvalue() == "a: 1  # keep\n"
+    assert scans == []

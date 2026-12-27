@@ -49,6 +49,10 @@ export const frApproval: Partial<ApprovalCopy> = {
     deny: 'Ne pas autoriser',
     askFailed: 'Impossible d’enregistrer votre réponse'
   },
+  fileEdit: {
+    title: 'Autoriser cette modification du fichier ?',
+    partial: 'Cette modification est trop longue pour être affichée en entier : la partie centrale est omise.'
+  },
   schedule: {
     title: 'Planifier cette tâche ?',
     allowSession: 'Autoriser pour cette discussion',

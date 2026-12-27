@@ -37,6 +37,9 @@ export const arBoot = {
       gatewaySignInRequired: 'تسجيل الدخول للبوابة مطلوب',
       ipcBridgeUnavailable: 'جسر IPC لسطح المكتب غير متاح.'
     },
+    causes: {
+      savedState: 'لا يستطيع هذا الإصدار من Hermes قراءة جزء من عملك المحفوظ، لذلك لم يبدأ التشغيل.'
+    },
     failure: {
       title: 'تعذر تشغيل Hermes',
       description: 'لم تعمل البوابة الخلفية. جرب إحدى خطوات الاسترداد أدناه. لن يحذف ذلك محادثاتك أو إعداداتك.',
@@ -53,6 +56,9 @@ export const arBoot = {
       cloudDownDiscord: 'الحصول على مساعدة عبر Discord',
       openLogs: 'فتح السجلات',
       repairHint: 'يعيد الإصلاح تشغيل المثبت وقد يستغرق بضع دقائق على جهاز جديد.',
+      savedStateGuide: 'فتح دليل الاسترداد',
+      savedStateHint:
+        'إذا انتقلت مؤخرًا إلى إصدار أقدم من Hermes، فأعد تثبيت الإصدار الأحدث. وإلا فاتبع الدليل لاستعادة محادثاتك من قبل التحديث.',
       remoteSignInHint: signInLabel =>
         `يسجّل الخروج من جلسة المتصفح البعيدة المحفوظة، ثم يفتح ${signInLabel}. استخدم البوابة المحلية للتبديل إلى الخلفية المضمنة.`,
       signOutAndSignIn: 'تسجيل الخروج وإعادة تسجيل الدخول',

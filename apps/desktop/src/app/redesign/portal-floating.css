@@ -387,7 +387,7 @@
    footer out and is left alone. */
 :root[data-shell='portal']
   [data-slot='dialog-content']
-  > div:not([class~='p-0']):has(
+  > div:not(.p-0):has(
     > [data-slot='dialog-footer']:last-child,
     > :last-child > [data-slot='dialog-footer']:last-child,
     > :last-child > :last-child > [data-slot='dialog-footer']:last-child
@@ -397,16 +397,16 @@
 
 :root[data-shell='portal']
   [data-slot='dialog-content']
-  > div:not([class~='p-0'])
+  > div:not(.p-0)
   > [data-slot='dialog-footer']:last-child,
 :root[data-shell='portal']
   [data-slot='dialog-content']
-  > div:not([class~='p-0'])
+  > div:not(.p-0)
   > :last-child
   > [data-slot='dialog-footer']:last-child,
 :root[data-shell='portal']
   [data-slot='dialog-content']
-  > div:not([class~='p-0'])
+  > div:not(.p-0)
   > :last-child
   > :last-child
   > [data-slot='dialog-footer']:last-child {
@@ -591,24 +591,24 @@
      when the form is short. */
   :root[data-shell='portal']
     [data-slot='dialog-content']
-    > div:not([class~='p-0']):has(> [data-slot='dialog-footer'], > :last-child > [data-slot='dialog-footer']),
+    > div:not(.p-0):has(> [data-slot='dialog-footer'], > :last-child > [data-slot='dialog-footer']),
   :root[data-shell='portal']
     [data-slot='dialog-content']
-    > div:not([class~='p-0'])
+    > div:not(.p-0)
     > :last-child:has(> [data-slot='dialog-footer']) {
     display: flex;
     flex: 1 1 auto;
     flex-direction: column;
   }
 
-  :root[data-shell='portal'] [data-slot='dialog-content'] > div:not([class~='p-0']) > * {
+  :root[data-shell='portal'] [data-slot='dialog-content'] > div:not(.p-0) > * {
     min-width: 0;
   }
 
-  :root[data-shell='portal'] [data-slot='dialog-content'] > div:not([class~='p-0']) > [data-slot='dialog-footer'],
+  :root[data-shell='portal'] [data-slot='dialog-content'] > div:not(.p-0) > [data-slot='dialog-footer'],
   :root[data-shell='portal']
     [data-slot='dialog-content']
-    > div:not([class~='p-0'])
+    > div:not(.p-0)
     > :last-child
     > [data-slot='dialog-footer'] {
     margin-top: auto;

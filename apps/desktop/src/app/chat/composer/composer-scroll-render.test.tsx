@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
 import { I18nProvider } from '@/i18n'
+import { completeDesktopBoot } from '@/store/boot'
 import { NEW_SESSION_DRAFT_KEY } from '@/store/composer'
 import { $shellChoice } from '@/store/shell-variant'
 import { $threadScrolledUpBySession, setThreadAtBottom } from '@/store/thread-scroll'
@@ -126,6 +127,7 @@ function PortalComposerHarness({ onRender }: { onRender: () => void }) {
 }
 
 beforeEach(() => {
+  completeDesktopBoot()
   vi.useFakeTimers()
   $shellChoice.set(true)
   $threadScrolledUpBySession.set({})

@@ -1,5 +1,5 @@
 import type { Unstable_TriggerAdapter, Unstable_TriggerItem } from '@assistant-ui/core'
-import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { type MouseEvent, type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-text'
 import { desktopSlashCommandArgumentMode, desktopSlashCommandPicksArgument } from '@/lib/desktop-slash-commands'
@@ -17,6 +17,7 @@ import {
   appendComposerContents,
   caretOffsetInEditor,
   composerPlainText,
+  moveSelectionOutOfChip,
   placeCaretAtOffset,
   refChipElement,
   renderComposerContents,
@@ -55,6 +56,15 @@ export function triggerKeyUpHandler(consumedRef: MutableRefObject<boolean>, refr
     }
 
     window.setTimeout(refreshTrigger, 0)
+  }
+}
+
+/** The mouseup half, shared by both composers: a click on a chip leaves the caret
+ *  where typing works before the trigger is read from it. */
+export function triggerMouseUpHandler(refreshTrigger: () => void) {
+  return (event: MouseEvent<HTMLElement>) => {
+    moveSelectionOutOfChip(event.currentTarget)
+    refreshTrigger()
   }
 }
 
@@ -134,7 +144,13 @@ export function sameTriggerState(previous: TriggerState | null, detected: Trigge
 function caretInPlainProseWord(editor: HTMLDivElement): boolean {
   const sel = window.getSelection()
 
-  if (!sel || !sel.isCollapsed || !sel.anchorNode || sel.anchorNode.nodeType !== Node.TEXT_NODE) {
+  if (
+    !sel ||
+    !sel.anchorNode ||
+    sel.anchorNode.nodeType !== Node.TEXT_NODE ||
+    sel.anchorNode !== sel.focusNode ||
+    sel.anchorOffset !== sel.focusOffset
+  ) {
     return false
   }
 

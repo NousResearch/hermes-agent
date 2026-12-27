@@ -423,6 +423,8 @@ def test_a_change_within_one_step_of_the_file_clock_is_served(tmp_path, monkeypa
         result._snapshot = (*frozen, result._snapshot[-1])
         return result
 
+    # However slow the machine is, the file counts as just written.
+    monkeypatch.setattr(file_tools_read_tracking, "_FILE_CLOCK_STEP_NS", 10**18)
     monkeypatch.setattr(ShellFileOperations, "read_file", read)
     monkeypatch.setattr(file_tools_read_tracking.os, "stat", lambda path, _stat=os.stat, _first=os.stat(live), **kw:
                         _first if str(path) == str(live) else _stat(path, **kw))

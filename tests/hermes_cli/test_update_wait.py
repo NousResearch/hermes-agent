@@ -122,6 +122,25 @@ def test_collect_update_active_work_enriches_session_titles_and_filters_restart_
     assert work[0]["current_tool"] == "process_manage"
 
 
+@pytest.mark.parametrize("unit, title", [
+    ({"kind": "api"}, "API request"),
+    ({"kind": "deferred"}, "Work left from an earlier turn"),
+    ({"kind": "mutation", "task": "Task-7"}, "Session change"),
+    ({"kind": "notice", "id": "d1"}, "Subagent result to deliver"),
+    ({"kind": "something_new"}, None),
+])
+def test_work_without_a_name_of_its_own_says_what_it_is(
+    unit: dict, title: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(update_wait, "get_default_hermes_root", lambda home=None: tmp_path)
+    monkeypatch.setattr("gateway.control_socket.query_gateway_control",
+                        lambda home, verb, **_kw: {"pid": 1, "active_work": [{**unit, "pid": 1}]})
+
+    [work] = update_wait.collect_gateway_active_work([tmp_path], timeout=1.0)
+
+    assert work["title"] == title
+
+
 def test_side_agents_are_told_apart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(update_wait, "get_default_hermes_root", lambda home=None: tmp_path)
     threads = ["side-agent-bg_1a2b3c", "side-agent-btw_4d5e6f", "side-agent-preview_7a8b9c"]

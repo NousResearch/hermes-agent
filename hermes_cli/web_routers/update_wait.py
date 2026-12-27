@@ -263,6 +263,14 @@ def _enrich_side_agent_identity(
     return direct_sid, f"{title} {task}".strip() if title else None
 
 
+# The gateway reports these without anything to tell one from another.
+_KIND_TITLES = {
+    "api": "API request",
+    "deferred": "Work left from an earlier turn",
+    "mutation": "Session change",
+    "notice": "Subagent result to deliver",
+}
+
 _KIND_ENRICHERS: dict[
     str,
     Callable[
@@ -315,7 +323,7 @@ def _enrich_unit(unit: dict[str, Any], root_home: Path) -> dict[str, Any]:
     session_id, title = (
         enricher(unit, profile_home, lookup_key, direct_sid, profile)
         if enricher is not None
-        else (direct_sid, None)
+        else (direct_sid, _KIND_TITLES.get(kind))
     )
 
     return {

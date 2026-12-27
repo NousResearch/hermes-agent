@@ -442,6 +442,8 @@ def build_catalog_listing_with_form(
     if not groups and not unavailable:
         return None, "none"
 
+    # A budget retry can reuse each server block until this listing is complete.
+    @functools.cache
     def render_group(label: str, mode: str) -> str:
         """Render one server's block. mode: 'full' | 'names' | 'summary'."""
         tools = sorted(groups[label])

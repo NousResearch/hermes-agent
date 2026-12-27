@@ -225,3 +225,5 @@ def reset_for_tests() -> None:
     _launch_consent.clear()
     _skip_logged.clear()
     consent._process_accept = False
+    from agent import shell_hook_warm
+    shell_hook_warm.shutdown()

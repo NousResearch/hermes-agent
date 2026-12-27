@@ -79,9 +79,18 @@ def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable
     try:
         if IS_WINDOWS:
             argv = _windows_script_argv(argv)
+        env = build_subprocess_env(scrub_secrets=is_multiplex_active())
+        # A Python hook runs in a warm worker when it can: same input, output and exit code, without the
+        # ~50 ms interpreter start per firing (agent.shell_hook_warm); None = start it here as before.
+        # A background hook (on_spawn, output_limit) needs its own live process, and a fail_closed gate must not
+        # depend on its script keeping the opt-in promise.
+        if on_spawn is None and output_limit is None and not spec.fail_closed:
+            from agent import shell_hook_warm
+            if (warm := shell_hook_warm.run(argv, stdin_json, spec.timeout, env, popen_kwargs)) is not None:
+                return warm
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding='utf-8', errors='replace', shell=False,
-                                env=build_subprocess_env(scrub_secrets=is_multiplex_active()), **popen_kwargs)
+                                env=env, **popen_kwargs)
     except Exception as exc:  # health: allow BLE001 -- every Popen failure becomes the run's error result
         for cls, msg in _POPEN_ERRORS:
             if isinstance(exc, cls):

@@ -396,45 +396,34 @@ describe('writeClipboardText', () => {
 })
 
 // A Wayland helper stuck waiting on compositor focus never exits. Stand it in with a real
-// `sleep` child so the deadline is proven against an actual process, not a mock promise.
-describe.skipIf(process.platform === 'win32')('clipboard helpers that never exit', () => {
+// `sleep` child so the time limit is proven against an actual process, not a mock promise. The
+// next helper works: a stuck one must not use up its turn.
+describe.skipIf(process.platform === 'win32')('a clipboard helper that never exits', () => {
   const wayland = { WAYLAND_DISPLAY: 'wayland-1' } as NodeJS.ProcessEnv
 
-  it('readClipboardText gives up on the whole chain within the budget', async () => {
+  it('readClipboardText moves on to the next helper', async () => {
     const execFileAsync = promisify(execFile)
-    const pids: string[] = []
 
-    const run = ((_cmd: string, _args: string[], opts: object) => {
-      const pending = execFileAsync('sleep', ['30'], opts)
-      pids.push(String(pending.child.pid))
+    const run = ((cmd: string, _args: string[], opts: object) =>
+      cmd === 'wl-paste' ? execFileAsync('sleep', ['30'], opts) : execFileAsync('echo', ['from xclip'], opts)) as unknown as typeof execFileAsync
 
-      return pending
-    }) as unknown as typeof execFileAsync
-
-    const t0 = Date.now()
-
-    await expect(readClipboardText('linux', run, wayland, 300)).resolves.toBeNull()
-    expect(Date.now() - t0).toBeLessThan(2000)
-    expect(pids).toHaveLength(1)
+    await expect(readClipboardText('linux', run, wayland, 300)).resolves.toBe('from xclip\n')
   })
 
-  it('writeClipboardText reports failure and kills the stuck helper', async () => {
+  it('writeClipboardText kills it and moves on to the next helper', async () => {
     const children: ReturnType<typeof spawn>[] = []
 
-    const start = ((_cmd: string, _args: string[], opts: object) => {
-      const child = spawn('sleep', ['30'], opts)
+    const start = ((cmd: string, _args: string[], opts: object) => {
+      const child = cmd === 'wl-copy' ? spawn('sleep', ['30'], opts) : spawn('cat', [], opts)
       children.push(child)
 
       return child
     }) as typeof spawn
 
-    const t0 = Date.now()
-
     // More than a pipe buffer, so the write is still pending when the helper is killed: its
     // EPIPE must stay inside the call (an unhandled one fails this run, and exits a live TUI).
-    await expect(writeClipboardText('x'.repeat(1_000_000), 'linux', start, wayland, 300)).resolves.toBe(false)
-    expect(Date.now() - t0).toBeLessThan(2000)
-    expect(children).toHaveLength(1)
+    await expect(writeClipboardText('x'.repeat(1_000_000), 'linux', start, wayland, 300)).resolves.toBe(true)
+    expect(children).toHaveLength(2)
     expect(children[0]!.killed).toBe(true)
   })
 })

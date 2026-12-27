@@ -184,6 +184,34 @@ def test_growing_session_drops_replayed_images_in_sticky_batches(tmp_path):
     assert rewrites <= -(-10 // 3)
 
 
+@pytest.mark.parametrize("names", [
+    ("budget-2025.csv", "budget-2026.csv"),
+    ("summary [final]", "release. Its notes.csv"),
+])
+def test_shared_documents_keep_their_names_beside_the_short_paths_on_replay(tmp_path, names):
+    from agent.image_replay import shorten_attachment_notes
+    from gateway.session_ingress_media import HOSTED_DOCUMENT_LINE, short_media_path
+
+    sources = [tmp_path / name for name in names]
+    for i, source in enumerate(sources):
+        source.write_bytes(f"total\n{i}".encode())
+    retained = [Path(ref["path"]) for ref in capture_native_media(sources)]
+    prompt = "Compare both reports." + "".join(f"{HOSTED_DOCUMENT_LINE}{path}\n" for path in retained)
+    live = {"role": "user", "content": prompt}
+    outgoing = live.copy()
+    rebuilt = _rebuilt_request(tmp_path, [live])[0]
+    shorten_attachment_notes([outgoing, rebuilt])
+
+    assert live["content"] == prompt
+    assert outgoing["content"].splitlines() == rebuilt["content"].splitlines()
+    lines = outgoing["content"].split(HOSTED_DOCUMENT_LINE)[1:]
+    assert len(lines) == len(names)
+    for line, source, path in zip(lines, sources, retained):
+        alias = short_media_path(path)
+        assert alias is not None and alias.read_bytes() == source.read_bytes()
+        assert str(alias) in line and source.name in line and str(path) not in line
+
+
 def test_short_attachment_names_are_usable_and_stable_after_replay(tmp_path):
     import copy
     import sys
@@ -202,7 +230,8 @@ def test_short_attachment_names_are_usable_and_stable_after_replay(tmp_path):
     rebuilt = _rebuilt_request(tmp_path, [live])[0]
     outgoing = copy.deepcopy(live)
     shorten_attachment_notes([outgoing, rebuilt])
-    assert outgoing["content"] == rebuilt["content"] and str(path) in str(live)
+    assert outgoing["content"] == rebuilt["content"]
+    assert str(path) in live["content"][0]["text"]
     hint = outgoing["content"][0]["text"].split("[Image attached at: ")[1].split("]")[0]
     alias = Path(hint)
     assert alias.is_absolute() and alias.read_bytes() == _PNG and alias.suffix == ".png"

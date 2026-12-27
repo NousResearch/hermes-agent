@@ -117,6 +117,9 @@ interface PreparedMsix {
   descriptorFile: string
 }
 
+/** apply() is called right after asking what is running. Later than this, other work can have started. */
+const WORK_ANSWER_HOLDS_MS = 2_000
+
 export class AppInstallerStrategy {
   readonly mechanism = 'app-installer' as const
   readonly canPrestage: boolean
@@ -301,6 +304,7 @@ export class AppInstallerStrategy {
   }
 
   async apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
+    const asked = performance.now()
     const feed = this.deps.feed
 
     if (this.preparing) {
@@ -393,14 +397,19 @@ export class AppInstallerStrategy {
             }
           }
 
-          // The download can take minutes, and work can start meanwhile. The backend still runs here.
-          const refusal = await runningWorkRefusal(this, opts?.confirmActiveWork === true)
+        }
 
-          if (refusal) {
-            this.prepared = downloaded
+        // A download can take minutes, also one that was already under way. The backend still runs here.
+        const refusal =
+          performance.now() - asked > WORK_ANSWER_HOLDS_MS
+            ? await runningWorkRefusal(this, opts?.confirmActiveWork === true)
+            : null
 
-            return refusal
-          }
+        if (refusal) {
+          this.prepared ??= downloaded
+          this.deps.emitUpdateProgress({ stage: 'activeWork', message: '', percent: null })
+
+          return refusal
         }
 
         this.deps.emitUpdateProgress({

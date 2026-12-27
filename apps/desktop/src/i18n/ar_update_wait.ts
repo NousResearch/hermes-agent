@@ -36,7 +36,7 @@ export const arUpdateWait = {
   kindProcess: 'أمر في الخلفية',
   kindApi: 'طلب API',
   kindDeferred: 'عمل متبقٍ من دور سابق',
-  kindMutation: 'تغيير في جلسة',
+  kindMutation: 'تغيير في محادثة',
   kindNotice: 'نتيجة وكيل فرعي بانتظار التسليم',
   kindBackgroundPrompt: 'طلب في الخلفية',
   kindSideQuestion: 'سؤال جانبي',

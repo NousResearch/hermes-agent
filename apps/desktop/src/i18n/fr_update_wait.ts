@@ -38,7 +38,7 @@ export const frUpdateWait: UpdateWaitCopy = {
   kindProcess: 'Commande en arrière-plan',
   kindApi: 'Requête API',
   kindDeferred: 'Travail restant d’un tour précédent',
-  kindMutation: 'Modification d’une session',
+  kindMutation: 'Modification d’un chat',
   kindNotice: 'Résultat d’un sous-agent à transmettre',
   kindBackgroundPrompt: 'Prompt en arrière-plan',
   kindSideQuestion: 'Question annexe',

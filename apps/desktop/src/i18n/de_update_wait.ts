@@ -38,7 +38,7 @@ export const deUpdateWait: UpdateWaitCopy = {
   kindProcess: 'Hintergrundbefehl',
   kindApi: 'API-Anfrage',
   kindDeferred: 'Arbeit aus einer früheren Antwort',
-  kindMutation: 'Änderung an einer Sitzung',
+  kindMutation: 'Änderung an einem Chat',
   kindNotice: 'Subagent-Ergebnis zur Zustellung',
   kindBackgroundPrompt: 'Hintergrund-Prompt',
   kindSideQuestion: 'Nebenfrage',

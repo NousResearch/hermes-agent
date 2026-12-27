@@ -37,7 +37,7 @@ export const ruUpdateWait = {
   kindProcess: 'Фоновая команда',
   kindApi: 'Запрос к API',
   kindDeferred: 'Работа, оставшаяся с прошлого хода',
-  kindMutation: 'Изменение сеанса',
+  kindMutation: 'Изменение чата',
   kindNotice: 'Результат субагента, ожидающий доставки',
   kindBackgroundPrompt: 'Фоновый запрос',
   kindSideQuestion: 'Побочный вопрос',

@@ -2,7 +2,7 @@
 // relaunch registration (marker + detached waiter) completes BEFORE the OS
 // hand-off. Teardown finishes before the descriptor opens.
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AppInstallerStrategy, parseCheckOutput } from './app-installer'
 import type { AppInstallerStrategyDeps } from './app-installer'
@@ -541,6 +541,14 @@ it('falls back to the already-staged MSIX when offline during apply and serializ
 
 describe('work that starts while the update downloads', () => {
   const chat = { kind: 'chat', title: 'Long report' }
+  let now = 0
+
+  beforeEach(() => {
+    now = 1_000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+  })
+
+  afterEach(() => void vi.restoreAllMocks())
 
   const asks = (calls: string[], work: readonly unknown[]) => async () => {
     calls.push('ask')
@@ -548,16 +556,22 @@ describe('work that starts while the update downloads', () => {
     return work
   }
 
-  it('stops the install before anything is torn down, and the confirmed one does not download again', async () => {
-    const { deps, calls } = makeDeps({
-      stagePackage: async () => {
-        calls.push('stage')
+  const downloading = (calls: string[]) => async () => {
+    calls.push('stage')
+    await Promise.resolve()
+    now += 60_000
 
-        return { stagedFullName: 'Hermes_2', version: '2.0.0.0' }
-      }
-    })
+    return { stagedFullName: 'Hermes_2', version: '2.0.0.0' }
+  }
 
-    const strategy = new AppInstallerStrategy({ ...deps, activeWork: asks(calls, [chat]) })
+  it.each([
+    ['this press started', async () => null],
+    ['was already under way', (strategy: AppInstallerStrategy) => strategy.prepare()]
+  ])('stops the install before anything is torn down, and the confirmed one does not download again: a download %s', async (_case, begin) => {
+    const stages: string[] = []
+    const { deps, calls } = makeDeps({ emitUpdateProgress: event => void stages.push(event.stage) })
+    const strategy = new AppInstallerStrategy({ ...deps, activeWork: asks(calls, [chat]), stagePackage: downloading(calls) })
+    const background = begin(strategy)
 
     await expect(strategy.apply()).resolves.toEqual({
       ok: false,
@@ -565,7 +579,10 @@ describe('work that starts while the update downloads', () => {
       error: 'active-work',
       activeWork: [chat]
     })
+    await background
     expect(calls).toEqual(['prepare', 'stage', 'ask'])
+    // Every window followed the download; this one takes them all back.
+    expect(stages.at(-1)).toBe('activeWork')
 
     calls.length = 0
     await expect(strategy.apply({ confirmActiveWork: true })).resolves.toMatchObject({ handedOff: true })
@@ -578,7 +595,10 @@ describe('work that starts while the update downloads', () => {
       feed: {
         url: 'https://updates.example/hermes-desktop/channel-builds/abc/win32/update.appinstaller',
         version: '2.0.0.0',
-        verifyPrepared: async () => void calls.push('verify')
+        verifyPrepared: async () => {
+          calls.push('verify')
+          now += 60_000
+        }
       }
     })
 
@@ -588,14 +608,19 @@ describe('work that starts while the update downloads', () => {
     expect(calls).toEqual(['prepare', 'verify', 'ask'])
   })
 
-  it('does not stop it when nothing runs, and is not asked about once the user confirmed', async () => {
+  it('does not stop it when nothing runs, and is not asked about when no time passed or the user confirmed', async () => {
     const idle = makeDeps()
-    await expect(new AppInstallerStrategy({ ...idle.deps, activeWork: asks(idle.calls, []) }).apply()).resolves.toMatchObject({ handedOff: true })
-    expect(idle.calls).toEqual(['prepare', 'ask', 'relaunch-marker', 'teardown', 'open', 'quit'])
+    const slow = { ...idle.deps, activeWork: asks(idle.calls, []), stagePackage: downloading(idle.calls) }
+    await expect(new AppInstallerStrategy(slow).apply()).resolves.toMatchObject({ handedOff: true })
+    expect(idle.calls).toEqual(['prepare', 'stage', 'ask', 'relaunch-marker', 'teardown', 'quit'])
+
+    const quick = makeDeps()
+    await expect(new AppInstallerStrategy({ ...quick.deps, activeWork: asks(quick.calls, [chat]) }).apply()).resolves.toMatchObject({ handedOff: true })
+    expect(quick.calls).not.toContain('ask')
 
     const confirmed = makeDeps()
-    const strategy = new AppInstallerStrategy({ ...confirmed.deps, activeWork: asks(confirmed.calls, [chat]) })
-    await expect(strategy.apply({ confirmActiveWork: true })).resolves.toMatchObject({ handedOff: true })
+    const sure = { ...confirmed.deps, activeWork: asks(confirmed.calls, [chat]), stagePackage: downloading(confirmed.calls) }
+    await expect(new AppInstallerStrategy(sure).apply({ confirmActiveWork: true })).resolves.toMatchObject({ handedOff: true })
     expect(confirmed.calls).not.toContain('ask')
   })
 })

@@ -29,7 +29,7 @@ export const zhUpdateWait = {
   kindProcess: '后台命令',
   kindApi: 'API 请求',
   kindDeferred: '上一轮遗留的任务',
-  kindMutation: '会话更改',
+  kindMutation: '对话更改',
   kindNotice: '待送达的子代理结果',
   kindBackgroundPrompt: '后台提示',
   kindSideQuestion: '附带提问',

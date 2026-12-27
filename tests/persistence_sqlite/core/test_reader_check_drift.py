@@ -89,6 +89,41 @@ def test_a_store_that_starts_lagging_after_a_clean_check_is_refused_until_caught
     _ready(path)
 
 
+def test_a_lagging_store_restored_into_a_checked_file_is_refused():
+    path, other = _store("alpha"), _lagging("beta")
+    _ready(path)
+    inode = path.stat().st_ino
+    with closing(sqlite3.connect(other)) as source, closing(sqlite3.connect(path)) as target:
+        source.backup(target)
+    assert path.stat().st_ino == inode
+    with pytest.raises(DeclarativeDrift):
+        _ready(path)
+
+
+def test_a_lagging_file_swapped_in_right_after_the_open_is_refused_next_time(monkeypatch):
+    from persistence.sqlite import _holder
+
+    path, other = _store("alpha"), _lagging("beta")
+    with closing(sqlite3.connect(path)) as conn:
+        version = conn.execute("PRAGMA schema_version").fetchone()[0]
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    with closing(sqlite3.connect(other)) as conn:
+        conn.execute(f"PRAGMA schema_version = {version}")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    real = _holder.apply_database_pragmas
+
+    def swap(conn, **kwargs):
+        real(conn, **kwargs)
+        if other.exists():
+            conn.execute("PRAGMA schema_version").fetchone()
+            other.replace(path)
+
+    monkeypatch.setattr(_holder, "apply_database_pragmas", swap)
+    _ready(path)  # still the complete store this connection opened
+    with pytest.raises(DeclarativeDrift):
+        _ready(path)
+
+
 def test_a_lagging_file_put_in_place_of_a_checked_store_is_refused():
     path, other = _store("alpha"), _lagging("beta")
     _ready(path)

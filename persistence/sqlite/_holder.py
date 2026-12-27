@@ -556,10 +556,12 @@ class StoreHolder:
         leaked tracked connection cannot block the forensic backup the writable heal takes next."""
         for attempt in range(_READ_ONLY_IOERR_RETRY_ATTEMPTS + 1):
             try:
+                # Before the open: a file replaced after it must not be taken for the one checked here.
+                identity = _stat_db_file_identity(self.db_path) if self._check_drift else None
                 self._conn = conn = self._connect_read_only(timeout=self._read_busy_timeout_s)
                 try:
                     apply_database_pragmas(conn, db_label="state.db")
-                    if self._check_drift and (drift := self._schema_drift(conn)):
+                    if self._check_drift and (drift := self._schema_drift(conn, identity)):
                         raise DeclarativeDrift(drift)
                     cursor = conn.cursor()
                     self._fts_enabled = _fts_table_probe(self, cursor, "messages_fts") is True
@@ -584,9 +586,10 @@ class StoreHolder:
                     raise
                 time.sleep(_READ_ONLY_IOERR_RETRY_BACKOFF_S)
 
-    def _schema_drift(self, conn: sqlite3.Connection) -> Optional[str]:
-        """``declared_schema_drift``, skipped while this file's schema is the one last found complete."""
-        identity = _stat_db_file_identity(self.db_path)
+    def _schema_drift(self, conn: sqlite3.Connection, identity: Optional[tuple[int, int]]) -> Optional[str]:
+        """``declared_schema_drift``, skipped while this file's schema is the one last found complete.
+        *identity*: the file's, read before *conn* opened it. A restore into the same file is seen too:
+        SQLite's backup raises ``schema_version`` (only a version set by hand could hide it)."""
         if identity is None:
             return declared_schema_drift(conn, self.db_path.parent)
         # Read before the check, so a schema change during it is checked again on the next open.

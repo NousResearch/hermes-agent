@@ -114,7 +114,7 @@ def message_fingerprint(value: Any, pins: list | None = None) -> Any:
     return tuple(out)
 
 
-def lookup_message_tokens(key: Any) -> tuple[list, int, int] | None:
+def lookup_message_tokens(key: Any) -> tuple[MemoPins, int, int] | None:
     """Return the entry for ``key`` (or None), marking it most recently used.
 
     The stamp and reorder share eviction's lock: a hit landing between the evictor's idle check of the
@@ -128,7 +128,7 @@ def lookup_message_tokens(key: Any) -> tuple[list, int, int] | None:
     return entry
 
 
-def _entry_bytes(entry: tuple[list, int, int]) -> int:
+def _entry_bytes(entry: tuple[MemoPins, int, int]) -> int:
     pins = entry[0]
     return sum(map(sys.getsizeof, pins)) + _LEAF_OVERHEAD_BYTES * len(pins)
 
@@ -328,3 +328,37 @@ def identity_token_weights(scope: Any, messages: list, image_cost: int) -> list:
                     _MSG_TOKENS_CACHE.move_to_end(entry[4])
                 weights[i] = entry[2] + entry[3] * image_cost
     return weights
+
+
+def cached_estimate(scope: Any, msg: Any, image_cost: int, compute: Any, strip: Any) -> int:
+    """Memoized text+image estimate for one row; ``compute()`` prices a miss.
+
+    Persistence-only fields never reach the estimate, so they stay out of the
+    key: stamping them neither costs a walk nor misses the memo. Pins are
+    collected only on a miss -- the hit path is the per-request walk. On a
+    fingerprint hit, index the identity snapshot only when every long string
+    value is already pinned by the fingerprint entry (the cloned-history
+    shape): indexing a fresh copy of a rebuilt system prompt would pin it
+    outside the memo's byte budget, one per request. Strings admitted on
+    insertion are always indexed; refused (over-budget) rows stay unmemoized.
+    """
+    try:
+        stripped = strip(msg) if type(msg) is dict else msg
+        identity = lookup_identity_tokens(scope, stripped)
+        if identity is not None:
+            return identity[0] + identity[1] * image_cost
+        key = (scope, message_fingerprint(stripped))
+        cached = lookup_message_tokens(key)
+    except Exception:  # health: allow BLE001 -- deliberate boundary: any memo/key failure recomputes uncached; an estimate must never fail the request
+        text, images = compute()
+        return text + images * image_cost
+    if cached is not None:
+        remember_identity_tokens(scope, stripped, cached[1], cached[2], key, pins=cached[0])
+        return cached[1] + cached[2] * image_cost
+    text, images = compute()
+    pins = MemoPins()
+    message_fingerprint(stripped, pins)
+    remember_message_tokens(key, (pins, text, images))
+    if lookup_message_tokens(key) is not None:
+        remember_identity_tokens(scope, stripped, text, images, key)
+    return text + images * image_cost

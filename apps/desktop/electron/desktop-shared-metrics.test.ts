@@ -23,7 +23,8 @@ vi.mock('electron', () => ({
   ipcMain: {
     handle: (channel: string, fn: (...args: unknown[]) => unknown) => {
       handlers.set(channel, fn)
-    }
+    },
+    on: () => undefined
   }
 }))
 
@@ -36,7 +37,7 @@ afterAll(() => fs.rmSync(userData, { recursive: true, force: true }))
 const strategy = (mechanism: string) => ({ mechanism, apply: async () => ({ ok: true, handedOff: false }) }) as never
 
 test('a packaged apply is reported once through the renderer IPC; a checkout hand-off never is', async () => {
-  const metrics = registerDesktopSharedMetrics()
+  const metrics = registerDesktopSharedMetrics(() => undefined)
 
   await metrics.trackUpdateApply(null, strategy('checkout'))
   expect(handlers.get('hermes:updates:metric:take')!({})).toBeNull()

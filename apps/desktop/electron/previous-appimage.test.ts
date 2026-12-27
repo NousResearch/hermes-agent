@@ -1,0 +1,246 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { adoptUpdaterBackup } from './bundle-launch-handoff'
+import { defaultReplaceAppImageFile } from './linux-appimage-guard'
+import {
+  dropPreviousAppImage,
+  loadPreviousAppImage,
+  mayDiscardAppImage,
+  previousAppImage,
+  recordPreviousAppImage
+} from './previous-appimage'
+import { APPIMAGE_ROLLBACK_BACKUP_ENV } from './relaunch-target'
+
+let dir: string
+const at = (...names: string[]) => path.join(dir, ...names)
+const read = (file: string) => fs.readFileSync(file, 'utf8')
+
+const images = () =>
+  Object.fromEntries(
+    fs
+      .readdirSync(dir)
+      .filter(name => name.includes('.AppImage'))
+      .map(name => [name, read(at(name))])
+  )
+
+function put(name: string, content: string): string {
+  fs.mkdirSync(path.dirname(at(name)), { recursive: true })
+  fs.writeFileSync(at(name), content, { mode: 0o755 })
+
+  return at(name)
+}
+
+/** `build` starts from a downloaded file and takes over from the installed one. */
+function upgradeFromDownload(build: string, download: string, installed: string): string {
+  const swap = defaultReplaceAppImageFile(download, installed, !mayDiscardAppImage(dir, installed))
+  recordPreviousAppImage(dir, build, swap.previous ?? null)
+
+  return swap.activeAppImage
+}
+
+/** The in-app updater replaces `current` with `build`, which passes its launch guards. */
+function updateInApp(build: string, current: string, running = current): void {
+  const backup = `.${path.basename(current)}.hermes-rollback-12345678-1234-1234-1234-123456789abc`
+  fs.renameSync(current, at(backup))
+  fs.writeFileSync(running, build)
+  const mount = at('.mount_HermesNew')
+
+  adoptUpdaterBackup(dir, build, path.join(mount, 'hermes'), {
+    APPDIR: mount,
+    APPIMAGE: running,
+    [APPIMAGE_ROLLBACK_BACKUP_ENV]: backup
+  })
+}
+
+/** A window of `build` connects. */
+function connects(build: string): void {
+  loadPreviousAppImage(dir, build)
+  dropPreviousAppImage(() => undefined)
+}
+
+describe.skipIf(process.platform === 'win32')('the AppImage an update replaced', () => {
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-previous-'))
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    loadPreviousAppImage(dir, null)
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it.each([
+    ['replaced in place', 'Hermes.AppImage', 'Hermes-previous.AppImage', 'Hermes.AppImage'],
+    ['superseded by a versioned file', 'H-0.24.0.AppImage', 'H-0.24.0-previous.AppImage', 'H-0.25.0.AppImage']
+  ])('stays until the downloaded version connects: %s', (_case, installed, kept, active) => {
+    upgradeFromDownload('new', put('H-0.25.0.AppImage', 'new'), put(installed, 'old'))
+    expect(images()).toEqual({ [kept]: 'old', [active]: 'new' })
+
+    // A first start that never got that far, then one that did.
+    loadPreviousAppImage(dir, 'new')
+    expect(previousAppImage()).toBe(at(kept))
+    connects('new')
+
+    expect(images()).toEqual({ [active]: 'new' })
+    expect(previousAppImage()).toBeNull()
+  })
+
+  it('stays until a version from the in-app updater connects', () => {
+    updateInApp('new', put('Hermes.AppImage', 'old'))
+    expect(images()).toEqual({ 'Hermes-previous.AppImage': 'old', 'Hermes.AppImage': 'new' })
+
+    connects('new')
+    expect(images()).toEqual({ 'Hermes.AppImage': 'new' })
+  })
+
+  it('is only removed by the build that replaced it', () => {
+    upgradeFromDownload('new', put('H-0.25.0.AppImage', 'new'), put('Hermes.AppImage', 'old'))
+
+    connects('old')
+    expect(images()).toEqual({ 'Hermes-previous.AppImage': 'old', 'Hermes.AppImage': 'new' })
+  })
+
+  it.each([
+    ['downloaded', () => void upgradeFromDownload('third', put('H-0.26.0.AppImage', 'third'), at('Hermes.AppImage'))],
+    ['in-app', () => updateInApp('third', at('Hermes.AppImage'))]
+  ])('is still the version that last worked after a second one fails too: %s', (_case, update) => {
+    upgradeFromDownload('broken', put('H-0.25.0.AppImage', 'broken'), put('Hermes.AppImage', 'works'))
+    update()
+    expect(images()).toEqual({ 'Hermes-previous.AppImage': 'works', 'Hermes.AppImage': 'third' })
+
+    connects('third')
+    expect(images()).toEqual({ 'Hermes.AppImage': 'third' })
+  })
+
+  it('survives going back to it and updating from there', () => {
+    upgradeFromDownload('broken', put('H-0.25.0.AppImage', 'broken'), put('Hermes.AppImage', 'works'))
+    connects('works')
+    updateInApp('fixed', at('Hermes-previous.AppImage'))
+    upgradeFromDownload('fixed', at('Hermes-previous.AppImage'), at('Hermes.AppImage'))
+    expect(images()).toEqual({ 'Hermes-previous-2.AppImage': 'works', 'Hermes.AppImage': 'fixed' })
+
+    connects('fixed')
+    expect(images()).toEqual({ 'Hermes.AppImage': 'fixed' })
+  })
+
+  it('survives a download replacing the kept file itself', () => {
+    // Opened from there, the old version can be the one Hermes finds installed.
+    upgradeFromDownload('broken', put('H-0.25.0.AppImage', 'broken'), put('Hermes.AppImage', 'works'))
+    upgradeFromDownload('fixed', put('H-0.26.0.AppImage', 'fixed'), at('Hermes-previous.AppImage'))
+    expect(images()).toMatchObject({ 'Hermes-previous-2.AppImage': 'works', 'Hermes-previous.AppImage': 'fixed' })
+
+    connects('fixed')
+    expect(Object.values(images())).not.toContain('works')
+  })
+
+  it('never goes back to the path it was updated from', () => {
+    updateInApp('new', put('H-0.24.0-previous.AppImage', 'old'), at('H-0.25.0.AppImage'))
+    expect(images()).toEqual({ 'H-0.24.0-previous-2.AppImage': 'old', 'H-0.25.0.AppImage': 'new' })
+  })
+
+  it("leaves someone's own file with that name alone", () => {
+    put('Hermes-previous.AppImage', 'mine')
+    upgradeFromDownload('new', put('H-0.25.0.AppImage', 'new'), put('Hermes.AppImage', 'old'))
+    expect(images()).toEqual({
+      'Hermes-previous.AppImage': 'mine',
+      'Hermes-previous-2.AppImage': 'old',
+      'Hermes.AppImage': 'new'
+    })
+
+    connects('new')
+    expect(images()).toEqual({ 'Hermes-previous.AppImage': 'mine', 'Hermes.AppImage': 'new' })
+  })
+
+  it.each(['before Hermes starts', 'while Hermes starts'])('leaves a file put at its path alone: %s', when => {
+    upgradeFromDownload('new', put('H-0.25.0.AppImage', 'new'), put('Hermes.AppImage', 'old'))
+
+    const swapFiles = () => {
+      fs.renameSync(at('Hermes-previous.AppImage'), at('saved'))
+      put('Hermes-previous.AppImage', 'mine')
+    }
+
+    if (when === 'before Hermes starts') {
+      swapFiles()
+    }
+
+    loadPreviousAppImage(dir, 'new')
+
+    if (when === 'while Hermes starts') {
+      swapFiles()
+    }
+
+    dropPreviousAppImage(() => undefined)
+    expect(images()).toEqual({ 'Hermes-previous.AppImage': 'mine', 'Hermes.AppImage': 'new' })
+  })
+
+  it('leaves the installed file alone and nothing behind when the swap fails', () => {
+    const installed = put('Hermes.AppImage', 'old')
+    const download = put('H-0.25.0.AppImage', 'new')
+    vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+    })
+
+    expect(() => defaultReplaceAppImageFile(download, installed)).toThrow('EACCES')
+    expect(images()).toEqual({ 'H-0.25.0.AppImage': 'new', 'Hermes.AppImage': 'old' })
+  })
+
+  it('is still known when only tidying up after the swap fails', () => {
+    const installed = put('Hermes.AppImage', 'old')
+    const download = put('H-0.25.0.AppImage', 'new')
+    const rename = fs.renameSync
+    const rm = fs.rmSync
+    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (from === download) {
+        throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' })
+      }
+
+      rename(from, to)
+    })
+    vi.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+      if (file === download) {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+      }
+
+      rm(file, options)
+    })
+
+    expect(defaultReplaceAppImageFile(download, installed)).toEqual({
+      activeAppImage: installed,
+      replaced: true,
+      previous: at('Hermes-previous.AppImage')
+    })
+    expect(images()).toMatchObject({ 'Hermes-previous.AppImage': 'old', 'Hermes.AppImage': 'new' })
+  })
+
+  describe('when it cannot get a new name', () => {
+    beforeEach(() => {
+      const refuse = (code: string) => () => {
+        throw Object.assign(new Error(code), { code })
+      }
+
+      vi.spyOn(fs, 'linkSync').mockImplementation(refuse('EPERM'))
+      vi.spyOn(fs, 'copyFileSync').mockImplementation(refuse('ENOSPC'))
+      const rename = fs.renameSync
+      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) =>
+        path.basename(String(to)).includes('-previous') ? refuse('ENAMETOOLONG')() : rename(from, to)
+      )
+    })
+
+    it.each(['Hermes.AppImage', 'H-0.24.0.AppImage'])('stays where it is: %s', installed => {
+      expect(() => upgradeFromDownload('new', put('H-0.25.0.AppImage', 'new'), put(installed, 'old'))).toThrow()
+      expect(images()).toEqual({ [installed]: 'old', 'H-0.25.0.AppImage': 'new' })
+    })
+
+    it("keeps the updater's hidden one until the new version connects", () => {
+      updateInApp('new', put('Hermes.AppImage', 'old'))
+      expect(Object.values(images()).sort()).toEqual(['new', 'old'])
+
+      connects('new')
+      expect(images()).toEqual({ 'Hermes.AppImage': 'new' })
+    })
+  })
+})

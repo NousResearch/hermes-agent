@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runBundleLaunchGuards } from './bundle-launch-handoff'
 import type { InstallStamp } from './install-stamp'
 
-const BACKUP = '.Hermes.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abc'
+vi.mock('./updater/appimage-client', () => ({ relaunchUpdatedAppImage: vi.fn() }))
 
 const STAMP: InstallStamp = {
   schemaVersion: 1,
@@ -53,20 +53,22 @@ function installedPayload(build: string, version: string, appImagePath: string):
   )
 }
 
-/** The updater has put 0.25.0 at the installed 0.24.0's path and started it, as `doInstall` leaves things. */
-function updatedLaunch() {
+/** The updater has put 0.25.0 at the running 0.24.0's path and started it, as `doInstall` leaves things. */
+function updatedLaunch(running = 'Hermes.AppImage') {
+  const backup = `.${running}.hermes-rollback-12345678-1234-1234-1234-123456789abc`
   // Short and outside the profile: the stand-in AppImage is executed from here.
   const root = fs.realpathSync(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'appimage-update-')))
   roots.push(root)
-  const image = path.join(root, 'Apps', 'Hermes.AppImage')
-  const marker = path.join(root, 'Apps', `${BACKUP}.rollback-requested`)
+  const image = path.join(root, 'Apps', running)
+  const installed = path.join(root, 'Apps', 'Hermes.AppImage')
+  const marker = path.join(root, 'Apps', `${backup}.rollback-requested`)
   const resources = path.join(root, 'mount', 'resources')
   const store = path.join(root, 'data', 'hermes', 'bundles')
   const oldBuild = path.join(store, '0.24.0-old')
   const cliLink = path.join(root, 'home', '.local', 'bin', 'hermes')
   const extraction = path.join(root, 'extraction')
 
-  for (const dir of [path.dirname(image), path.dirname(cliLink), path.join(resources, 'agent-payload', 'bin')]) {
+  for (const dir of [path.join(root, 'user-data'), path.dirname(image), path.dirname(cliLink), path.join(resources, 'agent-payload', 'bin')]) {
     fs.mkdirSync(dir, { recursive: true })
   }
 
@@ -81,8 +83,8 @@ function updatedLaunch() {
     ].join('\n'),
     { mode: 0o755 }
   )
-  fs.writeFileSync(path.join(path.dirname(image), BACKUP), 'the 0.24.0 image')
-  installedPayload(oldBuild, '0.24.0', image)
+  fs.writeFileSync(path.join(path.dirname(image), backup), 'the 0.24.0 image')
+  installedPayload(oldBuild, '0.24.0', installed)
   fs.symlinkSync(path.join(oldBuild, 'agent-payload', 'bin', 'hermes'), cliLink)
 
   vi.stubEnv('HOME', path.join(root, 'home'))
@@ -91,7 +93,7 @@ function updatedLaunch() {
   vi.stubEnv('APPDIR', path.dirname(process.execPath))
   vi.stubEnv('APPIMAGE', image)
   vi.stubEnv('APPIMAGE_SILENT_INSTALL', 'true')
-  vi.stubEnv('HERMES_APPIMAGE_ROLLBACK_BACKUP', BACKUP)
+  vi.stubEnv('HERMES_APPIMAGE_ROLLBACK_BACKUP', backup)
 
   for (const name of ['CI', 'GITHUB_ACTIONS', 'HERMES_DESKTOP_SKIP_QUIT_CONFIRM', 'HERMES_DESKTOP_USER_DATA_DIR']) {
     vi.stubEnv(name, undefined)
@@ -166,7 +168,19 @@ describe.skipIf(process.platform !== 'linux')('the first launch after an in-app 
     // Checked once before the unpack and once on the unpacked copy.
     expect(pausedAtChecks).toEqual([true, true])
     expect(logged.find(({ line }) => line.includes('upgraded Linux AppImage'))?.paused).toBe(false)
-    expect(fs.readdirSync(path.dirname(image))).toEqual(['Hermes.AppImage'])
+    expect(fs.readdirSync(path.dirname(image)).sort()).toEqual(['Hermes-previous.AppImage', 'Hermes.AppImage'])
+  })
+
+  it('keeps the version it updated, not a broken one still installed beside it', async () => {
+    const { image, launch } = updatedLaunch('Hermes-previous.AppImage')
+    const apps = path.dirname(image)
+    fs.writeFileSync(path.join(apps, 'Hermes.AppImage'), 'the image that never opened')
+
+    const result = await launch()
+
+    expect(result.linuxGuardResult).toMatchObject({ action: 'relaunching', target: path.join(apps, 'Hermes.AppImage') })
+    expect(fs.readdirSync(apps).sort()).toEqual(['Hermes-previous-2.AppImage', 'Hermes.AppImage'])
+    expect(fs.readFileSync(path.join(apps, 'Hermes-previous-2.AppImage'), 'utf8')).toBe('the 0.24.0 image')
   })
 
   it('does not leave the updater flag for the processes Hermes starts later', async () => {

@@ -30,6 +30,7 @@ import {
 } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
 import { compareBundleVersions } from './mac-applications-guard'
+import { setAsideAppImage } from './previous-appimage'
 import {
   APPIMAGE_IN_APP_UPDATE_ENV,
   ownAppImage,
@@ -88,6 +89,14 @@ export type LinuxAppImageGuardResult =
       error?: string
     }
 
+export interface AppImageSwap {
+  activeAppImage: string
+  /** The new AppImage now sits at the old one's path. */
+  replaced: boolean
+  /** Where the replaced version still is, when it was kept. */
+  previous?: string | null
+}
+
 export interface LinuxAppImageGuardDeps {
   dialog: Pick<Dialog, 'showMessageBox'>
   appName: string
@@ -130,7 +139,11 @@ export interface LinuxAppImageGuardDeps {
   /** Relaunch the upgraded AppImage target after this process exits. */
   relaunchTarget?: (targetAppImage: string) => void
   /** Replace/clean up the old AppImage file on disk (overrideable in tests). */
-  replaceAppImageFile?: (runningAppImage: string, previousAppImage: string) => { activeAppImage: string; replaced: boolean }
+  replaceAppImageFile?: (runningAppImage: string, previousAppImage: string, keep: boolean) => AppImageSwap
+  /** True when the last version that worked is kept elsewhere, so this file can go. */
+  mayDiscardAppImage?: (file: string) => boolean
+  /** Remember the kept AppImage, so it is removed once this version's window has connected. */
+  recordPreviousAppImage?: (file: string | null) => void
   /** Clean up the idle superseded Stable payload copy (overrideable in tests). */
   pruneStalePayloads?: (bundlesRoot: string, currentBuildDir: string, supersededBuildKey: string | null) => Promise<void>
   /** Fail-closed D7b saved-state compatibility check; receives the staged payload root when available. */
@@ -159,15 +172,16 @@ function sameResolvedFile(a: string | null | undefined, b: string | null | undef
  * - A filename WITHOUT a SemVer triple (`Hermes.AppImage`) is the user's chosen stable
  *   path, so direct-download upgrade atomically replaces it with the new AppImage.
  * - A filename WITH a SemVer triple (`HermesBundled-0.24.0-linux-x86_64.AppImage`) is
- *   removed once the new AppImage's payload is verified, leaving the new versioned file.
+ *   set aside until the new version has connected, leaving the new versioned file.
  */
 export function isVersionedAppImageFilename(filePath: string): boolean {
   return /\d+\.\d+\.\d+/.test(path.basename(filePath))
 }
 
-function moveOrCopyFileAtomically(source: string, destination: string): void {
+function moveOrCopyFileAtomically(source: string, destination: string, onCommitted: () => void): void {
   try {
     fs.renameSync(source, destination)
+    onCommitted()
 
     return
   } catch (error) {
@@ -183,6 +197,7 @@ function moveOrCopyFileAtomically(source: string, destination: string): void {
     fs.copyFileSync(source, staged, fs.constants.COPYFILE_FICLONE)
     fs.chmodSync(staged, 0o755)
     fs.renameSync(staged, destination)
+    onCommitted()
   } finally {
     fs.rmSync(staging, { recursive: true, force: true })
   }
@@ -196,8 +211,9 @@ function moveOrCopyFileAtomically(source: string, destination: string): void {
  */
 export function defaultReplaceAppImageFile(
   runningAppImage: string,
-  previousAppImage: string
-): { activeAppImage: string; replaced: boolean } {
+  previousAppImage: string,
+  keep = true
+): AppImageSwap {
   if (sameResolvedFile(runningAppImage, previousAppImage)) {
     return { activeAppImage: runningAppImage, replaced: false }
   }
@@ -206,16 +222,35 @@ export function defaultReplaceAppImageFile(
     return { activeAppImage: runningAppImage, replaced: false }
   }
 
-  if (!isVersionedAppImageFilename(previousAppImage)) {
-    moveOrCopyFileAtomically(runningAppImage, previousAppImage)
+  if (isVersionedAppImageFilename(previousAppImage)) {
+    const previous = keep ? setAsideAppImage(previousAppImage) : null
 
-    return { activeAppImage: previousAppImage, replaced: true }
+    if (!keep) {
+      fs.rmSync(previousAppImage, { force: true })
+    }
+
+    return { activeAppImage: runningAppImage, replaced: false, previous }
   }
 
-  // Versioned older AppImage: remove it so the user isn't left with duplicate versioned files.
-  fs.rmSync(previousAppImage, { force: true })
+  const previous = keep ? setAsideAppImage(previousAppImage, { leave: true }) : null
+  let committed = false
 
-  return { activeAppImage: runningAppImage, replaced: false }
+  try {
+    moveOrCopyFileAtomically(runningAppImage, previousAppImage, () => {
+      committed = true
+    })
+  } catch (error) {
+    // Once the new version is in place, all that can fail is removing the download.
+    if (!committed) {
+      if (previous) {
+        fs.rmSync(previous, { force: true })
+      }
+
+      throw error
+    }
+  }
+
+  return { activeAppImage: previousAppImage, replaced: true, previous }
 }
 
 function readSymlinkTargetOrNull(linkPath: string): string | null {
@@ -497,17 +532,17 @@ async function swapPreviousAppImage(
   runningAppImage: string,
   existingAppImagePath: string | null,
   runningVersion: string
-): Promise<{ activeAppImage: string; replacedInPlace: boolean }> {
+): Promise<{ activeAppImage: string; replacedInPlace: boolean; previous: string | null }> {
   if (!existingAppImagePath || sameResolvedFile(existingAppImagePath, runningAppImage)) {
-    return { activeAppImage: runningAppImage, replacedInPlace: false }
+    return { activeAppImage: runningAppImage, replacedInPlace: false, previous: null }
   }
 
   const replaceFn = deps.replaceAppImageFile ?? defaultReplaceAppImageFile
 
   try {
-    const result = replaceFn(runningAppImage, existingAppImagePath)
+    const result = replaceFn(runningAppImage, existingAppImagePath, !deps.mayDiscardAppImage?.(existingAppImagePath))
 
-    return { activeAppImage: result.activeAppImage, replacedInPlace: result.replaced }
+    return { activeAppImage: result.activeAppImage, replacedInPlace: result.replaced, previous: result.previous ?? null }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
 
@@ -525,7 +560,7 @@ async function swapPreviousAppImage(
       noLink: true
     })
 
-    return { activeAppImage: runningAppImage, replacedInPlace: false }
+    return { activeAppImage: runningAppImage, replacedInPlace: false, previous: null }
   }
 }
 
@@ -893,9 +928,11 @@ async function performLinuxUpgrade(
   }
 
   // Nobody agreed to touch a file that turned up since; the updater's swap is done.
-  const { activeAppImage, replacedInPlace } = inAppUpdate
-    ? { activeAppImage: runningAppImage, replacedInPlace: false }
+  const { activeAppImage, replacedInPlace, previous } = inAppUpdate
+    ? { activeAppImage: runningAppImage, replacedInPlace: false, previous: null }
     : await swapPreviousAppImage(deps, runningAppImage, existing.appImagePath, runningVersion)
+
+  deps.recordPreviousAppImage?.(previous)
 
   if (prepared) {
     const finalizeFailure = await finalizeLinuxUpgradeAfterSwap(deps, {

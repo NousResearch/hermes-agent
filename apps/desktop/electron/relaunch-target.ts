@@ -2,6 +2,8 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { setAsideAppImage } from './previous-appimage'
+
 // AppImage is Linux-only; POSIX semantics keep the answer identical on every test host.
 const posix = path.posix
 
@@ -228,6 +230,11 @@ function unlinkRegularFile(filePath: string): boolean {
   }
 }
 
+/** The path a backup's file had; the backup's name holds it. */
+function originalAppImage(backup: string): string {
+  return posix.join(posix.dirname(backup), posix.basename(backup).replace(ROLLBACK_BACKUP_RE, '$1'))
+}
+
 function resolvePendingAppImageRollback(
   execPath: string,
   env: NodeJS.ProcessEnv,
@@ -254,7 +261,7 @@ function resolvePendingAppImageRollback(
 /**
  * The rollback an update still owes while its new image restarts itself before the launch guards
  * finish (--no-sandbox, the GPU ladders). The first supervisor sees that restart as a clean exit and
- * stops watching, so the restarted process needs its own. The backup's name holds the original file's.
+ * stops watching, so the restarted process needs its own.
  */
 export function pendingAppImageRollback(
   execPath: string = process.execPath,
@@ -267,8 +274,7 @@ export function pendingAppImageRollback(
     return undefined
   }
 
-  const original = posix.basename(backup).replace(ROLLBACK_BACKUP_RE, '$1')
-  const current = posix.join(posix.dirname(backup), original)
+  const current = originalAppImage(backup)
 
   return posix.resolve(running) === current ? { backup, current } : { backup, current, removeOnRestore: running }
 }
@@ -454,14 +460,16 @@ export function pausePendingAppImageRollbackTimeout(
 }
 
 /**
- * Remove the rollback backup named by `APPIMAGE_ROLLBACK_BACKUP_ENV` (and any regular sibling
- * `.rollback-requested` marker) next to this running AppImage and clear the env var. Validates the
- * basename and rejects symlinks/directories so untrusted env values cannot unlink unrelated files.
+ * The start-up checks passed, so the launch supervisor stands down: it stops once the backup named by
+ * `APPIMAGE_ROLLBACK_BACKUP_ENV` is gone. Unless it `mayDiscard` the backup, that gets a visible name
+ * instead of being removed. Null when no update is pending. Validates the basename and rejects
+ * symlinks/directories so untrusted env values cannot touch unrelated files.
  */
-export function cleanupPendingAppImageRollback(
+export function releasePendingAppImageRollback(
+  mayDiscard: (backup: string) => boolean,
   execPath: string = process.execPath,
   env: NodeJS.ProcessEnv = process.env
-): boolean {
+): { previous: string | null } | null {
   const name = env[APPIMAGE_ROLLBACK_BACKUP_ENV]
 
   if (APPIMAGE_ROLLBACK_BACKUP_ENV in env) {
@@ -471,19 +479,31 @@ export function cleanupPendingAppImageRollback(
   const candidate = resolvePendingAppImageRollback(execPath, env, name)
 
   if (!candidate) {
-    return false
+    return null
   }
 
   const backupStat = lstatOrUndefined(candidate)
 
   if (backupStat && !backupStat.isFile()) {
-    return false
+    return null
   }
 
-  const removed = backupStat ? unlinkRegularFile(candidate) : false
+  let previous: string | null = null
+
+  if (backupStat && mayDiscard(candidate)) {
+    unlinkRegularFile(candidate)
+  } else if (backupStat) {
+    try {
+      previous = setAsideAppImage(candidate, { original: originalAppImage(candidate) })
+    } catch {
+      // Still a way back under its hidden name; the supervisor stands down when its time is up.
+      previous = candidate
+    }
+  }
+
   unlinkRegularFile(rollbackRequestedMarkerPath(candidate))
 
-  return removed
+  return backupStat ? { previous } : null
 }
 
 /**

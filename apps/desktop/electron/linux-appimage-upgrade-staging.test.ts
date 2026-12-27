@@ -493,7 +493,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
     })
 
     try {
-      // Attempt 1: deletes old versioned AppImage, then real gateway unit rewrite fails BEFORE marker activation!
+      // Attempt 1: sets the old versioned AppImage aside, then real gateway unit rewrite fails BEFORE marker activation!
       const prune1 = vi.fn()
       const attempt1 = await guardLinuxAppImageLaunch({
         dialog: { showMessageBox: vi.fn().mockResolvedValue({ response: 0 }) },

@@ -8,7 +8,8 @@ module started as ``sys.executable -m <module>`` that imports anything else firs
 
 Bootstrap first: in every production file that imports ``hermes_bootstrap``, and every internal
 module a production file starts with ``-m``, that import runs before any import outside the standard
-library: at module top, in a module-top ``try:`` or under ``if __name__ == "__main__":``.
+library: at module top, in a module-top ``try:`` or under ``if __name__ == "__main__":``. In a ``try:``
+with an ``except`` it comes first, since anything raising before it would skip it.
 ``if TYPE_CHECKING:`` blocks do not count. An exception needs an entry with its reason in one of
 the lists below, and an entry that is no longer needed fails the check too.
 
@@ -117,9 +118,15 @@ def _module_imports(body: list[ast.stmt], certain: bool = True) -> Iterator[tupl
         elif isinstance(node, ast.If) and _is_type_checking(node.test):
             yield from _module_imports(node.orelse, certain)
         else:
-            sure = certain and (isinstance(node, (ast.Try, ast.With, ast.ClassDef))
+            sure = certain and (isinstance(node, (ast.Try, ast.TryStar, ast.With, ast.ClassDef))
                                 or isinstance(node, ast.If) and _is_main_guard(node.test))
-            yield from _module_imports(getattr(node, "body", []), sure)
+            inner = getattr(node, "body", [])
+            imports = _module_imports(inner, sure)
+            if getattr(node, "handlers", ()):
+                # A handler may swallow what an earlier statement or import raised, so only a leading import surely runs.
+                leads = isinstance(inner[0], (ast.Import, ast.ImportFrom))
+                imports = ((line, name, ok and leads and i == 0) for i, (line, name, ok) in enumerate(imports))
+            yield from imports
             for branch in (*getattr(node, "handlers", ()), *getattr(node, "cases", ())):
                 yield from _module_imports(branch.body, False)
             for name in ("orelse", "finalbody"):
@@ -168,13 +175,17 @@ class _Tree:
         if tracked is None:
             tracked = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", "*.py"], capture_output=True,
                                      encoding="utf-8", check=True, stdin=subprocess.DEVNULL, timeout=60).stdout.split("\0")
-        self.files = {rel for rel in tracked if in_scope(rel)}
-        self.tops = {rel.split("/")[0].removesuffix(".py") for rel in self.files}
+        self.files: set[str] = set()
         self.asts: dict[str, ast.Module] = {}
-        for rel in sorted(self.files):
-            text = read_text(root / rel) if read_text else (root / rel).read_text(encoding="utf-8-sig")
-            if ("hermes_bootstrap" in text or '"-m"' in text or "'-m'" in text) and not text.startswith(_SHIM_MARK):
-                self.asts[rel] = self.parse(rel)
+        for rel in sorted({rel for rel in tracked if in_scope(rel)}):
+            try:
+                text = read_text(root / rel) if read_text else (root / rel).read_text(encoding="utf-8-sig")
+                if ("hermes_bootstrap" in text or '"-m"' in text or "'-m'" in text) and not text.startswith(_SHIM_MARK):
+                    self.asts[rel] = self.parse(rel)
+            except FileNotFoundError:  # deleted or renamed, not staged yet: the module is gone
+                continue
+            self.files.add(rel)
+        self.tops = {rel.split("/")[0].removesuffix(".py") for rel in self.files}
 
     def parse(self, rel: str) -> ast.Module:
         if rel in self.asts:

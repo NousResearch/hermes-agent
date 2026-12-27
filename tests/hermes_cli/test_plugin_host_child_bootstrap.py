@@ -7,10 +7,11 @@ A dependency imported before that killed every secondary profile's plugin host (
 """
 import json
 import subprocess
+from contextlib import suppress
 
 import pytest
 
-from hermes_cli.plugin_host_wire import PROTOCOL_VERSION, Channel, decode, encode
+from hermes_cli.plugin_host_wire import PROTOCOL_VERSION, Channel, PluginHostUnavailable, decode, encode
 from hermes_cli.plugin_validate import validate_plugin_dir
 from tests._fixtures import bare_entry
 from tests._fixtures.bare_entry import module_argv, run_module, sandbox_env
@@ -75,7 +76,8 @@ def test_hosted_plugin_imports_a_dependency_and_answers_a_call(tmp_path, host_en
             answer = channel.call("invoke", {"ref": commands["inert-read"], "args": encode(["answer: 42"]),
                                              "kwargs": encode({})}, timeout=60)
             assert decode(answer) == 42
-            channel.call("shutdown", {}, timeout=60)
+            with suppress(PluginHostUnavailable):  # the host may close the channel before its reply is out
+                channel.call("shutdown", {}, timeout=60)
             channel.close()  # as PluginHost does: the host exits once its stdin ends
             assert child.wait(timeout=60) == 0
         finally:

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from scripts import check_bootstrap_entries as guard
+from scripts.code_health.guard_runner import RepoIndex
 
 REPO = Path(__file__).resolve().parents[2]
 _SPAWN = 'import sys\nARGV = [sys.executable, "-P", "-m", "agent.child"]\n'
@@ -29,16 +30,17 @@ import yaml
 
 @pytest.fixture
 def judge(tmp_path, monkeypatch):
-    """Problems of a repo holding the given files, judged with empty exception lists."""
+    """Problems of a repo holding the given files, judged with empty exception lists; ``deleted`` ones are
+    still tracked but gone from disk."""
     for name in ("STDLIB_ONLY_ENTRIES", "CALLER_SUPPLIES_DEPS_ENTRIES", "BASELINE_DEFERRED_ENTRIES",
                  "LATE_BOOTSTRAP_FILES"):
         monkeypatch.setattr(guard, name, frozenset())
 
-    def run(files):
+    def run(files, deleted=(), **readers):
         for rel, text in files.items():
             (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
             (tmp_path / rel).write_text(text, encoding="utf-8")
-        return guard.problems(tmp_path, tracked=list(files))
+        return guard.problems(tmp_path, tracked=[*files, *deleted], **readers)
     return run
 
 
@@ -46,6 +48,8 @@ def judge(tmp_path, monkeypatch):
     _GOOD,
     "import os\nimport hermes_bootstrap\nimport yaml\n",
     'if __name__ == "__main__":\n    import hermes_bootstrap\nimport yaml\n',
+    "try:\n    import hermes_bootstrap\nexcept ModuleNotFoundError:\n    pass\nimport ruamel.yaml\n",
+    "try:\n    import os\n    import hermes_bootstrap\nfinally:\n    pass\nimport ruamel.yaml\n",
 ])
 def test_bootstrap_first_children_pass(judge, child):
     assert judge({"agent/child.py": child, "agent/parent.py": _SPAWN}) == []
@@ -58,6 +62,15 @@ def test_bootstrap_first_children_pass(judge, child):
     ("import os\ndef main():\n    import hermes_bootstrap\n", "not imported at module top"),
     ("import os\nif os.name == 'nt':\n    import hermes_bootstrap\n", "not imported at module top"),
     ('if __name__ != "__main__":\n    import hermes_bootstrap\nimport yaml\n', "`yaml` is imported before"),
+    # Whatever raises first in a try body with a handler skips the bootstrap: winreg does on Linux.
+    ("try:\n    import winreg\n    import hermes_bootstrap\nexcept ImportError:\n    pass\nimport ruamel.yaml\n",
+     "agent/child.py:6: `ruamel` is imported before"),
+    ("try:\n    import winreg, hermes_bootstrap\nexcept ImportError:\n    pass\nimport ruamel.yaml\n",
+     "agent/child.py:5: `ruamel` is imported before"),
+    ("try:\n    setup()\n    import hermes_bootstrap\nexcept* ImportError:\n    pass\nimport ruamel.yaml\n",
+     "agent/child.py:6: `ruamel` is imported before"),
+    ("try:\n    import ruamel.yaml\n    import hermes_bootstrap\nexcept ImportError:\n    pass\n",
+     "agent/child.py:2: `ruamel` is imported before"),
 ])
 def test_late_bootstrap_is_flagged_without_a_spawn_site(judge, child, reason):
     [problem] = judge({"agent/child.py": child})
@@ -87,6 +100,31 @@ def test_a_listed_module_passes_until_its_entry_is_stale(judge, monkeypatch):
                           ({"agent/child.py": _GOOD, "agent/parent.py": _SPAWN}, "bootstrap-first now")):
         [problem] = judge(files)
         assert "stale entry agent.child" in problem and reason in problem
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["standalone", "guard_runner"])
+def test_an_unstaged_deletion_counts_as_gone(judge, tmp_path, monkeypatch, shared):
+    index = RepoIndex(tmp_path)
+    readers = {"read_text": index.file_text_strict, "parse_ast": index.parse_ast_strict} if shared else {}
+    assert judge({"agent/other.py": "import json\n"}, deleted=["agent/child.py"], **readers) == []
+
+    [missing] = judge({"agent/parent.py": _SPAWN}, deleted=["agent/child.py"], **readers)
+    assert "agent/parent.py:2: starts `-m agent.child`" in missing
+
+    monkeypatch.setattr(guard, "STDLIB_ONLY_ENTRIES", frozenset({"agent.child"}))
+    [stale] = judge({"agent/parent.py": _SPAWN}, deleted=["agent/child.py"], **readers)
+    assert "stale entry agent.child: no such module" in stale
+
+
+@pytest.mark.parametrize("content, error", [
+    (b"import hermes_bootstrap\ndef (\n", SyntaxError), (b"# \xff\n", UnicodeDecodeError), (None, PermissionError)])
+def test_a_file_that_cannot_be_judged_still_fails(tmp_path, content, error):
+    def denied(path):
+        raise PermissionError(path)
+
+    (tmp_path / "child.py").write_bytes(content or b"")
+    with pytest.raises(error):
+        guard.problems(tmp_path, tracked=["child.py"], read_text=denied if content is None else None)
 
 
 def test_runs_without_dependencies_and_fails_on_a_bad_file(tmp_path):

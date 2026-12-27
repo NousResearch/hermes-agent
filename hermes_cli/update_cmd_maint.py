@@ -372,11 +372,10 @@ def _post_update_sqlite_runtime_status():
 def _print_verified_update_completion(message: str, *, webapp_failed: bool = False) -> bool:
     """Print a success completion only after probing the next Hermes runtime."""
     from hermes_cli.update_cmd import _post_update_sqlite_runtime_status
-    warning = "Webapp build failed. Run `hermes webapp` to rebuild it."
+    if webapp_failed:
+        print("⚠ Webapp build failed. The Webapp is unavailable; run `hermes webapp` to rebuild it.")
     if not message.startswith("✓"):
         _print_update_completion(message)
-        if webapp_failed:
-            print(f"  ⚠ {warning}")
         return False
     sqlite_runtime_ok, sqlite_info = _post_update_sqlite_runtime_status()
     if sqlite_info is None:
@@ -387,14 +386,12 @@ def _print_verified_update_completion(message: str, *, webapp_failed: bool = Fal
         if webapp_failed:
             # Windows Desktop looks for the literal "Update complete!".
             status = "Install incomplete." if message == "✓ Install complete!" else message.removeprefix("✓ ")
-            message = f"⚠ {status} {warning}"
+            message = f"⚠ {status}"
         _print_update_completion(message)
         return True
     print()
     for line in _sqlite_partial_completion_lines(sqlite_info.sqlite_version_string):
         print(line)
-    if webapp_failed:
-        print(f"  ⚠ {warning}")
     return False
 
 

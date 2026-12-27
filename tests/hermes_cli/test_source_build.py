@@ -545,7 +545,9 @@ def test_a_failed_webapp_rebuild_in_update_marks_the_served_bundle_out_of_date(t
     with pytest.raises(ProductBuildError, match="Webapp build") as failure:
         build_update_products(root, desktop=False)
     assert failure.value.webapp_failed
-    assert "⚠ Webapp build failed" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "⚠ Webapp build failed: WebappBuildError: Browser-hosted Desktop build failed: npm ci exited 1" in out
+    assert "`hermes webapp`" not in out  # the completion summary gives the command, once
     assert any("hermes webapp" in note for note in failure.value.__notes__)
 
     reason = bundle_missing_reason(dist)

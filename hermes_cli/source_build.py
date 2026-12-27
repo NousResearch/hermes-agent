@@ -234,8 +234,7 @@ def build_update_products(project_root: Path, *, desktop: bool, after_dependenci
             step()
             return True
         except Exception as exc:  # health: allow BLE001 -- collected and raised after the independent steps
-            if not isinstance(exc, WebappBuildError):
-                print(f"  ⚠ {name} failed: {_failure_text(exc)}")
+            print(f"  ⚠ {name} failed: {_failure_text(exc)}")
             failures.append((name, exc))
             return False
 

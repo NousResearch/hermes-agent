@@ -6,7 +6,11 @@ import { stubResizeObserver } from '@/test/jsdom'
 
 import { $connectionsRegistry } from './connection-registry-state'
 import { clearNotifications } from './notifications'
-import { hydrateProviderAuthHealth, resetProviderAuthHealthForTests } from './provider-auth-health'
+import {
+  handleProviderAuthChanged,
+  hydrateProviderAuthHealth,
+  resetProviderAuthHealthForTests
+} from './provider-auth-health'
 
 const { refresh, signIn, status } = vi.hoisted(() => ({ refresh: vi.fn(), signIn: vi.fn(), status: vi.fn() }))
 
@@ -72,6 +76,32 @@ it.each([
   await waitFor(() => expect(screen.queryByText('Codex sign-in expired')).toBeNull())
   await act(() => hydrateProviderAuthHealth('work', 'lab'))
   expect(screen.queryByText('Codex sign-in expired')).toBeNull()
+})
+
+it.each(['event', 'snapshot'])('withdraws a superseded 401 when a dismissed warning returns by %s', async source => {
+  await showWarning()
+  fireEvent.click(screen.getByRole('button', { name: /Dismiss/ }))
+  await waitFor(() => expect(screen.queryByText('Codex sign-in expired')).toBeNull())
+
+  const denied = { ...stale, checked_at: 2, reason: 'api_rejected_401', detail: 'HTTP 401' }
+  act(() => handleProviderAuthChanged(denied, 'lab'))
+  status.mockResolvedValueOnce({ providers: [{ ...stale, profile: 'team', detail: 'Team login expired' }] })
+  await act(() => hydrateProviderAuthHealth('team', 'lab'))
+  expect(screen.getByText('HTTP 401')).toBeTruthy()
+
+  const repeated = { ...stale, checked_at: 3 }
+  if (source === 'event') {
+    act(() => handleProviderAuthChanged(repeated, 'lab'))
+  } else {
+    status.mockResolvedValueOnce({ providers: [repeated] })
+    await act(() => hydrateProviderAuthHealth('work', 'lab'))
+  }
+
+  await waitFor(() => expect(screen.queryByText('HTTP 401')).toBeNull())
+  expect(screen.getByText('Team login expired')).toBeTruthy()
+  act(() => handleProviderAuthChanged({ ...denied, checked_at: 4 }, 'lab'))
+  fireEvent.click(screen.getByRole('button', { name: /Show 1 more/ }))
+  expect(screen.getByText('HTTP 401')).toBeTruthy()
 })
 
 it('identifies and refreshes the affected profile on its own connection', async () => {

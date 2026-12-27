@@ -175,7 +175,8 @@ export function handleProviderAuthChanged(payload: unknown, connectionId?: null 
         })
       })
     }
-  } else if (entry.status === 'healthy' || entry.status === 'absent') {
+  } else {
+    // A dismissed failure can also supersede a different warning on this card.
     withdrawToast(id)
   }
 }
@@ -300,6 +301,8 @@ export async function hydrateProviderAuthHealth(profile?: string, connectionId?:
 
       if (key && !next.dismissedKeys.has(key)) {
         showStaleNotification(entry, refreshingKeys.has(entryKey))
+      } else if (key) {
+        withdrawToast(toastId(entry.provider, entry.profile, entry.connectionId))
       }
     }
   } catch {

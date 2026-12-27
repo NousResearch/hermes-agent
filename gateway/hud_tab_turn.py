@@ -49,11 +49,35 @@ def hud_tab_result(agent: Any, history: list[dict], kwargs: dict[str, Any]) -> d
     from gateway.session_surface import surface_turn_note
     from tools.computer_use.tab_switch import bound, parse
     command = parse(text)
-    if command is None or agent._interrupt_requested or not bound(agent.session_id, kwargs.get('task_id')):
+    if command is None or agent._interrupt_requested or not _may_use_computer(agent):
+        return None
+    if not bound(agent.session_id, kwargs.get('task_id')):
         return None
     if agent._gateway_turn_context_notes != surface_turn_note(agent):
         return None  # the model has to be told something else on this turn
     return _answer(agent, command, text, history, kwargs)
+
+
+def _may_use_computer(agent: Any) -> bool:
+    """Whether a computer_use call by this turn's agent would run, with no policy of the user's to consult first.
+    A window bound earlier proves nothing: it outlives the settings change that turned the tool off. Per-tool rules
+    and plugins judge a real call's arguments, so with any of those the agent makes the call."""
+    from agent.tool_executor import _tool_search_scoped_names
+    from approval.tool_policy import tool_rules
+    from hermes_cli.plugins import has_hook, has_middleware
+    from session_rules.tool_call_entries import TOOL_CALL_NAME
+    from tools.context import hosted_tool_refusal
+    direct = agent.valid_tool_names or ()
+    if 'computer_use' not in direct and not (
+            TOOL_CALL_NAME in direct and 'computer_use' in _tool_search_scoped_names(agent)):
+        return False
+    try:
+        ruled = any(rule.verb != 'allow' for rule in tool_rules('computer_use'))
+    except Exception:  # a policy that cannot be read blocks the tool; the agent's own call reports it
+        logger.warning('approvals.tools could not be read', exc_info=True)
+        return False
+    return not (ruled or hosted_tool_refusal('computer_use') or has_hook('pre_tool_call')
+                or has_middleware('tool_request') or has_middleware('tool_execution'))
 
 
 def _answer(agent: Any, command: Any, text: str, history: list[dict], kwargs: dict[str, Any]) -> dict[str, Any] | None:

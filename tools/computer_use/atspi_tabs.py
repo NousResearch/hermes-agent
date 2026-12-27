@@ -9,9 +9,10 @@ identity and callers must fall back to comparing titles.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
+
+from hermes_platform.resolver import LookupContext, locate_command
 
 _ACCESSIBLE = "org.a11y.atspi.Accessible"
 _ROOT = "/org/a11y/atspi/accessible/root"
@@ -27,6 +28,7 @@ class TabObjects:
     def __init__(self, pid: int, env: dict[str, str]):
         self.pid = pid
         self.env = {k: env[k] for k in ("PATH", "HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if k in env}
+        self._busctl = locate_command("busctl", LookupContext(path=self.env.get("PATH", ""))).command
         self._bus: list[str] = []
         self._app = ""
         self._windows: list[str] = []
@@ -36,7 +38,7 @@ class TabObjects:
         """Every strip of the process, each as its children's object paths in order, and the process's own bus name.
         ``None`` when unknown.
         A window opened or closed changes the answer too: equal answers mean the same tabs in the same order."""
-        if sys.platform != "linux" or not shutil.which("busctl"):
+        if sys.platform != "linux" or not self._busctl:
             return None
         try:
             if not self._app and not self._find_app():
@@ -51,7 +53,7 @@ class TabObjects:
             return None
 
     def _call(self, *args: str, bus: list[str] | None = None) -> list:
-        done = subprocess.run(["busctl", *(self._bus if bus is None else bus), "--json=short", "call", *args],
+        done = subprocess.run([*self._busctl, *(self._bus if bus is None else bus), "--json=short", "call", *args],
                               capture_output=True, text=True, encoding="utf-8", timeout=2, check=True, env=self.env,
                               stdin=subprocess.DEVNULL)
         return json.loads(done.stdout)["data"]

@@ -176,7 +176,7 @@ def test_without_tab_identity_every_title_counts_and_twins_are_refused(chrome):
     assert say("next tab") is None and chrome.clicks == [1]
 
 
-def test_tab_objects_come_from_that_process_and_cover_every_window(monkeypatch):
+def test_tab_objects_come_from_that_process_and_cover_every_window(monkeypatch, tmp_path):
     kids = {"root": ["w"], "w": ["doc", "box"], "box": ["strip"], "strip": ["t1", "t2"], "doc": ["page strip"], "v": ["box2"]}
     roles = {"doc": 95, "box": 39, "strip": 38, "page strip": 38, "box2": 39, "strip2": 38}
 
@@ -190,9 +190,11 @@ def test_tab_objects_come_from_that_process_and_cover_every_window(monkeypatch):
                 "GetChildren": [[[":1.7", k] for k in kids.get(path, [])]]}[kind]
     monkeypatch.setattr(TabObjects, "_call", call)
     monkeypatch.setattr(atspi_tabs.sys, "platform", "linux")
-    monkeypatch.setattr(atspi_tabs.shutil, "which", lambda name: name)
-    tabs = TabObjects(41, {})
-    assert tabs.read() == ((":1.7", "w"), ("t1", "t2")) and TabObjects(40, {}).read() is None
+    (tmp_path / "busctl").touch(mode=0o755)
+    env = {"PATH": str(tmp_path)}  # the driver's own PATH decides, not this process's
+    tabs = TabObjects(41, env)
+    assert tabs._busctl == (str(tmp_path / "busctl"),) and TabObjects(41, {}).read() is None
+    assert tabs.read() == ((":1.7", "w"), ("t1", "t2")) and TabObjects(40, env).read() is None
     kids["root"].append("v")
     assert tabs.read() is None is tabs.read()  # a window whose strip is unknown could be the one that matters
     kids["box2"] = ["strip2"]

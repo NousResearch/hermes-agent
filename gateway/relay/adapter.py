@@ -1279,8 +1279,10 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         return self._stamp_format_hints(descriptor, str(platform_value), metadata)
 
     def _send_retry_is_final(self, result: SendResult) -> bool:
-        """A permanent refusal rules out both retries and the plain-text fallback."""
-        return refused_for_good(result) or super()._send_retry_is_final(result)
+        """A permanent refusal or an ambiguous outcome rules out both retries and the plain-text fallback."""
+        raw = getattr(result, "raw_response", None)
+        ambiguous = isinstance(raw, dict) and bool(raw.get("ambiguous"))
+        return refused_for_good(result) or ambiguous or super()._send_retry_is_final(result)
 
     async def send(
         self,

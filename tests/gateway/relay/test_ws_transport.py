@@ -19,6 +19,7 @@ import pytest_asyncio
 
 from gateway.config import PlatformConfig
 from gateway.dead_targets import refused_for_good
+from gateway.delivery_ledger import flood_wait_seconds, is_flood_error
 from gateway.relay.adapter import RelayAdapter
 from gateway.relay.ws_transport import WebSocketRelayTransport, WEBSOCKETS_AVAILABLE
 
@@ -47,6 +48,7 @@ class _StubConnectorServer:
     def __init__(self):
         self.received: list[dict] = []
         self.outbound_result: dict | None = None
+        self.outbound_results: list[dict] = []
         self._server = None
         self.url = ""
         # Push channel: tests set this to a frame dict to deliver inbound.
@@ -81,7 +83,11 @@ class _StubConnectorServer:
                 await ws.send(json.dumps(f) + "\n")
         elif ftype == "outbound":
             action = frame.get("action", {})
-            result = self.outbound_result or {"success": True, "message_id": f"srv-{action.get('op')}"}
+            result = (
+                self.outbound_results.pop(0)
+                if self.outbound_results
+                else self.outbound_result or {"success": True, "message_id": f"srv-{action.get('op')}"}
+            )
             await ws.send(
                 json.dumps({"type": "outbound_result", "requestId": frame["requestId"], "result": result})
                 + "\n"
@@ -165,6 +171,35 @@ async def test_relay_ignores_invalid_delays_and_conflicting_retry_hints(server, 
         }
         result = await relay_adapter.send("chat", "hello")
         assert not result.retryable and result.retry_after is None
+
+
+@pytest.mark.asyncio
+async def test_relay_long_retry_after_exposes_flood_control_for_delivery_ledger(server, relay_adapter):
+    server.outbound_result = {"success": False, "error": "rate limited", "retry_after": 90}
+    result = await relay_adapter._send_with_retry("chat", "hello")
+
+    assert not result.success
+    assert result.error == "flood_control:90"
+    assert result.raw_response["error"] == "rate limited"
+    assert is_flood_error(result.error)
+    assert flood_wait_seconds(result.error) == 90.0
+
+    server.outbound_result = {"success": False, "error": "short wait", "retry_after": 2.5}
+    short = await relay_adapter.send("chat", "hello")
+    assert short.error == "short wait"
+
+
+@pytest.mark.asyncio
+async def test_relay_ambiguous_retry_does_not_fall_back_to_plain_text(server, relay_adapter):
+    server.outbound_results = [
+        {"success": False, "error": "try again", "retryable": True},
+        {"success": False, "error": "ack lost", "ambiguous": True},
+    ]
+    result = await relay_adapter._send_with_retry("chat", "hello", base_delay=0.0)
+
+    assert len([f for f in server.received if f["type"] == "outbound"]) == 2
+    assert not result.success
+    assert result.raw_response["ambiguous"] is True
 
 
 # ── Phase 7 Unit 7d-B: terminal 4401 (opt-out revocation) ────────────────────

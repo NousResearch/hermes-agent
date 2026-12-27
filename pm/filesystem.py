@@ -298,13 +298,14 @@ def denies_standard_user(path: Path) -> bool:
         api.kernel32.CloseHandle(token)
 
 
-def grant_user_access_of_folder(path: Path, folder: Path) -> bool:
-    """Windows: let this user's non-elevated processes use the file *path* as they may use *folder*.
+def let_user_run(path: Path, folder: Path) -> bool:
+    """Windows: let this user's non-elevated processes read and run the file *path*.
 
     For a file still in its private staging folder, about to be moved into *folder*: there this
     process may always change its rules, which *folder*'s own entries need not allow. Adds one entry
-    for the user, with the access they have on *folder* itself, and none when they cannot read and
-    run what is in it. Never raises; returns whether the entry was added, always False off Windows.
+    for the user, never with write access; it includes delete when they have that on *folder*, so
+    that a later non-elevated update can replace the file. Adds none when *folder* shuts them out.
+    Never raises; returns whether the entry was added, always False off Windows.
     """
     if os.name != "nt":
         return False
@@ -319,12 +320,13 @@ def grant_user_access_of_folder(path: Path, folder: Path) -> bool:
         api.kernel32.CloseHandle(token)
     if user is None or mask is None or mask & _FILE_READ_EXECUTE != _FILE_READ_EXECUTE:
         return False
-    return api.set_dacl(path, [_allow_ace(user, mask)])
+    return api.set_dacl(path, [_allow_ace(user, _FILE_READ_EXECUTE | mask & _DELETE)])
 
 
 _ACCESS_ALLOWED = 0
 _OBJECT_INHERIT, _CONTAINER_INHERIT = 0x01, 0x02
 _FILE_READ_EXECUTE = 0x001200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
+_DELETE = 0x00010000
 _MAXIMUM_ALLOWED = 0x02000000
 _FILE_ADD_ENTRIES = 0x00000006  # FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY
 _FILE_GENERIC_MAPPING = (0x00120089, 0x00120116, 0x001200A0, 0x001F01FF)  # read, write, execute, all

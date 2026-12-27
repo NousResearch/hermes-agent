@@ -416,7 +416,7 @@ def _publish_exe(candidate: Path, target: Path) -> tuple[Path | None, bool]:
     """
     from zipfile import BadZipFile, ZipFile
 
-    from pm.filesystem import denies_standard_user, grant_user_access_of_folder
+    from pm.filesystem import denies_standard_user, let_user_run
 
     try:
         with ZipFile(target) as old, ZipFile(candidate) as new:
@@ -429,7 +429,7 @@ def _publish_exe(candidate: Path, target: Path) -> tuple[Path | None, bool]:
     if unchanged and not _shuts_out_the_user(target):
         return target, False
     if denies_standard_user(candidate):
-        grant_user_access_of_folder(candidate, target.parent)
+        let_user_run(candidate, target.parent)
     return _install_staged_exe(candidate, target)
 
 

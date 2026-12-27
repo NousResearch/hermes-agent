@@ -29,9 +29,12 @@ def _patch_setup_io(monkeypatch, prompts, yes_no_responses, saved, removed, exis
 
     monkeypatch.setattr(config_mod, "remove_env_value", _remove)
     monkeypatch.setattr(cli_output_mod, "prompt", lambda *_a, **_kw: next(prompt_iter))
-    monkeypatch.setattr(
-        cli_output_mod, "prompt_yes_no", lambda *_a, **_kw: next(yes_no_iter)
-    )
+
+    def _yes_no(_question, default=True):
+        answer = next(yes_no_iter)
+        return default if answer is None else answer  # None: the user just pressed Enter
+
+    monkeypatch.setattr(cli_output_mod, "prompt_yes_no", _yes_no)
     for name in ("print_header", "print_info", "print_success", "print_warning"):
         monkeypatch.setattr(cli_output_mod, name, lambda *_a, **_kw: None)
 
@@ -96,8 +99,8 @@ _OLM_GATED_OFF = "sys_platform == 'never'"
 @pytest.mark.parametrize(("e2ee_gate", "existing", "answers", "mode"), [
     # python-olm installs: E2EE is offered, and a yes on a fresh setup turns it on.
     (None, {}, [True], "required"),
-    # A no, or just Enter, leaves the saved encryption alone.
-    (None, {"MATRIX_ENCRYPTION": "true"}, [False], "required"),
+    # Just Enter leaves the saved encryption alone and prepares nothing new.
+    (None, {"MATRIX_ENCRYPTION": "true"}, [None], "required"),
     # A yes also beats an explicit MATRIX_E2EE_MODE=off, which outranks MATRIX_ENCRYPTION.
     (None, {"MATRIX_E2EE_MODE": "off"}, [True], "required"),
     # python-olm can't install: never offered, even though olm imports in this venv (hand-installed).

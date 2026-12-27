@@ -1194,7 +1194,7 @@ class MatrixAdapter(BasePlatformAdapter):
         if not self._homeserver:
             logger.error("Matrix: homeserver URL not configured")
             return False
-        if self._encryption and self._e2ee_mode == "required" and not _check_e2ee_deps() and not _e2ee_installable():
+        if self._e2ee_mode == "required" and not _check_e2ee_deps() and not _e2ee_installable():
             # Before any request: a failed login is retried forever, and no retry can install python-olm here.
             message = f"Matrix E2EE is required. {_e2ee_install_hint(False)}."
             logger.error("Matrix: %s Refusing to connect.", message)

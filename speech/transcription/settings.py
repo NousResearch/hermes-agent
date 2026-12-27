@@ -115,7 +115,11 @@ def normalize_xai_stt_model(model: Any) -> str:
 
 
 def _ok_result(transcript: str, provider: str) -> dict[str, Any]:
-    return {"success": True, "transcript": transcript, "provider": provider}
+    # Whisper hallucinates subtitler credit sign-offs on silence; strip them from every
+    # transcription result (dictation, relay, voice mode). Lazy import keeps this module free
+    # of a hard voice_mode_transcript dependency at import time.
+    from speech.voice_mode_transcript import strip_transcript_hallucination_suffix
+    return {"success": True, "transcript": strip_transcript_hallucination_suffix(transcript), "provider": provider}
 
 
 def _lazy_ensure_quietly(extra: str) -> None:

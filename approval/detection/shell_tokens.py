@@ -82,18 +82,19 @@ def _shell_tokens_with_spans(segment: str, start: int):
     return tokens
 
 
-def _only_checks_syntax(options: list[list[str]]) -> bool:
-    """Whether a shell's option words (each with the value it owns) make it parse its ``-c`` script
-    without running it: ``-n`` or ``-o noexec``. Anything that may turn execution back on counts as
-    running: a ``+`` option, zsh's ``-o exec`` / ``--exec``, or ``-i`` (ksh ignores ``-n`` then)."""
-    noexec = False
-    for word, *value in options:
-        long = word.startswith("--")
-        named = word if long else "".join(value)
-        if word.startswith("+") or (named != "noexec" and "exec" in named.lower().replace("_", "")):
+def only_checks_syntax(shell: str, args: list[str]) -> bool:
+    """Whether ``shell args`` parses its ``-c`` script and runs none of it. True only when every option
+    word is one of the exact spellings below, in a shell where they were checked; any other option
+    (``+n``, ``-i``, ``-norc``, ``-onoglob``) may still run the script, so its text stays scanned."""
+    if shell not in ("bash", "sh", "dash"):
+        return False
+    noexec, index = False, 0
+    while index < len(args) and args[index] != "--" and args[index].startswith(("-", "+")):
+        word = args[index]
+        if word in ("-o", "-co") and args[index + 1:index + 2] == ["noexec"]:
+            noexec, index = True, index + 2
+        elif word in ("-c", "-n", "-nc", "-cn"):
+            noexec, index = noexec or word != "-c", index + 1
+        else:
             return False
-        if not long:
-            if "i" in word:
-                return False
-            noexec = noexec or "n" in word or named == "noexec"
     return noexec

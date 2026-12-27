@@ -9,6 +9,7 @@ _OF_TURN_SQL = ("role = 'assistant' AND (active = 1 OR compacted = 1) AND json_v
                 "AND (json_extract(display_metadata, '$.pending_silence_turn') = ? "
                 "OR json_extract(display_metadata, '$.settled_silence_turn') = ?)")
 
+_REPAIRED_HOLDS_KEY = "reply_holds_added_by_repair"  # how many times, in the whole store
 _CHECKED_LOCK = threading.Lock()
 _MAX_CHECKED = 10_000  # segments remembered per open store
 
@@ -62,18 +63,20 @@ def pending_reply_holds(holder: StoreHolder, session_id: str) -> tuple[tuple[str
     """Only ownership addresses, not transcript bodies; bounded to this stored segment.
 
     Asked of every segment before each turn, so a segment is read once per open store. After that only its new rows
-    and the holds still known are: a hold arrives on a new row (ids are never reused), or on a row the running turn
-    wrote (:func:`repair_reply_hold`), and those lie above the ``transcript_mark`` of its open admission."""
+    and the holds still known are: a hold arrives on a new row (ids are never reused). The one write that adds a hold
+    to an existing row (:func:`repair_reply_hold`) counts itself in the same transaction, and a segment checked
+    before that count is read whole again."""
     entry = holder.checked_reply_holds.get(session_id)
-    checked, known = entry or (0, ())
 
     def _read(conn):
+        # In the snapshot of the rows: a repair that commits after it leaves this check with the older count.
+        counted = conn.execute("SELECT value FROM state_meta WHERE key = ?", (_REPAIRED_HOLDS_KEY,)).fetchone()
+        repairs = counted[0] if counted else None
+        checked, known = entry[:2] if entry is not None and entry[2] == repairs else (0, ())
         last = conn.execute("SELECT MAX(id) FROM messages WHERE session_id = ?", (session_id,)).fetchone()[0] or 0
-        running = conn.execute("SELECT MIN(COALESCE(transcript_mark, 0)) FROM session_admissions "
-                               "WHERE status IN ('started', 'unknown') AND status != 'terminal'").fetchone()[0]
         parts = [("id > ?", (checked,)), *((f"id IN ({_placeholders(ids)})", ids) for ids in _id_chunks(known))]
         # Hidden or shown, taken back or not: a known hold is read again, so a change of those is seen next time.
-        return last if running is None else min(last, running), {
+        return (max(checked, last), repairs), {
             row[0]: row[1:] for ids, params in parts for row in conn.execute(
                 "SELECT id, json_extract(display_metadata, '$.pending_silence_turn'), "
                 "json_extract(display_metadata, '$.silence_admission_id'), "
@@ -82,12 +85,12 @@ def pending_reply_holds(holder: StoreHolder, session_id: str) -> tuple[tuple[str
                 "AND json_type(display_metadata, '$.pending_silence_turn') = 'text' "
                 "AND json_type(display_metadata, '$.silence_admission_id') = 'text'", (session_id, *params))}
 
-    through, holds = _in_one_read(holder, _read)
+    (through, repairs), holds = _in_one_read(holder, _read)
     with _CHECKED_LOCK:
         if holder.checked_reply_holds.get(session_id) is entry:  # else another check, maybe of a newer snapshot, won
             if len(holder.checked_reply_holds) >= _MAX_CHECKED:
                 holder.checked_reply_holds.clear()
-            holder.checked_reply_holds[session_id] = (max(checked, through), tuple(holds))
+            holder.checked_reply_holds[session_id] = (through, tuple(holds), repairs)
     return tuple(dict.fromkeys((turn, admission) for _id, (turn, admission, held) in sorted(holds.items()) if held))
 
 
@@ -102,6 +105,10 @@ def repair_reply_hold(conn, session_id, target_row, serialized):
                        (message_id, session_id)).fetchone()
     metadata = _decode_display_metadata(row[1]) or {}
     if incoming.get('pending_silence_turn') and row[0] is None:
+        if metadata.get('settled_silence_turn') == incoming['pending_silence_turn']:
+            return  # the turn was decided and shown; the live copy still carries the hold it was written with
+        conn.execute("INSERT INTO state_meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE "
+                     "SET value = CAST(value AS INTEGER) + 1", (_REPAIRED_HOLDS_KEY,))
         metadata.update({key: incoming[key] for key in ('pending_silence_turn', 'silence_admission_id') if key in incoming})
     elif (metadata.get('pending_silence_turn') and serialized['display_kind'] == 'hidden'
           and not incoming.get('pending_silence_turn')):

@@ -3,8 +3,10 @@ import asyncio
 from contextlib import contextmanager
 import hashlib
 import json
+import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 import urllib.error
@@ -50,8 +52,8 @@ def _serve(root, home, env):
     """The member's real ``hermes serve``, signed in to with its session token."""
     port = listen_port()
     with (home / 'serve.log').open('w+') as log:
-        proc = subprocess.Popen([sys.executable, '-m', 'hermes_cli.main', 'serve', '--host', '127.0.0.1', '--port', str(port)],
-                                cwd=root, env=env | {'HERMES_DASHBOARD_SESSION_TOKEN': _SIGN_IN},
+        command = [sys.executable, '-m', 'hermes_cli.main', 'serve', '--host', '127.0.0.1', '--port', str(port)]
+        proc = subprocess.Popen(command, cwd=root, env=env | {'HERMES_DASHBOARD_SESSION_TOKEN': _SIGN_IN},
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         url = f'http://127.0.0.1:{port}'
 
@@ -124,7 +126,7 @@ def test_default_install_lends_every_profile_over_its_web_server_and_asks_before
     (helper / 'config.yaml').write_text(json.dumps(config | {'approvals': {'mode': 'off'}}))
     (helper / '.env').write_text(f"OPENAI_API_KEY=loopback-only\nOPENAI_BASE_URL={env['OPENAI_BASE_URL']}\n")
     try:
-        with daemon(root, home, env, barrier=False) as (_, desc), _serve(root, home, env) as serve:
+        with daemon(root, home, env, barrier=False) as (gateway, desc), _serve(root, home, env) as serve:
             grants, catalogs = {}, {}
             for profile, profile_home in (('default', home), ('helper', helper)):
                 answer = asyncio.run(_operator(home, desc, profile_home, 'groups.capabilities'))
@@ -189,6 +191,16 @@ def test_default_install_lends_every_profile_over_its_web_server_and_asks_before
             assert _call(serve, revoke, grant=grants['default'], body={})[0] == 200
             assert _code(_call(serve, '/api/room-link' + capabilities, grant=grants['default'])) == (
                 403, 'room_reauthorization_required')
+
+            # The gateway ends (idle exit, crash): the next call wakes one and the same grant answers.
+            gateway.kill()
+            gateway.wait(timeout=10)
+            link = '/api/room-link/p/helper' + capabilities
+            try:
+                wait_until(lambda: _call(serve, link, grant=grants['helper'])[0] == 200,
+                           timeout=90, interval=.5, what='woken gateway')
+            finally:
+                os.kill(control(home, 'identify')['pid'], signal.SIGKILL)
     finally:
         model.shutdown()
         model.server_close()

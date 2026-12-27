@@ -24,6 +24,7 @@ _log = logging.getLogger(__name__)
 router = APIRouter()
 
 _FORWARDED_HEADERS = ("content-type", "idempotency-key", "user-agent")
+_WAKE_SECONDS = 20.0  # inside the calling home's own 30 s; its retry finds a slower start ready
 _TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=60.0, pool=10.0)
 
 
@@ -45,11 +46,12 @@ def _allowed(method: str, segments: list[str]) -> bool:
 
 def _target(profile: Optional[str]) -> Optional[str]:
     """Loopback base URL of the gateway listener that answers RoomLink for *profile* (None: the profile
-    this server runs as), "" while that gateway does not answer, None for a profile not on this
-    machine. Reads config and asks the gateway's control socket: call it off the event loop."""
-    from gateway.control_socket import query_gateway_control
+    this server runs as), "" while no gateway answers, None for a profile not on this machine. Blocks:
+    call it off the event loop."""
+    from gateway.control_socket import query_gateway_control_checked
     from gateway.room_link_listener import TARGET_VERB
-    from hermes_cli import profiles, web_server_cron as cron
+    from hermes_cli import profiles, web_server_cron as cron, web_server_session_relay as session_relay
+    from hermes_cli.gateway_runtime import attachable
     if profile is None:
         name, home = cron._cron_profile_home(None)
     else:
@@ -57,11 +59,15 @@ def _target(profile: Optional[str]) -> Optional[str]:
         if not profiles.profile_exists(name):
             return None
         home = profiles.get_profile_dir(name)
-    multiplex, _, listener_home = cron._gateway_listener(name, home)
-    base = (query_gateway_control(listener_home, TARGET_VERB, params={}, timeout=5.0) or {}).get("base")
-    if not base:
-        return ""
-    return f"{base}/p/{name}" if multiplex and name != "default" else base
+    for woken in (False, True):
+        multiplex, _, listener_home = cron._gateway_listener(name, home)
+        answer, reached = query_gateway_control_checked(listener_home, TARGET_VERB, params={}, timeout=5.0)
+        if base := (answer or {}).get("base"):
+            return f"{base}/p/{name}" if multiplex and name != "default" else base
+        # A gateway this server started for its chats ends itself once idle: wake it as a chat does.
+        if reached or woken or not attachable(session_relay._resolve_gateway(home, _WAKE_SECONDS)):
+            break
+    return ""
 
 
 async def _body(request: Request) -> Optional[bytes]:

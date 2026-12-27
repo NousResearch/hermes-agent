@@ -49,6 +49,13 @@ describe('which machine a remote agent put a file on', () => {
       [call('tool_call', { calls: [{ arguments: { device: 'user', path: FILE }, name: 'write_file' }] })],
       true
     ],
+    ['a note it wrote here that mentions its own file', [call('write_file', { content: FILE, device: 'user', path: '~/n.md' })], false],
+    ['a file it read here that mentions its own file', [call('read_file', { device: 'user', path: '~/n.md' }, { content: FILE })], false],
+    [
+      'a patch to it here',
+      [call('patch', { device: 'user', mode: 'patch', patch: `*** Begin Patch\n*** Update File: ${FILE}\n@@` })],
+      true
+    ],
     ['a file it wrote on its own machine', [call('write_file', { path: FILE })], false],
     ['its own SSH machine', [call('write_file', { device: 'build-box', path: FILE })], false],
     ['a command here that failed', [terminal(`type ${FILE}`, 'user', 1)], false],

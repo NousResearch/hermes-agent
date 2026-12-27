@@ -7,7 +7,7 @@ import { TranscriptVideo } from '@/components/chat/transcript-video'
 import { useTranscriptOrigin } from '@/hooks/use-local-file'
 import { useMediaPlaybackSrc } from '@/hooks/use-media-playback-src'
 import { openExternalLink } from '@/lib/external-link'
-import { userDevicePath } from '@/lib/local-file'
+import { isUserDeviceFile, userDevicePath } from '@/lib/local-file'
 import { downloadGatewayMediaFile, isRemoteGateway, mediaExternalUrl, mediaName } from '@/lib/media'
 
 /** Open a transcript file the way the OS would: locally through the system
@@ -21,11 +21,15 @@ export function useOpenMediaFile(path: string) {
   const origin = useTranscriptOrigin()
 
   const open = () => {
-    const here = userDevicePath(path, origin)
+    if (isUserDeviceFile(path, origin)) {
+      void userDevicePath(path, origin).then(here => (here ? openExternalLink(here) : openFromAgent()))
+    } else {
+      openFromAgent()
+    }
+  }
 
-    if (here) {
-      openExternalLink(here)
-    } else if (window.hermesDesktop && isRemoteGateway()) {
+  const openFromAgent = () => {
+    if (window.hermesDesktop && isRemoteGateway()) {
       setOpenFailed(false)
       void downloadGatewayMediaFile(path, sessionId ? { sessionId } : undefined).catch(() => setOpenFailed(true))
     } else {

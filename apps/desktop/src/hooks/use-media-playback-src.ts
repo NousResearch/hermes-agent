@@ -3,7 +3,7 @@ import { type SyntheticEvent, useCallback, useEffect, useMemo, useRef, useState 
 
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
-import { userDevicePath } from '@/lib/local-file'
+import { isUserDeviceFile, userDevicePath } from '@/lib/local-file'
 import { mediaKind, mediaStreamUrl, resolveMediaPlaybackSrc } from '@/lib/media'
 import { cachedPlaybackSrc, forgetPlaybackSrc, rememberPlaybackSrc } from '@/lib/playback-source-cache'
 import { $connection } from '@/store/session'
@@ -84,9 +84,13 @@ export function useMediaPlaybackSrc(path: string) {
       return
     }
 
-    const here = userDevicePath(path, origin)
+    const source = isUserDeviceFile(path, origin)
+      ? userDevicePath(path, origin).then(here =>
+          here ? mediaStreamUrl(here) : resolveMediaPlaybackSrc(path, owner, sessionId)
+        )
+      : resolveMediaPlaybackSrc(path, owner, sessionId)
 
-    void (here ? Promise.resolve(mediaStreamUrl(here)) : resolveMediaPlaybackSrc(path, owner, sessionId))
+    void source
       .then(value => {
         if (value.startsWith('blob:')) {
           objectUrl = value

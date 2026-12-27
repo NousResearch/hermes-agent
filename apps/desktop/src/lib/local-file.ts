@@ -23,6 +23,7 @@ import {
   type PathNeedle,
   type ToolCallLike
 } from '@/lib/tool-media-renderers'
+import { toolResultRecord } from '@/lib/tool-result-metadata'
 import { $connection } from '@/store/session'
 import { $userDevice } from '@/store/user-device'
 
@@ -48,7 +49,8 @@ export interface LocalFile {
 }
 
 /** Tools whose calls say which machine a path is on; any other tool only mentions it. */
-const FILE_TOOLS = new Set(['execute_code', 'patch', 'read_file', 'search_files', 'terminal', 'write_file'])
+const PATH_TOOLS = new Set(['patch', 'read_file', 'search_files', 'write_file'])
+const FILE_TOOLS = new Set([...PATH_TOOLS, 'execute_code', 'terminal'])
 
 /** Whether the chat's agent runs on this computer. False in a browser tab, where `local` is the gateway. */
 export function agentIsHere({ connectionId, sessionId }: Pick<FileOrigin, 'connectionId' | 'sessionId'>): boolean {
@@ -88,6 +90,22 @@ function spellings(path: string): PathNeedle {
   }
 
   return { needles: [...all], windows }
+}
+
+/** What a call says about where files are. A file tool acts on its path; the text it reads, writes or
+ *  finds may name any file, on any machine. A command's own text and output are all there is. */
+function pathEvidence(call: ToolCallLike): ToolCallLike {
+  if (!PATH_TOOLS.has(call.toolName ?? '')) {
+    return call
+  }
+
+  const { patch, path } = (call.args ?? {}) as { patch?: unknown; path?: unknown }
+  const { files_created, files_modified, resolved_path } = toolResultRecord(call)
+
+  const headers =
+    typeof patch === 'string' ? [...patch.matchAll(/^\*\*\* (?:Add|Update) File: (.+)$/gm)].map(match => match[1]!) : []
+
+  return { args: { headers, path }, result: { files_created, files_modified, resolved_path } }
 }
 
 function commandFailed(call: ToolCallLike): boolean {
@@ -132,11 +150,13 @@ export function calledOnUserDevice(calls: readonly ToolCallLike[], path: string)
       continue
     }
 
-    if (callNamesPath(call, target)) {
+    const evidence = pathEvidence(call)
+
+    if (callNamesPath(evidence, target)) {
       return here
     }
 
-    namedHere ||= here && Boolean(name) && callNamesPath(call, { needles: [name], windows: target.windows }, true)
+    namedHere ||= here && Boolean(name) && callNamesPath(evidence, { needles: [name], windows: target.windows }, true)
   }
 
   return namedHere
@@ -185,7 +205,8 @@ export async function findLocalFile(path: string, origin: FileOrigin): Promise<L
   }
 }
 
-/** The path to open here when an agent on another machine put the file on this computer, else null. */
-export function userDevicePath(path: string, origin: FileOrigin): null | string {
-  return isUserDeviceFile(path, origin) ? nativePath(filePathFromMediaPath(path)) : null
+/** The path to read here when an agent on another machine put the file on this computer and it is
+ *  still here; null sends the read to the agent's gateway, as for its other files. */
+export async function userDevicePath(path: string, origin: FileOrigin): Promise<null | string> {
+  return isUserDeviceFile(path, origin) ? ((await findLocalFile(path, origin))?.path ?? null) : null
 }

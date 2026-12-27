@@ -4,7 +4,7 @@ import { createContext, type CSSProperties, use, useEffect, useLayoutEffect, use
 
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
-import { userDevicePath } from '@/lib/local-file'
+import { isUserDeviceFile, userDevicePath } from '@/lib/local-file'
 import {
   gatewayImageProxyDataUrl,
   getMediaImageDimensions,
@@ -153,13 +153,15 @@ export function useMediaImage(
     let cancelled = false
 
     if (path && !isInlineMediaSrc(path)) {
-      const here = userDevicePath(path, origin)
+      const read = isUserDeviceFile(path, origin)
+        ? userDevicePath(path, origin).then(here =>
+            here
+              ? resolveMediaDisplaySrc(here, { connectionId: LOCAL_CONNECTION_ID })
+              : resolveMediaDisplaySrc(path, owner, sessionId)
+          )
+        : resolveMediaDisplaySrc(path, owner, sessionId)
 
-      void (
-        here
-          ? resolveMediaDisplaySrc(here, { connectionId: LOCAL_CONNECTION_ID })
-          : resolveMediaDisplaySrc(path, owner, sessionId)
-      ).then(
+      void read.then(
         src => {
           if (!cancelled) {
             if (!src) {

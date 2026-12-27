@@ -12,7 +12,7 @@ import sqlite3
 from persistence.authority.admissions import ActiveReplace, CarrierRewind, RetryRewriteRefused, SteerTransfers
 from persistence.core.errors import AuthorityRefusal
 from session_rules.api_payloads import compacted_api_payload
-from session_rules.automation import folded_payload
+from session_rules.automation import admits_identity, folded_payload
 
 from ..conversation._store.turn_clock import sync_turn_clock
 from ._runtime import (
@@ -281,6 +281,27 @@ def match_admissions(holder, *, request_id=None, admission_id=None, principal_id
             rows.extend(_row(row) for row in terminal_api_admissions(conn, request_id)
                         if all(row[column] == value for column, value in given))
     return rows
+
+
+def _stored_spellings(text):
+    """How ``text`` can stand inside a stored payload (``_sqlite_payload_json``): as is, or, in a payload holding a
+    surrogate, with every non-ASCII character escaped. SQLite cannot bind a surrogate, so only the latter then."""
+    spellings = {json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
+    return sorted(s for s in spellings if s.isascii() or not any('\ud800' <= c <= '\udfff' for c in s))
+
+
+def admitting(holder, *, session_id, identity):
+    """The first row of ``session_id`` whose automation descriptor admits ``identity``. SQLite looks for the identity's
+    text in the producers' own rows and returns only those holding it; the descriptor decides. The unary ``+`` keeps
+    the planner on the unique (principal, target, request) index: by target it would fetch every input of the
+    conversation from the table to read its principal."""
+    spellings = _stored_spellings(identity)
+    with holder._read_ctx() as conn:
+        rows = conn.execute(
+            "SELECT * FROM session_admissions WHERE principal_id>='automation:' AND principal_id<'automation;' "
+            f"AND +target_session_id=? AND ({' OR '.join(['instr(payload_json,?)'] * len(spellings))}) ORDER BY seq",
+            (session_id, *spellings)).fetchall()
+    return next((row for row in map(_row, rows) if admits_identity(row['payload'], identity)), None)
 
 
 def pending_targets(holder, *, statuses, principal_id=None):

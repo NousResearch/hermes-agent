@@ -57,7 +57,54 @@ def _kernel_owner_session_id(child: Any) -> str:
     return recorded
 
 
-def _reserve_child_transcript(child: Any) -> None:
+
+def _child_brief_title(brief: Any) -> Optional[str]:
+    """The child's title from its brief: the first non-empty line, whitespace-collapsed."""
+    if not isinstance(brief, str):
+        return None
+    for line in brief.splitlines():
+        cleaned = " ".join(line.split())
+        if cleaned:
+            return cleaned
+    return None
+
+
+def _title_child_transcript(child: Any, brief: Any) -> None:
+    """Title the child's reserved row from its brief (derived provenance; a user/LLM title wins).
+
+    Truncates to MAX_TITLE_LENGTH and, when the title is already taken (ValueError from the
+    uniqueness rule), retries with the first 6 chars of the child session id as a suffix.
+    Best-effort: a child without brief text keeps today's untitled row.
+    """
+    line = _child_brief_title(brief)
+    if not line:
+        return
+    sessions = getattr(getattr(child, "persistence", None), "sessions", None)
+    if sessions is None:
+        return
+    from persistence.conversation.sessions import MAX_TITLE_LENGTH, TitleSource, sanitize_title
+    sid = str(getattr(child, "session_id", "") or "")
+    candidates = [line if len(line) <= MAX_TITLE_LENGTH else line[:MAX_TITLE_LENGTH].rstrip()]
+    if sid:
+        suffix = f" ({sid[:6]})"
+        room = MAX_TITLE_LENGTH - len(suffix)
+        head = line if len(line) <= room else line[:room].rstrip()
+        candidates.append(head + suffix)
+    for candidate in candidates:
+        try:
+            cleaned = sanitize_title(candidate)
+        except ValueError:
+            continue
+        if not cleaned:
+            return
+        try:
+            sessions.set_auto_title(child.session_id, cleaned, source=TitleSource.DERIVED)
+            return
+        except ValueError:
+            continue
+
+
+def _reserve_child_transcript(child: Any, brief: Any = None) -> None:
     """Make a queued child readable without completing its first-turn persistence."""
     from agent.runtime_session_store import RuntimeSessionStore
 
@@ -77,6 +124,7 @@ def _reserve_child_transcript(child: Any) -> None:
             session_id=child.session_id, source="subagent", parent_session_id=parent_sid,
             model_config={"_delegate_from": parent_sid} if parent_sid else None))
         child._session_db_reserved = True
+        _title_child_transcript(child, brief)
     except BaseException:
         # Ownership has transferred, but the child is not attached or published yet.
         child.close()

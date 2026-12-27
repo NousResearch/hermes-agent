@@ -21,13 +21,13 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
 from agent.file_safety import (
-    ReadDenyIndex, get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_blocked_device_path,
-    read_deny_index, write_approval_key)
+    get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_blocked_device_path, write_approval_key)
 from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
+from tools.builtin.files.result_paths import ResultPaths
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.models import (
@@ -248,30 +248,13 @@ def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None) ->
     return is_blocked_device_path(resolved)
 
 
-def _resolved_match_path(path: str, task_id: str) -> str:
-    """Best-effort task-cwd resolution of a search hit's path.
-
-    Search backends may return cwd-relative paths while the process cwd differs, so both the
-    read-block filter and the redaction classifier must resolve against the task cwd. An
-    unresolvable path is used as-is (the raw path is still worth classifying).
-    """
-    try:
-        return str(_resolve_path_for_task(path, task_id))
-    except (OSError, ValueError, RuntimeError):
-        return path
-
-
-def _filter_read_blocked_search_results(result, task_id: str, index: ReadDenyIndex) -> int:
-    """Remove credential/cache/env paths from a SearchResult in-place; return the omitted count.
-
-    Each path is resolved against the task cwd first (search backends may
-    return cwd-relative paths; the process cwd can differ).
-    """
+def _filter_read_blocked_search_results(result, paths: ResultPaths) -> int:
+    """Remove credential/cache/env paths from a SearchResult in-place; return the omitted count."""
     omitted = 0
 
     def _allowed(path: str) -> bool:
         nonlocal omitted
-        if get_read_block_error(_resolved_match_path(path, task_id), index=index):
+        if paths.blocked(path):
             omitted += 1
             return False
         return True
@@ -1334,9 +1317,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             # path is itself denylisted (that error wins).
             if isinstance(exc, RuntimeError) and not get_read_block_error(path):
                 raise
-        # One denylist for the whole search: every result path below is checked against it.
-        deny_index = read_deny_index()
-        block_error = get_read_block_error(resolved_search_path, index=deny_index)
+        block_error = get_read_block_error(resolved_search_path)
         if block_error:
             return tool_error(block_error)
 
@@ -1349,12 +1330,13 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         result = _get_file_ops(task_id).search(
             pattern=pattern, path=path, target=target, file_glob=file_glob,
             limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
-        omitted = _filter_read_blocked_search_results(result, task_id, deny_index)
+        paths = ResultPaths(task_id)
+        omitted = _filter_read_blocked_search_results(result, paths)
         for m in getattr(result, "matches", None) or ():
             if getattr(m, "content", None):
                 m.content = redact_sensitive_text(
                     m.content, file_read=True,
-                    secret_file=_is_secret_file_arg(_resolved_match_path(m.path, task_id)))
+                    secret_file=_is_secret_file_arg(paths.resolved(m.path)))
         # The path-grouped text block saves the model tokens; a cell also gets the match dicts, always
         # present for a content search (an empty list when nothing matched) so code can iterate them,
         # beside the grouped keys existing cells already read.
@@ -1391,15 +1373,14 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         elif target == "content" and offset == 0 and not is_programmatic_read():
             _note_search_complete(_get_file_ops(task_id), result, result_dict,
                                   pattern=pattern, path=path, file_glob=file_glob, output_mode=output_mode,
-                                  task_id=task_id, deny_index=deny_index)
+                                  task_id=task_id)
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
         return tool_error(str(e))
 
 
 def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, path: str,
-                          file_glob: str | None, output_mode: str, task_id: str,
-                          deny_index: ReadDenyIndex) -> None:
+                          file_glob: str | None, output_mode: str, task_id: str) -> None:
     """State that a first-page, untruncated content search is the whole answer, and whether the
     hidden/gitignored files it skips hold more: in the live routing eval Opus re-ran every
     correct search with grep for exactly that reason. A warning means paths were skipped or
@@ -1424,7 +1405,7 @@ def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, 
     if everywhere is None:
         note += ". Hidden and gitignored files were not verified."
     else:
-        if any(get_read_block_error(_resolved_match_path(p, task_id), index=deny_index) for p in everywhere):
+        if any(map(ResultPaths(task_id).blocked, everywhere)):
             return  # same policy as the primary rows: an omitted match means no completeness claim
         skipped = sorted(p for p in everywhere if p not in visible)
         note += (" (hidden and gitignored files checked too, except dependency/build trees such as "

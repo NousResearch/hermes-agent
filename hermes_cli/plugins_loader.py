@@ -172,6 +172,12 @@ def _evict_modules(module_name: str) -> None:
             sys.modules.pop(name, None)
 
 
+# Source path -> (digest of the source, its code). Every profile imports its own copy of each bundled plugin's
+# modules, so without this one process compiles the same unchanged files once per profile. Only the immutable
+# code object is shared: each profile still executes it into its own module. Keyed by content, never by mtime.
+_COMPILED: dict[str, tuple[bytes, types.CodeType]] = {}
+
+
 class _PackageSource(importlib.machinery.SourceFileLoader):
     """A completed SDK import belongs to one source tree and profile namespace."""
 
@@ -180,7 +186,12 @@ class _PackageSource(importlib.machinery.SourceFileLoader):
     def get_code(self, fullname: str) -> types.CodeType:
         # Equal-size releases installed within a second share a timestamp-based pyc.
         path = self.get_filename(fullname)
-        return self.source_to_code(self.get_data(path), path)
+        source = self.get_data(path)
+        digest = hashlib.sha256(source).digest()
+        held = _COMPILED.get(path)
+        if held is None or held[0] != digest:
+            held = _COMPILED[path] = (digest, self.source_to_code(source, path))
+        return held[1]
 
 
 class _PackageFinder(importlib.machinery.FileFinder):

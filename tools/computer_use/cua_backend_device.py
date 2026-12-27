@@ -5,7 +5,7 @@ per shell script, ``tools.user_device``), so the driver is spoken to over its CL
 
 * ``start``: a private ``cua-driver serve`` daemon on the user's computer, using a private socket or named
   pipe (reused while it answers ``status``), then ``tools/list`` read once by piping the MCP
-  handshake through ``cua-driver mcp --socket`` in one exec; the capability and schema caches are
+  handshake through ``cua-driver mcp --embedded --socket`` in one exec; the capability and schema caches are
   filled by the same ``_record_tool_list`` the MCP session uses.
 * ``call_tool``: ``cua-driver call <tool> <json> --socket <sock>``; its output is parsed by the same
   ``cli_json`` / ``_cli_result`` the local CLI transport uses. A screenshot is written to a file on
@@ -113,7 +113,9 @@ class _DeviceCuaSession(_CuaDriverSession):
             started = self._run(serve, timeout=_START_TIMEOUT_S)
             if int(started.get("returncode") or 0) != 0:
                 raise RuntimeError(f"cua-driver could not start on the user's computer: {started.get('output', '')[-400:]}")
-            listed = self._run(self._driver("mcp"), timeout=_START_TIMEOUT_S, stdin=_MCP_LIST_TOOLS)
+            # Newer drivers list only packed tools here unless told they are embedded; every version takes this
+            # flag, while 0.52-0.76 refuse --legacy-mcp.
+            listed = self._run(self._driver("mcp", "--embedded"), timeout=_START_TIMEOUT_S, stdin=_MCP_LIST_TOOLS)
             self._capabilities, self._tool_schemas = {}, {}
             self._record_tool_list(_listed_tools(str(listed.get("output") or "")))
             self._started = True

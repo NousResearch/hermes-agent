@@ -76,7 +76,7 @@ def test_sandbox_rfb_and_cua_ride_the_exec_prefix(monkeypatch):
 
     command, args = sandbox_host.cua_mcp_invocation(env, "p1", {"DISPLAY": ":20"})
     assert command == "docker" and args[:5] == ["exec", "-i", "-u", "pn", "c0ffee"]
-    assert "cua-driver mcp" in args[-1] and "export DISPLAY=:20" in args[-1]
+    assert "cua-driver mcp --direct --embedded" in args[-1] and "export DISPLAY=:20" in args[-1]
 
 
 def test_sandbox_status_offers_the_image_switch_instead_of_a_config_hint(monkeypatch):

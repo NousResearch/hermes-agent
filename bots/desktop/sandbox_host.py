@@ -356,8 +356,10 @@ def open_rfb_stream(env: Any, profile: str) -> subprocess.Popen:
 def cua_mcp_invocation(env: Any, profile: str, published: dict[str, str]) -> tuple[str, list[str]]:
     """``(command, args)`` for ``StdioServerParameters``: the backend's exec prefix running ``cua-driver mcp`` on
     the sandbox display."""
-    argv = streams.remote_command(env, ["cua-driver", "mcp", "--no-overlay"], child_env=published,
-                                  user=_user_for(env), interactive=True)
+    # --embedded keeps newer drivers on the full tool list (0.52-0.76 refuse --legacy-mcp); without a socket it
+    # needs --direct, which is already how a Linux driver runs.
+    argv = streams.remote_command(env, ["cua-driver", "mcp", "--direct", "--embedded", "--no-overlay"],
+                                  child_env=published, user=_user_for(env), interactive=True)
     if argv is None:
         raise RuntimeError(f"{type(env).__name__} cannot host cua-driver")
     return argv[0], argv[1:]

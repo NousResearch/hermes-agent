@@ -174,6 +174,20 @@ class TestRenderCommandSTTTemplate:
 
 class TestTranscribeCommandSTT:
 
+    def test_empty_output_file_is_successful_no_speech_result(self, tmp_path):
+        audio = _make_silent_wav(tmp_path / "input.wav")
+        cfg = {"type": "command", "command": _python_emit_command("\n  ")}
+        result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
+        assert result["success"] is True
+        assert result["transcript"] == ""
+
+    def test_missing_file_and_stdout_is_provider_error(self, tmp_path):
+        audio = _make_silent_wav(tmp_path / "input.wav")
+        cfg = {"type": "command", "command": f'"{sys.executable}" -c "pass"'}
+        result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
+        assert result["success"] is False
+        assert "wrote no output file" in result["error"]
+
     def test_reads_transcript_from_stdout_when_no_file(self, tmp_path):
         audio = _make_silent_wav(tmp_path / "input.wav")
         cfg = {

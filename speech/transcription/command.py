@@ -59,11 +59,11 @@ _get_command_stt_output_format = partial(_command_output_format, formats=COMMAND
 
 
 def _read_command_stt_output(output_path: Path, stdout: str, fmt: str) -> str:
-    """Transcript: non-empty output file > non-empty stdout (curl one-liners) > RuntimeError. JSON is returned raw."""
-    content = (output_path.read_text(encoding="utf-8-sig", errors="replace").strip()
-               if output_path.exists() else "")
-    if content or (stdout or "").strip():
-        return content or stdout.strip()
+    """Existing output file contents (even empty) > stdout > RuntimeError. JSON is returned raw."""
+    if output_path.exists():
+        return output_path.read_text(encoding="utf-8-sig", errors="replace").strip()
+    if (stdout or "").strip():
+        return stdout.strip()
     raise RuntimeError(f"Command STT provider wrote no output file at {output_path} and produced no stdout")
 
 

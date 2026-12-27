@@ -22,6 +22,7 @@ import {
 
 import { beginSashDrag, endSashDrag } from '@/components/pane-shell/geometry'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { contributionById } from '@/contrib/registry'
 import { useI18n } from '@/i18n'
 import { browserUiScale } from '@/lib/browser-zoom'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
@@ -177,7 +178,7 @@ export function TreeSplit({
   // runtime plugin's pane collapses until the plugin loads, then appears; no
   // placeholder flash — when a chrome toggle hides it, or when the viewport
   // is narrow and the pane is collapsible (edge overlay instead).
-  const paneFor = (id: string) => panes.find(p => p.id === id)
+  const paneFor = (id: string) => contributionById(panes, id)
 
   // Layout-edit mode (in Advanced) forces toggle-hidden panes (terminal off,
   // review/preview closed) visible so they're rearrangeable — only truly-absent

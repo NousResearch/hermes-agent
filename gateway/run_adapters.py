@@ -1148,10 +1148,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         # Hydrate external secret sources off-loop ONCE: sync hydration would stall every heartbeat.
         await asyncio.to_thread(hydrate_profile_secret_sources, profile_home)
         # A platform that left core for a catalog plugin is installed before discovery below.
-        from gateway.run_startup import recover_left_core_in
+        from gateway.run_catalog_recovery import recover_secondary
         from gateway.run_sessions_only import runner_sessions_only  # it connects no platform: install none
         installed = None if runner_sessions_only(self) else await asyncio.to_thread(
-            recover_left_core_in, profile_home, hydrate_secrets=False)
+            recover_secondary, profile_home, starting=not getattr(self, "_running", False))
         if installed:
             self._note_profile_installs(profile_name, installed)
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):

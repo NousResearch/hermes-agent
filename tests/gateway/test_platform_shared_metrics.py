@@ -121,14 +121,6 @@ def test_one_logical_delivery_is_one_row_whatever_the_retries(rows):
     ]
 
 
-@pytest.fixture
-def reply_clock(monkeypatch):
-    # Only advance the metric's clock. Real ledger writes can take seconds on a busy runner.
-    from itertools import count
-
-    monkeypatch.setattr(smg, "time", SimpleNamespace(monotonic=count(100, 0.1).__next__))
-
-
 def test_first_reply_latency_is_one_row_per_turn_stopped_only_by_reply_text(rows, reply_clock):
     adapter = _Adapter()
     smg.start_reply_clock(SimpleNamespace(platform=Platform.TELEGRAM, chat_id="42"))

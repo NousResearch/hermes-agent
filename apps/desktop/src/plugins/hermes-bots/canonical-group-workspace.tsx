@@ -10,6 +10,7 @@ import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { markRoomLead } from './canonical-group-lead'
+import { keepRoomLog, proveKeptLog, type ReadLogPage, readNewEvents, useAppliedLog, useLogBackfill } from './canonical-group-log'
 import { useCanonicalGroupMemberEditor } from './canonical-group-member-editor'
 import { publishGroupOverview, unpublishGroupOverview } from './canonical-group-overview'
 import { peerRenewalBeforeSend, usePeerRenewal } from './canonical-group-peer-join'
@@ -38,7 +39,7 @@ interface RoomDriverStatus extends CanonicalDriverStatus<CanonicalPendingAction>
 interface Words { text: string; attachments: Attachment[] }
 interface SendRun { stopped: boolean; posted: boolean; settled: Promise<boolean> }
 interface RoomState {
-  room: CanonicalRoom & { authority_epoch?: number; latest_seq?: number }
+  room: CanonicalRoom & { authority_epoch?: number; latest_seq?: number; updated_at?: number }
   context?: CanonicalRoomContext | null
   driver_status?: RoomDriverStatus
   change_events?: boolean
@@ -58,15 +59,6 @@ const ROOM_BACKSTOP_MS = 15_000
 /** One room read: `current` settles when it ends, `next` is the one read queued behind it, `answered` once its
  *  groups.state reply is in. */
 type RoomRead = { current: Promise<void>; next?: Promise<void>; answered?: boolean }
-
-/** The events of one groups.log page read after `cursor`, or null when the page would leave a hole. The log
- *  is append-only with one seq per event, so a page applies only from cursor+1 on: an event the view already
- *  holds is skipped, and a gap is refused, so the view is always a prefix of the room log. */
-export function roomLogPageAfter<T extends { seq: number }>(cursor: number, page: readonly T[]): null | T[] {
-  const fresh = page.filter(event => event.seq > cursor)
-
-  return fresh.every((event, index) => event.seq === cursor + index + 1) ? fresh : null
-}
 
 const canSendNow = (gate: { restored: boolean; busy: boolean; stopping: boolean; uploading: boolean; pending: boolean; draft: string; attachments: number; driver: boolean }) =>
   gate.restored && !gate.busy && !gate.stopping && !gate.uploading && gate.driver && (gate.pending || !!gate.draft.trim() || gate.attachments > 0)
@@ -358,8 +350,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   }
 
   // The applied log and its authority epoch, read only after its last seq (the cursor): a refresh asks for what
-  // is new, not the whole room.
-  const applied = useRef<{ epoch?: number; log: RoomEvent[] }>({ log: [] })
+  // is new, not the whole room. A long room's first read brings its newest events; the backfill adds the rest.
+  const { applied, unproven } = useAppliedLog(roomKey)
   const changeEvents = useRef(false)
 
   // One room read at a time for every caller (poll, push, a mutation's settle, Refresh, settings saved). A call
@@ -387,7 +379,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     reading.current = read
     pollTimer.current?.started()
     settle(readRoom(read).then(
-      () => { pollTimer.current?.ended(false) },
+      () => { pollTimer.current?.ended(!!applied.current.replaced) },
       error => {
         pollTimer.current?.ended(true)
 
@@ -405,48 +397,37 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     return refresh()
   }
 
-  // The log pages after `cursor`, each validated to start right after the last: collected, then joined onto
-  // the applied prefix once instead of recopied per page.
-  const readLogAfter = async (cursor: number) => {
-    const pages: RoomEvent[][] = []
+  const readPage: ReadLogPage = (since_seq, limit) => canonicalGroupRequest(binding, 'groups.log', { room_id: binding.roomId, since_seq, limit })
 
-    for (;;) {
-      const page = await canonicalGroupRequest<{ events: RoomEvent[]; has_more?: boolean }>(binding, 'groups.log', { room_id: binding.roomId, since_seq: cursor, limit: 100 })
-      const fresh = roomLogPageAfter(cursor, page.events)
-
-      // A hole, or a page that says there is more but brings nothing: the cursor cannot move.
-      if (!fresh || (page.has_more && !fresh.length)) {throw new Error(labels.invalidLogCursor)}
-
-      if (fresh.length) {
-        pages.push(fresh)
-        cursor = fresh[fresh.length - 1].seq
-      }
-
-      if (!page.has_more) {return pages}
+  const { backfill, error: olderError } = useLogBackfill({
+    alive, applied, describe: readFailure, invalidCursor: labels.invalidLogCursor, readPage,
+    onFilled: log => { keepRoomLog(roomKey, applied.current); setEvents(log) },
+    onRetry: () => {
+      // A read in flight on a replaced log would put it back: its answer is dropped.
+      if (applied.current.replaced) {revision.current++}
+      pollTimer.current?.ended(true)
     }
-  }
+  })
 
   const readRoom = async (read: RoomRead) => {
     const version = ++revision.current
-    const snapshot = await canonicalGroupRequest<RoomState>(binding, 'groups.state', { room_id: binding.roomId })
+    const answer = canonicalGroupRequest<RoomState>(binding, 'groups.state', { room_id: binding.roomId })
+    const kept = unproven.current ? proveKeptLog(readPage, applied.current, labels.invalidLogCursor) : undefined
+    const snapshot = await answer
     read.answered = true
-    const { authority_epoch: epoch, latest_seq: latest } = snapshot.room ?? {}
-    const base = applied.current
-    // The log only grows within one authority epoch. A new epoch (the room re-hosted) or a log behind the view
-    // starts it again, even when the new log is as long as the old.
-    let log = epoch !== base.epoch || (latest ?? Infinity) < (base.log.at(-1)?.seq ?? 0) ? [] : base.log
-
-    // A state that names no event past the cursor (a status-only push, an idle backstop) reads no log page.
-    // An append after the state read moves next_seq, so its own push (or the backstop) brings it.
-    const cursor = log.at(-1)?.seq ?? 0
-    const pages = latest === cursor ? [] : await readLogAfter(cursor)
-
-    // Nothing new keeps the same array: status-only pushes and backstop polls allocate nothing per event.
-    log = pages.length ? log.concat(...pages) : log
+    const room = snapshot.room ?? {}
+    const { continues, pages } = await readNewEvents(readPage, applied.current, room, labels.invalidLogCursor, kept)
 
     if (alive.current && version === revision.current) {
+      // Read again after the wait: the backfill may have put older events in front meanwhile.
+      const held = continues ? applied.current.log : []
+      // Nothing new keeps the same array: status-only pushes and backstop polls allocate nothing per event.
+      const log = pages.length ? held.concat(...pages) : held
+
       // An unchanged log keeps its identity, so the derived history (handoffs, outcomes) is not recomputed.
-      applied.current = { epoch, log }
+      applied.current = { epoch: room.authority_epoch, log }
+      unproven.current = false
+      keepRoomLog(roomKey, applied.current)
       changeEvents.current = snapshot.change_events === true
       setState(snapshot)
       if (pollTimer.current) {setFresh(true)}
@@ -459,6 +440,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
       setEvents(log)
       setReadError('')
+      void backfill()
     }
   }
 
@@ -906,7 +888,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
         room={state ? { ...state.room, members: markRoomLead(state.room.members, state.context) } : undefined} startRenameRef={startRename} statuses={statuses} stopping={stopping} working={roomWorking} />
       <CanonicalGroupNotices error={error} journalError={journalError} labels={labels}
         notice={notice ? labels[notice] : ''} onJournalReload={() => setJournalAttempt(value => value + 1)} onRefresh={() => void refresh().catch(e => setReadError(readFailure(e)))}
-        readError={readError} unavailable={Boolean(state && !driver)} />
+        readError={readError || olderError} unavailable={Boolean(state && !driver)} />
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4" data-room-transcript="" ref={scroller} role="log">
         {/* Anchored to the composer like a chat thread: a short room sits at the bottom, not the top. */}
         <div className="mx-auto flex min-h-full w-full max-w-[var(--portal-conversation-column,48rem)] flex-col justify-end gap-1.5 py-5" data-room-transcript-column="">

@@ -212,6 +212,7 @@ _FORK = {"api_mode": "codex_responses", "base_url": "https://api.openai.com/v1"}
 def test_the_prediction_lowers_effort_only_where_the_cached_prefix_survives(why, fork, kwargs, lowered):
     from types import SimpleNamespace
 
+    from agent.codex_responses_adapter import _preflight_codex_input_items
     from agent.side_question_request import _append_effort_update
 
     prefix = [{"role": "user", "content": "look this up"}, {"role": "user", "content": PROMPT}]
@@ -222,6 +223,7 @@ def test_the_prediction_lowers_effort_only_where_the_cached_prefix_survives(why,
     assert api_kwargs["input"][:2] == prefix and api_kwargs["reasoning"] == reasoning_before, "prefix untouched"
     assert api_kwargs["input"][2:] == ([{"type": "configuration_update", "reasoning": {"effort": "low"}}]
                                        if lowered else [])
+    assert _preflight_codex_input_items(api_kwargs["input"])[2:] == api_kwargs["input"][2:], "the send path accepts it"
 
 
 def test_skip_cache_write_drops_only_the_trailing_prediction_breakpoint():

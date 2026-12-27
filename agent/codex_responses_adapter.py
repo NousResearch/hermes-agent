@@ -1183,6 +1183,16 @@ def _preflight_encrypted(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> 
     }
 
 
+def _preflight_configuration_update(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> dict[str, Any]:
+    """An effort change after the cached prefix (``side_question_request._append_effort_update``). The item
+    has no role; ``reasoning.effort`` is the one setting Hermes sends in it."""
+    reasoning = item.get("reasoning")
+    effort = reasoning.get("effort") if isinstance(reasoning, dict) else None
+    if not _nonblank(effort):
+        raise ValueError(f"Codex Responses input[{idx}] configuration_update is missing reasoning.effort.")
+    return {"type": "configuration_update", "reasoning": {"effort": effort.strip()}}
+
+
 def _preflight_message(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> dict[str, Any]:
     # Only replayed assistant output (a list-content item carrying id/status) takes the strict path
     # below. Phase alone is no replay marker: the converter's plain role items carry it too, and
@@ -1261,6 +1271,7 @@ _PREFLIGHT_ITEM_HANDLERS: dict[str, Callable[..., Optional[dict[str, Any]]]] = {
     **dict.fromkeys(_TIMING_ITEM_TYPES, _preflight_timing_item),
     "function_call": _preflight_function_call, "function_call_output": _preflight_function_call_output,
     "reasoning": _preflight_encrypted, "compaction": _preflight_encrypted, "message": _preflight_message,
+    "configuration_update": _preflight_configuration_update,
     **dict.fromkeys(
         ("video_metadata_call", "video_read_call", "video_metadata_call_output", "video_read_call_output"),
         _preflight_video_item,

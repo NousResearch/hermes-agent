@@ -109,7 +109,7 @@ def hydrate_branch_first_messages(holder: StoreHolder, sessions: list[dict[str, 
         by_row = isinstance(fork_id, int) and not isinstance(fork_id, bool)
         started = None if by_row else float(s.get("started_at") or 0) - 0.001  # a damaged one must not break a fork by row
         forks.append((s.get("_lineage_root_id") or s["id"], fork_id if by_row else None, started))
-    rows = _read_rows(holder, _FIRST_BRANCH_MESSAGES_SQL, (json.dumps(forks, default=str),))  # str: an id damaged to a blob finds nothing
+    rows = _read_rows(holder, _FIRST_BRANCH_MESSAGES_SQL, (json.dumps(forks, default=lambda _blob: None),))  # an id damaged to a blob finds nothing
     for s, (raw,) in zip(targets, rows, strict=True):
         if raw is not None and (msg := _shape_preview(raw)):
             s["first_branch_message"] = msg

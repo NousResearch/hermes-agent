@@ -135,3 +135,17 @@ def test_a_read_is_asked_again_only_when_that_can_pay(read):
     assert read(20, scan=2.0) == 1
     assert read(200, disk=True) == 1  # a cold disk, and nobody else working
     assert read(200, first_wait=0.5) == 2  # what the first step waited is not the query's work
+
+
+def test_an_interrupted_read_leaves_nothing_open(busy, monkeypatch):
+    def interrupt(*_args, **_kw):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(packed_rows.json, "loads", interrupt)
+    with _store([("a", 1.0)] * 5) as conn:
+        try:
+            fetch_rows(conn, "SELECT * FROM t")
+        except KeyboardInterrupt:  # its traceback still holds the frame of the read
+            conn.execute("DROP TABLE t")  # refused while a statement is open
+        else:
+            pytest.fail("the read was not interrupted")

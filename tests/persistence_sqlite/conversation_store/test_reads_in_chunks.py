@@ -69,8 +69,10 @@ def test_a_damaged_fork_leaves_the_chat_list_whole(tmp_path, damage, damaged_id,
             create_session(holder, name, "cli", parent_session_id="parent",
                            model_config={"_branched_from": "parent", **boundary})
             append_messages_batch(holder, name, [{"role": "user", "content": f"first of {name}"}])
+        create_session(holder, "b'\\xff'", "cli")  # what the damaged id looks like as text
+        append_messages_batch(holder, "b'\\xff'", [{"role": "user", "content": "of another chat"}])
     with closing(sqlite3.connect(path)) as raw, raw:
         raw.execute(f"UPDATE sessions SET {damage} WHERE id = 'by_row'")
     with StoreHolder(path, read_only=True) as holder:
         listed = {row["id"]: row.get("first_branch_message") for row in list_sessions_rich(holder, limit=10)}
-    assert listed == {"parent": None, damaged_id: preview, "by_time": "first of by_time"}
+    assert listed == {"parent": None, "b'\\xff'": None, damaged_id: preview, "by_time": "first of by_time"}

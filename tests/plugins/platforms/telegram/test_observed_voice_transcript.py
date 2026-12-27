@@ -36,7 +36,8 @@ class _Group:
         return {"success": True, "transcript": f"words of {self.heard[-1]}", "provider": "local"}
 
     def clip(self, name: str, content: str = "") -> str:
-        path = self.tmp_path / name
+        path = self.tmp_path / "cache" / "audio" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"OggS" + (content or name).encode())
         return str(path)
 
@@ -46,7 +47,7 @@ class _Group:
         for attr, value in {"_bot": None, "_session_store": self.store, "_accept_update": MagicMock(),
                             "_telegram_group_observe_shared_source": lambda source: source,
                             "_download_observed_media": AsyncMock(return_value=(
-                                "ok", CachedMedia(self.clip(name), "audio/ogg", "audio", name)))}.items():
+                                "ok", CachedMedia(self.clip(name), "audio/ogg", "audio", "voice.ogg")))}.items():
             self.monkeypatch.setattr(adapter, attr, value, raising=False)
         msg, event = SimpleNamespace(voice=object() if voice else None), MessageEvent(text="", source=_SOURCE)
         await adapter._cache_observed_media(msg, event)
@@ -78,6 +79,20 @@ async def test_latest_observed_voice_is_context_and_is_transcribed_once(tmp_path
         assert group.heard == ["new.ogg"]
         group.say("user", message)
         group.say("assistant", "She said…")
+
+
+@pytest.mark.asyncio
+async def test_words_stay_on_their_own_line_when_the_sandbox_hides_the_cache(tmp_path, monkeypatch):
+    """A Docker sandbox without the cache mount leaves every voice note with the same text, no path in it."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "False")
+    group = _Group(tmp_path, monkeypatch)
+    await group.observe("ana.ogg")
+    await group.observe("bruno.ogg")
+    _message, context = await group.address()
+    first, _, second = context.partition("unavailable in this sandbox]")
+    assert "words of" not in first and second.count("words of bruno.ogg") == 1
 
 
 @pytest.mark.asyncio

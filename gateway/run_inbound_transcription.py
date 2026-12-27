@@ -152,11 +152,14 @@ def transcript_note(transcript: str, path: str) -> str:
 
 
 def _add_observed_transcript(history: list[dict], note: str, transcript: str) -> None:
-    """Put the words above the attachment *note* in the list this turn renders. The note is found by text:
-    loading merges adjacent observed rows, and it names the cached file, so it occurs once."""
-    for row in history:
-        if row.get("observed") and isinstance(row.get("content"), str):
-            row["content"] = row["content"].replace(note, observed_transcript_line(transcript) + note)
+    """Put the words above the newest clip's attachment *note* in the list this turn renders. The note is found
+    by text, as loading merges adjacent observed rows. Only the last match is the clip's: a sandbox that cannot
+    see the media cache leaves every voice note with the same text."""
+    for row in reversed(history):
+        if row.get("observed") and isinstance(row.get("content"), str) and note in row["content"]:
+            before, _, after = row["content"].rpartition(note)
+            row["content"] = before + observed_transcript_line(transcript) + note + after
+            return
 
 
 class GatewayInboundTranscriptionMixin:

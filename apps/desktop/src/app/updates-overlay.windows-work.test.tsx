@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopUpdateStatus } from '@/global'
@@ -10,23 +10,16 @@ import {
   $updateOverlayOpen,
   $updateStatus,
   applyEverythingUpdate,
-  openUpdateOverlayFor,
   resetUpdateApplyState,
+  setUpdateOverlayOpen,
   startActiveUpdate
 } from '@/store/updates'
 
 import { UpdatesOverlay } from './updates-overlay'
 
-const getUpdateActiveWork = vi.fn()
-const openSession = vi.fn()
 const apply = vi.fn()
 const check = vi.fn()
 
-vi.mock('@/app/open-session', () => ({ openSession: (...args: unknown[]) => openSession(...args) }))
-vi.mock('@/hermes', async importOriginal => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  getUpdateActiveWork: (...args: unknown[]) => getUpdateActiveWork(...args)
-}))
 vi.mock('@/lib/update-notes', () => ({
   fetchUpdateNoteItems: vi.fn().mockResolvedValue([]),
   updateNotesSource: () => null,
@@ -43,18 +36,13 @@ const chat = {
   waiting_for_user: true
 }
 
-const stageUpdate = (mechanism: DesktopUpdateStatus['mechanism']): void => {
-  const status: DesktopUpdateStatus = {
-    behind: 0,
-    fetchedAt: Date.now(),
-    mechanism,
-    preparedVersion: '26.1226.20.5946',
-    supported: true,
-    updateAvailable: true
-  }
-
-  check.mockResolvedValue(status)
-  $updateStatus.set(status)
+const status: DesktopUpdateStatus = {
+  behind: 0,
+  fetchedAt: Date.now(),
+  mechanism: 'app-installer',
+  preparedVersion: '26.1226.20.5946',
+  supported: true,
+  updateAvailable: true
 }
 
 const renderOverlay = () =>
@@ -69,11 +57,15 @@ const restart = () => screen.getByRole('button', { name: 'Restart to update' })
 describe('a Windows app update while Hermes is working', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    apply.mockResolvedValue({ handedOff: true, ok: true })
+    check.mockResolvedValue(status)
+    // As Electron answers: stopped for the work until the user confirms.
+    apply.mockImplementation(async (opts?: { confirmActiveWork?: boolean }) =>
+      opts?.confirmActiveWork ? { handedOff: true, ok: true } : { activeWork: [chat], error: 'active-work', ok: false }
+    )
     window.hermesDesktop = { updates: { apply, check } } as unknown as typeof window.hermesDesktop
     resetUpdateApplyState('client')
-    stageUpdate('app-installer')
-    getUpdateActiveWork.mockResolvedValue({ active_work: [chat], count: 1 })
+    $updateStatus.set(status)
+    renderOverlay()
   })
 
   afterEach(() => {
@@ -85,74 +77,43 @@ describe('a Windows app update while Hermes is working', () => {
     delete (window as { hermesDesktop?: unknown }).hermesDesktop
   })
 
-  it.each([false, true] as const)('names the work and says Hermes stays closed until it ends (portal=%s)', async portal => {
+  it.each([false, true] as const)('names the work, says what happens to it, and installs on the next press (portal=%s)', async portal => {
     $shellChoice.set(portal)
-    openUpdateOverlayFor('client')
-    renderOverlay()
+    startActiveUpdate('client')
 
     expect(await screen.findByText('1 active task is running')).toBeTruthy()
     expect(screen.getByText('Long report')).toBeTruthy()
     expect(screen.getByText('Needs your answer')).toBeTruthy()
     expect(screen.getByText(/Hermes closes while this finishes.*10 minutes.*still running after that is stopped/)).toBeTruthy()
-    expect(getUpdateActiveWork).toHaveBeenCalledWith(
-      { connectionId: 'local', profile: null },
-      expect.objectContaining({ passive: true })
-    )
-
-    fireEvent.click(restart())
-    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1))
-  })
-
-  it('stops a Restart to update that skips the dialog, once', async () => {
-    renderOverlay()
-    startActiveUpdate('client')
-
-    expect(await screen.findByText('1 active task is running')).toBeTruthy()
-    expect(apply).not.toHaveBeenCalled()
     expect($updateApply.get().applying).toBe(false)
 
     fireEvent.click(restart())
-    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect($updateApply.get().applying).toBe(true))
+    expect(apply.mock.calls).toEqual([[{}], [{ confirmActiveWork: true }]])
   })
 
-  it('shows the work again the next time, instead of counting an earlier look as seen', async () => {
-    openUpdateOverlayFor('client')
-    renderOverlay()
+  it('asks again when the dialog is opened later, as other work may be running by then', async () => {
+    startActiveUpdate('client')
     await screen.findByText('1 active task is running')
     fireEvent.click(screen.getByRole('button', { name: 'Maybe later' }))
-    await waitFor(() => expect(screen.queryByText('1 active task is running')).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
-    startActiveUpdate('client')
-
-    expect(await screen.findByText('1 active task is running')).toBeTruthy()
-    expect(apply).not.toHaveBeenCalled()
-  })
-
-  it('stops an update of everything at the same notice', async () => {
-    renderOverlay()
-    void applyEverythingUpdate()
+    act(() => setUpdateOverlayOpen(true))
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart to update' }))
 
     expect(await screen.findByText('1 active task is running')).toBeTruthy()
-    expect(apply).not.toHaveBeenCalled()
+    expect(apply.mock.calls).toEqual([[{}], [{}]])
   })
 
   it.each([
-    ['nothing is running', () => getUpdateActiveWork.mockResolvedValue({ active_work: [], count: 0 })],
-    ['the gateway cannot answer', () => getUpdateActiveWork.mockRejectedValue(new Error('no gateway'))]
-  ])('installs straight away when %s', async (_case, arrange) => {
+    ['answers', () => undefined],
+    ['fails', () => check.mockResolvedValue({ error: 'check-failed', fetchedAt: Date.now(), supported: true })]
+  ])('asks when everything is updated and the live check %s', async (_case, arrange) => {
     arrange()
-    renderOverlay()
-    startActiveUpdate('client')
+    void applyEverythingUpdate()
 
-    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1))
-  })
-
-  it.each(['electron-updater', 'microsoft-store'] as const)('leaves %s updates alone', async mechanism => {
-    stageUpdate(mechanism)
-    renderOverlay()
-    startActiveUpdate('client')
-
-    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1))
-    expect(getUpdateActiveWork).not.toHaveBeenCalled()
+    expect(await screen.findByText('1 active task is running')).toBeTruthy()
+    fireEvent.click(restart())
+    await waitFor(() => expect(apply).toHaveBeenLastCalledWith({ confirmActiveWork: true }))
   })
 })

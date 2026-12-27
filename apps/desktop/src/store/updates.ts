@@ -56,8 +56,7 @@ import { $connection } from '@/store/session'
 import { createUpdateCheckLane, mapBackendCheck } from '@/store/updates-backend-check'
 import type { SourceUpdateChannel } from '@/store/updates-channel'
 import { runEverythingFanOut } from '@/store/updates-everything-fanout'
-import { $windowsUpdateWork, checkWindowsUpdateWork } from '@/store/windows-update-work'
-import type { BackendUpdateCheckResponse, UpdateReceiptSummary } from '@/types/hermes'
+import type { BackendUpdateCheckResponse, UpdateActiveWorkUnit, UpdateReceiptSummary } from '@/types/hermes'
 
 /** Keyed per retired-channel revision: a new retirement (or a revision bump on
  *  the same channel) re-shows the notice, a plain re-check never does. */
@@ -91,6 +90,8 @@ export const $desktopVersion = atom<DesktopVersionInfo | null>(null)
 export const $desktopVersionScope = atom<string | null>(null)
 $desktopVersion.listen(info => $desktopVersionScope.set(info ? versionScopeKey() : null))
 export const $updateApply = atom<UpdateApplyState>(IDLE)
+/** Running work the last install stopped to show: Windows keeps Hermes closed until it ends. */
+export const $updateRunningWork = atom<readonly UpdateActiveWorkUnit[]>([])
 export const $updateChecking = atom<boolean>(false)
 export const $updateOverlayOpen = atom<boolean>(false)
 export const $updateStatus = atom<DesktopUpdateStatus | null>(null)
@@ -615,20 +616,7 @@ export function startActiveUpdate(target?: UpdateTarget): void {
     return
   }
 
-  void installClientUpdate()
-}
-
-/** Install this app's update, or first show the running work Windows would keep Hermes closed for. */
-export async function installClientUpdate(): Promise<void> {
-  const shown = $windowsUpdateWork.get().length > 0
-
-  if (!shown && (await checkWindowsUpdateWork($updateStatus.get()?.mechanism)).length > 0) {
-    resetUpdateApplyState('client')
-
-    return
-  }
-
-  await applyUpdates()
+  void applyUpdates()
 }
 
 /**
@@ -911,6 +899,24 @@ export function setBackendUpdateChannel(
   )
 }
 
+/** A failed install ends in the error view; one stopped for running work goes back to the dialog, which names it. */
+function settleFailedApply(result: DesktopUpdateApplyResult | undefined): void {
+  if (result?.error === 'active-work') {
+    $updateApply.set(IDLE)
+    $updateRunningWork.set(result.activeWork ?? [])
+
+    return
+  }
+
+  $updateApply.set({
+    ...$updateApply.get(),
+    applying: false,
+    stage: 'error',
+    error: result?.error ?? 'apply-failed',
+    message: result?.message ?? translateNow('updates.errorBody')
+  })
+}
+
 const CLOUD_OWNED: DesktopUpdateApplyResult = { ok: false, error: 'cloud-managed' }
 
 export async function applyUpdates(opts: DesktopUpdateApplyOptions = {}): Promise<DesktopUpdateApplyResult> {
@@ -931,6 +937,7 @@ export async function applyUpdates(opts: DesktopUpdateApplyOptions = {}): Promis
   }
 
   dismissNotification(UPDATE_TOAST_ID)
+  $updateRunningWork.set([])
   $updateApply.set({ ...IDLE, applying: true, stage: 'prepare', message: 'Starting update…' })
 
   try {
@@ -1012,13 +1019,7 @@ export async function applyUpdates(opts: DesktopUpdateApplyOptions = {}): Promis
           title: translateNow('updates.allSetTitle')
         })
       } else {
-        $updateApply.set({
-          ...$updateApply.get(),
-          applying: false,
-          stage: 'error',
-          error: result?.error ?? 'apply-failed',
-          message: result?.message ?? translateNow('updates.errorBody')
-        })
+        settleFailedApply(result)
       }
     }
 
@@ -1671,7 +1672,9 @@ async function maybeNudgeClientAfterBackendUpdate(): Promise<void> {
       label: translateNow('updates.clientAlsoBehindAction'),
       onClick: () => {
         dismissNotification(CLIENT_BEHIND_TOAST_ID)
-        startActiveUpdate('client')
+        $updateOverlayTarget.set('client')
+        $updateOverlayOpen.set(true)
+        void applyUpdates()
       }
     },
     durationMs: 0,
@@ -1809,9 +1812,11 @@ async function runEverythingUpdate(options?: ApplyEverythingOptions): Promise<vo
     const clientStatus = await resolveEverythingClientStatus(cachedClientStatus, saveGenAtStart)
 
     if ((clientStatus?.behind ?? 0) > 0 || clientStatus?.updateAvailable) {
+      // A failed live check left its error here; the dialog offers the update being installed.
+      $updateStatus.set(clientStatus)
       $updateOverlayTarget.set('client')
       $updateOverlayOpen.set(true)
-      await installClientUpdate()
+      await applyUpdates()
     }
   } finally {
     $updateEverything.set({ running: false })

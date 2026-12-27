@@ -33,6 +33,7 @@ import type {
   QuickEntrySubmitPayload,
   QuickEntrySubmitResult
 } from './store/quick-entry'
+import type { UpdateActiveWorkUnit } from './types/hermes'
 
 export {}
 
@@ -1191,10 +1192,14 @@ export type DesktopUpdateDirtyStrategy = 'abort' | 'stash' | 'force'
 
 export interface DesktopUpdateApplyOptions {
   dirtyStrategy?: DesktopUpdateDirtyStrategy
+  /** The user has seen the running work an `active-work` refusal named, and installs anyway. */
+  confirmActiveWork?: boolean
 }
 
 export interface DesktopUpdateApplyResult {
   ok: boolean
+  /** With error `active-work`: what this machine is running, which Windows would keep Hermes closed for. */
+  activeWork?: UpdateActiveWorkUnit[]
   /** False when the apply-time check found nothing to install. */
   updateAvailable?: boolean
   branch?: string

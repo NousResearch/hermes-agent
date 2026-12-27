@@ -34,19 +34,19 @@ import {
   $updateChecking,
   $updateOverlayOpen,
   $updateOverlayTarget,
+  $updateRunningWork,
   $updateStatus,
   applyBackendUpdate,
+  applyUpdates,
   cancelBackendUpdate,
   checkBackendUpdates,
   checkUpdates,
   dismissDiscontinuedNotice,
   forceBackendUpdate,
-  installClientUpdate,
   resetUpdateApplyState,
   setUpdateOverlayOpen,
   type UpdateApplyState
 } from '@/store/updates'
-import { checkWindowsUpdateWork, clearWindowsUpdateWork } from '@/store/windows-update-work'
 
 import { BackendUpdateWaitingView } from './backend-update-wait-panel'
 import { DiscontinuedNotice } from './retirement-view'
@@ -227,6 +227,7 @@ export function UpdatesOverlay() {
   const checking = isBackend ? backendChecking : clientChecking
   const apply = isBackend ? backendApply : clientApply
   const check = isBackend ? checkBackendUpdates : checkUpdates
+  const runningWork = useStore($updateRunningWork)
 
   useEffect(() => {
     if (open && !status && !checking) {
@@ -246,15 +247,7 @@ export function UpdatesOverlay() {
     }
   }, [isBackend, open, phase])
 
-  const mechanism = clientStatus?.mechanism
-
-  useEffect(() => {
-    if (open && !isBackend) {
-      void checkWindowsUpdateWork(mechanism)
-
-      return clearWindowsUpdateWork
-    }
-  }, [isBackend, mechanism, open])
+  useEffect(() => (open ? () => $updateRunningWork.set([]) : undefined), [open])
 
   const canCloseApplying = isBackend
   const dialogClassName = updatesDialogClass(portal, phase, status, updateAvailable, isBackend)
@@ -281,7 +274,7 @@ export function UpdatesOverlay() {
       return
     }
 
-    void installClientUpdate()
+    void applyUpdates(runningWork.length > 0 ? { confirmActiveWork: true } : {})
   }
 
   const handleForceInstall = () => {
@@ -299,8 +292,11 @@ export function UpdatesOverlay() {
       <DialogContent
         // The error box grows (output, inline report notice), and so does a
         // failed check's message: let the body scroll there so short windows
-        // still reach Upload and the end of the error.
-        bodyClassName={cn('p-0 gap-0', phase !== 'error' && !isBackend && !status?.error && 'overflow-hidden')}
+        // still reach Upload and the end of the error. The running-work notice grows too.
+        bodyClassName={cn(
+          'p-0 gap-0',
+          phase !== 'error' && !isBackend && !status?.error && runningWork.length === 0 && 'overflow-hidden'
+        )}
         className={dialogClassName}
         onOpenAutoFocus={preventCloseButtonAutoFocus}
         showCloseButton={phase !== 'applying' || canCloseApplying}

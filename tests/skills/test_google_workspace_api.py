@@ -288,9 +288,9 @@ def _part(mime, content, **extra):
         _part("text/plain", "file contents", filename="notes.txt")]), "body"),
     (_part("multipart/mixed", [_part("text/plain", "see photo"), _part("text/plain", "and the invoice")]),
      "see photo\n\nand the invoice"),
-    # A forward is read only when the sender wrote nothing around it.
+    (_part("text/calendar", "BEGIN:VCALENDAR"), "BEGIN:VCALENDAR"),
     (_part("multipart/mixed", [
-        _part("text/html", "<p>fyi</p>"), _part("message/rfc822", [_part("text/plain", "old mail")])]), "<p>fyi</p>"),
+        _part("text/html", "<p>fyi</p>"), _part("message/rfc822", [_part("text/plain", "old mail")])]), "<p>fyi</p>\n\nold mail"),
     (_part("multipart/mixed", [
         _part("message/rfc822", [_part("text/plain", "old mail")], filename="fwd.eml")]), "old mail"),
 ])

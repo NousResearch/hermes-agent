@@ -139,26 +139,31 @@ def _headers_dict(msg: dict) -> dict[str, str]:
     }
 
 
-def _part_text(part: dict, *, forwarded: bool = False) -> str:
-    """What the sender wrote in *part*. Gmail nests bodies arbitrarily deep (mixed -> related ->
-    alternative -> text/plain): take one version of an alternative and every text of a mixed.
-    Attached files are not the body, nor is a forwarded message unless *forwarded*."""
-    mime = part.get("mimeType", "")
-    if part.get("filename") and mime != "message/rfc822" or mime == "message/rfc822" and not forwarded:
-        return ""
+def _decode_part(part: dict) -> str:
     data = part.get("body", {}).get("data")
-    if data and mime in {"", "text/plain", "text/html"}:
-        return base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+    return base64.urlsafe_b64decode(data).decode("utf-8", errors="replace") if data else ""
+
+
+def _part_text(part: dict) -> str:
+    """What the sender wrote in *part*. Gmail nests bodies arbitrarily deep (mixed -> related ->
+    alternative -> text/plain): take one version of an alternative and every text of a mixed,
+    a forwarded message included. An attached file is not the body."""
+    mime = part.get("mimeType", "")
+    if part.get("filename") and mime != "message/rfc822":
+        return ""
     children = part.get("parts") or []
+    if not children:
+        return _decode_part(part) if mime in {"text/plain", "text/html"} else ""
     if mime in {"multipart/alternative", "multipart/related"}:
         children = sorted(children, key=lambda child: child.get("mimeType") != "text/plain")
-        return next((text for child in children if (text := _part_text(child, forwarded=forwarded)).strip()), "")
-    return "\n\n".join(text for child in children if (text := _part_text(child, forwarded=forwarded)).strip())
+        return next((text for child in children if (text := _part_text(child)).strip()), "")
+    return "\n\n".join(text for child in children if (text := _part_text(child)).strip())
 
 
 def _extract_message_body(msg: dict) -> str:
     payload = msg.get("payload", {})
-    return _part_text(payload) or _part_text(payload, forwarded=True)
+    # A single-part message is its own body whatever its type (a bare calendar invitation).
+    return _decode_part(payload) or _part_text(payload)
 
 
 def _extract_body_text(body: dict) -> str:

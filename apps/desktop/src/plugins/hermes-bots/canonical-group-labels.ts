@@ -9,6 +9,7 @@ export interface CanonicalGroupLabels extends CanonicalGroupMessages {
   close: string
   refresh: string
   retry: string
+  loadOlder: string
   send: string
   stop: string
   discard: string
@@ -39,6 +40,7 @@ export function useCanonicalGroupLabels(): CanonicalGroupLabels {
     close: t.common.close,
     refresh: t.common.refresh,
     retry: t.common.retry,
+    loadOlder: t.sidebar.loadOlder,
     send: t.common.send,
     stop: t.composer.stop,
     discard: t.composer.queueLostDiscard,

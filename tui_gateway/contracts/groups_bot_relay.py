@@ -690,6 +690,8 @@ class BotRelayDeliverResult(Result):
     reason: str | None = None
     # The target Bot Chat's live state at answer time (``gateway/session_bot_state.py``); never stored.
     target_state: Literal['idle', 'working', 'waiting_approval', 'waiting_clarify', 'paused'] | None = None
+    # A ``new_session`` delivery: the title the new session got (numbered when taken); never stored.
+    session_title: str | None = None
 
     @model_validator(mode='after')
     def _admitted_or_refused(self):

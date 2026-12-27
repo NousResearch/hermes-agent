@@ -472,6 +472,21 @@ describe('the mention middleware', () => {
     expect(result.text).not.toMatch(/ — on /)
   })
 
+  it('points an agent without message_agent at kanban_create for the tagged profile before giving up', async () => {
+    const { handler } = await contributions({ focused: 'research', profiles: [{ name: 'research' }, { name: 'ops' }] })
+    const result = await handler({ text: 'send it over to @ops' })
+
+    // The fallback names the board hand-off and the profile to assign, and keeps "unavailable" as the last resort.
+    const note = result.text.slice(result.text.indexOf('[@mentions'))
+    const kanban = note.indexOf('kanban_create')
+
+    expect(kanban).toBeGreaterThan(note.indexOf('message_agent'))
+    expect(note).toMatch(/assignee set to that agent\u2019s profile name/)
+    expect(note).toMatch(/a short title/) // kanban_create requires title as well as assignee
+    expect(note.indexOf('agent messaging is unavailable')).toBeGreaterThan(kanban)
+    expect(note.endsWith(']')).toBe(true)
+  })
+
   it("keeps the roster note out of the user's own message", async () => {
     const { handler } = await contributions({ focused: 'research', profiles: [{ name: 'research' }, { name: 'ops' }] })
     const result = await handler({ text: 'please @ops review the diff' })

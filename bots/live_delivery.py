@@ -290,29 +290,33 @@ def _write(path: Path, record: dict[str, Any]) -> None:
 def deliver_to_live_owner(
     profile_home: Path | str, owner: dict[str, Any], message: str,
     *, delivery_id: str | None = None, author: dict[str, Any] | None = None,
-    notification_category: str = "result", presentation: str | None = None,
+    notification_category: str = "result", presentation: str | None = None, new_session: str | None = None,
 ) -> dict[str, Any]:
     """Return durable admission immediately, without waiting for the owner.
 
     ``presentation="notice"``: the producer (cron) declares its delivery a background result, painted
     as a notice; without it the row is a person's words (a peer DM).
 
+    ``new_session``: the owner runs it in a fresh chat of its own under that proposed title, not in
+    its Bot Chat (a bot DM only). Part of the delivery's identity, like the message.
+
     Retry with the same id AND pinned owner/message to inspect the existing
     state. Reusing an id with a different payload is an error, never an overwrite.
     """
     return _door(authority_delivery, profile_home, owner, message, delivery_id=delivery_id, author=author,
-                 notification_category=notification_category, presentation=presentation)
+                 notification_category=notification_category, presentation=presentation, new_session=new_session)
 
 
 def settle_held_delivery(profile_home: Path | str, owner: dict[str, Any], message: str, *, delivery_id: str,
-                         author: dict[str, Any] | None = None) -> dict[str, Any]:
+                         author: dict[str, Any] | None = None, new_session: str | None = None) -> dict[str, Any]:
     """Finalize a refusal marked ``admitted: false`` under the same identity: the owner's terminal
     not-sent receipt (``refused``), or the receipt of an attempt that admitted the id meanwhile."""
-    return _door(authority_settle, profile_home, owner, message, delivery_id=delivery_id, author=author)
+    return _door(authority_settle, profile_home, owner, message, delivery_id=delivery_id, author=author,
+                 new_session=new_session)
 
 
 def _door(call: Callable[[Path, dict], dict], profile_home, owner, message, *, delivery_id=None, author=None,
-          notification_category="result", presentation=None):
+          notification_category="result", presentation=None, new_session=None):
     pinned = _owner(profile_home, owner)
     if not isinstance(message, str):
         raise ValueError("message must be a string")
@@ -324,7 +328,9 @@ def _door(call: Callable[[Path, dict], dict], profile_home, owner, message, *, d
     # category is the producer's; echo it so callers can check the receipt's identity.
     return {**call(home, dict(id=_delivery_id(delivery_id if delivery_id is not None else uuid.uuid4().hex),
         profile=home.name if home.parent.name == "profiles" else "default",
-        message=message, **({"session_id": pinned["session_id"]} if pinned["session_id"] else {}),
+        # A new-session hand-off pins no existing chat: the owner mints its target.
+        message=message, **({"new_session": new_session} if new_session else
+                            {"session_id": pinned["session_id"]} if pinned["session_id"] else {}),
         **({"author": dict(author)} if author else {}), **({"presentation": presentation} if presentation else {}),
         **category)), **category}
 

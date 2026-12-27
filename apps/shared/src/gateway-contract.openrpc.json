@@ -8646,6 +8646,18 @@
             ],
             "default": null,
             "title": "Target State"
+          },
+          "session_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Title"
           }
         },
         "required": [
@@ -9300,6 +9312,18 @@
             ],
             "default": null,
             "title": "Presentation"
+          },
+          "new_session": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "New Session"
           }
         },
         "required": [

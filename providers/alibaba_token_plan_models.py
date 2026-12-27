@@ -16,8 +16,9 @@
 # Always handle 'Access to model denied' at call time regardless: a LAPSED subscription
 # still lists its full catalogue on /models and then denies every completion.
 
-# PERSONAL: 12 chat models
+# PERSONAL: 15 chat models
 PERSONAL_MODELS = (
+    "qwen4-max",
     "qwen3.8-max",
     "qwen3.8-flash",
     "qwen3.7-max",
@@ -28,8 +29,10 @@ PERSONAL_MODELS = (
     "deepseek-v4-flash-0731",
     "deepseek-v4.1-flash",
     "deepseek-v4.1-flash-1017",
+    "deepseek-v4.1-flash-1214",
     "glm-5.2",
     "glm-5.3",
+    "glm-5.4",
 )
 
 # TEAM: 19 chat models

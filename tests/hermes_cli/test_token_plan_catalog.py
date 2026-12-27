@@ -55,6 +55,18 @@ def test_setup_and_picker_share_entitled_catalog(monkeypatch, provider_id, catal
     assert len(requests) == (0 if outcome == "no-key" else 2)
 
 
+@pytest.mark.parametrize("provider_id", ["alibaba-token-plan", "alibaba-token-plan-cn"])
+def test_personal_picker_offers_new_chat_models_offline(monkeypatch, provider_id):
+    from hermes_cli import models
+
+    monkeypatch.setattr(models, "_get_model_config_dict", lambda: {})
+    monkeypatch.setattr(models, "_api_key_credentials", lambda _: ("", ""))
+
+    assert {"qwen4-max", "glm-5.4", "deepseek-v4.1-flash-1214"} <= set(
+        models.provider_model_ids(provider_id)
+    )
+
+
 def test_personal_catalog_does_not_promote_team_only_models(monkeypatch):
     import providers
     from hermes_cli import urllib_security

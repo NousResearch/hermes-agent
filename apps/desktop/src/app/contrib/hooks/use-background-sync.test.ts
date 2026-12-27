@@ -2,8 +2,15 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
+import {
+  applyBranchVisibility,
+  applyReloadOptimistic,
+  planReload,
+  rebindSurvivorRowIds
+} from '@/app/session/hooks/use-prompt-actions/rewind'
 import { markSessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
-import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { sessionListFingerprint, sessionMessagesSignature } from '@/lib/session-signatures'
 import { $changeEventsAvailable, notifyProjectsChanged, notifySessionsChanged, resetLiveSync } from '@/store/live-sync'
@@ -821,6 +828,179 @@ describe('active transcript refresh', () => {
 })
 
 describe('reconcileActiveTranscript', () => {
+  describe.each(['original', 'regenerated'])('Refresh with the %s answer selected (#175927)', selected => {
+    const page = transcript('regenerated')
+    const [question, answer] = page.messages
+    const earlier = [
+      { ...question, id: 1, content: 'first' },
+      { ...answer, id: 2, content: 'first reply' }
+    ]
+    const prompt = { ...question, id: 5, timestamp: 3 }
+    const reply = { ...answer, id: 6, timestamp: 4 }
+    const notice: ChatMessage = { id: 'fallback', role: 'system', parts: [{ type: 'text', text: 'Switched model' }] }
+    const choice = selected === 'original' ? 1 : 2
+
+    function regenerate(prefix: ChatMessage[], parts: ChatMessage['parts'], trailing: ChatMessage[] = []) {
+      const { state, states, refresh } = makeRefresh()
+
+      state.messages = [
+        ...prefix,
+        ...toChatMessages([
+          { ...prompt, id: 3 },
+          { ...reply, id: 4, content: 'original' }
+        ])
+      ]
+
+      const plan = planReload(state.messages, state.messages.at(-1)!.id)!
+      const reload = applyReloadOptimistic(state, plan)
+      const messages = rebindSurvivorRowIds(reload.messages, prefix.length ? [1] : [])
+
+      messages.push({
+        id: 'assistant-stream-1',
+        role: 'assistant',
+        branchGroupId: plan.branchGroupId,
+        parts,
+        pending: false
+      })
+
+      const { result, rerender } = renderHook(useRuntimeMessageRepository, { initialProps: messages })
+      const visible = result.current.messages.filter((_, i) => i <= prefix.length || i === prefix.length + choice)
+      const current = applyBranchVisibility(
+        { ...state, messages },
+        visible.map(item => item.message)
+      )
+
+      states.set(ACTIVE_RUNTIME_ID, { ...current, messages: [...current.messages, ...trailing] })
+
+      return async (rows: typeof page.messages) => {
+        vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({ ...page, messages: rows })
+        await refresh()
+
+        const synced = states.get(ACTIVE_RUNTIME_ID)!.messages
+        const turn = synced.filter(row => row.role !== 'system').slice(prefix.length ? earlier.length : 0)
+
+        expect(turn[0].rowId).toBe(prompt.id)
+        expect(turn.slice(1).map(chatMessageText)).toEqual(['original', chatMessageText(messages.at(-1)!)])
+        rerender(synced)
+
+        const { headId, messages: items } = result.current
+        const siblings = items.filter(item => item.message.id === turn[1].id || item.message.id === turn[2].id)
+
+        expect(siblings).toHaveLength(2)
+        expect(siblings[0].parentId).toBe(siblings[1].parentId)
+        expect(trailing.length ? items.at(-1)!.parentId : headId).toBe(turn[choice].id)
+        expect(synced.filter(row => row.role === 'system')).toEqual([
+          ...prefix.filter(row => row.role === 'system'),
+          ...trailing
+        ])
+
+        return turn[2]
+      }
+    }
+
+    it.each(['none', 'after'])('keeps both answers across a prompt-only read (notice: %s)', async where => {
+      const sync = regenerate([], [{ type: 'text', text: 'regenerated' }], where === 'after' ? [notice] : [])
+
+      await sync([prompt])
+      expect((await sync([prompt, reply])).rowId).toBe(reply.id)
+    })
+
+    it('matches the prompt across a local notice between turns', async () => {
+      const sync = regenerate([...toChatMessages(earlier), notice], [{ type: 'text', text: 'regenerated' }])
+
+      expect((await sync([...earlier, prompt, reply])).rowId).toBe(reply.id)
+    })
+
+    it.each(['', 'Let me check.'])('keeps both answers when storage ends at a tool call after "%s"', async content => {
+      const call = { id: 'call-1', type: 'function', function: { name: 'terminal', arguments: '{}' } }
+      const partial = [
+        ...earlier,
+        prompt,
+        { ...reply, content, tool_calls: [call] },
+        { id: 7, role: 'tool' as const, content: 'done', tool_call_id: call.id, timestamp: 5 }
+      ]
+      const complete = [...partial, { ...reply, id: 8, timestamp: 6 }]
+      const parts: ChatMessage['parts'] = []
+
+      if (content) {
+        parts.push(
+          { type: 'text', text: content },
+          { type: 'tool-call', toolCallId: call.id, toolName: 'terminal', result: 'done' }
+        )
+      }
+
+      parts.push({ type: 'text', text: 'regenerated' })
+      const sync = regenerate(toChatMessages(earlier), parts)
+
+      for (const rows of [partial, complete]) {
+        const synced = await sync(rows)
+
+        expect(synced.id).toBe(rows === partial ? 'assistant-stream-1' : toChatMessages(complete).at(-1)!.id)
+        expect(synced.parts.map(part => (part.type === 'text' ? part.text : part.type))).toEqual(
+          content ? [content, 'tool-call', 'regenerated'] : ['tool-call', 'regenerated']
+        )
+        expect(synced.parts).toContainEqual(expect.objectContaining({ type: 'tool-call', toolCallId: call.id }))
+      }
+    })
+  })
+
+  it('keeps both forks when a later reload rebinds earlier rows (#175927)', async () => {
+    const { state, states, refresh } = makeRefresh()
+    const page = transcript('first new')
+    const rows = [
+      { ...page.messages[0], id: 11 },
+      { ...page.messages[1], id: 12 },
+      { ...page.messages[0], id: 13, content: 'next', timestamp: 3 },
+      { ...page.messages[1], id: 14, content: 'second new', timestamp: 4 }
+    ]
+    const [first, old, second, other] = toChatMessages(rows.map((row, i) => ({ ...row, id: i + 1 })))
+    state.messages = [
+      first,
+      { ...old, id: 'original', rowId: undefined, parts: [{ type: 'text', text: 'first old' }], branchGroupId: 'a' },
+      {
+        ...old,
+        id: 'assistant-stream-first',
+        branchGroupId: 'a',
+        hidden: true,
+        persistedTurn: { complete: true, final_assistant_row_id: 2, row_ids: [1, 2] },
+        durableComplete: true
+      },
+      second,
+      { ...other, parts: [{ type: 'text', text: 'second old' }] }
+    ]
+    const plan = planReload(state.messages, other.id)!
+    const reload = applyReloadOptimistic(state, plan)
+    const survivors = new Map([
+      [1, 11],
+      [2, 12],
+      [3, null],
+      [4, null]
+    ])
+    state.messages = rebindSurvivorRowIds(reload.messages, survivors)
+    state.messages.push({ ...other, id: 'assistant-stream-second', rowId: 14, branchGroupId: plan.branchGroupId })
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({ ...page, messages: rows })
+    await refresh()
+
+    const synced = states.get(ACTIVE_RUNTIME_ID)!.messages
+    expect(synced.map(chatMessageText)).toEqual([
+      'question',
+      'first old',
+      'first new',
+      'next',
+      'second old',
+      'second new'
+    ])
+    const { result } = renderHook(() => useRuntimeMessageRepository(synced))
+    expect(result.current.messages.map(item => item.parentId)).toEqual([
+      null,
+      synced[0].id,
+      synced[0].id,
+      'original',
+      synced[3].id,
+      synced[3].id
+    ])
+  })
+
   it('keeps an un-acked optimistic user row when the refresh lands mid-send', async () => {
     const fixture = makeRefresh()
     const optimisticId = 'user-1758100000000-ab12cd'

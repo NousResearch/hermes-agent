@@ -289,6 +289,156 @@ describe('mergeNewerTranscriptPage', () => {
 })
 
 describe('graftRefreshedTailOntoBackfill', () => {
+  it.each([
+    ['full', 'original', false],
+    ['full', 'newest', true],
+    ['partial', 'original', true],
+    ['partial', 'newest', false]
+  ] as const)('keeps the %s refresh branches with %s selected (#175927)', (page, selected, rebound) => {
+    const refreshed = toChatMessages([
+      row(1, 'Earlier prompt'),
+      { ...row(2, 'Earlier reply'), role: 'assistant' },
+      row(5, 'Try this'),
+      { ...row(6, 'Regenerated answer'), role: 'assistant' }
+    ])
+    const [earlier, earlierReply, prompt, freshAnswer] = refreshed
+    const localPrompt = rebound ? prompt : { ...chat('live-prompt'), parts: [text('Try this')] }
+    const branchGroupId = `branch:${localPrompt.id}`
+    const original: ChatMessage = {
+      id: 'original-answer',
+      role: 'assistant',
+      rowId: 4,
+      parts: [{ ...toolCall('original-tool'), result: 'done' }, text('Original answer')],
+      branchGroupId,
+      hidden: selected !== 'original'
+    }
+    const newest: ChatMessage = {
+      id: 'assistant-stream-1',
+      role: 'assistant',
+      ...(rebound ? { rowId: freshAnswer.rowId } : {}),
+      parts: [text('Regenerated answer')],
+      pending: false,
+      branchGroupId,
+      hidden: selected !== 'newest'
+    }
+
+    const tail = page === 'full' ? refreshed : refreshed.slice(1)
+    const previous = [earlier, earlierReply, localPrompt, original, newest]
+    const merged = graftRefreshedTailOntoBackfill(tail, previous)
+
+    expect(merged.map(chatMessageText)).toEqual([
+      'Earlier prompt',
+      'Earlier reply',
+      'Try this',
+      'Original answer',
+      'Regenerated answer'
+    ])
+    expect(merged[2].rowId).toBe(prompt.rowId)
+    expect(merged[3]).toMatchObject({ id: original.id, branchGroupId, hidden: selected !== 'original' })
+    expect(merged[4]).toMatchObject({
+      rowId: freshAnswer.rowId,
+      timestamp: freshAnswer.timestamp,
+      parts: freshAnswer.parts,
+      branchGroupId
+    })
+    expect(merged[4].hidden === true).toBe(selected !== 'newest')
+    expect(graftRefreshedTailOntoBackfill(tail, merged)).toEqual(merged)
+  })
+
+  it('does not turn folded interim narration into a third answer (#175927)', () => {
+    const prompt = chat('question', 1)
+    const branchGroupId = 'branch:question'
+    const previous: ChatMessage[] = [
+      prompt,
+      { id: 'old', role: 'assistant', parts: [text('Old')], branchGroupId, hidden: true },
+      { id: 'intro', role: 'assistant', parts: [text('Checking')], branchGroupId, interim: true },
+      { id: 'new', role: 'assistant', parts: [text('Done')], branchGroupId, rowId: 4 }
+    ]
+    const folded: ChatMessage = {
+      id: 'stored',
+      role: 'assistant',
+      rowId: 2,
+      parts: [text('Checking'), toolCall('one'), { ...text('Done'), sourceRowId: 4 }]
+    }
+
+    const merged = graftRefreshedTailOntoBackfill([prompt, folded], previous)
+
+    expect(merged.map(row => row.id)).toEqual(['question', 'old', 'stored'])
+    expect(merged[2]).toMatchObject({ branchGroupId, parts: folded.parts })
+  })
+
+  it('does not graft alternatives onto another tool run or a replacement answer (#175927)', () => {
+    const prompt = chat('question', 1)
+    const branchGroupId = 'branch:question'
+    const previous: ChatMessage[] = [
+      prompt,
+      { id: 'old', role: 'assistant', parts: [text('Old')], branchGroupId, hidden: true },
+      { id: 'new', role: 'assistant', parts: [text('Checking'), toolCall('one'), text('Done')], branchGroupId }
+    ]
+
+    for (const parts of [
+      [text('Checking'), toolCall('two')],
+      [text('Checking'), toolCall('one'), text('Changed')]
+    ]) {
+      const page: ChatMessage[] = [prompt, { id: 'stored', role: 'assistant', rowId: 3, parts }]
+      expect(graftRefreshedTailOntoBackfill(page, previous)).toEqual(page)
+    }
+  })
+
+  it('does not restore a stored answer after a rewind to its prompt (#175927)', () => {
+    const prompt = chat('question', 1)
+    const branchGroupId = 'branch:question'
+    const previous: ChatMessage[] = [
+      prompt,
+      { id: 'old', role: 'assistant', parts: [text('Old')], branchGroupId, hidden: true },
+      { id: 'new', role: 'assistant', parts: [text('New')], branchGroupId, rowId: 3 }
+    ]
+
+    expect(graftRefreshedTailOntoBackfill([prompt], previous)).toEqual([prompt])
+  })
+
+  it('keeps a live first-turn alternative unless the submission changed (#175927)', () => {
+    const refreshed = toChatMessages([row(5, 'Retry'), { ...row(6, 'Done'), role: 'assistant' }])
+    const branchGroupId = 'branch:live'
+    const previous: ChatMessage[] = [
+      { ...chat('live'), parts: [text('Retry')], submissionId: 'one' },
+      { id: 'old', role: 'assistant', parts: [text('Old')], branchGroupId, hidden: true },
+      { id: 'assistant-stream-1', role: 'assistant', parts: [text('Done')], branchGroupId }
+    ]
+
+    expect(graftRefreshedTailOntoBackfill(refreshed, previous).map(chatMessageText)).toEqual(['Retry', 'Old', 'Done'])
+    const replacement = [{ ...refreshed[0], submissionId: 'two' }, refreshed[1]]
+    expect(graftRefreshedTailOntoBackfill(replacement, previous)).toEqual(replacement)
+    expect(graftRefreshedTailOntoBackfill([replacement[0]], previous)).toEqual([replacement[0]])
+  })
+
+  it.each([
+    ['a rewind to an earlier turn', false],
+    ['a different prompt with the same answer', true]
+  ] as const)('does not restore answer alternatives after %s (#175927)', (_label, differentPrompt) => {
+    const earlier = toChatMessages([row(1, 'Earlier prompt'), { ...row(2, 'Same answer'), role: 'assistant' }])
+    const localPrompt = { ...chat('live-prompt'), parts: [text('Regenerated prompt')] }
+    const branchGroupId = `branch:${localPrompt.id}`
+    const previous: ChatMessage[] = [
+      ...earlier,
+      localPrompt,
+      {
+        id: 'original-answer',
+        role: 'assistant',
+        rowId: 4,
+        parts: [text('Original answer')],
+        branchGroupId,
+        hidden: true
+      },
+      { id: 'assistant-stream-1', role: 'assistant', parts: [text('Same answer')], branchGroupId }
+    ]
+    const refreshed = differentPrompt
+      ? [...earlier, ...toChatMessages([row(5, 'Replacement prompt'), { ...row(6, 'Same answer'), role: 'assistant' }])]
+      : earlier
+
+    expect(graftRefreshedTailOntoBackfill(refreshed, previous)).toEqual(refreshed)
+  })
+
   it('keeps the backfilled prefix when the refreshed tail anchors inside it', () => {
     const previous = [chat('a', 1), chat('b', 2), chat('c', 3)]
     const refreshed = [chat('b', 2), chat('c', 3), chat('d', 4)]

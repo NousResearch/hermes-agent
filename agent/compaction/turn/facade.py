@@ -241,8 +241,8 @@ class CompressionFacadeMixin:
     @property
     def compaction_session(self):
         """The ``CompactionSession`` deciding automatic compaction for this agent's context engine,
-        synced to the engine's current window (``agent.compaction.session_host``)."""
-        from agent.compaction.session_host import agent_compaction_session
+        synced to the engine's current window (``agent.compaction.turn.session_host``)."""
+        from agent.compaction.turn.session_host import agent_compaction_session
         return agent_compaction_session(self)
 
     def _compress_context(

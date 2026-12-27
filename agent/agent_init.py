@@ -52,7 +52,7 @@ from hermes_cli.route_identity import normalize_route_base_url, provider_bound_b
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
-from agent.compaction.in_place_config import in_place_compaction
+from agent.compaction._in_place import in_place_compaction
 from utils import base_url_host_matches, is_truthy_value
 
 # Same logger name as run_agent so caplog/patches on "run_agent" see our records.

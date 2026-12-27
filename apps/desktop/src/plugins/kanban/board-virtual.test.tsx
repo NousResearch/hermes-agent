@@ -331,4 +331,52 @@ describe('a board change while the user is reading history', () => {
 
     expect(scroller.scrollTop).toBe(top)
   })
+  const withDone = (tasks: KanbanTask[]) => ({
+    ...currentBoard,
+    columns: currentBoard.columns.map(col => (col.name === 'done' ? { ...col, tasks } : col))
+  })
+
+  const show = async (tasks: KanbanTask[]) => {
+    await act(async () => void client.setQueryData(boardKey('local', '', false), withDone(tasks)))
+    // The query client tells its readers on the next tick.
+    await act(async () => void (await new Promise(resolve => setTimeout(resolve, 0))))
+  }
+
+  it('stays where it was scrolled when the column grows long enough to be windowed', async () => {
+    currentBoard = bigBoard(40)
+    await mountBoard()
+
+    const scroller = scrollerOf('done')
+
+    expect(scroller.querySelector('[data-kanban-sizer]')).toBeNull()
+    scroller.scrollTo = (({ top }: { top: number }) => void (scroller.scrollTop = top)) as typeof scroller.scrollTo
+    await scrollTo(scroller, 1_500)
+    await show([...done(40), card('t_done_last', 'done', 'done card at the end')])
+
+    expect(scroller.querySelector('[data-kanban-sizer]')).not.toBeNull()
+    expect(scroller.scrollTop).toBeGreaterThanOrEqual(1_500)
+  })
+
+  it('holds the next card once the first one in view has left the column', async () => {
+    await mountBoard()
+
+    const scroller = scrollerOf('done')
+
+    await scrollToCard(scroller, 500)
+
+    const rows = [...scroller.querySelectorAll<HTMLElement>('[data-index]')].map(row => ({
+      n: Number(row.dataset.index),
+      start: parseFloat(/translateY\(([\d.]+)px\)/.exec(row.style.transform)![1])
+    }))
+
+    const first = rows.find(row => row.start + ROW_PX > scroller.scrollTop)!.n
+    const rest = done().filter((_, n) => n !== first)
+
+    await show(rest)
+
+    const before = rowStart(doneTitle(first + 1)) - scroller.scrollTop
+
+    await show([card('t_done_new', 'done', 'done card just now'), ...rest])
+    expect(rowStart(doneTitle(first + 1)) - scroller.scrollTop).toBeCloseTo(before, 5)
+  })
 })

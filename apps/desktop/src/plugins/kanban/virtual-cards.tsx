@@ -71,6 +71,8 @@ export function useCardWindow<T extends { id: string }>(
     gap: ROW_GAP_PX,
     getItemKey: index => items[index]?.id ?? index,
     getScrollElement: () => scroller,
+    // A column that grows past VIRTUALIZE_AT is already scrolled; the default of 0 would send it to the top.
+    initialOffset: () => scroller?.scrollTop ?? 0,
     // jsdom and the first frame have no measured rect yet; the real one takes over on observe.
     initialRect: { height: 800, width: 256 },
     // The browser's own offsetHeight: unlike a bounding rect it ignores the row's translateY.
@@ -167,6 +169,9 @@ export function useCardWindow<T extends { id: string }>(
     const start = index === undefined ? undefined : starts[index]?.start
 
     if (start === undefined) {
+      // The held card left the column: hold the one now in its place.
+      capture()
+
       return
     }
 
@@ -175,7 +180,7 @@ export function useCardWindow<T extends { id: string }>(
     if (Math.abs(wanted - scroller.scrollTop) >= 1) {
       scroller.scrollTop = wanted
     }
-  }, [indexOf, items, scroller, starts])
+  }, [capture, indexOf, items, scroller, starts])
 
   return { slots, totalSize: virtualizer.getTotalSize() }
 }

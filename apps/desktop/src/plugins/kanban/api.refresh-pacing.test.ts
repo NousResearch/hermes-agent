@@ -2,7 +2,7 @@ import { type PluginRestOptions, type PluginStorage, queryClient } from '@hermes
 import { QueryObserver } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { $boardSlug, bindApi, boardKey, fetchBoard } from './api'
+import { $boardSlug, bindApi, boardKey, boardsKey, fetchBoard, fetchBoards, fetchStats, statsKey } from './api'
 
 // The notifier reads the board once for its own baseline; this counts the page's reads.
 vi.mock('./completion-notify', () => ({ bindCompletionNotify: vi.fn(), onKanbanEventsFrame: vi.fn(async () => false) }))
@@ -76,5 +76,55 @@ it('keeps showing changes while events arrive faster than the board can be read'
   expect(page.getCurrentResult().data?.latest_event_id).toBe(latest)
 
   stop()
+  dispose()
+})
+
+it('does not hold the board back for slow counts', async () => {
+  vi.useFakeTimers()
+
+  let reads = 0
+
+  const rest = async <T>(path: string, _opts?: PluginRestOptions): Promise<T> => {
+    const board = path.startsWith('/board?')
+
+    reads += board ? 1 : 0
+    await new Promise(resolve => setTimeout(resolve, board ? 100 : 30_000))
+
+    return { boards: [], by_status: {}, columns: [], current: 'ops', latest_event_id: 10 } as T
+  }
+
+  // The socket opens from the cached board.
+  queryClient.setQueryData(boardKey('local', 'ops', false), { columns: [], latest_event_id: 10 })
+  let frame: (data: unknown) => void = () => undefined
+
+  const dispose = bindApi(rest, storage, (_path, onMessage) => {
+    frame = onMessage
+
+    return vi.fn()
+  })
+
+  const stops = [
+    { queryFn: () => fetchBoard(false) as Promise<unknown>, queryKey: boardKey('local', 'ops', false) },
+    { queryFn: () => fetchBoards() as Promise<unknown>, queryKey: boardsKey('local') },
+    { queryFn: () => fetchStats('ops') as Promise<unknown>, queryKey: statsKey('local', 'ops') }
+  ].map(query => {
+    queryClient.setQueryData(query.queryKey, { columns: [], latest_event_id: 10 })
+
+    return new QueryObserver<unknown>(queryClient, {
+      queryFn: query.queryFn,
+      queryKey: query.queryKey,
+      staleTime: Infinity
+    }).subscribe(() => undefined)
+  })
+
+  for (const id of [11, 12]) {
+    frame({ cursor: id, events: [{ id, kind: 'edited', task_id: 't_1' }] })
+    await vi.advanceTimersByTimeAsync(50)
+  }
+
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(reads).toBe(2)
+
+  stops.forEach(stop => stop())
   dispose()
 })

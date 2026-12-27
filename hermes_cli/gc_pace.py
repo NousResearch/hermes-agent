@@ -2,10 +2,12 @@
 
 An automatic full collection stops every thread for about 0.3 us per object loaded since boot: 50-200 ms, and mostly
 while replies are being written, because that is when objects are made. In a gateway it waits until no reply has shown
-a word for ``STREAM_PAUSE_SECONDS`` (a tool runs, a model is being asked, the turn ended), but never longer than
-``DEFERRED_FULL_AFTER`` collections of the middle generation: a few minutes of several chats streaming without one
-such pause. Kept apart from ``mem_trim``: ``agent.stream_delivery`` can load late, beside an older ``mem_trim`` in a
-process still running from before an update.
+a word for ``STREAM_PAUSE_SECONDS`` (a tool runs, a model is being asked, the turn ended). While replies never pause,
+the bound is allocations, not time: more than ``DEFERRED_FULL_AFTER`` collections of the middle generation, each due
+after about 20,000 net new objects. Eight chats streaming beside two running tools reached it every 35-69 s; a
+process that allocates little can take far longer, but then little garbage has piled up. Kept apart from
+``mem_trim``: ``agent.stream_delivery`` can load late, beside an older ``mem_trim`` in a process still running from
+before an update.
 """
 
 from __future__ import annotations

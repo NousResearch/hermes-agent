@@ -249,8 +249,9 @@ def freeze_late_boot_heap(*, reason: str) -> int:
 
 def freeze_client_code() -> None:
     """The first window brought in the session socket and its message contracts, ~80,000 objects that live as long
-    as the process: freeze them too, once, in a gateway that froze its boot heap. No collection first, so it takes
-    microseconds; skipped once an agent began building, for the reason above."""
+    as the process: freeze them too, once, in a gateway that froze its boot heap. No collection first: that
+    would hold the event loop for tens of ms while the first window connects. The price is that cycles already dead
+    at this moment stay for good, once per process. Skipped once an agent began building, for the reason above."""
     global _client_code_frozen
     if _client_code_frozen or not gc.get_freeze_count():
         return

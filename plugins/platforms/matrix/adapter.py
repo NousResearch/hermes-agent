@@ -72,7 +72,7 @@ except ImportError:
     TrustState = type("_TrustStateStub", (), {"UNVERIFIED": 0, "VERIFIED": 1})  # type: ignore[misc,assignment]
 
 from gateway.approval_actor import approval_is_list_only, approval_refusal, picker_refusal, refusal_text
-from gateway.config import Platform, PlatformConfig
+from gateway.config import Platform, PlatformConfig, load_gateway_config
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, transcode_to_ogg_opus,
     SendResult, resolve_proxy_url, proxy_kwargs_for_aiohttp, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
@@ -3107,10 +3107,11 @@ def interactive_setup() -> None:
         if _e2ee_installable():
             want_e2ee = prompt_yes_no("Enable end-to-end encryption (E2EE)?", False)
             if want_e2ee:
-                # Spelled out, not only the flag below: an off in .env or config.yaml outranks the flag.
-                if _normalize_e2ee_mode(get_env_value("MATRIX_E2EE_MODE")) == "off":
-                    save_env_value("MATRIX_E2EE_MODE", "required")
                 save_env_value("MATRIX_ENCRYPTION", "true")
+                # An off in .env or config.yaml outranks that flag, so ask what the gateway now resolves.
+                saved = load_gateway_config().platforms.get(Platform.MATRIX)
+                if saved is None or _resolve_e2ee_mode(saved.extra) == "off":
+                    save_env_value("MATRIX_E2EE_MODE", "required")
                 print_success("E2EE enabled")
         else:
             print_info(f"{_E2EE_UNSUPPORTED}. Matrix runs unencrypted here. If E2EE is already set to required, "

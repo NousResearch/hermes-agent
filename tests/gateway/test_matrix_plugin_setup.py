@@ -135,20 +135,22 @@ def test_e2ee_setup_follows_the_python_olm_gate(monkeypatch, tmp_path, e2ee_gate
     assert synced == [(expected, {"explicit": True})]
 
 
-def test_a_yes_to_e2ee_beats_an_off_in_config_yaml(monkeypatch, tmp_path):
-    """Setup said "E2EE enabled" while ``platforms.matrix.e2ee_mode: 'off'`` kept Matrix unencrypted."""
+@pytest.mark.parametrize(("configured", "mode"), [("off", "required"), ("optional", "optional")])
+def test_a_yes_to_e2ee_takes_effect_over_config_yaml(monkeypatch, tmp_path, configured, mode):
+    """Setup said "E2EE enabled" while ``platforms.matrix.e2ee_mode: 'off'`` kept Matrix unencrypted.
+    An ``optional`` there already is encryption on, so a yes leaves it."""
     from gateway.config import Platform, load_gateway_config
     from plugins.platforms.matrix.adapter import _resolve_e2ee_mode
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    (tmp_path / "config.yaml").write_text("platforms:\n  matrix:\n    enabled: true\n    e2ee_mode: 'off'\n")
+    for key in _E2EE_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    (tmp_path / "config.yaml").write_text(f"platforms:\n  matrix:\n    enabled: true\n    e2ee_mode: '{configured}'\n")
     monkeypatch.setattr(extras_mod, "_PLATFORM_GATES", {})
-    saved = {}
-    _patch_setup_io(monkeypatch, _PROMPTS_BLANK, [True], saved, [], existing={})
+    _patch_setup_io(monkeypatch, _PROMPTS_BLANK, [True], {}, [], existing={})
+    monkeypatch.setattr(config_mod, "save_env_value", monkeypatch.setenv)  # the real one updates the process too
     interactive_setup()
-    for key, value in {"MATRIX_HOMESERVER": "https://matrix.example.test", "MATRIX_ACCESS_TOKEN": "token", **saved}.items():
-        monkeypatch.setenv(key, value)
-    assert _resolve_e2ee_mode(load_gateway_config().platforms[Platform.MATRIX].extra) == "required"
+    assert _resolve_e2ee_mode(load_gateway_config().platforms[Platform.MATRIX].extra) == mode
 
 
 @pytest.mark.parametrize("e2ee", [True, False])

@@ -1141,7 +1141,12 @@ class CompactionWindowMixin:
         """Return ``(compress_start, compress_end)`` for the summarizable middle."""
         from agent.context_compressor import _template_visible_role
 
-        compress_start = self._align_boundary_forward(messages, self._protect_head_size(messages))
+        head_size = self._protect_head_size(messages)
+        if head_size >= len(messages):
+            # The protected head covers the whole transcript: nothing to summarise. compress() refuses this
+            # length before planning, but the prepared-summary planners call here on any transcript.
+            return len(messages), len(messages)
+        compress_start = self._align_boundary_forward(messages, head_size)
         compress_end = self._find_tail_cut_by_tokens(messages, compress_start)
         head_has_visible_turn = self._head_has_visible_turn(messages, compress_start)
         # A role collision can merge the summary into the first tail row; keep an actionable user

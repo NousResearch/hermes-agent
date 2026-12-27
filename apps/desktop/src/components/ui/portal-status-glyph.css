@@ -1,11 +1,8 @@
 /* Portal live status indicator glyphs (shared by sidebar rows, chat wait status,
-   and #/design-system). Every color and motion period reads a redesign token. */
-
-@keyframes portal-indicator-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
+   and #/design-system). Live variants wrap the `<svg>` in `.portal-indicator-layer`
+   so Chromium composites the stepped rotation via Web Animations (`steps(N)`,
+   synced to timeline origin 0) off the main thread instead of running
+   `ScheduleStyleRecalculation` + `Layerize` every display frame on `<svg>`. */
 
 .portal-indicator-glyph {
   display: block;
@@ -15,14 +12,19 @@
   color: var(--portal-text-brand);
 }
 
-.portal-indicator-spin {
+.portal-indicator-layer {
   transform-origin: 50% 50%;
-  animation: portal-indicator-spin var(--portal-motion-spin) var(--portal-ease-indicator-spin) infinite;
+  contain: strict;
 }
 
-.portal-indicator-orbit {
-  transform-origin: 50% 50%;
-  animation: portal-indicator-spin var(--portal-motion-orbit) var(--portal-ease-indicator-orbit) infinite;
+.portal-indicator-layer[data-animating='true'] {
+  will-change: transform;
+}
+
+.portal-indicator-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .portal-indicator-done {
@@ -47,15 +49,4 @@
 
 .portal-indicator-dot--unread {
   background: var(--portal-text-primary);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .portal-indicator-spin,
-  .portal-indicator-orbit {
-    animation: none;
-  }
-}
-
-:root[data-renderer-animations-paused] :is(.portal-indicator-spin, .portal-indicator-orbit) {
-  animation: none !important;
 }

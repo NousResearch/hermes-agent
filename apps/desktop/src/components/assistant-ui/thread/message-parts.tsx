@@ -2,6 +2,7 @@ import {
   type ReasoningMessagePartComponent,
   type TextMessagePartProps,
   type ToolCallMessagePartProps,
+  useAui,
   useAuiState,
   useMessagePartReasoning,
   useMessagePartText
@@ -22,7 +23,7 @@ import { AgentDeliveryNotice, deliveryTargetFromCommand } from '@/components/ass
 import { rememberDisclosure, rememberedDisclosure } from '@/components/assistant-ui/thread/reasoning-disclosure-memory'
 import { TranscriptRowKeysContext } from '@/components/assistant-ui/thread/row-keys'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { partFolded, TurnWorkFoldContext, workLineAt } from '@/components/assistant-ui/thread/turn-work-fold'
+import { noteFolded, partFolded, TurnWorkFoldContext, workLineAt } from '@/components/assistant-ui/thread/turn-work-fold'
 import { DelegateTool } from '@/components/assistant-ui/tool/delegate'
 import { ToolFallback, ToolGroupSlot } from '@/components/assistant-ui/tool/fallback'
 import { parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
@@ -224,17 +225,24 @@ const REPLY_CONTENT_CONTAINER_PROPS = { 'data-reply-content': '' } as ComponentP
 
 const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestamp }) => {
   const { text } = useMessagePartText()
+  const { query } = useAui().part
+  const index = query && 'index' in query ? Number(query.index) : -1
+  const messageId = useAuiState(s => s.message.id)
+  const fold = use(TurnWorkFoldContext)
+  // A run of work that opens with this note draws its "Worked for" line here.
+  const line = workLineAt(fold, messageId, index, index)
 
   // assistant-ui adds an empty continuation after a tool starts. It is not
   // prose yet and must not create paragraph spacing above pending approvals.
-  // Prose never folds: what the agent wrote for the user stays where it was
-  // written, even when a later step closes the turn under "Worked for".
-  if (!text.trim()) {
-    return null
+  // A note written between steps folds with them once the turn settles; the
+  // turn's final message never does (turn-work-fold.tsx).
+  if (!text.trim() || noteFolded(fold, messageId, index)) {
+    return line
   }
 
   return (
     <>
+      {line}
       <TimelineTimestamp className="mb-0.5 block" completedAt={completedAt} timestamp={timestamp} />
       <MarkdownText containerProps={REPLY_CONTENT_CONTAINER_PROPS} />
     </>

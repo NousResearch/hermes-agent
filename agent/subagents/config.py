@@ -118,29 +118,6 @@ def _get_max_concurrent_children(cfg: Optional[dict] = None) -> int:
         )
     return result
 
-def _get_max_tasks_per_call(cfg: Optional[dict] = None) -> int:
-    """delegation.max_tasks_per_call: the longest ``tasks`` list one call may carry. Unset or 0 (the default) keeps it
-    equal to max_concurrent_children, so a longer list is refused; a larger value queues the rest, run at most
-    max_concurrent_children at a time (agent/subagents/waves.py). Never below max_concurrent_children. Both knobs
-    come from one read of the section (``cfg``, else read once here), so an edit cannot split them."""
-    cfg = _load_config() if cfg is None else cfg
-    return max(_get_max_concurrent_children(cfg), _knob(
-        "max_tasks_per_call", lambda v: max(0, int(v)), 0,
-        "delegation.max_tasks_per_call=%r is not a valid integer; a call may list max_concurrent_children tasks",
-        cfg,
-    ))
-
-def _get_max_cost_usd_per_call(cfg: Optional[dict] = None) -> Optional[float]:
-    """delegation.max_cost_usd_per_call: once one call's finished children have spent this much (their estimated
-    cost), its children still waiting for a slot are not started. Unset or <= 0 (the default) = no ceiling.
-    (``cfg``: see ``_knob``.)"""
-    cap = _knob(
-        "max_cost_usd_per_call", float, 0.0,
-        "delegation.max_cost_usd_per_call=%r is not a number; no spend ceiling applies",
-        cfg,
-    )
-    return cap if cap > 0 else None
-
 def _get_independent_completions() -> bool:
     """delegation.independent_completions (bool, default False): split a background call into per-task / per-group
     completion messages that land as each finishes. Off = one consolidated message when the whole call is done."""
@@ -622,8 +599,8 @@ def limits_unavailable(cfg: dict) -> Optional[str]:
         return None
     return (
         f"delegate_task refused: config.yaml could not be read ({cfg.reason}) and no last-known-good copy "
-        "exists, so delegation.max_concurrent_children, max_tasks_per_call and max_cost_usd_per_call are "
-        f"unknown. Fix or restore config.yaml (`hermes config check`; backups in {_backups_dir_display()}), "
+        "exists, so delegation.max_concurrent_children is unknown. "
+        f"Fix or restore config.yaml (`hermes config check`; backups in {_backups_dir_display()}), "
         "then retry. No subagent was started."
     )
 

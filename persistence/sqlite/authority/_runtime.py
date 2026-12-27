@@ -184,6 +184,7 @@ def _row(row):
     result.pop('payload_digest')
     result.pop('lineage_json')
     result.pop('retired_at', None)  # tombstone retention stamp, not admission state
+    result.setdefault('started_at', None)  # a tombstone or an unmigrated store has none
     return result
 
 
@@ -287,8 +288,10 @@ def _linked_worker_execution(conn, session_id, generation, owner_epoch, statuses
     ``(owner_epoch, generation)``, in FIFO order; a grouped claim's members share one target. Rows
     of two targets are ``admission_conflict``."""
     placeholders = ','.join('?' for _ in statuses)
+    # The partial index of open rows serves only a query that repeats its predicate.
+    unsettled = '' if 'terminal' in statuses else "status!='terminal' AND "
     rows = conn.execute(f"""SELECT * FROM session_admissions
-        WHERE generation=? AND owner_epoch=? AND status IN ({placeholders})
+        WHERE {unsettled}generation=? AND owner_epoch=? AND status IN ({placeholders})
           AND (target_session_id=? OR EXISTS (
               SELECT 1 FROM json_each(session_admissions.lineage_json) WHERE value=?
           )) ORDER BY seq""",

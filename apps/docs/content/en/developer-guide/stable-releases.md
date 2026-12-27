@@ -72,6 +72,9 @@ the R2 public origin, alongside `releases/darwin/stable/stable-mac.yml` and
 `releases/canary/index.html`, and a commit build owns only its claim archive's
 page, `releases/tag/commit.<stamp>-v<version>/index.html`. Pages list only
 staged, receipt-backed objects; an older run cannot regress a protected channel.
+`scripts/releases/channel_page.py` renders both channel pages. The canary page
+carries its own data as JSON, so the Linux and Hermes Light jobs, which publish
+later, add their downloads to that data and rebuild the page.
 Only the publication controller promotes stable. The standalone
 `python -m scripts.bundles.release_artifacts promote` refuses a stable candidate
 because it skips the published-release check, and
@@ -81,10 +84,11 @@ Both would also run outside the serialized `stable-release` group. Repair a part
 running Stable Release Publication again. A rerun repeats only an unfinished
 advance (a head, candidate pointer or Docker alias still behind); it never
 re-promotes a release that finished, so it never backfills the unversioned DMG
-or the downloads page. The DMG changes only with a full-desktop promotion. The
-page also changes when `complete` renders a full-desktop release, which can put
-it ahead of an older advance still pending; that promotion then leaves the
-newer page as it is.
+or the downloads page. Both change only with a full-desktop promotion, the page
+last. `complete` leaves the page alone until the Windows App Installer feed
+serves the release, so the page never links an older app. If an earlier version
+of these scripts already moved the page ahead of an older advance, that
+promotion leaves the newer page as it is.
 
 ## Run, publish, or abandon a stable release
 
@@ -154,6 +158,7 @@ lists every lane.
 | `macos-arm64` | on | macOS Apple Silicon DMG and ZIP |
 | `termux` | off | Termux (Android aarch64) APT package |
 | `linux` | off | diagnostic Linux x64 + arm64 AppImage builds, install/chat smoke, and updater feeds (non-gating; on for canaries, opt-in on stable) |
+| `light` | off | Hermes Light, the remote-only Desktop, for macOS, Windows (both signed) and Linux: builds, install/chat smoke, and updater feeds (non-gating; canaries only, a stable claim refuses it) |
 | `ci`, `nix`, `docker-tests`, `pm-bundle`, `windows-live`, `install-e2e`, `bootstrap-version` | on | the standalone suites |
 | `termux-checks` | on | Termux verification; runs only with `termux` |
 | `smoke` | on | native install and chat smoke of each built desktop package |
@@ -490,6 +495,12 @@ the run that really ran it, so you can chain retries) and builds the plan:
   signed-package arm), so no smoke vouches for bytes it did not install.
 - Transitions, `candidate-manifest`, Docker, the gates and publication always
   run. They are cheap and idempotent against the immutable archive.
+- A diagnostic build (`candidates-linux-*`, `candidates-light`) that did not
+  pass runs again instead of refusing the retry, since nothing gates on it. It
+  counts as passed only if every install smoke inside it ran and passed
+  (`resume.DIAGNOSTIC_SMOKES`); a canary's feed jobs then publish what it staged.
+  A rebuild keeps the packages an earlier run staged (`handoff stage
+  --keep-staged`) and runs the smoke again on those.
 
 Admission turns reused jobs off in its `jobs` output and lists them in
 `reused`. The acceptance and final gates, and `candidate-manifest`, read a
@@ -629,7 +640,14 @@ publishes `releases/linux/canary/canary-linux{,-arm64}.yml` one-way after
 stable claims `stage-linux-evidence` records `releases/tag/<archive>/linux-evidence.json`
 under the same condition, and `scripts/releases/sequencer.py` reconciles
 `releases/linux/stable/` from it only after publication succeeds (a release with
-no evidence receipt leaves the stable feeds unchanged). The Mac arch and the Windows bundle
+no evidence receipt leaves the stable feeds unchanged). The `light` lane runs
+`candidates-light` (`desktop-release-light.yml`) outside the same gates. Its
+files share the canary's archive with full Desktop, which writes the same feed
+and metadata names there, so `scripts/releases/light.py` stages Light's under a
+`light-` prefix. After `publish-canary`, `publish-light` moves
+`releases/{darwin,win32,linux}/light/canary/` one platform at a time, each only
+if its packages staged and passed an install smoke against a real gateway, and
+adds Hermes Light to the canary downloads page. The Mac arch and the Windows bundle
 stage a receipt, and each install arm starts from its own receipt as soon as
 its own bytes are staged. `acceptance` is the one join that blocks publication.
 
@@ -962,7 +980,8 @@ See [the bundled update contract](https://github.com/NousResearch/hermes-agent/b
 - OSV vulnerability findings retain their existing advisory policy. Required
   scanner execution failures are failures, not advisory findings.
 - Linux desktop AppImages (canary and opt-in `--with linux` stable builds)
-  remain diagnostic and non-gating until promoted out of `DIAGNOSTIC_LANES`.
+  and Hermes Light (canary only) remain diagnostic and non-gating until promoted
+  out of `DIAGNOSTIC_LANES`.
   Native Linux PM bundles, Docker, Nix and install/update checks remain required.
 - Housekeeping, autofix, comment and skills-index/deploy workflows are not
   release acceptance suites.

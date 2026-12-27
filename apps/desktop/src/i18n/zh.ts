@@ -211,6 +211,9 @@ export const zhOverrides = {
       gatewaySignInRequired: '需要登录网关',
       ipcBridgeUnavailable: '桌面 IPC 桥不可用。'
     },
+    causes: {
+      savedState: '此版本的 Hermes 无法读取你保存的部分工作，因此没有启动。'
+    },
     failure: {
       title: 'Hermes 无法启动',
       description: '后台网关没有启动。请尝试下面的恢复步骤；这里不会删除你的对话或设置。',
@@ -225,6 +228,8 @@ export const zhOverrides = {
       repairHint: '修复会重新运行安装器，在新机器上可能需要几分钟。',
       bundledReinstallHint: '捆绑安装无法从应用内部自修复——重新安装 Hermes Desktop 以恢复其后端。',
       reinstallApp: '重新安装 Hermes Desktop',
+      savedStateGuide: '打开恢复指南',
+      savedStateHint: '如果你最近换回了旧版 Hermes，请重新安装较新的版本。否则，请按照指南恢复更新前的对话。',
       remoteSignInHint: signInLabel =>
         `先退出已保存的远程浏览器会话，然后打开${signInLabel}。也可以使用本地网关切换到随应用提供的后端。`,
       signOutAndSignIn: '退出并重新登录',
@@ -3587,6 +3592,7 @@ export const zhOverrides = {
   },
 
   composer: {
+    imageAttachmentLimit: limit => `一条消息最多可包含 ${limit} 张图片。请移除多余的图片后重新发送。`,
     ...portalComposerCopy.zh,
     message: '消息',
     switchingProfile: profile => `正在切换到 ${profile}…`,
@@ -4686,6 +4692,7 @@ export const zhOverrides = {
     largeBody: (label, size) => `${label} 大小为 ${size}。加载大文件可能需要片刻。`,
     previewAnyway: '仍然预览',
     truncated: '预览已按大小上限截断。',
+    notUtf8: '此文件不是 UTF-8 编码，部分字符无法显示，因此在此处为只读。',
     noInlineTitle: '没有内联预览',
     noInlineBody: mimeType => `${mimeType || '此文件类型'} 仍可作为上下文附件。`,
     edit: '编辑',

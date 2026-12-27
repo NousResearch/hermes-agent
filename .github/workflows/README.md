@@ -647,7 +647,7 @@ There are three release paths, and none of them starts from a tag push:
 |---|---|---|---|
 | Entry | `canary-release.yml` (daily cron or dispatch) → dispatches `stable-release.yml` | `python scripts/release.py release …` → dispatches `stable-release.yml` | `python scripts/release.py --build-commit REV [--channel NAME] --publish` → dispatches `desktop-bundled-release.yml` |
 | Identity | `canary.<UTC>-v<stable>` claim tag, separate `hermes-canary` app | `rc.<N>-vX.Y.Z` attempt ref, then a `vX.Y.Z` receipt at publish | commit: `hermes-<sha7>` app; channel: `Hermes NAME` or stable branding |
-| Tests | full Stable Release lanes except signed-package `upgrade` (plus diagnostic Linux); scheduled runs report red suites without blocking publication, tracked by `stable-release.yml` (`track-canary-red`) | full CI (strict) + Docker + Nix + PM bundle + install/update E2E + signed upgrade acceptance, per the claim's lanes | native smokes |
+| Tests | full Stable Release lanes except signed-package `upgrade` (plus diagnostic Linux and Hermes Light); scheduled runs report red suites without blocking publication, tracked by `stable-release.yml` (`track-canary-red`) | full CI (strict) + Docker + Nix + PM bundle + install/update E2E + signed upgrade acceptance, per the claim's lanes | native smokes |
 | Publishes | canary feeds, canary Docker aliases (`:canary`, `:canary-desktop`), canary GitHub prerelease | Docker versioned tag → `stable`/`latest`, R2 stable feeds, App Installer, Store, APT, GitHub release | commit/channel pages under R2; never a feed or Store |
 
 Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
@@ -764,7 +764,9 @@ linux-x64/arm64 groups build AppImages on tag builds only, as **diagnostic**
 jobs: they stage to the tag archive and gate nothing
 (`scripts.releases.job_groups.DIAGNOSTIC_JOBS`). On canaries, `stable-release.yml`'s
 `publish-linux-updater` writes the Linux canary feeds only when both arches staged and passed
-the diagnostic smoke and `publish-canary` succeeded; its failure blocks nothing.
+the diagnostic smoke and `publish-canary` succeeded; its failure blocks nothing. `desktop-release-light.yml`
+builds and smokes Hermes Light (the remote-only Desktop) for macOS, Windows and Linux on canaries,
+signed as full Desktop is on each platform and equally non-gating; `publish-light` then moves each platform's Light feed on its own.
 
 | Mode | How it starts | Key inputs | Publishes |
 |---|---|---|---|

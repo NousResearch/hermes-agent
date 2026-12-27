@@ -320,6 +320,8 @@ class StoreHolder:
     _FTS_MERGE_EVERY_N_WRITES, _FTS_MERGE_MAX_PAGES_PER_INDEX, _FTS_MERGE_COMMANDS_PER_PASS = 1000, 500, 4
     # Accounting workers retire when idle so a bound-method target can't keep an abandoned holder alive.
     _TOKEN_WRITER_IDLE_SECONDS = 30.0
+    # Queued deltas one write transaction applies: a long backlog must not hold the writer mutex throughout.
+    _TOKEN_DELTAS_PER_WRITE = 64
     # Set by the backend on the holder that replaces one the shutdown sweep closed under a live handle.
     _reopen_notice = False
     # Set by the registry's ``close_all`` (gateway shutdown) on every holder it closes.
@@ -431,6 +433,8 @@ class StoreHolder:
         self._token_writer_thread: Optional[threading.Thread] = None
         self._token_writer_stop = self._token_writer_busy = False
         self._token_atexit_hook: Optional[Callable[[], None]] = None
+        # (thread id, connection) while that thread applies a token batch: its writes join the batch's transaction.
+        self._joined_write: Optional[tuple[int, sqlite3.Connection]] = None
         # Opened via persistence.sqlite._registry.acquire(): close() releases a refcount instead.
         # Set True when this instance is opened via persistence.sqlite._registry.acquire(). Makes close() a no-op so the
         # registry (not individual callers) controls the connection lifecycle (#90837).
@@ -1025,12 +1029,18 @@ class StoreHolder:
 
     def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
         self, fn: Callable[[sqlite3.Connection], T], patience_s: Optional[float] = None,
+        *, on_rolled_back: Optional[Callable[[], None]] = None,
     ) -> T:
         """Run *fn(conn)* inside BEGIN IMMEDIATE with jittered lock retry; commit
         is handled here (callers must not commit). Returns *fn*'s result.
         BEGIN IMMEDIATE takes the WAL write lock up front so contention surfaces
         immediately; on locked/busy the Python lock is released, a jitter slept,
-        and the WHOLE callback retried — *fn* must stay idempotent under retry."""
+        and the WHOLE callback retried — *fn* must stay idempotent under retry.
+        *on_rolled_back* runs after each attempt that certainly stored nothing: its transaction was still open
+        when it failed, also at COMMIT, and the rollback succeeded."""
+        joined = self._joined_write
+        if joined is not None and joined[0] == threading.get_ident():
+            return fn(joined[1])  # one delta of a token batch: the batch's write commits, retries and reports
         check_storage_io("write")
         self._log_reopen_notice("write")
         if patience_s is None:
@@ -1067,10 +1077,14 @@ class StoreHolder:
                         result = fn(conn)
                         conn.commit()
                     except BaseException:
+                        # A COMMIT that ended the transaction itself may have landed; one that left it open did not.
+                        still_open = on_rolled_back is not None and conn.in_transaction
                         try:
                             conn.rollback()
                         except Exception:  # health: allow BLE001 S110 -- a failed rollback must not hide the error re-raised
-                            pass
+                            still_open = False
+                        if on_rolled_back is not None and still_open:
+                            on_rolled_back()
                         raise
                 # Success — periodic best-effort checkpoint + FTS merge.
                 self._write_count += 1
@@ -1286,9 +1300,10 @@ class StoreHolder:
             watched = _watched_sqlite_sidecar_paths(self.db_path)
             try:
                 for target, fd_path in _proc_fd_targets(os.getpid()):
+                    if " (deleted)" not in target:  # a socket or pipe: resolving one needs a cwd that may be gone
+                        continue
                     canonical = _state_holders.canonical_sqlite_path(target)
-                    if (" (deleted)" in target and canonical in watched
-                            and _fd_is_truly_unlinked(fd_path, watched[canonical])):
+                    if canonical in watched and _fd_is_truly_unlinked(fd_path, watched[canonical]):
                         return True
             except OSError:
                 return False
@@ -1647,7 +1662,7 @@ class StoreHolder:
 
     # ── Async token accounting ──
     # queue_token_counts() is a deque append; a single-writer thread applies deltas in
-    # order, coalescing consecutive deltas whose route fields are EQUAL (so the merged
+    # order, coalescing a session's consecutive deltas whose route fields are EQUAL (so the merged
     # UPDATE equals applying them sequentially). Exact readers call flush_token_counts().
     _TOKEN_DELTA_SUM_FIELDS = (
         "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens",
@@ -1660,6 +1675,8 @@ class StoreHolder:
         "model", "cost_status", "cost_source", "pricing_version", "billing_provider", "billing_base_url",
         "billing_mode", "source", "task", "prompt_cache_clock",
     )
+    _TOKEN_DELTA_FIELDS = frozenset(
+        (*_TOKEN_DELTA_SUM_FIELDS, *_TOKEN_DELTA_COST_FIELDS, *_TOKEN_DELTA_ROUTE_FIELDS, "absolute"))
 
     # ── Meta key/value (scheduler bookkeeping) ──
 
@@ -1831,30 +1848,76 @@ class StoreHolder:
             # Coalescing must never kill the writer; the merge is only an optimization.
             logger.warning("async token accounting: coalesce failed, applying raw batch: %s", exc)
             coalesced = batch
-        for index, (session_id, kwargs) in enumerate(coalesced):
+        for first in range(0, len(coalesced), self._TOKEN_DELTAS_PER_WRITE):
+            deltas, index = coalesced[first:first + self._TOKEN_DELTAS_PER_WRITE], 0
             try:
-                _apply_token_delta(self, session_id, kwargs)
+                if len(deltas) > 1 and self._apply_in_one_write(deltas):
+                    continue
+                for index, (session_id, kwargs) in enumerate(deltas):
+                    try:
+                        _apply_token_delta(self, session_id, kwargs)
+                    except WriterMutexTimeout:
+                        raise
+                    except Exception as exc:  # health: allow BLE001 -- one failed delta is logged; the batch goes on
+                        # Accounting loss is logged, never raised into a turn.
+                        logger.warning("async token accounting: apply failed (session=%s): %s", session_id, exc)
             except WriterMutexTimeout:
+                rest = coalesced[first + index:]
                 with self._token_queue_cond:
-                    self._token_queue.extendleft(reversed(coalesced[index:]))
-                logger.debug("async token accounting: writer mutex busy; %d delta(s) requeued",
-                             len(coalesced) - index)
+                    self._token_queue.extendleft(reversed(rest))
+                logger.debug("async token accounting: writer mutex busy; %d delta(s) requeued", len(rest))
                 return False
-            except Exception as exc:  # health: allow BLE001 -- one failed delta is logged; the batch goes on
-                # Accounting loss is logged, never raised into a turn.
-                logger.warning("async token accounting: apply failed (session=%s): %s", session_id, exc)
+        return True
+
+    def _apply_in_one_write(self, deltas: list[tuple[str, dict[str, Any]]]) -> bool:
+        """Apply *deltas* in one transaction, so a burst costs one commit (one fsync) instead of two per delta.
+        False when nothing was written, because one of them failed or a failed COMMIT was rolled back: the caller
+        applies them one by one so that only a failing one is lost. A COMMIT that failed without a proven rollback is
+        settled here: it may have landed, and applying the deltas again could count them twice."""
+        applied = False
+
+        def rolled_back() -> None:
+            nonlocal applied
+            applied = False
+
+        def apply_all(conn: sqlite3.Connection) -> None:
+            nonlocal applied
+            applied = False
+            self._joined_write = (threading.get_ident(), conn)
+            try:
+                for session_id, kwargs in deltas:
+                    _apply_token_delta(self, session_id, kwargs)
+            finally:
+                self._joined_write = None
+            applied = True
+
+        try:
+            self._execute_write(
+                apply_all, patience_s=self._TRANSCRIPT_WRITE_PATIENCE_S, on_rolled_back=rolled_back)
+        except WriterMutexTimeout:
+            raise
+        except Exception as exc:  # health: allow BLE001 -- accounting loss is logged, never raised into a turn
+            if not applied:
+                logger.debug("async token accounting: batch rolled back, applying one by one: %s", exc)
+                return False
+            logger.warning("async token accounting: commit of %d delta(s) failed: %s", len(deltas), exc)
         return True
 
     def _coalesce_token_deltas(self, batch: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
-        """Merge adjacent incremental deltas with an identical route, so ordering across
-        sessions and /model switches is preserved exactly. absolute=True never merges."""
-        groups: list[tuple[Optional[tuple], str, dict[str, Any]]] = []
+        """Merge a session's consecutive incremental deltas with an identical route, also when other sessions'
+        deltas sit between them: the route holds every field that does not add up, and a merged delta keeps the
+        place of its first one. A /model switch, an absolute=True report or a field of neither kind ends the
+        run, so what one session reports still applies in order."""
+        groups: list[tuple[str, dict[str, Any]]] = []
+        open_runs: dict[str, tuple[tuple, dict[str, Any]]] = {}  # session -> route and merged delta of its last run
         for session_id, kwargs in batch:
-            key = None
-            if not kwargs.get("absolute"):
-                key = (session_id, *(kwargs.get(f) for f in self._TOKEN_DELTA_ROUTE_FIELDS))
-            if groups and key is not None and groups[-1][0] == key:
-                merged = groups[-1][2]
+            route = None
+            if not kwargs.get("absolute") and kwargs.keys() <= self._TOKEN_DELTA_FIELDS:
+                route = tuple(kwargs.get(f) for f in self._TOKEN_DELTA_ROUTE_FIELDS)
+            run = open_runs.pop(session_id, None)
+            if run is not None and run[0] == route:
+                merged = run[1]
+                open_runs[session_id] = run
                 for f in self._TOKEN_DELTA_SUM_FIELDS:
                     merged[f] = merged.get(f, 0) + kwargs.get(f, 0)
                 for f in self._TOKEN_DELTA_COST_FIELDS:
@@ -1863,8 +1926,11 @@ class StoreHolder:
                         # All-None runs stay None so COALESCE keeps the stored value.
                         merged[f] = (merged.get(f) or 0.0) + value
             else:
-                groups.append((key, session_id, dict(kwargs)))
-        return [(sid, kw) for _, sid, kw in groups]
+                merged = dict(kwargs)
+                groups.append((session_id, merged))
+                if route is not None:
+                    open_runs[session_id] = route, merged
+        return groups
 
     def _stop_token_writer(self, join_timeout: float = 10.0) -> None:
         """Stop the writer thread and drain remaining deltas. Never raises."""

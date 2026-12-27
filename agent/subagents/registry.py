@@ -199,15 +199,6 @@ def _request_stop(subagent_id: str, *, agent: Any = None, surface: str = "TUI") 
     except Exception as exc:  # the child's own interrupt hook: any failure leaves the stop flag set
         logger.debug("interrupt_child(%s) failed: %s", subagent_id, exc, exc_info=True)
         ok = False
-    if never_starts:
-        # A background unit still waiting in its call's lane has no runner to read the flag: settle this child now
-        # (cancelled), or the whole unit once all of its children are stopped, so list and the durable row stop
-        # saying queued/running. A unit already running cancels its queued child on its next poll instead.
-        try:
-            from agent.subagents.background import settle_stopped_waiting  # health: allow PLC0415 -- background imports this module (cycle)
-            settle_stopped_waiting(agent)
-        except Exception:  # health: allow BLE001 -- the flag is set; the unit still settles when its lane drains
-            logger.debug("settling a stopped waiting unit for %s failed", subagent_id, exc_info=True)
     # A child that never starts is stopped by the flag alone, whatever its interrupt hook did.
     return ok or never_starts, never_starts
 
@@ -426,7 +417,7 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
         return tool_error(f"Unknown action '{action}'. Use spawn, list, steer, stop, or continue.")
     status, note, failure = outcome
     if action == "steer" and record.get("status") == "queued":
-        return tool_error(f"Subagent '{sid}' is still queued for a free slot and cannot take steering yet. Stop it "
+        return tool_error(f"Subagent '{sid}' has not started yet and cannot take steering. Stop it "
                           "and spawn a corrected task, or steer it once action='list' shows it running.")
     never_starts = False
     if action == "stop":
@@ -434,7 +425,7 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
     else:
         ok = steer_subagent(sid, (message or "").strip())
     if ok and never_starts:
-        note = "It was still queued for a free slot: it will never start, and the call reports it as not started."
+        note = "It had not started yet: it will never start, and the call reports it as not started."
     if ok:
         return json.dumps({"action": action, "subagent_id": sid, "status": status, "note": note}, ensure_ascii=False)
     return tool_error(failure.format(sid=sid))

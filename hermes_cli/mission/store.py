@@ -165,6 +165,7 @@ class MissionStore:
         return {
             "cycle": 0,
             "executor_session": None,
+            "evaluator_sessions": [],
             "session_yolo": None,
             "last_directive": None,
             "pending_eval": None,

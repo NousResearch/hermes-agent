@@ -39,6 +39,31 @@ from hermes_cli.mission.store import VERDICTS, MissionStore
 
 
 SESSION_ID_RE = re.compile(r"session_id:\s+(\S+)")
+#: The mission directory's timestamp prefix (``YYYY-MM-DD_HHMM_``) is dropped
+#: from the display slug; over-long/charset edges are left to the CLI's own
+#: MAX_TITLE_LENGTH/sanitize validation (PR A).
+_MISSION_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{4}_")
+
+
+def mission_slug(root: Path | str) -> str:
+    """The mission's short name: its directory name minus the ``YYYY-MM-DD_HHMM_`` prefix."""
+    name = Path(root).name
+    return _MISSION_PREFIX_RE.sub("", name) or name or "mission"
+
+
+def executor_title(slug: str, cycle: int) -> str:
+    """Executor session display title for cycle ``cycle`` (1-based)."""
+    return f"mission {slug} — executor cycle {cycle}"
+
+
+def evaluator_title(slug: str, directive_no: int) -> str:
+    """Evaluator session display title for the directive it is producing."""
+    return f"mission {slug} — evaluator d{directive_no:04d}"
+
+
+def _slug_from_query_file(query_file: Path | str) -> str:
+    """The mission root is two levels above ``<mission>/run/<prompt>.md``."""
+    return mission_slug(Path(query_file).parent.parent)
 VERDICT_RE = re.compile(r"MISSION-VERDICT:\s*(\S+)")
 
 
@@ -78,7 +103,12 @@ class CliHermesRunner:
         # rejects changed values on resume, so they are only passed when
         # bootstrapping a fresh executor session.
         if not state.get("executor_session"):
+            # Fresh executor session: name it at creation. The resume branch
+            # below NEVER carries --title (PR A refuses --title with --resume);
+            # later cycles retitle the row via the session store API instead.
             args += [
+                "--title",
+                executor_title(_slug_from_query_file(query_file), int(state.get("cycle", 0)) + 1),
                 "--max-turns",
                 str(state["max_turns"]),
                 "--run-budget",
@@ -88,23 +118,38 @@ class CliHermesRunner:
             args += ["--resume", str(state["executor_session"])]
         return hermes_command([*args, "--query-file", str(query_file)])
 
-    def evaluator_argv(self, state: dict, query_file: Path) -> list[str]:
+    def evaluator_argv(
+        self,
+        state: dict,
+        query_file: Path,
+        directive_no: int | None = None,
+        *,
+        attempt: int = 1,
+    ) -> list[str]:
         from hermes_cli.chat_launch import hermes_command
 
-        return hermes_command(
-            [
-                "--profile",
-                str(state["evaluator_profile"]),
-                "chat",
-                "--oneshot",
-                "-Q",
-                "--ignore-rules",
-                "--run-budget",
-                str(state["eval_run_budget_seconds"]),
-                "--query-file",
-                str(query_file),
+        args: list[str] = [
+            "--profile",
+            str(state["evaluator_profile"]),
+            "chat",
+        ]
+        if directive_no is not None and attempt == 1:
+            # Fresh spawn of the directive's evaluation only: a retry attempt
+            # (same directive) carries no --title and its session stays untitled.
+            args += [
+                "--title",
+                evaluator_title(_slug_from_query_file(query_file), directive_no),
             ]
-        )
+        args += [
+            "--oneshot",
+            "-Q",
+            "--ignore-rules",
+            "--run-budget",
+            str(state["eval_run_budget_seconds"]),
+            "--query-file",
+            str(query_file),
+        ]
+        return hermes_command(args)
 
     def spawn(
         self, argv: list[str], env: dict[str, str] | None = None, stdout=None
@@ -394,6 +439,7 @@ class Supervisor:
             argv = self.runner.executor_argv(self.state, query_file)
         else:
             argv = [str(query_file)]
+        self._refresh_executor_title(cycle)
         self._set_in_flight("executor", cycle=cycle)
         self._log("executor-start", f"cycle {cycle}")
         started = time.monotonic()
@@ -421,6 +467,122 @@ class Supervisor:
             self.state["session_yolo"] = bool(self.state.get("yolo"))
             self._log("executor-session", found[-1])
 
+    def _refresh_executor_title(self, cycle: int) -> None:
+        """Move the executor session's title to ``cycle`` via the session store API.
+
+        Same provenance as the creation flag (PR A: --title -> session.create
+        title -> pending_title -> ``sessions.set_title(session_id, title)``,
+        user provenance). No-op before the first session exists; every failure
+        is logged and never fatal (C5 discipline).
+        """
+        executor_session = self.state.get("executor_session")
+        if not executor_session:
+            return
+        title = executor_title(mission_slug(self.store.root), cycle)
+        try:
+            from hermes_cli.mission import archive
+
+            sessions = archive.open_profile_sessions(self.state.get("profile"))
+            if sessions.set_title(executor_session, title):
+                self._log("title-refresh", f"cycle {cycle}: {title}")
+        except Exception as exc:
+            self._log("title-refresh-error", f"cycle {cycle}: {type(exc).__name__}: {exc}")
+            with contextlib.suppress(Exception):
+                self.store.append_log("supervisor", f"title refresh failed: {exc}")
+
+    def _capture_evaluator_session_id(self, output: str) -> None:
+        """D8: record evaluator session ids in state.json evaluator_sessions[]."""
+        found = SESSION_ID_RE.findall(output or "")
+        if not found:
+            return
+        sid = found[-1]
+        recorded = self.state.get("evaluator_sessions")
+        if not isinstance(recorded, list):
+            recorded = []
+        if sid in recorded:
+            return
+        recorded.append(sid)
+        self.state["evaluator_sessions"] = recorded
+        self.store.save_state(self.state)
+        self._log("evaluator-session", sid)
+
+    # --- auto-archive (C5) --------------------------------------------------------
+    def _archive_cycle_children(self) -> None:
+        """Archive COMPLETED subagent children of executor_session; never fails the cycle."""
+        executor_session = self.state.get("executor_session")
+        if not executor_session:
+            return
+        try:
+            from hermes_cli.mission import archive
+
+            sessions = archive.open_profile_sessions(self.state.get("profile"))
+            result = archive.archive_completed_children(sessions, executor_session)
+            if result["archived"]:
+                self._log(
+                    "archive-children",
+                    f"archived {len(result['archived'])}: {','.join(result['archived'])}",
+                )
+                self.store.append_log(
+                    "supervisor",
+                    f"archived {len(result['archived'])} completed subagent session(s)",
+                )
+            for sid, why in result["errors"]:
+                self._log("archive-error", f"{sid}: {why}")
+                self.store.append_log("supervisor", f"archive failed for {sid}: {why}")
+        except Exception as exc:
+            self._log("archive-error", f"cycle-end archive failed: {type(exc).__name__}: {exc}")
+            with contextlib.suppress(Exception):
+                self.store.append_log("supervisor", f"archive failed: {exc}")
+
+    def _archive_mission_set(self) -> None:
+        """GOAL_MET/BLOCKED: archive executor_session, its children and recorded evaluator sessions."""
+        executor_session = self.state.get("executor_session")
+        evaluator_ids = [str(s) for s in (self.state.get("evaluator_sessions") or []) if s]
+        try:
+            from hermes_cli.mission import archive
+
+            if executor_session:
+                sessions = archive.open_profile_sessions(self.state.get("profile"))
+                result = archive.archive_mission_set(sessions, executor_session)
+                if result["archived"]:
+                    self._log(
+                        "archive-mission-set",
+                        f"archived {len(result['archived'])}: {','.join(result['archived'])}",
+                    )
+                    self.store.append_log(
+                        "supervisor",
+                        f"archived {len(result['archived'])} mission session(s)",
+                    )
+                for sid, why in result["errors"]:
+                    self._log("archive-error", f"{sid}: {why}")
+                    self.store.append_log("supervisor", f"archive failed for {sid}: {why}")
+        except Exception as exc:
+            self._log("archive-error", f"mission-set archive failed: {type(exc).__name__}: {exc}")
+            with contextlib.suppress(Exception):
+                self.store.append_log("supervisor", f"archive failed: {exc}")
+        if evaluator_ids:
+            try:
+                from hermes_cli.mission import archive
+
+                sessions = archive.open_profile_sessions(self.state.get("evaluator_profile"))
+                result = archive.archive_ids(sessions, evaluator_ids)
+                if result["archived"]:
+                    self._log(
+                        "archive-evaluator",
+                        f"archived {len(result['archived'])}: {','.join(result['archived'])}",
+                    )
+                    self.store.append_log(
+                        "supervisor",
+                        f"archived {len(result['archived'])} evaluator session(s)",
+                    )
+                for sid, why in result["errors"]:
+                    self._log("archive-error", f"{sid}: {why}")
+                    self.store.append_log("supervisor", f"archive failed for {sid}: {why}")
+            except Exception as exc:
+                self._log("archive-error", f"evaluator archive failed: {type(exc).__name__}: {exc}")
+                with contextlib.suppress(Exception):
+                    self.store.append_log("supervisor", f"archive failed: {exc}")
+
     # --- evaluator run -----------------------------------------------------------
     def evaluate(self, trigger: str) -> str | None:
         """Run the evaluator until a validated verdict or exhausted retries.
@@ -435,10 +597,6 @@ class Supervisor:
         """
         next_no = self.store.next_directive_no()
         query_file = self.store.run / f"eval_prompt_d{next_no:04d}.md"
-        if isinstance(self.runner, CliHermesRunner):
-            argv = self.runner.evaluator_argv(self.state, query_file)
-        else:
-            argv = [str(query_file)]
         budget = float(self.state.get("eval_run_budget_seconds", 1200))
         # Each evaluation invocation gets its own staging namespace: attempt
         # numbers reset per invocation, so a stale artifact from an earlier
@@ -470,6 +628,12 @@ class Supervisor:
                 ),
                 encoding="utf-8",
             )
+            if isinstance(self.runner, CliHermesRunner):
+                argv = self.runner.evaluator_argv(
+                    self.state, query_file, next_no, attempt=attempt
+                )
+            else:
+                argv = [str(query_file)]
             self._set_in_flight("evaluator", directive=next_no, attempt=attempt)
             self._log(
                 "evaluator-start",
@@ -481,6 +645,7 @@ class Supervisor:
                 f"d{next_no:04d}-a{attempt}",
                 hard_timeout=budget + self.HARD_TIMEOUT_MARGIN,
             )
+            self._capture_evaluator_session_id(out)
             # Uncertainty is classified by HOW the child stopped, not only by
             # who stopped it: any death by signal — our ladder, an external
             # kill, the gateway — leaves settlement unconfirmed. A
@@ -626,12 +791,15 @@ class Supervisor:
             self.store.set_flag("SLEEP")
             self.store.append_log("supervisor", "goal-met — sleeping")
             self._log("goal-met", "sleeping")
+            self._archive_mission_set()
             return True
         if verdict in ("ESCALATE", "BLOCKED"):
             self.escalate(
                 f"evaluator verdict {verdict} "
                 f"(directive {self.state.get('last_directive')})"
             )
+            if verdict == "BLOCKED":
+                self._archive_mission_set()
             return False
         self._log("unknown-verdict", verdict)
         return False
@@ -850,6 +1018,9 @@ class Supervisor:
             self.state, None if uncertain else trigger, self._pending_gen
         )
         self._pending_gen = gen
+        # Cycle end (C5): archive the COMPLETED subagent children of this cycle's
+        # executor session. Never fails the cycle; in-flight children are skipped.
+        self._archive_cycle_children()
         if not uncertain and effective != trigger:
             # The operator filed a newer request during the cycle: it wins.
             # Never evaluate our local trigger against their generation —

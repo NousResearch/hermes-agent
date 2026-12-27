@@ -1924,9 +1924,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 # Agent-notify: inject a synthetic message unless the agent already consumed the result via
                 # wait/log (poll() is read-only and deliberately does NOT mark consumed).
                 if agent_notify and not process_registry.is_completion_consumed(session_id):
-                    completion_evt = self._build_process_completion_event(watcher, session, session_id)
+                    # On a worker: masking 200,000 characters here stalls every chat. The agent may read them meanwhile.
+                    completion_evt = await asyncio.to_thread(self._build_process_completion_event, watcher, session, session_id)
                     synth_text = format_process_notification(completion_evt)
-                    if not synth_text:
+                    if not synth_text or process_registry.is_completion_consumed(session_id):
                         break
                     # Captured before injection: afterwards the key is busy either way (the injected
                     # turn itself installs the guard).

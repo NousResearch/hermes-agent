@@ -5,6 +5,7 @@ the watcher a completion that lands after the client exits is lost."""
 
 import asyncio
 import contextvars
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -73,6 +74,34 @@ async def test_a_completion_the_turn_took_is_never_delivered_again(exited):
         await asyncio.wait_for(exited.ticks.wait(), 10)
         exited.consumed.add(exited.session.id)  # the finite stop gate drained it
     await asyncio.wait_for(task, 10)
+    runner._enqueue_process_completion_notification.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_keeps_running_while_a_completion_is_masked(exited):
+    """Masking a build's 200,000 characters takes about 0.2 s; on the event loop every chat stood still for it."""
+    runner, loop, running = _runner(), asyncio.get_running_loop(), threading.Event()
+
+    def build(watcher, session, session_id):
+        loop.call_soon_threadsafe(running.set)
+        assert running.wait(10), "the event loop stood still while the output was masked"
+        return {"type": "completion", "session_id": session_id}
+
+    runner._build_process_completion_event = build
+    await asyncio.wait_for(runner._watch_process(_watcher(exited.session)), 30)
+    runner._enqueue_process_completion_notification.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_result_the_agent_reads_while_it_is_masked_is_not_delivered_again(exited):
+    runner = _runner()
+
+    def build(watcher, session, session_id):
+        exited.consumed.add(session_id)
+        return {"type": "completion", "session_id": session_id}
+
+    runner._build_process_completion_event = build
+    await asyncio.wait_for(runner._watch_process(_watcher(exited.session)), 30)
     runner._enqueue_process_completion_notification.assert_not_awaited()
 
 

@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts" / "ci"))
 
 import catalog_trusted_tier_approval as gate
+from hermes_cli import plugin_catalog
 
 ENTRY = 'name: {name}\nrepo: https://github.com/o/{name}\nsha: "{sha}"\n'
 TEKNIUM, MARK, OTHER = {"id": 127238744}, {"id": 274530371}, {"id": 1}
@@ -313,13 +314,17 @@ TWO_ROWS = "removed:\n- name: bad\n  repo: https://github.com/o/bad\n  reason: r
 
 
 @pytest.mark.parametrize(("head", "gated"), [
-    ("removed:\n- name: worse\n", ["bad", "https://github.com/o/bad"]),
-    ("removed:\n- name: bad\n- name: worse\n", ["https://github.com/o/bad"]),
-    ("removed: []\n", ["bad", "https://github.com/o/bad", "worse"]),
-    (None, ["bad", "https://github.com/o/bad", "worse"]),  # renamed away
-    ("removed: [\n", ["bad", "https://github.com/o/bad", "worse"]),  # Hermes reads a broken list as empty
+    ("removed:\n- name: worse\n", ["name bad", "repo github.com/o/bad"]),
+    ("removed:\n- name: bad\n- name: worse\n", ["repo github.com/o/bad"]),
+    ("removed: []\n", ["name bad", "name worse", "repo github.com/o/bad"]),
+    (None, ["name bad", "name worse", "repo github.com/o/bad"]),  # renamed away
+    ("removed: [\n", ["name bad", "name worse", "repo github.com/o/bad"]),  # Hermes reads a broken list as empty
     (TWO_ROWS + "- name: third\n", []),
     (TWO_ROWS.replace("reason: r", "reason: reworded"), []),
+    # A name is matched as it is written, so a URL there no longer refuses its other spellings.
+    ("removed:\n- name: bad\n- name: https://github.com/o/bad\n- name: worse\n", ["repo github.com/o/bad"]),
+    (TWO_ROWS.replace("name: bad", "name: Bad"), ["name bad"]),
+    (TWO_ROWS.replace("https://github.com/o/bad", "git@github.com:O/Bad.git"), []),  # the same repo
 ])
 def test_taking_a_plugin_off_the_removal_list_needs_a_named_approval(monkeypatch, head, gated):
     """The list is what stops an install of a pulled plugin; adding to it stays open to everyone."""
@@ -329,6 +334,48 @@ def test_taking_a_plugin_off_the_removal_list_needs_a_named_approval(monkeypatch
     fetch, posted = _github({REMOVED: TWO_ROWS}, {} if head is None else {REMOVED: head}, [pr])
     assert gate.gated_entries(fetch, "o/r", pr) == [f"{REMOVED}: no longer blocks {item}" for item in gated]
     assert _status(monkeypatch, fetch, posted) == ("failure" if gated else "success")
+
+
+def test_a_repo_url_is_read_as_hermes_reads_it():
+    """The gate carries its own copy of the rule, since it runs without the rest of the checkout."""
+    urls = [f"{pad}{start}{host}{sep}{path}{end}{pad}"
+            for start, sep in (("https://", "/"), ("http://", ":8443/"), ("ssh://git@", "/"), ("git@", ":"), ("", ":"),
+                               ("", "/"), ("https://[", "/"))
+            for host in ("github.com", "WWW.GitHub.com", "www.gitlab.com")
+            for path in ("o/bad", "O/Bad", "/o/bad", "o/bad.git/x")
+            for end in ("", ".git", "/", ".git/", "/.git", ".GIT", "//", "?tab=readme", "#sub")
+            for pad in ("", " ")]
+    urls += ["", "/", "bad", "https://", "file:///srv/bad.git"]
+    assert {url: gate._normalize_repo(url) for url in urls} == {url: plugin_catalog._normalize_repo(url) for url in urls}
+
+
+@pytest.mark.parametrize(("base", "expected"), [
+    (None, "success"),  # no list yet
+    (TWO_ROWS, "success"),
+    ("removed: [\n", "failure"),
+])
+def test_a_removal_list_unreadable_before_the_change_needs_a_named_approval(monkeypatch, base, expected):
+    """Nothing says which rows the change dropped."""
+    fetch, posted = _github({} if base is None else {REMOVED: base}, {REMOVED: TWO_ROWS},
+                            [_pr(7, [{"filename": REMOVED, "status": "modified"}], [])])
+    assert _status(monkeypatch, fetch, posted) == expected
+
+
+@pytest.mark.parametrize(("change", "expected"), [
+    ({"filename": "Plugin-Catalog/removed.yaml", "status": "added"}, "failure"),
+    ({"filename": "plugin-catalog/Removed.YAML", "status": "added"}, "failure"),
+    ({"filename": "Plugin-Catalog/removed.yaml", "status": "removed"}, "failure"),
+    ({"filename": "docs/old.yaml", "previous_filename": "plugin-catalog/REMOVED.yaml", "status": "renamed"}, "failure"),
+    ({"filename": "Plugin-Catalog/p.yaml", "status": "added"}, "failure"),
+    ({"filename": "plugin-catalog/README.md", "status": "modified"}, "success"),  # not an entry
+    ({"filename": "plugin-catalog/q.yaml", "status": "added"}, "success"),
+])
+def test_a_catalog_path_in_another_letter_case_needs_a_named_approval(monkeypatch, change, expected):
+    """A checkout that ignores letter case has one file for both spellings."""
+    kept = {REMOVED: TWO_ROWS, "plugin-catalog/p.yaml": ENTRY.format(name="p", sha="a" * 40) + "tier: official\n"}
+    text = "removed: []\n" if "removed" in change["filename"].lower() else ENTRY.format(name="p", sha="b" * 40)
+    fetch, posted = _github(kept, {**kept, change["filename"]: text}, [_pr(7, [change], [])])
+    assert _status(monkeypatch, fetch, posted) == expected
 
 
 @pytest.mark.parametrize("method,error", [

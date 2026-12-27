@@ -30,7 +30,7 @@ import {
 } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
 import { compareBundleVersions } from './mac-applications-guard'
-import { type AppImageSwap, setAsideAppImage } from './previous-appimage'
+import { type AppImageSwap, fileId, setAsideAppImage } from './previous-appimage'
 import {
   APPIMAGE_IN_APP_UPDATE_ENV,
   ownAppImage,
@@ -225,6 +225,7 @@ export function defaultReplaceAppImageFile(
   }
 
   const previous = keep ? setAsideAppImage(previousAppImage, { leave: true }) : null
+  const previousId = previous && fileId(previous)
   let committed = false
 
   try {
@@ -234,7 +235,7 @@ export function defaultReplaceAppImageFile(
   } catch (error) {
     // Once the new version is in place, all that can fail is removing the download.
     if (!committed) {
-      if (previous) {
+      if (previous && previousId === fileId(previous)) {
         fs.rmSync(previous, { force: true })
       }
 
@@ -242,7 +243,7 @@ export function defaultReplaceAppImageFile(
     }
   }
 
-  return { activeAppImage: previousAppImage, replaced: true, previous }
+  return { activeAppImage: previousAppImage, replaced: true, previous, previousId }
 }
 
 function readSymlinkTargetOrNull(linkPath: string): string | null {

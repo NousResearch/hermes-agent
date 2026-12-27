@@ -8,7 +8,7 @@ settled the row ``completed`` with the message in no transcript. The claim is un
 One rule decides (``_only_the_row``): a claim goes back only if its row is all there is to it. A chat message
 is more than its row: its adapter holds the private reply lane, the interaction token, the raw message and the
 sender's waiter in this process only, so the next gateway could answer in the wrong place. Such a turn, a
-command, a script's prompt, and a claim a Stop or a steer reached first get the notice, which goes out now
+command, a script's prompt, another agent's message (it sends again itself), and a claim a Stop or a steer reached first get the notice, which goes out now
 through the lane they came by and holds up no shutdown.
 """
 import asyncio
@@ -25,8 +25,11 @@ class ClaimReturned(Exception):
 
 
 def _only_the_row(authority, live, row):
+    from gateway.session_ingress import row_turn_author
+    from gateway.session_policy import policy_for_source
     return (is_viewer_input(row) and live.source.platform != Platform.API_SERVER
             and row['payload'].get('finite') is not True
+            and row_turn_author(policy_for_source(authority.runner, live.source), row) is None
             and MessageEvent(text=row['payload']['text']).get_command() is None
             and authority.waiters.keys().isdisjoint((row['admission_id'], *row.get('batch_ids', ()))))
 
@@ -40,13 +43,32 @@ async def give_back_claim(event):
     live = authority.sessions.get(ref.session_id)
     if live is None or live.claim is None or not _only_the_row(authority, live, row):
         return
-    sid, generation, claim = ref.session_id, row['generation'], live.claim
+    returning = _start_return(authority, ref, live, live.claim, row['generation'])
+    if returning is not None and await asyncio.shield(returning):
+        raise ClaimReturned
+
+
+async def return_unstamped(authority, ref, live, claim):
+    """A claim whose write committed after the stop began goes back before its turn exists. False when a Stop
+    already landed on it: that Stop was latched for this turn, which starts and ends at the drain gate."""
+    returning = _start_return(authority, ref, live, claim, claim.generation, stamped=False)
+    if returning is None:
+        return False
+    await asyncio.shield(returning)
+    return True
+
+
+def _start_return(authority, ref, live, claim, generation, *, stamped=True):
+    """The task that queues *claim* again (its result: whether it did); None when a Stop or a steer landed on it
+    first. A Stop from here on is ``stop_returned``'s."""
+    sid = ref.session_id
     with live.event_stream.lock:  # the lock a Stop and a steer latch under: one that landed keeps the claim
         touched = (authority.pending_stops.get(sid), authority.delivered_stops.get(sid),
                    authority.pending_steers.get(sid, (None,))[0], authority.steer_transfers.get(sid, (None,))[0])
-        if generation in touched or authority.executing.get(sid) != generation or claim.generation != generation:
-            return
-        live.returned_generation = generation
+        if generation in touched or claim.generation != generation or (
+                stamped and authority.executing.get(sid) != generation):
+            return None
+        live.claim, live.returned_generation = claim, generation
 
     async def write():
         try:
@@ -57,8 +79,7 @@ async def give_back_claim(event):
             return False
     from gateway.session_runtime_workers import track_mutation
     live.return_task = track_mutation(authority, write())
-    if await asyncio.shield(live.return_task):
-        raise ClaimReturned
+    return live.return_task
 
 
 def release_returned(authority, ref, live):

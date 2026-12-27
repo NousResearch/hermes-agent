@@ -1,4 +1,5 @@
 """config.yaml backups: one dir, deduped, bounded — never a pile of siblings in HERMES_HOME."""
+import errno
 import os
 from pathlib import Path
 
@@ -200,3 +201,18 @@ def test_save_config_backs_up_single_anchor_or_half_key_drop(tmp_path: Path, mon
     save_config(proposed)
     pre_shrink = list_config_backups(cfg, "pre-shrink")
     assert len(pre_shrink) == 1 and pre_shrink[0].read_text() == body
+
+
+def test_backup_survives_metadata_the_user_cannot_copy(tmp_path: Path, monkeypatch):
+    # macOS: a config.yaml locked with `chflags schg` has a flag only root may set, so a
+    # metadata-preserving copy raises EPERM after the bytes are already written.
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("model: a\n")
+
+    def _deny(*_args, **_kwargs):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr("shutil.copystat", _deny)
+
+    dest = backup_config(cfg, "good")
+    assert dest is not None and dest.read_text() == "model: a\n"

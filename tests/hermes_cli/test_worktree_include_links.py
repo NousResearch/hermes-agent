@@ -42,12 +42,14 @@ def test_included_directory_link_is_not_staged(tmp_path: Path, rules_in: str) ->
 
 
 @pytest.mark.platforms("posix")
-def test_users_own_exclude_rules_still_win(tmp_path: Path) -> None:
+@pytest.mark.parametrize("excludes", ["../global", "{tmp}/global"])
+def test_users_own_exclude_rules_still_win(tmp_path: Path, excludes: str) -> None:
+    excludes = excludes.format(tmp=tmp_path)
     repo, tree, other = tmp_path / "repo", tmp_path / "tree", tmp_path / "other"
     repo.mkdir()
     _git(repo, "init", "-q")
     for key, value in (("user.email", "t@example.com"), ("user.name", "Test"),
-                       ("core.excludesFile", str(tmp_path / "global"))):
+                       ("core.excludesFile", excludes)):
         _git(repo, "config", key, value)
     (tmp_path / "global").write_text("node_modules/\ndata/\n", encoding="utf-8")
     (repo / ".git/info/exclude").write_text("!data/\n", encoding="utf-8")  # the user wants to see this one

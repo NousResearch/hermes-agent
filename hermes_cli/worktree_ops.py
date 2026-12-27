@@ -319,13 +319,16 @@ def _exclude_include_link(repo_root: str, wt_path: Path, link: str) -> None:
     rule = "/" + re.sub(r"([\\*?\[\] ])", r"\\\1", link)
     rules = [rule]
     path = Path(repo_root) / exclude
-    text = path.read_text(encoding="utf-8", errors="surrogateescape") if path.exists() else ""
+    text = path.read_text(encoding="utf-8-sig", errors="surrogateescape") if path.exists() else ""
     if rule in text.splitlines():
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     # Seen from info/ no .gitignore counts: 0 means the user's own excludes hide the directory in every
     # checkout. Otherwise a branch may keep a real directory there, so only the link stays hidden.
-    if _git(["--git-dir=..", "--work-tree=.", "check-ignore", "-q", "--no-index", "--", f"{link}/"],
+    # Git finds a relative core.excludesFile from the top of the checkout, so name it in full.
+    own = _git_out(["config", "--type=path", "--get", "core.excludesFile"], repo_root)
+    config = ["-c", f"core.excludesFile={Path(repo_root, own).as_posix()}"] if own else []
+    if _git([*config, "--git-dir=..", "--work-tree=.", "check-ignore", "-q", "--no-index", "--", f"{link}/"],
             str(path.parent)).returncode != 0:
         rules.append(f"!{rule}/")
     with open(path, "a", encoding="utf-8") as fh:
@@ -334,13 +337,13 @@ def _exclude_include_link(repo_root: str, wt_path: Path, link: str) -> None:
 
 def _copy_worktree_includes(repo_root: str, wt_path: Path) -> None:
     """Copy/symlink the entries listed in ``.worktreeinclude`` (gitignored files the agent needs)."""
+    links: list[str] = []
     try:
         entries = _worktreeinclude_entries(repo_root)
         if not entries:
             return
         repo_root_resolved = Path(repo_root).resolve()
         wt_path_resolved = wt_path.resolve()
-        links: list[str] = []
         for entry in entries:
             src, dst = Path(repo_root) / entry, wt_path / entry
             # Traversal/symlink-escape guard: both resolved endpoints must stay inside their roots.
@@ -375,10 +378,13 @@ def _copy_worktree_includes(repo_root: str, wt_path: Path) -> None:
                     except Exception as _copy_err:
                         logger.warning(".worktreeinclude: copy fallback also failed for %s -> %s: %s",
                                        src, dst, _copy_err)
-        for link in links:
-            _exclude_include_link(repo_root, wt_path, link)
     except Exception as e:
         logger.debug("Error copying .worktreeinclude entries: %s", e)
+    for link in links:  # also after an entry that could not be copied
+        try:
+            _exclude_include_link(repo_root, wt_path, link)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            logger.debug("Could not exclude the .worktreeinclude link %s: %s", link, e)
 
 
 def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str, base_label: str):

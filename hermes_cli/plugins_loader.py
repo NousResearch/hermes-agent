@@ -23,6 +23,7 @@ from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Union
 
+from home_retirement import per_home
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from registration_lifecycle import replacement_coordinator
 from hermes_cli.plugin_sdk import LegacyNotices, legacy_entry, registration
@@ -170,12 +171,32 @@ def _evict_modules(module_name: str) -> None:
     for name in list(sys.modules):  # snapshot first — never iterate the live mapping
         if name == module_name or name.startswith(prefix):
             sys.modules.pop(name, None)
+    from tools.registry import forget_checks_of
+    forget_checks_of(module_name)
+
+
+def _home_module_suffix(scope_key: str) -> str:
+    return f"__home_{hashlib.sha256(scope_key.encode('utf-8')).hexdigest()[:12]}"
+
+
+def evict_home_modules(scope_key: str) -> None:
+    """Drop every plugin package a home imported, whichever loader step kept it, and the bare names it had claimed."""
+    suffix = _home_module_suffix(scope_key)
+    with _MODULE_NAMESPACE_LOCK:
+        bare = {name for name, scope in _BARE_MODULE_SCOPE.items() if scope == scope_key}
+        for name in list(sys.modules):  # snapshot, as in _evict_modules
+            package = ".".join(name.split(".", 2)[:2])
+            if package in bare or (package.startswith(f"{_NS_PARENT}.") and package.endswith(suffix)):
+                sys.modules.pop(name, None)
+        for name in bare:
+            del _BARE_MODULE_SCOPE[name]
 
 
 # Source path -> (digest of the source, its code). Every profile imports its own copy of each bundled plugin's
 # modules, so without this one process compiles the same unchanged files once per profile. Only the immutable
 # code object is shared: each profile still executes it into its own module. Keyed by content, never by mtime.
-_COMPILED: dict[str, tuple[bytes, types.CodeType]] = {}
+_COMPILED: dict[str, tuple[bytes, types.CodeType]] = per_home({})
+per_home(sys.path_importer_cache)  # one finder per plugin directory under the home
 
 
 class _PackageSource(importlib.machinery.SourceFileLoader):
@@ -1040,8 +1061,7 @@ class PluginLoaderMixin:
         with _MODULE_NAMESPACE_LOCK:
             if _BARE_MODULE_SCOPE.setdefault(bare_name, self.scope_key) == self.scope_key:
                 return bare_name
-            digest = hashlib.sha256(self.scope_key.encode("utf-8")).hexdigest()[:12]
-            return f"{bare_name}__home_{digest}"
+            return f"{bare_name}{_home_module_suffix(self.scope_key)}"
 
     def _policy_module_name(self, manifest: PluginManifest) -> str:
         """Return the module prefix whose callbacks inherit plugin policy."""

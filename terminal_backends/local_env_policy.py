@@ -12,7 +12,9 @@ from typing import Any, Iterable, Optional
 
 from agent.secret_sources.registry import bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
-from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
+from hermes_cli.config import FailedConfigRead, get_config_path, read_raw_config_readonly
+from hermes_cli.config_secret_refs import (
+    OTEL_CONVENTIONAL_HEADER_ENVS, OTEL_RELAY_HEADER_ENV_PREFIX, otel_header_env_names)
 from hermes_constants import hermes_home_key
 
 logger = logging.getLogger(__name__)
@@ -299,6 +301,55 @@ def _home_declared_key_env() -> frozenset:
     return cached[1] | _expanded_key_env_pointers(cached[2])
 
 
+_OTEL_HEADER_ENV_CACHE: dict[str, tuple] = {}
+
+
+def _otel_header_env() -> frozenset:
+    """Upper-folded env names holding a BYO OTel collector credential for the bound profile:
+    ``telemetry.otlp.headers_env`` / ``monitoring.export.otlp.headers_env`` values in its config
+    (and the managed overlay), plus ``HERMES_OTEL_AUTH_HEADER`` and ``OTEL_EXPORTER_OTLP_HEADERS``
+    once either plane is enabled or Relay has adopted the standard headers (a
+    ``HERMES_OTLP_HEADER_<n>`` is in this process's environment). On an unconfigured profile those two
+    are the user's own variables and reach children unchanged, exactly as without Hermes' OTel export."""
+    names = _otel_config_header_env()
+    if any(key.upper().startswith(OTEL_RELAY_HEADER_ENV_PREFIX) for key in list(os.environ)):
+        names |= OTEL_CONVENTIONAL_HEADER_ENVS
+    return names
+
+
+def _otel_config_header_env() -> frozenset:
+    """:func:`_otel_header_env`'s config part (:func:`hermes_cli.config_secret_refs.otel_header_env_names`
+    over the config and the managed overlay). Recomputed when the read-only raw reader or the managed
+    reader hands back a new object; an unreadable file falls back to the newest ``good`` backup and keeps
+    the names this home already denied; a failed read strips the conventional names (fail closed)."""
+    try:
+        key = hermes_home_key()
+        raw = read_raw_config_readonly()
+        from hermes_cli.managed_scope import load_managed_config  # health: allow PLC0415 -- avoids cold-import config cycle
+
+        managed = load_managed_config()
+    except Exception:  # health: allow BLE001 -- a spawn never fails on a config read; strip the conventional names (fail closed)
+        return OTEL_CONVENTIONAL_HEADER_ENVS
+    cached = _OTEL_HEADER_ENV_CACHE.get(key)
+    if cached is not None and cached[0] is raw and cached[1] is managed:
+        return cached[2]
+    failed = isinstance(raw, FailedConfigRead)
+    if failed:
+        from hermes_cli.config_backups import load_newest_good_backup  # health: allow PLC0415 -- fallback only on broken config read
+
+        try:
+            source = load_newest_good_backup(get_config_path()) or {}
+        except OSError:  # an unreadable backups dir must not stop a spawn
+            source = {}
+    else:
+        source = raw
+    names = frozenset(n.upper() for n in otel_header_env_names(source) | otel_header_env_names(managed))
+    if failed and cached is not None:
+        names |= cached[2]
+    _OTEL_HEADER_ENV_CACHE[key] = (None if failed else raw, managed, names)
+    return names
+
+
 def _expanded_key_env_pointers(templates: frozenset) -> frozenset:
     """The names ``key_env: "${KEY_SLOT}"``-style pointers name once the config loader expands them:
     the provider reads the expanded name, not the literal. Expanded on every call, not cached on the
@@ -471,7 +522,7 @@ def strip_supervised_process_identity(env: dict) -> dict:
 _NUMBERED_SIBLING_RE = re.compile(r"_\d+$")
 
 
-def _is_hermes_internal_secret(key: str) -> bool:
+def _is_hermes_internal_secret(key: str, _otel: frozenset | None = None) -> bool:
     """True for Hermes-internal secrets injected under *dynamic* names the static
     blocklist cannot enumerate: ``AUXILIARY_<TASK>_API_KEY``/``_BASE_URL`` (per-task
     side-LLM credentials), the ``.env`` names config writers store model / delegation /
@@ -483,7 +534,10 @@ def _is_hermes_internal_secret(key: str) -> bool:
     ``inherit_credentials``. Also the YAML bridge's ``HERMES_BRIDGED_*`` ownership markers
     (``gateway.platforms._shared``): a child that is not the launch profile's own restart has
     no use for them, and ``served_profile_child_env`` puts back the ones whose value the child
-    kept."""
+    kept. And the BYO OTel collector credentials (:func:`_otel_header_env`, plus the
+    ``HERMES_OTLP_HEADER_<n>`` names Relay reads adopted ``OTEL_EXPORTER_OTLP_HEADERS`` values from):
+    no child needs them; loops pass ``_otel`` so the profile's config is read once per env, not once
+    per key."""
     upper = key.upper()
     if upper.startswith(BRIDGED_ENV_MARKER_PREFIX):
         return True
@@ -492,7 +546,11 @@ def _is_hermes_internal_secret(key: str) -> bool:
     if upper in {"HERMES_MODEL_API_KEY", "HERMES_DELEGATION_API_KEY"} or (
             upper.startswith(("HERMES_CUSTOM_", "HERMES_PROVIDER_")) and upper.endswith("_API_KEY")):
         return True
-    return upper.startswith("GATEWAY_RELAY_") and upper.endswith(("_SECRET", "_KEY", "_TOKEN"))
+    if upper.startswith("GATEWAY_RELAY_") and upper.endswith(("_SECRET", "_KEY", "_TOKEN")):
+        return True
+    if upper.startswith(OTEL_RELAY_HEADER_ENV_PREFIX):
+        return True
+    return upper in (_otel_header_env() if _otel is None else _otel)
 
 
 # A field naming the env var a credential is read from: ``key_env``, ``api_key_env``, ``secret_env``
@@ -620,10 +678,11 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
                 | _config_credential_env_refs(_raw_config_behind_effective())
                 | _config_credential_env_refs(load_managed_config()))
     profile = _active_profile_name(get_hermes_home())
+    otel = _otel_header_env()
 
     def consumed(name: str) -> bool:
         upper = name.upper()
-        return name in declared or _is_always_strip(name) or _is_hermes_internal_secret(name) or any(
+        return name in declared or _is_always_strip(name) or _is_hermes_internal_secret(name, otel) or any(
             _is_provider_env_blocklisted(candidate, registered) or candidate in adapter_keys
             for candidate in (upper, _NUMBERED_SIBLING_RE.sub("", upper)))
 

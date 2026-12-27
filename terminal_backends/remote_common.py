@@ -14,7 +14,7 @@ from typing import Callable, Iterable
 from agent import secret_scope
 from terminal_backends.environment_session_env import _SHELL_ENV_NAME_RE
 from terminal_backends.local_env_policy import (
-    _is_hermes_internal_secret, _is_provider_env_blocklisted, _plugin_terminal_env_strip_folded)
+    _is_hermes_internal_secret, _is_provider_env_blocklisted, _otel_header_env, _plugin_terminal_env_strip_folded)
 from hermes_cli import profile_env
 
 logger = logging.getLogger(__name__)
@@ -50,7 +50,8 @@ def resolve_passthrough_env(explicit_forward: Iterable[str] = (),
         passthrough_keys = set(get_all_passthrough())
     except Exception:
         pass
-    implicit_forward = {k for k in passthrough_keys if not _is_hermes_internal_secret(k)}
+    otel = _otel_header_env()
+    implicit_forward = {k for k in passthrough_keys if not _is_hermes_internal_secret(k, otel)}
     explicit = set(explicit_forward)
     forward_keys = explicit | {
         k for k in implicit_forward if not _is_provider_env_blocklisted(k)}

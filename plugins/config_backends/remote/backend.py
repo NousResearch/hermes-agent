@@ -19,7 +19,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_cli.config_backend import (
     Changes, ConfigBackendUnavailable, ConfigLockedError, ConfigValueError, ConfigWriteError, UserLayer,
@@ -896,6 +896,8 @@ class RemoteBackend:
     def poll_one(self, st: _ProfileState) -> bool:
         """One conditional GET (contract §11.3). Never raises and never exits: an error keeps the
         in-memory document and is retried next tick."""
+        with st.lock:
+            before = _start_only_sections(st.doc)
         try:
             changed = self._fetch_into(st, conditional=True)
         except _FetchFailed as exc:
@@ -912,11 +914,83 @@ class RemoteBackend:
         st.next_poll = time.monotonic() + poll_interval() * random.uniform(0.9, 1.1)
         if changed:
             logger.info("Remote Config: profile %r changed (profile level v%d)", st.profile, st.profile_version)
+            with st.lock:
+                after = _start_only_sections(st.doc)
+            moved = _moved_start_only_sections(before, after)
+            if moved:
+                _request_restart_for(st.profile, moved)
         return changed
 
     def poll_all(self) -> None:
         for st in self._roster():
             self.poll_one(st)
+
+
+# Sections the running process reads once at start (Relay's plugin host and the Gateway Health
+# exporter are configured when they start), so a change can only apply through a restart.
+_START_ONLY_SECTIONS = {
+    "telemetry.otlp": ("telemetry", "otlp"),
+    "monitoring.export.otlp": ("monitoring", "export", "otlp"),
+    "telemetry.shared_metrics": ("telemetry", "shared_metrics"),
+}
+# Read at start only by the BYO trace export (its process-wide content fence is refused while shared
+# metrics are on), so a change restarts only while telemetry.otlp is enabled before or after it.
+_OTLP_GATED_SECTIONS = frozenset({"telemetry.shared_metrics"})
+
+
+def _moved_start_only_sections(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    otlp_on = any(isinstance(snap.get("telemetry.otlp"), dict) and snap["telemetry.otlp"].get("enabled") is True
+                  for snap in (before, after))
+    return [name for name in _START_ONLY_SECTIONS
+            if before.get(name) != after.get(name) and (otlp_on or name not in _OTLP_GATED_SECTIONS)]
+
+
+def _start_only_sections(doc: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for name, path in _START_ONLY_SECTIONS.items():
+        node = doc
+        for part in path:
+            node = node.get(part) if isinstance(node, dict) else None
+        out[name] = copy.deepcopy(node)
+    return out
+
+
+_RESTART_HANDLER_LOCK = threading.Lock()
+_RESTART_HANDLER: Optional[Callable[[], Any]] = None
+
+
+def set_restart_handler(handler: Optional[Callable[[], Any]]) -> None:
+    """Register (or clear) the process restart callback invoked when a start-only Remote Config
+    section (``telemetry.otlp`` / ``monitoring.export.otlp``) changes."""
+    global _RESTART_HANDLER
+    with _RESTART_HANDLER_LOCK:
+        _RESTART_HANDLER = handler
+
+
+def _request_restart_for(profile: str, sections: list[str]) -> bool:
+    """Ask the process for its graceful restart (the gateway restarts when idle). The reason names
+    the sections, never a value. Never raises: a poll must keep running."""
+    reason = f"Remote Config changed {', '.join(sections)} for profile {profile!r}, which apply at start"
+    with _RESTART_HANDLER_LOCK:
+        handler = _RESTART_HANDLER
+    if handler is not None:
+        try:
+            handler()
+            logger.warning("Remote Config changed start-only settings (%s); restarting gracefully", reason)
+            return True
+        except Exception:
+            logger.warning("Remote Config: restart handler failed for %s", ", ".join(sections), exc_info=True)
+            return False
+    try:
+        import hermes_secret_routing  # optional: present when the remote secret-store stack is installed
+
+        return bool(hermes_secret_routing.request_restart(reason))
+    except ImportError:
+        logger.warning("%s; changes apply when Hermes next starts", reason)
+        return False
+    except Exception:
+        logger.warning("Remote Config: could not request a restart for %s", ", ".join(sections), exc_info=True)
+        return False
 
 
 def managed_config_file() -> Optional[Path]:

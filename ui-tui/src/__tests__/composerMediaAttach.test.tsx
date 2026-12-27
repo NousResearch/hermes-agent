@@ -67,7 +67,14 @@ function mount(fail?: Error) {
       const [file, ...rest] = path.split(' ')
       const kind = /\.(?:mp4|mov|webm)$/.test(file!) ? 'video' : 'audio'
 
-      return Promise.resolve({ attached: true, count: 1, kind, name: file!.split('/').pop(), path: file, remainder: rest.join(' ') })
+      return Promise.resolve({
+        attached: true,
+        count: 1,
+        kind,
+        name: file!.split('/').pop(),
+        path: file,
+        remainder: rest.join(' ')
+      })
     }
 
     if (method === 'image.attach') {
@@ -157,7 +164,10 @@ it('/image with a video path attaches it through media.attach as a video chip', 
 })
 
 it('an attach the gateway never answers says Hermes is slow, never the method or the timeout', async () => {
-  for (const [path, method] of [['/v/clip.mp4', 'media.attach'], ['/i/shot.png', 'image.attach']] as const) {
+  for (const [path, method] of [
+    ['/v/clip.mp4', 'media.attach'],
+    ['/i/shot.png', 'image.attach']
+  ] as const) {
     const h = mount(new Error(`request timed out after 120s: ${method}`))
     await settle()
     await h.composer.actions.attachImagePath(path)

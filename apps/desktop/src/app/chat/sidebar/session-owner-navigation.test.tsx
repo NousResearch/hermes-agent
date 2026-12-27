@@ -11,7 +11,13 @@ import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/s
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import * as notifications from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $activeSessionId, $selectedStoredSessionId, $sessions, _resetSessionOwnerHintsForTests, mergeSessionPage } from '@/store/session'
+import {
+  $activeSessionId,
+  $selectedStoredSessionId,
+  $sessions,
+  _resetSessionOwnerHintsForTests,
+  mergeSessionPage
+} from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { makeSessionInfo } from '@/test/session-info'
@@ -20,7 +26,12 @@ import { SidebarSessionRow } from './session-row'
 import { SimplifiedSessionList } from './simplified-session-list'
 
 const owner = { connectionId: 'remote-b', profile: 'research' }
-const remote = makeSessionInfo({ id: 'search-only', connection_id: owner.connectionId, profile: owner.profile, title: 'Search-only remote' })
+const remote = makeSessionInfo({
+  id: 'search-only',
+  connection_id: owner.connectionId,
+  profile: owner.profile,
+  title: 'Search-only remote'
+})
 
 const noop = () => {}
 const originalBridge = window.hermesDesktop
@@ -29,13 +40,37 @@ function mountRow(redesign: boolean) {
   setPortalPreferred(redesign)
 
   return render(
-    <MemoryRouter><StableNavigateProvider><RootTooltipProvider>
-      {redesign ? <SimplifiedSessionList
-        activeSessionId={null} ambiguousIds={new Set()} onArchiveSession={noop} onBranchSession={noop}
-        onDeleteSession={noop} onResumeSession={noop} onUpdate={noop} pinnedIds={new Set()} sessions={[remote]}
-      /> : <SidebarSessionRow isPinned={false} isSelected={false} onArchive={noop} onDelete={noop}
-        onPin={noop} onResume={noop} onToggleUnread={noop} session={remote} unread={false} />}
-    </RootTooltipProvider></StableNavigateProvider></MemoryRouter>
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          {redesign ? (
+            <SimplifiedSessionList
+              activeSessionId={null}
+              ambiguousIds={new Set()}
+              onArchiveSession={noop}
+              onBranchSession={noop}
+              onDeleteSession={noop}
+              onResumeSession={noop}
+              onUpdate={noop}
+              pinnedIds={new Set()}
+              sessions={[remote]}
+            />
+          ) : (
+            <SidebarSessionRow
+              isPinned={false}
+              isSelected={false}
+              onArchive={noop}
+              onDelete={noop}
+              onPin={noop}
+              onResume={noop}
+              onToggleUnread={noop}
+              session={remote}
+              unread={false}
+            />
+          )}
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
   )
 }
 
@@ -68,7 +103,9 @@ describe.each([false, true])('session row navigation, redesign=%s', redesign => 
     mountRow(redesign)
     fireEvent.click(screen.getByText(remote.title!), { ctrlKey: true })
     expect($sessions.get()).toEqual([])
-    expect($sessionTiles.get()).toMatchObject([{ storedSessionId: remote.id, workspaceMode: 'sessions', ownerRoute: owner }])
+    expect($sessionTiles.get()).toMatchObject([
+      { storedSessionId: remote.id, workspaceMode: 'sessions', ownerRoute: owner }
+    ])
   })
 
   it('carries an uncached remote search result into the native window request', async () => {
@@ -76,9 +113,13 @@ describe.each([false, true])('session row navigation, redesign=%s', redesign => 
     window.hermesDesktop = { ...originalBridge, openSessionWindow: open }
     mountRow(redesign)
     fireEvent.click(screen.getByText(remote.title!), { ctrlKey: true, shiftKey: true })
-    await waitFor(() => expect(open).toHaveBeenCalledWith(remote.id, {
-      connectionId: 'remote-b', profile: 'research', watch: undefined
-    }))
+    await waitFor(() =>
+      expect(open).toHaveBeenCalledWith(remote.id, {
+        connectionId: 'remote-b',
+        profile: 'research',
+        watch: undefined
+      })
+    )
     expect($sessionTiles.get()).toEqual([])
   })
 
@@ -88,7 +129,12 @@ describe.each([false, true])('session row navigation, redesign=%s', redesign => 
     vi.spyOn(notifications, 'notifyError').mockReturnValue('owner-conflict')
     const request = vi.spyOn(apiClient, 'hermesApi')
     const otherOwner = { connectionId: 'local', profile: 'default' }
-    const tile = { storedSessionId: remote.id, dir: 'center' as const, ownerRoute: otherOwner, runtimeId: 'local-runtime' }
+    const tile = {
+      storedSessionId: remote.id,
+      dir: 'center' as const,
+      ownerRoute: otherOwner,
+      runtimeId: 'local-runtime'
+    }
     $sessionTiles.set([tile])
     const navigate = vi.fn()
     mountRow(redesign)
@@ -107,10 +153,25 @@ it('highlights the focused background-owner tile, not its same-ID foreground twi
   $sessionTiles.set([{ storedSessionId: remote.id, dir: 'center', ownerRoute: owner }])
   $layoutTree.set(group([`session-tile:${remote.id}`], { id: 'focused', active: `session-tile:${remote.id}` }))
   noteActiveTreeGroup('focused')
-  render(<MemoryRouter><StableNavigateProvider><RootTooltipProvider><SimplifiedSessionList
-    activeSessionId={remote.id} ambiguousIds={new Set([remote.id])} onArchiveSession={noop} onBranchSession={noop}
-    onDeleteSession={noop} onResumeSession={noop} onUpdate={noop} pinnedIds={new Set()} sessions={[local, remote]}
-  /></RootTooltipProvider></StableNavigateProvider></MemoryRouter>)
+  render(
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <SimplifiedSessionList
+            activeSessionId={remote.id}
+            ambiguousIds={new Set([remote.id])}
+            onArchiveSession={noop}
+            onBranchSession={noop}
+            onDeleteSession={noop}
+            onResumeSession={noop}
+            onUpdate={noop}
+            pinnedIds={new Set()}
+            sessions={[local, remote]}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
+  )
   expect(screen.getByText(remote.title!).closest('.portal-session-row')?.getAttribute('aria-current')).toBe('page')
   expect(screen.getByText('Local twin').closest('.portal-session-row')?.hasAttribute('aria-current')).toBe(false)
   act(() => $apiRequestScope.set({ connectionId: 'another-gateway', profile: 'other' }))
@@ -118,8 +179,20 @@ it('highlights the focused background-owner tile, not its same-ID foreground twi
 })
 
 it('never merges a same-ID remote page into a retained local conversation', () => {
-  const local = makeSessionInfo({ id: 'same', connection_id: 'local', profile: 'default', title: 'Local title', last_active: 100 })
-  const other = makeSessionInfo({ id: 'same', connection_id: 'remote-b', profile: 'default', title: null, last_active: 1 })
+  const local = makeSessionInfo({
+    id: 'same',
+    connection_id: 'local',
+    profile: 'default',
+    title: 'Local title',
+    last_active: 100
+  })
+  const other = makeSessionInfo({
+    id: 'same',
+    connection_id: 'remote-b',
+    profile: 'default',
+    title: null,
+    last_active: 1
+  })
   const merged = mergeSessionPage([local], [other], ['same'])
   expect(merged).toHaveLength(2)
   expect(merged.find(row => row.connection_id === 'remote-b')).toMatchObject({ title: null, last_active: 1 })

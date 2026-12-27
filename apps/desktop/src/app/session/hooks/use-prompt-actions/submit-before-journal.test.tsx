@@ -143,11 +143,16 @@ function existingChat(update: (key: string, value: null | string) => Promise<voi
 
   if (resuming) {
     deps.activeSessionIdRef.current = null
-    deps.resumeStoredSession.mockImplementation(async () => { deps.activeSessionIdRef.current = 'runtime-a' })
+    deps.resumeStoredSession.mockImplementation(async () => {
+      deps.activeSessionIdRef.current = 'runtime-a'
+    })
   }
-  const { result } = renderHook(() => useSubmitPrompt({
-    ...deps, getRoutedStoredSessionId: () => resuming ? 'stored-a' : null
-  } as never))
+  const { result } = renderHook(() =>
+    useSubmitPrompt({
+      ...deps,
+      getRoutedStoredSessionId: () => (resuming ? 'stored-a' : null)
+    } as never)
+  )
 
   return {
     requestGateway,
@@ -158,7 +163,8 @@ function existingChat(update: (key: string, value: null | string) => Promise<voi
 }
 
 it.each(['visible', 'queued by user', 'resume', 'drain', 'hidden', 'background'])(
-  'requests follow only before local insertion: %s', async kind => {
+  'requests follow only before local insertion: %s',
+  async kind => {
     const chat = existingChat(async () => {}, kind === 'resume')
     const seen: unknown[] = []
     const off = ['runtime-a', 'runtime-b', 'surface-a'].map(id =>
@@ -204,7 +210,9 @@ const settle = () =>
 // refuses that write refuses the send instead of letting it out unrecoverable.
 it('journals a payload the outbox cannot rebuild before sending it', async () => {
   let land: () => void = () => undefined
-  const held = existingChat((_key, value) => (value === null ? Promise.resolve() : new Promise(resolve => (land = resolve))))
+  const held = existingChat((_key, value) =>
+    value === null ? Promise.resolve() : new Promise(resolve => (land = resolve))
+  )
 
   const sent = held.send('with a note', { submission_id: 'note-send', composerScope: 'stored-a', agentNote: 'ctx' })
   await settle()
@@ -271,7 +279,11 @@ it('sends even when browser storage is full and retains the exact payload for an
 it('submits a keyed message even when all browser journal reads are denied', async () => {
   const chat = existingChat(vi.fn())
   delete bridge.hermesDesktop
-  vi.spyOn(pageStorage(), 'getItem').mockImplementation(() => { throw new DOMException('blocked', 'SecurityError') })
-  await act(async () => { await chat.send('message', { submission_id: 'unique', composerScope: 'stored-a' }) })
+  vi.spyOn(pageStorage(), 'getItem').mockImplementation(() => {
+    throw new DOMException('blocked', 'SecurityError')
+  })
+  await act(async () => {
+    await chat.send('message', { submission_id: 'unique', composerScope: 'stored-a' })
+  })
   expect(chat.submits()).toHaveLength(1)
 })

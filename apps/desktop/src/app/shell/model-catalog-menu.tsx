@@ -1156,10 +1156,14 @@ function ModelFamilyRow({
     limit.reset !== null || Boolean(loadProgress) || priceShown || Boolean(windowPlan && chip) || settings.length > 0
 
   // Clicking the row commits the model and closes; the edit submenu
-  // (reasoning/fast) is reached by HOVER, so you can tweak those without
-  // the click dismissing everything. The trailing caret is what advertises
-  // that submenu — without it the row's effort badge reads as a fixed
-  // model+effort combo rather than an editable setting (#86966).
+  // (reasoning/fast) is reached by HOVER on pointer devices, so you can tweak
+  // those without the click dismissing everything. The trailing caret is what
+  // advertises that submenu — without it the row's effort badge reads as a
+  // fixed model+effort combo rather than an editable setting (#86966). On
+  // TOUCH the caret press is the way in: there is no hover, and a row press
+  // both selects and closes, so a press inside the caret box must not
+  // activate — Radix's SubTrigger click handler (which runs right after this
+  // one, and opens the sub unless the event was prevented) takes it from here.
   const activate = () => {
     if (!isCurrent || current.standIn) {
       void onSelect(family, provider)
@@ -1186,6 +1190,15 @@ function ModelFamilyRow({
             event.preventDefault()
             toggleFavorite()
 
+            return
+          }
+
+          // A press on the caret opens this row's edit submenu instead of
+          // committing — the only way in on touch, where hover never fires.
+          // Returning WITHOUT preventDefault is the whole mechanism: Radix's
+          // SubTrigger click handler runs right after this one and opens the
+          // sub itself, leaving the menu (and the pick) untouched.
+          if (event.target instanceof Element && event.target.closest('[data-menu-sub-caret]')) {
             return
           }
 

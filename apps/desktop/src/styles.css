@@ -1628,6 +1628,28 @@ body[style*='pointer-events: none'] > [data-modal-inert] {
   color: var(--ui-text-primary);
 }
 
+/* The model catalog's per-row caret is the tap target that opens a model's
+   edit submenu (reasoning effort, thinking, fast) — on touch there is no hover
+   to open it with. Give the caret box the 44px finger target the rest of the
+   browser-hosted touch layout uses, as an invisible band; the glyph and its
+   pixel position stay pinned. Native Desktop keeps its compact rhythm on a
+   coarse pointer, same as the composer touch rules. */
+@media (hover: none), (pointer: coarse) {
+  html[data-hermes-desktop-host='browser'] [data-slot='model-catalog-menu'] [data-menu-sub-caret] {
+    position: relative;
+  }
+
+  html[data-hermes-desktop-host='browser'] [data-slot='model-catalog-menu'] [data-menu-sub-caret]::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 2.75rem;
+    transform: translateX(-50%);
+  }
+}
+
 input,
 textarea,
 [contenteditable]:not([contenteditable='false']),

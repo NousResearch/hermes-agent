@@ -238,7 +238,13 @@ export function ModelPill({
       </Tip>
       <DropdownMenuContent
         align="end"
-        className="w-72 p-0"
+        // The catalog's names, effort chips and caret only fit a wide menu:
+        // the old fixed 18rem truncated nearly every model name once the
+        // right-hand facts rendered (the Portal shell widened itself in
+        // portal-floating.css for the same reason). Grow with the viewport up
+        // to 24rem and stay inside narrow screens with the min(); the base
+        // Content class still caps at the Radix-measured available width.
+        className="w-[min(24rem,calc(100vw/var(--browser-ui-scale,1)-2rem))] p-0"
         data-model-picker-surface="true"
         onCloseAutoFocus={event => {
           // Check visibility first: under route-cover (`content-visibility: hidden`),

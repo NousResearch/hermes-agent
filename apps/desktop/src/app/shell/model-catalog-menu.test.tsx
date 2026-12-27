@@ -953,6 +953,62 @@ describe('the per-row options submenu is discoverable', () => {
   })
 })
 
+// Touch has no hover: the caret is the ONLY way into a row's edit submenu
+// there, and a row press commits + closes — so a caret press must open the
+// sub without activating. On a pointer the same press simply takes the
+// hover-free path into the same submenu.
+describe('the caret press opens the row submenu without committing', () => {
+  const caretOf = (name: RegExp) =>
+    screen
+      .getByText(name)
+      .closest('[data-slot="dropdown-menu-sub-trigger"]')!
+      .querySelector('[data-menu-sub-caret]')!
+
+  it('opens the edit submenu and selects nothing, closing nothing', async () => {
+    const select = renderMenu()
+    await screen.findByText(/Gemini 3\.1 Pro/i)
+
+    fireEvent.click(caretOf(/Gemini 3\.1 Pro/i))
+
+    // The submenu opened: the effort ladder is reachable…
+    expect(await screen.findByText('Effort')).not.toBeNull()
+    expect(screen.getByRole('menuitemradio', { name: 'Extra High' })).not.toBeNull()
+    // …with no model pick and no menu close behind it.
+    expect(select).not.toHaveBeenCalled()
+    expect(closeMenu).not.toHaveBeenCalled()
+  })
+
+  it('writes a picked effort through the controller, menu staying open', async () => {
+    const setOptions = vi.fn()
+    renderMenu({}, { setOptions })
+    await screen.findByText(/Gemini 3\.1 Pro/i)
+
+    fireEvent.click(caretOf(/Gemini 3\.1 Pro/i))
+
+    const radio = await screen.findByRole('menuitemradio', { name: 'High' })
+    fireEvent.click(radio)
+
+    // An inactive row's effort edit is its remembered preset — the same write
+    // the hover submenu has always made, now reachable by tap.
+    expect(setOptions).toHaveBeenCalledWith(
+      { effort: 'high' },
+      { isActive: false, model: 'gemini-3.1-pro', provider: 'google' }
+    )
+    expect(closeMenu).not.toHaveBeenCalled()
+  })
+
+  it('still commits and closes when the press lands on the row itself', async () => {
+    const select = renderMenu()
+    await screen.findByText(/Gemini 3\.1 Pro/i)
+
+    const row = screen.getByText(/Gemini 3\.1 Pro/i).closest('[role="menuitem"]')!
+    fireEvent.click(row)
+
+    expect(select).toHaveBeenCalledWith('gemini-3.1-pro', 'google', undefined)
+    expect(closeMenu).toHaveBeenCalled()
+  })
+})
+
 describe('the catalog renders per-model pricing', () => {
   beforeEach(() => setShowModelPricing(true))
   afterEach(() => setShowModelPricing(false))

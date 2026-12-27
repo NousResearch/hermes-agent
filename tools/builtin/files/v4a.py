@@ -457,7 +457,7 @@ def _unified_diff(path: str, old: str, new: Optional[str]) -> str:
 
 def apply_v4a_operations(operations: list[PatchOperation], file_ops: Any) -> PatchResult:
     """Two-phase: validate everything, then apply (atomic on validation failure). A phase-2
-    failure (validate/apply race) carries a ``git diff`` note since state may be inconsistent.
+    failure (refused write, validate/apply race) stops the patch there and carries a ``git diff`` note.
     ``file_ops`` needs read_file_raw/write_file/delete_file/move_file, and entry_write_denied for Delete/Move."""
 
     def _bullets(errs: list[str]) -> str:
@@ -474,7 +474,7 @@ def apply_v4a_operations(operations: list[PatchOperation], file_ops: Any) -> Pat
     lsp_blocks: list[str] = []
     lint_results: dict[str, dict] = {}
     writes: list[tuple] = []
-    for op in operations:
+    for index, op in enumerate(operations):
         handler, verb, bucket = _APPLY_DISPATCH[op.operation]
         try:
             ok, payload, lsp, lint, write, op_notes = handler(op, file_ops)
@@ -483,7 +483,10 @@ def apply_v4a_operations(operations: list[PatchOperation], file_ops: Any) -> Pat
         if not ok:
             prefix = f"Failed to {verb}" if ok is False else "Error processing"
             errors.append(f"{prefix} {op.file_path}: {payload}")
-            continue
+            # Later operations were validated as if this one had succeeded: a rename or delete could lose the edit.
+            if skipped := [f"{_APPLY_DISPATCH[o.operation][1]} {o.file_path}" for o in operations[index + 1:]]:
+                errors.append(f"Not run because of that: {', '.join(skipped)}")
+            break
         is_move = op.operation is OperationType.MOVE
         files[bucket].append(f"{op.file_path} -> {op.new_path}" if is_move else op.file_path)
         all_diffs.append(payload)

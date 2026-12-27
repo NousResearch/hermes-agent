@@ -117,3 +117,28 @@ def test_two_additions_under_one_anchor_keep_the_patch_order(run, tmp_path):
     (tmp_path / "a.py").write_text("D = 0\nE = 0\n")
     assert not run("*** Update File: @D@/a.py\n@@ D = 0\n+T = 30\n@@ D = 0\n+R = T").get("error")
     assert (tmp_path / "a.py").read_text() == "D = 0\nT = 30\nR = T\nE = 0\n"
+
+
+@pytest.mark.parametrize("rest, skipped", [
+    ("*** Move File: @D@/a.json -> @D@/b.json", "move @D@/a.json"),
+    ("*** Delete File: @D@/a.json", "delete @D@/a.json"),
+    ("*** Delete File: @D@/source.json", "delete @D@/source.json"),
+    ("*** Move File: @D@/a.json -> @D@/b.json\n*** Delete File: @D@/b.json", "delete @D@/b.json"),
+    ("*** Update File: @D@/source.json\n@@\n-{}\n+[]", "update @D@/source.json"),
+], ids=["move", "delete", "delete-the-file-its-data-came-from", "move-then-delete", "update"])
+def test_nothing_runs_after_a_refused_edit(run, tmp_path, rest, skipped):
+    """Validation passes, then the write is refused for its JSON syntax: what follows was planned on that edit."""
+    before = {"a.json": '{"x": 1}\n', "source.json": "{}\n"}
+    for name, text in before.items():
+        (tmp_path / name).write_text(text)
+    error = run('*** Update File: @D@/a.json\n@@\n-{"x": 1}\n+{"x": \n' + rest)["error"]
+    assert "Failed to update" in error and "Not run" in error and skipped.replace("@D@", str(tmp_path)) in error
+    assert {f.name: f.read_text() for f in tmp_path.glob("*.json")} == before
+
+
+def test_a_refused_move_to_edit_can_be_corrected_and_sent_again(run, tmp_path):
+    (tmp_path / "a.json").write_text('{"x": 1}\n')
+    body = '*** Update File: @D@/a.json\n*** Move to: @D@/b.json\n@@\n-{"x": 1}\n+{"x": '
+    assert run(body)["error"] and not (tmp_path / "b.json").exists()
+    assert not run(body + "2}").get("error")
+    assert (tmp_path / "b.json").read_text() == '{"x": 2}\n' and not (tmp_path / "a.json").exists()

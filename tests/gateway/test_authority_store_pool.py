@@ -384,7 +384,7 @@ def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
     class _Admissions:
         def list(self, *, session_id):
             threads.append(("list", threading.current_thread().name))
-            return [{"admission_id": "adm-1", "request_id": "req-1", "status": "queued", "payload": {"text": "x"}}]
+            return [types.SimpleNamespace(admission_id="adm-1", request_id="req-1", status="queued", payload={"text": "x"})]
 
         def queue_hold(self, *, session_id):
             threads.append(("queue_hold", threading.current_thread().name))
@@ -422,7 +422,7 @@ def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
 
     try:
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr("gateway.session_authority.admission_row", lambda record: record)
+            patch.setattr("gateway.session_authority.admission_row", vars)
             patch.setattr("gateway.session_api_turn.check_api_turn", lambda *a: None)
             patch.setattr("gateway.session_api.authority_persistence", lambda authority: store)
             asyncio.run(scenario())

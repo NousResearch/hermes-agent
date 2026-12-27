@@ -28,7 +28,7 @@ from hermes_constants import get_hermes_home_override, get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
-from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from hermes_cli.plugins_session_env import session_env_names
 from hermes_cli.process_identity import own_process_groups, release_process_groups
 from gateway import systemd_scope
@@ -51,6 +51,7 @@ from terminal_backends.environment_session_env import (
 from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret_names
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.profile_env import is_global_env, is_process_home, load_env_file
+from pm.lookup import one_store_lookup
 
 
 _IS_WINDOWS = platform.system() == "Windows"
@@ -800,6 +801,12 @@ def _user_tools_first(existing_path: str) -> str:
     return os.pathsep.join([*bash_dirs, *rest]) if bash_dirs else path
 
 
+def _terminal_path(existing_path: str) -> str:
+    """The PATH of one terminal command, completed and with the user's tools first, from one look at the tool store."""
+    with one_store_lookup():
+        return _user_tools_first(_append_missing_sane_path_entries(existing_path))
+
+
 # POSIX-sh-family shells that understand spawn_local's ``[shell, "-lic", "set +m; …"]``
 # invocation; fish, csh/tcsh, nushell, elvish, xonsh would error, so _find_shell
 # falls back to bash for them.
@@ -993,7 +1000,7 @@ def _make_run_env(env: dict) -> dict:
     run_env = _scrubbed_env(
         [(dict(toolchain_environ(base) | env), True)],
         _plugin_terminal_env_strip_keys(),
-        lambda p: _user_tools_first(_append_missing_sane_path_entries(p)),
+        _terminal_path,
     )
     # While this profile's Bot Desktop is running, its DISPLAY/XAUTHORITY/DBUS ride along so GUI
     # apps the agent launches from the terminal open on the Bot Screen the user is watching, not
@@ -1693,7 +1700,7 @@ class LocalEnvironment(HostEnvShell):
                 command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
             spawn_cwd = self._spawn_cwd()
             launch = HostLaunch(spawn_cwd, "login" if login else "command", secret_fd >= 0)
-            args = [*self._launch_prefix(launch), bash, *(["-l"] if login else []), "-c", cmd_string]
+            args = [*agent_job_prefix(cmd_string), *self._launch_prefix(launch), bash, *(["-l"] if login else []), "-c", cmd_string]
             # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
             # its group to the owner-death supervisor and _wait_for_process releases it.
             # Foreground parity with the background scope: an OOM/limit breach inside the

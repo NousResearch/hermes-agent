@@ -16,6 +16,7 @@ import {
   slashIconElement
 } from '@/components/assistant-ui/directive-text'
 import { referenceKind, referenceRe, unwrapReferenceValue } from '@/components/assistant-ui/reference-kinds'
+import { overlayHoldsFocusFrom } from '@/lib/keybinds/combo'
 
 import { slashCommandMatches, type SlashCommandScanOptions } from './slash-refs'
 
@@ -59,11 +60,15 @@ function meaningfulNextSibling(node: ChildNode | null): ChildNode | null {
 function composerCollapsedSelectionContainer(editor: HTMLElement): Node | null {
   const selection = window.getSelection()
 
-  if (!selection?.isCollapsed || selection.rangeCount === 0) {
+  if (!selection || selection.rangeCount === 0) {
     return null
   }
 
   const range = selection.getRangeAt(0)
+
+  if (!range.collapsed || (selection.rangeCount > 1 && !selection.isCollapsed)) {
+    return null
+  }
 
   return editor.contains(range.startContainer) ? range.startContainer : null
 }
@@ -258,6 +263,29 @@ function composerSelectionRange(editor: HTMLElement) {
   return { range, selection }
 }
 
+/** Move a selection that starts inside a chip so it starts right behind it. A
+ *  plain click on the chip becomes a caret there.
+ *
+ *  A chip is a `contenteditable=false` island whose label is an ordinary text
+ *  node, so a click on it parks the caret in that label while the editor keeps
+ *  focus, and Chromium then drops every key typed. */
+export function moveSelectionOutOfChip(editor: HTMLElement) {
+  const hit = composerSelectionRange(editor)
+  const start = hit?.range.startContainer
+  const chip = (start instanceof Element ? start : start?.parentElement)?.closest('[data-ref-text]')
+
+  if (!hit || !chip) {
+    return
+  }
+
+  const range = hit.range.cloneRange()
+
+  // Collapses the range when its end is inside this chip too.
+  range.setStartAfter(chip)
+  hit.selection.removeAllRanges()
+  hit.selection.addRange(range)
+}
+
 /** Serialized text from the editor's start up to (`container`, `offset`).
  *
  *  Chips are ATOMIC here: each contributes an object-replacement placeholder
@@ -358,6 +386,8 @@ function atTokenBoundary(editor: HTMLElement, range: Range | null): boolean {
  *  insert. That's how a paste into an open `@url:` scope replaces the scope
  *  instead of stacking on it (`@url:@url:\`https://…\``). */
 export function insertComposerContentsAtCaret(editor: HTMLElement, text: string, consumeBefore = 0) {
+  moveSelectionOutOfChip(editor)
+
   const scoped = consumeBefore > 0 ? rangeBeforeCaret(editor, consumeBefore) : null
 
   if (scoped) {
@@ -516,8 +546,10 @@ export function replaceBeforeCaret(editor: HTMLElement, length: number, fragment
  *  `Range.insertNode` splits around the caret, so the chip routinely sits
  *  between zero-length text nodes. Reading those as content made the caret look
  *  like it was after plain text; the delete declined and Chromium's own
- *  backspace bounced between the leftovers instead of removing the chip. */
-export function deleteChipBeforeCaret(editor: HTMLElement): boolean {
+ *  backspace bounced between the leftovers instead of removing the chip.
+ *
+ *  `beforeEdit` runs once the delete is certain, while the old state is intact. */
+export function deleteChipBeforeCaret(editor: HTMLElement, beforeEdit?: () => void): boolean {
   const hit = composerSelectionRange(editor)
 
   if (!hit || !hit.range.collapsed) {
@@ -540,6 +572,8 @@ export function deleteChipBeforeCaret(editor: HTMLElement): boolean {
   if (chip?.nodeType !== Node.ELEMENT_NODE || !(chip as HTMLElement).dataset.refText) {
     return false
   }
+
+  beforeEdit?.()
 
   const after = meaningfulNextSibling(chip)
   chip.remove()
@@ -572,14 +606,16 @@ export function deleteChipBeforeCaret(editor: HTMLElement): boolean {
 }
 
 /** Remove a non-collapsed selection in-editor. Skips collapsed carets so word/
- *  line delete (Opt/Cmd+Backspace) stays native. Returns whether anything ran. */
-export function deleteSelectionInEditor(editor: HTMLElement) {
+ *  line delete (Opt/Cmd+Backspace) stays native. Returns whether anything ran.
+ *  `beforeEdit` runs first, only when something will be deleted. */
+export function deleteSelectionInEditor(editor: HTMLElement, beforeEdit?: () => void) {
   const hit = composerSelectionRange(editor)
 
   if (!hit || hit.range.collapsed) {
     return false
   }
 
+  beforeEdit?.()
   hit.range.deleteContents()
   hit.range.collapse(true)
   hit.selection.removeAllRanges()
@@ -640,6 +676,9 @@ export function composerPlainText(node: Node): string {
   return block && text && el.dataset.slot !== RICH_INPUT_SLOT ? `${text}\n` : text
 }
 
+/** Where each composer's caret was when it lost focus, for the switch back to it. */
+export const rememberedCarets = new WeakMap<HTMLElement, Range>()
+
 export function placeCaretEnd(element: HTMLElement) {
   // A repaint can land on an editor React has already unmounted (the chat
   // bar toggles with the thread's loading gate). Selecting into a detached
@@ -649,8 +688,26 @@ export function placeCaretEnd(element: HTMLElement) {
     return
   }
 
-  const range = document.createRange()
   const selection = window.getSelection()
+
+  // Behind an open overlay, `addRange` would pull focus out of it. Moving the
+  // range already selected does not. With no caret in the editor there is
+  // nothing to move: focusEditorWithCaret places it when focus comes back.
+  if (overlayHoldsFocusFrom(element)) {
+    const current = selection?.rangeCount ? selection.getRangeAt(0) : null
+
+    if (current && element.contains(current.commonAncestorContainer)) {
+      current.selectNodeContents(element)
+      current.collapse(false)
+    }
+
+    // Remembered from the text this repaint replaced.
+    rememberedCarets.delete(element)
+
+    return
+  }
+
+  const range = document.createRange()
 
   range.selectNodeContents(element)
   range.collapse(false)
@@ -745,6 +802,53 @@ export function revealCaret(editor: HTMLElement) {
   })
 }
 
+/** Length of `composerPlainText` over the part of `editor` before the boundary
+ *  (`container`, `offset`), read in place: cloning that part copied every text
+ *  node and chip icon before the caret each time an undo point was banked. The
+ *  editor root never adds a block's trailing newline, and an element the
+ *  boundary sits in counts as far as the boundary (a chip or <br>, whole). */
+function plainTextLengthBefore(editor: HTMLElement, container: Node, offset: number): number {
+  let reached = false
+
+  const childrenLength = (element: Node): number => {
+    const limit = element === container ? offset : Infinity
+    let length = 0
+    let index = 0
+
+    for (let child = element.firstChild; child && index < limit && !reached; child = child.nextSibling) {
+      length += nodeLength(child)
+      index += 1
+    }
+
+    reached ||= element === container
+
+    // Nothing but the placeholder <br> before the boundary reads as empty.
+    return element === editor && index === 1 && element.firstChild?.nodeName === 'BR' ? 0 : length
+  }
+
+  const nodeLength = (node: Node): number => {
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      reached ||= node === container
+
+      return node.nodeType !== Node.TEXT_NODE ? 0 : node === container ? offset : (node as Text).length
+    }
+
+    const el = node as HTMLElement
+
+    if (el.dataset.refText || el.tagName === 'BR') {
+      reached ||= el.contains(container)
+
+      return el.dataset.refText ? el.dataset.refText.length : 1
+    }
+
+    const length = childrenLength(el)
+
+    return length > 0 && (el.tagName === 'DIV' || el.tagName === 'P') ? length + 1 : length
+  }
+
+  return childrenLength(editor)
+}
+
 /** The caret's offset in `composerPlainText` coordinates, so it can be restored
  *  after the editor is re-rendered from text (undo/redo). A chip counts as its
  *  whole `@kind:value` text — the same units the snapshot measures. */
@@ -756,18 +860,7 @@ export function caretOffsetInEditor(editor: HTMLElement): number {
     return composerPlainText(editor).length
   }
 
-  const before = range.cloneRange()
-  before.selectNodeContents(editor)
-  before.setEnd(range.startContainer, range.startOffset)
-
-  // The scratch container must carry the editor's slot marker: composerPlainText
-  // appends a trailing "\n" to any other block element, which would inflate
-  // every offset by one and land the restored caret a character late.
-  const container = document.createElement('div')
-  container.dataset.slot = RICH_INPUT_SLOT
-  container.append(before.cloneContents())
-
-  return composerPlainText(container).length
+  return plainTextLengthBefore(editor, range.startContainer, range.startOffset)
 }
 
 /** Place the caret `offset` characters into the editor, in the same

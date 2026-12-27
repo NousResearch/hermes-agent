@@ -219,18 +219,27 @@ def test_ctrl_c_ends_a_raw_read_and_restores_the_terminal(package, terminal):
 @pytest.mark.parametrize("ending", ["second Ctrl-C", "failure"])
 def test_the_terminal_is_restored_when_the_command_ends_before_its_raw_read(monkeypatch, terminal, ending):
     """The reading thread sleeps through the end of the command, as when a second Ctrl-C comes at once."""
+    import select
     import termios
 
     outer, inner = terminal
     before = termios.tcgetattr(inner)
     monkeypatch.setattr("hermes_cli.plugin_sdk.cli_input._POLL_SECS", 30)
     readers: list[threading.Thread] = []
+    # Line mode goes off before the reader's last look at the command's end: only a reader past that sleeps through it.
+    asleep, wait_for_input = threading.Event(), select.select
+
+    def sleeping_select(*args):
+        asleep.set()
+        return wait_for_input(*args)
+
+    monkeypatch.setattr(select, "select", sleeping_select)
 
     def handler(values, *, cli_read_input, cli_wait, **others):
         reader = threading.Thread(target=cli_read_input, args=(True, 100), daemon=True)
         readers.append(reader)
         reader.start()
-        wait_until(lambda: not _line_mode(inner), timeout=30)
+        assert asleep.wait(30) and not _line_mode(inner)
         if ending == "failure":
             raise RuntimeError("the plugin process died")
         _thread.interrupt_main()

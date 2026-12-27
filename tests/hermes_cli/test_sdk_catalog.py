@@ -44,7 +44,7 @@ def catalog_probe(ctx: ToolCall) -> dict:
     services = ctx.services
     echo = services.mcp.call("local", "echo", {"text": "hi"})
     shaped = services.mcp.call("local", "structured", {"key": "k", "count": 2})
-    large = services.mcp.call("local", "large_text", {"length": 70000})
+    large = services.mcp.call("local", "large_text", {"length": 150000})
     missing = services.mcp.call("local", "absent")
     return {
         "pid": os.getpid(),

@@ -49,7 +49,7 @@ export function canonicalPromptParams(kind: unknown, sessionId: string, prompt: 
         questions: Array.isArray(prompt.questions) ? prompt.questions : [{ qid: prompt.prompt_id, question: prompt.question, choices, multi_select: prompt.multi_select }] }
     : { session_id: sessionId, request_id: prompt.prompt_id, command: prompt.command, description: prompt.description, choices,
         allow_permanent: choices.includes('always'), edit: prompt.edit, kind: prompt.approval_kind, jobs: prompt.jobs,
-        why: prompt.why, effect: prompt.effect,
+        why: prompt.why, effect: prompt.effect, file_diff: prompt.file_diff,
         ...(typeof prompt.runs_on === 'string' ? { runs_on: prompt.runs_on } : {}),
         ...(prompt.boundary && typeof prompt.boundary === 'object' ? { boundary: prompt.boundary } : {}) }
 }
@@ -484,8 +484,11 @@ export class CanonicalDesktopProtocol {
     if (method === 'session.resume' && 'lazy' in params) {
       const { lazy: _lazy, ...resume } = params
 
-      return { ...resume, omit_messages: false }
+      return { ...resume, source: 'desktop', omit_messages: false }
     }
+
+    // The owner adds the REST history's display fields to the transcript of a resume that names Desktop.
+    if (method === 'session.resume' && !params.omit_messages) { return { ...params, source: 'desktop' } }
 
     if (method === 'session.interrupt' || method === 'session.redirect' || method === 'session.steer') {
       const generation = params.execution_generation ?? this.generations.get(canonicalSessionKey(params.session_id, params.profile))

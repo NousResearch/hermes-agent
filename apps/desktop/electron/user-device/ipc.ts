@@ -333,17 +333,20 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   })
 
   // The owner is the profile the backend named on the request, never the agent on screen (requestUserDeviceAgent).
-  const owner = (rawAgent: unknown, params: unknown) => {
+  const owner = (rawAgent: unknown, params: unknown) => requestUserDeviceAgent(connectionOf(rawAgent), params)
+
+  // Only starting something rechecks the saved gateways: a list that can't be read must not block a stop.
+  const checkedOwner = (rawAgent: unknown, params: unknown) => {
     checkTargets()
 
-    return requestUserDeviceAgent(connectionOf(rawAgent), params)
+    return owner(rawAgent, params)
   }
 
   ipcMain.handle('hermes:user-device:authorize', (_event, params, rawAgent: unknown, consented: unknown) =>
-    authority.authorize(params, owner(rawAgent, params), consented === true)
+    authority.authorize(params, checkedOwner(rawAgent, params), consented === true)
   )
   ipcMain.handle('hermes:user-device:exec', (_event, params, rawAgent: unknown) =>
-    authority.exec(params, owner(rawAgent, params))
+    authority.exec(params, checkedOwner(rawAgent, params))
   )
   ipcMain.handle('hermes:user-device:cancel', (_event, params, rawAgent: unknown) =>
     authority.cancel(params, owner(rawAgent, params))

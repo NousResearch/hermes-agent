@@ -82,6 +82,8 @@ _REASONED_EXCEPTIONS = {"PluginClientRequestError": ("hermes_cli.plugin_rpc", "P
 
 # ``terminal_tool`` turns this one into a degraded result, subclasses included. Takes ``(reason, *, retry_hint)``.
 _CONNECTION_ERROR = ("terminal_backends.environment", "EnvironmentConnectionError")
+# A plugin catches this one by class too. It builds its message from the secret's name, so it takes no reason.
+_UNSCOPED_SECRET = ("agent.secret_scope", "UnscopedSecretError")
 
 
 def error_payload(exc: BaseException) -> dict[str, Any]:
@@ -96,6 +98,9 @@ def error_payload(exc: BaseException) -> dict[str, Any]:
     elif _CONNECTION_ERROR in {(c.__module__, c.__name__) for c in type(exc).__mro__}:
         payload.update(module=_CONNECTION_ERROR[0], reason=str(getattr(exc, "reason", exc)),
                        retry_hint=str(getattr(exc, "retry_hint", "")))
+    if _UNSCOPED_SECRET in {(c.__module__, c.__name__) for c in type(exc).__mro__}:
+        payload.update(module=_UNSCOPED_SECRET[0], secret_name=str(getattr(exc, "secret_name", "") or ""),
+                       developer_detail=str(getattr(exc, "developer_detail", "") or ""))
     base = next((c.__name__ for c in type(exc).__mro__
                  if c.__name__ in _REMOTE_EXCEPTIONS and c is not RuntimeError), None)
     if base and base != payload["type"]:
@@ -114,6 +119,9 @@ def raise_remote(error: dict[str, Any]) -> None:
     module, attr = _REASONED_EXCEPTIONS.get(type_name, ("", ""))
     if module and error.get("module") == module:
         raise getattr(importlib.import_module(module), attr)(message, reason=str(error.get("reason") or "failed"))
+    if error.get("module") == _UNSCOPED_SECRET[0]:
+        from agent.secret_scope import UnscopedSecretError
+        raise UnscopedSecretError(str(error.get("secret_name") or ""), str(error.get("developer_detail") or ""))
     cls = _REMOTE_EXCEPTIONS.get(type_name)
     if cls is not None:
         raise cls(message)

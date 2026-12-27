@@ -84,6 +84,7 @@ def _account_usage(snapshot: "AccountUsageSnapshot") -> "AccountUsage":
     return AccountUsage(
         snapshot.provider, snapshot.title, snapshot.fetched_at.timestamp(), snapshot.plan or "", windows,
         tuple(snapshot.details), snapshot.unavailable_reason or "",
+        tuple((str(model), float(share)) for model, share in snapshot.model_shares),
     )
 
 
@@ -113,8 +114,9 @@ def _main_model(config: Mapping[str, object]) -> dict[str, object]:
     return {**section, "provider": section.get("provider") or paired}
 
 
-def _builtin_url(provider: str, model: str, config: Mapping[str, object]) -> str:
-    """The endpoint the runtime calls for a built-in *provider*, in its own precedence and without a credential.
+def _builtin_endpoint(provider: str, model: str, config: Mapping[str, object]) -> tuple[str, str]:
+    """The API mode and endpoint the runtime starts from for a built-in *provider*, in its own precedence and
+    without a credential. The runtime still puts the URL in its final form (`_finalize_base_url`).
 
     A pool row seeded from the environment carries the provider's URL variable, so that value stands in for the row.
     """
@@ -125,12 +127,78 @@ def _builtin_url(provider: str, model: str, config: Mapping[str, object]) -> str
     from hermes_cli.runtime_provider_backends import _openrouter_endpoint
 
     if provider == "bedrock":
-        return bedrock_openai_base_url(resolve_bedrock_runtime_region()) if bedrock_openai_uses_mantle(model) else ""
+        mantle = bedrock_openai_uses_mantle(model)
+        return "", bedrock_openai_base_url(resolve_bedrock_runtime_region()) if mantle else ""
     if provider == "custom":
-        return _openrouter_endpoint(provider, _main_model(config), None)[0]
+        return "", _openrouter_endpoint(provider, _main_model(config), None)[0]
     registered = PROVIDER_REGISTRY.get(provider)
     row_url = provider_env_base_url(registered).rstrip("/") if registered else ""
-    return _pool_entry_mode_and_url(provider, None, _main_model(config), model, row_url)[1]
+    mode, url = _pool_entry_mode_and_url(provider, None, _main_model(config), model, row_url)
+    return mode, url.rstrip("/")
+
+
+def _address(url: object) -> str:
+    """*url* without credentials, query and fragment; empty unless it is a full address."""
+    public = (_public_url(url) or "").rstrip("/")
+    try:
+        parts = urlsplit(public)
+        parts.port  # noqa: B018 -- urllib checks the port only when it is read
+    except ValueError:
+        return ""
+    return public if parts.scheme and parts.hostname else ""
+
+
+def _with_model(row: dict[str, object], model: str) -> None:
+    listed = row.get("models")
+    models = listed if isinstance(listed, list) else []
+    if model and model not in models:
+        row.update(models=[model, *models], total_models=(_count(row, "total_models") or len(models)) + 1)
+
+
+def _with_endpoint(rows: list[dict[str, object]], model: str, base_url: str) -> list[dict[str, object]]:
+    """The profile's *rows* plus a custom endpoint at *base_url*, unless one of them already is that endpoint.
+
+    A row answers to its configured URL and to the public form a plugin reads in `ProviderRow.base_url`. An exact
+    match wins over one that differs by a trailing `/v1` only.
+    """
+    from hermes_cli.route_identity import normalize_route_base_url
+
+    def key(url: object, suffix: str = "") -> str:
+        path, mark, query = normalize_route_base_url(str(url or "").strip()).partition("?")
+        return path.rstrip("/").removesuffix(suffix).rstrip("/") + mark + query  # the query is compared as it is
+
+    wanted = key(base_url)
+    named = [(row, {key(row.get("api_url")), key(_address(row.get("api_url")))} - {""})
+             for row in rows if row.get("is_user_defined") is True]
+    known = next((row for row, urls in named if wanted in urls), None) or next(
+        (row for row, urls in named if key(base_url, "/v1") in {key(url, "/v1") for url in urls}), None)
+    rows = [row for row in rows if row is known or row.get("slug") != "custom"]
+    if known is None:
+        rows.insert(0, {"slug": "custom", "name": "Custom endpoint", "is_user_defined": True, "api_url": base_url})
+        known = rows[0]
+    _with_model(known, model)
+    return rows
+
+
+def _configured_url(base_url: str, main: Mapping[str, object]) -> str:
+    """*base_url*, or the value `model.base_url` has when the caller read it from config.yaml as an unexpanded
+    `${VAR}`. Only that exact text is looked up: no variable the caller names is expanded."""
+    from hermes_cli.config import read_raw_config_readonly
+
+    section = read_raw_config_readonly().get("model") if "${" in base_url else None
+    raw = section.get("base_url") if isinstance(section, dict) else None
+    return str(main.get("base_url") or "") if isinstance(raw, str) and raw.strip() == base_url.strip() else base_url
+
+
+def _is_main_route(provider: str, main: Mapping[str, object]) -> bool:
+    """Whether *provider* names the main route, so `model.base_url` is its endpoint too."""
+    from hermes_cli.models import normalize_provider
+    from hermes_cli.runtime_provider import uses_local_endpoint
+
+    own = "custom" if uses_local_endpoint(dict(main)) else str(main.get("provider") or "").strip().lower()
+    asked = provider.strip().lower()
+    # The local-server names (`ollama`, `vllm`) all normalize to `custom`, yet each is a route of its own.
+    return asked == own or normalize_provider(asked) == normalize_provider(own or "auto") != "custom"
 
 
 class HostModels:
@@ -139,29 +207,55 @@ class HostModels:
     def __init__(self, home: Callable[[], Path]) -> None:
         self._home = home
 
-    def _rows(self) -> list[dict[str, object]]:
+    def _rows(self, provider: str = "", model: str = "", base_url: str = "") -> list[dict[str, object]]:
+        """The picker's rows, with the caller's current route in place of the profile's main one.
+
+        The picker calls the current URL for its catalog, with the current provider's key. So it only ever gets
+        the main route's own provider and URL together; the caller's *base_url* is listed, never contacted.
+        """
+        from hermes_cli.config import load_config_readonly
         from hermes_cli.inventory import build_aux_picker_rows
         from hermes_cli.plugins_loader import _plugin_home_scope
 
         with _plugin_home_scope(self._home()):
-            return build_aux_picker_rows()
+            main = _main_model(load_config_readonly() or {})
+            custom = (provider or str(main.get("provider") or "")).strip().lower() == "custom"
+            if custom and base_url.strip():
+                return _with_endpoint(build_aux_picker_rows(), model, _configured_url(base_url, main))
+            rows = build_aux_picker_rows(
+                current_provider=provider, current_model=model,
+                current_base_url="" if not provider or _is_main_route(provider, main) else None)
+            for row in rows:
+                if custom and row.get("slug") == "custom":
+                    _with_model(row, model)
+            return rows
 
-    def providers(self) -> "tuple[ProviderRow, ...]":
+    def providers(
+        self, *, current_provider: str = "", current_model: str = "", current_base_url: str = "",
+    ) -> "tuple[ProviderRow, ...]":
+        from hermes_cli.auth_plugin_providers import registry_lookup
+        from hermes_cli.plugins_loader import _plugin_home_scope
         from hermes_sdk.models import ProviderRow
 
+        listed = self._rows(current_provider, current_model, current_base_url)
         rows = []
-        for row in self._rows():
-            slug, custom = str(row.get("slug") or ""), row.get("is_user_defined") is True
-            if slug:
-                url = _public_url(row.get("api_url")) or "" if custom else ""
-                parts = urlsplit(url)  # only a full address is listed
-                rows.append(ProviderRow(slug, str(row.get("name") or slug), custom,
-                                        url if parts.scheme and parts.netloc else ""))
+        with _plugin_home_scope(self._home()):  # a plugin's registry row is visible in its own home only
+            for row in listed:
+                slug, custom = str(row.get("slug") or ""), row.get("is_user_defined") is True
+                if not slug:
+                    continue
+                registered = None if custom else registry_lookup(slug)
+                models = row.get("models")
+                rows.append(ProviderRow(
+                    slug, str(row.get("name") or slug), custom, _address(row.get("api_url")) if custom else "",
+                    registered is not None and registered.auth_type.startswith("oauth"),
+                    _count(row, "total_models") or (len(models) if isinstance(models, list) else 0)))
         return tuple(rows)
 
-    def models(self, provider: str) -> tuple[str, ...]:
+    def models(self, provider: str, *, current_model: str = "", current_base_url: str = "") -> tuple[str, ...]:
         wanted = provider.strip().lower()
-        for row in self._rows():
+        current = provider if current_model or current_base_url else ""
+        for row in self._rows(current, current_model, current_base_url):
             listed = row.get("models")
             if str(row.get("slug") or "").lower() == wanted and isinstance(listed, list):
                 return tuple(str(model) for model in listed)
@@ -201,7 +295,7 @@ class HostModels:
                 return raw
             return normalize_provider(raw)
 
-    def service_tier(self, provider: str, model: str, tier: str) -> str | None:
+    def service_tier(self, provider: str, model: str, tier: str, *, base_url: str | None = None) -> str | None:
         from agent.fast_mode import STATIC_TIERS, parse_exact_service_tier, service_tier_word
         from hermes_cli.config import load_config_readonly
         from hermes_cli.models import normalize_provider, resolve_fast_mode_overrides
@@ -216,25 +310,34 @@ class HostModels:
             config = load_config_readonly() or {}
             named = _get_named_custom_provider(provider, config=config, resolve_credentials=False)
             if named:
-                route, url = "custom", named["base_url"]
+                route, url = "custom", base_url or named["base_url"]
             else:
-                expanded, url = expand_direct_api_alias(provider, None)
+                expanded, url = expand_direct_api_alias(provider, base_url)
                 route = normalize_provider(expanded) if expanded else ""
                 # Only a provider whose own host offers the tier needs its endpoint. A bare `custom` can be OpenAI's.
                 official = "openai-api" if route == "custom" else route
                 if route and not url and (route == "bedrock" or resolve_fast_mode_overrides(
                         model, provider=official, tier=wire)):
-                    url = _builtin_url(route, model, config)
+                    url = _builtin_endpoint(route, model, config)[1]
             offered = resolve_fast_mode_overrides(model, provider=route, base_url=url, tier=wire)
         return service_tier_word(wire) if offered else None
 
     def route(self) -> "ModelRoute":
-        from agent.auxiliary_client import _read_main_model, _read_main_provider
-        from hermes_cli.plugins_loader import _plugin_home_scope
+        from agent.auxiliary_client import _read_main_model, _read_main_provider, _runtime_main_value
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.runtime_provider_backends import preview_base_url
         from hermes_sdk.models import ModelRoute
 
-        with _plugin_home_scope(self._home()):
-            return ModelRoute(_read_main_provider() or "", _read_main_model() or "")
+        with _serving_scope(self._home()):
+            provider, model = _read_main_provider() or "", _read_main_model() or ""
+            # A running turn's provider pairs with that turn's URL only, never with the saved one.
+            if _runtime_main_value("provider"):
+                codex = _runtime_main_value("api_mode") == "codex_app_server"  # codex calls its own endpoint
+                url = "" if codex else _address(_runtime_main_value("base_url"))
+            else:
+                config = load_config_readonly() or {}
+                url = _address(preview_base_url(provider, model, {**config, "model": _main_model(config)}))
+        return ModelRoute(provider, model, url if url.startswith(("http://", "https://")) else "")
 
     def account_usage(self, provider: str) -> "AccountUsage | None":
         from agent.account_usage import fetch_account_usage
@@ -258,15 +361,20 @@ class _Models:
         self._ctx = ctx
         self._check = check
 
-    def providers(self) -> "tuple[ProviderRow, ...]":
+    def providers(
+        self, *, current_provider: str = "", current_model: str = "", current_base_url: str = "",
+    ) -> "tuple[ProviderRow, ...]":
         from hermes_sdk.models import ProviderRow
 
         self._check()
-        return tuple(_rebuilt(ProviderRow, row) for row in self._ctx.models.providers())
+        rows = self._ctx.models.providers(
+            current_provider=current_provider, current_model=current_model, current_base_url=current_base_url)
+        return tuple(_rebuilt(ProviderRow, row) for row in rows)
 
-    def models(self, provider: str) -> tuple[str, ...]:
+    def models(self, provider: str, *, current_model: str = "", current_base_url: str = "") -> tuple[str, ...]:
         self._check()
-        return tuple(str(model) for model in self._ctx.models.models(provider))
+        listed = self._ctx.models.models(provider, current_model=current_model, current_base_url=current_base_url)
+        return tuple(str(model) for model in listed)
 
     def efforts(self, provider: str, model: str) -> tuple[str, ...]:
         self._check()
@@ -280,9 +388,9 @@ class _Models:
         self._check()
         return str(self._ctx.models.normalize_provider(name))
 
-    def service_tier(self, provider: str, model: str, tier: str) -> str | None:
+    def service_tier(self, provider: str, model: str, tier: str, *, base_url: str | None = None) -> str | None:
         self._check()
-        offered = self._ctx.models.service_tier(provider, model, tier)
+        offered = self._ctx.models.service_tier(provider, model, tier, base_url=base_url)
         return None if offered is None else str(offered)
 
     def route(self) -> "ModelRoute":
@@ -303,10 +411,12 @@ class _Models:
         fields = {str(key): item for key, item in value.items()}
         windows = fields.pop("windows", ())
         details = fields.pop("details", ())
-        if not isinstance(windows, (list, tuple)) or not isinstance(details, (list, tuple)):
-            raise TypeError("Expected AccountUsage windows and details")
+        shares = fields.pop("model_shares", ())
+        if not all(isinstance(rows, (list, tuple)) for rows in (windows, details, shares)):
+            raise TypeError("Expected AccountUsage windows, details and model shares")
         return _rebuilt(AccountUsage, {
             **fields,
             "windows": tuple(_rebuilt(UsageWindow, window) for window in windows),
             "details": tuple(str(detail) for detail in details),
+            "model_shares": tuple((str(model), float(share)) for model, share in shares),
         })

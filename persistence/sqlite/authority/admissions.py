@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import builtins
 from dataclasses import fields
-from typing import TYPE_CHECKING, Any, Iterable, Literal, Mapping, Sequence, overload
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping, Sequence, overload
 
 from persistence.authority.admissions import (
     ANY_HEAD,
@@ -237,10 +237,15 @@ class SQLiteAdmissionRepository:
         with refused():
             return store.steer_evidence(self._store.holder(), admission_id=admission_id)
 
-    def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:
+    def latest_admission(self, *, session_id: str, payload_marker: str,
+                         accept: Callable[[Mapping[str, Any]], bool] | None = None) -> AdmissionRecord | None:
         with refused():
             return _record(store.latest_session_admission(self._store.holder(), session_id=session_id,
-                                                          payload_marker=payload_marker))
+                                                          payload_marker=payload_marker, accept=accept))
+
+    def admitting(self, *, session_id: str, identity: str) -> AdmissionRecord | None:
+        with refused():
+            return _record(owner.admitting(self._store.holder(), session_id=session_id, identity=identity))
 
     def settled_result(self, *, admission_id: str, epoch: int | None = None,
                        generation: int | None = None) -> AdmissionResult | None:

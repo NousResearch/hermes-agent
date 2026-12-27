@@ -500,7 +500,7 @@ class GatewayPlatformReconcileMixin:
         ``on_plugin_loaded`` event fired before the runner subscribed or ran, so nothing else starts it."""
         if not self._primary_config_is_file_backed():
             return
-        late_plugin = self._plugin_platform_unknown_to_boot_config()
+        late_plugin = await asyncio.to_thread(self._plugin_platform_unknown_to_boot_config)
         if self._primary_platform_signature is None:
             await self._note_boot_platform_signature()
             if not late_plugin:
@@ -515,13 +515,16 @@ class GatewayPlatformReconcileMixin:
         """An installed (not bundled) plugin registers a platform the runner's config has no entry for.
         Boot's config read skips a plugin platform nobody registered yet (``Platform._missing_``), so this
         holds for one that loaded after it, and for one the profile does not configure (the reconcile then
-        finds nothing to start). Bundled platforms resolve before registering, so they never count."""
+        finds nothing to start). Bundled platforms resolve before registering, so they never count and
+        stay unloaded: importing every adapter here held the event loop ~1 s right after READY."""
         from gateway.config import Platform
         from gateway.platform_registry import platform_registry
         bundled, _aliases = Platform._bundled_plugin_platforms()
         configured = {platform.value for platform in (getattr(getattr(self, "config", None), "platforms", None) or {})}
-        return any(entry.name not in configured and entry.name not in bundled
-                   for entry in platform_registry.plugin_entries())
+        def unknown(name: str) -> bool:
+            return name not in configured and name not in bundled
+        return any(entry.source == "plugin" and unknown(entry.name)
+                   for entry in platform_registry.configured_entries(unknown))
 
     async def _reconcile_primary_platforms_if_changed(self, reason: str = "watcher") -> None:
         """Watcher tick: rebuild the launch profile's changed platforms when its config/.env changed."""

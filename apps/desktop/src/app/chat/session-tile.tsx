@@ -238,6 +238,12 @@ export function requestTileResumeRetry(storedSessionId: string, options?: { manu
  *  resume even when an earlier request is still hanging. */
 function retryTileFromCard(storedSessionId: string): void {
   patchSessionTile(storedSessionId, { error: undefined })
+  const bound = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId
+
+  if (bound) {
+    unbindTileRuntime(bound)
+  }
+
   requestTileResumeRetry(storedSessionId, { manual: true })
 }
 
@@ -423,19 +429,26 @@ function TileChat({
     storedSessionId
   })
 
+  // One object for the tile's lifetime: every attach, paste and pick callback is keyed on it, so
+  // a fresh one per render rebuilt them all and redrew the hidden tab's whole chat with them.
+  const actionsScope = useMemo(
+    () => ({
+      add: attachments.add,
+      remove: attachments.remove,
+      target: scope.target,
+      update: attachments.update,
+      updateIfCurrent: attachments.updateIfCurrent
+    }),
+    [attachments, scope.target]
+  )
+
   // The same attach/pick/paste/drop pipeline the primary composer uses,
   // pointed at this tile's chips + session.
   const composer = useComposerActions({
     activeSessionId: runtimeId,
     currentCwd: cwd,
     requestGateway: requestTileGateway,
-    scope: {
-      add: attachments.add,
-      remove: attachments.remove,
-      target: scope.target,
-      update: attachments.update,
-      updateIfCurrent: attachments.updateIfCurrent
-    },
+    scope: actionsScope,
     storedSessionId
   })
 

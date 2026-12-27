@@ -177,3 +177,41 @@ def test_vision_ignores_elements_without_cli_refetch(monkeypatch):
     cap = backend.capture("vision", pid=101, window_id=202)
     assert requests == [_LEGACY]
     assert cap.png_b64 == "cG5n" and cap.elements == [] and backend._snapshot_tokens == {}
+
+
+_WAIT_STEP = {"properties": {"steps": {"items": {"properties": {"wait_for": {"type": "object"}}}},
+                             **{k: {} for k in ("pid", "window_id", "session")}}}
+_STEP_OK = {"tool": "wait_for", "ok": True}
+
+
+def test_event_wait_checks_the_complete_step_and_negotiated_support():
+    session = cua_backend.CuaDriverBackend()._session
+    args = {"pid": 101, "window_id": 202, "session": "session",
+            "steps": [{"wait_for": {"name": "Ready", "timeout_ms": 1500}}]}
+    session._tool_schemas["run_steps"] = _WAIT_STEP
+    assert not session.supports_event_wait(args)
+    session.event_waits = True
+    assert session.supports_event_wait(args)
+    for props in (3, "wait_for", [], {}, {"wait_for": {"type": "string"}}):
+        session._tool_schemas["run_steps"] = {"properties": {
+            **_WAIT_STEP["properties"], "steps": {"items": {"properties": props}}}}
+        assert not session.supports_event_wait(args)
+
+
+def test_only_an_explicit_refusal_can_retry_and_all_success_flags_are_required():
+    from tools.computer_use.cua_backend_capture import _wait_receipt
+
+    for code in ("transport_outcome_unknown", "timeout_outcome_unknown"):
+        envelope = cua_backend_session._outcome_unknown("run_steps", TimeoutError(), code)
+        with pytest.raises(RuntimeError) as exc:
+            _wait_receipt(envelope)
+        assert str(exc.value) == envelope["data"]
+    assert _wait_receipt({"isError": True, "structuredContent": {"code": "not_allowed"}}) is None
+    success = {"ok": True, "steps": [_STEP_OK]}
+    assert _wait_receipt({"isError": False, "structuredContent": success}) is True
+    assert _wait_receipt({"isError": True, "structuredContent": success}) is False
+    for result in ({}, {**success, "ok": False}, {"ok": True, "steps": []},
+                   {"ok": True, "steps": [_STEP_OK, _STEP_OK]},
+                   {"ok": True, "steps": [{**_STEP_OK, "ok": False}]},
+                   {"ok": True, "steps": [{**_STEP_OK, "tool": "click"}]}):
+        assert _wait_receipt({"isError": False, "structuredContent": result}) is False

@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional, Sequence
 
+from agent.compaction.stubs import elide
 from hermes_cli.plugins_capability_ctx import PluginCapabilityCtxMixin
 from hermes_cli.plugin_sdk.delivery import SdkCallback
-from hermes_cli.plugins_dispatch import DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS
 from hermes_cli.plugins_idle_tasks import PluginIdleTaskCtxMixin
 from hermes_cli.plugins_ledger import PluginRegistration
 from hermes_cli.plugins_load_guard import _ignore_after_abandoned_load, ignore_registrars_after_abandoned_load
@@ -60,6 +61,13 @@ def _facade():
     """``hermes_cli.plugins``, late-imported (it imports this module)."""
     import hermes_cli.plugins as facade
     return facade
+
+
+def _json_or_none(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
 
 
 class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
@@ -603,7 +611,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         """Call ``tool`` on MCP ``server`` synchronously through :mod:`tools.mcp.client`'s native client
         (same trust gates, breaker, reconnect — never a parallel connection). Servers not in
         ``plugins.entries.<plugin_id>.mcp_allowlist`` raise ``PermissionError`` (default-deny). ``timeout``
-        clamps to 1–600s; results over ~64KB are truncated with a marker.
+        clamps to 1–600s; text over the tool-result limit is cut with a marker, JSON never is.
 
         This is a per-server grant, deliberately not ambient authority over every configured server.
         TODO(#64228): swap the per-server allowlist for the declared capability model once it lands
@@ -630,29 +638,27 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                                    self.manifest.name, server, tool, timeout, len(raw or ""))
             return self._mcp_envelope(raw)
 
-    _MCP_RESULT_CHAR_CAP = 65536
-
-    @classmethod
-    def _mcp_envelope(cls, raw: Any) -> dict[str, Any]:
-        """Normalize an MCP handler result string into a stable envelope."""
+    @staticmethod
+    def _mcp_envelope(raw: Any) -> dict[str, Any]:
+        """Normalize an MCP handler result string into a stable envelope. Only prose is cut, at the
+        tool-result limit: cut JSON is unreadable to the plugin, and the MCP client bounds it."""
+        # health: allow PLC0415 -- pulls the model-metadata stack into every import of hermes_cli.plugins
+        from tools.results import DEFAULT_RESULT_SIZE_CHARS
         if not isinstance(raw, str):
             raw = "" if raw is None else str(raw)
-        truncated = len(raw) > cls._MCP_RESULT_CHAR_CAP
-        if truncated:
-            raw = raw[: cls._MCP_RESULT_CHAR_CAP] + "… [truncated]"
-        try:
-            parsed: Any = _facade().json.loads(raw)
-        except (ValueError, TypeError):
-            parsed = None
+        parsed = _json_or_none(raw)
         if isinstance(parsed, dict) and "error" in parsed:
-            envelope: dict[str, Any] = {"ok": False, "error": parsed["error"]}
+            key, envelope = "error", {"ok": False, "error": parsed["error"]}
         elif isinstance(parsed, dict) and "result" in parsed:
-            envelope = {"ok": True, "result": parsed["result"]}
+            key, envelope = "result", {"ok": True, "result": parsed["result"]}
             if "structuredContent" in parsed:
                 envelope["structuredContent"] = parsed["structuredContent"]
         else:
-            envelope = {"ok": True, "result": parsed if parsed is not None else raw}
-        return {**envelope, "truncated": True} if truncated else envelope
+            key, envelope = "result", {"ok": True, "result": parsed if parsed is not None else raw}
+        text = envelope[key]
+        if isinstance(text, str) and len(text) > DEFAULT_RESULT_SIZE_CHARS and _json_or_none(text) is None:
+            envelope.update({key: elide(text, DEFAULT_RESULT_SIZE_CHARS), "truncated": True})
+        return envelope
 
     @staticmethod
     def _mcp_allowlist(plugin_id: str) -> list[str]:
@@ -1228,7 +1234,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         return handle
 
     def register_prompt_renderer(
-        self, id: str, content: str | Callable[[Mapping[str, Any]], str], *, max_chars: int,
+        self, id: str, content: str | Callable[[Mapping[str, Any]], str], *, max_chars: Optional[int],
     ) -> PluginRegistration:
         """Project session facts before a remote prompt renderer sees them."""
         from hermes_cli.plugin_sdk.surface import prompt_projection
@@ -1237,10 +1243,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def register_system_prompt_section(
         self, id: str, content: str | Callable[[Mapping[str, Any]], str], *,
-        position: str = "after_memory", max_chars: int = DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS,
+        position: str = "after_memory", max_chars: Optional[int] = None,
     ) -> PluginRegistration:
-        """Register bounded context frozen into each new session prompt. Callables receive a
-        read-only session-info mapping; the rendered prompt is persisted by core verbatim."""
+        """Register context frozen into each new session prompt. Callables receive a read-only
+        session-info mapping; the rendered prompt is persisted by core verbatim. All sections share one
+        limit, the one a context file gets; ``max_chars`` is this section's own, if it wants a lower one.
+        A section over either is replaced by a stub that names the file holding its full text."""
         if not _facade().is_valid_system_prompt_section_id(id):
             raise ValueError("system prompt section id must be 1-128 lowercase characters "
                              "using letters, numbers, '.', '_', or '-'")
@@ -1249,9 +1257,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         if position not in _facade().SYSTEM_PROMPT_SECTION_POSITIONS:
             raise ValueError("system prompt section position must be one of: "
                              + ", ".join(sorted(_facade().SYSTEM_PROMPT_SECTION_POSITIONS)))
-        if (isinstance(max_chars, bool) or not isinstance(max_chars, int)
-                or not 0 < max_chars <= _facade().MAX_SYSTEM_PROMPT_SECTION_CHARS):
-            raise ValueError(f"system prompt section max_chars must be between 1 and {_facade().MAX_SYSTEM_PROMPT_SECTION_CHARS}")
+        if max_chars is not None and (
+                isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1):
+            raise ValueError("system prompt section max_chars must be a positive integer or None")
         existing = self._manager._system_prompt_sections.get(id)
         if existing is not None:
             raise ValueError(f"system prompt section {id!r} is already registered by plugin {existing.plugin!r}")

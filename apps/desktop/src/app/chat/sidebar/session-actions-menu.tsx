@@ -150,8 +150,7 @@ export async function renameSessionPreferringRpc(
   const requestedProfile = (profile ?? '').trim()
   const matchedRow = ownerLookupSessionRows().find(
     s =>
-      sessionMatchesStoredId(s, storedSessionId) &&
-      (!requestedProfile || (s.profile || 'default') === requestedProfile)
+      sessionMatchesStoredId(s, storedSessionId) && (!requestedProfile || (s.profile || 'default') === requestedProfile)
   )
   const resolvedProfile = requestedProfile || matchedRow?.profile || undefined
   const resolvedOwner = ownerRoute ?? (matchedRow ? sessionOwnerRouteFromRow(matchedRow) : undefined)
@@ -340,7 +339,11 @@ function PortalMoveToProjectItems({
 
   const agentLabel = owner.profile
   const entry = agentPortalProjectsFor(allProjects, owner)
-  const backendSupportsProjectId = ownerSupportsProjectMembership(owner, session ? [session] : undefined, backendSupport)
+  const backendSupportsProjectId = ownerSupportsProjectMembership(
+    owner,
+    session ? [session] : undefined,
+    backendSupport
+  )
   const optimistic = optimisticMap[portalOptimisticKey(owner, sessionId)]
   const sessionProbe = {
     cwd: session?.cwd,
@@ -524,6 +527,29 @@ function openInNewTabMenuItem({
   }
 }
 
+/** The ONE pin/unpin menu item, shared by the full session menu and the
+ *  Unpin-only menu a pinned twin gets. Label, icon, disabled state, haptic
+ *  feedback and callback live here so both surfaces stay identical. */
+export function buildSessionPinActionItem({
+  labels,
+  onPin,
+  pinned
+}: {
+  labels: { pin: string; unpin: string }
+  onPin: (() => void) | undefined
+  pinned: boolean
+}): ActionItemSpec {
+  return {
+    disabled: !onPin,
+    icon: 'pin',
+    label: pinned ? labels.unpin : labels.pin,
+    onSelect: () => {
+      triggerHaptic('selection')
+      onPin?.()
+    }
+  }
+}
+
 function useSessionActions({
   sessionId,
   title,
@@ -657,15 +683,7 @@ function useSessionActions({
           })
         ]
       : []),
-    spec({
-      disabled: !onPin,
-      icon: 'pin',
-      label: pinned ? r.unpin : r.pin,
-      onSelect: () => {
-        triggerHaptic('selection')
-        onPin?.()
-      }
-    }),
+    buildSessionPinActionItem({ labels: r, onPin, pinned }),
     // One read-state item, driven by BOTH unread sources: the transient
     // finished-unread dot (isUnread) and the backend watermark (unread).
     // "Mark as read" clears whichever is lit; "Mark as unread" arms the
@@ -721,11 +739,13 @@ function useSessionActions({
     })
   ]
 
-  // TAB — verbs that act on the strip (tabs only; a row isn't a tab).
-  const closeTargets = surface === 'tab' && tabPaneId ? treeTabCloseTargets(tabPaneId) : null
+  // TAB — verbs that act on the strip (tabs only; a row isn't a tab). Built when the menu
+  // OPENS: every tab mounts this hook, and counting the strip's tabs in each one's render
+  // made a chat switch cost (tabs)² or worse (#157767).
+  const buildTabItems = (): ActionItemSpec[] => {
+    const closeTargets = surface === 'tab' && tabPaneId ? treeTabCloseTargets(tabPaneId) : null
 
-  const tabItems: ActionItemSpec[] =
-    surface === 'tab'
+    return surface === 'tab'
       ? [
           ...(tabPaneId
             ? [
@@ -789,6 +809,7 @@ function useSessionActions({
             : [])
         ]
       : []
+  }
 
   // DANGER — put it away / destroy it (delete stays last, destructive-red).
   const dangerItems: ActionItemSpec[] = [
@@ -839,76 +860,80 @@ function useSessionActions({
     }
   ]
 
-  const renderItems = (kit: MenuKit) => (
-    <>
-      {openItems.map(item => renderActionItem(kit, item))}
-      {openItems.length > 0 && <kit.Separator />}
-      {identityItems.map(item => renderActionItem(kit, item))}
-      <kit.Sub>
-        <kit.SubTrigger disabled={!sessionId}>
-          <Codicon name="symbol-color" size="0.875rem" />
-          <span>{t.sidebar.projects.menuAppearance}</span>
-        </kit.SubTrigger>
-        <kit.SubContent className="p-2">
-          <SessionColorSwatches sessionId={sessionId} />
-        </kit.SubContent>
-      </kit.Sub>
-      <CopyButton
-        appearance={kit.copyAppearance}
-        disabled={!sessionId}
-        errorMessage={r.copyIdFailed}
-        iconClassName="size-3.5 text-current"
-        key={r.copyId}
-        label={r.copyId}
-        onCopyError={err => notifyError(err, r.copyIdFailed)}
-        text={sessionId}
-      />
-      <kit.Separator />
-      {workItems.map(item => renderActionItem(kit, item))}
-      <kit.Sub>
-        <kit.SubTrigger disabled={!sessionId || (!portal && !actionScope.ambient)}>
-          <Codicon name="folder" size="0.875rem" />
-          <span>{t.sidebar.projects.moveToProject}</span>
-        </kit.SubTrigger>
-        <kit.SubContent>
-          {portal ? (
-            <PortalMoveToProjectItems
-              kit={kit}
-              ownerRoute={ownerRoute}
-              profile={profile}
-              sessionId={sessionId}
-              title={title}
-            />
-          ) : (
-            <MoveToProjectItems kit={kit} profile={profile} sessionId={sessionId} />
-          )}
-        </kit.SubContent>
-      </kit.Sub>
-      {tabItems.length > 0 && (
-        <>
-          <kit.Separator />
-          {tabItems.map(item => renderActionItem(kit, item))}
-        </>
-      )}
-      {extraItems?.(kit)}
-      <kit.Separator />
-      {dangerItems.map(item => renderActionItem(kit, item))}
-      {onHideTabBar && (
-        <>
-          <kit.Separator />
-          {renderActionItem(kit, {
-            disabled: false,
-            icon: 'eye-closed',
-            label: r.hideTabBar,
-            onSelect: () => {
-              triggerHaptic('selection')
-              onHideTabBar()
-            }
-          })}
-        </>
-      )}
-    </>
-  )
+  const renderItems = (kit: MenuKit) => {
+    const tabItems = buildTabItems()
+
+    return (
+      <>
+        {openItems.map(item => renderActionItem(kit, item))}
+        {openItems.length > 0 && <kit.Separator />}
+        {identityItems.map(item => renderActionItem(kit, item))}
+        <kit.Sub>
+          <kit.SubTrigger disabled={!sessionId}>
+            <Codicon name="symbol-color" size="0.875rem" />
+            <span>{t.sidebar.projects.menuAppearance}</span>
+          </kit.SubTrigger>
+          <kit.SubContent className="p-2">
+            <SessionColorSwatches sessionId={sessionId} />
+          </kit.SubContent>
+        </kit.Sub>
+        <CopyButton
+          appearance={kit.copyAppearance}
+          disabled={!sessionId}
+          errorMessage={r.copyIdFailed}
+          iconClassName="size-3.5 text-current"
+          key={r.copyId}
+          label={r.copyId}
+          onCopyError={err => notifyError(err, r.copyIdFailed)}
+          text={sessionId}
+        />
+        <kit.Separator />
+        {workItems.map(item => renderActionItem(kit, item))}
+        <kit.Sub>
+          <kit.SubTrigger disabled={!sessionId || (!portal && !actionScope.ambient)}>
+            <Codicon name="folder" size="0.875rem" />
+            <span>{t.sidebar.projects.moveToProject}</span>
+          </kit.SubTrigger>
+          <kit.SubContent>
+            {portal ? (
+              <PortalMoveToProjectItems
+                kit={kit}
+                ownerRoute={ownerRoute}
+                profile={profile}
+                sessionId={sessionId}
+                title={title}
+              />
+            ) : (
+              <MoveToProjectItems kit={kit} profile={profile} sessionId={sessionId} />
+            )}
+          </kit.SubContent>
+        </kit.Sub>
+        {tabItems.length > 0 && (
+          <>
+            <kit.Separator />
+            {tabItems.map(item => renderActionItem(kit, item))}
+          </>
+        )}
+        {extraItems?.(kit)}
+        <kit.Separator />
+        {dangerItems.map(item => renderActionItem(kit, item))}
+        {onHideTabBar && (
+          <>
+            <kit.Separator />
+            {renderActionItem(kit, {
+              disabled: false,
+              icon: 'eye-closed',
+              label: r.hideTabBar,
+              onSelect: () => {
+                triggerHaptic('selection')
+                onHideTabBar()
+              }
+            })}
+          </>
+        )}
+      </>
+    )
+  }
 
   const renameDialog = renameable ? (
     <RenameSessionDialog
@@ -1051,7 +1076,9 @@ function RenameSessionDialog({
       // Same all-slices resolution as above: a messaging row's rename must
       // carry its owning bot profile, not the ambient gateway profile.
       const targetProfile =
-        (profile ?? '').trim() || ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile || undefined
+        (profile ?? '').trim() ||
+        ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile ||
+        undefined
 
       const result = await renameSessionPreferringRpc(sessionId, next, targetProfile, ownerRoute)
       const finalTitle = result.title || next || ''

@@ -162,7 +162,7 @@ def _granted(status: Optional[dict[str, Any]], *fields: str) -> bool:
 
 
 def _grant_is_ready(status: Optional[dict[str, Any]]) -> bool:
-    """cua-driver's own verdict on a finished grant (cli.rs ``permission_grant_is_ready``, 0.52.0 through 0.76.3):
+    """cua-driver's own verdict on a finished grant (cli.rs ``permission_grant_is_ready``, 0.52.0 through 0.82.1):
     all three booleans, a verification object, and no verification-error key at all."""
     return (_granted(status, "accessibility", "screen_recording", "screen_recording_capturable")
             and isinstance(status, dict) and "direct_capture_verification_error" not in status

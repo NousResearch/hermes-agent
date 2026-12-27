@@ -27,6 +27,7 @@ import {
   PaneVisibleContext,
   usePaneVisible
 } from '../../pane-visibility'
+import { $offscreenStartPanes } from '../parked-panes'
 import { $collapsedTreeSides, $treePaneEpochs, paneRootSide } from '../store'
 import { $routeCollapsedPanes } from '../store-route-collapse'
 
@@ -43,7 +44,12 @@ interface Placement {
    *  the host takes that panel's outer corner (redesigned shell). */
   windowStart?: boolean
   windowEnd?: boolean
+  /** Started off screen (`$offscreenStartPanes`): there is no slot to take a
+   *  size from yet, and a page laid out at 0px cannot be clicked. */
+  unshown?: boolean
 }
+
+const OFFSCREEN_START: Placement = { anchor: 'none', groupId: '', headerVisible: false, unshown: true, visible: false }
 
 type Placements = ReadonlyMap<string, Placement>
 type PlacePane = (paneId: string, placement: Placement) => () => void
@@ -55,16 +61,22 @@ const PlacementContext = createContext<PlacePane | null>(null)
 export function KeepAlivePanes({ children }: { children: ReactNode }) {
   const panes = useContributions('panes')
   const epochs = useStore($treePaneEpochs)
+  const offscreenStarts = useStore($offscreenStartPanes)
   const [placements, setPlacements] = useState<Placements>(() => new Map())
 
   const place = useCallback<PlacePane>((id, placement) => {
     setPlacements(previous => {
+      const current = previous.get(id)
+
       // Restored background tabs are lazy until first activation.
-      if (!placement.visible && !previous.has(id)) {
+      if (!placement.visible && !current) {
         return previous
       }
 
-      return new Map(previous).set(id, placement)
+      // A started body that lands behind another tab still has no slot size.
+      const unshown = !placement.visible && current?.unshown
+
+      return new Map(previous).set(id, unshown ? { ...placement, unshown } : placement)
     })
 
     return () => {
@@ -87,10 +99,13 @@ export function KeepAlivePanes({ children }: { children: ReactNode }) {
       )
 
       const retained = [...previous].filter(([id]) => present.has(id))
+      const started = [...offscreenStarts].filter(id => present.has(id) && !previous.has(id))
 
-      return retained.length === previous.size ? previous : new Map(retained)
+      return retained.length === previous.size && started.length === 0
+        ? previous
+        : new Map([...retained, ...started.map(id => [id, OFFSCREEN_START] as const)])
     })
-  }, [panes])
+  }, [offscreenStarts, panes])
 
   return (
     <PlacementContext value={place}>
@@ -173,8 +188,12 @@ const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epo
           positionAnchor: placement.anchor,
           left: 'anchor(left)',
           top: 'anchor(top)',
-          width: placement.visible ? 'anchor-size(width)' : 'var(--pane-kept-width, 0px)',
-          height: placement.visible ? 'anchor-size(height)' : 'var(--pane-kept-height, 0px)'
+          width: placement.visible
+            ? 'anchor-size(width)'
+            : `var(--pane-kept-width, ${placement.unshown ? '1280px' : '0px'})`,
+          height: placement.visible
+            ? 'anchor-size(height)'
+            : `var(--pane-kept-height, ${placement.unshown ? '800px' : '0px'})`
         } as CSSProperties
       }
     >

@@ -12,7 +12,7 @@ auth/path differences.**
 | API path prefix | none (`/prompt`, `/view`, …) | `/api/...` (`/api/prompt`, `/api/view`, …) |
 | Auth | none (or bearer token if configured) | `X-API-Key` header |
 | WebSocket | `ws://host:port/ws?clientId={uuid}` | `wss://cloud.comfy.org/ws?clientId={uuid}&token={API_KEY}` |
-| `/api/view` response | direct bytes | 302 redirect → signed URL (use `curl -L`) |
+| `/api/view` response | direct bytes | 302 redirect → fetch the signed URL separately without `X-API-Key` |
 
 The skill scripts route URLs automatically via `_common.resolve_url()`.
 
@@ -129,10 +129,11 @@ checking `completed`, because both can be true for failed runs.
 curl -s "http://127.0.0.1:8188/view?filename=ComfyUI_00001_.png&subfolder=&type=output" \
   -o output.png
 
-# Cloud (302 → signed URL; -L follows; STRIP X-API-Key for the second hop)
-curl -L "https://cloud.comfy.org/api/view?filename=...&type=output" \
+# Cloud: authenticate only the lookup. The signed URL needs no API key.
+signed_url=$(curl -q -fsS -o /dev/null -w '%{redirect_url}' \
   -H "X-API-Key: $COMFY_CLOUD_API_KEY" \
-  -o output.png
+  "https://cloud.comfy.org/api/view?filename=...&type=output") &&
+  curl -q -fsS --proto '=https' -o output.png -- "$signed_url"
 ```
 
 The skill's `run_workflow.py` strips `X-API-Key` automatically on the

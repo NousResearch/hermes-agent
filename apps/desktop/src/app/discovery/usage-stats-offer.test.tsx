@@ -228,7 +228,7 @@ describe('the card’s ×', () => {
     fireEvent.click(screen.getByRole('button', { name: copy.card.later }))
 
     const items = await openTray()
-    fireEvent.click(items.getByRole('button', { name: copy.tray.clear }))
+    fireEvent.click(items.getByRole('button', { name: tray.dismissNamed(copy.tray.title) }))
 
     await waitFor(() => expect(screen.queryByRole('dialog', { name: tray.title })).toBeNull())
     expect($usageStatsOfferPlace.get()).toBeNull()

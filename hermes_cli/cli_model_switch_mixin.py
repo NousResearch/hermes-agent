@@ -206,7 +206,7 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
             raise
         ctx = None
     if ctx:
-        from agent.context_pin import context_window_suffix
+        from agent.compaction.context_accounting import context_window_suffix
         _cprint(f"    {t('gateway.model.context_label', tokens=f'{ctx:,}')}" + context_window_suffix(
             ctx, getattr(agent, '_config_context_length', None) if agent else None, model=result.new_model,
             provider=result.target_provider, base_url=result.base_url or cli.base_url or ""))
@@ -260,7 +260,7 @@ def _one_turn_selection_context(cli):
     live = selection_context_for_agent(agent)
     if live is not None:
         return live
-    from agent.usage_anchor import persisted_anchor_tokens
+    from agent.compaction.context_accounting import persisted_anchor_tokens
     db = getattr(cli, "_session_db", None)
     sid = getattr(cli, "session_id", None)
     if db is None or not sid or not callable(getattr(db, "get_messages_as_conversation", None)):
@@ -311,11 +311,16 @@ def _configured_default_route() -> tuple[str, str]:
             "" if provider.lower() == "auto" else provider)
 
 
-def _picker_reasoning_rows() -> list[tuple[str, str]]:
+def _picker_reasoning_rows(result=None) -> list[tuple[str, str]]:
     """``(value, label)`` rows for the picker's effort step: the canonical ladder, the off state,
-    then a keep-current row (empty value = leave the effort alone)."""
+    then a keep-current row (empty value = leave the effort alone). ``persistent`` rides only for a
+    pick (``result``, a ``ModelSwitchResult``) whose route runs GPT-6.3 Astra Persistent."""
     from hermes_constants import VALID_REASONING_EFFORTS
-    rows = [(lvl, lvl) for lvl in VALID_REASONING_EFFORTS]
+    from hermes_cli.reasoning_persistent import filter_persistent
+    levels = filter_persistent(
+        VALID_REASONING_EFFORTS, getattr(result, "target_provider", None), getattr(result, "new_model", None),
+        getattr(result, "base_url", None), getattr(result, "api_mode", None))
+    rows = [(lvl, lvl) for lvl in levels]
     rows.append(("none", t("cli.model.effort_none")))
     rows.append(("", t("cli.model.effort_keep_current")))
     return rows
@@ -339,6 +344,14 @@ def _apply_reasoning_after_switch(cli, effort: str, *, persist_global: bool, one
     from cli import CLI_CONFIG, _cprint, _parse_reasoning_config, save_config_value
     parsed = _parse_reasoning_config(effort)
     if parsed is None:
+        return
+    from hermes_cli.reasoning_persistent import persistent_rejection
+    agent = getattr(cli, "agent", None)
+    refusal = persistent_rejection(
+        effort, getattr(cli, "provider", None), getattr(cli, "model", None),
+        getattr(cli, "base_url", None), getattr(agent, "api_mode", None))
+    if refusal is not None:  # the switch stands; the effort it carried does not fit the new route
+        _cprint(f"    {refusal}")
         return
     cli.reasoning_config = parsed
     if one_turn:
@@ -992,8 +1005,8 @@ class CLIModelSwitchMixin:
                 return
             self._close_model_picker()
         if stage == "reasoning":
-            rows = _picker_reasoning_rows()
             result = state.get("switch_result")
+            rows = _picker_reasoning_rows(result)
             if selected == len(rows):  # ← Back to the model list
                 state.update(stage="model", selected=0, _scroll_offset=0, switch_result=None)
                 self._invalidate(min_interval=0.0)

@@ -412,6 +412,11 @@ def _apply_switch_reasoning(sid: str, session, agent, effort: str, *, persist_gl
     parsed = parse_reasoning_effort(effort)
     if parsed is None:
         return
+    from hermes_cli.reasoning_persistent import persistent_rejection
+    if agent is not None and persistent_rejection(
+            effort, getattr(agent, "provider", None), getattr(agent, "model", None),
+            getattr(agent, "base_url", None), getattr(agent, "api_mode", None)) is not None:
+        return  # GPT-6.3 Astra's Persistent does not ride onto another route
     if agent is not None:
         agent.reasoning_config = parsed
     if one_turn or not isinstance(session, dict):

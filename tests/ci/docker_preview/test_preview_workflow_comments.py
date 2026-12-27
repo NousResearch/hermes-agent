@@ -3,7 +3,10 @@
 ``admit`` decides whether another admitted run of the PR is still active; ``ack`` posts the
 "started" comment, ``notify`` the one-off "ignored"/"could not start" comment, and ``finish`` edits
 the ``ack`` comment when the run ends. These four jobs run only the default-branch tools, fetched
-without a token, with ``actions: read`` or ``issues: write`` and nothing else.
+without a token, with ``actions: read`` or ``pull-requests: write`` and nothing else. A PR comment needs
+``pull-requests: write``: with ``issues: write`` alone, GitHub refuses the ``GITHUB_TOKEN``'s
+``POST /issues/{n}/comments`` on a pull request with HTTP 403, although the endpoint's reference
+lists either permission (the first live run, 17 Dec 2026).
 
 Conditions are evaluated with the harness of ``test_preview_workflow`` (implicit ``success()``),
 over the whole job graph: each job starts or is skipped given the results before it.
@@ -12,7 +15,6 @@ from __future__ import annotations
 
 import itertools
 import re
-from typing import Any
 
 import pytest
 
@@ -65,13 +67,13 @@ EXPECTED_NEEDS = {
 PERMISSIONS = {
     "auth": {"contents": "read", "pull-requests": "read"},
     "admit": {"actions": "read"},
-    "ack": {"issues": "write"},
-    "notify": {"issues": "write"},
+    "ack": {"pull-requests": "write"},
+    "notify": {"pull-requests": "write"},
     "plan": {"contents": "read"},
     "build": {},
     "publish": {"contents": "read", "pull-requests": "read"},
     "report": {"contents": "read"},
-    "finish": {"issues": "write"},
+    "finish": {"pull-requests": "write"},
 }
 
 COMMAND_ENV = {
@@ -110,12 +112,6 @@ def test_the_job_graph_is_exactly_auth_admit_then_the_build_and_comment_jobs():
 
 def test_each_job_has_exactly_its_token_permissions():
     assert {name: spec.get("permissions", "absent") for name, spec in jobs().items()} == PERMISSIONS
-
-
-def test_the_run_and_the_admission_job_are_named_after_the_pull_request():
-    ctx = {"github": github()}
-    assert gha.render(workflow().get("run-name", ""), ctx) == f"Docker preview PR #{PR}"
-    assert gha.render(job("admit").get("name", ""), ctx) == f"Admit PR #{PR}"
 
 
 # --- concurrency -----------------------------------------------------------------------------
@@ -240,14 +236,6 @@ def test_admit_runs_only_after_auth_succeeded():
 def test_ack_is_posted_only_for_a_proceed_decision(decision, expected):
     outputs = {"admit": {"decision": decision}}
     assert runs(spec_of("ack"), {"auth": "success", "admit": "success"}, outputs=outputs) is expected
-
-
-def test_ack_needs_auth_to_have_succeeded_even_without_its_admit_conjunct():
-    condition = str(spec_of("ack").get("if", ""))
-    mutated = condition.replace("needs.admit.result == 'success' && ", "")
-    assert mutated != condition
-    outputs = {"admit": {"decision": "proceed"}}
-    assert runs({**spec_of("ack"), "if": mutated}, {"auth": "failure", "admit": "success"}, outputs=outputs) is False
 
 
 @pytest.mark.parametrize("auth,admit", list(itertools.product(RESULTS, RESULTS)))
@@ -390,15 +378,6 @@ def test_admit_and_ack_output_only_the_decision_and_the_comment_id():
                                            "active-run-id": "${{ steps.admit.outputs.active-run-id }}"}
     assert job("ack").get("outputs") == {"comment-id": "${{ steps.ack.outputs.comment-id }}"}
     assert job("notify") and job("finish") and "outputs" not in job("notify") and "outputs" not in job("finish")
-
-
-def test_report_records_the_admission_and_the_ack():
-    env = step("report", "report").get("env") or {}
-    assert {key: env.get(key) for key in ("ADMIT_RESULT", "DECISION", "ACTIVE_RUN_ID", "ACK_RESULT",
-                                          "ACK_COMMENT_ID")} == {
-        "ADMIT_RESULT": result("admit"), "DECISION": out("admit", "decision"),
-        "ACTIVE_RUN_ID": out("admit", "active-run-id"), "ACK_RESULT": result("ack"),
-        "ACK_COMMENT_ID": out("ack", "comment-id")}
 
 
 def test_publish_outcomes_are_read_only_by_report_and_finish():

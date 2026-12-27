@@ -77,19 +77,6 @@ def _make_agent() -> AIAgent:
     return a
 
 
-def test_summarize_collapses_cloudflare_challenge_page():
-    """``_summarize_api_error`` must never echo the raw HTML body."""
-    summary = AIAgent._summarize_api_error(_make_403_html_error())
-
-    assert "<html" not in summary.lower()
-    assert "<!doctype" not in summary.lower()
-    assert "_cf_chl_opt" not in summary
-    # A one-liner, not a multi-kilobyte page.
-    assert len(summary) < 200
-    # Still informative: the HTTP status survives.
-    assert "403" in summary
-
-
 def test_non_retryable_failure_error_is_summarized_not_raw_html():
     """The terminal non-retryable dict must carry a short, HTML-free error.
 

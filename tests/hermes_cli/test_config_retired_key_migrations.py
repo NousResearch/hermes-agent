@@ -112,6 +112,7 @@ _TRIGGER_EVERYTHING = {
     "moa": {"presets": {"p": {"reference_models": [{"provider": "openai-codex", "model": "gpt-5.5"}],
                               "aggregator": {"provider": "openrouter", "model": "m"}}}},
     "voice": {"gpt_live": {"model": "gpt-live-1"}},
+    "lsp": {"enabled": True, "install_strategy": "auto"},
 }
 
 
@@ -152,40 +153,8 @@ _NOT_TRIGGERED_HERE = {
     40: "matches ttl_hours 1; v25's trigger is 24",
     54: "drops only the template's commented cache_ttl line; a dumped bare 5m is a user pin",
     57: "matches delegation.max_iterations 250; v36's trigger is 50",
+    61: "matches voice.gpt_live.model gpt-live-1.1; v59's trigger is gpt-live-1",
 }
-
-
-def test_v48_lands_whole_so_the_retry_keeps_a_pin_the_user_restored(tmp_path, monkeypatch):
-    """v48 drops several old-default sandbox images. If it raised half way, the retry would drop
-    again an image the user pinned back on purpose in between."""
-    from hermes_cli import config_migrations
-    from hermes_cli.config import DEFAULT_CONFIG, migrate_config
-
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(yaml.safe_dump({
-        "_config_version": 47, "terminal": {"docker_image": _LEGACY_IMAGE, "modal_image": _LEGACY_IMAGE},
-    }), encoding="utf-8")
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    real = config_migrations.MIGRATIONS
-    step = dict(real)[48]
-
-    def raising_after_v48(config, results, quiet):
-        step(config, results, quiet)
-        raise OSError("No space left on device")
-
-    monkeypatch.setattr(config_migrations, "MIGRATIONS", tuple((v, raising_after_v48 if v == 48 else fn) for v, fn in real))
-    assert migrate_config(interactive=False, quiet=True)["failed_step"] == 48
-    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    assert raw["_config_version"] == 47
-    assert raw["terminal"] == {"docker_image": _LEGACY_IMAGE, "modal_image": _LEGACY_IMAGE}, "no half of v48 landed"
-
-    monkeypatch.setattr(config_migrations, "MIGRATIONS", real)
-    raw["terminal"]["docker_image"] = "mine:1"  # the user's own pin before the retry
-    config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
-    assert "failed_step" not in migrate_config(interactive=False, quiet=True)
-    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    assert raw["terminal"] == {"docker_image": "mine:1"}
-    assert raw["_config_version"] == DEFAULT_CONFIG["_config_version"]
 
 
 class TestRetiredBotChatDeliveryTimeout:

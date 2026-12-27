@@ -29,8 +29,10 @@
 
 import { actEngineSource, type PreviewActAction, type PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { watchInPage } from '@/lib/preview-act/watch-in-page'
+import { isOffscreenRequest, previewAccess } from '@/store/preview'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
+import { activePreviewTabFor } from './preview-active-tab'
 import {
   clearCharsBack,
   clickAt,
@@ -98,6 +100,13 @@ const NAVIGATED =
  *  navigation: nothing this action did could have moved the page. */
 const UNANSWERED =
   'The page did not answer in time, so no input was sent. Call elements to see whether it is still the same page.'
+
+/** Nothing was sent: the chat went away while its page was waking. */
+const CHAT_CLOSED = 'The chat was closed before the action started.'
+
+/** A page used through another chat's pin stopped being shared mid-action. */
+const NO_LONGER_SHARED =
+  'Stopped: this page belongs to another chat and is no longer shared with this one, because the user moved to another chat or unpinned it. Input already sent stays. Open a page of your own to go on.'
 
 /** A fingerprint of the overlay's source, so the guest page can tell that the
  *  code it is running has changed underneath it.
@@ -578,6 +587,7 @@ async function driveAction(
   run: PreviewScriptRunner,
   input: PreviewInputHandle,
   action: PreviewActAction,
+  takeFocus: () => void,
   signal?: AbortSignal
 ): Promise<PreviewActResult> {
   // A key press must not be preceded by a click — that would activate the
@@ -623,7 +633,7 @@ async function driveAction(
       return stoppedType(signal, 0, text.length)
     }
 
-    input.focus()
+    takeFocus()
     await clickAt(input)
 
     if (signal?.aborted) {
@@ -680,7 +690,7 @@ async function driveAction(
       }
     }
 
-    input.focus()
+    takeFocus()
     await pressKey(input, key)
   }
   // hover is the glide and nothing else — the pointer is already sitting on the
@@ -763,7 +773,7 @@ async function driveScroll(
 
   // A person does not move the mouse to scroll; the wheel turns wherever their
   // hand already is. Only send it somewhere if it has never been anywhere.
-  if (!pointerPlaced() && anchor.point) {
+  if (!pointerPlaced(input) && anchor.point) {
     await glideTo(input, anchor.point)
   }
 
@@ -781,11 +791,13 @@ async function driveScroll(
 /** Run one action against the page of the ACTIVE tab among those `owner`
  *  (the requesting session's stored id; omitted = the focused session) may
  *  see. `kind` is a bare string: the verb arrives off the wire, and the
- *  history ones never reach the in-page engine. */
+ *  history ones never reach the in-page engine. `mayStart` is asked once the
+ *  page is awake, since the chat can be closed while it wakes. */
 export async function actOnActivePreview(
   action: Omit<PreviewActAction, 'kind'> & { kind: string },
   signal?: AbortSignal,
-  owner?: PreviewOwner
+  owner?: PreviewOwner,
+  mayStart: () => boolean = () => true
 ): Promise<PreviewActResult> {
   const nav = NAV_ACTIONS.find(verb => verb === action.kind)
 
@@ -809,15 +821,45 @@ export async function actOnActivePreview(
     return { error: NOTHING_OPEN, success: false }
   }
 
-  const run: PreviewScriptRunner = (code, tripSignal) =>
-    runner(code, signal && tripSignal ? AbortSignal.any([signal, tripSignal]) : (signal ?? tripSignal))
+  const tabId = activePreviewTabFor(owner)?.id
+  const mayAct = tabId ? previewAccess(owner, tabId) : () => true
 
-  const input = activePreviewInput(owner)
-  const perform = () => actWithChannels(action as PreviewActAction, run, input, signal)
-
-  if (!runner.withActivity) {
-    return perform()
+  // Asked before every script and input event: the page was looked up once, and
+  // the user can switch chats or unpin it while the action is still running.
+  const requireAccess = () => {
+    if (!mayAct()) {
+      throw new Error(NO_LONGER_SHARED)
+    }
   }
+
+  const run: PreviewScriptRunner = (code, tripSignal) => {
+    requireAccess()
+
+    return runner(code, signal && tripSignal ? AbortSignal.any([signal, tripSignal]) : (signal ?? tripSignal))
+  }
+
+  const page = activePreviewInput(owner)
+
+  const input: PreviewInputHandle | null = page && {
+    focus: page.focus,
+    page,
+    send: event => {
+      requireAccess()
+      page.send(event)
+    }
+  }
+
+  // Focusing the page takes the keyboard from the composer. A page pinned into
+  // the chat on screen is visible there, so a chat that is not in front must
+  // not: the user's next keys would go into the page. Checked at the moment of
+  // use, since the user can switch chats mid-action.
+  const takeFocus = () => {
+    if (!isOffscreenRequest(owner)) {
+      input?.focus()
+    }
+  }
+
+  const perform = () => actWithChannels(action as PreviewActAction, run, input, takeFocus, signal)
 
   // The first script's deadline has not started while wake acquisition waits.
   // Bound that wait too, without imposing a deadline on long typing actions.
@@ -826,10 +868,14 @@ export async function actOnActivePreview(
   const activitySignal = signal ? AbortSignal.any([signal, acquisition.signal]) : acquisition.signal
 
   try {
-    return await runner.withActivity(() => {
+    if (!runner.withActivity) {
+      return await perform()
+    }
+
+    return await runner.withActivity(async () => {
       clearTimeout(timeout)
 
-      return perform()
+      return mayStart() ? perform() : { error: CHAT_CLOSED, success: false }
     }, activitySignal)
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error), success: false }
@@ -842,6 +888,7 @@ async function actWithChannels(
   typed: PreviewActAction,
   run: PreviewScriptRunner,
   input: PreviewInputHandle | null,
+  takeFocus: () => void,
   signal?: AbortSignal
 ): Promise<PreviewActResult> {
   // Annotation, not interaction: nothing is clicked, nothing settles, and the
@@ -859,7 +906,7 @@ async function actWithChannels(
   }
 
   if (input && DRIVEN.indexOf(typed.kind) !== -1) {
-    return driveAction(run, input, typed, signal)
+    return driveAction(run, input, typed, takeFocus, signal)
   }
 
   // A plain page scroll is a wheel gesture. Jumping to an end is not — no hand

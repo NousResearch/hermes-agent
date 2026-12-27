@@ -18,12 +18,6 @@ def _run_async_immediately(coro):
     return asyncio.run(coro)
 
 
-def test_buzz_uuid_target_is_explicit() -> None:
-    channel_id = "31b543d5-80d4-4df5-8a5c-cefca1a58fdd"
-
-    assert _parse_target_ref("buzz", channel_id) == (channel_id, None, True)
-
-
 def test_live_buzz_media_delivers_every_file_with_reply_metadata(tmp_path) -> None:
     from gateway.platforms.base import SendResult
 

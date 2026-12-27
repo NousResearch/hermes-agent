@@ -13,7 +13,7 @@ import logging
 import threading
 import time
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from hermes_cli.config import get_hermes_home
 
@@ -42,6 +42,13 @@ def classify_dead_error(error_text: Optional[str]) -> Optional[str]:
     kind = classify_send_error(None, error_text=error_text)
     dead = kind in _DEAD_ERROR_KINDS and (kind != "not_found" or is_chat_level_not_found(error_text=error_text))
     return kind if dead else None
+
+
+def refused_for_good(result: Any) -> bool:
+    """Whether the adapter itself says no later attempt can succeed (``raw_response["permanent"]``, an SDK transport's
+    ``Receipt.permanent``). It beats the error text and is about this message: the chat may still take others."""
+    raw = getattr(result, "raw_response", None)
+    return isinstance(raw, dict) and bool(raw.get("permanent"))
 
 
 class DeadTargetRegistry:

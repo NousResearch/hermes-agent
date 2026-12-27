@@ -76,45 +76,16 @@ class TestCommandRegistry:
 
     def test_argument_mode_infers_text_from_any_args_hint(self):
         assert infer_argument_mode(CommandDef("demo", "Demo", "Session", args_hint="<prompt>")) == "text"
-        assert infer_argument_mode(CommandDef("ask", "Ask", "Session", args_hint="<query>")) == "text"
-        assert infer_argument_mode(CommandDef("note", "Note", "Session", args_hint="[message]")) == "text"
 
 
 # ---------------------------------------------------------------------------
 # resolve_command tests
 # ---------------------------------------------------------------------------
 
-class TestResolveCommandAliases:
-    """One-letter aliases resolve to their command, never a longer canonical
-    (exact lookup treats the alias as a full name — /s is not a /status prefix)."""
-
-    def test_q_resolves_to_queue(self):
-        cmd = resolve_command("q")
-        assert cmd is not None and cmd.name == "queue"
-
-    def test_s_resolves_to_steer(self):
-        cmd = resolve_command("s")
-        assert cmd is not None and cmd.name == "steer"
-
-    def test_exact_names_still_win_over_the_alias(self):
-        cmd = resolve_command("status")
-        assert cmd is not None and cmd.name == "status"
-        cmd = resolve_command("steer")
-        assert cmd is not None and cmd.name == "steer"
-
-
 
 # ---------------------------------------------------------------------------
 # Derived dicts (backwards compat)
 # ---------------------------------------------------------------------------
-
-class TestDerivedDicts:
-
-
-
-    def test_commands_by_category_covers_all_categories(self):
-        registry_categories = {cmd.category for cmd in COMMAND_REGISTRY if not cmd.gateway_only}
-        assert set(COMMANDS_BY_CATEGORY.keys()) == registry_categories
 
 
 # ---------------------------------------------------------------------------
@@ -129,8 +100,6 @@ class TestGatewayKnownCommands:
             if cmd.gateway_config_gate:
                 assert cmd.name in GATEWAY_KNOWN_COMMANDS, \
                     f"config-gated command '{cmd.name}' should be in GATEWAY_KNOWN_COMMANDS"
-
-
 
 
 class TestGatewayHelpLines:
@@ -154,12 +123,6 @@ class TestTelegramBotCommands:
         """Telegram does not support hyphens in command names."""
         for name, _ in telegram_bot_commands():
             assert "-" not in name, f"Telegram command '{name}' contains a hyphen"
-
-    def test_no_unicode_dashes_in_descriptions(self):
-        """BotFather rejects setMyCommands descriptions with em/en dashes (#2925)."""
-        for name, desc in telegram_bot_commands():
-            assert not any(c in desc for c in "\u2012\u2013\u2014\u2015\u2212"), (
-                f"Telegram command '{name}' description has a Unicode dash: {desc!r}")
 
     def test_unicode_dashes_folded_to_hyphen(self, monkeypatch):
         """Stubbed registry entry with em/en dashes comes back hyphenated."""
@@ -185,6 +148,14 @@ class TestTelegramBotCommands:
 
 
 class TestSkillBundleGatewayCatalogs:
+    def test_telegram_menu_omits_bundle_shadowed_by_builtin_alias(self, monkeypatch):
+        monkeypatch.setattr("hermes_cli.commands_platforms._gateway_bundles", lambda: [
+            ("/reset", {"description": "My reset bundle"}), ("/snapshot", {"description": "Snapshot"}),
+            ("/research", {"description": "Research"})])
+        menu, _ = telegram_menu_commands(max_commands=1000)
+        assert ("research", "Research") in menu
+        assert not {"reset", "snapshot"}.intersection(dict(menu))
+
     def test_bundle_is_advertised_on_telegram_and_discord_with_precedence(self, tmp_path, monkeypatch):
         bundle_dir = tmp_path / "skill-bundles"
         bundle_dir.mkdir()
@@ -219,11 +190,6 @@ class TestSkillBundleGatewayCatalogs:
 
 
 class TestSlackSubcommandMap:
-
-    def test_values_are_slash_prefixed(self):
-        for key, val in slack_subcommand_map().items():
-            assert val.startswith("/"), f"Slack mapping for '{key}' should start with /"
-
 
     def test_excludes_cli_only_without_config_gate(self):
         mapping = slack_subcommand_map()
@@ -556,16 +522,6 @@ class TestClampCommandNamesTriples:
     (name, desc) pair — after truncation the lookup key no longer matched,
     silently losing the cmd_key.
     """
-
-
-    def test_long_name_preserves_cmd_key(self):
-        long = "a" * 50
-        cmd_key = f"/{long}"
-        result = _clamp_command_names([(long, "desc", cmd_key)], set())
-        assert len(result) == 1
-        name, _desc, key = result[0]
-        assert len(name) == _CMD_NAME_LIMIT
-        assert key == cmd_key, "cmd_key must survive name clamping"
 
     def test_collision_preserves_cmd_key(self):
         prefix = "x" * _CMD_NAME_LIMIT

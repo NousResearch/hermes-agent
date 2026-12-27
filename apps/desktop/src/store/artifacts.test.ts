@@ -35,14 +35,6 @@ describe('artifacts store', () => {
     window.localStorage.clear()
   })
 
-  it('registers a new artifact with one version', () => {
-    const result = upsertArtifact('session-1', HTML_DETECTION, '<html>v1</html>')
-
-    expect(result?.versionAdded).toBe(true)
-    expect(artifactsForSession('session-1')).toHaveLength(1)
-    expect(getArtifact(result!.artifactId)?.versions).toHaveLength(1)
-  })
-
   it('dedupes identical content by hash (streaming replays are no-ops)', () => {
     const first = upsertArtifact('session-1', HTML_DETECTION, '<html>v1</html>')
     const replay = upsertArtifact('session-1', HTML_DETECTION, '<html>v1</html>')

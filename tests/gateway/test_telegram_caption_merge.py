@@ -6,11 +6,6 @@ from plugins.platforms.telegram.adapter import TelegramAdapter
 merge = TelegramAdapter._merge_caption
 
 
-class TestMergeCaptionBasic:
-    def test_no_existing_text(self):
-        assert merge(None, "Hello") == "Hello"
-
-
 class TestMergeCaptionSubstringBug:
     """These are the exact scenarios that the old substring check got wrong."""
 

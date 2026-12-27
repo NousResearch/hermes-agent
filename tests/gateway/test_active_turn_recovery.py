@@ -484,6 +484,32 @@ async def test_unclean_restart_delivers_a_persisted_unledgered_reply_instead_of_
     _close_store_handles(store)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("age", "resumed"), [(timedelta(minutes=5), True), (timedelta(hours=2), False)])
+async def test_without_the_ledger_a_persisted_reply_is_never_resent_and_resumes_only_while_fresh(
+    tmp_path, age, resumed,
+):
+    """Ledger off: the marker cannot tell a reply that reached the platform from one killed before
+    the send, so the stored reply is never swept for resending. A fresh turn is marked for one
+    resume attempt; one older than ``crash_turn_max_age()`` is cleared with nothing resumed."""
+    from gateway.delivery_ledger import sweep_recoverable
+
+    (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text("gateway: {delivery_ledger: false}\n", encoding="utf-8")
+    runner, store = _db_runner(tmp_path)
+    source = _turn(store, "no-ledger", marked=True, reply="the stored answer")
+    key = store._generate_session_key(source)
+    with store._lock:
+        store._entries[key].active_turn_started_at = datetime.now().astimezone() - age
+
+    assert await runner._recover_unclean_sessions() == (int(resumed), 0)
+
+    entry = _entry_for(store, source)
+    expected = (True, "restart_interrupted") if resumed else (False, None)
+    assert (entry.resume_pending, entry.resume_reason, entry.active_turn_token) == (*expected, None)
+    assert sweep_recoverable(deliverable_platforms={"discord"}) == []
+    _close_store_handles(store)
+
+
 _WAKE = {"display_kind": "internal_notification"}
 
 
@@ -546,4 +572,106 @@ async def test_turn_marker_start_survives_a_timezone_change_across_the_crash(tmp
 
     assert _entry_for(store, source).resume_pending is True
     assert sweep_recoverable(deliverable_platforms={"discord"}) == []
+    _close_store_handles(store)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_killed_mid_flight_at_every_boot_is_suspended_not_replayed_forever(tmp_path, monkeypatch):
+    """#96181: a resumed turn that hangs until the next SIGKILL never reaches shutdown's stuck-loop
+    count, so without counting the crash-left marker it was re-armed and replayed at every boot.
+    A marker too old for recovery to replay spends no count."""
+    monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
+    runner, store = _db_runner(tmp_path)
+    source = _turn(store, "stuck", marked=True, reply=None)
+    stale = _turn(store, "stale", marked=True, reply=None)
+    stale_key = _entry_for(store, stale).session_key
+    store._update_entry(stale_key, lambda e: setattr(
+        e, "active_turn_started_at", e.active_turn_started_at - timedelta(days=1)) or True)
+    threshold = GatewayRunner._STUCK_LOOP_THRESHOLD
+    for boot in range(1, threshold + 1):
+        _close_store_handles(store)
+        runner.session_store = store = _make_db_store(tmp_path)  # the process died mid-turn
+        await runner._recover_unclean_sessions()
+        runner._suspend_stuck_loop_sessions()
+        entry = _entry_for(store, source)
+        if boot < threshold:
+            assert (entry.resume_pending, entry.suspended) == (True, False)
+            store.mark_turn_active(entry.session_key)  # the auto-resume turn starts and hangs
+    assert entry.suspended is True
+    from gateway.stuck_loop_counts import read_restart_failure_counts
+    assert stale_key not in read_restart_failure_counts(tmp_path / GatewayRunner._STUCK_LOOP_FILE)
+    _close_store_handles(store)
+
+
+@pytest.mark.asyncio
+async def test_strikes_belong_to_the_session_they_hit_not_its_replacement(tmp_path, monkeypatch):
+    """Two crash strikes, then /new: one crash of the replacement conversation is its first strike,
+    never the old one's third (the route key outlives /new, so it used to suspend the new chat)."""
+    monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
+    runner, store = _db_runner(tmp_path)
+    source = _turn(store, "replaced", marked=True, reply=None)
+    key = _entry_for(store, source).session_key
+    threshold = GatewayRunner._STUCK_LOOP_THRESHOLD
+    for boot in range(threshold):
+        if boot == threshold - 1:
+            replacement = store.reset_session(key)  # /new between the crashes
+            store.mark_turn_active(key)
+        _close_store_handles(store)
+        runner.session_store = store = _make_db_store(tmp_path)  # the process died mid-turn
+        await runner._recover_unclean_sessions()
+        assert runner._suspend_stuck_loop_sessions() == 0
+        if boot < threshold - 2:
+            store.mark_turn_active(key)  # the auto-resume turn starts and hangs
+    entry = _entry_for(store, source)
+    assert (entry.session_id, entry.suspended) == (replacement.session_id, False)
+    from gateway.stuck_loop_counts import read_restart_failure_counts
+    assert read_restart_failure_counts(tmp_path / GatewayRunner._STUCK_LOOP_FILE) == {key: 1}
+
+    # Compression is not a replacement: a conversation that rotates to a compression child before
+    # every crash is still the same loop, so its strikes keep counting and it is suspended on time.
+    for boot in range(threshold - 1):
+        rotated = f"{_entry_for(store, source).session_id}-c{boot}"
+        assert store.adopt_compression_child(key, _entry_for(store, source).session_id, rotated)
+        store.mark_turn_active(key)
+        _close_store_handles(store)
+        runner.session_store = store = _make_db_store(tmp_path)
+        await runner._recover_unclean_sessions()
+        suspended = runner._suspend_stuck_loop_sessions()
+    assert suspended == 1 and _entry_for(store, source).suspended
+    _close_store_handles(store)
+
+
+@pytest.mark.asyncio
+async def test_held_plugin_route_accumulates_strikes_and_is_suspended_at_threshold(tmp_path, monkeypatch):
+    """A held plugin-platform row in _unparsed_routes (whose plugin registers after startup recovery)
+    must accumulate crash strikes and be suspended at threshold just like parsed _entries."""
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
+    runner, store = _db_runner(tmp_path)
+    key = "agent:main:lateplugin:dm:42"
+    created = datetime.now(UTC).isoformat()
+    threshold = GatewayRunner._STUCK_LOOP_THRESHOLD
+
+    for boot in range(1, threshold + 1):
+        store._ensure_loaded()
+        with store._lock:
+            store._unparsed_routes[key] = {
+                "session_key": key,
+                "session_id": f"sid-held-{boot}",
+                "created_at": created,
+                "updated_at": datetime.now(UTC).isoformat(),
+                "origin": {"platform": "lateplugin", "chat_id": "42", "chat_type": "dm"},
+                "active_turn_token": f"tok-{boot}",
+                "active_turn_started_at": datetime.now(UTC).isoformat(),
+                "suspended": False,
+            }
+        store._save()
+        await runner._recover_unclean_sessions()
+        suspended = runner._suspend_stuck_loop_sessions()
+        if boot < threshold:
+            assert suspended == 0
+            assert store._unparsed_routes[key].get("suspended") is False
+    assert suspended == 1
+    assert store._unparsed_routes[key].get("suspended") is True
     _close_store_handles(store)

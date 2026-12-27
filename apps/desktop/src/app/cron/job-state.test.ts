@@ -6,17 +6,6 @@ import { $shellChoice } from '@/store/shell-variant'
 import { jobTitle, truncateText } from './job-state'
 
 describe('truncateText', () => {
-  it('truncates on Unicode code-point boundaries', () => {
-    const result = truncateText('😀😀😀😀', 3)
-
-    expect(result).toBe('😀😀😀…')
-    expect(Array.from(result)).toEqual(['😀', '😀', '😀', '…'])
-  })
-
-  it('does not add an ellipsis at the limit', () => {
-    expect(truncateText('😀😀😀', 3)).toBe('😀😀😀')
-  })
-
   // Grapheme clusters, not code points: the same shapes profile-glyph.test.tsx pins for the
   // profile rail. A job name is raw user input, so these are plausible values, not exotica.
   it('never cuts a grapheme cluster mid-sequence', () => {

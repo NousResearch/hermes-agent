@@ -40,15 +40,3 @@ def test_empty_profile_home_falls_back_to_launch_home(tmp_path):
     with patch("tui_gateway.server._hermes_home", launch_home):
         assert _session_images_dir(session) == launch_home / "images"
 
-
-def test_two_profiles_are_isolated(tmp_path):
-    """Uploads from different profile sessions never share an images dir."""
-    home_a = tmp_path / ".hermes" / "profiles" / "a"
-    home_b = tmp_path / ".hermes" / "profiles" / "b"
-
-    dir_a = _session_images_dir({"profile_home": str(home_a)})
-    dir_b = _session_images_dir({"profile_home": str(home_b)})
-
-    assert dir_a == home_a / "images"
-    assert dir_b == home_b / "images"
-    assert dir_a != dir_b

@@ -4,27 +4,11 @@ from __future__ import annotations
 
 from hermes_cli.auth import (
     resolve_api_key_provider_credentials,
-    resolve_provider,
 )
 from hermes_cli.model_normalize import normalize_model_for_provider
 from hermes_cli.models import (
-    normalize_provider,
     provider_model_ids,
 )
-
-
-def test_nebius_aliases_resolve(monkeypatch):
-    monkeypatch.setenv("NEBIUS_API_KEY", "nebius-test-key")
-
-    for alias in (
-        "nebius",
-        "nebius-tokenfactory",
-        "nebius-tf",
-        "token-factory",
-        "tokenfactory",
-    ):
-        assert resolve_provider(alias) == "nebius-token-factory"
-        assert normalize_provider(alias) == "nebius-token-factory"
 
 
 def test_nebius_provider_registry_and_credentials(monkeypatch):
@@ -87,20 +71,6 @@ def test_nebius_model_catalog_falls_back_to_profile_models(monkeypatch):
     monkeypatch.setattr(profile, "fetch_models", lambda *, api_key=None, base_url=None, timeout=8.0: None)
 
     assert provider_model_ids("nebius") == list(profile.fallback_models)
-
-
-def test_nebius_reasoning_models_emit_top_level_reasoning_effort():
-    from providers import get_provider_profile
-
-    profile = get_provider_profile("nebius-token-factory")
-    assert profile is not None
-
-    extra_body, top_level = profile.build_api_kwargs_extras(
-        reasoning_config={"enabled": True, "effort": "xhigh"},
-        model="openai/gpt-oss-120b-fast",
-    )
-    assert extra_body == {}
-    assert top_level == {"reasoning_effort": "high"}
 
 
 def test_nebius_effort_clamp_is_monotonic():

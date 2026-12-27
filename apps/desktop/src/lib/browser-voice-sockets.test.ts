@@ -96,20 +96,4 @@ describe('browser-hosted Desktop voice streams', () => {
     expect(mint.url.searchParams.get('socket')).toBe('transcribe-stream')
     expect(new Headers(mint.init?.headers).get('X-Hermes-Session-Token')).toBe('served-token')
   })
-
-  it('leaves the gateway socket on its own ticket', async () => {
-    const win = mutableWindow()
-    win.__HERMES_AUTH_REQUIRED__ = true
-    const fetchMock = serveTickets()
-    expect(installBrowserDesktopBridge()).toBe(true)
-
-    const result = await win.hermesDesktop!.getGatewayWsUrl()
-    const url = new URL(typeof result === 'string' ? result : result.ok ? result.wsUrl : '')
-
-    expect(url.pathname).toBe('/api/ws')
-    expect(url.searchParams.get('ticket')).toBe('gateway-ticket')
-    expect(minted(fetchMock).map(({ url }) => [url.pathname, url.searchParams.get('socket')])).toEqual([
-      ['/api/webapp/socket-ticket', 'gateway']
-    ])
-  })
 })

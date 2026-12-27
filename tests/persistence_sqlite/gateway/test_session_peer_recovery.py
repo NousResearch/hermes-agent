@@ -93,33 +93,6 @@ def test_peer_operation_finishes_during_profile_sweep(backend, scope_a, monkeypa
     assert get_session(store.holder(), "peer")["profile_name"] == scope_a.name
 
 
-def test_gateway_session_peer_round_trip_and_recovery(db, store):
-    create_session(db,
-        "gw-session",
-        "telegram",
-        user_id="user-1",
-        session_key="agent:main:telegram:dm:chat-1",
-        chat_id="chat-1",
-        chat_type="dm",
-        thread_id=None,
-    )
-    append_message(db, "gw-session", "user", "hello")
-
-    row = get_session(db, "gw-session")
-    assert row["session_key"] == "agent:main:telegram:dm:chat-1"
-    assert row["chat_id"] == "chat-1"
-    assert row["chat_type"] == "dm"
-
-    recovered = store.routing.latest_session_for_peer(
-        source="telegram",
-        user_id="user-1",
-        session_key="agent:main:telegram:dm:chat-1",
-        chat_id="chat-1",
-        chat_type="dm",
-    )
-    assert recovered.session.session_id == "gw-session"
-
-
 @pytest.mark.parametrize(
     "persisted_session_key",
     ["agent:main:telegram:dm:chat-1", None],

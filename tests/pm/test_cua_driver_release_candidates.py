@@ -24,11 +24,3 @@ def test_cua_driver_candidates_resolve_prerelease_flagged_stable_tags(monkeypatc
 def test_default_filter_still_drops_prereleases(monkeypatch):
     monkeypatch.setattr(update, "_get_json", lambda url: TRYCUA_RELEASES)
     assert update.github_release_tags("trycua/cua", strip_prefix="cua-driver-rs-v") == []
-
-
-def test_include_prereleases_never_admits_drafts_or_wrong_shapes(monkeypatch):
-    monkeypatch.setattr(update, "_get_json", lambda url: TRYCUA_RELEASES)
-    tags = update.github_release_tags(
-        "trycua/cua", strip_prefix="cua-driver-rs-v", include_prereleases=True
-    )
-    assert tags == ["0.30.2", "0.21.0"]

@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantPromptCache } from './zh-hant_prompt_cache'
 
 export const zhHantChrome = {
   fileMenu: {
@@ -199,6 +200,18 @@ export const zhHantChrome = {
         '從 git 中移除（刪除工作樹目錄，但保留分支），或僅從側邊欄隱藏該軌道並將工作樹保留在磁碟上。',
       removeWorktreeDirty: '此工作樹有未提交的變更。強制移除（捨棄這些變更），或僅隱藏軌道並保留在磁碟上。',
       forceRemove: '強制移除',
+      shareAgents: '與代理分享…',
+      shareAgentsTitle: name => `分享「${name}」`,
+      shareAgentsHint: '選擇這台電腦上可以看到此專案的代理。',
+      shareAgentsRequired: '至少保留一個代理連結。',
+      shareAgentsSave: '儲存',
+      sharedWith: agents => `已與 ${agents} 分享`,
+      deleteSharedTitle: name => `刪除「${name}」？`,
+      deleteSharedBody: '此專案與多個代理分享。僅從此代理移除，或為所有代理刪除。',
+      removeFromAgent: agent => `從 ${agent} 移除`,
+      deleteForAllAgents: '為所有代理刪除',
+      createShareAgents: '與代理分享',
+      createShareHint: '選填 — 勾選的代理也會看到此專案。',
       enter: label => `開啟 ${label}`
     },
     newSessionIn: label => `在 ${label} 中新建工作階段`,
@@ -240,8 +253,6 @@ export const zhHantChrome = {
       statusNeedsInput: '需要輸入',
       statusDelegatingSimple: count => `${count} 個執行中`,
       statusDelegatingAdvanced: count => `${count} 個子代理`,
-      statusBackgroundSimple: '執行中',
-      statusBackgroundAdvanced: '背景工作',
       popoverWorkingSimple: count => `正在撰寫回覆 · ${count} 個任務執行中`,
       popoverWorkingAdvanced: count => `正在撰寫回覆 · ${count} 個子代理執行中`,
       popoverDelegatingSimple: count => `正在收尾 · 剩餘 ${count} 個任務`,
@@ -329,6 +340,9 @@ export const zhHantChrome = {
       poolLimited: (limited: number, total: number) => `${limited}/${total} 個帳戶已限額`,
       poolAccount: (number: number) => `帳戶 ${number}`,
       poolUnknown: '用量暫時無法取得',
+      sessionExpired: '工作階段已過期',
+      sessionExpiredDetail: '你的工作階段已過期。請重新連線以繼續。',
+      signInExpired: (provider: string) => (provider ? `${provider} 登入已過期` : '登入已過期'),
       poolUnavailable: '請重新登入',
       usageTip: (provider: string) => `${provider} 即將達到用量上限。`,
       usageWindow: (label: string, percent: number, time: null | string) =>
@@ -349,6 +363,7 @@ export const zhHantChrome = {
       xhigh: '極高',
       max: '最高',
       ultra: '超高',
+      persistent: '持續',
       sendsOnRoute: (level: string) => `此路由實際傳送 ${level}`,
       updateFailed: '模型選項更新失敗',
       fastFailed: '快速模式更新失敗',
@@ -427,12 +442,7 @@ export const zhHantChrome = {
       closeCommandCenter: '關閉命令中心',
       openCommandCenter: '開啟命令中心',
       showTerminal: '顯示終端機',
-      promptCacheLive: '快取有效',
-      promptCacheCold: '快取失效',
-      promptCacheLiveTitle: until =>
-        `提示快取有效至 ${until} — 下一則訊息會重用它，更便宜也更快開始`,
-      promptCacheColdTitle: '提示快取已失效 — 下一則訊息會以全價重新處理完整提示',
-      togglePromptCache: '提示快取',
+      promptCache: zhHantPromptCache,
       hideTerminal: '隱藏終端機',
       gateway: '閘道',
       backend: '後端',
@@ -581,6 +591,7 @@ export const zhHantChrome = {
     hideStripTab: title => `隱藏 ${title}`,
     lastTabKeptTitle: '保留最後一個分頁',
     resizePanes: '調整窗格大小',
+    closePane: '關閉窗格並保留分頁',
     lastTabKeptBody: '此區域至少需要一個可見分頁。請先顯示另一個分頁，或收合整個側邊欄。',
     toggleStripTab: title => `切換 ${title} 分頁`,
     minimize: '最小化',

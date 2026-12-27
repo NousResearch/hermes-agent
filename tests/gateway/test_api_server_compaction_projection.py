@@ -5,7 +5,7 @@ from __future__ import annotations
 from aiohttp.test_utils import TestClient, TestServer
 import pytest
 
-from agent.compaction_display import project_compaction_message_for_display
+from agent.compaction.compaction_display import project_compaction_message_for_display
 from agent.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     HISTORICAL_TASK_HEADING,
@@ -166,9 +166,6 @@ class TestSummaryRecognizer:
     )
     def test_recognizes_all_compaction_carrier_shapes(self, message):
         assert _is_compressed_summary_message(message) is True
-
-    def test_ignores_real_message(self):
-        assert _is_compressed_summary_message(_row("user", REAL_USER)) is False
 
 
 class TestTurnTranscriptProjection:

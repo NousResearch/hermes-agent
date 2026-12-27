@@ -31,9 +31,8 @@ afterEach(() => {
   $apiRequestScope.set({ connectionId: null, profile: null })
 })
 
-function mount({ archived = false, pinned = false } = {}) {
+function mount({ pinned = false } = {}) {
   const row = makeCwdSession('/www/app', {
-    archived,
     connection_id: 'local',
     id: 'chat',
     profile: 'default',
@@ -78,8 +77,8 @@ it.each([false, true])('shift-click toggles pin from %s without opening the chat
   expect(openSession).not.toHaveBeenCalled()
 })
 
-it.each([false, true])('alt+shift-click uses the archive action for archived=%s', archived => {
-  const { archive, resume, row, target, update } = mount({ archived })
+it('alt+shift-click archives without opening or pinning the chat', () => {
+  const { archive, resume, row, target, update } = mount()
 
   fireEvent.click(target, { altKey: true, shiftKey: true })
 

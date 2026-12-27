@@ -59,6 +59,49 @@ function commandText(value: string): string {
 /** How many recent sessions to surface inline before the "Browse all…" entry. */
 const SESSION_INLINE_LIMIT = 7
 
+/** Recent chats matching a `/resume` search, then the "Browse all" row. */
+function sessionCompletions(search: string): CompletionEntry[] {
+  const needle = normalize(search)
+
+  const matches = (
+    needle
+      ? $sessions
+          .get()
+          .filter(
+            session =>
+              sessionTitle(session).toLowerCase().includes(needle) ||
+              (session.preview ?? '').toLowerCase().includes(needle) ||
+              session.id.toLowerCase().includes(needle)
+          )
+      : $sessions.get()
+  ).slice(0, SESSION_INLINE_LIMIT)
+
+  // Nothing matches: close the menu rather than hold it open on "Browse all".
+  if (needle && !matches.length) {
+    return []
+  }
+
+  const items: CompletionEntry[] = matches.map(session => ({
+    text: `/resume ${session.id}`,
+    display: sessionTitle(session),
+    meta: (session.preview ?? '').trim(),
+    group: translateNow('sidebar.sessions')
+  }))
+
+  // Trailing "more" affordance (Cursor-style): picking it opens the full
+  // session picker overlay directly. `text` stays a bare `/resume` so that
+  // submitting it (Enter) still opens the overlay if the action is skipped.
+  items.push({
+    text: '/resume',
+    display: translateNow('composer.browseAllSessions'),
+    meta: '',
+    group: translateNow('sidebar.sessions'),
+    action: 'session-picker'
+  })
+
+  return items
+}
+
 export interface SlashCompletions {
   /** Null while this session offers no `/` menu: the onboarding chat before its setup ends. */
   adapter: Unstable_TriggerAdapter | null
@@ -149,40 +192,7 @@ export function useSlashCompletions(options: {
       const sessionArg = /^\/(?:resume|sessions|switch)\s+(.*)$/is.exec(text)
 
       if (sessionArg) {
-        const needle = normalize(sessionArg[1])
-
-        const matches = (
-          needle
-            ? $sessions
-                .get()
-                .filter(
-                  session =>
-                    sessionTitle(session).toLowerCase().includes(needle) ||
-                    (session.preview ?? '').toLowerCase().includes(needle) ||
-                    session.id.toLowerCase().includes(needle)
-                )
-            : $sessions.get()
-        ).slice(0, SESSION_INLINE_LIMIT)
-
-        const items: CompletionEntry[] = matches.map(session => ({
-          text: `/resume ${session.id}`,
-          display: sessionTitle(session),
-          meta: (session.preview ?? '').trim(),
-          group: translateNow('sidebar.sessions')
-        }))
-
-        // Trailing "more" affordance (Cursor-style): picking it opens the full
-        // session picker overlay directly. `text` stays a bare `/resume` so that
-        // submitting it (Enter) still opens the overlay if the action is skipped.
-        items.push({
-          text: '/resume',
-          display: translateNow('composer.browseAllSessions'),
-          meta: '',
-          group: translateNow('sidebar.sessions'),
-          action: 'session-picker'
-        })
-
-        return { items, query }
+        return { items: sessionCompletions(sessionArg[1] ?? ''), query }
       }
 
       const { catalogKey, owner, scopeKey } = keysFor()

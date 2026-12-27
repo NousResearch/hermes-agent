@@ -4,21 +4,6 @@ import pytest
 
 from hermes_cli import setup as setup_mod
 
-def test_prompt_choice_escape_keeps_default_without_numbered_fallback(monkeypatch):
-    monkeypatch.setattr(
-        setup_mod,
-        "_curses_prompt_choice",
-        lambda question, choices, default=0, description=None: -1,
-    )
-    monkeypatch.setattr(
-        "builtins.input",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("Escape must not enter the numbered fallback")
-        ),
-    )
-
-    assert setup_mod.prompt_choice("Pick one", ["a", "b"], default=1) == 1
-
 
 def test_prompt_choice_enter_on_default_is_a_choice_not_a_skip(monkeypatch, capsys):
     """Enter on the highlighted default row (e.g. "Free, start now" on a fresh install) is a

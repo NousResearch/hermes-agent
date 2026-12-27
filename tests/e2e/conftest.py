@@ -30,7 +30,6 @@ from hermes_cli.version_info import _reset_version_info_cache
 # identity; drop the root conftest's seeded version so in-process lookups agree.
 _reset_version_info_cache()
 
-E2E_MESSAGE_SETTLE_DELAY = 0.3
 
 # Platform library mocks
 

@@ -75,6 +75,7 @@ export function QueuePanel({
   const renderRow = (entry: QueuedPromptEntry) => {
     const isEditing = editingId === entry.id
     const attachmentsCount = entry.attachments.length
+    const [icon, tone] = entry.automatic ? ['robot', 'text-muted-foreground/75'] : ['comment', 'text-foreground/92']
 
     // Steer only surfaces where it can actually deliver: a live turn to
     // redirect and an entry the redirect can carry (text-only, no slash).
@@ -99,7 +100,7 @@ export function QueuePanel({
         )}
         dismiss={{ label: c.queueDelete, onDismiss: () => onDelete(entry.id) }}
         key={entry.id}
-        leading={<Codicon className="text-muted-foreground/70" name="comment" size="0.8rem" />}
+        leading={<Codicon className="text-muted-foreground/70" name={icon} size="0.8rem" />}
         trailing={
           <>
             {canExpand && (
@@ -141,14 +142,16 @@ export function QueuePanel({
         <div className="min-w-0 flex-1">
           <p
             className={cn(
-              'text-[0.73rem] leading-4 text-foreground/92',
+              'text-[0.73rem] leading-4',
+              tone,
               isExpanded ? 'max-h-40 overflow-y-auto whitespace-pre-wrap pr-1' : 'line-clamp-2 break-words'
             )}
           >
             {preview}
           </p>
-          {(attachmentsCount > 0 || isEditing || lost) && (
+          {(entry.automatic || attachmentsCount > 0 || isEditing || lost) && (
             <div className="mt-0.5 flex items-center gap-1.5 text-[0.64rem] text-muted-foreground/75">
+              {entry.automatic && <span>{c.queueAutomaticNote}</span>}
               {lost && <span data-slot="queue-lost-note">{c.queueLostNote}</span>}
               {attachmentsCount > 0 && <span>{c.attachments(attachmentsCount)}</span>}
               {isEditing && (
@@ -167,6 +170,8 @@ export function QueuePanel({
   // must be on screen without expanding the section, and the header names the pause (#134889 NF2).
   const lostEntries = entries.filter(entry => entry.serverStatus === 'unknown')
   const paused = parked || lostEntries.length > 0
+  const automaticCount = entries.filter(entry => entry.automatic).length
+  const label = paused ? c.queuedPaused(entries.length) : c.queued(entries.length)
 
   return (
     <StatusSection
@@ -186,7 +191,7 @@ export function QueuePanel({
         ) : undefined
       }
       icon={<Codicon className="text-muted-foreground/70" name={paused ? 'debug-pause' : 'layers'} size="0.8rem" />}
-      label={paused ? c.queuedPaused(entries.length) : c.queued(entries.length)}
+      label={automaticCount > 0 ? `${label} · ${c.queuedAutomatic(automaticCount)}` : label}
       preview={lostEntries.length > 0 ? lostEntries.map(renderRow) : undefined}
     >
       {entries.map(renderRow)}

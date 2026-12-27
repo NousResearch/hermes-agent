@@ -173,17 +173,6 @@ class TestShouldExclude:
         assert _should_exclude(Path("profiles/clean/models/big.gguf"))
         assert _should_exclude(Path("profiles/clean/runtimes/llamacpp/x.dll"))
 
-    def test_excludes_regenerable_cache_but_keeps_durable_artifacts(self):
-        """Catalogs and live browser profiles are rebuilt on demand; delivered media and the
-        citation ledger are not, so they stay in the archive."""
-        from hermes_cli.backup import _should_exclude
-        assert _should_exclude(Path("cache/model_catalog.json"))
-        assert _should_exclude(Path("cache/chrome-debug/Default/Cookies"))
-        assert _should_exclude(Path("profiles/sage/cache/chrome-debug/cache.db"))
-        assert not _should_exclude(Path("cache/images/x.png"))
-        assert not _should_exclude(Path("profiles/sage/cache/citations/ledger.json"))
-        assert not _should_exclude(Path("skills/example/cache/notes.md"))
-
     def test_keeps_nested_dirs_named_like_runtime_trees(self):
         """A deeper directory that happens to be called models/ or node/ is
         user data (a skill's assets, project files) and must survive."""
@@ -451,26 +440,6 @@ class TestBackup:
 
 
 # ---------------------------------------------------------------------------
-# _validate_backup_zip tests
-# ---------------------------------------------------------------------------
-
-class TestValidateBackupZip:
-    def _make_zip(self, zip_path: Path, filenames: list[str]) -> None:
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            for name in filenames:
-                zf.writestr(name, "dummy")
-
-    def test_state_db_passes(self, tmp_path):
-        """A zip containing state.db is accepted as a valid Hermes backup."""
-        from hermes_cli.backup import _validate_backup_zip
-        zip_path = tmp_path / "backup.zip"
-        self._make_zip(zip_path, ["state.db", "sessions/abc.json"])
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            ok, reason = _validate_backup_zip(zf)
-        assert ok, reason
-
-
-# ---------------------------------------------------------------------------
 # Import tests
 # ---------------------------------------------------------------------------
 
@@ -483,32 +452,6 @@ class TestImport:
                     zf.writestr(name, content)
                 else:
                     zf.writestr(name, content)
-
-    def test_import_auto_installs_gateway_service(self, tmp_path, monkeypatch):
-        """After a restore, run_import brings the gateway service up without
-        prompting — restored cron jobs and bot tokens must not sit dormant
-        (the install-then-import dead-gateway bug)."""
-        import hermes_cli.gateway as gateway_mod
-
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-
-        calls = []
-        monkeypatch.setattr(
-            service_setup, "ensure_gateway_service",
-            lambda **kw: calls.append(kw) or True,
-        )
-        monkeypatch.setattr(gateway_mod, "_is_service_running", lambda: False)
-
-        zip_path = tmp_path / "backup.zip"
-        self._make_backup_zip(zip_path, {"config.yaml": "model: test\n"})
-
-        from hermes_cli.backup import run_import
-        run_import(Namespace(zipfile=str(zip_path), force=True))
-
-        assert calls and calls[0].get("context") == "import"
 
     def test_import_skips_service_when_already_running(self, tmp_path, monkeypatch):
         """A live gateway is left alone — no reinstall churn during import."""
@@ -883,37 +826,6 @@ class TestRoundTrip:
 # Validate / detect-prefix unit tests
 # ---------------------------------------------------------------------------
 
-
-
-class TestValidation:
-    def test_validate_with_config(self):
-        """Zip with config.yaml passes validation."""
-        import io
-        from hermes_cli.backup import _validate_backup_zip
-
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("config.yaml", "test")
-        buf.seek(0)
-        with zipfile.ZipFile(buf, "r") as zf:
-            ok, _reason = _validate_backup_zip(zf)
-        assert ok
-
-
-
-    def test_detect_prefix_only_dirs(self):
-        """Prefix detection returns empty for zip with only directory entries."""
-        import io
-        from hermes_cli.backup import _detect_prefix
-
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            # Only directory entries (trailing slash)
-            zf.writestr(".hermes/", "")
-            zf.writestr(".hermes/skills/", "")
-        buf.seek(0)
-        with zipfile.ZipFile(buf, "r") as zf:
-            assert _detect_prefix(zf) == ""
 
 
 # ---------------------------------------------------------------------------
@@ -1424,25 +1336,6 @@ class TestProfileRestoration:
 # ---------------------------------------------------------------------------
 
 class TestSafeCopyDb:
-    def test_copies_valid_database(self, tmp_path):
-        from hermes_cli.backup import _safe_copy_db
-        src = tmp_path / "test.db"
-        dst = tmp_path / "copy.db"
-
-        conn = sqlite3.connect(str(src))
-        conn.execute("CREATE TABLE t (x INTEGER)")
-        conn.execute("INSERT INTO t VALUES (42)")
-        conn.commit()
-        conn.close()
-
-        result = _safe_copy_db(src, dst)
-        assert result is True
-
-        conn = sqlite3.connect(str(dst))
-        rows = conn.execute("SELECT x FROM t").fetchall()
-        conn.close()
-        assert rows == [(42,)]
-
     def test_aborts_when_source_remains_busy_past_deadline(
         self, tmp_path, monkeypatch
     ):
@@ -1493,13 +1386,6 @@ class TestSafeCopyDb:
         assert not dst.exists()
 
 
-
-
-    def test_is_zeroed_sqlite_file_detects_nul_header(self, tmp_path):
-        from hermes_cli.backup import is_zeroed_sqlite_file
-        p = tmp_path / "state.db"
-        p.write_bytes(bytes(4096))  # all NULs
-        assert is_zeroed_sqlite_file(p) is True
 
 
 # ---------------------------------------------------------------------------

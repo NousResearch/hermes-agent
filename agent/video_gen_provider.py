@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import abc
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -25,6 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from agent import provider_media
 from agent.provider_base import CatalogProviderBase
 from agent.secret_scope import get_secret_str
+from utils.booleans import parse_bool_token
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +63,19 @@ class VideoGenProvider(CatalogProviderBase):
         route, and ``min_reference_images`` a required minimum; ``video_generate`` refuses
         lists the provider does not advertise instead of dropping them. Reference videos and
         audio reach ``generate`` as given (URL, ``data:`` URL or local path): a provider
-        advertising them resolves local files itself."""
+        advertising them resolves local files itself. Optional ``model_options`` (name -> JSON
+        schema) advertises model-specific options the tool nests under its ``model_options``
+        object and passes to ``generate`` as a dict; ``model_options_media`` (reference list ->
+        count) widens a reference list's bound when ``model_options.elements`` is given (element
+        media are named by index into the flat reference lists, so they stay on the guarded path).
+        Optional ``aspect_ratio_follows_input`` (bool): an omitted ``aspect_ratio`` reaches ``generate``
+        as omitted instead of 16:9, because the start image or the model itself decides the framing.
+        Optional ``strict_duration`` (bool): ``video_generate`` refuses a duration :func:`whole_number`
+        cannot read exactly, or one outside ``min_duration``-``max_duration`` (both required with it),
+        instead of rounding, clamping or dropping it. Optional ``strict_controls`` (bool):
+        likewise for any other setting (``audio``, ``upscale``, ``seed``, ``aspect_ratio``, ``resolution``,
+        ``negative_prompt``). Under any of the three, a blank value is refused: only an absent one is
+        omitted. A blank ``negative_prompt`` asks for nothing and passes."""
         return {
             "modalities": ["text"], "aspect_ratios": list(COMMON_ASPECT_RATIOS),
             "resolutions": list(COMMON_RESOLUTIONS), "max_duration": 10, "min_duration": 1,
@@ -84,7 +98,7 @@ class VideoGenProvider(CatalogProviderBase):
         ``end_image_url`` (str), the last frame of an image-to-video job; ``camera_motion``
         (str), one of the model's ``camera_motions``; ``reference_video_urls`` /
         ``reference_audio_urls`` (list of str), reference-to-video inputs beside
-        ``reference_image_urls``. A provider that cannot honour an
+        ``reference_image_urls``; ``model_options`` (dict), the advertised model-specific options. A provider that cannot honour an
         end frame or camera move it was given returns an error rather than dropping it."""
 
 
@@ -92,9 +106,20 @@ class VideoGenProvider(CatalogProviderBase):
 MEDIA_INPUTS = (("video_url", "video_input", "video"), ("audio_url", "audio_input", "audio"))
 # Optional args checked against a spec's ``params``; nothing outside them may ride with a media input.
 MEDIA_TUNABLES = ("duration", "aspect_ratio", "resolution", "negative_prompt", "audio", "seed", "upscale")
-# Inputs of the text/image path that a clip edit or avatar never takes (every reference kind included).
+# Generation inputs excluded from source operations unless explicitly supported.
 MEDIA_EXCLUSIVE = ("reference_image_urls", "reference_video_urls", "reference_audio_urls", "end_image_url", "camera_motion")
 SEED_RANGE = (0, 2**32 - 1)
+
+
+def whole_number(name: str, value: Any) -> Optional[int]:
+    """A raw setting read without loss: ``None`` means omitted; an int, an integral float or an integer string is
+    its value. Anything else (30.9, "4.5", a blank string, a bool, text) raises ``ValueError`` (model-safe)."""
+    if value is None:
+        return None
+    if (type(value) is int or (isinstance(value, float) and value.is_integer())
+            or (isinstance(value, str) and re.fullmatch(r"\s*[+-]?[0-9]{1,18}\s*", value))):
+        return int(value)
+    raise ValueError(f"{name} must be a whole number, not {value!r}. Omit it for the model's default.")
 
 
 def _given(value: Any) -> bool:
@@ -142,7 +167,10 @@ def check_media_request(caps: dict[str, Any], args: dict[str, Any]) -> tuple[dic
         return {}, f"the configured video model cannot take {arg}; the user can pick one that does via `hermes tools` → Video Generation"
     if _given(source_request_id) and kind != "video":
         return {}, "source_request_id only applies together with video_url"
-    mixed = [key for key in MEDIA_EXCLUSIVE if _nonblank(args.get(key))] + (
+    if args.get("model_options") and not spec.get("accepts_model_options"):
+        return {}, f"model_options cannot be combined with {arg}"
+    takes_refs = set(spec.get("reference_keys") or ())  # a clip operation may take reference lists beside the clip
+    mixed = [key for key in MEDIA_EXCLUSIVE if key not in takes_refs and _nonblank(args.get(key))] + (
         ["image_url"] if kind == "video" and _nonblank(args.get("image_url")) else [])
     if mixed:
         return {}, f"{', '.join(mixed)} cannot be combined with {arg}"
@@ -154,12 +182,34 @@ def check_media_request(caps: dict[str, Any], args: dict[str, Any]) -> tuple[dic
     if refused:
         return {}, f"{', '.join(refused)} not supported with {arg} on this model (supported: {', '.join(sorted(allowed)) or 'prompt only'})"
     out: dict[str, Any] = {arg: args[arg].strip(), **({"source_request_id": source_request_id.strip()} if source_request_id else {})}
+    return _media_parameters(arg, args, spec, allowed, out)
+
+
+def media_audio(value: Any) -> Optional[bool]:
+    if isinstance(value, str):
+        return parse_bool_token(value)
+    return value if isinstance(value, bool) else None
+
+
+def _media_parameters(arg, args, spec, allowed, out):
     resolution = args.get("resolution")
     if _given(resolution):
         choices = list(spec.get("resolutions") or ())
         if not (isinstance(resolution, str) and resolution.strip() in choices):
             return {}, f"resolution must be one of {', '.join(choices)} with {arg}, not {resolution!r}"
         out["resolution"] = resolution.strip()
+    aspect = args.get("aspect_ratio")
+    if _given(aspect) and aspect != "":
+        choices = list(spec.get("aspect_ratios") or ())
+        if not (isinstance(aspect, str) and aspect.strip() in choices):
+            return {}, f"aspect_ratio must be one of {', '.join(choices)} with {arg}, not {aspect!r}"
+        out["aspect_ratio"] = aspect.strip()
+    if "negative_prompt" in allowed and isinstance(args.get("negative_prompt"), str) and args["negative_prompt"].strip():
+        out["negative_prompt"] = args["negative_prompt"].strip()
+    if "audio" in allowed and args.get("audio") is not None:
+        out["audio"] = media_audio(args["audio"])
+        if out["audio"] is None:
+            return {}, f"audio must be true or false with {arg}"
     for name, lo, hi in (("duration", spec.get("min_duration"), spec.get("max_duration")), ("seed", *SEED_RANGE)):
         if _given(args.get(name)) and name in allowed:
             out[name], error = _bounded_int(name, args[name], lo, hi)
@@ -211,7 +261,7 @@ def save_url_video(
 
 
 def prepare_media_batch(items: list[tuple[str, str]], *, managed: bool, task_id: Optional[str] = None,
-                        check: Optional[Callable[[list[Any]], None]] = None) -> list[str]:
+                        check: Optional[Callable[[list[Any]], None]] = None, exact_images: Optional[set[int]] = None) -> list[str]:
     """Media inputs of one job, any mix of kinds (``[(value, "image" | "video" | "audio"), ...]``), as URLs FAL can
     fetch, in input order. Local paths and ``data:`` URLs go through Hermes' guarded resolver, are staged, and are
     published (managed CDN or direct fal storage) only after EVERY item validates; ``http(s)`` URLs pass through.
@@ -224,7 +274,7 @@ def prepare_media_batch(items: list[tuple[str, str]], *, managed: bool, task_id:
     with stage_media_batch(items, task_id=task_id) as batch:
         if check is not None:
             check(sorted(batch.staged.values(), key=lambda item: item.index))
-        return deliver_staged_media(batch, managed=managed)
+        return deliver_staged_media(batch, managed=managed, exact_images=exact_images)
 
 
 class MediaArgumentError(ValueError):
@@ -247,7 +297,7 @@ def checked_media_list(name: str, value: Any) -> Optional[list[str]]:
 
 
 def checked_media_str(name: str, value: Any) -> Optional[str]:
-    """An ``end_image_url`` / ``camera_motion`` argument: ``None`` means omitted; otherwise a non-blank string, else
+    """An ``image_url`` / ``end_image_url`` / ``camera_motion`` argument: ``None`` means omitted; otherwise a non-blank string, else
     :class:`MediaArgumentError` (a blank value is refused, not read as \"not given\")."""
     if value is None:
         return None

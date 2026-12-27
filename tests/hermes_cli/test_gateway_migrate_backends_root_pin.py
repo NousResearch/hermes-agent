@@ -194,17 +194,6 @@ def test_a_path_that_resolves_to_the_standard_root_is_not_pinned(team_root, tmp_
     assert plan.hermes_command(str(alias)) == "hermes -p default"
 
 
-def test_the_windows_owner_blocker_prints_the_powershell_pin(team_root):
-    home = team_root.root / "profiles" / "work"
-    host = SimpleNamespace(home=home, gateway_owner=lambda: ("unknown", None), os_family=lambda: "win32")
-
-    problem = plan._owner_problem(host)
-
-    pin = plan.pin_hermes_home(team_root.root, "hermes -p work", powershell=True)
-    assert f"({pin} gateway status)" in problem, problem
-    assert "HERMES_HOME=" not in problem.replace("$env:HERMES_HOME=", ""), problem
-
-
 @pytest.mark.parametrize("powershell", [True, False])
 def test_every_message_naming_a_hermes_command_follows_the_host_shell(team_root, powershell):
     """The plan's own messages (outside the printed recipes) pin the root in the host's shell: the

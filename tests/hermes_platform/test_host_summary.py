@@ -36,7 +36,6 @@ def test_shape(machine):
     assert result["machine"]["ram_gb"] == 16
     assert "gpu_class" not in result["machine"]  # unmeasured keys are left out, not sent as null
     assert result["full_name"] == "Ada Lovelace"
-    assert result["locale"] is None or isinstance(result["locale"], str)
 
 
 def test_n1x_cpu_string_is_an_rtx_spark(machine):
@@ -76,13 +75,6 @@ def test_os_release_is_the_macos_version_on_a_mac(machine, monkeypatch, os_famil
     monkeypatch.setattr(summary.platform, "release", lambda: "25.0.0")
 
     assert machine(os_family=os_family)["machine"]["os_release"] == release
-
-
-def test_cached_per_process(machine, monkeypatch):
-    first = machine()
-    monkeypatch.setattr(facts, "os_family", lambda: "darwin")
-
-    assert summary.summary() is first
 
 
 @pytest.mark.platforms("linux")

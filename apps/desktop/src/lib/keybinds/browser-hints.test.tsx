@@ -55,7 +55,6 @@ it('renders the resolved browser binding in the first-run tip, tooltips and sett
 
   expect(labelText).not.toContain('Ctrl')
 
-  fireEvent.click(view.getByTestId('settings').querySelector('summary')!)
   const search = view.getByRole('textbox', { name: 'Search shortcuts…' })
   fireEvent.change(search, { target: { value: 'session.new' } })
   const row = within(view.getByTestId('settings')).getByText('New chat').parentElement!

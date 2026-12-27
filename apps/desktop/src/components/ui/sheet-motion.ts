@@ -206,6 +206,11 @@ export function collectSheetRevealTargets(content: HTMLElement): SheetRevealTarg
       continue
     }
 
+    // Radix keeps a hidden native control beside its own for form submits: never a line the reader sees.
+    if (candidate.matches('select[aria-hidden="true"], input[aria-hidden="true"]')) {
+      continue
+    }
+
     if (footer && (candidate === footer || footer.contains(candidate))) {
       continue
     }

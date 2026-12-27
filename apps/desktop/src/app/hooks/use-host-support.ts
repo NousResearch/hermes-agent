@@ -47,7 +47,7 @@ export function useHostScopedQuery<T>(
   root: string,
   profile: ProfileScope | undefined,
   fetch: (scope?: ProfileScope) => Promise<T>,
-  options: { refetchOnWindowFocus?: 'always' | boolean; staleTime: number }
+  options: { enabled?: boolean; refetchOnWindowFocus?: 'always' | boolean; staleTime: number }
 ) {
   const activeId = useStore($activeConnectionId)
   const queryClient = useQueryClient()

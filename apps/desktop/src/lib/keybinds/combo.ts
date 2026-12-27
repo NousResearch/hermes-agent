@@ -291,15 +291,21 @@ function isClosing(overlay: HTMLElement): boolean {
   return layer?.getAttribute('data-state') === 'closed'
 }
 
-/** True while any overlay that takes keys is open: not one fading out, and not a tooltip (the button
- *  a closed menu hands focus to shows its own). */
+/** A dropdown menu fading out: the one overlay that leaves focus in a text field when it is gone
+ *  (DropdownMenuContent). Any other would take it back to its opener in the middle of a word. */
+function isClosingMenu(overlay: HTMLElement): boolean {
+  return isClosing(overlay) && Boolean(overlay.firstElementChild?.getAttribute('data-slot')?.startsWith('dropdown-menu-'))
+}
+
+/** True while any overlay keeps letters from the message: not a dropdown menu fading out, and not a
+ *  tooltip (the button a closed menu hands focus to shows its own). */
 export function overlayIsOpen(): boolean {
   return [...window.document.querySelectorAll(OVERLAY_SURFACE)].some(el => {
     const overlay = outermostOverlay(el)
 
     return (
       overlay !== null &&
-      !isClosing(overlay) &&
+      !isClosingMenu(overlay) &&
       overlay.firstElementChild?.getAttribute('data-slot') !== 'tooltip-content'
     )
   })

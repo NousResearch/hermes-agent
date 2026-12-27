@@ -38,8 +38,10 @@ const ROW = '<button data-row type="button">Row</button>'
 const popper = (attributes: string, inside = ROW) =>
   `<div data-radix-popper-content-wrapper><div ${attributes}>${inside}</div></div>`
 
+const MENU = (state: string) => `role="menu" data-slot="dropdown-menu-content" data-state="${state}"`
+
 it.each([
-  ['menu', (state: string) => popper(`role="menu" data-state="${state}"`)],
+  ['menu', (state: string) => popper(MENU(state))],
   ['select', (state: string) => popper(`role="listbox" data-state="${state}"`)],
   ['popover', (state: string) => popper(`role="dialog" data-state="${state}"`)],
   ['hover card, no role', (state: string) => popper(`data-state="${state}"`)],
@@ -49,25 +51,32 @@ it.each([
     'submenu inside a closing or open dialog',
     (state: string) => `<div role="dialog" data-state="${state}">${popper('role="menu" data-state="closed"')}</div>`
   ]
-])('%s: holds focus and letters while open, lets both go once it closes', (_name, html) => {
-  const letter = (target: EventTarget) => {
-    const event = new KeyboardEvent('keydown', { bubbles: true, key: 'g' })
-    target.dispatchEvent(event)
-
-    return composerFocusKeysAllowed(event, 'type')
-  }
-
+])('%s: holds focus while open, lets it go once it closes', (_name, html) => {
   const open = overlay(html('open'))
   focusComposerInput(composer)
   expect(doc.activeElement).toBe(open)
-  expect(letter(open)).toBe(false)
 
   doc.body.replaceChildren(composer)
 
-  const closing = overlay(html('closed'))
-  expect(letter(closing)).toBe(true)
+  overlay(html('closed'))
   focusComposerInput(composer)
   expect(doc.activeElement).toBe(composer)
+})
+
+// Only the dropdown menu leaves focus in the message once it is gone. Behind any other overlay the
+// word would start in the message and end on that overlay's button.
+it.each([
+  ['open menu', popper(MENU('open')), false],
+  ['closing menu', popper(MENU('closed')), true],
+  ['closing select', popper('role="listbox" data-state="closed"'), false],
+  ['closing context menu', popper('role="menu" data-slot="context-menu-content" data-state="closed"'), false],
+  ['closing dialog', `<div role="dialog" data-state="closed">${ROW}</div>`, false],
+  ['menu inside a closing dialog', `<div role="dialog" data-state="closed">${popper(MENU('closed'))}</div>`, false]
+])('%s: a letter reaches the message: %#', (_name, html, reaches) => {
+  const event = new KeyboardEvent('keydown', { bubbles: true, key: 'g' })
+  overlay(html).dispatchEvent(event)
+
+  expect(composerFocusKeysAllowed(event, 'type')).toBe(reaches)
 })
 
 it('lets a letter reach the message while only a tooltip shows', () => {

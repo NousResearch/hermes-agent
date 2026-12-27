@@ -904,6 +904,12 @@ class PluginHost:
         for name, meta in (ref.get("methods") or {}).items():
             namespace[name] = _method_proxy(host, slot, name, meta, declared_return(base, name))
 
+        if "rebase_compaction_session" in namespace:
+            from agent.context_engine import ContextEngine
+
+            if base is ContextEngine:
+                namespace.pop("rebase_compaction_session", None)
+
         def __getattribute__(self_: Any, name: str) -> Any:
             if name in live:
                 return host.obj_getattr(slot, name, declared_return(base, name))

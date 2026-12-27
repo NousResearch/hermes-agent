@@ -255,3 +255,80 @@ def test_hosted_engine_is_withheld_but_not_reported_as_a_suppressed_authority(tm
     assert _proactive_tool_result_prune(agent, _hosted(overriding, tmp_path), messages, 400_000) is messages
     assert getattr(agent, "_checkpoint_gate_suppression_count", 0) == 0
     assert overriding.calls == 0
+
+
+@pytest.mark.parametrize("honors_update", [True, False], ids=["honors_update_model", "ignores_update_model"])
+def test_hosted_engine_keeps_rebase_compaction_session_local(tmp_path, monkeypatch, honors_update):
+    """Hosted proxies keep ``rebase_compaction_session`` local so overflow clamps rebase locally (#176904)."""
+    from agent.compaction.turn.runtime_bridge import sync_engine_compaction_session
+    from agent.context_engine import ContextEngine
+    from agent.model_metadata import get_cached_context_length
+    from agent.turn_overflow import _adopt_provider_context_limit
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    # Route agent_compaction_session through the local ContextEngine.compaction_session descriptor
+    # (as #176940 does) without modifying live attributes here, while leaving rebase_compaction_session unpatched.
+    monkeypatch.setattr(
+        "agent.compaction.turn.runtime_bridge.agent_compaction_session",
+        lambda a: ContextEngine.compaction_session.fget(a.context_compressor),
+    )
+
+    base_stub = _engine_stub()
+
+    class _HostedEngine(base_stub):
+        def __init__(self):
+            self.context_length = 200_000
+            self.threshold_tokens = 100_000
+
+        def update_model(self, model="", context_length=0, base_url="", api_key="",
+                         provider="", api_mode="", max_tokens=None):
+            if honors_update and context_length:
+                self.context_length = context_length
+                self.threshold_tokens = int(context_length * 0.5)
+
+    engine = _hosted(_HostedEngine(), tmp_path)
+    assert type(engine).rebase_compaction_session is ContextEngine.rebase_compaction_session
+
+    base_url = "https://example.invalid/v1"
+    agent = SimpleNamespace(
+        context_compressor=engine, model="model-a", base_url=base_url, api_key="",
+        provider="openrouter", api_mode="chat_completions", log_prefix="",
+        _buffer_vprint=lambda *_args: None,
+    )
+    state = SimpleNamespace(agent=agent, approx_tokens=180_000)
+
+    # 1. Model A reports 96k: local _compaction_session clamps and _adopt_provider_context_limit syncs it.
+    assert _adopt_provider_context_limit(
+        state, "This model's maximum context length is 96000 tokens.", 200_000
+    ) == 96_000
+    assert engine._compaction_session is not None
+    expected_after_a = 96_000 if honors_update else 200_000
+    assert engine.context_length == expected_after_a
+    assert engine._compaction_session.policy.context_length == expected_after_a
+
+    # 2. Switch to uncached Model B at 200k without reading compaction_session in between.
+    agent.model = "model-b"
+    engine.update_model(model="model-b", context_length=200_000, base_url=base_url)
+
+    # 3. Unstated overflow on Model B must not adopt stale 96k or poison Model B's disk cache.
+    adopted = _adopt_provider_context_limit(state, "prompt is too long", 200_000)
+    assert (adopted, engine.context_length, get_cached_context_length("model-b", base_url)) == (
+        None, 200_000, None,
+    )
+    assert engine._compaction_session.policy.context_length == 200_000
+
+    # 4. Direct local clamp followed by update_model + sync_engine_compaction_session rebases locally.
+    engine._compaction_session.on_overflow(
+        "maximum context length is 96000 tokens", 180_000, now_monotonic=1.0, now_wall=1.0,
+    )
+    assert engine._compaction_session.policy.context_length == 96_000
+    engine.update_model(model="model-b", context_length=200_000, base_url=base_url)
+    sync_engine_compaction_session(engine)
+    assert engine._compaction_session.policy.context_length == 200_000
+
+    # 5. A subsequent explicit 144k error populates Model B's disk cache as expected.
+    adopted_explicit = _adopt_provider_context_limit(
+        state, "This model's maximum context length is 144000 tokens.", 200_000
+    )
+    assert adopted_explicit == 144_000
+    assert get_cached_context_length("model-b", base_url) == 144_000

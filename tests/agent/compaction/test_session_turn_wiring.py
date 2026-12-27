@@ -436,6 +436,48 @@ def test_adopt_provider_context_limit_does_not_leak_stale_clamp():
     assert ignoring.context_length == 200_000
 
 
+def test_model_switch_unstated_overflow_does_not_poison_new_model_cache(tmp_path, monkeypatch):
+    """Model A's 96k clamp must not leak into Model B's disk cache on an unstated overflow (#176904)."""
+    from agent.model_metadata import get_cached_context_length
+    from agent.turn_overflow import _adopt_provider_context_limit
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    model_a, model_b = "model-a-cache-test", "model-b-cache-test"
+    base_url = "https://example.invalid/v1"
+
+    for engine in (_compressor(200_000), _UpdatingTailEngine(200_000, 100_000)):
+        cache_dir = tmp_path / type(engine).__name__
+        monkeypatch.setenv("HERMES_HOME", str(cache_dir))
+
+        agent = _OverflowAgent(engine)
+        agent.model = model_a
+        agent.base_url = base_url
+        state = _OverflowState(agent)
+
+        assert _adopt_provider_context_limit(
+            state, "This model's maximum context length is 96000 tokens.", 200_000
+        ) == 96_000
+        assert get_cached_context_length(model_a, base_url) == 96_000
+        assert get_cached_context_length(model_b, base_url) is None
+
+        # Switch to uncached Model B at 200k without reading compaction_session in between.
+        agent.model = model_b
+        engine.update_model(model=model_b, context_length=200_000, base_url=base_url)
+
+        adopted = _adopt_provider_context_limit(state, "prompt is too long", 200_000)
+        assert (adopted, engine.context_length, get_cached_context_length(model_b, base_url)) == (
+            None, 200_000, None,
+        )
+
+        # A subsequent explicit 144k error populates Model B's disk cache cleanly.
+        adopted_explicit = _adopt_provider_context_limit(
+            state, "This model's maximum context length is 144000 tokens.", 200_000
+        )
+        assert adopted_explicit == 144_000
+        assert engine.context_length == 144_000
+        assert get_cached_context_length(model_b, base_url) == 144_000
+
+
 def test_guard_checks_preserve_deferred_context_length_lookup(monkeypatch):
     """evaluate_guard and _automatic_compression_blocked_locally must not resolve context_length (#176904)."""
     import agent.context_compressor as cc_mod

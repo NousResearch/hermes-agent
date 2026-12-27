@@ -232,6 +232,7 @@ def test_text_response_surfaces_fields_additively():
                      path="ax", verified=False)
     payload = json.loads(_text_response(r))
     assert payload["effect"] == "suspected_noop"
+    assert "confirm it had no effect" in payload["verdict"]["hint"]
     assert payload["escalation"] == {"recommended": "foreground"}
     assert payload["code"] == "background_unavailable"
     assert payload["verified"] is False

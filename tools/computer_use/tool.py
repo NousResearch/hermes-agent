@@ -1172,7 +1172,8 @@ def _step_stops(payload: dict[str, Any]) -> bool:
     return (payload.get("ok") is not True or "error" in payload or payload.get("effect") == "suspected_noop"
             or verdict.get("decision") == "escalate"
             or (verdict.get("decision") == "verify_fresh_state"
-                and payload.get("code") in ("timeout_outcome_unknown", "transport_outcome_unknown")))
+                and payload.get("code") in ("timeout_outcome_unknown", "transport_outcome_unknown",
+                                            "type_text_incomplete")))
 
 def _send_step(backend, step, fence, session_id, capture_after):
     if step["action"] == "move" or "path" in step:
@@ -1359,6 +1360,12 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
     if res.code in ("timeout_outcome_unknown", "transport_outcome_unknown"):
         return {"decision": "verify_fresh_state", "hint": ("The reply was lost. The input may have taken effect. "
                 "Check fresh state before retrying. If the outcome is still unclear, do not repeat the input.")}
+    meta = res.meta if isinstance(res.meta, dict) else {}
+    delivered = meta.get("delivered_chars")
+    if res.code == "type_text_incomplete" and isinstance(delivered, int) and delivered > 0:
+        return {"decision": "verify_fresh_state", "hint": (
+            "Some text landed. Check the field and type only the missing suffix if you can identify it. "
+            "Do not retype the whole text.")}
     if res.effect == "unverifiable":
         return {"decision": "verify_fresh_state", "hint": "Input was delivered but not confirmed. " + _VERIFY_EFFECT}
     if res.code in ("window_target_required", "bring_to_front_target_required"):
@@ -1367,7 +1374,6 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
         return {"decision": "verify_fresh_state", "hint": (
             "No input was sent: the element changed since the capture. Capture again and act on the new index; "
             "do not retry at the old coordinates or with another delivery mode.")}
-    meta = res.meta if isinstance(res.meta, dict) else {}
     # Refused before input because of what is at the target point, so the ladder's coordinate retry would click
     # whatever is there. Linux shares its code with "no bounds, click by pixel", so only this reason counts.
     if not res.ok and (res.code == "element_not_visible" or (
@@ -1376,7 +1382,7 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
             "No input was sent: the target is covered, moved or out of view. Capture again and clear what the message "
             "describes first; do not click the old coordinates or only switch delivery mode.")}
     if res.effect == "suspected_noop" or not res.ok or res.code is not None:
-        delivered, requested = meta.get("delivered_chars"), meta.get("requested_chars")
+        requested = meta.get("requested_chars")
         if (
             res.action in ("type", "type_text")
             and res.code == "type_text_incomplete"
@@ -1404,7 +1410,8 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
             }
         return {"decision": "escalate", **({"recommended": res.escalation.get("recommended")}
                                            if isinstance(res.escalation, dict) else {}), "hint": (
-            "The input likely did not land. Climb one rung following `recommended`: 'px' → re-issue by coordinate; "
+            (_VERIFY_EFFECT + " " if res.effect == "suspected_noop" else "") +
+            "Only after a refusal or verified no-op, follow `recommended`: 'px' → re-issue by coordinate; "
             "'foreground' (or a failed pixel click) → re-issue with delivery_mode='foreground' (separate approval). "
             "Do not predict the rung from the app being Electron/Chromium — react to this signal.")}
     return {"decision": "verify_fresh_state",  # transport success without semantic proof is not proof of effect

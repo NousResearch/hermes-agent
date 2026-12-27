@@ -49,8 +49,9 @@ computer_use(action="click", element=7)
 Much more reliable than pixel coordinates for every model. Claude was
 trained on both; other models are often only reliable with indices.
 
-**Step 3 — Verify.** After any state-changing action, re-capture. You
-can save a round-trip by asking for the post-action capture inline:
+**Step 3 — Verify.** Use the most direct evidence of the intended change.
+A trusted file, log or app state may already confirm it. When you need to
+inspect the GUI, request a fresh capture inline:
 
 ```
 computer_use(action="click", element=7, capture_after=True)
@@ -109,12 +110,12 @@ approval for the focus change before sending that input. Do not pass
 
 cua-driver delivers input in the **background** by default (no focus steal),
 but that is the first rung, not the only one. Every input action returns a
-structured verdict; read it and climb only when the driver tells you to.
+structured verdict. Climb only after a refusal or a verified no-op.
 
 Returned fields (present when the driver supports them):
 - `effect`: `"confirmed"` (driver read the result back — done), `"unverifiable"`
-  (delivered, but confirm it yourself by re-capturing), or `"suspected_noop"`
-  (ran but almost certainly did nothing).
+  (delivery reported, effect unknown), or `"suspected_noop"` (no effect
+  detected yet). Check the result before retrying either of the last two.
 - `escalation`: `{recommended: "px" | "foreground", reason}` — present
   only when there's a next rung to try.
 - `code`: a structured refusal like `"background_unavailable"`,
@@ -125,13 +126,14 @@ Walk it in order:
 
 1. **Element, background (default).** `click(element=N)`. If `effect:"confirmed"`,
    you're done.
-2. **Fresh verification.** `effect:"unverifiable"` means inspect a fresh
-   capture/state before any retry. Do this even when `escalation.recommended`
-   is present; it is advisory, not proof that successful input should repeat.
-3. **Pixel, background.** After `effect:"suspected_noop"` or a structured
+2. **Fresh verification.** For `unverifiable` or `suspected_noop`, check
+   the effect even when the driver recommends another rung. If uncertain,
+   do not repeat the input. For partial typing, inspect the field and add
+   only the missing suffix if you can identify it.
+3. **Pixel, background.** After a verified no-op or a structured
    refusal recommends `"px"` (or a `degraded` capture has no elements), click
    by `coordinate=[x,y]` instead of `element`.
-4. **Foreground.** After `effect:"suspected_noop"`,
+4. **Foreground.** After a verified background no-op,
    `code:"background_unavailable"`, or a verified pixel no-op,
    re-issue the SAME action with `delivery_mode="foreground"`. This briefly
    raises the window and restores focus after; pair with `bring_to_front=True`
@@ -154,8 +156,9 @@ Walk it in order:
 ```
 computer_use(action="click", element=7)
 # → {effect: "suspected_noop", escalation: {recommended: "foreground", ...}}
+# Check the app state first. Continue only if the click had no effect.
 computer_use(action="click", element=7, delivery_mode="foreground")
-# → {effect: "unverifiable", path: "x11_pixel_fg"}   then re-capture to confirm
+# → {effect: "unverifiable", path: "x11_pixel_fg"}   then verify the effect
 ```
 
 **Escalate to foreground as a REACTION to a returned signal, never as a
@@ -283,7 +286,7 @@ in your conversation context.
 | `code:"stale"` / "element_token is stale" | Indices belong to one snapshot. Re-`capture`, read the new indices, then act. Never reuse an index across a capture |
 | "bare element_index is not accepted" / `snapshot_id_required` | The driver saw a raw index without its token. This is a wrapper defect, not something you fix by passing `snapshot_id` (Hermes has no such argument). Re-capture once; if it repeats, tell the user to run `hermes update` and fall back to `coordinate=[x, y]` read off the screenshot meanwhile (not the listed bounds, which are screen coordinates) |
 | "tool 'capture' has no reviewed risk classification" / `Unknown tool` | Something called the driver's MCP vocabulary directly (`capture`, `screenshot`, `get_window_state`, `click` with raw args). Only the `computer_use(action=…)` vocabulary in this file exists on the Hermes side |
-| Click had no effect | Read the structured verdict. `effect:"unverifiable"` → fresh capture/state before retry, even with an escalation hint. `effect:"suspected_noop"` or a structured refusal → climb the recommended ladder: coordinate (px), then foreground. Browser chrome/native prompts remain native; page content is a separate toolset. Don't conclude the app is undrivable |
+| Click had no effect | Read the structured verdict. `unverifiable` or `suspected_noop` → verify the effect before retrying. Only after a verified no-op or a structured refusal, climb the recommended ladder: coordinate (px), then foreground. Browser chrome/native prompts remain native; page content is a separate toolset. Don't conclude the app is undrivable |
 | Type text disappears into a terminal emulator | cua-driver detects terminals (Ghostty, iTerm2, Terminal.app, Windows Terminal, mintty, etc.) and routes through key-event synthesis — should "just work" on a recent cua-driver. If it doesn't, ask the user to run `hermes computer-use doctor` |
 | `blocked pattern in type text` | You tried to `type` a shell command matching the dangerous-pattern block list (`curl ... \| bash`, `sudo rm -rf`, etc.). Break the command up or reconsider |
 | `hermes computer-use doctor` says "could not be started … Access is denied" (Windows) | The Hermes venv interpreter can't execute a binary under `C:\Program Files\WindowsApps`; the tool itself may still work because the shell resolves another copy on PATH. Fix once: reinstall cua-driver with the upstream installer (lands under the user profile) or set `HERMES_CUA_DRIVER_CMD` to a copy outside `WindowsApps`. The same denial spams `errors.log` for any other `WindowsApps` binary Hermes spawns (e.g. `bws.exe`) |

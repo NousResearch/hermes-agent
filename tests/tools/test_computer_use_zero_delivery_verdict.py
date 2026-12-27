@@ -26,9 +26,11 @@ def test_zero_delivery_recommends_set_value():
     assert "set_value" in verdict["hint"]
 
 
-def test_partial_delivery_keeps_generic_ladder():
+def test_partial_delivery_verifies_before_completing_only_the_suffix():
     verdict = _classify_action_result(_result(7))
-    assert verdict.get("recommended") != "set_value"
+    assert verdict["decision"] == "verify_fresh_state"
+    assert "recommended" not in verdict
+    assert "field" in verdict["hint"] and "suffix" in verdict["hint"]
 
 
 def test_synthesis_budget_refusal_keeps_driver_recommendation():

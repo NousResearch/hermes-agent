@@ -19,6 +19,7 @@ OpenAPI schema declares; unsupported knobs are dropped with a stderr note, never
 from __future__ import annotations
 
 import argparse
+import glob
 import http.client
 import json
 import os
@@ -205,6 +206,7 @@ MODELS: dict[str, dict[str, Any]] = {
 }
 
 DEFAULT_MODEL = "hunyuan-3.1-rapid"
+MESH_FORMATS = ("glb", "gltf", "obj", "fbx", "usdz", "stl")
 FACE_KEYS = ("face_limit", "target_polycount", "face_count", "decimation_target")
 SEED_KEYS = ("seed", "model_seed")
 TEXTURE_OFF_MARKERS = (("texture", False), ("mode", "preview"), ("should_texture", False),
@@ -326,14 +328,30 @@ def _download(url: str, output: str) -> None:
             os.unlink(partial)
 
 
-def _free_path(path: str) -> str:
-    """*path*, or the first ``-2``, ``-3``… variant that does not exist yet."""
-    stem, ext = os.path.splitext(path)
+def _reserve(base: str, ext: str) -> str:
+    """Create and return ``base.ext``, or the first ``-2``, ``-3``… variant nobody uses: created at once, so
+    runs in parallel get different names, and skipped while ``stem-…`` files (an earlier mesh's textures) exist."""
     n = 1
-    while os.path.exists(path):
+    while True:
+        stem = base if n == 1 else f"{base}-{n}"
+        if not glob.glob(f"{glob.escape(stem)}-*"):
+            try:
+                open(f"{stem}.{ext}", "x").close()
+                return f"{stem}.{ext}"
+            except FileExistsError:
+                pass
         n += 1
-        path = f"{stem}-{n}{ext}"
-    return path
+
+
+def _named_for(output: str, ext: str) -> str:
+    """*output* with the extension of the format fal returned: OBJ data in a ``.glb`` file opens nowhere."""
+    stem, given = os.path.splitext(output)
+    if given.lower() == f".{ext}":
+        return output
+    if given.lower().lstrip(".") not in MESH_FORMATS:
+        return f"{output}.{ext}"
+    _progress(f"note: fal returned {ext.upper()}, saving as {stem}.{ext}")
+    return f"{stem}.{ext}"
 
 
 def _progress(message: str) -> None:
@@ -349,9 +367,9 @@ def generate(client: Any, model: str, endpoint: str, payload: dict[str, Any], ou
         raise SystemExit(f"fal request failed ({endpoint}): {exc}") from exc
     url, ext = pick_mesh(result)
     if output is None:  # model ids contain dots (hunyuan-3.1-rapid), so build the default name here
-        output = _free_path(os.path.abspath(f"fal-3d-{model}.{ext}"))
-    elif not os.path.splitext(output)[1]:
-        output = f"{output}.{ext}"
+        output = _reserve(os.path.abspath(f"fal-3d-{model}"), ext)
+    else:
+        output = _named_for(output, ext)
     raw_urls = result.get("model_urls")
     urls: dict[str, Any] = raw_urls if isinstance(raw_urls, dict) else {}
     companions, renamed = obj_companions(result, urls, output) if ext == "obj" else ([], {})
@@ -364,6 +382,8 @@ def generate(client: Any, model: str, endpoint: str, payload: dict[str, Any], ou
             if renamed and dest.endswith((".obj", ".mtl")):
                 _rename_references(dest, renamed)
         except (OSError, http.client.HTTPException) as exc:
+            if os.path.exists(output) and not os.path.getsize(output):
+                os.unlink(output)  # the reserved name of a mesh that never arrived
             raise SystemExit(f"generated, but saving {src} to {dest} failed: {exc}") from exc
     return {
         "output": output, "url": url, "format": ext, "model": model, "endpoint": endpoint,

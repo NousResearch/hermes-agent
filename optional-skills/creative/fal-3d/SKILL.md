@@ -55,13 +55,12 @@ bills. Every endpoint is queue-based: the script blocks until the mesh is ready.
 
 ## Procedure
 
-1. Locate the script (skills install under `~/.hermes/skills/`; profiles under
-   `~/.hermes/profiles/<name>/skills/`):
+1. Set the skill directory at the start of every `terminal` call that uses it (a shell
+   variable does not carry over to the next call). Hermes expands `${HERMES_SKILL_DIR}`
+   to this skill's installed directory in any profile:
    ```bash
-   SKILL_DIR=$(dirname "$(find ~/.hermes/skills -path '*/fal-3d/SKILL.md' 2>/dev/null | head -1)")
-   [ -f "$SKILL_DIR/SKILL.md" ] || { echo "fal-3d is not installed: hermes skills install official/creative/fal-3d"; false; }
+   SKILL_DIR="${HERMES_SKILL_DIR}"
    ```
-   Stop here if that prints: `$SKILL_DIR` is `.` and every later command would fail.
 2. Get an interpreter with the fal SDK once per machine. `hermes pm environment` builds
    (or reuses) an isolated venv from Hermes's own pinned `fal` extra and prints its
    Python; it never touches the environment Hermes runs in:
@@ -87,7 +86,7 @@ bills. Every endpoint is queue-based: the script blocks until the mesh is ready.
      --prompt "low-poly wooden treasure chest, iron bands, closed lid" -o chest
    ```
    `--dry-run` prints only `{endpoint, payload}`. Hunyuan rapid may return OBJ
-   instead of GLB, so give `-o` no extension there and read `format` from the JSON.
+   instead of GLB; the saved name then ends in `.obj`, so read `output` from the JSON.
    Image-to-3D from a local file (uploaded to fal's CDN first) or a URL; `--prompt`
    is ignored (with a stderr note) when `--image` is given:
    ```bash

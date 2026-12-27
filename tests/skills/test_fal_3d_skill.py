@@ -216,3 +216,17 @@ def test_the_declared_key_is_one_hermes_passes_to_the_terminal():
     frontmatter, _ = parse_frontmatter((SCRIPTS_DIR.parent / "SKILL.md").read_text(encoding="utf-8"))
     name = frontmatter["required_environment_variables"][0]["name"]
     assert register_env_passthrough([name]) == []  # the names it refused
+
+
+def test_obj_data_is_never_saved_as_glb_and_a_renamed_mesh_keeps_its_textures(fal, capsys, tmp_path):
+    fal_3d.main(["--prompt", "owl", "-o", "owl.glb"])
+    out = json.loads(capsys.readouterr().out)
+    assert Path(out["output"]) == tmp_path / "owl.obj" and not (tmp_path / "owl.glb").exists()
+    assert "mtllib owl-material.mtl" in (tmp_path / "owl.obj").read_text(encoding="utf-8")
+
+    fal_3d.main(["--prompt", "owl"])
+    first = json.loads(capsys.readouterr().out)
+    Path(first["output"]).rename(tmp_path / "keep.obj")
+    fal_3d.main(["--prompt", "owl"])
+    second = json.loads(capsys.readouterr().out)
+    assert not set(first["companions"]) & set(second["companions"])

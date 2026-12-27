@@ -60,9 +60,12 @@ function readRecord(userDataDir: string): AppImageRecord {
 
 function writeRecord(userDataDir: string, { wayBack, ...record }: AppImageRecord): void {
   try {
-    fs.writeFileSync(recordPath(userDataDir), JSON.stringify({ file: wayBack, ...record }))
+    // Not in place: a full disk would take the record of the way back with it.
+    const written = `${recordPath(userDataDir)}.tmp`
+    fs.writeFileSync(written, JSON.stringify({ file: wayBack, ...record }))
+    fs.renameSync(written, recordPath(userDataDir))
   } catch {
-    // Without a record nothing is deleted.
+    // The old record stays. Without any, nothing is deleted.
   }
 }
 
@@ -120,7 +123,7 @@ export function setAsideAppImage(file: string, { original = file, leave = false 
   return target
 }
 
-interface RunningAppImage {
+export interface RunningAppImage {
   userDataDir: string
   build: string | null
   running: string

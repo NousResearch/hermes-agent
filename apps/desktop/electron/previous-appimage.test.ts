@@ -481,6 +481,23 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
     expect(images()).toEqual({ 'Hermes-previous.AppImage': 'mine', 'Hermes.AppImage': 'new' })
   })
 
+  it('is still named when the disk fills up while the record is written', () => {
+    upgradeFromDownload('broken', put('H-0.25.0.AppImage', 'broken'), put('Hermes.AppImage', 'works'))
+    const write = fs.writeFileSync
+    vi.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+      if (String(file).includes('previous-appimage.json')) {
+        write(file, '')
+        throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+      }
+
+      write(file, data, options)
+    })
+
+    starts('Hermes.AppImage')
+    starts('Hermes.AppImage')
+    expect(previousAppImage()).toBe(at('Hermes-previous.AppImage'))
+  })
+
   it('stays when a version not known to work is installed again', () => {
     updateInApp('next', put('Side.AppImage', 'unknown'))
     upgradeFromDownload('unknown', at('Side-previous.AppImage'), put('Hermes.AppImage', 'installed'))

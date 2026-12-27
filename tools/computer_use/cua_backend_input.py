@@ -237,12 +237,12 @@ class _InputMixin:
         coordinates: the approval named the elements."""
         if self._read_incomplete:
             return _refuse("drag", "This window has more elements than one read returns, so another control or menu could "
-                           "cover either end unseen. No input was sent. Drag by coordinates you can see.",
+                           "cover either end unseen. No input was sent. Capture again, then drag by visible coordinates.",
                            code="element_not_visible")
         points = [_drag_point(args.pop(k), *self._verified_read) for k in ("from_element", "to_element")]
         for point in points:
             if isinstance(point, str):
-                return _refuse("drag", f"{point} No input was sent. Capture again, or drag by coordinates you can see.",
+                return _refuse("drag", f"{point} No input was sent. Capture again before dragging by visible coordinates.",
                                code="element_not_visible")
         if points[0] == points[1]:
             return _refuse("drag", "Both elements have the same middle, so this would be a click. No input was sent.",

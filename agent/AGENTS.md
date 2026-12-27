@@ -5,7 +5,7 @@ Applies on top of the root `AGENTS.md` (prompt-caching invariant, package and Py
 ## Shape
 
 `run_agent.py` is the public facade: `AIAgent` is assembled from mixins (`agent/turn_facade.py`,
-`client_lifecycle.py`, `stream_delivery.py`, `session_persistence.py`, `compaction/turn/facade.py`, ...).
+`client_lifecycle.py`, `stream_delivery.py`, `session_persistence.py`, `compaction/turn/runtime_bridge.py`, ...).
 Construction runs `agent/agent_init.py::init_agent`; a turn is
 `agent/conversation_loop.py::run_conversation`, which `AIAgent.run_conversation` forwards to after
 taking the session turn lease (`turn_facade_lease.py`). For all `AIAgent.__init__` parameters read
@@ -63,7 +63,7 @@ Adding one: add an entry to `_RAW_INLINE_TOOL_EXECUTORS` there (no `if name == .
   subagent restores the parent's value at once (`agent/subagents/results.py`), and child cleanup
   writes that saved value back; other code reading it may see another agent's list.
 
-## Compression (`agent/compaction/turn/facade.py`, `conversation_compression.py`, `compaction/turn/context_compaction.py`)
+## Compression (`agent/compaction/turn/runtime_bridge.py`, `conversation_compression.py`, `compaction/turn/preflight_flow.py`)
 
 Manual `/compress` on every surface (CLI, gateway, TUI, ACP) runs through
 `agent/compaction/conversation_compression_manual.py::compress_now` (one parser for `here [N]` / focus /

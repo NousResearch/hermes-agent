@@ -149,6 +149,39 @@ builds, headless CLI machines), see
 [Run Hermes Locally with Ollama](../guides/local-ollama-setup.md) and
 [Run Local LLMs on Mac](../guides/local-llm-on-mac.md).
 
+### Share a router across macOS accounts
+
+Hermes profiles under one macOS account can reuse the same downloaded
+weights. Different macOS accounts have separate home directories. Linking
+the same GGUF files into both homes saves storage, but each account can
+still start its own inference process.
+
+To share inference as well, have an administrator run one trusted
+llama.cpp router on loopback. Keep the weights read-only for clients and
+leave each user's Hermes home, credentials, and chats separate. Users
+connecting to the router don't need local copies of the weights.
+
+From a source checkout, run this as a regular user, replacing `18080` with the router's port:
+
+```sh
+python scripts/shared_llama_aliases.py --port 18080
+```
+
+The script reads `/v1/models` once and prints a YAML snippet. It doesn't
+start a server, download models, or write configuration. Review the model
+IDs and merge only the aliases you want under `model_aliases` in your
+profile's `config.yaml`. Don't replace existing aliases or add a second
+`model_aliases` section. For example, a router advertising `mini` gives
+you `/model shared-mini` for the current session. Rerun the script to see
+new models. Use these aliases rather than starting the managed runtime.
+
+**Trust boundary:** Loopback prevents direct network access but doesn't
+identify the macOS user. Only use this example on a trusted Mac with a
+trusted service. The `local-only` placeholder isn't authentication. If the
+router requires credentials, configure it manually with an alias-specific
+`key_env` instead. Don't share private server keys or enable prompt logging
+across accounts.
+
 ### Comparing two local servers
 
 Wondering whether another server (an MLX server on a Mac, say) beats the
@@ -203,7 +236,7 @@ Engine versions come only from PM's lockfile, not a `local_runtime.tag`
 override. Boot uses an installed PM engine without downloading. When a new
 pin is available, install it with the desktop update button.
 
-Models live in the machine-shared `models/` directory. Engine binaries live
+Models live in `models/`, shared by profiles under the same OS account. Engine binaries live
 in PM's store; `runtimes/llamacpp/` holds mutable presets and server state.
 Selecting a local model as your main model uses the standard
 `model.provider: llamacpp` + `model.default` settings.

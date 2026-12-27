@@ -124,15 +124,20 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
     expect(previousAppImage()).toBe(at('H-0.26.0-previous.AppImage'))
   })
 
-  it('stays when it is installed again over an even older version', () => {
+  it.each([
+    ['worked', connects],
+    ['is from before the record', () => undefined]
+  ])('stays when it is installed again over an even older version, which goes once it connects: that one %s', (_case, open) => {
     const older = put('H-0.24.0.AppImage', 'older')
+    open('H-0.24.0.AppImage')
     connects(path.basename(put('Hermes.AppImage', 'works')))
     updateInApp('broken', at('Hermes.AppImage'))
     const active = upgradeFromDownload('works', at('Hermes-previous.AppImage'), older)
-    expect(images()).toEqual({ 'Hermes-previous.AppImage': 'works', 'Hermes.AppImage': 'broken' })
+    const kept = { 'Hermes-previous.AppImage': 'works', 'Hermes.AppImage': 'broken' }
+    expect(images()).toEqual({ ...kept, 'H-0.24.0-previous.AppImage': 'older' })
 
     connects(path.basename(active))
-    expect(images()).toEqual({ 'Hermes-previous.AppImage': 'works', 'Hermes.AppImage': 'broken' })
+    expect(images()).toEqual(kept)
   })
 
   it('is the version that connected last, also when it ran beside an installed one', () => {
@@ -185,16 +190,17 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
   })
 
   it('is followed to where it is installed again', () => {
-    const older = put('Hermes.AppImage', 'older')
+    const failed = put('Hermes.AppImage', 'never connected')
+    starts('Hermes.AppImage')
     connects(path.basename(put('H-0.25.0.AppImage', 'works')))
     updateInApp('broken', at('H-0.25.0.AppImage'), at('H-0.26.0.AppImage'))
-    upgradeFromDownload('works', at('H-0.25.0-previous.AppImage'), older)
+    upgradeFromDownload('works', at('H-0.25.0-previous.AppImage'), failed)
     expect(images()).toEqual({ 'H-0.26.0.AppImage': 'broken', 'Hermes.AppImage': 'works' })
 
     starts('Hermes.AppImage')
     expect(previousAppImage()).toBeNull()
     starts(path.basename(put('H-0.27.0.AppImage', 'broken too')))
-    expect(previousAppImage()).toBe(older)
+    expect(previousAppImage()).toBe(failed)
   })
 
   it('is not taken for the file that replaced it while it was still running', () => {
@@ -280,6 +286,16 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
 
       starts(path.basename(put('H-0.26.0.AppImage', 'broken too')))
       expect(previousAppImage()).toBe(at('Hermes.AppImage'))
+    })
+
+    it('is not taken for a failed one when an update follows before it connected again', () => {
+      const older = put('Hermes.AppImage', 'older')
+      connects(path.basename(put('Side.AppImage', 'works')))
+      upgradeFromDownload('broken', put('H-0.26.0.AppImage', 'broken'), at('Side.AppImage'))
+      upgradeFromDownload('works', at('Side-previous.AppImage'), older)
+      updateInApp('next', at('Hermes.AppImage'))
+
+      expect(Object.values(images())).toContain('works')
     })
 
     it('stays beside a copy Hermes knows nothing about', () => {

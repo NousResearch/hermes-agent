@@ -411,6 +411,14 @@ def test_quoted_env_value_is_masked_through_its_last_line(name, quote):
         assert out.count("\n") == text.count("\n")
 
 
+def test_multiline_secret_keeps_no_digits_and_is_found_inside_a_quoted_script():
+    out = redact_sensitive_text('APP_SECRET="first' + 'Half11Qx\n12345-67890\n998877:"\nPORT=1\n', force=True)
+    assert not any(digits in out for digits in ("12345", "67890", "998877")) and out.endswith("\nPORT=1\n")
+    script = "RUN_SCRIPT=\"export APP_SECRET='first" + "Half11Qx\nsecond" + "Half99Qx'\necho done\"\n"
+    out = redact_sensitive_text(script, force=True)
+    assert "Half99Qx" not in out and out.endswith('\necho done"\n')
+
+
 def test_quoted_env_value_with_an_escaped_quote_in_a_numbered_file_read():
     text = '1|APP_SECRET="first\\"part' + 'Aa1\n2|second' + 'Half99Qx"\n3|PORT=8080\n'
     out = redact_sensitive_text(text, force=True, file_read=True, secret_file=True)

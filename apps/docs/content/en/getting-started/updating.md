@@ -87,6 +87,11 @@ the updated version. A detached waiter attempts automatic relaunch after the
 package version changes. A waiter-registration failure produces a manual-reopen
 warning.
 
+Windows can replace the app only once its gateway has stopped. If Hermes is
+working when you choose **Restart to update**, the update dialog lists that work
+first. Hermes then closes, waits up to 10 minutes for the work to finish, updates
+and reopens. Anything still running after 10 minutes is stopped.
+
 #### Background update pre-staging
 
 On Linux AppImage, macOS Squirrel/Zip, and Windows `.appinstaller` MSIX

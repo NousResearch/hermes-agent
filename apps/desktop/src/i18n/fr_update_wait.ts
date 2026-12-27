@@ -4,6 +4,8 @@ export const frUpdateWait: UpdateWaitCopy = {
   preflightHeading: count => (count === 1 ? '1 tâche active en cours' : `${count} tâches actives en cours`),
   preflightBody:
     'Le travail en cours n’est jamais interrompu. Lancer la mise à jour attend la fin de ces tâches avant le redémarrage.',
+  windowsAppBody:
+    'Hermes se ferme le temps que ce travail se termine, pendant 10 minutes au maximum, puis se met à jour et se rouvre. Ce qui est encore en cours après ce délai est arrêté.',
   preflightErrorHeading: 'Impossible de vérifier les tâches actives',
   retryCheck: 'Réessayer la vérification',
   updateWhenIdle: 'Mettre à jour une fois inactif',

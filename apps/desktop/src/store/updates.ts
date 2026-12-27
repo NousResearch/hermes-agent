@@ -56,6 +56,7 @@ import { $connection } from '@/store/session'
 import { createUpdateCheckLane, mapBackendCheck } from '@/store/updates-backend-check'
 import type { SourceUpdateChannel } from '@/store/updates-channel'
 import { runEverythingFanOut } from '@/store/updates-everything-fanout'
+import { $windowsUpdateWork, checkWindowsUpdateWork } from '@/store/windows-update-work'
 import type { BackendUpdateCheckResponse, UpdateReceiptSummary } from '@/types/hermes'
 
 /** Keyed per retired-channel revision: a new retirement (or a revision bump on
@@ -614,7 +615,20 @@ export function startActiveUpdate(target?: UpdateTarget): void {
     return
   }
 
-  void applyUpdates()
+  void installClientUpdate()
+}
+
+/** Install this app's update, or first show the running work Windows would keep Hermes closed for. */
+export async function installClientUpdate(): Promise<void> {
+  const shown = $windowsUpdateWork.get().length > 0
+
+  if (!shown && (await checkWindowsUpdateWork($updateStatus.get()?.mechanism)).length > 0) {
+    resetUpdateApplyState('client')
+
+    return
+  }
+
+  await applyUpdates()
 }
 
 /**
@@ -1657,9 +1671,7 @@ async function maybeNudgeClientAfterBackendUpdate(): Promise<void> {
       label: translateNow('updates.clientAlsoBehindAction'),
       onClick: () => {
         dismissNotification(CLIENT_BEHIND_TOAST_ID)
-        $updateOverlayTarget.set('client')
-        $updateOverlayOpen.set(true)
-        void applyUpdates()
+        startActiveUpdate('client')
       }
     },
     durationMs: 0,
@@ -1799,7 +1811,7 @@ async function runEverythingUpdate(options?: ApplyEverythingOptions): Promise<vo
     if ((clientStatus?.behind ?? 0) > 0 || clientStatus?.updateAvailable) {
       $updateOverlayTarget.set('client')
       $updateOverlayOpen.set(true)
-      await applyUpdates()
+      await installClientUpdate()
     }
   } finally {
     $updateEverything.set({ running: false })

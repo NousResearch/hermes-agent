@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
 import { SETTINGS_ROUTE } from '@/app/routes'
@@ -25,8 +26,9 @@ import type { BackendUpdateWaitState } from '@/store/backend-update-wait'
 import { usePortalShell } from '@/store/shell-variant'
 import { retryBackendUpdatePreflight, setUpdateOverlayOpen } from '@/store/updates'
 import { sourceUpdateChannel } from '@/store/updates-channel'
+import { $windowsUpdateWork, LOCAL_GATEWAY_OWNER } from '@/store/windows-update-work'
 
-import { BackendUpdatePreflightNotice } from './backend-update-wait-panel'
+import { ActiveWorkNotice, BackendUpdatePreflightNotice } from './backend-update-wait-panel'
 import { PortalUpdatePitch } from './updates-portal-views'
 
 function totalItems(groups: readonly CommitGroup[]) {
@@ -139,6 +141,16 @@ function UpdateChangeList({
   )
 }
 
+/** Work on this machine that keeps Hermes closed while Windows waits to install. */
+function WindowsUpdateWorkNotice() {
+  const { t } = useI18n()
+  const items = useStore($windowsUpdateWork)
+
+  return items.length > 0 ? (
+    <ActiveWorkNotice body={t.updates.wait.windowsAppBody} items={items} owner={LOCAL_GATEWAY_OWNER} ownerMode="local" />
+  ) : null
+}
+
 function buildPreflightPitch(
   target: UpdateTarget,
   backendWait: BackendUpdateWaitState,
@@ -148,7 +160,11 @@ function buildPreflightPitch(
   const hasError = Boolean(backendWait.preflightError)
   const installDisabled = target === 'backend' && (backendWait.preflightLoading || hasError)
 
-  if (target !== 'backend' || (!hasError && backendWait.preflightWork.length === 0) || !onForceInstall) {
+  if (target !== 'backend') {
+    return { installDisabled, notice: <WindowsUpdateWorkNotice /> }
+  }
+
+  if ((!hasError && backendWait.preflightWork.length === 0) || !onForceInstall) {
     return { installDisabled, notice: null }
   }
 

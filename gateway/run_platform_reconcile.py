@@ -20,7 +20,8 @@ the platform owns); a reconcile compares the prints of what the reloaded config 
 multiplex carrying a credential in that profile's scope). Wanted and never attempted: started; attempted
 from other inputs: rebuilt; attempted but no longer wanted: retired. Adapters no build attempt owns (the
 LOCAL session adapter) are never touched. Retiring waits (bounded by ``agent.restart_drain_timeout``) for
-the turns the retiring adapter answers, so a disabled bot delivers the reply it is producing. A reconnect
+the turns the retiring adapter answers, so a disabled bot delivers the reply it is producing; a turn
+that outlives that budget keeps the retired adapter connected until it is done. A reconnect
 already in flight for a retired slot discards what it built instead of publishing it.
 
 Tools and system prompt of an already-running session never change here (prompt-cache invariant): a
@@ -1043,17 +1044,65 @@ class GatewayPlatformReconcileMixin:
     async def _retire_primary_platform(self, platform) -> None:
         """Take one primary platform down: drop its reconnect slot (an attempt already in flight finds
         its slot gone and discards what it built), let the turns this adapter answers finish, then tear
-        the adapter down. Nothing else is touched."""
+        the adapter down. Nothing else is touched.
+
+        A turn that outlives ``agent.restart_drain_timeout`` still holds this adapter as its delivery
+        transport (the reply's stream consumer captured it when the turn began), so closing it here
+        fails that reply and drops it. It leaves ``adapters`` at once — whatever replaces it owns the
+        platform — but stays connected in ``draining_adapters`` until the turns it answers are done,
+        which is what :meth:`_await_adapter_turns` promises and could only deliver inside the budget."""
         (getattr(self, "_failed_platforms", None) or {}).pop(platform, None)
         adapter = self.adapters.get(platform)
         if adapter is None:
             return
-        await self._await_adapter_turns(platform, adapter)
+        drained = await self._await_adapter_turns(platform, adapter)
         if self.adapters.get(platform) is adapter:
             self.adapters.pop(platform, None)
-        await self._bounded_adapter_teardown(adapter, platform)
+        if drained:
+            await self._bounded_adapter_teardown(adapter, platform)
+        else:
+            logger.info("Platform reconcile: %s keeps its retired adapter connected until the turn it "
+                        "answers has delivered", platform.value)
+            self._draining_adapters_of(platform).append(adapter)
+            self._retain_background_task(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                asyncio.ensure_future(self._drain_then_teardown(platform, adapter)))
         self._update_platform_runtime_status(platform.value, platform_state="disabled",
                                              error_code=None, error_message=None)
+
+    @property
+    def draining_adapters(self) -> dict:
+        """Platform -> retired adapters kept connected because a reply is still owed through them.
+
+        They are out of ``adapters`` — their replacement owns the platform — but not yet closed, so
+        anything that closes adapters on the way out (gateway shutdown) must close these too."""
+        draining = getattr(self, "_draining_adapters", None)
+        if draining is None:
+            draining = self._draining_adapters = {}
+        return draining
+
+    def take_draining_adapters(self) -> list:
+        """``(platform, adapter)`` of every retired adapter still connected, emptying the hold: the caller
+        closes them (gateway shutdown), so nothing here may close them twice."""
+        taken = [(platform, adapter) for platform, draining in self.draining_adapters.items()
+                 for adapter in list(draining)]
+        for draining in self.draining_adapters.values():
+            draining.clear()
+        return taken
+
+    def _draining_adapters_of(self, platform) -> list:
+        """Retired adapters of ``platform`` kept connected because a reply is still owed through them."""
+        return self.draining_adapters.setdefault(platform, [])
+
+    async def _drain_then_teardown(self, platform, adapter) -> None:
+        """Close a retired adapter once nothing it answers is still running — however long that takes,
+        this one is not on the drain budget."""
+        try:
+            while getattr(self, "_running", False) and self._turns_owed_to(platform, adapter):
+                await asyncio.sleep(_TURN_POLL_SECS)
+        finally:
+            with contextlib.suppress(ValueError):
+                self._draining_adapters_of(platform).remove(adapter)
+            await self._bounded_adapter_teardown(adapter, platform)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     def _note_secondary_build(self, profile_name: str, platform, build_print: BuildPrint) -> None:
         prints = getattr(self, "_profile_build_prints", None)
@@ -1193,30 +1242,33 @@ class GatewayPlatformReconcileMixin:
         self._update_platform_runtime_status(f"{profile_name}:{platform.value}", platform_state="disabled",
                                              error_code=None, error_message=None)
 
-    async def _await_adapter_turns(self, platform, adapter) -> None:
-        """Wait until no in-flight turn is answered by ``adapter`` (the bot that received it, whatever
-        profile it routed to), bounded by ``agent.restart_drain_timeout``: a retired adapter delivers the
-        reply it owes. A turn with no known source counts when it runs on the same platform."""
-        from hermes_cli.gateway import _get_restart_drain_timeout
-        deadline = time.monotonic() + await asyncio.to_thread(_get_restart_drain_timeout)
-
+    def _turns_owed_to(self, platform, adapter) -> list:
+        """The running turns ``adapter`` answers: the bot that received them, whatever profile they
+        routed to. A turn with no known source counts when it runs on the same platform."""
         def _answers(key: str) -> bool:
-            source = self._get_cached_session_source(key)
-            answering = self._delivery_adapter_for(source) if source is not None else None
+            source = self._get_cached_session_source(key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            answering = self._delivery_adapter_for(source) if source is not None else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if answering is not None:
                 return answering is adapter
             return _turn_platform(key) == platform.value
 
-        def _busy() -> list:
-            return [key for key in self._snapshot_running_agents() if _answers(key)]
+        return [key for key in self._snapshot_running_agents() if _answers(key)]  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
-        busy = _busy()
+    async def _await_adapter_turns(self, platform, adapter) -> bool:
+        """Wait until no in-flight turn is answered by ``adapter`` (the bot that received it, whatever
+        profile it routed to), bounded by ``agent.restart_drain_timeout``: a retired adapter delivers the
+        reply it owes. Returns whether it got there — ``False`` means turns are still owed to this
+        adapter, which must then stay connected past this budget rather than be torn down under them."""
+        from hermes_cli.gateway import _get_restart_drain_timeout
+        deadline = time.monotonic() + await asyncio.to_thread(_get_restart_drain_timeout)
+        busy = self._turns_owed_to(platform, adapter)
         if busy:
             logger.info("Platform reconcile: %s waits for %d in-flight turn(s) before it goes down",
                         platform.value, len(busy))
         while busy and time.monotonic() < deadline and getattr(self, "_running", False):
             await asyncio.sleep(_TURN_POLL_SECS)
-            busy = _busy()
+            busy = self._turns_owed_to(platform, adapter)
+        return not busy
 
     # ── live state ───────────────────────────────────────────────────────────────────────────────
 

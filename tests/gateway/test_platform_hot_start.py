@@ -326,6 +326,48 @@ def test_drain_waits_for_a_turn_this_bot_received_for_another_profile(monkeypatc
     assert runner.torn_down_with == {}
 
 
+def test_a_turn_that_outlives_the_drain_budget_keeps_its_adapter_until_it_delivers(monkeypatch):
+    """The reply's stream consumer captured this adapter when the turn began. Tearing it down at the
+    budget fails that reply ("adapter is shutting down") and drops it, so the adapter stays connected."""
+    import hermes_cli.gateway as gateway_cli
+    monkeypatch.setattr(gateway_cli, "_get_restart_drain_timeout", lambda: 0.1)  # budget the turn outlives
+    bot = types.SimpleNamespace()
+    runner = _runner(bot)
+    runner.turns = {"agent:main:telegram:dm:42": object()}  # still running when the budget runs out
+
+    async def scenario():
+        await asyncio.wait_for(runner._retire_primary_platform(Platform.TELEGRAM), timeout=5)
+        assert runner.torn_down_with is None  # not torn down under the turn that still owes a reply
+        assert runner.draining_adapters[Platform.TELEGRAM] == [bot]
+        assert Platform.TELEGRAM not in runner.adapters  # its replacement owns the platform already
+        runner.turns.clear()  # the turn delivered
+        for _ in range(40):
+            await asyncio.sleep(0.05)
+            if runner.torn_down_with is not None:
+                break
+
+    asyncio.run(scenario())
+    assert runner.torn_down_with == {}  # closed once nothing was owed through it
+    assert runner.draining_adapters[Platform.TELEGRAM] == []
+
+
+def test_a_turn_inside_the_drain_budget_still_tears_its_adapter_down_at_once(monkeypatch):
+    """The ordinary path is unchanged: drained within the budget means torn down before retire returns."""
+    import hermes_cli.gateway as gateway_cli
+    monkeypatch.setattr(gateway_cli, "_get_restart_drain_timeout", lambda: 5.0)
+    bot = types.SimpleNamespace()
+    runner = _runner(bot)
+    runner.turns = {}  # nothing in flight
+
+    async def scenario():
+        await asyncio.wait_for(runner._retire_primary_platform(Platform.TELEGRAM), timeout=5)
+
+    asyncio.run(scenario())
+    assert runner.torn_down_with == {}
+    assert getattr(runner, "_draining_adapters", None) in (None, {})
+
+
+
 def test_build_print_tracks_env_only_credentials_and_typed_settings(tmp_path):
     """Slack reads SLACK_APP_TOKEN straight from the profile's .env and Telegram caches reply_to_mode:
     either change is a rebuild. Runner-read settings (home channel, allowlists) are not."""

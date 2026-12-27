@@ -1748,8 +1748,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         cancel_completion_batches = getattr(self, "_cancel_process_completion_batch_tasks", None)
         if cancel_completion_batches is not None:
             await cancel_completion_batches()
-        for platform, adapter in list(self.adapters.items()):
-            await self._bounded_adapter_teardown(adapter, platform)
+        for platform, adapter in [*self.adapters.items(), *getattr(self, "take_draining_adapters", list)()]:
+            await self._bounded_adapter_teardown(adapter, platform)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # Disconnect secondary-profile adapters (multiplex mode).
         _profile_adapters = getattr(self, "_profile_adapters", {})
         for _prof, _amap in list(_profile_adapters.items()):

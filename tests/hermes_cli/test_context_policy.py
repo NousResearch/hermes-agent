@@ -455,15 +455,15 @@ def test_prefill_overrides_can_raise_or_lower_policy_batch():
     assert keys["ubatch-size"] == "1024"
 
 
-def test_prefill_overrides_apply_default_gpt_oss_doubling():
+def test_prefill_overrides_apply_default_gpt_oss_values():
     from hermes_cli.config_defaults import DEFAULT_CONFIG
     from hermes_cli.local_runtime.presets import _apply_prefill_overrides
 
     default = DEFAULT_CONFIG["local_runtime"]["launch_overrides"]
-    assert default == {"gpt-oss-20b-MXFP4": {"batch-size": 8192, "ubatch-size": 4096}}
-    keys = {"batch-size": "4096", "ubatch-size": "2048"}
+    assert default == {"gpt-oss-20b-MXFP4": {"batch-size": 4096, "ubatch-size": 2048}}
+    keys = {"batch-size": "2048", "ubatch-size": "2048"}
     _apply_prefill_overrides(keys, "gpt-oss-20b-MXFP4", default)
-    assert keys == {"batch-size": "8192", "ubatch-size": "4096"}
+    assert keys == {"batch-size": "4096", "ubatch-size": "2048"}
 
 
 def test_prefill_overrides_clamp_ubatch_and_ignore_invalid_values():

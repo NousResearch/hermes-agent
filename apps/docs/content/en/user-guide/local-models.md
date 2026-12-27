@@ -182,12 +182,12 @@ local_runtime:
                         # yourself (probe order: :8080, these ports, then
                         # :9931, llama-server's default in current builds)
   launch_overrides:    # optional per-model prefill overrides (see below)
-    gpt-oss-20b-MXFP4:  # default: 2x the policy batch/ubatch
-      batch-size: 8192
-      ubatch-size: 4096
+    gpt-oss-20b-MXFP4:  # default: 4096/2048
+      batch-size: 4096
+      ubatch-size: 2048
 ```
 
-By default `gpt-oss-20b-MXFP4` uses `batch-size: 8192` / `ubatch-size: 4096`.
+By default `gpt-oss-20b-MXFP4` uses `batch-size: 4096` / `ubatch-size: 2048`.
 Other models use the context policy's values unless you add an entry:
 
 ```yaml

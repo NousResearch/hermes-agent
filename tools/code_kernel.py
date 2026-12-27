@@ -39,7 +39,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
-from agent.redact import redact_code_output
 from agent.redaction.cut import CONTEXT_CHARS, seal
 from hermes_cli._subprocess_compat import agent_job_prefix
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call, in_flight_fields, tool_errors_since
@@ -453,6 +452,7 @@ class _BoundedBuffer:
         text = head.decode("utf-8", errors="replace")
         if not omitted:
             return text
+        from agent.redact import redact_code_output
         shown = seal("", text, after.decode("utf-8", errors="replace"), redact_code_output)
         total, omitted = omitted + len(head), omitted + len(text[len(shown):].encode("utf-8"))
         return shown + truncation_notice(omitted, total, unit="bytes")
@@ -1091,6 +1091,7 @@ def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str, after: str = ""
                 if fd >= 0:
                     os.close(fd)
             from tools.code_execution_tool import _spill_full_stdout
+            from agent.redact import redact_code_output
             raw = capped_spill(raw, after, "\n\n[... spill capped ...]", redact_code_output)
             return _spill_full_stdout(raw) or ""
         finally:

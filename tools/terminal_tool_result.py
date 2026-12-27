@@ -13,7 +13,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from agent import redact as _redact
 from agent.redaction.cut import SPILL_CAP_NOTICE
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.clean_truncation import capped_spill, truncate_middle
@@ -173,9 +172,10 @@ def _apply_output_transform_hook(command, output, returncode, task_id, env_type)
     return output
 
 
-def _truncate_head_tail(output: str, hide=_redact.redact_terminal_output, at_least: int = 0) -> str:
+def _truncate_head_tail(output: str, hide=None, at_least: int = 0) -> str:
+    from agent.redact import redact_terminal_output
     from tools.results import get_max_bytes
-    return truncate_middle(output, max(get_max_bytes(), at_least), hide)
+    return truncate_middle(output, max(get_max_bytes(), at_least), hide or redact_terminal_output)
 
 
 def _failure_hint(command: str, returncode: int, output: str, exit_note) -> Optional[str]:
@@ -257,9 +257,8 @@ def finalize_foreground_result(
         else:
             record_session_cwd(session_key, observed_cwd)
 
-    def hide(text: str) -> str:
-        return _redact.redact_terminal_output(text, command)
-
+    from terminal_backends.process_registry_results import secret_hider
+    hide = secret_hider(command)
     output = result.get("output", "")
     returncode = result.get("returncode", 0)
     # The capture window cut the raw output; what is left of a secret at a cut no longer looks like one.

@@ -396,6 +396,18 @@ def _head_has(cwd: str, target: list[str]) -> bool:
     return bool(out.strip())
 
 
+def _is_other_file(old: str, new: str) -> bool:
+    """Something of its own sits at *old*. On a case-insensitive disk ``Foo.txt`` finds ``foo.txt`` itself."""
+    try:
+        found = os.lstat(old)
+    except OSError:
+        return False
+    try:
+        return not os.path.samestat(found, os.lstat(new))
+    except OSError:
+        return True
+
+
 def review_revert(cwd: str, file_path: str | None) -> dict:
     """Discard changes back to the committed state (restore tracked, remove untracked)."""
     if _git_argv0_unusable(["git"], cwd=cwd):
@@ -408,15 +420,17 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
         _, out, _ = _git_write(cwd, ["diff", "--cached", "-M", "--diff-filter=R", "--name-status", "-z", "HEAD"])
         fields = out.split("\0")
         paths += [old for old, new in zip(fields[1::3], fields[2::3])
-                  if new == file_path and not os.path.lexists(os.path.join(cwd, old))]
-    target = ["--", *paths]
+                  if new == file_path and not _is_other_file(os.path.join(cwd, old), os.path.join(cwd, new))]
+    # Literal: a row named ``[id].tsx`` must never also discard ``i.tsx``.
+    literal = "--literal-pathspecs"
     # Unstage first: a *staged* new file is invisible to both commands below. ``checkout HEAD``
-    # can't restore what HEAD never had, and ``clean`` skips it as tracked.
-    _git_ok(cwd, ["reset", "-q", *target])
+    # can't restore what HEAD never had, and ``clean`` skips it as tracked. Clean before restoring:
+    # after a case-only rename both names are one file on a case-insensitive disk.
+    _git_ok(cwd, [literal, "reset", "-q", "--", *paths])
+    _git_ok(cwd, [literal, "clean", "-fd", "--", paths[0]])
     for path in paths:
         if _head_has(cwd, ["--", path]):
-            _git_ok(cwd, ["checkout", "HEAD", "--", path])
-    _git_ok(cwd, ["clean", "-fd", *target])
+            _git_ok(cwd, [literal, "checkout", "HEAD", "--", path])
     return {"ok": True}
 
 

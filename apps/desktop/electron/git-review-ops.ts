@@ -611,29 +611,32 @@ async function reviewRevert(repoPath, filePath, gitBin) {
       const old = fields[i + 1]
 
       if (fields[i + 2] === filePath) {
-        const recreated = await fs.lstat(path.join(root, old)).then(
-          () => true,
-          () => false
-        )
+        // On a case-insensitive disk `Foo.txt` finds the renamed `foo.txt` itself.
+        const stat = file => fs.lstat(path.join(root, file), { bigint: true }).catch(() => null)
+        const [found, renamed] = [await stat(old), await stat(filePath)]
 
-        if (!recreated) {
+        if (!found || (renamed && found.ino === renamed.ino && found.dev === renamed.dev)) {
           paths.push(old)
         }
       }
     }
   }
 
+  // Literal: a row named `[id].tsx` must never also discard `i.tsx`.
+  const literal = '--literal-pathspecs'
+
   // Unstage first: a *staged* new file is invisible to both commands below.
   // `checkout HEAD` can't restore what HEAD never had, and `clean` skips it as tracked.
-  await git.raw(['reset', '-q', '--', ...paths])
+  // Clean before restoring: after a case-only rename both names are one file on a
+  // case-insensitive disk.
+  await git.raw([literal, 'reset', '-q', '--', ...paths])
+  await git.raw([literal, 'clean', '-fd', '--', paths[0]])
 
   for (const file of paths) {
     if (await headHas(git, ['--', file])) {
-      await git.raw(['checkout', 'HEAD', '--', file])
+      await git.raw([literal, 'checkout', 'HEAD', '--', file])
     }
   }
-
-  await git.raw(['clean', '-fd', '--', ...paths])
 
   return { ok: true }
 }

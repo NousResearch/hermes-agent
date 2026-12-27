@@ -1,6 +1,7 @@
 """Discard in the review pane really discards rows that are already staged."""
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -54,6 +55,23 @@ def test_discard_never_touches_another_row(repo: Path) -> None:
     web_git.review_revert(str(repo / "sub"), "README.md")
     assert not (repo / "README.md").exists()
     assert (repo / "sub" / "README.md").exists()
+
+
+def test_discard_undoes_a_case_only_rename_on_a_case_insensitive_disk(repo: Path, monkeypatch) -> None:
+    _git(repo, "mv", "old.txt", "OLD.txt")
+    real = os.lstat
+    monkeypatch.setattr(web_git.os, "lstat", lambda path, **kw: real(str(path).replace("old.txt", "OLD.txt"), **kw))
+    web_git.review_revert(str(repo), "OLD.txt")
+    assert _git(repo, "status", "--porcelain") == " M other.txt\n"
+    assert (repo / "old.txt").exists()
+
+
+def test_discard_reads_bracketed_names_literally(repo: Path) -> None:
+    for name in ("[id].txt", "i.txt"):
+        (repo / name).write_text("draft\n", encoding="utf-8")
+    web_git.review_revert(str(repo), "[id].txt")
+    assert not (repo / "[id].txt").exists()
+    assert (repo / "i.txt").exists()
 
 
 def test_discard_that_git_refuses_is_not_reported_as_done(repo: Path) -> None:

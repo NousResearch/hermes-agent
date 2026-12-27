@@ -137,11 +137,17 @@ def test_last_manifest_owner_releases_only_unshared_originals(home, retry):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("original", encoding="utf-8")
     block = archive_list_for_summary(refs, [])
-    assert shared not in block
+    linked = sorted(refs)[1]
+    assert shared not in block and linked not in block
+    spill = home / "cache/spillover/full.txt"
+    spill.parent.mkdir(parents=True, exist_ok=True)
+    spill.write_text("full result", encoding="utf-8")
+    preview = f"<persisted-output>\n{spill.as_posix()}\n</persisted-output>"
+    (home / linked).write_text(preview, encoding="utf-8")
     manifest = home / _MANIFEST_RE.search(block).group(0)
     payload = manifest.read_bytes()
     with open_persistence(profile_scope(home=home), eager=True) as db:
-        for sid, text in (("source", archive_list_for_summary(refs, [], cap=False)),
+        for sid, text in (("source", preview + archive_list_for_summary(refs, [], cap=False)),
                           ("branch", block), ("other", shared)):
             seed_session(db, sid, "cli")
             seed_messages(db, sid, {"role": "user", "content": text})
@@ -151,6 +157,7 @@ def test_last_manifest_owner_releases_only_unshared_originals(home, retry):
             collect_retired_media(db, home)
 
         delete("source")
+        assert spill.is_file()
         assert all((home / ref).is_file() for ref in refs)
         if retry:
             manifest.write_bytes(payload[:-1])
@@ -161,6 +168,7 @@ def test_last_manifest_owner_releases_only_unshared_originals(home, retry):
             manifest.write_bytes(payload)
             collect_retired_media(db, home)
         assert not manifest.exists()
+        assert not spill.exists()
         assert {ref for ref in refs if (home / ref).exists()} == {shared}
         delete("other")
         assert not (home / shared).exists()

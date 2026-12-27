@@ -50,17 +50,19 @@ just because the last step failed.
 
 ### When the page changed after the screenshot
 
-If another tab or page is showing by the time the first input would be sent,
-Hermes sends nothing and asks for a new capture. On a local Linux X11 screen
-with `busctl` (part of systemd), it recognizes the loaded page itself in Chrome
-and Chromium, so two tabs with the same title are told apart, for single inputs
-and sequences. Elsewhere only `run_steps` and programs are checked, by window
-title. The check runs once per capture: pages the agent opens itself do not stop
-it, and a page that rewrites its own contents is not noticed. A key press or
-click by someone else in that window while the screenshot is taken makes Hermes
-take it again once; if they keep going, input is refused until a capture without
-one. Where the page itself cannot be recognized, a live program starts with
-`shot()`, not with another kind of capture.
+When Hermes detects a different page before the first input, it sends nothing
+and asks for a new capture. On local Linux X11 with `busctl` and a working
+accessibility bus, Hermes can distinguish same-title Chrome and Chromium pages
+for single inputs and sequences. A key press or click in the browser during
+capture triggers one retake. Continued input can block the action until a quiet
+capture. Switching away and back without a key or click can go unnoticed.
+
+Without page identity, only `run_steps` and programs check the window title.
+That fallback misses same-title changes and needs a readable window list.
+Start a live program with `shot()` when the page cannot be identified.
+The check runs once per capture, not after every step. It cannot detect edits
+within a page, a frame loading, or changes after the check. Recapture before
+acting if the page may have changed.
 
 ### Desktop notebook
 

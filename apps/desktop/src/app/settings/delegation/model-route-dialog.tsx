@@ -22,6 +22,7 @@ import { offeredEfforts } from '@/lib/reasoning-effort'
 import { displayProviders, useOwnerCatalog } from '../delegation-model-provider-field'
 import { ModelSelect } from '../model-select'
 
+import { RouteFallbacks } from './route-fallbacks'
 import {
   draftFromRoute,
   emptyRouteDraft,
@@ -266,6 +267,13 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
               onChange: on => setDraft(current => ({ ...current, daybreak: on }))
             }}
             onChooseModel={chooseModel}
+          />
+
+          <RouteFallbacks
+            error={submitted && errors.fallbacks ? r.errors[errors.fallbacks] : null}
+            onChange={patch => setDraft(current => ({ ...current, ...patch }))}
+            scope={scope}
+            value={draft.fallbacks ?? route?.fallback_providers}
           />
 
           <DialogFooter>

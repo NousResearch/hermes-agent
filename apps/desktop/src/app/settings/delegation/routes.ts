@@ -13,9 +13,13 @@ export interface ModelRouteDraft {
   service_tier: string
   /** OpenAI Daybreak for this route only (advanced-delegation's `daybreak: true`); false is not stored. */
   daybreak: boolean
+  /** The route's own `fallback_providers`, set only once the user edits them. */
+  fallbacks?: Record<string, unknown>[]
+  /** An edited fallback row has only one of provider and model. */
+  fallbacksIncomplete?: boolean
 }
 
-export type RouteField = Exclude<keyof ModelRouteDraft, 'daybreak'>
+export type RouteField = Exclude<keyof ModelRouteDraft, 'daybreak' | 'fallbacks' | 'fallbacksIncomplete'>
 type TextField = RouteField
 export type RouteError = 'duplicate' | 'required' | 'spaces'
 
@@ -82,8 +86,8 @@ export function validateRouteDraft(
   draft: ModelRouteDraft,
   taken: readonly string[],
   hasBaseUrl = false
-): Partial<Record<RouteField, RouteError>> {
-  const errors: Partial<Record<RouteField, RouteError>> = {}
+): Partial<Record<RouteField | 'fallbacks', RouteError>> {
+  const errors: Partial<Record<RouteField | 'fallbacks', RouteError>> = {}
   const name = draft.name.trim()
 
   if (!name) {
@@ -102,6 +106,10 @@ export function validateRouteDraft(
 
   if (!draft.provider.trim() && !hasBaseUrl) {
     errors.provider = 'required'
+  }
+
+  if (draft.fallbacksIncomplete) {
+    errors.fallbacks = 'required'
   }
 
   return errors
@@ -135,6 +143,13 @@ export function routeFromDraft(draft: ModelRouteDraft, previous?: DelegationMode
     next.daybreak = true
   } else {
     delete next.daybreak
+  }
+
+  // Unedited, the stored value is already in `next`. Emptying a chain writes `[]`; emptying nothing changes nothing.
+  const stored = previous?.fallback_providers
+
+  if (draft.fallbacks && (draft.fallbacks.length > 0 || (stored?.length ?? 0) > 0)) {
+    next.fallback_providers = draft.fallbacks
   }
 
   return next as DelegationModelRoute

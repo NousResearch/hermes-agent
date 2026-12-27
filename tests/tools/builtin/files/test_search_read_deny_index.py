@@ -1,4 +1,4 @@
-"""search_files resolves the credential read denylist once per search, not once per result path.
+"""search_files resolves the credential read denylist once per list of results, not once per result path.
 
 Regression for #159084: the result filter rebuilt the denylist (a ``resolve()`` per profile
 home and store name) for every result path, so a search slowed down with the number of profiles.
@@ -12,7 +12,10 @@ from pathlib import Path
 import pytest
 
 import agent.file_safety as fs
+from agent.read_deny_index import read_block_error, read_deny_index
 from tools.builtin.files.models import SearchResult
+from tools.builtin.files.operations import ShellFileOperations
+from tools.builtin.files.result_paths import ResultPaths
 from tools.builtin.files.tool import _filter_read_blocked_search_results, search_tool
 
 DENIED = (
@@ -58,11 +61,11 @@ def test_index_gives_the_same_verdict_as_a_fresh_denylist(profile_homes, tmp_pat
     paths = [_touch(home / rel) for home in (root, active, sibling) for rel in DENIED if rel != "mcp-tokens"]
     paths += [str(active / "mcp-tokens"), _touch(tmp_path / "project" / ".env"), "/proc/self/environ",
               _touch(tmp_path / "project" / "main.py"), _touch(sibling / "notes.md"), str(tmp_path / "missing.txt")]
-    index = fs.read_deny_index()
+    index = read_deny_index()
     for path in paths:
-        assert fs.get_read_block_error(path, index=index) == fs.get_read_block_error(path), path
-    assert fs.get_read_block_error(paths[0], index=index)
-    assert fs.get_read_block_error(str(tmp_path / "project" / "main.py"), index=index) is None
+        assert read_block_error(path, index) == fs.get_read_block_error(path), path
+    assert read_block_error(paths[0], index)
+    assert read_block_error(str(tmp_path / "project" / "main.py"), index) is None
 
 
 def test_filter_drops_credential_hits_from_every_result_shape(profile_homes, tmp_path):
@@ -70,7 +73,7 @@ def test_filter_drops_credential_hits_from_every_result_shape(profile_homes, tmp
     kept = _touch(tmp_path / "project" / "main.py")
     denied = [_touch(home / rel) for home in (root, active, sibling) for rel in ("auth.json", ".env", "vault/vault.key")]
     result = SearchResult(files=[kept, *denied], counts={kept: 2, **dict.fromkeys(denied, 1)})
-    assert _filter_read_blocked_search_results(result, "deny-index", fs.read_deny_index()) == 2 * len(denied)
+    assert _filter_read_blocked_search_results(result, ResultPaths("deny-index")) == 2 * len(denied)
     assert result.files == [kept]
     assert result.counts == {kept: 2}
 
@@ -81,8 +84,8 @@ def test_filter_drops_credential_hits_from_every_result_shape(profile_homes, tmp
     {"target": "content", "pattern": "needle", "output_mode": "count"},
     {"target": "content", "pattern": "needle", "output_mode": "files_only"},
 ])
-def test_denylist_is_built_once_however_many_files_match(profile_homes, tmp_path, monkeypatch, query):
-    """The result filter and the completeness note's hidden-file check share one denylist."""
+def test_denylist_builds_do_not_grow_with_the_matches(profile_homes, tmp_path, monkeypatch, query):
+    """One for the search root, one for the rows, one for the completeness note's hidden files."""
     builds = _count_calls(monkeypatch, "_credential_store_dirs")
     per_size = []
     for size in (2, 40):
@@ -98,7 +101,7 @@ def test_denylist_is_built_once_however_many_files_match(profile_homes, tmp_path
         if query["target"] == "content":
             assert f"{size} more file(s) match there" in out["complete"], out
         per_size.append(builds[0])
-    assert per_size[0] == per_size[1] == 1
+    assert per_size[0] == per_size[1] <= 3
 
 
 def test_profile_created_between_searches_is_denied_in_the_next(profile_homes):
@@ -114,3 +117,20 @@ def test_profile_created_between_searches_is_denied_in_the_next(profile_homes):
     _touch(late / "auth.json")
     _touch(late / "notes.json")
     assert search() == sorted([str(sibling / "notes.json"), str(late / "notes.json")])
+
+
+def test_a_credential_link_made_while_the_search_runs_is_refused(profile_homes, tmp_path, monkeypatch):
+    """The rows are judged by the disk as it is once the search has returned, not as it was before."""
+    _root, active, _sibling = profile_homes
+    secret = _touch(tmp_path / "project" / "innocent.json")
+    search = ShellFileOperations.search
+
+    def search_then_link(self, *args, **kwargs):
+        result = search(self, *args, **kwargs)
+        (active / "auth.json").symlink_to(secret)
+        return result
+
+    monkeypatch.setattr(ShellFileOperations, "search", search_then_link)
+    out = json.loads(search_tool(pattern="*.json", target="files", path=str(tmp_path / "project"), task_id="deny-race"))
+    assert "1 result(s) omitted" in out["_omitted"], out
+    assert not out.get("files")

@@ -5,6 +5,7 @@ import sqlite3
 import sys
 import threading
 import time
+from typing import Optional
 
 logger = logging.getLogger("hermes_state")
 
@@ -27,6 +28,82 @@ class WriterMutexTimeout(sqlite3.OperationalError):
         super().__init__(message)
         self.sqlite_errorcode = sqlite3.SQLITE_BUSY
         self.sqlite_errorname = "SQLITE_BUSY"
+
+
+class FairFifoLock:
+    """Non-reentrant lock that hands ownership to waiters in arrival order.
+
+    ``threading.Lock`` wakes an arbitrary waiter and lets a newly arriving thread take the lock
+    before the woken one runs. A stream of short writers can therefore keep a transcript write or
+    a deadline-bound lease renewal waiting without any single holder being slow. Tickets bound
+    that wait by the work queued ahead of it. A timed-out waiter cancels its ticket, and release
+    skips cancelled tickets, so ownership is never handed to a thread that already left.
+    """
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition(threading.Lock())
+        self._next_ticket = 0
+        self._now_serving = 0
+        self._owner: Optional[int] = None
+        self._cancelled: set[int] = set()
+
+    def _discard_cancelled(self) -> None:
+        while self._now_serving in self._cancelled:
+            self._cancelled.remove(self._now_serving)
+            self._now_serving += 1
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if not blocking and timeout != -1:
+            raise ValueError("can't specify a timeout for a non-blocking call")
+        me = threading.get_ident()
+        with self._cond:
+            # Like threading.Lock, an owner re-acquiring itself never succeeds. Non-blocking calls
+            # return at once; a timed call still queues so that it waits out its timeout (and, if
+            # another thread releases the lock, gets its turn) instead of raising.
+            if self._owner == me and not blocking:
+                return False
+            if not blocking or timeout == 0:
+                if self._owner is None and self._next_ticket == self._now_serving:
+                    self._now_serving = self._next_ticket
+                    self._next_ticket += 1
+                    self._owner = me
+                    return True
+                return False
+            ticket = self._next_ticket
+            self._next_ticket += 1
+            deadline = None if timeout is None or timeout < 0 else time.monotonic() + timeout
+            while self._now_serving != ticket or self._owner is not None:
+                if deadline is None:
+                    self._cond.wait()
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._cancelled.add(ticket)
+                    self._discard_cancelled()
+                    return False
+                self._cond.wait(remaining)
+            self._owner = me
+            return True
+
+    def release(self) -> None:
+        with self._cond:
+            if self._owner is None:
+                raise RuntimeError("release unlocked lock")
+            self._owner = None
+            self._now_serving += 1
+            self._discard_cancelled()
+            self._cond.notify_all()
+
+    def locked(self) -> bool:
+        with self._cond:
+            return self._owner is not None
+
+    def __enter__(self) -> bool:
+        self.acquire()
+        return True
+
+    def __exit__(self, *exc_info) -> None:
+        self.release()
 
 
 _WRAPPER_NAMES = frozenset({"_write_sql", "_write_rowcount"})

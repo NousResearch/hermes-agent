@@ -34,9 +34,10 @@ function renderForm(host: RemoteSetupHost, acceptsSessionToken: boolean) {
 
   const probeConnectionConfig = vi.fn().mockResolvedValue(probe)
   const testConnectionConfig = vi.fn().mockResolvedValue({ baseUrl: URL, ok: true, version: null })
+  const oauthLoginConnectionConfig = vi.fn().mockResolvedValue({ connected: true })
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
-    value: { probeConnectionConfig, testConnectionConfig }
+    value: { oauthLoginConnectionConfig, probeConnectionConfig, testConnectionConfig }
   })
   render(<Form host={host} />)
 
@@ -80,9 +81,29 @@ it.each<RemoteSetupHost>(['first-run', 'settings'])(
     fireEvent.click(screen.getByRole('button', { name: USE_SIGN_IN }))
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy()
     expect(setup.payload.remoteToken).toBeUndefined()
-    expect(setup.canCommit).toBe(false)
+    expect(setup.success).toBeNull()
+
+    // First run needs a new test of the same token; Settings never required one.
+    fireEvent.click(screen.getByRole('button', { name: USE_TOKEN }))
+    expect(setup.payload.remoteToken).toBe('secret')
+    expect(setup.canCommit).toBe(host === 'settings')
   }
 )
+
+it('a signed-in user can still switch to a token, and back without signing in again', async () => {
+  renderForm('first-run', true)
+  act(() => setup.setUrl(URL))
+  await settle()
+  await act(() => setup.signIn())
+  expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: USE_TOKEN }))
+  expect(screen.getByLabelText('Session token')).toBeTruthy()
+  expect(setup.canTest).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: USE_SIGN_IN }))
+  expect(setup.credentials.oauthConnected).toBe(true)
+  expect(setup.canTest).toBe(true)
+})
 
 it('a gateway without a session token offers only its sign-in', async () => {
   renderForm('first-run', false)

@@ -77,13 +77,14 @@ function GatewayUrlField({
 function AuthModeSwitch({
   setup,
   disabled,
+  urlDisabled,
   urlOnly
-}: Pick<RemoteSetupFieldsProps, 'setup' | 'disabled' | 'urlOnly'>): ReactElement | null {
+}: Pick<RemoteSetupFieldsProps, 'setup' | 'disabled' | 'urlDisabled' | 'urlOnly'>): ReactElement | null {
   const g = useI18n().t.settings.gateway
-  const { authMode, oauthConnected } = setup.credentials
-  const usingToken = authMode === 'token'
+  const usingToken = setup.credentials.authMode === 'token'
 
-  if (urlOnly || !setup.offersBoth || (!usingToken && oauthConnected)) {
+  // An env-owned remote takes its token from the environment, so one typed here would go unused.
+  if (urlOnly || urlDisabled || !setup.offersBoth) {
     return null
   }
 
@@ -206,7 +207,7 @@ export function RemoteSetupFields({
           />
         </Field>
       ) : null}
-      <AuthModeSwitch disabled={disabled} setup={setup} urlOnly={urlOnly} />
+      <AuthModeSwitch disabled={disabled} setup={setup} urlDisabled={urlDisabled} urlOnly={urlOnly} />
       {setup.error ? <div className="text-sm text-destructive">{setup.error}</div> : null}
       {setup.success ? <div className="text-sm text-primary">{setup.success}</div> : null}
     </div>

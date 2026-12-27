@@ -124,10 +124,12 @@ tell("answered" if number == signal.SIGUSR1 else "closed without an answer")
 # `hermes desktop --source --skip-build` on a prepared tree, minus the host probes before the launch.
 _HERMES_DESKTOP = """
 import argparse
+import signal
 import sys
 from pathlib import Path
 from hermes_cli import main, main_desktop
 
+signal.signal(signal.SIGINT, signal.default_int_handler)  # A test run in a script's background ignores it.
 main.PROJECT_ROOT = Path(sys.argv[1])
 main_desktop._desktop_launch_env = lambda args: ({}, [])
 main_desktop._register_linux_desktop_entry = lambda **kw: None
@@ -154,7 +156,7 @@ def hermes_desktop(tmp_path, request):
     pipe_reader, pipe = os.pipe()
     with output.open("wb") as stream:
         process = subprocess.Popen(
-            [sys.executable, "-u", "-X", "utf8", "-c", _HERMES_DESKTOP, str(tmp_path / "hermes-agent")],
+            [sys.executable, "-X", "utf8", "-c", _HERMES_DESKTOP, str(tmp_path / "hermes-agent")],
             stdout=pipe if getattr(request, "param", "") == "piped" else stream, stderr=stream, start_new_session=True,
         )
     os.close(pipe)
@@ -203,10 +205,12 @@ def test_a_second_ctrl_c_closes_the_app_without_an_answer(hermes_desktop):
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("hermes_desktop", ["piped"], indirect=True)
 def test_the_launcher_keeps_waiting_when_its_output_pipe_is_gone(hermes_desktop):
-    process, _app_pid, app_log, _output = hermes_desktop
+    process, _app_pid, app_log, output = hermes_desktop
 
     os.kill(process.pid, signal.SIGINT)
     wait_until(lambda: app_log() == ["asked"], what="the launcher passed Ctrl-C on")
     os.killpg(process.pid, signal.SIGINT)  # windows-footgun: ok (POSIX-only test)
 
-    wait_until(lambda: app_log()[-1] == "closed without an answer", what="the second Ctrl-C closed the app")
+    assert process.wait(timeout=30) == 0
+    assert app_log()[-1] == "closed without an answer"
+    assert output() == ""  # No traceback or shutdown error for the lines nobody can read.

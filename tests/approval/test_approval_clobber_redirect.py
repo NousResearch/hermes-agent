@@ -13,6 +13,12 @@ from approval.detection.patterns import detect_dangerous_command, detect_hardlin
     "cat f >\\\n| /dev/sda",
     "bash -c 'cat f >| /dev/sda'",
     'echo "$(cat f >| /dev/sda)"',
+    # A quote in a heredoc body does not quote the commands after it.
+    "cat > n.md <<EOF\ndon't\nEOF\necho k >| ~/.ssh/authorized_keys",
+    "cat > n.md <<EOF\ndon't\nEOF\ncat f >| /dev/sda",
+    "cat > n.md <<'EOF' && echo ok\nit's\nEOF\necho k >| ~/.bashrc",
+    "git commit -m \"$(cat <<'EOF'\n5\" it's\nEOF\n)\"\necho k >| ~/.bashrc",
+    "x=$(cat <<'EOF'\nit's\nEOF\ncat f >| /dev/sda)",
 ])
 def test_clobber_redirect_gets_the_plain_redirect_verdict(command):
     plain = command.replace("\\\n", "").replace(">|", ">")
@@ -27,6 +33,7 @@ def test_clobber_redirect_gets_the_plain_redirect_verdict(command):
     "echo '>| /dev/sda'",
     "ls # >| /dev/sda",
     "cat > n.md <<'EOF'\nuse >| /dev/sda\nEOF",
+    "cat > n.md <<'EOF' && echo ok\ndon't use >| /dev/sda\nEOF",
     "bash -c \"echo '>| /dev/sda'\"",
 ])
 def test_clobber_characters_as_text_are_not_a_write(command):

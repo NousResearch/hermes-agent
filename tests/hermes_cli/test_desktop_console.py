@@ -103,22 +103,22 @@ def test_source_launch_keeps_interactive_streams():
 _APP = """#!{python}
 import os
 import signal
-import sys
 
 def tell(line):
     with open({log!r}, "a", encoding="utf-8") as log:
         log.write(line + "\\n")
 
-def close(line):
-    tell(line)
-    sys.exit(0)
-
-signal.signal(signal.SIGINT, lambda *_: tell("asked"))
-signal.signal(signal.SIGTERM, lambda *_: close("closed without an answer"))
-signal.signal(signal.SIGUSR1, lambda *_: close("answered"))
+# Read signals in order from a pipe. Handlers can interrupt each other, signal.pause() can sleep through a signal, and
+# macOS sigwait() returns garbage when two arrive together.
+received, wakeup = os.pipe()
+os.set_blocking(wakeup, False)
+signal.set_wakeup_fd(wakeup)
+for number in (signal.SIGINT, signal.SIGTERM, signal.SIGUSR1):
+    signal.signal(number, lambda *_: None)
 tell(str(os.getpid()))
-while True:
-    signal.pause()
+while (number := os.read(received, 1)[0]) == signal.SIGINT:
+    tell("asked")
+tell("answered" if number == signal.SIGUSR1 else "closed without an answer")
 """
 
 # `hermes desktop --source --skip-build` on a prepared tree, minus the host probes before the launch.
@@ -164,7 +164,7 @@ def hermes_desktop(tmp_path, request):
         yield (process, app_pid, lambda: log.read_text(encoding="utf-8").splitlines()[1:],
                lambda: output.read_text(encoding="utf-8"))
     finally:
-        with contextlib.suppress(ProcessLookupError):
+        with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: EPERM once the whole group has exited.
             os.killpg(process.pid, signal.SIGKILL)  # windows-footgun: ok (POSIX-only fixture)
         process.wait(timeout=30)
 

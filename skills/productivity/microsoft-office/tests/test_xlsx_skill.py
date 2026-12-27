@@ -208,6 +208,19 @@ def test_csv_roundtrip_nonascii(tmp_path):
     assert latin.read_bytes().startswith(b"\xef\xbb\xbf")
 
 
+@pytest.mark.parametrize("flags", [(), ("--no-infer",)])
+def test_csv_cells_starting_with_equals_stay_text(tmp_path, flags):
+    src = tmp_path / "in.csv"
+    src.write_text('=total,b\n=1+1,"=HYPERLINK(""http://x.invalid"",""y"")"\n',
+                   encoding="utf-8")
+    xlsx = tmp_path / "out.xlsx"
+    run("csv_to_xlsx.py", src, xlsx, *flags)
+    ws = load_workbook(xlsx).active
+    for ref, text in (("A1", "=total"), ("A2", "=1+1"),
+                      ("B2", '=HYPERLINK("http://x.invalid","y")')):
+        assert (ws[ref].data_type, ws[ref].value) == ("s", text)
+
+
 def test_edit_existing(workbook, tmp_path):
     edited = tmp_path / "edited.xlsx"
     proc = run("xlsx_edit.py", workbook, "--sheet", "Notes",

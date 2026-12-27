@@ -184,6 +184,31 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
     expect(images()).toEqual({ 'Hermes-previous.AppImage': 'works', 'Hermes.AppImage': 'new' })
   })
 
+  it('is the installed one also when a copy that never connected updates itself while an even older one is still kept', () => {
+    connects(path.basename(put('Hermes.AppImage', 'older')))
+    connects(path.basename(put('H-0.25.0.AppImage', 'works')))
+    upgradeFromDownload('works', at('H-0.25.0.AppImage'), at('Hermes.AppImage'))
+    starts(path.basename(put('H-0.26.0.AppImage', 'never connected')))
+    updateInApp('new', at('H-0.26.0.AppImage'), at('H-0.27.0.AppImage'))
+    upgradeFromDownload('new', at('H-0.27.0.AppImage'), at('Hermes.AppImage'))
+
+    starts('Hermes.AppImage')
+    expect(read(previousAppImage()!)).toBe('works')
+    connects('Hermes.AppImage')
+    expect(images()).toEqual({ 'Hermes.AppImage': 'new' })
+  })
+
+  it('is not dropped for one set aside earlier when neither build could be identified', () => {
+    const replace = (running: string, old: string) =>
+      replaceAppImage({ userDataDir: dir, build: null, running }, old, keep => defaultReplaceAppImageFile(running, old, keep))
+
+    connects(path.basename(put('Hermes.AppImage', 'works')))
+    replace(put('H-0.25.0.AppImage', 'broken'), at('Hermes.AppImage'))
+    replace(put('H-0.26.0.AppImage', 'next'), put('Side.AppImage', 'unknown'))
+
+    expect(Object.values(images())).toContain('unknown')
+  })
+
   it('is not a copy that never connected, even when nothing else was known to work', () => {
     put('Hermes.AppImage', 'from before the record')
     starts(path.basename(put('H-0.25.0.AppImage', 'never connected')))

@@ -374,9 +374,10 @@ def test_a_pdf_judged_a_scan_returns_its_text_layer_under_a_warning(tmp_path, mo
     mod, calls = _scanned_pdf_converter()
     mod.to_markdown_bytes = lambda data: mod.to_markdown("bytes")
     with patch.object(read_extract, "_anydoc", return_value=mod):
-        for texts, missing in (([page, page], ""), ([page, ""], "Pages 2 have no text and are MISSING")):
+        for texts, missing in (([page, "合同封面"], "$TMPDIR/page"), ([page, ""], "Pages 2 have no text and are MISSING")):
             with patch.object(read_extract, "_pdf_page_texts", return_value=texts):
                 out = extract(pdf)
             assert out.startswith("[NEEDS OCR: pages 2, 3 of this PDF look like scans") and missing in out
+            assert ("MISSING" in out) == (not texts[1])
             assert out.endswith("\f".join(texts).rstrip("\n") + "\n") and "contract.pdf" in out
     assert calls == [{}] * 2

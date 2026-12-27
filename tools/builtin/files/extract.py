@@ -213,9 +213,8 @@ def _ocr_scanned_pdf(mod: Any, path: str, exc: BaseException, display_path: Opti
     # embedded, some producers' encodings), which pdftotext reads. A bad earlier OCR pass looks the same from
     # here, so the text never comes back without the note.
     page_texts = _pdf_page_texts(path) or []
-    readable = [len(page.strip()) >= PDF_EMPTY_PAGE_CHARS for page in page_texts]
-    if any(readable):
-        empty = [i + 1 for i, has_text in enumerate(readable) if not has_text]
+    if any(page.strip() for page in page_texts):  # no length floor: a Chinese title page is a few characters
+        empty = [i + 1 for i, page in enumerate(page_texts) if not page.strip()]
         return _needs_ocr_warning(shown_path, pages, hosted_error, layer_gaps=empty) + "\f".join(page_texts).rstrip("\n") + "\n"
     return _needs_ocr_warning(shown_path, pages, hosted_error)  # whole doc is scans: the warning IS it
 

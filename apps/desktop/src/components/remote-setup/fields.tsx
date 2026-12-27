@@ -73,6 +73,33 @@ function GatewayUrlField({
   )
 }
 
+/** The other way in, on a gateway that takes both a sign-in and a session token. */
+function AuthModeSwitch({
+  setup,
+  disabled,
+  urlOnly
+}: Pick<RemoteSetupFieldsProps, 'setup' | 'disabled' | 'urlOnly'>): ReactElement | null {
+  const g = useI18n().t.settings.gateway
+  const { authMode, oauthConnected } = setup.credentials
+  const usingToken = authMode === 'token'
+
+  if (urlOnly || !setup.offersBoth || (!usingToken && oauthConnected)) {
+    return null
+  }
+
+  return (
+    <Button
+      className="justify-self-start"
+      disabled={disabled}
+      onClick={() => setup.chooseAuthMode(usingToken ? 'oauth' : 'token')}
+      size="inline"
+      variant="text"
+    >
+      {usingToken ? g.signInInstead : g.useTokenInstead}
+    </Button>
+  )
+}
+
 export function RemoteSetupFields({
   setup,
   disabled = false,
@@ -179,6 +206,7 @@ export function RemoteSetupFields({
           />
         </Field>
       ) : null}
+      <AuthModeSwitch disabled={disabled} setup={setup} urlOnly={urlOnly} />
       {setup.error ? <div className="text-sm text-destructive">{setup.error}</div> : null}
       {setup.success ? <div className="text-sm text-primary">{setup.success}</div> : null}
     </div>

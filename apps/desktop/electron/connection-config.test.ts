@@ -1277,7 +1277,10 @@ test('authModeFromStatus: interactive flows and legacy bodies stay oauth', () =>
   // Older gateways did not advertise flows; keep the strict mapping.
   assert.equal(authModeFromStatus({ auth_required: true, auth_providers: ['nous'] }), 'oauth')
   // Malformed (non-array) flows also keep the strict mapping.
-  assert.equal(authModeFromStatus({ auth_required: true, auth_flows: 'native_pkce' }), 'oauth')
+  assert.equal(
+    authModeFromStatus({ auth_required: true, auth_flows: 'cookie', auth_providers: ['session-token'] }),
+    'oauth'
+  )
 })
 
 // --- resolveAuthMode ---

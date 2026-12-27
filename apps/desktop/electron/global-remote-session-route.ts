@@ -132,6 +132,7 @@ export async function probeRemoteAuthMode(rawUrl: string, fetchPublicJson: Fetch
       baseUrl,
       reachable: false,
       authMode: 'unknown',
+      acceptsSessionToken: false,
       providers: [],
       version: null,
       error: error instanceof Error ? error.message : String(error)
@@ -171,6 +172,8 @@ export async function probeRemoteAuthMode(rawUrl: string, fetchPublicJson: Fetch
     baseUrl,
     reachable: true,
     authMode,
+    // A gate can take a sign-in and the provisioned token; the form then offers both.
+    acceptsSessionToken: authMode === 'token' || Boolean(status?.auth_providers?.includes?.('session-token')),
     providers,
     version: status?.version || null,
     error: null

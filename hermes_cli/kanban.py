@@ -19,6 +19,7 @@ from typing import Optional
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_graph as kbg
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_swarm as ks
@@ -1042,7 +1043,7 @@ def _cmd_unblock(args: argparse.Namespace) -> int:
             author,
             "UNBLOCK",
             lambda tid: (
-                kb.recover_escalated_triage_task(conn, tid)
+                kbg.recover_escalated_triage_task(conn, tid)
                 if recover
                 else kb.unblock_task(conn, tid)
             ),

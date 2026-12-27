@@ -23,7 +23,12 @@ from dataclasses import dataclass
 from typing import Optional
 
 from hermes_cli import kanban_db as kb
-from hermes_cli.kanban_db_graph import decompose_triage_task
+from hermes_cli.kanban_db_graph import (
+    BLOCK_LOOP_ESCALATED_SQL,
+    decompose_triage_task,
+    is_block_loop_escalated,
+    recover_escalated_triage_task,
+)
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import profiles as profiles_mod
 from hermes_cli.kanban_specify import (
@@ -321,7 +326,7 @@ def decompose_task(
 
     recover_after = False
     with kbc.connect_closing() as conn:
-        if kb.is_block_loop_escalated(conn, task_id):
+        if is_block_loop_escalated(conn, task_id):
             if author == AUTO_DECOMPOSER_AUTHOR:
                 # Block-loop escalations are waiting on a human decision; the
                 # breaker exists precisely to stop automated unblock<->re-block
@@ -364,7 +369,7 @@ def decompose_task(
     )
     if outcome.ok and recover_after:
         with kbc.connect_closing() as conn:
-            kb.recover_escalated_triage_task(conn, task_id)
+            recover_escalated_triage_task(conn, task_id)
     return outcome
 
 
@@ -378,7 +383,7 @@ def list_triage_ids(*, tenant: Optional[str] = None) -> list[str]:
     """
     query = (
         "SELECT id FROM tasks "
-        "WHERE status = 'triage' AND NOT " + kb._BLOCK_LOOP_ESCALATED_SQL
+        "WHERE status = 'triage' AND NOT " + BLOCK_LOOP_ESCALATED_SQL
     )
     params: list[str] = []
     if tenant is not None:

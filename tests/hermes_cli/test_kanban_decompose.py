@@ -15,6 +15,7 @@ import pytest
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import kanban_db_graph as kbg
 from hermes_cli import kanban_decompose as decomp
 
 
@@ -305,7 +306,7 @@ def test_recover_escalated_triage_restores_decomposability(kanban_home):
         tid = kb.create_task(conn, title="needs capability")
         _escalate_via_block_loop(conn, tid, kind="capability")
         assert tid not in decomp.list_triage_ids()
-        assert kb.recover_escalated_triage_task(conn, tid) is True
+        assert kbg.recover_escalated_triage_task(conn, tid) is True
         task = kb.get_task(conn, tid)
         assert task.block_kind is None
         assert task.block_recurrences == 0
@@ -325,7 +326,7 @@ def test_manual_decompose_of_escalated_triage_recovers_and_proceeds(kanban_home)
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="needs capability")
         _escalate_via_block_loop(conn, tid, kind="capability")
-        assert kb.is_block_loop_escalated(conn, tid) is True
+        assert kbg.is_block_loop_escalated(conn, tid) is True
 
     llm_payload = jsonlib.dumps({
         "fanout": False,
@@ -352,7 +353,7 @@ def test_manual_decompose_of_escalated_triage_recovers_and_proceeds(kanban_home)
         assert task.status == "ready"  # specify + recompute_ready (no parents)
         assert task.title == "Tightened title"
         assert task.block_kind is None
-        assert kb.is_block_loop_escalated(conn, tid) is False
+        assert kbg.is_block_loop_escalated(conn, tid) is False
         events = kb.list_events(conn, tid)
         assert any(e.kind == "triage_escalation_recovered" for e in events)
 
@@ -364,7 +365,7 @@ def test_manual_decompose_failure_keeps_escalation(kanban_home):
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="needs capability")
         _escalate_via_block_loop(conn, tid, kind="capability")
-        assert kb.is_block_loop_escalated(conn, tid) is True
+        assert kbg.is_block_loop_escalated(conn, tid) is True
 
     # Manual decompose fails at the LLM call (API error).
     patches = _patch_list_profiles(["orchestrator", "fallback"])
@@ -389,7 +390,7 @@ def test_manual_decompose_failure_keeps_escalation(kanban_home):
         assert task.status == "triage"
         assert task.title == "needs capability"  # spec must not be rewritten
         # Escalation survives the failed attempt...
-        assert kb.is_block_loop_escalated(conn, tid) is True
+        assert kbg.is_block_loop_escalated(conn, tid) is True
         assert tid not in decomp.list_triage_ids()
         events = kb.list_events(conn, tid)
         assert not any(e.kind == "triage_escalation_recovered" for e in events)
@@ -406,7 +407,7 @@ def test_manual_decompose_fanout_recovers_on_success(kanban_home):
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="needs capability")
         _escalate_via_block_loop(conn, tid, kind="capability")
-        assert kb.is_block_loop_escalated(conn, tid) is True
+        assert kbg.is_block_loop_escalated(conn, tid) is True
 
     llm_payload = jsonlib.dumps({
         "fanout": True,
@@ -434,8 +435,56 @@ def test_manual_decompose_fanout_recovers_on_success(kanban_home):
         assert root.status == "todo"
         assert root.block_kind is None
         assert root.block_recurrences == 0
-        assert kb.is_block_loop_escalated(conn, tid) is False
+        assert kbg.is_block_loop_escalated(conn, tid) is False
         events = kb.list_events(conn, tid)
         assert any(e.kind == "triage_escalation_recovered" for e in events)
+
+
+def test_cross_role_writer_and_reviewer_block_loop_excluded_from_auto_decompose(kanban_home):
+    """#79728: a writer and a reviewer blocking with the same kind still trip
+    block_loop_detected; recovery triage must stay out of auto-decomposition
+    while fresh intake remains eligible and a different-kind block stays blocked."""
+    def _exercise(conn, second_kind):
+        tid = kb.create_task(conn, title=f"synthetic {second_kind}", assignee="writer")
+        w = kb.claim_task(conn, tid)
+        assert w and w.assignee == "writer"
+        assert kb.block_task(
+            conn, tid, kind="capability", reason="preflight unavailable",
+            expected_run_id=w.current_run_id,
+        )
+        assert kb.unblock_task(conn, tid)
+        w = kb.claim_task(conn, tid)
+        assert w and w.assignee == "writer"
+        assert kb.request_review(
+            conn, tid, reviewer="reviewer", summary="Ready for review",
+            expected_run_id=w.current_run_id,
+        )
+        r = kb.claim_review_task(conn, tid)
+        assert r and r.assignee == "reviewer"
+        assert kb.block_task(
+            conn, tid, kind=second_kind, reason="review evidence inaccessible",
+            expected_run_id=r.current_run_id,
+        )
+        return tid
+
+    with kbc.connect() as conn:
+        intake = kb.create_task(conn, title="new idea", triage=True)
+        control = _exercise(conn, "transient")
+        target = _exercise(conn, "capability")
+
+        eligible = decomp.list_triage_ids()
+        assert intake in eligible
+        assert kb.get_task(conn, control).status == "blocked"
+        assert control not in eligible
+
+        target_task = kb.get_task(conn, target)
+        assert target_task.status == "triage"
+        assert any(e.kind == "block_loop_detected" for e in kb.list_events(conn, target))
+        assert target not in eligible
+
+    with patch("agent.auxiliary_client.call_llm") as call_llm:
+        outcome = decomp.decompose_task(target, author="auto-decomposer")
+        assert outcome.ok is False
+        call_llm.assert_not_called()
 
 

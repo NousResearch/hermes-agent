@@ -342,6 +342,8 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                                       f"'{hunk.context_hint}' not found")
                     elif ambiguous:
                         errors.append(f"{op.file_path}: addition-only hunk {ambiguous}")
+                # Later hunks see the added lines, as they will when the patch is applied.
+                simulated = _insert_addition_only(simulated, hunk, replace_lines)[0] or simulated
                 continue
             search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
             new_simulated, count, _strategy, match_error = fuzzy_find_and_replace(

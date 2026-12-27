@@ -98,3 +98,16 @@ def test_end_of_file_marker_beats_the_anchor_for_added_lines(run, tmp_path):
     (tmp_path / "io.py").write_text(_CLASSES)
     assert not run("*** Update File: @D@/io.py\n@@ class Reader:\n+z = 3\n*** End of File").get("error")
     assert (tmp_path / "io.py").read_text() == _CLASSES + "z = 3\n"
+
+
+def test_a_later_hunk_sees_lines_an_earlier_hunk_added(run, tmp_path):
+    """Validation used to skip added lines, so it refused what apply accepts, and passed an anchor the
+    patch itself had made ambiguous, which then failed after other files were already written."""
+    (tmp_path / "a.py").write_text("ANCHOR = 1\n")
+    (tmp_path / "other.py").write_text("x\n")
+    clash = "*** Update File: @D@/other.py\n@@\n-x\n+z\n*** Update File: @D@/a.py\n@@ ANCHOR = 1\n+ANCHOR = 2\n@@ ANCHOR\n+N = 3"
+    assert "no files were modified" in run(clash)["error"]
+    assert (tmp_path / "other.py").read_text() == "x\n"
+
+    assert not run("*** Update File: @D@/a.py\n@@ ANCHOR = 1\n+T = 30\n@@ T = 30\n+R = T").get("error")
+    assert (tmp_path / "a.py").read_text() == "ANCHOR = 1\nT = 30\nR = T\n"

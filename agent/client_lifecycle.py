@@ -121,6 +121,23 @@ def _blank_key(key: Any) -> bool:
     return not (key.strip() if isinstance(key, str) else key)
 
 
+def _normalize_opencode_swap_base(agent: Any, runtime_base: Any) -> Any:
+    """Keep OpenCode Zen/Go ``runtime_base`` aligned with ``agent.api_mode`` during credential swap."""
+    if not isinstance(runtime_base, str):
+        return runtime_base
+    from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
+
+    oc_provider = getattr(agent, "provider", None)
+    if opencode_provider_family(oc_provider) is None:
+        raw_req = getattr(agent, "requested_provider", None)
+        oc_provider = raw_req.strip().lower().removeprefix("custom:") if isinstance(raw_req, str) else None
+    if opencode_provider_family(oc_provider) is None and base_url_host_matches(runtime_base, "opencode.ai"):
+        oc_provider = "opencode-zen-custom"
+    if opencode_provider_family(oc_provider) is None:
+        return runtime_base
+    return normalize_opencode_base_url(oc_provider, getattr(agent, "api_mode", None), runtime_base)
+
+
 def _prepared_pool_key(provider: Any, entry: Any, api_key: str) -> str:
     """The key a rotation installs, prepared as a first pick prepares it (``runtime_provider.choose_pool_key``).
 
@@ -1230,6 +1247,7 @@ class ClientLifecycleMixin:
         if actual_route:
             from hermes_cli.auth import normalize_actual_base_url
             runtime_base = normalize_actual_base_url(runtime_base)
+        runtime_base = _normalize_opencode_swap_base(self, runtime_base)
         stripped_base = runtime_base.rstrip("/") if isinstance(runtime_base, str) else runtime_base
         # Refuse BEFORE any state changes below: a refused swap must leave the agent exactly as it was.
         from hermes_cli.anon_auth import route_can_serve_model

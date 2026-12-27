@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from agent.credential_pool.entries import (
     CUSTOM_POOL_PREFIX,
@@ -191,18 +192,70 @@ def _legacy_custom_pool_matches(
     return False
 
 
+def _is_opencode_pool_provider(entry: Any) -> bool:
+    """Whether ``entry.provider`` belongs to the OpenCode Zen/Go family."""
+    raw_provider = getattr(entry, "provider", None)
+    if not isinstance(raw_provider, str):
+        return False
+    provider_norm = raw_provider.strip().lower().removeprefix(CUSTOM_POOL_PREFIX)
+    if not provider_norm:
+        return False
+    from hermes_cli.models import opencode_provider_family
+
+    return opencode_provider_family(provider_norm) is not None
+
+
+def _strip_trailing_v1_path(normalized_url: str) -> str:
+    """Drop a single trailing ``/v1`` path segment from a normalized route URL.
+
+    Preserves scheme, userinfo, host, port, and query verbatim so endpoint isolation holds
+    for different hosts, ports, schemes, queries, or relay paths (e.g. ``/zen`` vs ``/zen/go``).
+    """
+    if not normalized_url or any(ord(char) <= 0x20 for char in normalized_url):
+        return normalized_url
+    try:
+        parsed = urlsplit(normalized_url)
+        if not parsed.scheme or not parsed.hostname:
+            return normalized_url
+    except (TypeError, ValueError):
+        return normalized_url
+    if not parsed.path.endswith("/v1"):
+        return normalized_url
+    stripped = urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path.removesuffix("/v1"), parsed.query, parsed.fragment)
+    )
+    if normalized_url.endswith("?") and not parsed.query and not parsed.fragment and not stripped.endswith("?"):
+        stripped += "?"
+    return stripped
+
+
 def credential_pool_entry_serves_endpoint(entry: Any, base_url: Any) -> bool:
     """Whether a pooled credential may be bound to a session running at ``base_url``. ``_swap_credential``
     adopts the entry's base_url too, so a same-provider entry for another endpoint (public OpenAI vs. an
     Azure resource) would send the session's requests — and the entry's key — to the wrong host (#68237).
-    Entries or sessions without endpoint metadata (legacy adapters, test doubles) cannot rebind and are accepted."""
+    Entries or sessions without endpoint metadata (legacy adapters, test doubles) cannot rebind and are accepted.
+
+    OpenCode Zen/Go entries store ``/v1`` URLs while ``anthropic_messages`` models strip that trailing
+    ``/v1`` (``normalize_opencode_base_url``); treat those two forms as the same endpoint for OpenCode
+    entries while keeping scheme, host, port, query, and base relay path strict.
+    """
     if not isinstance(base_url, str) or not base_url:
         return True
     entry_url = getattr(entry, "runtime_base_url", None) or getattr(entry, "base_url", None)
     if not isinstance(entry_url, str) or not entry_url:
         return True
     from hermes_cli.route_identity import normalize_route_base_url
-    return normalize_route_base_url(entry_url) == normalize_route_base_url(base_url)
+    norm_entry = normalize_route_base_url(entry_url)
+    norm_base = normalize_route_base_url(base_url)
+    if norm_entry == norm_base:
+        return True
+    from utils import base_url_host_matches
+
+    if base_url_host_matches(entry_url, "opencode.ai"):
+        return _strip_trailing_v1_path(norm_entry) == _strip_trailing_v1_path(norm_base)
+    if _is_opencode_pool_provider(entry):
+        return _strip_trailing_v1_path(norm_entry) == norm_base
+    return False
 
 
 def credential_pool_matches_provider(

@@ -2995,6 +2995,7 @@ export const frOverrides = {
     back: 'Retour',
     searchPlaceholder: 'Rechercher des sessions, vues et actions',
     goTo: 'Aller à',
+    recent: 'Récents',
     goToSession: 'Aller à la session',
     branches: 'Branches',
     projects: 'Projets',

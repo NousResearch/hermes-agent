@@ -1804,6 +1804,7 @@ export const jaOverrides = {
     back: '戻る',
     searchPlaceholder: 'セッション、ビュー、アクションを検索',
     goTo: '移動',
+    recent: '最近使用',
     goToSession: 'セッションへ移動',
     branches: 'ブランチ',
     startInBranch: branch => `${branch} で新しい会話`,

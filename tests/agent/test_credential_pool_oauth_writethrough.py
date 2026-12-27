@@ -16,6 +16,7 @@ real on-disk auth stores (profile + root under ``tmp_path``) rather than
 mocking the save boundary, so they exercise the actual atomic write path.
 """
 
+from dataclasses import replace
 import json
 import threading
 import time
@@ -359,3 +360,177 @@ def test_manual_hermes_pkce_refresh_does_not_create_duplicate_singleton(
     assert len(matching) == 1
     assert matching[0].source == "manual:hermes_pkce"
     assert matching[0].refresh_token == "manual-rt-1"
+
+
+_STALE_CODEX_ERROR = {
+    "provider": "openai-codex",
+    "code": "refresh_token_reused",
+    "message": "Your refresh token has already been used to generate a new access token.",
+    "reason": "credential_pool_refresh_failure",
+    "relogin_required": True,
+    "at": "2026-12-20T00:00:00+00:00",
+}
+
+
+def test_codex_commit_rotation_clears_stale_last_auth_error_on_disk(
+    tmp_path, monkeypatch
+):
+    """A confirmed Codex pool rotation sync-back retires a superseded last_auth_error (#176874)."""
+    from hermes_cli.provider_auth_health import evaluate_provider_auth_health
+
+    hermes_home = tmp_path / "hermes"
+    auth_path = hermes_home / "auth.json"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+    old = PooledCredential(
+        provider="openai-codex",
+        id="codex-1",
+        label="primary",
+        auth_type=AUTH_TYPE_OAUTH,
+        priority=0,
+        source="device_code",
+        access_token="dummy-a0",
+        refresh_token="dummy-r0",
+        last_refresh="2026-12-20T01:00:00+00:00",
+    )
+    _write_store(
+        auth_path,
+        {
+            "version": 1,
+            "active_provider": "openai-codex",
+            "providers": {
+                "openai-codex": {
+                    "tokens": {"access_token": "dummy-a0", "refresh_token": "dummy-r0"},
+                    "last_refresh": "2026-12-20T01:00:00+00:00",
+                    "last_auth_error": dict(_STALE_CODEX_ERROR),
+                }
+            },
+            "credential_pool": {"openai-codex": [old.to_dict()]},
+        },
+    )
+
+    updated = replace(
+        old,
+        access_token="dummy-a1",
+        refresh_token="dummy-r1",
+        last_refresh="2026-12-26T12:00:00+00:00",
+    )
+    pool = CredentialPool("openai-codex", [old])
+    pool._commit_rotation(old, updated)
+
+    persisted = _read_store(auth_path)["providers"]["openai-codex"]
+    assert persisted["tokens"]["access_token"] == "dummy-a1"
+    assert persisted["tokens"]["refresh_token"] == "dummy-r1"
+    assert persisted["last_refresh"] == "2026-12-26T12:00:00+00:00"
+    assert "last_auth_error" not in persisted
+
+    health = evaluate_provider_auth_health("openai-codex", attempt_refresh=False)
+    assert health.status == "healthy"
+
+
+def test_codex_root_writethrough_clears_last_auth_error_only_in_root(
+    profile_and_root, monkeypatch
+):
+    """For a profile borrowing the root Codex grant, cleanup stays in the root store (#176874)."""
+    profile_path, root_path = profile_and_root
+    _write_store(
+        root_path,
+        {
+            "version": 1,
+            "providers": {
+                "openai-codex": {
+                    "tokens": {"access_token": "root-a0", "refresh_token": "root-r0"},
+                    "last_refresh": "2026-12-20T01:00:00+00:00",
+                    "last_auth_error": dict(_STALE_CODEX_ERROR),
+                }
+            },
+        },
+    )
+    _write_store(profile_path, {"version": 1})
+    monkeypatch.setattr(CP, "_global_auth_file_path", lambda: root_path)
+    monkeypatch.setattr(CP, "_same_path", lambda a, b: a == b)
+
+    updated = PooledCredential(
+        provider="openai-codex",
+        id="codex-root",
+        label="root",
+        auth_type=AUTH_TYPE_OAUTH,
+        priority=0,
+        source="device_code",
+        access_token="root-a1",
+        refresh_token="root-r1",
+        last_refresh="2026-12-26T12:00:00+00:00",
+    )
+    pool = CredentialPool("openai-codex", [updated])
+    assert pool._sync_device_code_entry_to_auth_store(updated, spent="root-r0") is True
+
+    root_codex = _read_store(root_path)["providers"]["openai-codex"]
+    assert root_codex["tokens"]["access_token"] == "root-a1"
+    assert root_codex["tokens"]["refresh_token"] == "root-r1"
+    assert "last_auth_error" not in root_codex
+    assert "openai-codex" not in _read_store(profile_path).get("providers", {})
+
+
+def test_codex_sync_back_preserves_last_auth_error_on_cas_refusal_and_manual_entry(
+    tmp_path, monkeypatch
+):
+    """A compare-and-swap refusal or an independent manual:* row must not clear last_auth_error (#176874)."""
+    hermes_home = tmp_path / "hermes"
+    auth_path = hermes_home / "auth.json"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+    _write_store(
+        auth_path,
+        {
+            "version": 1,
+            "providers": {
+                "openai-codex": {
+                    "tokens": {"access_token": "peer-a", "refresh_token": "peer-r"},
+                    "last_refresh": "2026-12-26T13:00:00+00:00",
+                    "last_auth_error": dict(_STALE_CODEX_ERROR),
+                }
+            },
+        },
+    )
+
+    # 1. CAS refusal: singleton holds a newer peer token, so stale rotation is refused.
+    stale_updated = PooledCredential(
+        provider="openai-codex",
+        id="codex-1",
+        label="stale",
+        auth_type=AUTH_TYPE_OAUTH,
+        priority=0,
+        source="device_code",
+        access_token="stale-a1",
+        refresh_token="stale-r1",
+        last_refresh="2026-12-26T12:00:00+00:00",
+    )
+    pool = CredentialPool("openai-codex", [stale_updated])
+    assert pool._sync_device_code_entry_to_auth_store(stale_updated, spent="older-r0") is False
+    persisted = _read_store(auth_path)["providers"]["openai-codex"]
+    assert persisted["tokens"]["refresh_token"] == "peer-r"
+    assert persisted["last_auth_error"] == _STALE_CODEX_ERROR
+
+    # 2. Independent manual:* account rotation must not clear the singleton's error.
+    manual_old = PooledCredential(
+        provider="openai-codex",
+        id="manual-1",
+        label="secondary",
+        auth_type=AUTH_TYPE_OAUTH,
+        priority=1,
+        source="manual:device_code",
+        access_token="manual-a0",
+        refresh_token="manual-r0",
+        last_refresh="2026-12-26T12:00:00+00:00",
+    )
+    manual_updated = replace(
+        manual_old,
+        access_token="manual-a1",
+        refresh_token="manual-r1",
+        last_refresh="2026-12-26T14:00:00+00:00",
+    )
+    manual_pool = CredentialPool("openai-codex", [manual_old])
+    manual_pool._commit_rotation(manual_old, manual_updated)
+    persisted_after_manual = _read_store(auth_path)["providers"]["openai-codex"]
+    assert persisted_after_manual["tokens"]["refresh_token"] == "peer-r"
+    assert persisted_after_manual["last_auth_error"] == _STALE_CODEX_ERROR

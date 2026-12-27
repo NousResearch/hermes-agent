@@ -74,7 +74,7 @@ _ENTRY_IMPORTS = [
     "import agent.route_binding",
     "import agent.compaction.turn.preflight",
     "import agent.compaction.conversation_compression_recovery",
-    "import agent.compaction.conversation_compression_anchors",
+    "import agent.compaction.transcript_anchors",
     "import agent.compaction.conversation_compression_reply_anchor",
     "import agent.compaction.row_kinds",
     "import agent.compaction.summary",

@@ -21,7 +21,7 @@ Covers:
 from types import SimpleNamespace
 
 from agent.model_metadata import estimate_messages_tokens_rough
-from agent.compaction.usage_anchor import anchored_context_tokens, capture_usage_anchor
+from agent.compaction.context_accounting import anchored_context_tokens, capture_usage_anchor
 
 def _msg(role, content, **extra):
     m = {"role": role, "content": content}
@@ -113,7 +113,7 @@ class TestInvalidationSitesClearTurnBaseAnchor:
         """Compaction and the codex-native rewrite clear via set_usage_anchor(None): both the
         last-response anchor and the display turn-base anchor go; a later same-turn capture
         (turn_base=False) leaves the turn-base untouched."""
-        from agent.compaction.usage_anchor import set_usage_anchor
+        from agent.compaction.context_accounting import set_usage_anchor
 
         messages = [_msg("user", "a"), _msg("assistant", "b")]
         agent = SimpleNamespace(_usage_anchor=None, _turn_base_usage_anchor=None, _session_db=None, session_id=None)

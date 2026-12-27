@@ -1227,7 +1227,7 @@ def _send_step(backend, step, fence, session_id, capture_after):
                else backend.drag_path(step["path"], gesture_fence))
         return _maybe_follow_capture(backend, res, capture_after, fence, session_id=session_id, bound=bound)
     return _dispatch(backend, step["action"], {**step, "capture_after": capture_after},
-                     fence=fence, session_id=session_id)
+                     fence=fence, session_id=session_id, page_checked=True)
 
 
 def _step_receipt(payload):
@@ -1247,6 +1247,17 @@ def _retitled(backend, target, anchor, hidden, first_only: bool) -> tuple[bool, 
     if current is None:  # no title to compare; a batch leaves a closed window to the driver
         return bool(anchor) and not first_only, None
     return current != (anchor or hidden), current
+
+
+_PAGE_CHANGED = "The page changed since the capture. No input was sent. Capture again."
+
+
+def _page_changed(backend, target, page, fence) -> bool:
+    """The last check before an input meant for a captured page, so little time is left for another change. One check
+    per capture: what the input itself loads is the agent's own doing, and more input may follow it unseen."""
+    same = backend.still_shows(target, page)
+    fence()
+    return not same
 
 
 def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor=None, first_only=False, page=None):
@@ -1288,11 +1299,10 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
                 fence()
                 if stop:
                     return stopped_at(i, error="Window focus changed or uncertain; inspect before sending new input.")
-            if page and step["action"] != "wait":  # last, so little time is left for another change
-                same, page = backend.still_shows(expected_target, page), None
-                fence()
-                if not same:
-                    return stopped_at(i, error="The page changed since the capture. No input was sent. Capture again.")
+            if page and step["action"] != "wait":
+                if _page_changed(backend, expected_target, page, fence):
+                    return stopped_at(i, error=_PAGE_CHANGED)
+                page = None
             res = _send_step(backend, step, fence, session_id, last and bool(args.get("capture_after")))
         except _HumanHasControl:
             raise
@@ -1375,7 +1385,7 @@ _ACTION_SUGGESTIONS = {
 }
 
 def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fence: Callable[[], None] = lambda: None,
-              session_id: Optional[str] = None) -> Any:
+              session_id: Optional[str] = None, page_checked: bool = False) -> Any:
     """``fence`` raises when the screen lease moved since admission; capture paths call it as soon as the
     frame is in hand, before anything derived from it leaves the process (including the screenshot dedup
     cache keyed by ``session_id``)."""
@@ -1394,7 +1404,14 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
     # pid= / window_id= are dropped by the backend the same way: refuse ids that name another window.
     if spec.input and (refusal := _input_target_id_refusal(backend, action, args)) is not None:
         return refusal
-    if spec.input and isinstance(book := getattr(backend, "notebook", None), Notebook):
+    book = getattr(backend, "notebook", None)
+    page = target = None
+    if isinstance(book, Notebook) and (spec.input or action == "focus_app"):
+        page, target = book.page, getattr(backend, "_last_target", None)
+    if spec.input and isinstance(book, Notebook):
+        if page and target and not page_checked and _page_changed(backend, target, page, fence):
+            return json.dumps({"ok": False, "action": action, "code": "stale_page", "error": _PAGE_CHANGED,
+                               "verdict": {"decision": "verify_fresh_state", "hint": "Do not retry on the old capture."}})
         book.invalidate()
     # delivery_mode / bring_to_front thread through every input action (background → foreground ladder); input
     # handlers forward their kwargs to the backend verbatim, so the lease fence and the dedup session key ride
@@ -1409,6 +1426,10 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
     finally:
         if spec.input:
             backend.input_fence = None
+    # Nothing landed, or the same window was only focused: the next input still relies on that capture's page.
+    if isinstance(book, Notebook) and page and target == getattr(backend, "_last_target", None) and (
+            action == "focus_app" or isinstance(res, str) or _step_stops(_action_payload(res))):
+        book.page = page
     return res if isinstance(res, (str, dict)) else _maybe_follow_capture(backend, res, bool(args.get("capture_after")), fence,
                                                                          session_id=session_id, bound=bound)
 

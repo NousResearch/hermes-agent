@@ -303,6 +303,36 @@ def test_a_moved_providers_entry_reprobes_a_warm_agent():
     assert aux_client.call_count == 2
 
 
+def test_an_edited_fallback_chain_reprobes_a_warm_agent(monkeypatch):
+    """With no key for the task's own provider, the summariser is the ``fallback_chain`` entry: replacing
+    that entry moves the summariser to another window even though the task's own route is unchanged."""
+    from agent.auxiliary_task_config import session_auxiliary_scope
+    from agent.compaction._feasibility import ensure_compression_feasibility_checked
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    agent = _make_agent(main_context=1_000_000)
+    compressor = agent.context_compressor = ContextCompressor(
+        "test-main-model", config_context_length=1_000_000, threshold_percent=0.75, quiet_mode=True,
+    )
+    agent._emit_warning = lambda message: None
+    agent._compression_feasibility_checked = False
+
+    def task(fallback_model):
+        return {"compression": {"provider": "deepseek", "model": "primary", "fallback_chain": [
+            {"provider": "custom", "model": fallback_model, "base_url": "http://localhost:9/v1", "api_key": "test-key"}]}}
+
+    windows = {"large": 900_000, "small": 80_000}
+    with patch("agent.auxiliary_client._resolve_task_provider_model",
+               return_value=("deepseek", "primary", None, None, None)), \
+         patch("agent.model_metadata.get_model_context_length", side_effect=lambda model, *a, **k: windows[model]):
+        with session_auxiliary_scope(task("large")):
+            ensure_compression_feasibility_checked(agent, 200_000)
+        assert agent._compression_feasibility_checked and compressor.threshold_tokens == 750_000
+        with session_auxiliary_scope(task("small")):
+            ensure_compression_feasibility_checked(agent, 200_000)
+    assert compressor.threshold_tokens == 80_000
+
+
 def test_a_replacement_summariser_is_measured_with_its_own_context_length_pin():
     """``auxiliary.compression.context_length`` belongs to the configured summariser: a replacement with
     its own pin is measured with that pin, not the one captured when the agent was built."""

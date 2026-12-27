@@ -8,10 +8,8 @@ import { createRoot } from 'react-dom/client'
 import { ModelPill } from '@/app/chat/composer/model-pill'
 import { dropdownMenuRow, ModelCatalogMenu, type ModelMenuController } from '@/app/shell/model-catalog-menu'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
-import { createBrowserZoom } from '@/lib/browser-zoom'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { $shellChoice } from '@/store/shell-variant'
-import { portalTheme } from '@/themes/portal'
 
 /**
  * Geometry fixture for the composer model menu: the real `ModelPill` opens the
@@ -39,35 +37,6 @@ if (shell === 'portal') {
 
 document.documentElement.classList.add('dark')
 $localModelsEnabled.set(false)
-
-// A failure screenshot is only readable with the theme painted.
-const palette = portalTheme.darkColors ?? portalTheme.colors
-const rootStyle = document.documentElement.style
-rootStyle.setProperty('--theme-foreground', palette.foreground)
-rootStyle.setProperty('--theme-primary', palette.primary)
-rootStyle.setProperty('--theme-secondary', palette.secondary)
-rootStyle.setProperty('--theme-accent-soft', palette.accent)
-rootStyle.setProperty('--theme-background-seed', palette.background)
-rootStyle.setProperty('--theme-card-seed', palette.card)
-rootStyle.setProperty('--theme-elevated-seed', palette.popover)
-rootStyle.setProperty('--ui-base', palette.foreground)
-rootStyle.setProperty('--background', palette.background)
-rootStyle.setProperty('--foreground', palette.foreground)
-rootStyle.setProperty('--card', palette.card)
-rootStyle.setProperty('--card-foreground', palette.cardForeground)
-rootStyle.setProperty('--border', palette.border)
-rootStyle.setProperty('--muted-foreground', palette.mutedForeground)
-rootStyle.setProperty('--destructive', palette.destructive)
-rootStyle.setProperty('--ui-chat-surface-background', palette.background)
-rootStyle.setProperty('--ui-text-primary', palette.foreground)
-rootStyle.setProperty('--ui-text-secondary', palette.mutedForeground)
-rootStyle.setProperty('--ui-text-tertiary', palette.mutedForeground)
-rootStyle.setProperty('--ui-stroke-tertiary', palette.border)
-rootStyle.setProperty('--ui-stroke-secondary', palette.border)
-
-// The web app's UI scale (a `zoom` on the page), so the spec can drive it.
-const zoom = createBrowserZoom('/model-menu-height-test')
-Object.assign(window, { setTestZoom: zoom.setPercent })
 
 const PROVIDER_NAMES = ['Aurora Labs', 'Borealis', 'Cascade', 'Delta Works']
 

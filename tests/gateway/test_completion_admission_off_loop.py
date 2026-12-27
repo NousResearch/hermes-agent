@@ -42,9 +42,10 @@ def _history_reads_by_thread(monkeypatch, authority):
 
 @pytest.mark.asyncio
 async def test_a_redelivered_process_completion_finds_its_admission_off_the_loop(tmp_path, monkeypatch):
-    authority, _human, complete, _queued = await _discord_session(tmp_path, monkeypatch)
+    authority, human, complete, _queued = await _discord_session(tmp_path, monkeypatch)
     try:
         reads = _history_reads_by_thread(monkeypatch, authority)
+        await human('a message')
         await complete('proc_a')
         assert not reads['whole'], reads['whole'][0]
         committed = complete.history()

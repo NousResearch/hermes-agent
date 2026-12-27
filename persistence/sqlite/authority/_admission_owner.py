@@ -272,7 +272,9 @@ def match_admissions(holder, *, request_id=None, admission_id=None, principal_id
     given = [(column, value) for column, value in (('principal_id', principal_id), ('target_session_id', session_id),
                                                    ('request_id', request_id), ('admission_id', admission_id))
              if value is not None]
-    where = ' AND '.join(f'{column}=?' for column, _ in given)
+    # The unary ``+`` sends a request id to its own index: by target the planner would walk the whole conversation.
+    where = ' AND '.join(f"{'+' if column == 'target_session_id' and request_id is not None else ''}{column}=?"
+                         for column, _ in given)
     with holder._read_ctx() as conn:
         rows = [_row(row) for row in conn.execute(
             'SELECT * FROM session_admissions' + (' WHERE ' + where if where else '') + ' ORDER BY seq',

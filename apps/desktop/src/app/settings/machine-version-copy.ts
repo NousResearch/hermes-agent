@@ -24,6 +24,7 @@ export interface MachineVersionCopy {
   /** The rail's update row when updates wait on several machines. */
   machinesAvailable: (count: number) => string
   machinesTitle: string
+  machineUpdates: string
   /** The tag on the machine this window is on (the list never moves it). */
   thisWindow: string
   /** The list's one button that updates every machine that is out of date. */
@@ -55,6 +56,7 @@ const en: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Currently on v${from}. Updating installs v${to}.`,
   machinesAvailable: count => `Updates for ${count} machines`,
   machinesTitle: 'Machines',
+  machineUpdates: 'Machine updates',
   thisWindow: 'This window',
   updateAll: 'Update all',
   updateAllTitle: 'Update the machines that are out of date?',
@@ -84,6 +86,7 @@ const de: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Läuft mit v${from}. Das Update installiert v${to}.`,
   machinesAvailable: count => `Updates für ${count} Rechner`,
   machinesTitle: 'Rechner',
+  machineUpdates: 'Rechner-Updates',
   thisWindow: 'Dieses Fenster',
   updateAll: 'Alle aktualisieren',
   updateAllTitle: 'Veraltete Rechner aktualisieren?',
@@ -113,6 +116,7 @@ const es: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Ejecuta v${from}. Al actualizar se instala v${to}.`,
   machinesAvailable: count => `Actualizaciones para ${count} máquinas`,
   machinesTitle: 'Máquinas',
+  machineUpdates: 'Actualiz. máquinas',
   thisWindow: 'Esta ventana',
   updateAll: 'Actualizar todo',
   updateAllTitle: '¿Actualizar las máquinas desactualizadas?',
@@ -142,6 +146,7 @@ const fr: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Elle exécute v${from}. La mise à jour installe v${to}.`,
   machinesAvailable: count => `Mises à jour pour ${count} machines`,
   machinesTitle: 'Machines',
+  machineUpdates: 'Màj des machines',
   thisWindow: 'Cette fenêtre',
   updateAll: 'Tout mettre à jour',
   updateAllTitle: 'Mettre à jour les machines en retard ?',
@@ -170,6 +175,7 @@ const ja: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `現在 v${from}。アップデートで v${to} をインストールします。`,
   machinesAvailable: count => `${count} 台のマシンにアップデートあり`,
   machinesTitle: 'マシン',
+  machineUpdates: 'マシンの更新',
   thisWindow: 'このウィンドウ',
   updateAll: 'すべてアップデート',
   updateAllTitle: '古いマシンをアップデートしますか？',
@@ -197,6 +203,7 @@ const zh: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `当前运行 v${from}。更新将安装 v${to}。`,
   machinesAvailable: count => `${count} 台机器有可用更新`,
   machinesTitle: '机器',
+  machineUpdates: '机器更新',
   thisWindow: '此窗口',
   updateAll: '全部更新',
   updateAllTitle: '更新版本落后的机器？',
@@ -224,6 +231,7 @@ const zhHant: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `目前執行 v${from}。更新將安裝 v${to}。`,
   machinesAvailable: count => `${count} 台機器有可用更新`,
   machinesTitle: '機器',
+  machineUpdates: '機器更新',
   thisWindow: '此視窗',
   updateAll: '全部更新',
   updateAllTitle: '更新版本落後的機器？',
@@ -252,6 +260,7 @@ const ru: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Сейчас v${from}. Обновление установит v${to}.`,
   machinesAvailable: count => `Обновления для машин: ${count}`,
   machinesTitle: 'Машины',
+  machineUpdates: 'Обновления машин',
   thisWindow: 'Это окно',
   updateAll: 'Обновить все',
   updateAllTitle: 'Обновить устаревшие машины?',
@@ -280,6 +289,7 @@ const ar: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `يعمل بالإصدار v${from}. يثبّت التحديث الإصدار v${to}.`,
   machinesAvailable: count => `تحديثات لـ ${count} أجهزة`,
   machinesTitle: 'الأجهزة',
+  machineUpdates: 'تحديثات الأجهزة',
   thisWindow: 'هذه النافذة',
   updateAll: 'تحديث الكل',
   updateAllTitle: 'تحديث الأجهزة المتأخرة؟',

@@ -159,3 +159,36 @@ def test_mark_deferred_pick_asked_refuses_an_undecodable_compare_value(store):
 def test_mark_deferred_pick_asked_is_one_write(store):
     stored = _seed_deferred(store)
     assert_one_write(store, lambda: store.runtime.mark_deferred_pick_asked(SID, stored=stored, confirm="tok-1"))
+
+
+def _corrupt_deferred_slot(store: Any, value: str) -> None:
+    import sqlite3
+
+    with sqlite3.connect(store.store_path) as conn:
+        conn.execute("INSERT INTO state_meta(key, value) VALUES(?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (f"gateway.deferred_pick.v1.{SID}", value))
+
+
+@pytest.mark.parametrize("value", ["{bad", "[]", '"text"', "42"])
+def test_deferred_pick_refuses_a_corrupt_slot(store, value):
+    from persistence import AuthorityRefusal
+
+    _seed(store)
+    _corrupt_deferred_slot(store, value)
+    with pytest.raises(AuthorityRefusal) as caught:
+        store.runtime.deferred_pick(SID)
+    assert caught.value.reason == "invalid_params"
+
+
+@pytest.mark.parametrize("value", ["{bad", "[]"])
+def test_defer_model_pick_refuses_a_corrupt_slot(store, value):
+    from persistence import AuthorityRefusal
+
+    _seed(store)
+    _corrupt_deferred_slot(store, value)
+    key, digest = _defer_args("model", {"model": "m-2"}, "r-corrupt")
+    with pytest.raises(AuthorityRefusal) as caught:
+        store.runtime.defer_model_pick(1, key=key, digest=digest, session_id=SID, pick=DeferredPick(
+            operation="model", principal_id=PRINCIPAL, request_id="r-corrupt", payload={"model": "m-2"}))
+    assert caught.value.reason == "invalid_params"

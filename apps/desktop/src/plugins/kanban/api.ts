@@ -498,6 +498,19 @@ function withBoard(path: string, params: Record<string, string> = {}, slug = $bo
   return qs ? `${path}?${qs}` : path
 }
 
+/** Task ids are one opaque path segment. Legacy/imported ids vary in shape, so
+ *  only the character set and length are checked. */
+const TASK_ID_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/
+
+/** Call a per-task endpoint, rejecting an unsafe id before any request. */
+function taskCall<T>(id: string, suffix = '', opts?: PluginRestOptions, params?: Record<string, string>): Promise<T> {
+  if (typeof id !== 'string' || !TASK_ID_RE.test(id)) {
+    return Promise.reject(new Error('invalid task id'))
+  }
+
+  return call<T>(withBoard(`/tasks/${id}${suffix}`, params), opts)
+}
+
 // ── query keys (connection- and board-scoped; scope is always segment [2]) ────
 
 /** Prefix matching every board query on one connection (all slugs, both
@@ -534,13 +547,13 @@ export const fetchStats = (slug: string) =>
 
 export const fetchTask = async (id: string) => {
   const downloadAttachment = captureGatewayFileDownload()
-  const detail = await call<KanbanTaskDetail>(withBoard(`/tasks/${id}`))
+  const detail = await taskCall<KanbanTaskDetail>(id)
 
   return { ...detail, downloadAttachment }
 }
 
 /** Worker stdout/stderr tail (last 16 KiB — plenty for the drawer). */
-export const fetchLog = (id: string) => call<WorkerLog>(withBoard(`/tasks/${id}/log`, { tail: '16384' }))
+export const fetchLog = (id: string) => taskCall<WorkerLog>(id, '/log', undefined, { tail: '16384' })
 
 export const fetchBoards = () => call<BoardsResponse>('/boards')
 
@@ -590,14 +603,14 @@ function nudged<T>(write: Promise<T>): Promise<T> {
 }
 
 export const patchTask = (id: string, patch: Record<string, unknown>) =>
-  nudged(call(withBoard(`/tasks/${id}`), { method: 'PATCH', body: patch }))
+  nudged(taskCall(id, '', { method: 'PATCH', body: patch }))
 
 export const createTask = (body: Record<string, unknown>) =>
   nudged(call<{ task: KanbanTask | null; warning?: string }>(withBoard('/tasks'), { method: 'POST', body }))
 
 // Deleting can unblock dependants (a gone parent no longer gates), so it
 // nudges too.
-export const deleteTask = (id: string) => nudged(call(withBoard(`/tasks/${id}`), { method: 'DELETE' }))
+export const deleteTask = (id: string) => nudged(taskCall(id, '', { method: 'DELETE' }))
 
 /** One patch, many ids — independent per-id application; returns per-id
  *  outcomes so the UI can toast partial failures. */
@@ -610,16 +623,15 @@ export const bulkTasks = (ids: string[], patch: Record<string, unknown>) =>
   )
 
 // No `author`: the server names the person (verified login, else the gateway host's account).
-export const addComment = (id: string, body: string) =>
-  call(withBoard(`/tasks/${id}/comments`), { method: 'POST', body: { body } })
+export const addComment = (id: string, body: string) => taskCall(id, '/comments', { method: 'POST', body: { body } })
 
 export const reassignTask = (id: string, profile: string) =>
-  nudged(call(withBoard(`/tasks/${id}/reassign`), { method: 'POST', body: { profile, reclaim_first: true } }))
+  nudged(taskCall(id, '/reassign', { method: 'POST', body: { profile, reclaim_first: true } }))
 
-export const reclaimTask = (id: string) => nudged(call(withBoard(`/tasks/${id}/reclaim`), { method: 'POST', body: {} }))
+export const reclaimTask = (id: string) => nudged(taskCall(id, '/reclaim', { method: 'POST', body: {} }))
 
 export const uploadAttachment = (id: string, upload: { filename: string; contentType?: string; bytes: ArrayBuffer }) =>
-  call(withBoard(`/tasks/${id}/attachments`), { method: 'POST', upload })
+  taskCall(id, '/attachments', { method: 'POST', upload })
 
 /** A board's project and the agent whose store holds it ('' / '' = no project). */
 export interface BoardProjectChoice {
@@ -641,8 +653,7 @@ export const createBoard = (slug: string, name: string, project?: BoardProjectCh
 
 /** Rough auxiliary-model estimate for a task (tokens + complexity). Makes a
  *  model call — gate behind an explicit user action + disclaimer. */
-export const estimateTask = (id: string) =>
-  call<TaskEstimate>(withBoard(`/tasks/${id}/estimate`), { method: 'POST', body: {} })
+export const estimateTask = (id: string) => taskCall<TaskEstimate>(id, '/estimate', { method: 'POST', body: {} })
 
 /** Estimate from typed title/body before a task exists (create dialog). */
 export const estimateNew = (title: string, body: string) =>

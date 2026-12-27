@@ -213,3 +213,31 @@ describe('default board event notifications', () => {
     expect(doors.notify).toHaveBeenCalledTimes(1)
   })
 })
+
+it('rejects unsafe task ids before any per-task request and accepts legacy and current ids', async () => {
+  const { addComment, fetchLog } = await import('./api')
+  const boards = { boards: [], current: 'default' }
+  const rest = vi.fn(async (path: string) => (path === '/boards' ? boards : { latest_event_id: 30 }))
+  const socket = vi.fn(() => vi.fn())
+  const taskPaths = () => rest.mock.calls.map(([path]) => path).filter(path => path.startsWith('/tasks/'))
+  dispose = bindApi(rest as never, { get: (_key, fallback) => fallback, set: vi.fn(), remove: vi.fn() }, socket)
+
+  for (const id of ['', '/x', '?x', '#', '%', ' ', '.', 'a'.repeat(129)]) {
+    await expect(fetchLog(id)).rejects.toThrow('invalid task id')
+    await expect(addComment(id, 'hi')).rejects.toThrow('invalid task id')
+  }
+
+  expect(taskPaths()).toEqual([])
+
+  const ids = ['legacy.task.1', 't_1234abcd', 't_12345678abcd']
+
+  for (const id of ids) {
+    await addComment(id, 'hi')
+    await fetchLog(id)
+  }
+
+  expect(taskPaths().map(path => path.split('?')[0])).toEqual(
+    ids.flatMap(id => [`/tasks/${id}/comments`, `/tasks/${id}/log`])
+  )
+  expect(taskPaths().filter(path => /\/log\?(?:.*&)?tail=\d+/.test(path))).toHaveLength(ids.length)
+})

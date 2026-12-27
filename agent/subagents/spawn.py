@@ -808,12 +808,11 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     # home; None falls back to today's ambient resolve
     # (with a warning — that fallback is exactly the #91996 failure mode).
     try:
-        from agent.subagents.live_log import create_live_transcripts
-        live_deleg_id, live_writers, live_paths = create_live_transcripts(
+        live_deleg_id, live_writers, live_paths = live_log.create_live_transcripts(
             task_list, context, model=creds.get("model"), provider=creds.get("provider"),
             home=_live_home,
         )
-        if refused:  # settled before anything runs: transcripts and manifest show the refusal
+        if refused:  # settled before anything runs: transcripts and manifest show the refusal (async units skip them)
             _settle_refused_transcripts(refused, live_deleg_id, live_writers, _live_home)
         _announce_batch(parent_agent, len(task_list), live_deleg_id)
         origin = _capture_origin()
@@ -838,6 +837,7 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
                 entry = _fabricated_entry(i, "error", str(exc), child)
                 entry.pop("_child_role", None)
                 entries.append(entry)
+            _release_session_children_budget(budget_key, reserved)
             _discard_built_children(children, parent_agent)
             _settle_refused_transcripts(entries, live_deleg_id, live_writers, _live_home, completed=True)
             raise

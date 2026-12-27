@@ -306,6 +306,27 @@ class TestSessionChildrenCap(unittest.TestCase):
         self.assertEqual(len(retry["results"]), 2)
 
     @patch("agent.subagents.spawn._run_single_child")
+    def test_failed_dispatch_receipt_releases_reservation(self, mock_run):
+        mock_run.return_value = self._completed_result()
+        parent = _make_mock_parent()
+        parent.session_id = "session-receipt-fail-test"
+
+        with patch(
+            "agent.subagents.config._load_config",
+            return_value={"max_children_per_session": 1},
+        ):
+            with patch(
+                "agent.subagents.dispatch_receipts.Admission.note_delegation",
+                side_effect=OSError("disk full"),
+            ):
+                with self.assertRaises(OSError):
+                    delegate_task(goal="Unrecorded task", parent_agent=parent, request_id="receipt-fail")
+            mock_run.assert_not_called()
+            retry = json.loads(delegate_task(goal="Retried task", parent_agent=parent))
+
+        self.assertIn("results", retry)
+
+    @patch("agent.subagents.spawn._run_single_child")
     def test_cleanup_removes_session_entry(self, mock_run):
         from hermes_constants import get_hermes_home, hermes_home_key
         from agent.subagents.spawn import (

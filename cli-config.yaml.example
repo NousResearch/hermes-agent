@@ -430,6 +430,11 @@ model:
 # Disable this only when every review is performed manually from the dashboard.
 kanban:
   review_dispatch: true
+  # Token cap for one auto-decomposer reply. Resolved from config at the call, so a multiplexer
+  # gateway (one process, several profiles) reads the active profile's config and a reload applies
+  # without a restart. Floors at 2000; too small a budget makes a reasoning model stop with
+  # finish_reason='length' before emitting any content.
+  auto_decompose_max_tokens: 6000
 
 # =============================================================================
 # Terminal Tool Configuration

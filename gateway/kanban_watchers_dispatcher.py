@@ -387,14 +387,24 @@ class _KanbanDispatcher:
             logger.exception("kanban auto-decompose: decompose_task crashed on %s", tid)
             return 0
         if not outcome.ok:
-            # Common no-op reasons (no aux client) must not spam logs every tick.
-            logger.debug("kanban auto-decompose [%s]: %s skipped: %s", slug, tid, outcome.reason)
+            # "no aux client" is a routine no-op; anything else is a real failure
+            # that must not vanish into the debug stream — a triage card can sit
+            # unassigned for hours otherwise.
+            reason = outcome.reason or ""
+            quiet = reason in _QUIET_DECOMPOSE_REASONS
+            (logger.debug if quiet else logger.info)(
+                "kanban auto-decompose [%s]: %s skipped: %s", slug, tid, reason,
+            )
             return 0
         if outcome.fanout and outcome.child_ids:
             logger.info("kanban auto-decompose [%s]: %s → %d children", slug, tid, len(outcome.child_ids))
         else:
             logger.info("kanban auto-decompose [%s]: %s → single task (no fanout)", slug, tid)
         return 1
+
+
+# Reasons that are routine no-ops and must not fill the log on every tick.
+_QUIET_DECOMPOSE_REASONS = frozenset({"auxiliary client unavailable"})
 
 
 @contextlib.contextmanager

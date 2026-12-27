@@ -190,7 +190,8 @@ _DEEPSEEK_PEAK_DAYS = frozenset({1, 2, 3, 4, 5})
 # weekend holiday days too: they are unreachable, the gate rejects them
 # first.
 #
-# Only weekday dates can shift a bill — 19 of the 33 holiday days in 2026.
+# Only weekday dates can shift a bill — 19 of the 33 holiday days in 2026,
+# 18 of the 29 holiday days in 2027.
 # The whole published list is carried so the table stays a faithful
 # transcription of the State Council notice; which of those dates can reach
 # the peak tier at all is the switchover gate above, not this set.
@@ -203,12 +204,24 @@ _DEEPSEEK_CN_HOLIDAYS_2026 = frozenset({
     date(2026, 9, 25),                                                     # Mid-Autumn
     *(date(2026, 10, day) for day in (1, 2, 5, 6, 7)),                     # National Day
 })
+# 国务院办公厅关于2027年部分节假日安排的通知 (国办发明电〔2026〕10号),
+# published 2026-11-05: 18 weekday dates out of 29 total holiday days.
+_DEEPSEEK_CN_HOLIDAYS_2027 = frozenset({
+    date(2027, 1, 1),                                                      # New Year
+    date(2027, 2, 5), *(date(2027, 2, day) for day in range(8, 13)),       # Spring Festival
+    date(2027, 4, 5),                                                      # Qingming
+    *(date(2027, 5, day) for day in (3, 4, 5)),                            # Labour Day
+    date(2027, 6, 9),                                                      # Dragon Boat
+    date(2027, 9, 15),                                                     # Mid-Autumn
+    *(date(2027, 10, day) for day in (1, 4, 5, 6, 7)),                     # National Day
+})
 # (billed from, holiday dates).  A date past every row bills normally: the
 # table is a dated external fact like the rate cards above, so a newer sheet
 # replaces the row instead of the lookup guessing.  Keyed by Beijing date —
 # the same window that leaves the UTC hour read safe (see above).
 _DEEPSEEK_HOLIDAY_CALENDARS: tuple[tuple[datetime, frozenset[date]], ...] = (
     (datetime(2026, 1, 1, tzinfo=UTC), _DEEPSEEK_CN_HOLIDAYS_2026),
+    (datetime(2027, 1, 1, tzinfo=UTC), _DEEPSEEK_CN_HOLIDAYS_2027),
 )
 
 def _deepseek_holiday_set(now: datetime) -> frozenset[date]:

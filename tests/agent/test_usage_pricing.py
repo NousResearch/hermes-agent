@@ -255,6 +255,9 @@ def test_deepseek_chinese_holidays_are_off_peak(monkeypatch):
         (date(2026, 10, 6), "National Day Tue"),
         (date(2026, 10, 7), "National Day Wed"),
         (date(2026, 9, 25), "Mid-Autumn Fri"),
+        (date(2027, 1, 1), "2027 New Year Fri"),
+        (date(2027, 2, 5), "2027 Spring Festival Fri"),
+        (date(2027, 10, 1), "2027 National Day Fri"),
     ]:
         for hour in (2, 7):  # one hour from each peak window
             now = datetime(stamp.year, stamp.month, stamp.day, hour, 30, tzinfo=UTC)
@@ -294,8 +297,20 @@ def test_deepseek_holiday_calendar_covers_only_published_years(monkeypatch):
     weekday gate alone, exactly as the dated rate cards fall back to the live
     snapshot.  A model that starts guessing holidays stops being an estimator."""
     usage = CanonicalUsage(input_tokens=1_000_000, output_tokens=1_000_000)
-    # 2027-01-04 is a Monday with no calendar row; New Year 2027 has no entry.
+    # 2027-01-01 (Friday) is in the published 2027 calendar -> off-peak.
+    now = datetime(2027, 1, 1, 2, 30, tzinfo=UTC)
+    monkeypatch.setattr(usage_pricing, "_UTC_NOW", lambda: now)
+    result = estimate_usage_cost("deepseek-v4-flash", usage, provider="deepseek")
+    assert result.amount_usd == Decimal("0.75")
+    assert not any("peak" in note for note in result.notes)
+    # 2027-01-04 is a normal working Monday -> peak.
     now = datetime(2027, 1, 4, 2, 30, tzinfo=UTC)
+    monkeypatch.setattr(usage_pricing, "_UTC_NOW", lambda: now)
+    result = estimate_usage_cost("deepseek-v4-flash", usage, provider="deepseek")
+    assert result.amount_usd == Decimal("1.50")
+    assert any("peak" in note for note in result.notes)
+    # 2028-01-03 (Monday) has no published calendar row -> weekday gate alone (peak).
+    now = datetime(2028, 1, 3, 2, 30, tzinfo=UTC)
     monkeypatch.setattr(usage_pricing, "_UTC_NOW", lambda: now)
     result = estimate_usage_cost("deepseek-v4-flash", usage, provider="deepseek")
     assert result.amount_usd == Decimal("1.50")
@@ -305,16 +320,30 @@ def test_deepseek_holiday_calendar_covers_only_published_years(monkeypatch):
 
 
 def test_deepseek_holiday_set_matches_the_state_council_calendar():
-    """Guard the table itself: every entry is a 2026 weekday, and the known
-    weekday holiday count is 19 (33 holiday days minus the weekend ones)."""
-    holidays = usage_pricing._DEEPSEEK_CN_HOLIDAYS_2026
-    assert all(isinstance(d, date) and d.year == 2026 for d in holidays)
-    assert all(d.isoweekday() <= 5 for d in holidays), "weekend dates are unreachable"
-    assert len(holidays) == 19
-    # No makeup-work weekend may appear here.
-    for makeup in (date(2026, 1, 4), date(2026, 2, 14), date(2026, 2, 28),
-                   date(2026, 5, 9), date(2026, 9, 20), date(2026, 10, 10)):
-        assert makeup not in holidays, makeup
+    """Guard the tables themselves: every entry is a weekday in its year,
+    matching the published State Council counts (19 in 2026, 18 in 2027)."""
+    for year, holidays, expected_count, makeup_days in (
+        (
+            2026,
+            usage_pricing._DEEPSEEK_CN_HOLIDAYS_2026,
+            19,
+            (date(2026, 1, 4), date(2026, 2, 14), date(2026, 2, 28),
+             date(2026, 5, 9), date(2026, 9, 20), date(2026, 10, 10)),
+        ),
+        (
+            2027,
+            usage_pricing._DEEPSEEK_CN_HOLIDAYS_2027,
+            18,
+            (date(2027, 1, 31), date(2027, 2, 14), date(2027, 5, 8),
+             date(2027, 9, 26), date(2027, 10, 9)),
+        ),
+    ):
+        assert all(isinstance(d, date) and d.year == year for d in holidays)
+        assert all(d.isoweekday() <= 5 for d in holidays), "weekend dates are unreachable"
+        assert len(holidays) == expected_count
+        # No makeup-work weekend may appear here.
+        for makeup in makeup_days:
+            assert makeup not in holidays, makeup
 
 
 def test_deepseek_peak_window_edges_cross_midnight(monkeypatch):

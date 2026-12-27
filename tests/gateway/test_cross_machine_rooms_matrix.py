@@ -10,10 +10,12 @@ The other half of a link may run an older Hermes; ``test_cross_machine_rooms_ske
 
 Rows share machines and each uses a room of its own, so a row that fails leaves the others standing.
 """
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import sqlite3
 from pathlib import Path
 import shlex
+import sqlite3
+import threading
 
 import pytest
 
@@ -25,6 +27,24 @@ from tests.waiting import wait_until
 pytestmark = [pytest.mark.live_system_guard_bypass, pytest.mark.platforms('posix')]
 
 saved_machine_only = pytest.mark.skipif(BY_ADDRESS, reason='the older address path has no saved machine')
+
+
+def _refusing(status, detail):
+    """A web listener that answers every request *status*, as an expired sign-in or a missing route does."""
+    class Handler(BaseHTTPRequestHandler):
+        def answer(self):
+            self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            body = json.dumps({'detail': detail}).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        do_GET = do_POST = answer
+
+        def log_message(self, *args):
+            pass
+    return Handler
 
 
 @pytest.fixture(scope='module')
@@ -285,6 +305,29 @@ def test_a_dead_machine_does_not_silence_the_other(up):
     laptop.start()
     assert room.answer('ANYONE-LAPTOP', timeout=90) == 'LAPTOP'
     once(laptop, 'ANYONE-LAPTOP')
+
+
+@saved_machine_only
+@pytest.mark.parametrize('needs', ['sign_in_required', 'member_update_required'])
+def test_a_machine_that_answers_but_needs_a_person_does_not_silence_the_other(up, needs):
+    """It is reached, so it is not offline: its web listener wants a new sign-in, or has no such route yet."""
+    home, laptop, studio = up('home', 'laptop', 'studio')
+    room = Room(home, needs, rev=(laptop, 'default'), art=(studio, 'default')).seat()
+    room.answer(room.say(f'BEFORE-{needs}'))
+    older = ThreadingHTTPServer(('127.0.0.1', 0), _refusing(*(
+        (401, 'Unauthorized') if needs == 'sign_in_required' else (404, 'Not Found'))))
+    threading.Thread(target=older.serve_forever, daemon=True).start()
+    port, laptop.link.target_port = laptop.link.target_port, older.server_port
+    try:
+        room.say(f'WAITS-{needs}')
+        assert room.answer(room.say(f'GOES-ON-{needs}', to='art'), timeout=90) == 'STUDIO'
+        assert room.route('needs_attention')['reason'] == needs
+    finally:
+        laptop.link.target_port = port
+        older.shutdown()
+        older.server_close()
+    assert room.answer(f'WAITS-{needs}', timeout=90) == 'LAPTOP'
+    once(laptop, f'WAITS-{needs}')
 
 
 def test_a_room_disbanded_once_its_member_is_back_leaves_no_access_behind(up):

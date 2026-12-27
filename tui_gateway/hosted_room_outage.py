@@ -89,13 +89,15 @@ class MemberOutages:
                 probe.timeout_seconds = min(probe.timeout_seconds, PROBE_TIMEOUT_SECONDS)
             probe.probe(grant=route.grant)
         except Exception as exc:  # health: allow BLE001 -- anything but an answer means the machine was not reached
-            if getattr(exc, "needs_reauthorization", False) and self._service.route_status(member) in _NEEDS_PERSON:
+            reason = str(getattr(exc, "link_reason", "") or "")
+            if not reason and getattr(exc, "needs_reauthorization", False) and self._service.route_status(member) in _NEEDS_PERSON:
                 if machine != member:
                     self._came_back(machine, but=member)
                 self._went_offline(member, member, now, refused=True)  # this seat's own: its machine is fine
                 return True
-            if not _answered(exc):
-                self._went_offline(machine, member, now, str(getattr(exc, "link_reason", "") or ""))
+            # A saved machine can answer without its gateway being reached: it wants a sign-in, or an update.
+            if reason or not _answered(exc):
+                self._went_offline(machine, member, now, reason)
                 return True
         self._came_back(machine)
         return False

@@ -2275,7 +2275,7 @@ def cleanup_task_resources(agent, task_id: str) -> None:
 
 
 def _build_partial_stream_stub(role, full_content, full_reasoning, model_name, usage_obj, *,
-    dropped_tool_names=None, overflow_terminal=False, api_mode=None, clean_eof=False):
+    dropped_tool_names=None, overflow_terminal=False, api_mode=None, clean_eof=False, stalled_tool_warning=None):
     """Stub for an SSE stream that ended without ``finish_reason`` after
     delivering content. Tagged ``PARTIAL_STREAM_STUB_ID`` + ``FINISH_REASON_LENGTH``
     so the loop enters its continuation/retry path instead of accepting
@@ -2308,9 +2308,8 @@ def _build_partial_stream_stub(role, full_content, full_reasoning, model_name, u
             stop_reason="max_tokens",
             stop_sequence=None,
             usage=usage_obj,
-            _dropped_tool_names=dropped_tool_names or None,
-            _overflow_terminal=overflow_terminal,
-            _clean_eof=clean_eof,
+            _dropped_tool_names=dropped_tool_names or None, _stalled_tool_warning=stalled_tool_warning,
+            _overflow_terminal=overflow_terminal, _clean_eof=clean_eof,
         )
     return SimpleNamespace(
         id=PARTIAL_STREAM_STUB_ID,
@@ -2322,9 +2321,8 @@ def _build_partial_stream_stub(role, full_content, full_reasoning, model_name, u
             finish_reason=FINISH_REASON_LENGTH,
         )],
         usage=usage_obj,
-        _dropped_tool_names=dropped_tool_names or None,
-        _overflow_terminal=overflow_terminal,
-        _clean_eof=clean_eof,
+        _dropped_tool_names=dropped_tool_names or None, _stalled_tool_warning=stalled_tool_warning,
+        _overflow_terminal=overflow_terminal, _clean_eof=clean_eof,
     )
 
 
@@ -3729,14 +3727,14 @@ class _StreamingCall(StreamingWaitMonitor):
         response). A text-only death with 0 visible chars never gets here: the error
         handler reclassifies it as undelivered (#112419)."""
         _partial_text = (getattr(self.agent, "_current_streamed_assistant_text", "") or "").strip() or None
-        _partial_names = list(self.result.get("partial_tool_names") or [])
+        _partial_names, _warn = list(self.result.get("partial_tool_names") or []), None
         if _partial_names:
             # User-visible warning so the user and model both know what was attempted.
             _name_str = ", ".join(_partial_names[:3])
             if len(_partial_names) > 3:
                 _name_str += f", +{len(_partial_names) - 3} more"
             _warn = (f"\n\n⚠ Stream stalled mid tool-call ({_name_str}); the action was not executed. "
-                     f"Ask me to retry if you want to continue.")
+                     f"Retrying automatically (ask me to retry if it does not recover).")
             _partial_text = (_partial_text or "") + _warn  # model/result bookkeeping, never gated
             if self.agent._warning_presentation_enabled():
                 self._quiet(self.agent._fire_stream_delta, _warn)  # visible immediately
@@ -3773,7 +3771,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 len(_partial_text or ""), error)
         _stub = _build_partial_stream_stub("assistant", _partial_text, None,
             getattr(self.agent, "model", "unknown"), None, dropped_tool_names=_partial_names,
-            api_mode=getattr(self.agent, "api_mode", None))
+            api_mode=getattr(self.agent, "api_mode", None), stalled_tool_warning=_warn)
         if _cls is not None and _cls.reason == FailoverReason.content_policy_blocked:
             _stub._content_filter_terminated = True
         return _stub

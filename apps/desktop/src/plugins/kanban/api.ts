@@ -37,6 +37,7 @@ import type {
   KanbanAgentProject,
   KanbanBoard,
   KanbanProfile,
+  KanbanStats,
   KanbanTask,
   KanbanTaskDetail,
   OrchestrationSettings,
@@ -184,6 +185,52 @@ const routedScope = (): string => host.activeConnectionId() ?? LOCAL_SCOPE
  *  `bindApi`; sites with their own `enabled` compose it. */
 export const routedToScope = (query: { queryKey: readonly unknown[] }): boolean => query.queryKey[2] === routedScope()
 
+/** Connections whose board is being re-read for an events frame → whether another frame landed since. */
+const boardRefresh = new Map<string, boolean>()
+
+/** Mutations that paint their own optimistic board and re-read it when they settle. */
+export const BOARD_EDIT_KEY = ['kanban', 'board-edit'] as const
+
+/**
+ * Re-read the board after an events frame: one read at a time, and one more after it when frames
+ * landed meanwhile. Restarting the read on every frame meant that while agents wrote faster than a
+ * large board could be built, no read ever finished and the page stood still until they paused.
+ * A read already in flight may predate the event (the gateway also joins identical reads), so it is
+ * left to finish and followed by a fresh one. The pause between reads is as long as the last read
+ * took, so a busy board never keeps the gateway building it full time.
+ */
+async function refreshBoard(scope: string): Promise<void> {
+  if (boardRefresh.has(scope)) {
+    boardRefresh.set(scope, true)
+
+    return
+  }
+
+  const prefix = { queryKey: boardKeyPrefix(scope) }
+
+  boardRefresh.set(scope, queryClient.isFetching(prefix) > 0)
+
+  for (;;) {
+    const startedAt = performance.now()
+    const board = queryClient.invalidateQueries(prefix, { cancelRefetch: false })
+    // Any event can change a board's card count — keep the switcher badge honest.
+    const boards = queryClient.invalidateQueries({ queryKey: boardsKey(scope) })
+
+    await Promise.allSettled([board, boards])
+
+    // An optimistic edit re-reads the board itself once the gateway has it; reading now would paint
+    // the board from before the edit.
+    if (!rest || !boardRefresh.get(scope) || queryClient.isMutating({ mutationKey: BOARD_EDIT_KEY }) > 0) {
+      break
+    }
+
+    await new Promise(resolve => setTimeout(resolve, performance.now() - startedAt))
+    boardRefresh.set(scope, false)
+  }
+
+  boardRefresh.delete(scope)
+}
+
 /** One live `task_events` frame → precise cache invalidation: the board, plus
  *  each touched task's detail. The polls (8s board / 4s drawer) stay as the
  *  fallback — the socket just makes the board feel instant. */
@@ -200,9 +247,7 @@ function onEventsFrame(scope: string, slug: string, data: unknown, selectedSlug 
   const events = frame?.events?.filter(event => event.kind !== 'heartbeat')
 
   if (events?.length) {
-    void queryClient.invalidateQueries({ queryKey: boardKeyPrefix(scope) })
-    // Any event can change a board's card count — keep the switcher badge honest.
-    void queryClient.invalidateQueries({ queryKey: boardsKey(scope) })
+    void refreshBoard(scope)
 
     for (const taskId of new Set(events.map(event => event.task_id).filter(Boolean))) {
       void queryClient.invalidateQueries({ queryKey: taskKey(scope, slug, taskId!) })
@@ -430,6 +475,12 @@ export const orchestrationKey = (scope: string) => ['kanban', 'orchestration', s
 
 export const fetchBoard = (archived: boolean) =>
   call<KanbanBoard>(withBoard('/board', archived ? { include_archived: 'true' } : {}))
+
+/** Per-status counts for the status bar. Takes the board from its key: a refetch
+ *  racing a board switch must not write the new board's counts under the old one. */
+export const statsKey = (scope: string, slug: string) => [...boardKeyPrefix(scope), slug, 'stats'] as const
+export const fetchStats = (slug: string) =>
+  call<KanbanStats>(slug ? `/stats?${new URLSearchParams({ board: slug })}` : '/stats')
 
 export const fetchTask = async (id: string) => {
   const downloadAttachment = captureGatewayFileDownload()

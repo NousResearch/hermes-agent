@@ -225,7 +225,7 @@ def _assemble(c: ContextCompressor, messages: list[dict[str, Any]]) -> Optional[
     inflight_row = c._find_inflight_user_task(plan)
     inflight = c._task_for_restatement(plan, inflight_row)
     compressed = c._reappend_inflight_user_task(compressed, inflight)
-    return c._restate_inflight_turn_ask(compressed, c._find_inflight_turn_ask(plan, inflight_row))
+    return c._restate_inflight_turn_requests(compressed, c._find_inflight_turn_requests(plan, inflight_row))
 
 
 # ---- handoff assembly --------------------------------------------------------------------------

@@ -162,11 +162,14 @@ export function detectArtifact(language: string | undefined, code: string | unde
 }
 
 /** Stable identity slug for versioning: the same (kind, title, language) in a
- *  session is treated as one artifact the model iterates on. */
+ *  session is treated as one artifact the model iterates on. Combining marks
+ *  stay (`दिन` and `दीन` differ only by a vowel sign), and NFC makes a
+ *  decomposed `donne\u0301es.py` the same artifact as `données.py`. */
 export function artifactSlug(detection: Pick<ArtifactDetection, 'kind' | 'language' | 'title'>): string {
   const title = detection.title
+    .normalize('NFC')
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48)
 
@@ -224,7 +227,8 @@ const DOWNLOAD_EXTENSION_BY_LANGUAGE: Record<string, string> = {
 export function artifactDownloadName(kind: ArtifactKind, language: string, title: string): string {
   const base =
     title
-      .replace(/[^\p{L}\p{N}._ -]+/gu, '')
+      .normalize('NFC')
+      .replace(/[^\p{L}\p{N}\p{M}._ -]+/gu, '')
       .trim()
       .replace(/\s+/g, '-')
       .slice(0, 60) || 'artifact'

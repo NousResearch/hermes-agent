@@ -12,7 +12,6 @@ import re
 import shlex
 import tempfile
 import unicodedata
-from typing import Any
 
 from approval.detection.shell_rc import (
     _HERMES_CONFIG_PATH, _HERMES_ENV_PATH,
@@ -908,7 +907,7 @@ _CUSTOM_MATCHERS = {
     _DOWNLOAD_THEN_RUN_DESCRIPTION: lambda: DownloadThenRunMatcher(_SHELL_NAMES_RE),
     _SENSITIVE_CREATE_DESCRIPTION: _SensitiveCreateTargetMatcher,
 }
-DANGEROUS_PATTERNS_COMPILED: list[tuple[Any, str]] = [
+DANGEROUS_PATTERNS_COMPILED = [
     (_CUSTOM_MATCHERS[d]() if d in _CUSTOM_MATCHERS else re.compile(p, _RE_FLAGS), d)
     for p, d in DANGEROUS_PATTERNS
 ]

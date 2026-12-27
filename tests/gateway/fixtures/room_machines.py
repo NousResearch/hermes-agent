@@ -23,7 +23,7 @@ import urllib.request
 
 from websockets.asyncio.client import connect
 
-from tests.gateway.fixtures.local_recovery_probe import child_env, rpc, seed_offline_models_dev
+from tests.gateway.fixtures.local_recovery_probe import child_env, seed_offline_models_dev
 from tests.gateway.test_normal_runtime_boot import control
 from tests.loopback_ports import listen_port
 from tests.waiting import async_wait_until, wait_until
@@ -169,6 +169,15 @@ class Link:
             pass
         self._drop(source)
         self._drop(sink)
+
+
+async def rpc(ws, method, **params):
+    """One call. The first one over SSH opens the tunnel and starts the far backend, which takes most of a minute."""
+    await ws.send(json.dumps({'jsonrpc': '2.0', 'id': method, 'method': method, 'params': params}))
+    async with asyncio.timeout(120):
+        while (reply := json.loads(await ws.recv())).get('id') != method:
+            pass
+        return reply
 
 
 class Machine:

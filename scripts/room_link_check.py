@@ -10,7 +10,7 @@ serve`` and sign-in are the product's own. Prints one line per check and a table
 
 Nothing real is touched. Every process runs in a scratch home, and the far side answers on an sshd of its
 own (no root, one throwaway key) because the product takes the far home from the SSH login: the machine's
-own sshd would lead it to the real one. The far side ends with this process, however this process ends.
+own sshd would lead it to the real one. The run stops before the product connects if it still would. The far side ends with this process, however this process ends.
 """
 from __future__ import annotations
 
@@ -66,13 +66,14 @@ class FarSide:
         config.write_text('\n'.join((
             f'ListenAddress {address}', f'Port {self.port}', f'HostKey {host_key}', 'PidFile none', 'UsePAM no',
             f'AuthorizedKeysFile {self.dir}/authorized_keys', 'StrictModes no', 'PasswordAuthentication no',
-            'KbdInteractiveAuthentication no', f'SetEnv HERMES_HOME={self.machine.home}', '')))
+            'KbdInteractiveAuthentication no', # The product keeps its SSH lock files under ~ and the rest under HERMES_HOME.
+            f'SetEnv HERMES_HOME={self.machine.home} HOME={self.machine.user}', '')))
 
     def boot(self) -> dict:
         self.link_up()
         self.machine.start()
         import getpass
-        return {'port': self.port, 'user': getpass.getuser(), 'hermes': str(self.dir / 'hermes')}
+        return {'port': self.port, 'user': getpass.getuser(), 'hermes': str(self.dir / 'hermes'), 'dir': str(self.dir)}
 
     def link_up(self) -> None:
         if self.sshd is None:
@@ -105,7 +106,8 @@ class FarSide:
         return self.machine.model.times_asked(text)
 
     def log(self) -> str:
-        return self.machine._log() + (self.dir / 'sshd.log').read_text()[-1500:]
+        logs = [self.dir / 'sshd.log', *self.machine.user.rglob('desktop-ssh/**/*.log')]  # the backend SSH started
+        return '\n'.join([self.machine._log(), *(f'[{p.name}] {p.read_text(errors="replace")[-1500:]}' for p in logs)])
 
     def close(self) -> None:
         self.link_down()
@@ -195,6 +197,18 @@ def save_ssh_machine(home: Machine, address: str, key: Path, far: dict) -> None:
         {'id': NAME, 'label': NAME, 'kind': 'ssh', 'host': address, 'user': far['user'], 'port': far['port'],
          'keyPath': str(key), 'remoteHermesPath': far['hermes']}]}))
     path.chmod(0o600)
+
+
+def require_scratch_login(scratch: Path, address: str, key: Path, far: dict) -> None:
+    """Refuse to go on when the far login still leads to the user's own home."""
+    login = subprocess.run(
+        [str(scratch / 'bin' / 'ssh'), '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o',
+         'IdentitiesOnly=yes', '-i', str(key), '-p', str(far['port']), f'{far["user"]}@{address}',
+         'printf "%s\\n%s\\n" "$HOME" "$HERMES_HOME"'],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+    homes = login.stdout.split()
+    if len(homes) != 2 or not all(home.startswith(far['dir'] + '/') for home in homes):
+        raise SystemExit(f'the far login is not a scratch one: {homes} {login.stderr.strip()}')
 
 
 class Checks:
@@ -313,7 +327,9 @@ def drive(args) -> int:
                        stdin=subprocess.DEVNULL)
         home = make_home(scratch, tree)
         far = Far(args.host, tree, address, key.with_suffix('.pub').read_text())
-        save_ssh_machine(home, address, key, far.boot())
+        booted = far.boot()
+        require_scratch_login(scratch, address, key, booted)
+        save_ssh_machine(home, address, key, booted)
         home.start()
         checks = Checks(home, far)
         checks.all(args.rounds)

@@ -1679,8 +1679,14 @@ class ContextCompressor(
         # Sanitize before replay: a trailing user row would strip pending tool calls (#79278).
         compressed = self._sanitize_tool_pairs(compressed)
         spared = _pending_tool_round(compressed) if spare_pending_images else range(0)
-        inflight = self._task_for_restatement(messages, self._find_inflight_user_task(messages))
+        inflight_row = self._find_inflight_user_task(messages)
+        inflight = self._task_for_restatement(messages, inflight_row)
+        # A steer carries the turn: its ask and earlier steers need restating too (a pinned brief keeps its head row).
+        turn = self._find_inflight_turn_requests(messages, inflight_row) if inflight is inflight_row else None
+        if self.pin_task_turn and turn is not None and turn.ask is messages[self._protect_head_size(messages) - 1]:
+            turn = None
         compressed = self._reappend_inflight_user_task(compressed, inflight)
+        compressed = self._restate_inflight_turn_requests(compressed, turn)
         self.compression_count += 1
         # Replace image parts in all compressed messages before the newest image-bearing user turn with a
         # short text placeholder. Without this, tail messages keep their original multi-MB base-64 image

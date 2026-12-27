@@ -12,6 +12,17 @@ from ._runtime import _epoch, _json, _sqlite_payload_json, _sqlite_text, replay_
 DEFERRED_PICK_PREFIX = 'gateway.deferred_pick.v1.'
 
 
+def parse_deferred_pick(stored):
+    """The deferred slot *stored* as a dict; a corrupt or non-object slot refuses ``invalid_params``."""
+    try:
+        pick = json.loads(stored)
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal('invalid_params') from exc
+    if not isinstance(pick, dict):
+        raise AuthorityRefusal('invalid_params')
+    return pick
+
+
 def local_snapshot(holder, conn, session_id, *, require_advanceable=True):
     from ..conversation._store.local import POLICY_PREFIX
     from ..conversation._store.local_lineage import validate_local_lineage
@@ -65,7 +76,7 @@ def model_in_transaction(holder, conn, session_id, payload, prepared):
     # A level deferred beside it stays unless this selection carries its own, as defer_pick keeps it.
     key = DEFERRED_PICK_PREFIX + session_id
     row = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
-    level = json.loads(row[0]).get('reasoning') if row is not None and 'reasoning' not in payload else None
+    level = parse_deferred_pick(row[0]).get('reasoning') if row is not None and 'reasoning' not in payload else None
     if level is None:
         conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
     else:
@@ -80,7 +91,7 @@ def reasoning_in_transaction(holder, conn, session_id, payload, prepared):
     key = DEFERRED_PICK_PREFIX + session_id
     row = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
     if row is not None:
-        pick = json.loads(row[0])
+        pick = parse_deferred_pick(row[0])
         pick.pop('reasoning', None)
         pick.get('payload', {}).pop('reasoning', None)
         if 'application_id' in pick:
@@ -235,7 +246,7 @@ def defer_pick(holder, *, epoch, key, digest, session_id, operation, principal_i
         if row is None:
             raise AuthorityRefusal('not_found')
         stored = conn.execute('SELECT value FROM state_meta WHERE key=?', (DEFERRED_PICK_PREFIX + session_id,)).fetchone()
-        current = json.loads(stored[0]) if stored else {}
+        current = parse_deferred_pick(stored[0]) if stored else {}
         if operation == 'reasoning':
             current.get('payload', {}).pop('reasoning', None)  # this level is newer than the one picked with the model
             value, picked = {**current, 'reasoning': pick}, {'effort': payload['effort']}
@@ -277,12 +288,7 @@ def replace_deferred_pick(holder, session_id, stored, pick):
 
 def mark_deferred_pick_asked(holder, session_id, stored, confirm):
     """Store the slot as asked (``awaiting_confirm``) while it still holds exactly *stored*."""
-    try:
-        pick = json.loads(stored)
-    except (TypeError, ValueError) as exc:
-        raise AuthorityRefusal('invalid_params') from exc
-    if not isinstance(pick, dict):
-        raise AuthorityRefusal('invalid_params')
+    pick = parse_deferred_pick(stored)
     value = _sqlite_payload_json({**pick, 'awaiting_confirm': confirm})
     holder._execute_write(lambda conn: conn.execute(
         'UPDATE state_meta SET value=? WHERE key=? AND value=?',

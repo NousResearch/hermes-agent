@@ -8,7 +8,6 @@ Each verb converts its typed parameters to its body's arguments, runs one body (
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -175,7 +174,8 @@ class SQLiteSessionRuntimeRepository:
     def deferred_pick(self, session_id: str) -> StoredDeferredPick | None:
         with refused():
             stored = _runtime_picks.deferred_pick(self._store.holder(), session_id)
-        return None if stored is None else StoredDeferredPick(pick=json.loads(stored), stored=stored)
+            return None if stored is None else StoredDeferredPick(
+                pick=_runtime_picks.parse_deferred_pick(stored), stored=stored)
 
     def prepare_chat_pick(self, epoch: int, *, key: str, digest: str, session_id: str, params: ChatPickParams) -> dict[str, Any] | SessionRuntimeState:
         with refused():

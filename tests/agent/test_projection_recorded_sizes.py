@@ -26,7 +26,7 @@ from agent.compaction.turn.compaction_guard import TurnCompactionGuard
 from agent.compaction.turn.context_compaction import run_turn_start_compaction
 from agent.turn_finalizer import _rollback_interrupted_preflight_display
 from agent.compaction.turn.preflight import PreflightGateVerdict, compress_after_tool_results, run_preflight_compression
-from agent.compaction.usage_anchor import anchored_context_tokens, capture_usage_anchor, set_usage_anchor
+from agent.compaction.context_accounting import anchored_context_tokens, capture_usage_anchor, set_usage_anchor
 from gateway.session_usage import _context as gateway_context
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence.conversation.sessions import NewSession

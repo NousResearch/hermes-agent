@@ -538,7 +538,7 @@ class HandoffAndInflightMixin:
         no_progress (#131412). Under ``allow_split_turn`` a start whose span holds tool-call bodies over
         ``soft_ceiling`` (priced like the walk, #84371) falls back to the next later visible row of the reply.
         """
-        from agent.compaction.conversation_compression_reply_anchor import _reply_turn_start_candidates
+        from agent.compaction.transcript_anchors import _reply_turn_start_candidates
         last_asst_idx = self._find_last_assistant_message_idx(messages, head_end)
         if last_asst_idx < 0:
             return cut_idx

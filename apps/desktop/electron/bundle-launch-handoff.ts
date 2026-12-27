@@ -58,7 +58,7 @@ import { resolveMacAppBundle } from './mac-bundle-location'
 import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
 import { bundledPayload, type PayloadInfo, runnableBundledPayload } from './payload-backend'
 import { hasClosePreviewFlag } from './preview-guest-escape'
-import { type AppImageSwap, replaceAppImage, type RunningAppImage, startAppImage } from './previous-appimage'
+import { type AppImageSwap, fileId, replaceAppImage, type RunningAppImage, startAppImage } from './previous-appimage'
 import {
   APPIMAGE_IN_APP_UPDATE_ENV,
   APPIMAGE_ROLLBACK_BACKUP_ENV,
@@ -601,7 +601,7 @@ function createLinuxGuardOptions(
     plan: PayloadCopyPlan | null
     isSecondaryHandoff: boolean
     /** Collects versioned AppImages to set aside once every start-up check has passed. */
-    superseded?: string[]
+    superseded?: SupersededAppImage[]
   }
 ): LinuxAppImageGuardDeps {
   const { homeDir, userDataDir, plan, isSecondaryHandoff } = opts
@@ -683,7 +683,7 @@ function createLinuxGuardOptions(
     replaceAppImageFile: (running, old) => {
       // A versioned file is not replaced in place, so this launch goes on, with checks that can still fail.
       if (opts.superseded && isVersionedAppImageFilename(old)) {
-        opts.superseded.push(old)
+        opts.superseded.push({ file: old, id: fileId(old) })
 
         return { activeAppImage: running, replaced: false }
       }
@@ -1019,6 +1019,12 @@ export function adoptUpdaterBackup(
   )
 }
 
+/** An installed AppImage to set aside after the start-up checks, and which file that was. */
+interface SupersededAppImage {
+  file: string
+  id: string | null
+}
+
 /** This ends the updater's automatic rollback. The version it replaced comes first: it is the one that ran last. */
 function replaceInstalledAppImage(app: RunningAppImage, installed: string): AppImageSwap {
   adoptUpdaterBackup(app.userDataDir, app.build)
@@ -1031,7 +1037,7 @@ async function followAppImageStart(
   deps: BundleLaunchGuardsDeps,
   userDataDir: string,
   guard: LinuxAppImageGuardResult | null,
-  superseded: string[]
+  superseded: SupersededAppImage[]
 ): Promise<void> {
   const build = payloadCopyKey(deps.installStamp)
   const moved = guard?.action === 'continue' ? guard.activeAppImage : undefined
@@ -1041,8 +1047,13 @@ async function followAppImageStart(
   if (running) {
     const replaceAppImageFile = (file: string, old: string) => replaceInstalledAppImage({ userDataDir, build, running: file }, old)
 
-    for (const installed of superseded) {
-      await swapPreviousAppImage({ ...deps, replaceAppImageFile }, running, installed, deps.app.getVersion())
+    for (const { file, id } of superseded) {
+      // The checks can wait for an answer: by now another file can be at that path.
+      if (id && id === fileId(file)) {
+        await swapPreviousAppImage({ ...deps, replaceAppImageFile }, running, file, deps.app.getVersion())
+      } else {
+        deps.log(`[install] left ${file} alone: it cannot be told whether it is still the older version`)
+      }
     }
 
     ipcMain.once('hermes:gateway:connected', startAppImage({ userDataDir, build, running }, deps.log))
@@ -1081,7 +1092,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
 
   // 2. Linux AppImage direct-download upgrade-in-place / downgrade refusal
   let linuxGuardResult: LinuxAppImageGuardResult | null = null
-  const superseded: string[] = []
+  const superseded: SupersededAppImage[] = []
   let suppressCliProvision = false
   const linuxPlan =
     process.platform === 'linux'

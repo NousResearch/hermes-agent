@@ -227,6 +227,38 @@ describe.skipIf(process.platform !== 'linux')('the first launch after an in-app 
     expect(fs.readdirSync(apps)).toEqual(['Side.AppImage'])
   })
 
+  it('leaves a file alone that took the place of the older versioned one while the checks ran', async () => {
+    const { image, oldBuild, launch } = updatedLaunch('Side.AppImage')
+    const installed = path.join(path.dirname(image), 'H-0.23.0.AppImage')
+    fs.writeFileSync(installed, 'the 0.23.0 image')
+    installedPayload(oldBuild, '0.23.0', installed)
+
+    const slowCheck = async () => {
+      fs.rmSync(installed)
+      fs.writeFileSync(installed, 'saved by the user meanwhile')
+
+      return null
+    }
+
+    await launch({ resolveRunnablePayload: slowCheck })
+    windowConnects()
+    expect(fs.readFileSync(installed, 'utf8')).toBe('saved by the user meanwhile')
+    expect(fs.readdirSync(path.dirname(image)).sort()).toEqual(['H-0.23.0.AppImage', 'Side.AppImage'])
+  })
+
+  it('leaves a link to an older versioned one alone', async () => {
+    const { image, oldBuild, launch } = updatedLaunch('Side.AppImage')
+    const [apps, elsewhere] = [path.dirname(image), path.join(path.dirname(image), '..', 'older')]
+    fs.writeFileSync(elsewhere, 'the 0.23.0 image')
+    fs.symlinkSync(elsewhere, path.join(apps, 'H-0.23.0.AppImage'))
+    installedPayload(oldBuild, '0.23.0', path.join(apps, 'H-0.23.0.AppImage'))
+
+    await launch()
+    windowConnects()
+    expect(fs.readdirSync(apps).sort()).toEqual(['H-0.23.0.AppImage', 'Side.AppImage'])
+    expect(fs.readFileSync(path.join(apps, 'H-0.23.0.AppImage'), 'utf8')).toBe('the 0.23.0 image')
+  })
+
   it('removes the version it replaced once a window has connected', async () => {
     const { image, launch } = updatedLaunch()
     await launch()

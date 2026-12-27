@@ -168,14 +168,20 @@ def _hosted_ocr_config() -> tuple:
     return enabled, api_key, None
 
 
-def _needs_ocr_warning(path: str, pages, hosted_error: str = "") -> str:
+def _needs_ocr_warning(path: str, pages, hosted_error: str = "", layer_gaps: Optional[list[int]] = None) -> str:
     """NeedsOcrError result when hosted OCR is off/failed; hints at CHECKING for an OCR skill
-    (never names one) and never advertises the hosted_ocr knob."""
+    (never names one) and never advertises the hosted_ocr knob. ``layer_gaps`` (pages without text) means
+    a text layer follows."""
     page_list = ", ".join(str(p) for p in pages) if pages else "unknown"
     hosted = f"Hosted OCR was attempted and failed ({hosted_error}). " if hosted_error else ""
+    if layer_gaps is None:
+        verdict = f"pages {page_list} of this PDF are scanned images with no text layer — their content is MISSING below"
+    else:
+        gaps = f" Pages {', '.join(map(str, layer_gaps))} have no text and are MISSING." if layer_gaps else ""
+        verdict = (f"pages {page_list} of this PDF look like scans. Their embedded text follows; if it is garbled or only "
+                   f"headers and footers, ignore it and read those pages as images.{gaps}").rstrip(".")
     return (
-        f"[NEEDS OCR: pages {page_list} of this PDF are scanned images "
-        f"with no text layer — their content is MISSING below. {hosted}"
+        f"[NEEDS OCR: {verdict}. {hosted}"
         "If the missing pages matter: render just those pages with "
         f"`pdftoppm -jpeg -r 150 -f <first> -l <last> {shlex.quote(path)} $TMPDIR/page` "
         "and inspect via vision_analyze, or check whether an OCR skill is "
@@ -190,13 +196,9 @@ def _finalize_anydoc_text(text: Any, path: str, pdf_note: Callable[[], str]) -> 
     return (pdf_note() if Path(path).suffix.lower() == ".pdf" else "") + text.rstrip("\n") + "\n"
 
 
-def _ocr_scanned_pdf(
-    mod: Any,
-    path: str,
-    exc: BaseException,
-    display_path: Optional[str] = None,
-) -> str:
-    """anydoc >= 0.2 scanned-pages signal: hosted OCR when a route exists, else teach recovery."""
+def _ocr_scanned_pdf(mod: Any, path: str, exc: BaseException, display_path: Optional[str] = None) -> str:
+    """anydoc >= 0.2 scanned-pages signal: hosted OCR when a route exists, else whatever text layer pdftotext
+    reads under a note saying it may be wrong, else teach recovery."""
     pages = list(getattr(exc, "pages", []) or [])
     shown_path = display_path or path
     enabled, api_key, api_url = _hosted_ocr_config()
@@ -207,23 +209,14 @@ def _ocr_scanned_pdf(
             return mod.to_markdown(path, ocr="hosted", **extra).rstrip("\n") + "\n"
         except Exception as hosted_exc:
             hosted_error = f"{type(hosted_exc).__name__}: {hosted_exc}"
-    # anydoc can misclassify PDFs whose text layer uses a producer-specific font
-    # encoding. Verify its whole-document verdict with the same pdftotext probe
-    # used for partial scan coverage before falling back to OCR guidance.
-    page_texts = _pdf_page_texts(path)
-    if page_texts:
-        meaningful = [page for page in page_texts if len(page.strip()) >= PDF_EMPTY_PAGE_CHARS]
-        if meaningful and len(meaningful) / len(page_texts) >= PDF_COVERAGE_MIN_RATIO:
-            return (
-                _pdf_coverage_note(
-                    path,
-                    display_path=shown_path,
-                    force=True,
-                    suspect_pages=pages,
-                )
-                + "\f".join(page_texts).rstrip("\n")
-                + "\n"
-            )
+    # anydoc also raises this for fonts it cannot decode (Chinese/Japanese/Korean fonts that are named but not
+    # embedded, some producers' encodings), which pdftotext reads. A bad earlier OCR pass looks the same from
+    # here, so the text never comes back without the note.
+    page_texts = _pdf_page_texts(path) or []
+    readable = [len(page.strip()) >= PDF_EMPTY_PAGE_CHARS for page in page_texts]
+    if any(readable):
+        empty = [i + 1 for i, has_text in enumerate(readable) if not has_text]
+        return _needs_ocr_warning(shown_path, pages, hosted_error, layer_gaps=empty) + "\f".join(page_texts).rstrip("\n") + "\n"
     return _needs_ocr_warning(shown_path, pages, hosted_error)  # whole doc is scans: the warning IS it
 
 
@@ -257,8 +250,6 @@ def _extract_anydoc_bytes(data: bytes, path: str) -> str:
     except Exception as exc:
         needs_ocr = getattr(mod, "NeedsOcrError", None)
         if needs_ocr is not None and isinstance(exc, needs_ocr):
-            # anydoc's byte API has no filename for pdftotext; use a private host
-            # copy for probing while retaining the backend path in recovery hints.
             with _temp_copy(data, ".pdf") as temp_path:
                 return _ocr_scanned_pdf(mod, temp_path, exc, display_path=path)
         raise ExtractionError(f"{type(exc).__name__}: {exc}") from exc
@@ -313,13 +304,7 @@ def _gap_map(counts: list[int], texts: list[str], empty: list[int]) -> str:
     return "\n".join(lines)
 
 
-def _pdf_coverage_note(
-    path: str,
-    display_path: Optional[str] = None,
-    *,
-    force: bool = False,
-    suspect_pages: Optional[list[int]] = None,
-) -> str:
+def _pdf_coverage_note(path: str, display_path: Optional[str] = None) -> str:
     """Warning header when many pages yielded no text, else ''. ``display_path`` (default ``path``,
     which may be a host temp file) is what the recovery command shows."""
     texts = _pdf_page_texts(path)
@@ -330,28 +315,15 @@ def _pdf_coverage_note(
     total = len(counts)
     n_empty = len(empty)
     enough = n_empty / total >= PDF_COVERAGE_MIN_RATIO or n_empty >= PDF_COVERAGE_ABSOLUTE_EMPTY
-    if not force and (n_empty < PDF_COVERAGE_MIN_EMPTY or not enough):
+    if n_empty < PDF_COVERAGE_MIN_EMPTY or not enough:
         return ""
-    if force and not n_empty:
-        if not suspect_pages:
-            return ""
-        marked = ", ".join(str(page) for page in suspect_pages)
-        return (
-            "[OCR VERDICT OVERRIDE: anydoc marked pages "
-            f"{marked} as needing OCR, but pdftotext recovered text from every page. "
-            "The recovered text is returned; verify those pages if the content looks suspect.\n"
-        )
     shown = display_path or path
-    suspect = ""
-    if suspect_pages:
-        marked = ", ".join(str(page) for page in suspect_pages)
-        suspect = f" anydoc marked pages {marked} as needing OCR."
     return (
         "[EXTRACTION COVERAGE WARNING: "
         f"{len(empty)} of {total} pages in this PDF yielded no text. "
         "Those pages are likely scanned images (or blank) — their content "
         "is MISSING from the extracted text below, even where section "
-        f"headers appear with empty bodies.{suspect} Unreadable gaps, each labeled "
+        "headers appear with empty bodies. Unreadable gaps, each labeled "
         "with the last text extracted before it:\n"
         f"{_gap_map(counts, texts, empty)}\n"
         "Decide which gaps you actually need — do NOT OCR or render "

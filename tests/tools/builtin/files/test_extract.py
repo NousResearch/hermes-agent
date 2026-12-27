@@ -358,3 +358,25 @@ def test_scanned_pdf_retries_with_hosted_ocr_only_when_it_is_on(tmp_path, monkey
         out = read_extract._extract_anydoc(str(scan))
     assert "[NEEDS OCR: pages 2, 3" in out and "Hosted OCR was attempted" not in out
     assert calls == [{}]
+
+
+@pytest.mark.parametrize("extract", [
+    lambda pdf: read_extract._extract_anydoc(str(pdf)),
+    lambda pdf: read_extract._extract_anydoc_bytes(pdf.read_bytes(), "/remote/contract.pdf"),
+], ids=["path", "backend-bytes"])
+def test_a_pdf_judged_a_scan_returns_its_text_layer_under_a_warning(tmp_path, monkeypatch, extract):
+    """anydoc asks for OCR when it cannot decode a page's fonts (Chinese/Japanese/Korean fonts that are named but
+    not embedded), and also for a real scan that carries a garbled OCR layer: the text comes back, never bare."""
+    monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
+    pdf = tmp_path / "contract.pdf"
+    pdf.write_bytes(b"%PDF-1.7\nfonts")
+    page = "合同编号 2026 甲方与乙方就下列条款达成一致并签字确认"
+    mod, calls = _scanned_pdf_converter()
+    mod.to_markdown_bytes = lambda data: mod.to_markdown("bytes")
+    with patch.object(read_extract, "_anydoc", return_value=mod):
+        for texts, missing in (([page, page], ""), ([page, ""], "Pages 2 have no text and are MISSING")):
+            with patch.object(read_extract, "_pdf_page_texts", return_value=texts):
+                out = extract(pdf)
+            assert out.startswith("[NEEDS OCR: pages 2, 3 of this PDF look like scans") and missing in out
+            assert out.endswith("\f".join(texts).rstrip("\n") + "\n") and "contract.pdf" in out
+    assert calls == [{}] * 2

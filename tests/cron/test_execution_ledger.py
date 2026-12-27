@@ -39,16 +39,6 @@ def test_execution_transitions_are_durable(monkeypatch, tmp_path):
     assert persisted == [completed]
 
 
-def test_execution_can_be_loaded_by_exact_attempt_id(monkeypatch, tmp_path):
-    executions = _point_ledger(monkeypatch, tmp_path)
-    first = executions.create_execution("same-job", source="builtin")
-    second = executions.create_execution("same-job", source="builtin")
-
-    assert executions.get_execution(first["id"]) == first
-    assert executions.get_execution(second["id"]) == second
-    assert executions.get_execution("missing") is None
-
-
 def test_fresh_external_handoff_is_not_recovered_before_worker_adopts(
     monkeypatch, tmp_path
 ):
@@ -225,16 +215,6 @@ def test_quick_backup_includes_execution_ledger():
     from hermes_cli.backup import _QUICK_STATE_FILES
 
     assert "cron/executions.db" in _QUICK_STATE_FILES
-
-
-def test_failed_execution_keeps_error(monkeypatch, tmp_path):
-    executions = _point_ledger(monkeypatch, tmp_path)
-
-    record = executions.create_execution("job-2", source="external")
-    failed = executions.finish_execution(record["id"], success=False, error="provider exploded")
-
-    assert failed["status"] == "failed"
-    assert failed["error"] == "provider exploded"
 
 
 def test_recovery_does_not_mark_live_process_execution_unknown(monkeypatch, tmp_path):

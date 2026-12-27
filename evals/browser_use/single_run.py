@@ -131,7 +131,7 @@ agent = AIAgent(
 
 schema_desc_len = 0
 try:
-    from model_tools import get_tool_definitions
+    from tools.schemas import get_tool_definitions
 
     for t in get_tool_definitions(agent.enabled_toolsets):
         if t["function"]["name"].startswith("browser"):

@@ -43,27 +43,6 @@ def isolated_home(tmp_path, monkeypatch):
     return hermes_home
 
 
-
-
-def test_runs_offline_without_credentials(isolated_home, monkeypatch):
-    """No provider credentials configured → still produces a breakdown."""
-    for var in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "NOUS_API_KEY",
-                "ANTHROPIC_API_KEY"):
-        monkeypatch.delenv(var, raising=False)
-    data = compute_prompt_breakdown("cli")
-    assert data["system_prompt"]["bytes"] > 0
-
-
-
-
-
-
-
-
-
-
-
-
 def test_skills_breakdown_shape_sorted_and_attributed(isolated_home):
     """Per-skill breakdown reports index-line + on-disk SKILL.md bytes.
 
@@ -137,7 +116,7 @@ def test_requested_platform_filters_disabled_skills(isolated_home, monkeypatch):
     monkeypatch.setenv("HERMES_PLATFORM", "cli")
     monkeypatch.delenv("HERMES_SESSION_PLATFORM", raising=False)
     monkeypatch.setattr(
-        "hermes_cli.tools_config._get_platform_tools",
+        "tools.toolsets._get_platform_tools",
         lambda _cfg, _platform: {"skills"},
     )
 

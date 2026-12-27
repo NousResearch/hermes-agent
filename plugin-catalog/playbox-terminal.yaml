@@ -1,0 +1,22 @@
+name: playbox-terminal
+repo: https://github.com/Epistetechnician/hermes-playbox-plugin
+sha: 7602e9683af80847a82d8a2a3a6b36003a37308f
+subdir: ""
+description: "Governed Playbox/OpenShell microVM terminal backend with certified RL trajectory export and optional experimental AtlasKV retrieval. Disclosure — on this terminal backend every shell command, file write and patch Hermes runs, with its output, is sent to the joined Playbox room host (which may be another person's machine) and the output is returned to the model; Hermes's dangerous-command approval prompts are skipped because the backend is treated as a container; the local `playbox` binary is started with the full host environment like core's container backends; the optional AtlasKV tools are off by default and read only the index, repository, memory and shard paths you configure."
+maintainer: Epistetechnician
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/Epistetechnician/hermes-playbox-plugin
+version: "0.3.0"
+readme: true
+platforms: []
+known_issues:
+  - "Requires the external Playbox v0.4.8 CLI and a trusted room join link; commands and outputs are visible to that room host."
+  - "OpenShell policies do not natively enforce CPU, memory, or timeout limits; Playbox applies timeouts externally and reports isolation conservatively."
+  - "AtlasKV is experimental, disabled by default, and benchmarked separately from the core terminal backend."
+capabilities:
+  provides_tools: [atlas_query, atlas_parametric_qa]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,0 +1,21 @@
+name: orthogonal
+repo: https://github.com/orthogonal-sh/orthogonal-plugins
+sha: a2ba90bd40efad811a8ddf38b720a5f86c68f46c
+subdir: hermes
+description: "Find, price and run paid third-party APIs (web scraping and search, people and company data, enrichment, media and more) through Orthogonal's hosted MCP server, paid per call from one Orthogonal balance. Disclosure — Orthogonal (orthogonal.com) is a paid third-party API marketplace: the agent connects to mcp.orthogonal.com, sends your requests to Orthogonal and on to the provider that serves them, and each use/batch_use call spends your prepaid Orthogonal credits; search, get_details, quote, batch_get_details, integrate, account and usage are free. The package marks the server `trust: untrusted`, so Hermes asks before each paid use/batch_use call and refuses them in unattended runs; the free tools are read-only and run without asking."
+maintainer: orthogonal-sh
+tier: community
+category: tools
+docs_url: https://github.com/orthogonal-sh/orthogonal-plugins/tree/main/hermes#readme
+version: "0.3.6"
+title: Orthogonal
+image: https://raw.githubusercontent.com/orthogonal-sh/orthogonal-plugins/a2ba90bd40efad811a8ddf38b720a5f86c68f46c/assets/hermes-card.png
+readme: true
+known_issues:
+  - "Needs an Orthogonal account. Sign in with `hermes mcp add orthogonal --url https://mcp.orthogonal.com --auth oauth` then `hermes mcp login orthogonal` (or set an API key header). That profile entry replaces the package's declaration of the same server; on Hermes v0.23.6 and earlier it also drops the package's `trust: untrusted`, so add `trust: untrusted` to that entry (the README shows how). Paid calls spend that account's credits."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+requires_hermes: ">=0.21.6"

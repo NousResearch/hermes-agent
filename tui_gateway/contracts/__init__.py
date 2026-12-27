@@ -16,6 +16,7 @@ from . import (
     profiles_vault_complete_foreign_subagents,
     projects_pets,
     prompt_voice,
+    provider_auth,
     server_requests,
     sessions,
     tools_commands,
@@ -23,6 +24,6 @@ from . import (
 )
 from . import canonical
 from .base import JsonValue, Params, Payload, Result, WireEnum
-from .registry import CANONICAL_METHODS, EVENTS, METHODS, SERVER_REQUESTS
+from .registry import CANONICAL_METHODS, CANONICAL_NAMESPACES, EVENTS, METHODS, SERVER_REQUESTS
 
-__all__ = ["CANONICAL_METHODS", "EVENTS", "METHODS", "SERVER_REQUESTS", "JsonValue", "Params", "Payload", "Result", "WireEnum"]
+__all__ = ["CANONICAL_METHODS", "CANONICAL_NAMESPACES", "EVENTS", "METHODS", "SERVER_REQUESTS", "JsonValue", "Params", "Payload", "Result", "WireEnum"]

@@ -22,7 +22,7 @@ socket.socket.connect = no_connect
 socket.create_connection = no_connect
 import agent.tool_executor as te
 import agent.turn_usage as tu
-import tools.delegate_tool_results as dr
+import agent.subagents.results as dr
 import agent.usage_pricing as up
 import agent.codex_runtime as cr
 from run_agent import AIAgent
@@ -74,7 +74,7 @@ class Compressor:
     def update_from_response(self, usage):
         self.last_prompt_tokens=usage.get('prompt_tokens',-1)
 def parent(provider,mode='chat_completions',client=None):
-    b=NS(context_compressor=Compressor(),provider=provider,api_mode=mode,model='offline',base_url='',client=client,session_id='offline-usage',_session_db=None,quiet_mode=True,verbose_logging=False)
+    b=NS(context_compressor=Compressor(),provider=provider,api_mode=mode,model='offline',base_url='',client=client,session_id='offline-usage',_session_db=None,_usage_anchor=None,quiet_mode=True,verbose_logging=False)
     for key in ('api_calls','prompt_tokens','completion_tokens','total_tokens','input_tokens','output_tokens','cache_read_tokens','cache_write_tokens','reasoning_tokens','estimated_cost_usd'):
         setattr(b,'session_'+key,0)
     return b
@@ -95,7 +95,11 @@ for provider,mode,raw in cases:
     usage_rows.append({'provider':provider,'mode':mode,**fresh,'long_lived_budget':long_budget})
 # Raw native adapter response -> production conversion -> writer -> budget.
 from agent.bedrock_adapter import normalize_converse_response
-from agent.gemini_native_adapter import _usage_from_metadata
+import importlib
+import providers as _providers
+
+_providers.get_provider_profile("gemini")
+_usage_from_metadata = importlib.import_module("plugins.model_providers.google.native_adapter")._usage_from_metadata
 native=[]
 for provider, raw in [('bedrock',normalize_converse_response({'usage':{'inputTokens':5000,'cacheReadInputTokens':20000,'cacheWriteInputTokens':5000,'outputTokens':100}}).usage),('google',_usage_from_metadata({'promptTokenCount':30000,'cachedContentTokenCount':25000,'candidatesTokenCount':100,'totalTokenCount':30100}))]:
     b=parent(provider); values=record(b,raw); assert values['prompt']==30000
@@ -127,7 +131,7 @@ print(json.dumps({'missing_usage_next_turn':{'session_prompt':b.session_prompt_t
 # Replace only the model/delegation body; no subagents or model requests.
 a._interrupt_requested=False
 full_entered=threading.Event()
-def full_body(args):
+def full_body(function_args, request_id=None):
     full_entered.set(); time.sleep(0.65)
     return json.dumps({'marker':'FULL_BOUNDARY_DONE'})
 a._dispatch_delegate_task=full_body

@@ -20,9 +20,10 @@ def test_sidecar_live_session_rpc_is_reported_broken_on_the_shared_gateway():
     assert "sidecar:" not in cell
 
 
-def test_a_refused_subcommand_keeps_the_rest_of_the_command_routed():
-    """``/voice tts`` runs the owner's ``/voice`` handler (the session's voice state) and Ink no
-    longer names it refused, so the cell is the canonical route rather than a sidecar row."""
+def test_voice_is_a_canonical_route_with_no_refused_subcommand():
+    """``/voice on|off|status`` run the owner's per-session ``/voice`` (slash.exec) and read its mode
+    back (config.get); ``/voice tts`` is the TUI's own read-aloud (voice.tts per reply), no longer a
+    refusal. voice.toggle is the standalone backend's route only."""
     import sys
     sys.path.insert(0, str(ROOT))
     from hermes_cli.commands import COMMAND_REGISTRY

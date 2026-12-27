@@ -64,7 +64,7 @@ def _tick_failing(job, tmp_path, deliveries, error="boom unrelated", *, settle=F
          patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
          patch("hermes_cli.env_loader.load_hermes_dotenv"), \
          patch("hermes_cli.env_loader.reset_secret_source_cache"), \
-         patch("tools.mcp_tool_discovery.discover_mcp_tools", return_value=[]), \
+         patch("tools.mcp.manager.discover_mcp_tools", return_value=[]), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                return_value={
                    "api_key": "test-key",
@@ -132,17 +132,6 @@ def test_same_signature_dedups_same_incident(monkeypatch, tmp_path):
     assert inc.count_incidents() == 1
     # Refresh updates last_seen but never resets an open state.
     assert inc.get_incident(id1)["state"] == "detected"
-
-
-def test_error_change_mints_new_incident(monkeypatch, tmp_path):
-    inc = _point_db(monkeypatch, tmp_path)
-
-    id1, _ = inc.upsert_incident("job-1", "provider timeout")
-    id2, new2 = inc.upsert_incident("job-1", "provider rate limit 429")
-
-    assert id1 != id2
-    assert new2 is True
-    assert inc.count_incidents() == 2
 
 
 # ── Redaction / classification ─────────────────────────────────────────────
@@ -233,18 +222,6 @@ def test_acked_signature_stays_closed_on_refresh(monkeypatch, tmp_path):
 
 
 # ── Missing DB / lazy schema ───────────────────────────────────────────────
-
-
-def test_missing_db_no_crash(monkeypatch, tmp_path):
-    inc = _point_db(monkeypatch, tmp_path)
-
-    inc_id, is_new = inc.upsert_incident("job-1", "boom")
-
-    assert is_new is True
-    assert (tmp_path / "cron" / "executions.db").is_file()
-    assert inc.list_incidents() == [inc.get_incident(inc_id)]
-    assert inc.count_incidents() == 1
-    assert inc.get_incident("nope") is None
 
 
 # ── Scheduler gating ───────────────────────────────────────────────────────

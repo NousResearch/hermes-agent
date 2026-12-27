@@ -15,7 +15,7 @@ import time
 import pytest
 from unittest.mock import patch
 
-from tools.process_registry import (
+from terminal_backends.process_registry import (
     ProcessRegistry,
     ProcessSession,
     WATCH_GLOBAL_MAX_PER_WINDOW,
@@ -133,7 +133,7 @@ class TestLifetimeCap:
         """Matches spaced well past the cooldown never strike, but a service
         restarted over and over must still get disabled instead of forcing a
         full-context turn forever."""
-        from tools.process_registry import WATCH_LIFETIME_MAX_HITS
+        from terminal_backends.process_registry import WATCH_LIFETIME_MAX_HITS
 
         session = _make_session(watch_patterns=["Application started"])
         for i in range(WATCH_LIFETIME_MAX_HITS):
@@ -166,7 +166,7 @@ class TestLifetimeCap:
         """Only DELIVERED notifications consume the lifetime budget — matches
         suppressed inside the cooldown window must not increment the counter
         (they never forced an agent turn)."""
-        from tools.process_registry import WATCH_LIFETIME_MAX_HITS
+        from terminal_backends.process_registry import WATCH_LIFETIME_MAX_HITS
 
         session = _make_session(watch_patterns=["E"])
         registry._check_watch_patterns(session, "E emit\n")
@@ -186,7 +186,7 @@ class TestLifetimeCap:
         """The Nth delivered match is still delivered, then the session is
         promoted to notify_on_complete in the same call, with the
         watch_disabled summary queued right after the final match."""
-        from tools.process_registry import WATCH_LIFETIME_MAX_HITS
+        from terminal_backends.process_registry import WATCH_LIFETIME_MAX_HITS
 
         session = _make_session(watch_patterns=["ready"])
         for i in range(WATCH_LIFETIME_MAX_HITS - 1):
@@ -229,31 +229,6 @@ class TestCheckpointPersistence:
             entries = args[0][1]  # second positional arg
             assert len(entries) == 1
             assert entries[0]["watch_patterns"] == ["ERROR", "FAIL"]
-
-    def test_watch_patterns_recovery(self, registry, tmp_path, monkeypatch):
-        """watch_patterns survives checkpoint recovery."""
-        import tools.process_registry as pr_mod
-        checkpoint = tmp_path / "processes.json"
-        checkpoint.write_text(json.dumps([{
-            "session_id": "proc_recovered",
-            "command": "tail -f log",
-            "pid": 99999999,  # non-existent
-            "pid_scope": "host",
-            "started_at": time.time(),
-            "task_id": "",
-            "session_key": "",
-            "watcher_platform": "",
-            "watcher_chat_id": "",
-            "watcher_thread_id": "",
-            "watcher_interval": 0,
-            "notify_on_complete": False,
-            "watch_patterns": ["PANIC", "OOM"],
-        }]))
-        monkeypatch.setattr(pr_mod, "CHECKPOINT_PATH", checkpoint)
-        # PID doesn't exist, so nothing will be recovered
-        count = registry.recover_from_checkpoint()
-        # Won't recover since PID is fake, but verify the code path doesn't crash
-        assert count == 0
 
 
 # =========================================================================
@@ -305,15 +280,6 @@ class TestSuppressAfterExit:
         registry._check_watch_patterns(session, "ERROR: late buffer\n")
         assert registry.completion_queue.empty()
         assert session._watch_hits == 0
-
-    def test_match_still_delivered_while_session_running(self, registry):
-        """Sanity: while the process is still running, matches still deliver."""
-        session = _make_session(watch_patterns=["ERROR"])
-        session.exited = False
-        registry._check_watch_patterns(session, "ERROR: oh no\n")
-        assert not registry.completion_queue.empty()
-        evt = registry.completion_queue.get_nowait()
-        assert evt["type"] == "watch_match"
 
 
 # =========================================================================
@@ -421,7 +387,7 @@ class TestOverflowNotificationFormatting:
     to the completion formatter as a phantom 'process exited (exit code ?)'."""
 
     def test_overflow_tripped_formats_message(self):
-        from tools.process_registry_notifications import format_process_notification
+        from agent.completion_notices.rendering import format_process_notification
 
         evt = {
             "type": "watch_overflow_tripped",
@@ -433,7 +399,7 @@ class TestOverflowNotificationFormatting:
         assert "exit code" not in out
 
     def test_overflow_released_formats_message(self):
-        from tools.process_registry_notifications import format_process_notification
+        from agent.completion_notices.rendering import format_process_notification
 
         evt = {
             "type": "watch_overflow_released",

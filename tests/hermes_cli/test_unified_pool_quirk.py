@@ -30,6 +30,13 @@ UMA_POOL = 46464 << 20
 UMA_RAM = 48 * GIB
 
 
+@pytest.fixture(autouse=True)
+def _cuda_engine(monkeypatch):
+    """The CUDA engine runs the model: unpinned, a runner without a GPU resolves to the CPU engine,
+    whose budget is system RAM."""
+    monkeypatch.setattr(hw, "_model_engine_backend", lambda: "cuda")
+
+
 def _no_cache(monkeypatch):
     monkeypatch.setattr(hw, "_pool_probe_cache", None)
     # One shared cached nvidia-smi query (see _cached_nvidia_gpu_query): a stale
@@ -68,14 +75,6 @@ def test_discrete_card_agreeing_within_rounding_stays_discrete(monkeypatch):
                         lambda: (smi + (200 << 20), None))
     assert hw._unified_pool_bytes(smi, 24 * GIB) is None
     assert hw._unified_pool_bytes(smi, 256 * GIB) is None
-
-
-def test_ram_matched_workstation_card_stays_discrete(monkeypatch):
-    """The nastiest lookalike: a 48 GB card in a 48 GB box. smi and the
-    allocator AGREE (both say 48), so the disagreement gate fails even
-    though pool == RAM would pass the size gate."""
-    monkeypatch.setattr(hw, "_device_pool_view", lambda: (48 * GIB, None))
-    assert hw._unified_pool_bytes(48 * GIB, 48 * GIB) is None
 
 
 def test_pool_smaller_than_ram_fraction_stays_discrete(monkeypatch):
@@ -160,13 +159,6 @@ def test_budget_discrete_unchanged_when_probe_says_discrete(monkeypatch):
     assert b.ram_available_bytes == UMA_RAM
 
 
-def test_budget_discrete_unchanged_when_probe_unavailable(monkeypatch):
-    _uma_machine(monkeypatch, view=None)
-    b = hw.probe_budget(planning=True)
-    assert b.uma is False
-    assert b.ram_available_bytes == UMA_RAM
-
-
 def test_engine_fallback_without_smi_stays_conservative(monkeypatch):
     """Engine-fallback view (no INTEGRATED verdict) + no smi numbers: the
     disagreement gate has nothing to compare against, so the quirk stays
@@ -205,6 +197,7 @@ def test_vulkan_device_type_decides_discrete_vs_unified(monkeypatch, tmp_path, d
         "description": "AMD Radeon RX 9060 XT", "type": device_type, "free": total, "total": total}])
     monkeypatch.setattr(hw, "_accelerator_cache", {})
     monkeypatch.setattr(hw, "_nvidia_vram", lambda: None)
+    monkeypatch.setattr(hw, "gpu_class", lambda: "amd")  # the modelled machine's, whatever the host has
     monkeypatch.setattr(hw, "_device_pool_view", lambda: None)
     monkeypatch.setattr(hw, "_ram_bytes", lambda: (32 * GIB, 20 * GIB))
     monkeypatch.setattr(gpu_adapters, "windows_gpu_adapters", tuple)

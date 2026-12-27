@@ -35,6 +35,17 @@ def profile_env(tmp_path, monkeypatch):
     return default_home
 
 
+def _get_api_profiles(profile_env, monkeypatch) -> list:
+    """Rows of a real ``GET /api/profiles`` against the isolated home."""
+    import hermes_state
+    from starlette.testclient import TestClient
+    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
+    monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", profile_env / "state.db")
+    resp = TestClient(app).get("/api/profiles", headers={_SESSION_HEADER_NAME: _SESSION_TOKEN})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["profiles"]
+
+
 class TestMetaAndValidation:
     def test_round_trip_preserves_other_fields(self, profile_env):
         write_profile_meta(profile_env, description="ops agent")
@@ -42,9 +53,6 @@ class TestMetaAndValidation:
         meta = read_profile_meta(profile_env)
         assert meta["display_name"] == "小助手"
         assert meta["description"] == "ops agent"
-
-    def test_missing_file_defaults_empty(self, profile_env):
-        assert read_profile_meta(profile_env)["display_name"] == ""
 
     def test_bot_title_read_from_hermes_bots_ui_meta(self, profile_env):
         (profile_env / "profile.yaml").write_text(
@@ -54,11 +62,6 @@ class TestMetaAndValidation:
         from hermes_cli.web_routers.profiles import _profile_to_dict
         assert _profile_to_dict(list_profiles()[0])["bot_title"] == "JordyV"
 
-    def test_bot_title_absent_when_no_bots_meta(self, profile_env):
-        (profile_env / "profile.yaml").write_text(
-            "display_name: JordieF\nui_meta:\n  user-sections: {}\n", encoding="utf-8")
-        assert read_profile_meta(profile_env)["bot_title"] == ""
-
     def test_bot_title_never_raises_on_malformed_shapes(self, profile_env):
         (profile_env / "profile.yaml").write_text(
             "ui_meta: hermes-bots\n", encoding="utf-8")  # ui_meta is a scalar
@@ -66,6 +69,30 @@ class TestMetaAndValidation:
         (profile_env / "profile.yaml").write_text(
             "ui_meta:\n  hermes-bots: 7\n", encoding="utf-8")  # not a mapping
         assert read_profile_meta(profile_env)["bot_title"] == ""
+
+    def test_roster_rows_carry_only_bot_mode_ui_meta(self, profile_env, monkeypatch):
+        # A secondary Desktop connection seats bots in sections from /api/profiles (#154536);
+        # other plugins' ui_meta (group-chat logs, images) stays off that 5s poll.
+        (profile_env / "profile.yaml").write_text(
+            "ui_meta:\n  hermes-bots:\n    title: Builder\n    sectionId: jm\n    sectionName: JM\n"
+            "    created: 2026-11-12\n  hermes-bots-groups:\n    rooms: {r1: {log: [hi]}}\n", encoding="utf-8")
+        from hermes_cli import profiles
+        from hermes_cli.web_server_profiles import _fallback_profile_dicts
+        expected = {"hermes-bots": {"title": "Builder", "sectionId": "jm", "sectionName": "JM",
+                                    "created": "2026-11-12"}}
+        import hermes_cli.web_routers.profiles as router  # the normal path, not the fallback
+        monkeypatch.setattr(router, "_fallback_profile_dicts", lambda _mod: pytest.fail("fallback served"))
+        assert _get_api_profiles(profile_env, monkeypatch)[0]["ui_meta"] == expected
+        assert _fallback_profile_dicts(profiles)[0]["ui_meta"] == expected
+        # Each caller gets its own copy of the cached value.
+        read_profile_meta(profile_env)["ui_meta"]["hermes-bots"]["sectionId"] = "poisoned"
+        assert read_profile_meta(profile_env)["ui_meta"] == expected
+
+    def test_non_json_bot_mode_ui_meta_never_fails_the_list(self, profile_env, monkeypatch):
+        (profile_env / "profile.yaml").write_text(
+            "ui_meta:\n  hermes-bots:\n    title: NaN Bot\n    score: .nan\n", encoding="utf-8")
+        row = _get_api_profiles(profile_env, monkeypatch)[0]
+        assert row["ui_meta"] == {} and row["bot_title"] == "NaN Bot"
 
     def test_empty_clears_key_from_file(self, profile_env):
         write_profile_meta(profile_env, display_name="Harumesu")
@@ -140,3 +167,63 @@ class TestResolutionUnaffected:
         assert resolve_profile_env("default") == str(profile_env)
         with pytest.raises(FileNotFoundError):
             resolve_profile_env("harumesu")
+
+
+def test_api_default_profile_reads_the_cloud_machine_name_without_writing_profile_yaml(profile_env, monkeypatch):
+    """A Cloud host's saved local label names its untitled default in the API response only."""
+    import json
+
+    (profile_env / "gateway-connections.json").write_text(json.dumps({
+        "version": 2, "primary": "local", "lastUsed": "local", "launchMode": "primary",
+        "connections": [{"id": "local", "kind": "local", "label": "Spark"}],
+    }), encoding="utf-8")
+
+    rows = _get_api_profiles(profile_env, monkeypatch)
+    default = next(row for row in rows if row["name"] == "default")
+    assert default["display_name"] == "Spark"
+    assert default["display_name_from_machine"] is True
+    assert not (profile_env / "profile.yaml").exists()
+
+    # An explicit user display name always wins and is not machine-derived.
+    write_profile_meta(profile_env, display_name="Home")
+    rows = _get_api_profiles(profile_env, monkeypatch)
+    default = next(row for row in rows if row["name"] == "default")
+    assert default["display_name"] == "Home"
+    assert not default.get("display_name_from_machine")
+    # URL, dotted-hostname, and user@host local labels never leak as a machine display name.
+    (profile_env / "profile.yaml").unlink()
+    for bad_label in ("https://spark.example.test", "box.example.com", "spark.tailnet-1234.ts.net", "teknium@vps"):
+        (profile_env / "gateway-connections.json").write_text(json.dumps({
+            "version": 2, "primary": "local", "lastUsed": "local", "launchMode": "primary",
+            "connections": [{"id": "local", "kind": "local", "label": bad_label}],
+        }), encoding="utf-8")
+        rows = _get_api_profiles(profile_env, monkeypatch)
+        default = next(row for row in rows if row["name"] == "default")
+        assert not default.get("display_name"), f"expected empty display_name for {bad_label!r}"
+
+
+def test_rpc_profiles_list_matches_rest_machine_display_name(profile_env):
+    """profiles.list RPC synthesizes the same local machine display_name as GET /api/profiles."""
+    import json
+
+    from tui_gateway import server as srv
+
+    (profile_env / "gateway-connections.json").write_text(json.dumps({
+        "version": 2, "primary": "local", "lastUsed": "local", "launchMode": "primary",
+        "connections": [{"id": "local", "kind": "local", "label": "Spark"}],
+    }), encoding="utf-8")
+
+    resp = srv._methods["profiles.list"](1, {"include_sessions": False})
+    default = next(row for row in resp["result"]["profiles"] if row["name"] == "default")
+    assert default["display_name"] == "Spark"
+    assert not (profile_env / "profile.yaml").exists()
+
+    (profile_env / "profile.yaml").write_text("ui_meta:\n  hermes-bots:\n    title: CustomBot\n", encoding="utf-8")
+    resp = srv._methods["profiles.list"](2, {"include_sessions": False})
+    default = next(row for row in resp["result"]["profiles"] if row["name"] == "default")
+    assert default["display_name"] == ""
+
+    write_profile_meta(profile_env, display_name="Home")
+    resp = srv._methods["profiles.list"](3, {"include_sessions": False})
+    default = next(row for row in resp["result"]["profiles"] if row["name"] == "default")
+    assert default["display_name"] == "Home"

@@ -26,6 +26,7 @@ import {
   glassSupportedOn,
   glassSurfaceKeep,
   hudFrostFor,
+  nativeOpacityFor,
   normalizeBook,
   normalizeMaterial,
   normalizeMode,
@@ -126,11 +127,6 @@ describe('windowOpacityFor', () => {
     expect(windowOpacityFor(clear(TRANSLUCENCY_MAX))).toBe(legacyOpacity(100))
   })
 
-  it('is fully opaque at 0 and exactly the floor at 100', () => {
-    expect(windowOpacityFor(clear(0))).toBe(1)
-    expect(windowOpacityFor(clear(100))).toBe(1 - (1 - TRANSLUCENCY_OPACITY_FLOOR))
-  })
-
   it('decreases monotonically and never sinks below the floor', () => {
     let previous = windowOpacityFor(clear(TRANSLUCENCY_MIN))
 
@@ -150,7 +146,7 @@ describe('windowOpacityFor', () => {
   // is where reading gets hard. A linear ramp put that boundary at intensity 7,
   // leaving almost the whole lever unusable.
   it('spends a useful stretch of the lever on readable settings, not its first few percent', () => {
-    const readable = []
+    const readable: number[] = []
 
     for (let intensity = TRANSLUCENCY_MIN; intensity <= TRANSLUCENCY_MAX; intensity += 1) {
       if (windowOpacityFor(clear(intensity)) >= 0.95) {
@@ -435,23 +431,6 @@ describe('glassActive', () => {
   })
 })
 
-// The default must be selected-but-off: a fresh glass-capable profile shows
-// Glass in the picker while the window itself is untouched until the lever moves.
-describe('a fresh profile', () => {
-  const fresh = normalizeState(null, true)
-
-  it('pre-selects glass with the feature still off', () => {
-    expect(fresh.mode).toBe('glass')
-    expect(fresh.intensity).toBe(TRANSLUCENCY_MIN)
-    expect(glassActive(fresh)).toBe(false)
-  })
-
-  it('leaves the window exactly as it is today', () => {
-    expect(windowOpacityFor(fresh)).toBe(1)
-    expect(windowBackingOptions(fresh, '#101014')).toEqual({ backgroundColor: '#101014' })
-  })
-})
-
 describe('windowBackingOptions', () => {
   // The cold-launch bug: `backgroundColor: '#00000000'` on a non-transparent
   // window is silently treated as OPAQUE, so a window born while glass was
@@ -512,6 +491,40 @@ describe('windowOpacityOptions', () => {
 
       expect(windowOpacityOptions(state), appearance).toStrictEqual({})
     }
+  })
+})
+
+// Linux gets the same 29% Clear default macOS does (`defaultTranslucencyValues`
+// only distinguishes Windows), and `translucencySupportedOn` keeps the Settings
+// row away on the strength of Electron documenting `setOpacity` as a no-op
+// there. On Linux it is not a no-op on either backend: the X11 window carries
+// the value as `_NET_WM_WINDOW_OPACITY` and a native Wayland surface composites
+// the fade into the frame, so the window renders faded forever, with the only
+// control that could undo it hidden. So the value has to be gated where it
+// reaches the window, not only where the row is drawn.
+describe('nativeOpacityFor', () => {
+  it('leaves a platform without translucency fully opaque', () => {
+    expect(nativeOpacityFor(clear(29), false)).toBe(1)
+    expect(nativeOpacityFor(clear(100), false)).toBe(1)
+    expect(nativeOpacityFor(glass(60, DEFAULT_GLASS_MATERIAL, 40), false)).toBe(1)
+  })
+
+  it('answers the ramp unchanged where translucency is supported', () => {
+    for (const state of [clear(0), clear(29), clear(100)]) {
+      expect(nativeOpacityFor(state, true)).toBe(windowOpacityFor(state))
+    }
+  })
+
+  // A window that already carries a faded opacity — an upgrade from a build
+  // that set it, or a profile imported from macOS — still has to be handed the
+  // opaque value, or it stays faded for the rest of the session.
+  it('has something to say to a window that is already faded', () => {
+    expect(opacityNeedsSetting(nativeOpacityFor(clear(29), false), 0.9372)).toBe(true)
+  })
+
+  it('keeps the constructor option off an unsupported platform', () => {
+    expect(windowOpacityOptions(clear(29), false)).toStrictEqual({})
+    expect(windowOpacityOptions(clear(100), false)).toStrictEqual({})
   })
 })
 

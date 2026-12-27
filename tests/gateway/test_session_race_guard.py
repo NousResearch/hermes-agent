@@ -18,6 +18,7 @@ from gateway.platforms.base import merge_pending_message_event
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner, _AGENT_PENDING_SENTINEL
 from gateway.session import SessionSource, build_session_key
+from tests.waiting import async_wait_until
 
 
 class _FakeAdapter:
@@ -30,6 +31,12 @@ class _FakeAdapter:
 
     async def send(self, chat_id, text, **kwargs):
         pass
+
+    def _event_session_key(self, event):
+        return build_session_key(event.source)
+
+    def _discard_text_debounce(self, session_key):
+        pass  # a /stop or /new past slash access drops the adapter's held input
 
     async def interrupt_session_activity(self, session_key, chat_id):
         self.interrupted_sessions.append((session_key, chat_id))
@@ -45,10 +52,7 @@ def _make_runner():
     )
     runner.adapters = {Platform.TELEGRAM: _FakeAdapter()}
     runner._running_agents = {}
-    runner._running_agents_ts = {}
-    runner._session_run_generation = {}
     runner._pending_messages = {}
-    runner._pending_approvals = {}
     runner._voice_mode = {}
     runner._background_tasks = set()
     runner._draining = False
@@ -162,7 +166,7 @@ async def test_recent_telegram_followups_append_in_pending_queue():
     fake_agent.get_activity_summary.return_value = {"seconds_since_activity": 0}
     runner._running_agents[session_key] = fake_agent
     import time as _time
-    runner._running_agents_ts[session_key] = _time.time()
+    runner._session_state(session_key).turn.started_ts = _time.time()
 
     await runner._handle_message(first)
     await runner._handle_message(second)
@@ -202,7 +206,7 @@ async def test_start_command_is_noop_during_active_session():
     ("command_text", "handler_attr", "handler_result"),
     [
         ("/help", "_handle_help_command", "Help text"),
-        ("/commands", "_handle_commands_command", "Commands text"),
+        ("/help 2", "_handle_help_command", "Commands text"),
         ("/update", "_handle_update_command", "Update text"),
         ("/profile", "_handle_profile_command", "Profile text"),
     ],
@@ -248,10 +252,10 @@ async def test_stop_during_sentinel_force_cleans_session():
 
     with patch.object(GatewayRunner, "_handle_message_with_agent", slow_inner):
         task1 = asyncio.create_task(runner._handle_message(event1))
-        for _ in range(50):
-            await asyncio.sleep(0)
-            if runner._running_agents.get(session_key) is _AGENT_PENDING_SENTINEL:
-                break
+        # The turn reaches the sentinel after executor hops; a cold one starts its worker on
+        # another thread, so wait on the clock, not a fixed number of loop ticks.
+        await async_wait_until(lambda: runner._running_agents.get(session_key) is _AGENT_PENDING_SENTINEL,
+                               timeout=5, what="the pending sentinel")
 
         # Sentinel should be set
         assert runner._running_agents.get(session_key) is _AGENT_PENDING_SENTINEL

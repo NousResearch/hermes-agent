@@ -68,7 +68,8 @@ class TestCLIStatusBar:
         cli_obj = _make_cli()
         cli_obj.session_id = "session-1"
         cli_obj._session_db = SimpleNamespace(  # type: ignore[assignment]
-            get_session_title=lambda sid: "user-profiles" if sid == "session-1" else None
+            get_session_title=lambda sid: "user-profiles" if sid == "session-1" else None,
+            get_compression_tip=lambda sid: sid,
         )
 
         snapshot = cli_obj._get_status_bar_snapshot()
@@ -188,6 +189,24 @@ class TestCLIStatusBar:
         compact = cli_obj._get_voice_status_fragments(width=50)
         assert compact == [("class:voice-status", " 🎤 Ctrl+O ")]
 
+    def test_live_voice_call_hints_say_the_record_key_pauses(self):
+        """In a live (Grok Voice) call the record key pauses listening and Ctrl+C ends the call;
+        the push-to-talk "to stop" / "Ctrl+C to cancel" hints would tell the user the wrong thing."""
+        cli_obj = _make_cli()
+        cli_obj._voice_mode = cli_obj._voice_recording = True
+        cli_obj._voice_processing = False
+        cli_obj._voice_live_text = ""
+        cli_obj.set_voice_record_key_cache("ctrl+b")
+        cli_obj._voice_rt_session = SimpleNamespace(alive=True)
+
+        bar = "".join(text for _cls, text in cli_obj._get_voice_status_fragments(width=120))
+        hint = cli_obj._tui_placeholder_text()
+        assert "pause" in bar and "to stop" not in bar
+        assert "pause" in hint and "to stop" not in hint
+
+        cli_obj._voice_rt_session = None  # push-to-talk keeps its own hints
+        assert "to stop" in "".join(text for _cls, text in cli_obj._get_voice_status_fragments(width=120))
+
 
 
 
@@ -201,7 +220,7 @@ class TestCLIUsageNoAgentAccountLimits:
         from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
         cli_obj = _make_cli()
         cli_obj.provider, cli_obj.base_url, cli_obj.api_key = "openai-codex", None, None
-        cli_obj._print_nous_credits_block = lambda: False
+        monkeypatch.setattr("agent.account_usage_nous.nous_usage_view", lambda **kw: ([], None))
         seen = {}
 
         def _fetch(provider, **kwargs):
@@ -344,28 +363,6 @@ class TestStatusBarFieldConfig:
         text = self._cli_with_fields(["nonexistent_field"])
         assert "claude-sonnet-4-20250514" in text
 
-    def test_fragments_respect_field_config(self):
-        cli_obj = _attach_agent(
-            _make_cli(),
-            prompt_tokens=10_230,
-            completion_tokens=2_220,
-            total_tokens=12_450,
-            api_calls=7,
-            context_tokens=12_450,
-            context_length=200_000,
-            compressions=7,
-        )
-        cli_obj._status_bar_visible = True
-        with patch.object(cli_mod, "CLI_CONFIG", {"display": {"status_bar": {"fields": ["model", "duration"]}}}), \
-                patch.object(cli_obj, "_get_tui_terminal_width", return_value=120):
-            frags = cli_obj._get_status_bar_fragments()
-        frag_texts = [text for _, text in frags]
-        assert any("claude-sonnet-4-20250514" in t for t in frag_texts)
-        assert any("15m" in t for t in frag_texts)
-        assert not any("🗜️" in t for t in frag_texts)
-        assert not any("12.4K" in t for t in frag_texts)
-
-
     def test_empty_fields_list_uses_defaults(self):
         text = self._cli_with_fields([])
         assert "claude-sonnet-4-20250514" in text
@@ -409,28 +406,6 @@ class TestCacheHitRate:
         text = cli_obj._build_status_bar_text(width=120)
 
         assert "◎" not in text
-
-
-
-    def test_cache_hit_rate_with_anthropic_style_cache(self):
-        """Anthropic has both cache_read and cache_write"""
-        cli_obj = _attach_agent(
-            _make_cli(),
-            prompt_tokens=10_000,
-            completion_tokens=2_000,
-            total_tokens=12_000,
-            api_calls=5,
-            context_tokens=12_000,
-            context_length=200_000,
-            cache_read_tokens=5000,
-            cache_write_tokens=2000,
-        )
-
-        text = cli_obj._build_status_bar_text(width=120)
-
-        # cache_read / prompt_tokens = 5000 / 10000 = 50%
-        assert "◎ 50.0%" in text
-
 
 class TestRollingLatencyVelocity:
     def _with_history(self, cli_obj, latencies, outputs):

@@ -45,7 +45,7 @@ class TestShellHooksWindowsPaths:
 
     @pytest.mark.platforms("windows")
     def test_command_script_path_keeps_backslashes(self):
-        from agent.shell_hooks import _command_script_path
+        from agent.shell_hooks.consent import _command_script_path
 
         path = _command_script_path(r"C:\hooks\guard.py --strict")
         assert path == r"C:\hooks\guard.py"
@@ -198,7 +198,7 @@ class TestLineEndingPreservation:
     """
 
     def test_write_file_preserves_lf_on_overwrite(self, tmp_path):
-        from tools.file_tools import write_file_tool
+        from tools.builtin.files.tool import write_file_tool
         import json
 
         p = tmp_path / "mod.py"
@@ -208,7 +208,7 @@ class TestLineEndingPreservation:
         assert b"\r\n" not in p.read_bytes()
 
     def test_patch_preserves_lf_multiline(self, tmp_path):
-        from tools.file_tools import patch_tool
+        from tools.builtin.files.tool import patch_tool
         import json
 
         p = tmp_path / "mod.py"
@@ -223,7 +223,7 @@ class TestLineEndingPreservation:
         assert b"return 100" in data
 
     def test_patch_preserves_crlf_file(self, tmp_path):
-        from tools.file_tools import patch_tool
+        from tools.builtin.files.tool import patch_tool
         import json
 
         p = tmp_path / "mod.py"

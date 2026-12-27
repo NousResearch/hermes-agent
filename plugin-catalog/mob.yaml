@@ -1,0 +1,15 @@
+name: mob
+repo: https://github.com/mobcomputing/Mob
+sha: cbf3765c09ef17251713b2a9bce2a1989628a9b2
+subdir: hermes
+description: "Mob merge gate for Hermes swarms: sub-agents push straight to main, and a push lands only if every recorded output stays byte-identical. Adds the Mob skill, a mob_status tool, /mob status, and a guard that keeps agents away from the gate's files. Disclosure — Runs the separately installed Mob CLI (`npm install -g @mobcomputing/mob`, not covered by this listing's pin) with your environment; its bundled skill guides the agent to install Mob (plus bubblewrap with sudo apt on Linux) and to run `mob init`, which executes your repo's code on its recorded inputs in an OS sandbox. Its guard blocks agent tool calls that change Mob's gate files and asks for your approval before `mob init --force`; it is a tripwire, not a security boundary."
+maintainer: mobcomputing
+category: tools
+version: "0.1.0"
+docs_url: https://github.com/mobcomputing/Mob/tree/main/hermes
+platforms: [linux, macos]
+capabilities:
+  provides_tools: [mob_status]
+  provides_hooks: [pre_tool_call]
+  provides_middleware: []
+  requires_env: []

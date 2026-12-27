@@ -1,0 +1,55 @@
+/* The loading screen (HADESK-464): the wing over the app's own canvas, a headline and a quiet line
+   under it. Sized in CSS, so validation and a still frame cost nothing.
+
+   The wing canvas is a 16:9 frame like the design's, holding the wing in its upper half. The frame's
+   bottom is cropped by the clear band the engine leaves under the wing, so the headline lands just
+   beneath the feathers. That band is proportional to the frame's width: the wing box is `widthPct` x
+   the picture's own aspect (42% x 0.43 ≈ 18.1% of the frame's width) tall, centred and then pushed
+   down 4% of the frame's height, leaving ~16.8% of the width clear below it. The crop takes 16.5%,
+   so the few pixels left are the gap between the feathers and the headline's cap height. */
+.portal-connecting-stack {
+  display: grid;
+  justify-items: center;
+}
+
+.portal-connecting-wing {
+  /* Capped so a short window never crowds the copy: min(640px, 92vw, the width whose 16:9 height is
+     44svh). */
+  --connecting-wing-width: min(640px, 92vw, calc(44svh * 16 / 9));
+  width: var(--connecting-wing-width);
+  aspect-ratio: 16 / 9;
+  margin-bottom: calc(-0.165 * var(--connecting-wing-width));
+}
+
+.portal-connecting-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.portal-connecting-copy {
+  display: grid;
+  gap: 0.375rem;
+  justify-items: center;
+  max-width: 36rem;
+  padding-inline: 1rem;
+  text-align: center;
+}
+
+.portal-connecting-headline {
+  margin: 0;
+  color: var(--portal-text-brand, var(--theme-primary));
+  font-family: var(--portal-font-display, 'Oswald', var(--dt-font-sans));
+  font-size: var(--portal-type-loading-headline-size, clamp(30px, 3.2vw, 34px));
+  font-weight: var(--portal-weight-display, 400);
+  letter-spacing: var(--portal-tracking-loading-headline, -1px);
+  line-height: 1.15;
+}
+
+.portal-connecting-subtitle {
+  margin: 0;
+  color: var(--portal-loading-subtitle, var(--muted-foreground));
+  font-family: var(--portal-font-body, 'Mona Sans', var(--dt-font-sans));
+  font-size: var(--portal-type-body-size, 0.875rem);
+  font-weight: var(--portal-weight-regular, 500);
+  line-height: 1.5;
+}

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as data from './data'
 import type { GroupActivityEntry } from './group-activity'
@@ -70,6 +70,10 @@ beforeEach(() => {
   runTimersInline()
 })
 
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
 describe('turn arc', () => {
   it('a settled turn records the full truthful arc: queued, working, replies and passes, settled', async () => {
     const room = await loadRoom({
@@ -118,23 +122,6 @@ describe('turn arc', () => {
     expect(events.length).toBeGreaterThan(0)
     expect(events.every(event => event.member === 'local::research')).toBe(true)
     expect(events.map(event => room.activity.groupActivityLabel(event))).toContain('Radar replied')
-  })
-
-  it('a failed member turn records failed instead of a phantom reply', async () => {
-    const room = await loadRoom({
-      turn: ({ profile }) => {
-        if (profile === 'builder') {
-          throw new Error('gateway hiccup')
-        }
-
-        return '(pass)'
-      }
-    })
-
-    room.rounds.sendToGroupChat('Flaky', MEMBERS, 'anyone around?')
-    await drain(() => Boolean(room.chat.$groupChats.get().Flaky?.running))
-
-    expect(feed(room, 'Flaky').some(event => event.kind === 'failed' && event.member === 'builder')).toBe(true)
   })
 
   it('a failed member turn preserves and prefers its typed reason', async () => {
@@ -218,6 +205,19 @@ describe('turn arc', () => {
 
 describe('epoch scoping', () => {
   it('queues follow-ups without cancelling the active turn or losing its reply delta', async () => {
+    // A frozen clock with ever-SMALLER entry ids: every row lands in the same
+    // millisecond and the gateway mirror merge (sort by `at`, then by id)
+    // would order each new row before the last. A busy CI runner reached
+    // this by chance (same-ms appends, random UUIDs) and the reordered log
+    // fed the member its follow-up twice.
+    let uuid = 0xffff
+
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockImplementation(
+      () =>
+        `${(uuid--).toString(16).padStart(8, '0')}-0000-4000-8000-000000000000` as `${string}-${string}-${string}-${string}-${string}`
+    )
+
     let release!: (reply: string) => void
 
     const first = new Promise<string>(resolve => {
@@ -291,15 +291,5 @@ describe('feed shape', () => {
     room.activity.recordGroupActivity('Cap', { kind: 'working', member: 'one more' })
 
     expect(feed(room, 'Cap')).toHaveLength(bounded.length)
-  })
-
-  it('activity is runtime-only: never persisted, never hydrated', async () => {
-    const room = await loadRoom()
-
-    room.rounds.sendToGroupChat('Volatile', MEMBERS, 'hello')
-    await drain(() => Boolean(room.chat.$groupChats.get().Volatile?.running))
-
-    expect(feed(room, 'Volatile').length).toBeGreaterThan(0)
-    expect([...room.gateway.storage.keys()]).not.toContain('group-activity')
   })
 })

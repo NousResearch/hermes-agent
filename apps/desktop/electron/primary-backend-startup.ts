@@ -1,5 +1,6 @@
 import { runBackendStartStep } from './backend-start-cancellation'
 import type { FirstRunSetupDecision } from './first-run-setup-gate'
+import { isLightVariant } from './install-stamp'
 
 export interface PrimaryBackendStartupOptions<Backend, RuntimeBackend, Remote, Connection, Attached> {
   assertCurrentAttempt: () => void
@@ -19,7 +20,8 @@ export interface PrimaryBackendStartupOptions<Backend, RuntimeBackend, Remote, C
    * remote so a stale pre-update resolve cannot boot an empty local backend.
    */
   selectRegistryPrimary?: () => Promise<Remote | null>
-  waitForDecision: (backend: Backend) => Promise<FirstRunSetupDecision>
+  /** Light has no local candidate: wait for remote Apply without probing one. */
+  waitForDecision: (backend: Backend | null) => Promise<FirstRunSetupDecision>
   waitForLocalStart: () => Promise<unknown>
 }
 
@@ -27,58 +29,6 @@ export type PrimaryBackendStartupResult<RuntimeBackend, Connection, Attached = n
   | { kind: 'attached'; attached: Attached }
   | { kind: 'local'; backend: RuntimeBackend }
   | { kind: 'remote'; connection: Connection }
-
-interface ResolvedPrimaryRemote {
-  authMode?: 'oauth' | 'token'
-  baseUrl: string
-  connectionId?: string
-  headers?: Record<string, string>
-  remoteHermesVersion?: string
-  remoteHost?: string
-  remoteKind?: 'cloud' | 'ssh' | 'url'
-  source?: string
-  ssh?: {
-    effectiveConfigFingerprint?: string
-    host?: string
-    keyPath?: string
-    port?: number
-    remoteHermesPath?: string
-    remoteProfile?: string
-    user?: string
-  }
-  token: unknown
-  wsUrl: string
-}
-
-/**
- * Build the renderer-facing primary remote descriptor without dropping route
- * identity. Tests cross this same seam, so adding a field to the resolved
- * remote cannot silently disappear during primary startup.
- */
-export function createPrimaryRemoteConnection<State extends object>(
-  remote: ResolvedPrimaryRemote,
-  logs: string[],
-  windowState: State
-) {
-  return {
-    baseUrl: remote.baseUrl,
-    mode: 'remote' as const,
-    source: remote.source,
-    authMode: remote.authMode || 'token',
-    remoteHost: remote.remoteHost,
-    remoteKind: remote.remoteKind,
-    remoteHermesVersion: remote.remoteHermesVersion,
-    ...(remote.connectionId ? { connectionId: remote.connectionId } : {}),
-    ...(remote.ssh ? { ssh: remote.ssh } : {}),
-    // fetchJsonForBackend reads descriptor.headers for every REST call; the
-    // WebSocket header store is keyed by exact URL and cannot stand in for it.
-    headers: remote.headers,
-    token: remote.token,
-    wsUrl: remote.wsUrl,
-    logs,
-    ...windowState
-  }
-}
 
 export class FirstRunSetupResetError extends Error {
   readonly firstRunSetupReset = true
@@ -91,9 +41,8 @@ export class FirstRunSetupResetError extends Error {
 
 // Owns the production startHermes path up to the local process spawn. Keeping
 // the full ordering here makes the first-run remote boundary executable in a
-// test: an already-saved remote wins immediately; otherwise update exclusion
-// and local backend resolution happen before the setup gate, and a remote Apply
-// re-resolves persisted config without ever entering ensureRuntime/bootstrap.
+// test: an already-saved remote wins immediately. Only local-capable builds
+// wait for updates and resolve a runtime. Remote Apply re-reads the saved route.
 export async function runPrimaryBackendStartup<Backend, RuntimeBackend, Remote, Connection, Attached = never>({
   assertCurrentAttempt,
   attachHostBackend,
@@ -121,7 +70,11 @@ export async function runPrimaryBackendStartup<Backend, RuntimeBackend, Remote, 
     return { kind: 'remote', connection: await step(() => connectRemote(savedRemote)) }
   }
 
-  await step(waitForLocalStart)
+  const remoteOnly = isLightVariant()
+
+  if (!remoteOnly) {
+    await step(waitForLocalStart)
+  }
 
   // Update clearance can land after the first resolve saw a stale local route
   // (legacy connection.json, a mid-update registry read). Re-select the
@@ -137,13 +90,13 @@ export async function runPrimaryBackendStartup<Backend, RuntimeBackend, Remote, 
   // Multiplex-only: one backend per HOST. Attach before resolving a runtime or
   // entering the first-run gate — a machine with a live backend is, by
   // definition, already set up, and the runtime resolve is only needed to spawn.
-  const attached = attachHostBackend ? await step(attachHostBackend) : null
+  const attached = !remoteOnly && attachHostBackend ? await step(attachHostBackend) : null
 
   if (attached) {
     return { kind: 'attached', attached }
   }
 
-  const backend = await step(prepareLocalBackend)
+  const backend = remoteOnly ? null : await step(prepareLocalBackend)
   const decision = await step(() => waitForDecision(backend))
 
   if (decision === 'remote-applied') {
@@ -158,6 +111,10 @@ export async function runPrimaryBackendStartup<Backend, RuntimeBackend, Remote, 
 
   if (decision === 'reset') {
     throw new FirstRunSetupResetError()
+  }
+
+  if (backend === null) {
+    throw new Error('First-run setup selected a local runtime without a local backend.')
   }
 
   return { kind: 'local', backend: await step(() => ensureLocalRuntime(backend)) }

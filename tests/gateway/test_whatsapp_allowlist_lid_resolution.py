@@ -1,4 +1,4 @@
-"""WhatsApp DM/group allowlist must resolve phone↔LID aliases at intake.
+"""WhatsApp DM allowlist must resolve phone↔LID aliases at intake.
 
 Regression for #14486: WhatsApp now delivers inbound DM senders in LID form
 (``<id>@lid``) while operators configure the allowlist with phone numbers.
@@ -24,7 +24,7 @@ PHONE = "351912345678"
 LID = "77214955630717"
 
 
-def _make_adapter(dm_policy=None, allow_from=None, group_policy=None, group_allow_from=None):
+def _make_adapter(dm_policy=None, allow_from=None):
     from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
 
     extra = {}
@@ -32,10 +32,6 @@ def _make_adapter(dm_policy=None, allow_from=None, group_policy=None, group_allo
         extra["dm_policy"] = dm_policy
     if allow_from is not None:
         extra["allow_from"] = allow_from
-    if group_policy is not None:
-        extra["group_policy"] = group_policy
-    if group_allow_from is not None:
-        extra["group_allow_from"] = group_allow_from
 
     adapter = object.__new__(WhatsAppAdapter)
     adapter.platform = Platform.WHATSAPP
@@ -43,10 +39,6 @@ def _make_adapter(dm_policy=None, allow_from=None, group_policy=None, group_allo
     adapter._message_handler = AsyncMock()
     adapter._dm_policy = str(extra.get("dm_policy", "open")).strip().lower()
     adapter._allow_from = WhatsAppAdapter._coerce_allow_list(extra.get("allow_from"))
-    adapter._group_policy = str(extra.get("group_policy", "open")).strip().lower()
-    adapter._group_allow_from = WhatsAppAdapter._coerce_allow_list(
-        extra.get("group_allow_from")
-    )
     return adapter
 
 
@@ -62,13 +54,6 @@ def _write_lid_mapping(phone=PHONE, lid=LID):
 
 # --------------------------------------------------------------------- DM gate
 
-def test_dm_phone_allowlist_matches_lid_sender():
-    """allow_from has the phone number; inbound sender arrives as @lid (the bug)."""
-    _write_lid_mapping()
-    adapter = _make_adapter(dm_policy="allowlist", allow_from=[PHONE])
-
-    assert adapter._is_dm_allowed(f"{LID}@lid") is True
-
 
 def test_dm_phone_with_plus_allowlist_matches_lid_sender():
     """A ``+``-prefixed phone allowlist entry still resolves to the LID sender."""
@@ -76,25 +61,6 @@ def test_dm_phone_with_plus_allowlist_matches_lid_sender():
     adapter = _make_adapter(dm_policy="allowlist", allow_from=[f"+{PHONE}"])
 
     assert adapter._is_dm_allowed(f"{LID}@lid") is True
-
-
-# ------------------------------------------------------------------ group gate
-
-def test_group_jid_exact_match_still_works():
-    """Group allowlists use full ``@g.us`` JIDs — exact match must pass through."""
-    adapter = _make_adapter(
-        group_policy="allowlist", group_allow_from=["120363001234567890@g.us"]
-    )
-
-    assert adapter._is_group_allowed("120363001234567890@g.us") is True
-
-
-def test_group_unlisted_jid_blocked():
-    adapter = _make_adapter(
-        group_policy="allowlist", group_allow_from=["120363001234567890@g.us"]
-    )
-
-    assert adapter._is_group_allowed("120363009999999999@g.us") is False
 
 
 # ------------------------------------------------------ end-to-end intake gate

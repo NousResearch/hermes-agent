@@ -656,7 +656,7 @@ class SessionTranscriptMixin(SessionStoreHost):
         except Exception as e:
             raise TranscriptReadError(session_id) from e
 
-    def live_input_row(self, session_id: str, owner: str) -> Optional[tuple[str, int]]:
+    def live_input_row(self, session_id: str, owner: str, *, latest_only: bool = False) -> Optional[tuple[str, int]]:
         """``(live session id, row id)`` of this accepted input's ACTIVE user row on the canonical
         live continuation (a compression child the entry has not caught up with included), or
         ``None`` when no active row carries it. Refusal cleanup targets this exact row: the newest
@@ -668,6 +668,9 @@ class SessionTranscriptMixin(SessionStoreHost):
             return None
         current = store.lineage.tip(current) or current
         row_id = store.messages.gateway_input_owner_row(current, owner)
+        # A late failure may only close its own tail, never a later request's.
+        if latest_only and row_id != store.messages.latest_row_id(current, role="user", require_text=False):
+            return None
         return None if row_id is None else (current, row_id)
 
     def load_transcript(self, session_id: str, *, repair_alternation: bool = True) -> list[dict[str, Any]]:

@@ -53,3 +53,44 @@ def test_parent_tenant_is_inherited_at_creation_boundary(tmp_path, monkeypatch):
         with pytest.raises(ValueError, match="unknown parent"):
             kb.create_task(conn, title="invalid", parents=["missing"])
         assert kb.get_task(conn, unscoped).tenant is None
+
+
+@pytest.fixture
+def link_board(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    path = kb.kanban_db_path().resolve()
+    assert path.is_relative_to(tmp_path.resolve())
+    with kbc.connect_closing(path) as conn:
+        yield conn
+
+
+def test_link_refusal_shows_dependency_cycle(link_board):
+    conn = link_board
+    start = kb.create_task(conn, title="start")
+    left = kb.create_task(conn, title="left", parents=[start])
+    right = kb.create_task(conn, title="right", parents=[start])
+    end = kb.create_task(conn, title="end", parents=[left, right])
+
+    def snapshot():
+        return {table: list(conn.execute(f"SELECT * FROM {table} ORDER BY rowid"))
+                for table in ("tasks", "task_links", "task_events")}
+
+    before = snapshot()
+    with pytest.raises(ValueError, match="would create a cycle") as exc:
+        kb.link_tasks(conn, end, start)
+    assert str(exc.value).endswith(f"{end} -> {start} -> {min(left, right)} -> {end}")
+    assert snapshot() == before
+    assert kb.link_tasks(conn, end, kb.create_task(conn, title="next"))
+
+
+def test_long_cycle_reports_both_ends_and_omitted_count(link_board):
+    conn = link_board
+    chain = []
+    for index in range(20):
+        chain.append(kb.create_task(conn, title=str(index), parents=chain[-1:]))
+    with pytest.raises(ValueError, match="would create a cycle") as exc:
+        kb.link_tasks(conn, chain[-1], chain[0])
+    cycle = [chain[-1], *chain]
+    shown = [*cycle[:6], "... (9 omitted) ...", *cycle[-6:]]
+    assert str(exc.value).endswith(" -> ".join(shown))

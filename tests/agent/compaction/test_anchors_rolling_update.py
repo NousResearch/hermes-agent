@@ -20,7 +20,8 @@ _TRANSCRIPT = ("conversation_history_after_compression", "_ensure_compressed_has
                "_ensure_compressed_keeps_last_assistant_reply", "_reply_turn_start_candidates",
                "_continuation_marker_outcome")
 _USAGE = ("capture_usage_anchor", "set_usage_anchor", "anchored_context_tokens", "anchored_reading",
-          "repriced_usage_anchor", "restore_usage_anchor", "persisted_anchor_tokens", "unpriced_delta", "UsageAnchor")
+          "repriced_usage_anchor", "restore_usage_anchor", "persisted_anchor_tokens", "unpriced_delta", "UsageAnchor",
+          "USAGE_ANCHOR_MODEL_CONFIG_KEY", "CONTEXT_ROUTE_MODEL_CONFIG_KEY")
 _PIN = ("warn_once_on_pin_disagreement", "configured_context_length_for_runtime", "agent_context_suffix",
         "context_window_suffix", "is_context_pinned", "is_fallback_context_length")
 _IMAGE = ("current_image_token_cost", "bind_image_token_cost", "calibrate_from_usage", "image_cost_context",
@@ -64,6 +65,43 @@ def test_old_path_resolves_every_moved_name_with_stale_destinations_cached(old: 
         assert not missing, missing
         print("ok")
     """)
+
+
+@pytest.mark.parametrize("old", ["agent.usage_anchor", "agent.compaction.usage_anchor"])
+@pytest.mark.parametrize("finder", [False, True])
+def test_old_usage_anchor_path_still_exposes_the_config_keys(old: str, finder: bool) -> None:
+    """v0.23.2..v1.0.0 import the persisted-anchor config keys from ``agent.usage_anchor``."""
+    _run(f"""
+        import importlib
+        if {finder!r}:
+            from hermes_agent.compat import install
+            install()
+        module = importlib.import_module({old!r})
+        from {old} import CONTEXT_ROUTE_MODEL_CONFIG_KEY, USAGE_ANCHOR_MODEL_CONFIG_KEY, _serialize
+        import persistence.workers.vocabulary as vocabulary
+        assert USAGE_ANCHOR_MODEL_CONFIG_KEY == vocabulary.USAGE_ANCHOR_MODEL_CONFIG_KEY
+        assert CONTEXT_ROUTE_MODEL_CONFIG_KEY == vocabulary.CONTEXT_ROUTE_MODEL_CONFIG_KEY
+        try:
+            module.NOT_A_REAL_NAME
+        except AttributeError:
+            pass
+        else:
+            raise AssertionError("unknown names must still raise AttributeError")
+        print("ok")
+    """)
+
+
+def test_config_keys_resolve_lazily_and_keep_the_accounting_import_light() -> None:
+    probe = textwrap.dedent("""
+        import sys
+        import agent.compaction.context_accounting as accounting
+        assert "persistence.workers.vocabulary" not in sys.modules
+        assert accounting.USAGE_ANCHOR_MODEL_CONFIG_KEY and "persistence.workers.vocabulary" in sys.modules
+        print("ok")
+    """)
+    result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=180, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
 
 
 def test_old_user_turn_anchor_path_resolves_through_the_finder() -> None:

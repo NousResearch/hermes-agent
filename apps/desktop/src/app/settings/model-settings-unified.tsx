@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import type { AuxiliaryModelsResponse, MoaConfigResponse } from '@/hermes'
+import type { AuxiliaryModelsResponse, MoaConfigResponse, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Loader2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
@@ -75,27 +75,42 @@ export function fallbackBadgeForProfile(
   return count > 0 ? `${count} fb` : 'no fb'
 }
 
+export function fallbackCountLabel(value: unknown): string {
+  const configured = countConfiguredFallbacks(value)
+
+  return configured > 0 ? `${configured} configured` : 'None'
+}
+
 export function FallbackModelsSection({
+  bleed,
   description,
+  id = 'setting-field-fallback_providers',
   onChange,
+  onIncompleteChange,
+  scope,
   title,
   value
 }: {
+  bleed?: boolean
   description: string
+  /** The settings deep-link anchor; null where a second copy of the section would duplicate it. */
+  id?: null | string
   onChange: (next: Record<string, unknown>[]) => void
+  onIncompleteChange?: (incomplete: boolean) => void
+  scope?: ProfileScope
   title: string
   value: unknown
 }) {
-  const configured = countConfiguredFallbacks(value)
-
   return (
-    <SettingsGroup
-      description={description}
-      id="setting-field-fallback_providers"
-      meta={configured > 0 ? `${configured} configured` : 'None'}
-      title={title}
-    >
-      <FallbackModelsField onChange={onChange} value={value} variant="card" />
+    <SettingsGroup description={description} id={id ?? undefined} meta={fallbackCountLabel(value)} title={title}>
+      <FallbackModelsField
+        bleed={bleed}
+        onChange={onChange}
+        onIncompleteChange={onIncompleteChange}
+        scope={scope}
+        value={value}
+        variant="card"
+      />
     </SettingsGroup>
   )
 }
@@ -409,10 +424,7 @@ export function MainModelSection(props: MainModelSectionProps) {
           <Select onValueChange={onSwitchProvider} value={selectedProviderRow?.slug ?? selectedProvider}>
             <SelectTrigger
               aria-label={m.provider}
-              className={cn(
-                'w-full min-w-0 max-w-full @2xl:w-72 [&_[data-slot=select-value]]:truncate',
-                CONTROL_TEXT
-              )}
+              className={cn('w-full min-w-0 max-w-full @2xl:w-72 [&_[data-slot=select-value]]:truncate', CONTROL_TEXT)}
             >
               <SelectValue placeholder={m.provider} />
             </SelectTrigger>

@@ -50,6 +50,7 @@ import type { SharedMetricsTranslations } from './types_shared_metrics'
 import type { ThemePickerCopy } from './types_theme_picker'
 import type { UninstallSectionTranslations } from './types_uninstall_section'
 import type { UpdateChannelCopy } from './types_update_channel'
+import type { MissionsTranslations } from './types_missions'
 import type { UpdateWaitCopy } from './types_update_wait'
 
 /** The locales compiled into the app (`TRANSLATIONS`). */
@@ -109,7 +110,7 @@ interface ModeOptionCopy {
   description: string
 }
 
-export interface Translations extends NoticeTranslations, BillingTranslations {
+export interface Translations extends NoticeTranslations, BillingTranslations, MissionsTranslations {
   simplifiedAgents: SimplifiedAgentsCopy
   /** Shared-metrics consent: first-run dialog + Settings › Safety toggles. */
   sharedMetrics: SharedMetricsTranslations

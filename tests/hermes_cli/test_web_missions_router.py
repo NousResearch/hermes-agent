@@ -1,4 +1,4 @@
-"""Gateway /api/missions read-only endpoints: list and detail (no POST routes on this branch)."""
+"""Gateway /api/missions endpoints: list, detail, INBOX/escalation and the mission controls."""
 
 from __future__ import annotations
 
@@ -84,10 +84,6 @@ def test_detail_endpoint_and_404(client):
     assert client.get("/api/missions/..%2Fetc").status_code == 404
 
 
-def test_post_routes_are_not_registered(client):
-    """The read-only branch registers no mutation endpoints (split out per review finding 3)."""
-    assert client.post("/api/missions/2026-12-19_0320_web-mission/inbox", json={"text": "x"}).status_code in (404, 405)
-    assert client.post("/api/missions/2026-12-19_0320_web-mission/escalation", json={"decision": "approve"}).status_code in (404, 405)
 
 
 # --- round-2 review: end-to-end profile wiring (dynamic proof mirror) ---
@@ -156,3 +152,84 @@ def test_profile_scope_honors_missions_root_override(tmp_path, monkeypatch):
     resp = client.get("/api/missions", params={"profile": "profile-b"})
     assert resp.status_code == 200
     assert [m["id"] for m in resp.json()["missions"]] == ["2026-12-20_1002_override"]
+
+
+def test_pause_sets_flag_and_detail_surfaces_token(client, missions_root):
+    resp = client.post("/api/missions/2026-12-19_0320_web-mission/pause")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ok"] is True and body["paused"] is True and body["token"]
+    flag = missions_root / "2026-12" / "2026-12-19_0320_web-mission" / "run" / "PAUSE"
+    assert flag.exists() and flag.read_text(encoding="utf-8").strip() == body["token"]
+    detail = client.get("/api/missions/2026-12-19_0320_web-mission").json()
+    assert detail["pause_token"] == body["token"]
+
+
+def test_detail_pause_token_absent_without_pause(client):
+    detail = client.get("/api/missions/2026-12-19_0320_web-mission").json()
+    assert detail["pause_token"] is None
+
+
+def test_resume_requires_matching_token(client, missions_root):
+    mission = missions_root / "2026-12" / "2026-12-19_0320_web-mission"
+    pause = client.post("/api/missions/2026-12-19_0320_web-mission/pause").json()
+    bad = client.post("/api/missions/2026-12-19_0320_web-mission/resume", json={"token": "nope"})
+    assert bad.status_code == 400
+    assert (mission / "run" / "PAUSE").exists()
+    empty = client.post("/api/missions/2026-12-19_0320_web-mission/resume", json={"token": ""})
+    assert empty.status_code == 400
+    good = client.post("/api/missions/2026-12-19_0320_web-mission/resume", json={"token": pause["token"]})
+    assert good.status_code == 200, good.text
+    assert good.json()["resumed"] is True
+    assert not (mission / "run" / "PAUSE").exists()
+    state = json.loads((mission / "run" / "state.json").read_text(encoding="utf-8"))
+    assert state["last_stop"] == "acknowledged" and state["pending_eval"] == "INBOX"
+    assert state["pending_gen"] == 2
+    assert state["ack_in_flight"] == "tok-should-not-leak"
+
+
+def test_resume_refused_when_not_paused(client):
+    resp = client.post("/api/missions/2026-12-19_0320_web-mission/resume", json={"token": "x"})
+    assert resp.status_code == 400
+
+
+def test_sleep_sets_flag(client, missions_root):
+    resp = client.post("/api/missions/2026-12-19_0320_web-mission/sleep")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["sleeping"] is True
+    assert (missions_root / "2026-12" / "2026-12-19_0320_web-mission" / "run" / "SLEEP").exists()
+
+
+def test_start_refuses_unfilled_goal(client, missions_root):
+    mission = missions_root / "2026-12" / "2026-12-19_0320_web-mission"
+    (mission / "goal.md").write_text(
+        "# Goal: x\n\n## Constraints\n- <hard rules the executor must never break>\n", encoding="utf-8"
+    )
+    resp = client.post("/api/missions/2026-12-19_0320_web-mission/start", json={})
+    assert resp.status_code == 400
+    assert "unfilled" in resp.json()["detail"]
+
+
+def test_start_refuses_live_spine(client, missions_root):
+    import os
+
+    mission = missions_root / "2026-12" / "2026-12-19_0320_web-mission"
+    (mission / "run" / "spine.json").write_text(json.dumps({"spine": "daemon", "extra": [], "handle": ""}), encoding="utf-8")
+    (mission / "run" / "pid").write_text(json.dumps({"pid": os.getpid(), "birth": 0.0}), encoding="utf-8")
+    resp = client.post("/api/missions/2026-12-19_0320_web-mission/start", json={})
+    assert resp.status_code == 400
+    assert "live" in resp.json()["detail"]
+
+
+def test_wake_and_start_unavailable_without_mission_runtime(client):
+    wake = client.post("/api/missions/2026-12-19_0320_web-mission/wake")
+    assert wake.status_code == 503
+    assert "missions are not available" in wake.json()["detail"]
+    start = client.post("/api/missions/2026-12-19_0320_web-mission/start", json={})
+    assert start.status_code == 503
+
+
+def test_controls_404_unknown_mission(client):
+    assert client.post("/api/missions/nope/pause").status_code == 404
+    assert client.post("/api/missions/nope/sleep").status_code == 404
+    assert client.post("/api/missions/nope/resume", json={"token": "x"}).status_code == 404

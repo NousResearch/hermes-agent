@@ -286,11 +286,6 @@ def test_reads_are_bounded(tmp_path):
     assert tail[-1].endswith("verdict | CONTINUE (directive 0001 <- x)")
 
 
-def test_registry_has_no_mutation_helpers():
-    for name in ("append_inbox", "resolve_escalation", "append_inbox_by_id", "resolve_escalation_by_id"):
-        assert not hasattr(registry, name)
-
-
 # --- review finding 2: per-profile scoping of default_missions_root() -------
 
 
@@ -332,3 +327,62 @@ def test_default_missions_root_scopes_per_profile(tmp_path, monkeypatch):
         assert registry.default_missions_root() == override
     finally:
         reset_hermes_home_override(token)
+
+
+def test_pause_and_resume_token_round_trip(tmp_path, monkeypatch):
+    mission = make_mission(tmp_path)
+    monkeypatch.setenv("HERMES_MISSIONS_ROOT", str(tmp_path / "plans"))
+    result = registry.pause_mission_by_id(mission.name)
+    assert result["paused"] is True and result["token"]
+    assert registry.mission_detail(mission.name)["pause_token"] == result["token"]
+    with pytest.raises(ValueError):
+        registry.resume_mission_by_id(mission.name, "wrong")
+    with pytest.raises(ValueError):
+        registry.resume_mission_by_id(mission.name, None)
+    assert (mission / "run" / "PAUSE").exists()
+    resumed = registry.resume_mission_by_id(mission.name, result["token"])
+    assert resumed["resumed"] is True
+    assert registry.mission_detail(mission.name)["pause_token"] is None
+
+
+def test_sleep_mission_sets_flag(tmp_path, monkeypatch):
+    mission = make_mission(tmp_path)
+    monkeypatch.setenv("HERMES_MISSIONS_ROOT", str(tmp_path / "plans"))
+    assert registry.sleep_mission_by_id(mission.name)["sleeping"] is True
+    assert (mission / "run" / "SLEEP").exists()
+
+
+def test_start_mission_refuses_unfilled_goal_and_live_spine(tmp_path, monkeypatch):
+    import os
+
+    mission = make_mission(tmp_path, goal="# Goal: x\n- <hard rules the executor must never break>\n")
+    monkeypatch.setenv("HERMES_MISSIONS_ROOT", str(tmp_path / "plans"))
+    assert registry.goal_is_unfilled(mission) is True
+    with pytest.raises(ValueError):
+        registry.start_mission_by_id(mission.name)
+    live = make_mission(tmp_path, name="2026-12-19_0301_live-mission")
+    (live / "run" / "spine.json").write_text(json.dumps({"spine": "daemon"}), encoding="utf-8")
+    (live / "run" / "pid").write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+    assert registry.spine_is_live(live) is True
+    with pytest.raises(ValueError):
+        registry.start_mission_by_id(live.name)
+    assert registry.spine_is_live(mission) is False
+
+
+def test_wake_and_start_need_the_mission_runtime(tmp_path, monkeypatch):
+    mission = make_mission(tmp_path)
+    monkeypatch.setenv("HERMES_MISSIONS_ROOT", str(tmp_path / "plans"))
+    with pytest.raises(registry.MissionControlUnavailable):
+        registry.wake_mission_by_id(mission.name)
+    with pytest.raises(registry.MissionControlUnavailable):
+        registry.start_mission_by_id(mission.name)
+
+
+def test_append_inbox_and_resolve_escalation_round_trip(tmp_path, monkeypatch):
+    mission = make_mission(tmp_path, flags={"PAUSE": "tok-1"})
+    monkeypatch.setenv("HERMES_MISSIONS_ROOT", str(tmp_path / "plans"))
+    entry = registry.append_inbox_by_id(mission.name, "hello  there")
+    assert entry["text"] == "hello there"
+    result = registry.resolve_escalation_by_id(mission.name, "approve", "ok")
+    assert result["pause_released"] is True
+    assert not (mission / "run" / "PAUSE").exists()

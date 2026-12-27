@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getMission, listMissions } from '@/api/missions'
+import { getMission, getMissionSessions, listMissions } from '@/api/missions'
 import { I18nProvider } from '@/i18n'
 import type { MissionDetail, MissionRow } from '@/types/missions'
 
@@ -9,7 +9,16 @@ import { formatAge, MISSIONS_POLL_MS, MissionsView } from './index'
 
 vi.mock('@/api/missions', () => ({
   getMission: vi.fn(),
-  listMissions: vi.fn()
+  getMissionSessions: vi.fn(),
+  getMissionTranscript: vi.fn(),
+  listMissions: vi.fn(),
+  pauseMission: vi.fn(),
+  postMissionEscalation: vi.fn(),
+  postMissionInbox: vi.fn(),
+  resumeMission: vi.fn(),
+  sleepMission: vi.fn(),
+  startMission: vi.fn(),
+  wakeMission: vi.fn()
 }))
 
 function makeRow(over: Partial<MissionRow> = {}): MissionRow {
@@ -78,6 +87,8 @@ async function flush() {
 beforeEach(() => {
   vi.mocked(listMissions).mockReset()
   vi.mocked(getMission).mockReset()
+  vi.mocked(getMissionSessions).mockReset()
+  vi.mocked(getMissionSessions).mockResolvedValue({ mission_id: '', sessions: [] })
 })
 
 afterEach(() => {

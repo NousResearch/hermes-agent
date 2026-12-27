@@ -36,6 +36,18 @@ import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
 
 export const zhOverrides = {
+  missions: {
+    controls: {
+      start: '启动',
+      pause: '暂停',
+      resume: '继续',
+      sleep: '休眠',
+      wake: '唤醒',
+      resumeToken: '暂停令牌',
+      confirmResume: '确认继续',
+      cancel: '取消'
+    }
+  },
   githubPrLink: {
     stateMerged: '已合并',
     stateOpen: '开放',

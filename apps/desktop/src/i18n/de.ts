@@ -39,6 +39,18 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const deOverrides = {
+  missions: {
+    controls: {
+      start: 'Starten',
+      pause: 'Pausieren',
+      resume: 'Fortsetzen',
+      sleep: 'Ruhezustand',
+      wake: 'Aufwecken',
+      resumeToken: 'Pause-Token',
+      confirmResume: 'Fortsetzen bestätigen',
+      cancel: 'Abbrechen'
+    }
+  },
   catalog: {
     ...deCatalog,
     searchCategories: 'Kategorien suchen',

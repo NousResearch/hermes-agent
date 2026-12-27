@@ -17,6 +17,18 @@ import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
+  missions: {
+    controls: {
+      start: '啟動',
+      pause: '暫停',
+      resume: '繼續',
+      sleep: '休眠',
+      wake: '喚醒',
+      resumeToken: '暫停權杖',
+      confirmResume: '確認繼續',
+      cancel: '取消'
+    }
+  },
   githubPrLink: {
     stateMerged: '已合併',
     stateOpen: '開放',

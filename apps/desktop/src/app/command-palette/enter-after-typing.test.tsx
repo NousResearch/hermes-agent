@@ -145,6 +145,45 @@ it.each([
   expect(ran).toHaveBeenCalledExactlyOnceWith(expected)
 })
 
+it('keeps a picked row through two late rows, and takes the top row once the picked one is gone', async () => {
+  const add = (label: string) =>
+    registry.registerMany([
+      { area: PALETTE_AREA, data: { id: `test.${label}`, label, run: () => ran(label) }, id: `test.${label}` }
+    ])
+
+  const undo = [add('Open report'), add('Copy report')]
+  const { press, type } = await openPalette()
+  type('report')
+  await settle()
+  const first = rows()[0]?.textContent
+  press('ArrowDown')
+  await settle()
+
+  undo.push(add('Report review'))
+  await vi.waitFor(() => expect(rows()[0]?.textContent).toBe('Report review'))
+  await settle()
+  press('ArrowUp')
+  await settle()
+  expect(marked()?.textContent).toBe(first)
+
+  undo.push(add('Report'))
+  await vi.waitFor(() => expect(rows()[0]?.textContent).toBe('Report'))
+  await settle()
+  expect(marked()?.textContent).toBe(first)
+
+  undo[first === 'Open report' ? 0 : 1]!()
+  undo[3]!()
+  await vi.waitFor(() => expect(rows()[0]?.textContent).toBe('Report review'))
+  await settle()
+  undo.push(add('Report'))
+  await vi.waitFor(() => expect(rows()[0]?.textContent).toBe('Report'))
+  await settle()
+  press('Enter')
+  undo.forEach(off => off())
+
+  expect(ran).toHaveBeenCalledExactlyOnceWith('Report')
+})
+
 it('previews a color mode when it is picked, not when its page opens', async () => {
   const { press, type } = await openPalette()
   type('change color mode')

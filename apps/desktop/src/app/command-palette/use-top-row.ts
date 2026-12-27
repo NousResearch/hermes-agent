@@ -1,5 +1,9 @@
-import { type KeyboardEvent, useCallback, useRef, useState } from 'react'
+import { type KeyboardEvent, type PointerEvent, useCallback, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+
+/** The keys with which cmdk marks another row. */
+const MOVES = new Set(['ArrowDown', 'ArrowUp', 'End', 'Home'])
+const CTRL_MOVES = new Set(['j', 'k', 'n', 'p'])
 
 /**
  * Keeps Enter on the row a person sees on top while the rows follow the text in a later render.
@@ -10,7 +14,10 @@ import { flushSync } from 'react-dom'
 export function useTopRow(search: string, page: string | null) {
   const commandRef = useRef<HTMLDivElement>(null)
   const [enteredFor, setEnteredFor] = useState<string | null>(null)
-  const last = useRef<{ page: string | null; search: string; top: string | null } | null>(null)
+  const last = useRef<{ page: string | null; search: string } | null>(null)
+  const marking = useRef(false)
+  const moved = useRef(false)
+  const picked = useRef<string | null>(null)
   const unasked = useRef<string | null>(null)
 
   /** For when other rows are on screen, or another row came to the top. A row the person picked
@@ -19,24 +26,32 @@ export function useTopRow(search: string, page: string | null) {
     const valueOf = (row: string) => commandRef.current?.querySelector(row)?.getAttribute('data-value') ?? null
     const before = last.current
     const samePage = before?.page === rowsPage
-    const marked = valueOf('[cmdk-item][aria-selected="true"]')
+    const typed = samePage && before?.search !== rowsSearch
+    last.current = { page: rowsPage, search: rowsSearch }
+    moved.current = false
 
-    if (before && samePage && before.search === rowsSearch && marked && marked !== before.top) {
+    if (samePage && !typed && picked.current && picked.current === valueOf('[cmdk-item][aria-selected="true"]')) {
       return
     }
 
-    const top = valueOf('[cmdk-item]:not([aria-disabled="true"])')
-    unasked.current = before && !(samePage && before.search !== rowsSearch) ? top : null
-    last.current = { page: rowsPage, search: rowsSearch, top }
+    picked.current = null
+    unasked.current = before && !typed ? valueOf('[cmdk-item]:not([aria-disabled="true"])') : null
+    marking.current = true
     commandRef.current?.dispatchEvent(
       new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Home' })
     )
+    marking.current = false
   }, [])
 
-  /** Whether this highlight only came from opening a page or from late rows. It must not preview. */
+  /** Notes a highlight. True if it only came from opening a page or from late rows: that must not preview. */
   const isUnasked = useCallback((value: string) => {
     const is = unasked.current === value
     unasked.current = null
+
+    if (moved.current) {
+      moved.current = false
+      picked.current = value
+    }
 
     return is
   }, [])
@@ -48,7 +63,13 @@ export function useTopRow(search: string, page: string | null) {
       onKeyDownCapture: (event: KeyboardEvent) => {
         if (event.key === 'Enter') {
           flushSync(() => setEnteredFor(search))
+        } else if (!marking.current && (MOVES.has(event.key) || (event.ctrlKey && CTRL_MOVES.has(event.key)))) {
+          moved.current = true
         }
+      },
+      onPointerMoveCapture: (event: PointerEvent) => {
+        const row = event.target instanceof Element ? event.target.closest('[cmdk-item]') : null
+        moved.current ||= row?.getAttribute('aria-selected') === 'false'
       },
       ref: commandRef
     },

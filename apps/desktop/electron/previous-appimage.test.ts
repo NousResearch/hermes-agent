@@ -400,8 +400,23 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
     expect(images()).toMatchObject({ 'Hermes-previous.AppImage': 'works', 'H-0.26.0.AppImage': 'next' })
   })
 
-  it.each(['succeeds', 'fails'])('leaves a file put at its path while the new version is copied alone: the copy %s', outcome => {
+  it.each([
+    ['succeeds', 'can'],
+    ['fails', 'can'],
+    ['succeeds', 'cannot'],
+    ['fails', 'cannot']
+  ])('leaves a file put at its path while the new version is copied alone: the copy %s, the kept file %s be inspected', (outcome, inspect) => {
     const [installed, download] = [put('Hermes.AppImage', 'old'), put('H-0.25.0.AppImage', 'new')]
+    const lstat = fs.lstatSync
+    let copied = false
+
+    vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) => {
+      if (inspect === 'cannot' && !copied && file === at('Hermes-previous.AppImage') && fs.existsSync(file)) {
+        throw Object.assign(new Error('EIO'), { code: 'EIO' })
+      }
+
+      return lstat(file, options)
+    }) as typeof fs.lstatSync)
     const [rename, copy] = [fs.renameSync, fs.copyFileSync]
     vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
       if (from === download) {
@@ -414,6 +429,7 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
       if (from === download) {
         rename(at('Hermes-previous.AppImage'), at('saved'))
         put('Hermes-previous.AppImage', 'mine')
+        copied = outcome === 'succeeds'
       }
 
       if (from === download && outcome === 'fails') {

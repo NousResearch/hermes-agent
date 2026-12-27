@@ -235,7 +235,7 @@ export function defaultReplaceAppImageFile(
   } catch (error) {
     // Once the new version is in place, all that can fail is removing the download.
     if (!committed) {
-      if (previous && previousId === fileId(previous)) {
+      if (previous && previousId && previousId === fileId(previous)) {
         fs.rmSync(previous, { force: true })
       }
 

@@ -170,7 +170,8 @@ export function replaceAppImage(
   // that crashes before it gets any further does too.
   const next = { ...connected, [fileId(result.activeAppImage) ?? '']: connected[runningId] ?? false }
 
-  const previousId = result.previousId ?? (result.previous ? fileId(result.previous) : null)
+  // Null when it could not be told at that time: by now another file can be there.
+  const previousId = result.previousId === undefined && result.previous ? fileId(result.previous) : result.previousId ?? null
 
   if (previousId && oldId in connected) {
     next[previousId] = connected[oldId]

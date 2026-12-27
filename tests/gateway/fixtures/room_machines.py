@@ -120,6 +120,9 @@ class Link:
             self.listener = socket.create_server(('127.0.0.1', self.port))
             threading.Thread(target=self._accept, args=(self.listener,), daemon=True).start()
 
+    def admit(self):
+        return True
+
     def stall(self):
         self.flowing.clear()
 
@@ -150,6 +153,9 @@ class Link:
                 client, _ = listener.accept()
             except OSError:
                 return
+            if not self.admit():
+                client.close()
+                continue
             try:
                 upstream = socket.create_connection(('127.0.0.1', self.target_port), timeout=5)
             except OSError:
@@ -188,6 +194,7 @@ class Machine:
         self.name, self.home, self.user = name, tmp_path / name, tmp_path / f'{name}-user'
         self.home.mkdir(mode=0o700)
         self.user.mkdir()
+        self.web_args = ()  # ``--host 0.0.0.0`` turns on the web listener's own sign-in
         self.models = {'default': Model(reply)} | {p: Model(f'{reply}:{p}') for p in profiles}
         self.model, self.configs, self.procs, self.desc = self.models['default'], {}, [], None
         self.web_port = listen_port() if web else None
@@ -234,7 +241,7 @@ class Machine:
     def start(self):
         """Boot both processes at once and wait for each: a machine coming (back) online."""
         gateway = self._spawn('-m', 'gateway.run')
-        web = self._spawn('-m', 'hermes_cli.main', 'serve', '--port', str(self.web_port)) if self.web_port else None
+        web = self._spawn('-m', 'hermes_cli.main', 'serve', '--port', str(self.web_port), *self.web_args) if self.web_port else None
 
         def ready():
             assert gateway.poll() is None, self._log()

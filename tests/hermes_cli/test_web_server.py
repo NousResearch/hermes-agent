@@ -441,7 +441,7 @@ class TestWebServerEndpoints:
         db_path = get_hermes_home() / "state.db"
         with open_persistence(profile_scope(home=db_path.parent)) as seed:
             seed_session(seed, "unfixable", "cli")
-        monkeypatch.setattr(*drift_probe_seam(), lambda _conn, _home: "no such column: not_a_real_column")
+        monkeypatch.setattr(*drift_probe_seam(), lambda _conn: "no such column: not_a_real_column")
         before = db_path.read_bytes()
         for _ in range(2):
             with pytest.raises(HTTPException, match="schema") as caught:
@@ -457,7 +457,7 @@ class TestWebServerEndpoints:
 
         from fastapi import HTTPException
 
-        def corrupt_probe(_conn, _home):
+        def corrupt_probe(_conn):
             raise sqlite3.DatabaseError("database disk image is malformed")
 
         db_path = _seeded_store(tmp_path)
@@ -470,7 +470,7 @@ class TestWebServerEndpoints:
     def test_decode_error_never_triggers_writable_heal(self, tmp_path, monkeypatch):
         from fastapi import HTTPException
 
-        def undecodable_probe(_conn, _home):
+        def undecodable_probe(_conn):
             raise UnicodeDecodeError("utf-8", b"\x81", 0, 1, "invalid start byte")
 
         db_path = _seeded_store(tmp_path)
@@ -3030,7 +3030,7 @@ class TestDesktopHostRendezvousIsolation:
             dialed.append((request.full_url, request.get_header("X-hermes-session-token")))
             return _Reply(b'{"ok": true}')
 
-        monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+        monkeypatch.setattr(urllib.request.OpenerDirector, "open", lambda _o, request, timeout=None: _fake_urlopen(request))
         try:
             web_server._publish_host_rendezvous("127.0.0.1", 9231)
 

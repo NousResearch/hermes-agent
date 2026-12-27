@@ -7,6 +7,22 @@ from bots.desktop import lease
 from tools.computer_use import tool
 
 
+@pytest.mark.parametrize("after", [False, True])
+def test_trailing_wait_preserves_capture_after(monkeypatch, after):
+    from tests.computer_use_fakes import NoopBackend
+
+    monkeypatch.setattr(tool, "_capture_after_mode", lambda: "ax")
+    backend = NoopBackend()
+    backend._last_target = {"pid": 41, "window_id": 12}
+    args = {"steps": [{"action": "click", "coordinate": [5, 5]}, {"action": "wait", "seconds": 0}],
+            "capture_after": after}
+    out = json.loads(tool._dispatch(backend, "run_steps", args))
+    assert out["completed"] == 2 and out["last_step"] == "wait"
+    assert [name for name, _ in backend.calls] == (["click", "capture"] if after else ["click"])
+    if after:
+        assert out["mode"] == "ax" and backend.calls[-1][1]["window_id"] == 12
+
+
 def test_stopped_step_retains_partial_delivery_counts():
     counts = {"delivered_chars": 3, "requested_chars": 5}
     result = {"ok": False, "action": "type_text", "code": "type_text_incomplete", "meta": counts}

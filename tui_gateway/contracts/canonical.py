@@ -17,7 +17,8 @@ from .base import JsonValue, Params, Result
 from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, PromptCacheMiss, Usage
 from .events import SkinPayload
 from .groups_bot_relay import (
-    GroupsListParams, GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult,
+    GroupsListParams, GroupsPeerInviteResult, GroupsPeerReachableParams, GroupsPeerReachableResult,
+    GroupsPeerRegisterResult, GroupsPeerRevokeResult, GroupsPeerSeatParams,
     Room, RoomParams, RoomTaskReceipt,
 )
 from .prompt_voice import ClarifyLockParams, ClarifyLockResult
@@ -262,6 +263,8 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     archived: bool | None = None
     started_at: float | None = None
     last_active_at: float | None = None
+    # Epoch seconds the running turn started; null while idle, absent from an owner that predates it.
+    turn_started_at: float | None = None
     yolo: bool | None = None
     # The owning profile's ``approvals.mode`` (manual / smart / off). Absent from an owner that predates it.
     approval_mode: str | None = None
@@ -675,11 +678,12 @@ class WorkerAdoption(WorkerExecution):
     ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);
     ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;
     ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the
-    transcript. An owner predating any of them omits it."""
+    transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``. An owner predating any of them omits it."""
 
     dispatch_receipts: bool
     publish_excluded_tail_ids: bool = False
     compaction_prompt: bool = False
+    turn_clock: bool = False
 
 
 canonical_method("worker.register", params=WorkerRegisterParams, result=WorkerExecution,
@@ -816,7 +820,9 @@ canonical_method("groups.peer.revoke", params=CanonicalGroupsPeerRevokeParams, r
 
 class CanonicalGroupsPeerRegisterParams(RoomParams):
     member_id: str
-    target_url: str
+    #: Exactly one of the two: a RoomLink address, or a machine in this home's saved gateway list.
+    target_url: str | None = None
+    connection_id: str | None = None
     target_profile: str
     grant: str
     catalog: dict[str, JsonValue]  # a RoomLinkCatalog mapping; ``GatewayRoomCatalog.from_mapping`` is exact
@@ -825,6 +831,10 @@ class CanonicalGroupsPeerRegisterParams(RoomParams):
 canonical_method("groups.peer.register", params=CanonicalGroupsPeerRegisterParams,
                  result=GroupsPeerRegisterResult,
                  doc="Bind a target grant to the room's pinned peer member after a live scoped probe.")
+canonical_method("groups.peer.seat", params=GroupsPeerSeatParams, result=GroupsPeerRegisterResult,
+                 doc="Operator only: seat a peer member over a machine in this home's saved gateway list.")
+canonical_method("groups.peer.reachable", params=GroupsPeerReachableParams, result=GroupsPeerReachableResult,
+                 doc="Operator only: which saved machines this home can seat a room member from.")
 
 
 # Shared-name overrides load after the authority-only value shapes above.

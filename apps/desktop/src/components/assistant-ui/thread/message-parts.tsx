@@ -2,6 +2,7 @@ import {
   type ReasoningMessagePartComponent,
   type TextMessagePartProps,
   type ToolCallMessagePartProps,
+  useAui,
   useAuiState,
   useMessagePartReasoning,
   useMessagePartText
@@ -22,7 +23,7 @@ import { AgentDeliveryNotice, deliveryTargetFromCommand } from '@/components/ass
 import { rememberDisclosure, rememberedDisclosure } from '@/components/assistant-ui/thread/reasoning-disclosure-memory'
 import { TranscriptRowKeysContext } from '@/components/assistant-ui/thread/row-keys'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { partFolded, TurnWorkFoldContext, workLineAt } from '@/components/assistant-ui/thread/turn-work-fold'
+import { noteFolded, partFolded, TurnWorkFoldContext, workLineAt } from '@/components/assistant-ui/thread/turn-work-fold'
 import { DelegateTool } from '@/components/assistant-ui/tool/delegate'
 import { ToolFallback, ToolGroupSlot } from '@/components/assistant-ui/tool/fallback'
 import { parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
@@ -224,17 +225,24 @@ const REPLY_CONTENT_CONTAINER_PROPS = { 'data-reply-content': '' } as ComponentP
 
 const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestamp }) => {
   const { text } = useMessagePartText()
+  const { query } = useAui().part
+  const index = query && 'index' in query ? Number(query.index) : -1
+  const messageId = useAuiState(s => s.message.id)
+  const fold = use(TurnWorkFoldContext)
+  // A run of work that opens with this note draws its "Worked for" line here.
+  const line = workLineAt(fold, messageId, index, index)
 
   // assistant-ui adds an empty continuation after a tool starts. It is not
   // prose yet and must not create paragraph spacing above pending approvals.
-  // Prose never folds: what the agent wrote for the user stays where it was
-  // written, even when a later step closes the turn under "Worked for".
-  if (!text.trim()) {
-    return null
+  // A note written between steps folds with them once the turn settles; the
+  // turn's final message never does (turn-work-fold.tsx).
+  if (!text.trim() || noteFolded(fold, messageId, index)) {
+    return line
   }
 
   return (
     <>
+      {line}
       <TimelineTimestamp className="mb-0.5 block" completedAt={completedAt} timestamp={timestamp} />
       <MarkdownText containerProps={REPLY_CONTENT_CONTAINER_PROPS} />
     </>
@@ -449,11 +457,8 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
   // "thinking", so an empty header is never wanted. Real reasoning surfaces the
   // instant its first token lands. Readable is what the body renders: a part
   // holding only `<think>` tags or zero-width characters would expand to nothing.
-  const hasContent = useAuiState(s =>
-    s.message.parts
-      .slice(Math.max(0, startIndex), endIndex + 1)
-      .some(p => p?.type === 'reasoning' && typeof p.text === 'string' && hasReadableReasoning(p.text))
-  )
+  const [readReasoning] = useState(createReasoningReader)
+  const hasContent = useAuiState(s => readReasoning(s.message.parts, startIndex, endIndex).readable)
 
   const timestamp = useAuiState(s =>
     s.message.parts.slice(Math.max(0, startIndex), endIndex + 1).reduce<number | undefined>((earliest, part) => {
@@ -472,14 +477,7 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
   )
 
   // Live, the newest line of the thought; settled, its opening line.
-  const snippet = useAuiState(s => {
-    const text = s.message.parts
-      .slice(Math.max(0, startIndex), endIndex + 1)
-      .map(part => (part.type === 'reasoning' && typeof part.text === 'string' ? reasoningDisplayText(part.text) : ''))
-      .join('\n')
-
-    return reasoningSnippet(text, pending)
-  })
+  const snippet = useAuiState(s => readReasoning(s.message.parts, startIndex, endIndex).snippet(pending))
 
   const fold = use(TurnWorkFoldContext)
   // A run of work that opens with this thought draws its "Worked for" line here.
@@ -576,6 +574,58 @@ export function reasoningSnippet(text: string, live: boolean): string {
   const boundary = tail.search(/\s\S/)
 
   return `…${boundary >= 0 && boundary < 24 ? tail.slice(boundary + 1) : tail}`
+}
+
+interface ReasoningSummary {
+  readable: boolean
+  snippet: (live: boolean) => string
+}
+
+function summarizeReasoning(texts: readonly string[]): ReasoningSummary {
+  const display = texts.map(reasoningDisplayText)
+  const snippets = new Map<boolean, string>()
+
+  return {
+    readable: texts.some(hasReadableReasoning),
+    snippet: live => {
+      const known = snippets.get(live)
+
+      if (known !== undefined) {
+        return known
+      }
+
+      const made = reasoningSnippet(display.join('\n'), live)
+      snippets.set(live, made)
+
+      return made
+    }
+  }
+}
+
+/** One group's reasoning summary, redone only when one of its texts changes. Every mounted group's
+ *  selectors run on every thread store update (a reply's tool row, a model switch, a draft write),
+ *  so redoing the cleaning and grapheme clipping there grew each update with the scrollback. The
+ *  text is the key, not the part object: the runtime may hand out a new part for unchanged text. */
+export function createReasoningReader() {
+  let texts: string[] = []
+  let summary = summarizeReasoning(texts)
+
+  return (
+    parts: readonly { readonly text?: unknown; readonly type?: string }[],
+    startIndex: number,
+    endIndex: number
+  ): ReasoningSummary => {
+    const next = parts
+      .slice(Math.max(0, startIndex), endIndex + 1)
+      .map(part => (part?.type === 'reasoning' && typeof part.text === 'string' ? part.text : ''))
+
+    if (next.length !== texts.length || next.some((text, index) => text !== texts[index])) {
+      texts = next
+      summary = summarizeReasoning(next)
+    }
+
+    return summary
+  }
 }
 
 // Read the part from context, same contract as MarkdownText's

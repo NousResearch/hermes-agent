@@ -365,8 +365,8 @@ describe('delegateProgress', () => {
     expect(delegateProgress(rows)).toEqual({ cancelled: 1, done: 1, running: 0, total: 2, waiting: 0 })
   })
 
-  // A background fan-out of five in a window of two: every child is announced
-  // up front, two start, one is never started (spend ceiling), and the parent's
+  // A background fan-out of five: every child is announced up front, two have
+  // started, one is stopped before it starts, and the parent's
   // completion turn then prunes the finished rows from the live list.
   it('counts announced children as waiting, and keeps settled counts after the completion turn prunes them', () => {
     const sid = 'progress-window'
@@ -404,7 +404,7 @@ describe('delegateProgress', () => {
     }
     upsertSubagent(
       sid,
-      event(4, { status: 'interrupted', summary: 'max_cost_usd_per_call reached' }),
+      event(4, { status: 'interrupted', summary: 'Stopped before it started.' }),
       true,
       'subagent.complete'
     )

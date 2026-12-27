@@ -735,14 +735,20 @@ class ModelOptionProvider(OpenModel):
     usage: ProviderUsage | None = None
 
 
+class PickerFallbackRoute(Result):
+    model: str
+    provider: str
+
+
 class ModelOptionsResult(Result):
     providers: list[ModelOptionProvider]
     model: str = ""
     provider: str = ""
+    serving_fallback: PickerFallbackRoute | None = None
 
 
 method("model.options", params=ModelOptionsParams, result=ModelOptionsResult,
-       doc="Provider/model inventory for the picker, layered over the session's live provider when given.")
+       doc="Provider/model inventory with the session's selection and, during provider fallback, the serving route.")
 
 
 # ── image.generate ────────────────────────────────────────────────────────────────────────────

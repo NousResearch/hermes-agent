@@ -180,7 +180,9 @@
   }
 }
 
-:where(:root[data-shell='portal']) .portal-page-header-actions:has(> .contents:empty) {
+/* Set by the header slot (settings/page-header-slot.tsx) while no page has a control in it. Not
+   `:has(> .contents:empty)`: an `:empty` inside `:has()` restyles the window on every keystroke. */
+:where(:root[data-shell='portal']) .portal-page-header-actions[data-actions-empty] {
   display: none;
 }
 
@@ -382,6 +384,7 @@
 }
 
 :root[data-shell='portal'] .portal-page-breadcrumb-link {
+  min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
@@ -389,7 +392,9 @@
   color: inherit;
   cursor: pointer;
   font: inherit;
+  overflow: hidden;
   text-align: start;
+  text-overflow: ellipsis;
   white-space: nowrap;
   -webkit-app-region: no-drag;
 }
@@ -415,6 +420,7 @@
 }
 
 :root[data-shell='portal'] .portal-page-breadcrumb-sep {
+  flex-shrink: 0;
   color: var(--portal-breadcrumb-ink);
 }
 :where(:root[data-shell='portal']) .portal-page-tabs-more:focus-visible {

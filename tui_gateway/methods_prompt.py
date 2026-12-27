@@ -620,6 +620,10 @@ def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids
                     row_id_map.setdefault(str(dropped_row_id), None)
     session["history"] = truncated
     session["history_version"] = int(session.get("history_version", 0)) + 1
+    # The removed turn may hold the result an "unchanged" stub points at.
+    from agent.tool_guardrails import _reset_read_dedup_caches
+    read_key = session.get("session_key") or sid
+    _reset_read_dedup_caches(read_key, session_id=read_key)
     return None, fields
 
 
@@ -927,6 +931,8 @@ def _(rid, params: dict) -> dict:
     from tui_gateway.session_notifications import bind_voice_live_turn  # bodies run on server.py's globals
     display_metadata = bind_voice_live_turn(session, params.get("voice_context"), display_metadata)
     session["voice_turn"] = params.get("voice_turn") is True
+    from tui_gateway.session_notifications import from_hud  # bodies run on server.py's globals
+    hud_turn = from_hud(session["client_surface"], params)
     # Words said aloud to a voice chat that become this turn (agent/voice_turn_route.py).
     from agent.voice_turn_route import voice_aside_mode  # bodies run on server.py's globals
     session["voice_aside"] = voice_aside_mode(params.get("voice_aside"))
@@ -969,7 +975,8 @@ def _(rid, params: dict) -> dict:
             return _err(rid, 4009, "session busy")
         busy_response = _handle_busy_submit(
             rid, sid, session, text, busy_transport, queued=bool(params.get("queued")), turn_author=turn_author,
-            display_kind=display_kind, display_metadata=display_metadata, goal_resume=params.get("goal_resume"))
+            display_kind=display_kind, display_metadata=display_metadata, goal_resume=params.get("goal_resume"),
+            hud_turn=hud_turn)
         if busy_response is not None:
             return busy_response
     raw_rebind_ids = params.get("rebind_survivor_row_ids")
@@ -981,6 +988,7 @@ def _(rid, params: dict) -> dict:
         internal_hosted_submit)
     if err is not None:
         return err
+    session["hud_turn"] = hud_turn  # only now: a queued or refused prompt never marks another's turn
     if turn_isolation:
         if turn_author:
             logger.debug("isolated compute turns carry no author yet; the turn from %s runs unattributed",

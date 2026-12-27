@@ -21,7 +21,7 @@ import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { isGatewayStagedKind } from '@/lib/media-attachments'
 import type { VoiceAside } from '@/lib/voice-aside'
-import type { ComposerAttachment } from '@/store/composer'
+import type { ComposerAttachment, ComposerAttachmentPatch } from '@/store/composer'
 import { resetSessionBackground } from '@/store/composer-status'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
@@ -60,6 +60,7 @@ import {
   planRestore,
   rebindSurvivorRowIds,
   revalidateEditPlan,
+  type RewindInterrupt,
   runRewindSubmit,
   sealAcceptedCorrection,
   type SurvivorUserRowIds
@@ -306,35 +307,48 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
   // The REAL submit pipeline with tile seams: session always exists, and the
   // scope's writers replace the global view/attachment writes.
+  // One set of seams per bound session: the pipeline's callback is keyed on every one of them, so
+  // inline ones made a new `submitText` on each render and redrew a hidden tab's whole chat.
+  const seams = useMemo(
+    () => ({
+      createBackendSessionForSend: async () => runtimeIdRef.current,
+      getRoutedStoredSessionId: () => storedIdRef.current,
+      getRuntimeIdForStoredSession: (storedId: string) =>
+        storedId === storedIdRef.current ? runtimeIdRef.current : null,
+      // A tile IS its session — no route to abandon, so the create-abort guard's
+      // token is a stable constant (the guard never trips for a tile).
+      getRouteToken: () => runtimeId,
+      // Tile ids are always bound before this hook mounts, so routed recovery is
+      // unreachable here; keep the shared submit contract explicit.
+      resumeStoredSession: () => undefined,
+      updateSessionState: (sessionId: string, updater: (state: ClientSessionState) => ClientSessionState) =>
+        sessionTileDelegate()!.updateSession(sessionId, updater),
+      scope: {
+        removeAttachments: (attachments: readonly ComposerAttachment[]) =>
+          scope.attachments.removeOccurrences(attachments),
+        patchAttachment: (expected: ComposerAttachment, patch: ComposerAttachmentPatch) =>
+          void scope.attachments.updateIfCurrent(expected, patch),
+        readAttachments: () => scope.attachments.$attachments.get(),
+        // Busy/messages flow through updateSession -> the tile's state slice;
+        // the primary view atoms must never see a tile turn.
+        setAwaitingResponse: () => undefined,
+        setBusy: () => undefined,
+        setMessages: () => undefined
+      }
+    }),
+    [runtimeId, scope.attachments]
+  )
+
   const submitPromptText = useSubmitPrompt({
+    ...seams,
     activeSessionIdRef: runtimeIdRef,
     busyRef,
     copy,
-    createBackendSessionForSend: async () => runtimeIdRef.current,
-    getRoutedStoredSessionId: () => storedIdRef.current,
-    getRuntimeIdForStoredSession: storedId => (storedId === storedIdRef.current ? runtimeIdRef.current : null),
-    // A tile IS its session — no route to abandon, so the create-abort guard's
-    // token is a stable constant (the guard never trips for a tile).
-    getRouteToken: () => runtimeId,
     onRuntimeRecovered: bindRecoveredRuntime,
     requestGateway: requestSessionGateway,
     runtimeIdByStoredSessionIdRef,
-    // Tile ids are always bound before this hook mounts, so routed recovery is
-    // unreachable here; keep the shared submit contract explicit.
-    resumeStoredSession: () => undefined,
     selectedStoredSessionIdRef: storedIdRef,
-    syncAttachmentsForSubmit,
-    updateSessionState: (sessionId, updater) => sessionTileDelegate()!.updateSession(sessionId, updater),
-    scope: {
-      removeAttachments: attachments => scope.attachments.removeOccurrences(attachments),
-      patchAttachment: (expected, patch) => void scope.attachments.updateIfCurrent(expected, patch),
-      readAttachments: () => scope.attachments.$attachments.get(),
-      // Busy/messages flow through updateSession -> the tile's state slice;
-      // the primary view atoms must never see a tile turn.
-      setAwaitingResponse: () => undefined,
-      setBusy: () => undefined,
-      setMessages: () => undefined
-    }
+    syncAttachmentsForSubmit
   })
 
   const submitText = useCallback(
@@ -585,7 +599,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
     (
       text: string,
       truncateOrdinal: number | undefined,
-      interruptFirst: boolean,
+      interruptFirst: RewindInterrupt,
       truncateMessageId?: string,
       truncateRowId?: number,
       sourceText?: string,
@@ -666,7 +680,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           await submitRewind(
             plan.text,
             plan.truncateOrdinal,
-            false,
+            'never',
             plan.truncateMessageId,
             plan.truncateRowId,
             plan.sourceText,

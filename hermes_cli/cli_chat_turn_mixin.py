@@ -27,6 +27,7 @@ from hermes_cli.cli_abandoned_turn import (
     wait_for_abandoned_turn,
 )
 from hermes_cli.cli_agent_setup_mixin import _retire_agent
+from hermes_cli.cli_stream_output import seal_worker
 
 
 def _program_outcome(result):
@@ -610,6 +611,8 @@ class CLIChatTurnMixin:
                 self._pending_one_turn_model_restore = _one_turn_model_restore
             elif _one_turn_model_restore:
                 self._restore_model_runtime_snapshot(_one_turn_model_restore)
+            from hermes_cli.cli_model_switch_mixin import _follow_refused_persistent
+            _follow_refused_persistent(self, turn.result)
             # Credit notices paint cleanly above the prompt here, not behind streamed output.
             self._flush_credit_notices()
             # Safety refusal: take the whole refused turn (user row + any tool rounds + the refusal)
@@ -730,7 +733,11 @@ class CLIChatTurnMixin:
         except Exception:
             pass
         abandoned = getattr(self, "_abandoned_turn", None)
-        self._flush_stream(**({"blocking": False} if abandoned is not None and abandoned.turn is turn else {}))
+        if abandoned is not None and abandoned.turn is turn:
+            # Never waits for the worker: its box closes now, or when the paint it is in the middle of ends.
+            seal_worker(self, abandoned.thread)
+        else:
+            self._flush_stream()  # ty: ignore[missing-attribute]
         if turn.use_streaming_tts and turn.text_queue is not None:
             turn.text_queue.put(None)  # end-of-text sentinel
             if turn.tts_thread is not None:

@@ -544,10 +544,16 @@ def _profile_says_persistent(model: Any) -> bool:
         from hermes_cli.config import load_config_readonly
         from hermes_constants import resolve_reasoning_config
         resolved = resolve_reasoning_config(load_config_readonly(), str(model or ""))
-    except Exception:  # an unreadable config adds no sentence
+    except (OSError, ValueError, TypeError, AttributeError):  # an unreadable config adds no sentence
         return False
     return (isinstance(resolved, dict) and resolved.get("enabled") is not False
             and str(resolved.get("effort") or "").strip().lower() == "persistent")
+
+
+class _RefusedBody(RuntimeError):
+    """A refusal read from a response body, shaped like the SDK's status errors."""
+
+    body: Any = None
 
 
 def refused_persistent_response(agent: Any, response: Any, api_kwargs: Any) -> Optional[tuple[str, str]]:
@@ -558,7 +564,7 @@ def refused_persistent_response(agent: Any, response: Any, api_kwargs: Any) -> O
     if getattr(response, "status", None) != "failed" or error is None:
         return None
     message = error.get("message") if isinstance(error, dict) else getattr(error, "message", None)
-    refusal = RuntimeError(str(message or error))
+    refusal = _RefusedBody(str(message or error))
     refusal.body = error if isinstance(error, (str, dict)) else {"message": str(message or ""), "error": str(error)}
     return leave_refused_persistent(agent, refusal, api_kwargs)
 

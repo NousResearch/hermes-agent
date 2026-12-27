@@ -24,7 +24,7 @@ ASTRA = ("openai-codex", "gpt-6.3-astra", "codex_responses", CODEX_URL)
 
 
 def _profile(monkeypatch, effort):
-    import hermes_cli.config as config
+    from hermes_cli import config
     monkeypatch.setattr(config, "load_config_readonly", lambda: {"agent": {"reasoning_effort": effort}})
 
 

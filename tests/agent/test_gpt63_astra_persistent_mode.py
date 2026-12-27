@@ -407,7 +407,7 @@ class TestDualProtocolPersistentMode:
         assert "tools" not in override_codex
 
     def test_codex_app_server_preserves_persistent_for_astra63_and_clamps_others(self, monkeypatch):
-        import hermes_cli.config as config
+        from hermes_cli import config
         from agent.codex_runtime import _codex_turn_effort
 
         monkeypatch.setattr(config, "load_config_readonly", lambda: {"agent": {"reasoning_effort": "high"}})
@@ -456,7 +456,7 @@ class TestDualProtocolPersistentMode:
         assert codex_model_requires_account_discovery("openai/gpt-6.3-astra") is True
 
     def test_non_persistent_models_and_routes_clamp_persistent_safely(self, monkeypatch):
-        import hermes_cli.config as config
+        from hermes_cli import config
         from agent.anthropic_adapter import ADAPTIVE_EFFORT_MAP
         from agent.gemini_model_family import build_gemini_thinking_config
         from agent.lmstudio_reasoning import resolve_lmstudio_effort

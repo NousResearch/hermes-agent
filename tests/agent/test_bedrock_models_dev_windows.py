@@ -127,16 +127,18 @@ class TestRowsDoNotCaptureANewerMinorVersion:
         ("global.zai.glm-5.4", 1_000_000),  # "zai.glm-5" (200K) captured it
         ("global.moonshotai.kimi-k3.1", 1_048_576),  # "moonshotai.kimi-k3" (1M) captured it
     ])
-    def test_newer_minor_version_takes_its_registry_window(self, registry, model_id, window):
-        from agent.bedrock_adapter import get_bedrock_context_length
+    def test_newer_minor_version_takes_its_registry_window(self, registry, monkeypatch, model_id, window):
+        from agent.bedrock_adapter import BEDROCK_CONTEXT_LENGTHS, get_bedrock_context_length
+        monkeypatch.delitem(BEDROCK_CONTEXT_LENGTHS, model_id.removeprefix("global."), raising=False)
         assert get_bedrock_context_length(model_id, probe=False) == window
 
     @pytest.mark.parametrize("model_id, window", [
         ("global.zai.glm-5.4", 200_000),
         ("global.moonshotai.kimi-k3.1", 1_000_000),
     ])
-    def test_without_registry_the_older_row_still_beats_the_default(self, no_registry, model_id, window):
-        from agent.bedrock_adapter import get_bedrock_context_length
+    def test_without_registry_the_older_row_still_beats_the_default(self, no_registry, monkeypatch, model_id, window):
+        from agent.bedrock_adapter import BEDROCK_CONTEXT_LENGTHS, get_bedrock_context_length
+        monkeypatch.delitem(BEDROCK_CONTEXT_LENGTHS, model_id.removeprefix("global."), raising=False)
         assert get_bedrock_context_length(model_id, probe=False) == window
 
     @pytest.mark.parametrize("model_id, window", [

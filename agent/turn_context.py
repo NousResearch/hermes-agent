@@ -69,7 +69,7 @@ def _preflight_request_tokens(
         agent._request_pressure_anchored = reading is not None
         if reading is not None:
             return reading
-    tools = request_tools(agent) or None
+    tools = request_tools(agent, getattr(agent, "tools", None)) or None
     try:
         from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
 

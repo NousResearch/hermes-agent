@@ -278,7 +278,7 @@ class _Recovery(OverflowVerdict):
         recovery arms on the TRUE request, not the tool-blind message count."""
         from agent.model_metadata import estimate_request_tokens_rough
 
-        return estimate_request_tokens_rough(self.api_messages, tools=request_tools(self.agent) or None)
+        return estimate_request_tokens_rough(self.api_messages, tools=request_tools(self.agent, self.agent.tools) or None)
 
 
 _MAX_413_IMAGE_SHRINK_ATTEMPTS = 2

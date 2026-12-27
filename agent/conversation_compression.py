@@ -939,7 +939,7 @@ def _finish_compaction_boundary(
     # Diagnostics only, not provider usage: schema-heavy rough estimates can stay
     # above threshold even after the next real request fits.
     _compressed_est = estimate_request_tokens_rough(
-        compressed, system_prompt=new_system_prompt or "", tools=request_tools(agent) or None
+        compressed, system_prompt=new_system_prompt or "", tools=request_tools(agent, agent.tools) or None
     )
     compressor.last_compression_rough_tokens = _compressed_est
     compressor.last_prompt_tokens = -1

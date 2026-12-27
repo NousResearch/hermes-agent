@@ -1517,7 +1517,7 @@ def _build_api_kwargs_for_mode(agent, api_messages: list, tools_for_api: list | 
     # One-shot continuation override — consumed exactly once, on the FIRST
     # request this call builds (only one api_mode branch runs per invocation).
     reasoning_config = _reasoning_config_for_wire(agent)
-    tools_for_api = request_tools(agent) if tools_for_api is None else tools_for_api
+    tools_for_api = request_tools(agent, agent.tools) if tools_for_api is None else tools_for_api
     # The one place request_overrides are consumed: static /fast values are already pinned
     # in agent.request_overrides; auto/cold windows layer the fast override per request.
     request_overrides = effective_request_overrides(agent)

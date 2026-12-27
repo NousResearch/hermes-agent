@@ -115,7 +115,7 @@ def run_tool_round(
     # Mixed batch: the assistant message keeps EVERY emitted call (each tool_call needs a
     # matching result) while only valid ones dispatch.
     from agent.transports.video_read import VIDEO_READ_TOOL
-    _valid_names = {*request_tool_names(agent), VIDEO_READ_TOOL}  # same set turn_tool_validation accepted
+    _valid_names = {*request_tool_names(agent, agent.valid_tool_names), VIDEO_READ_TOOL}  # same set turn_tool_validation accepted
     _invalid_batch_calls = [
         tc for tc in assistant_message.tool_calls if tc.function.name not in _valid_names
     ] if _tvv.mixed_invalid_batch else []
@@ -133,7 +133,7 @@ def run_tool_round(
                 "name": tc.function.name,
                 "tool_call_id": coalesce_tool_call_id(tc),
                 "content": _invalid_tool_name_error_content(
-                    tc.function.name, request_tool_names(agent)
+                    tc.function.name, request_tool_names(agent, agent.valid_tool_names)
                 ),
             })
         assistant_message.tool_calls = [

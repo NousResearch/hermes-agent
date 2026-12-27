@@ -111,7 +111,7 @@ def _midturn_request_pressure_tokens(
         from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
         native = estimate_native_responses_preflight_tokens(
             agent, api_messages, system_prompt=effective_system or "",
-            tools=request_tools(agent) or None,
+            tools=request_tools(agent, getattr(agent, "tools", None)) or None,
         )
         if isinstance(native, int) and not isinstance(native, bool) and native >= 0:
             return native
@@ -120,7 +120,7 @@ def _midturn_request_pressure_tokens(
             "native Responses mid-turn estimate unavailable; using generic transcript estimate",
             exc_info=True,
         )
-    return approx_tokens + (_estimate_tools_tokens_rough(tools) if (tools := request_tools(agent)) else 0)
+    return approx_tokens + (_estimate_tools_tokens_rough(tools) if (tools := request_tools(agent, agent.tools)) else 0)
 
 
 def _review_input_budget_exhausted(agent: Any) -> bool:
@@ -1296,7 +1296,7 @@ def _redecorate_prompt_cache_for_provider(
         messages = _peel_moa_guidance(messages, guidance)
 
     strip_anthropic_cache_control(messages)
-    tools = tools_for_api if tools_for_api is not None else request_tools(agent)
+    tools = tools_for_api if tools_for_api is not None else request_tools(agent, getattr(agent, "tools", []))
     if prepared is not None and getattr(agent, "provider", None) == "moa":
         # Prepared MoA state is canonical: the synchronous acting-aggregator
         # sender owns its destination-local cache plan after it resolves the slot.

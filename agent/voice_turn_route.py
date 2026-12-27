@@ -266,7 +266,7 @@ def _fits(agent: Any, messages: list[dict[str, Any]], system_prompt: str) -> boo
     if not limit:
         return True
     tokens = estimate_request_tokens_rough(
-        messages, system_prompt=system_prompt or "", tools=request_tools(agent) or None)
+        messages, system_prompt=system_prompt or "", tools=request_tools(agent, getattr(agent, "tools", None)) or None)
     return tokens < limit
 
 

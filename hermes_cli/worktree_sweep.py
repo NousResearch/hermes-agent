@@ -274,6 +274,7 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
         kanban = re.match(r"^t_[0-9a-f]+$", entry.name)
         pinned = None if kanban else pin_reason(str(entry), pins)
         action, reason = (("skip-kanban", "owned by kanban gc") if kanban else ("skip-resumable", pinned) if pinned
+                          else ("skip-not-worktree", "not a git worktree") if not ops.is_worktree(entry)
                           else ("skip-young", "younger than its age tier"))
         decisions.append(Decision(entry.name, str(entry), action, reason, round(age, 1)))
     verdicts = ops._classify_prune_candidates(repo_root, candidates) if candidates else []

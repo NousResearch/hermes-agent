@@ -7,12 +7,14 @@ import {
   $dismissedPanes,
   $hiddenTreePanes,
   $layoutTree,
+  $narrowViewport,
+  displayedPaneInGroup,
   isPaneVisible,
   noteActiveTreeGroup,
   revealTreePane
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
-import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
+import { $workspaceMode, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 
 import { $selectedStoredSessionId, $sessions, lineageAliases } from './session'
 import { $portalShell } from './shell-variant'
@@ -165,22 +167,18 @@ interface VisibleChatScan {
   primary: boolean
 }
 
-const collectVisibleChats = (
-  node: LayoutNode,
-  hidden: ReadonlySet<string>,
-  hiddenByRoute: ReadonlySet<string>,
-  selected: null | string,
-  found: VisibleChatScan
-): void => {
+const collectVisibleChats = (node: LayoutNode, selected: null | string, found: VisibleChatScan): void => {
   if (node.type === 'group') {
     // A minimized zone is a strip: its tabs show nothing.
     if (node.minimized) {
       return
     }
 
-    const active = node.active ?? node.panes[0]
+    // What the zone actually PAINTS: a hidden active tool (Files) stands aside
+    // for the chat underneath instead of hiding that chat's preview.
+    const active = displayedPaneInGroup(node)
 
-    if (!active || !isChatPane(active) || hidden.has(active) || hiddenByRoute.has(active)) {
+    if (!active || !isChatPane(active)) {
       return
     }
 
@@ -195,7 +193,7 @@ const collectVisibleChats = (
   }
 
   for (const child of node.children) {
-    collectVisibleChats(child, hidden, hiddenByRoute, selected, found)
+    collectVisibleChats(child, selected, found)
   }
 }
 
@@ -208,15 +206,18 @@ export const $visibleChatSessions = computed(
     $layoutTree,
     $hiddenTreePanes,
     $routeCollapsedPanes,
+    $narrowViewport,
+    $workspaceMode,
+    $workspaceOwnerKey,
     $selectedStoredSessionId,
     $focusedStoredSessionId,
     $focusedTreePaneId
   ],
-  (tree, hidden, hiddenByRoute, selected, focused, focusedPane): VisibleChatSessions => {
+  (tree, _hidden, _hiddenByRoute, _narrow, _mode, _owner, selected, focused, focusedPane): VisibleChatSessions => {
     const found: VisibleChatScan = { ids: [], primary: false }
 
     if (tree) {
-      collectVisibleChats(tree, hidden, hiddenByRoute, selected, found)
+      collectVisibleChats(tree, selected, found)
     }
 
     return {

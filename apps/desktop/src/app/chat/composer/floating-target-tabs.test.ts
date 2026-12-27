@@ -283,3 +283,98 @@ describe('layout-shift hover bounce geometry (HADESK-1349)', () => {
     expect(getActiveComposer('focus')).toBe('main')
   })
 })
+
+describe('hover bounce arming across late layout shifts (HADESK-1349)', () => {
+  const box = (left: number, right: number) =>
+    ({ bottom: 200, height: 100, left, right, top: 100, width: right - left, x: left, y: 100 }) as DOMRect
+
+  const mount = (id: string, target: string) => {
+    const zone = document.createElement('div')
+    zone.dataset.treeGroup = id
+    const transcript = document.createElement('div')
+    transcript.dataset.chatSurface = ''
+    transcript.dataset.composerSurfaceId = id
+    const host = document.createElement('div')
+    host.dataset.composerOwner = id
+    const editor = document.createElement('div')
+    editor.dataset.slot = 'composer-rich-input'
+    editor.tabIndex = -1
+    host.appendChild(editor)
+    zone.append(transcript, host)
+    document.body.appendChild(zone)
+    unregister.push(registerFloatingComposer(id, { groupId: id, target }))
+
+    return { transcript, zone }
+  }
+
+  const move = (target: Element, x: number) =>
+    target.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0, clientX: x, clientY: 150 }))
+
+  it('keeps the guard through moves inside the new pane before the shifted hit lands', () => {
+    vi.useFakeTimers({ now: 0, toFake: ['Date'] })
+
+    try {
+      const left = mount('left', 'main')
+      const right = mount('right', 'tile:right')
+      left.zone.getBoundingClientRect = () => box(340, 670)
+      right.zone.getBoundingClientRect = () => box(670, 1015)
+
+      move(left.transcript, 660)
+      expect(getActiveComposer('focus')).toBe('main')
+      move(right.transcript, 675)
+      expect(getActiveComposer('focus')).toBe('tile:right')
+
+      // One or two moves inside the pane the user just chose must not disarm
+      // the guard: the layout shift can re-target a later move.
+      move(right.transcript, 680)
+      left.zone.getBoundingClientRect = () => box(340, 865)
+
+      move(left.transcript, 700)
+      expect(getActiveComposer('focus')).toBe('tile:right')
+      move(left.transcript, 760)
+      expect(getActiveComposer('focus')).toBe('tile:right')
+
+      // Past the window, the guard expires; a deliberate move follows the user.
+      vi.setSystemTime(1000)
+      move(right.transcript, 690)
+      move(left.transcript, 650)
+      expect(getActiveComposer('focus')).toBe('main')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears over status-bar chrome but preserves the guard over a resize sash', () => {
+    const status = document.createElement('div')
+    status.textContent = 'status'
+    const sash = document.createElement('div')
+    sash.dataset.sashOverlap = 'trailing'
+    sash.textContent = 'resize'
+    document.body.append(status, sash)
+
+    const left = mount('left', 'main')
+    const right = mount('right', 'tile:right')
+
+    const armShift = () => {
+      left.zone.getBoundingClientRect = () => box(340, 670)
+      right.zone.getBoundingClientRect = () => box(670, 1015)
+      move(left.transcript, 660)
+      move(right.transcript, 675)
+      left.zone.getBoundingClientRect = () => box(340, 900)
+      move(left.transcript, 700)
+      expect(getActiveComposer('focus')).toBe('tile:right')
+    }
+
+    // Status bar: not a chat zone and not a sash — the user left the surfaces.
+    armShift()
+    move(status, 300)
+    move(left.transcript, 750)
+    expect(getActiveComposer('focus')).toBe('main')
+
+    // A resize sash can still move the split under the pointer: keep the guard.
+    armShift()
+    move(sash, 320)
+    move(left.transcript, 760)
+    expect(getActiveComposer('focus')).toBe('tile:right')
+  })
+})

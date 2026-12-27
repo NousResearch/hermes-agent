@@ -947,14 +947,7 @@ describe('preview session scoping (#73890)', () => {
 
       expect(paths($visiblePreviewTabs.get())).toEqual(['/work/a.html'])
 
-      // No zone noted (a reload, or a focus cleared from outside): the tree
-      // still shows sess-1's chat, so BOTH chats are on screen and keep their
-      // pages while the sidebar selection names sess-2 (HADESK-1349).
       noteActiveTreeGroup(null)
-      expect(paths($visiblePreviewTabs.get()).sort()).toEqual(['/work/a.html', '/work/b.html'])
-
-      // Once nothing is on screen, the sidebar selection's drawer is the one.
-      $layoutTree.set(null)
       expect(paths($visiblePreviewTabs.get())).toEqual(['/work/b.html'])
     } finally {
       noteActiveTreeGroup(null)

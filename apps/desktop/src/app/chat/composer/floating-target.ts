@@ -237,8 +237,10 @@ function commitPointerSurface(id: string, event: PointerEvent): boolean {
   const prevId = $floatingComposerOwner.get()?.id
 
   if (prevId === id) {
-    // The pointer settled inside the surface it switched to: nothing bounces.
-    if (event.type === 'pointermove') {
+    // The pointer settled inside the surface it switched to. Keep the guard
+    // armed for its whole window: a layout shift can re-target a move 1–2
+    // events after the switch, and clearing it here would let that bounce.
+    if (event.type === 'pointermove' && lastHoverSwitch && Date.now() - lastHoverSwitch.at >= HOVER_BOUNCE_WINDOW_MS) {
       lastHoverSwitch = null
     }
 
@@ -290,9 +292,10 @@ function trackPointer(event: PointerEvent) {
   const id = surfaceAt(target)
 
   if (!id) {
-    // Entering a non-chat zone (sidebar, preview rail) lifts any stale bounce guard;
-    // bare 1px resize sashes outside every `[data-tree-group]` do not.
-    if (event.type === 'pointermove' && target.closest('[data-tree-group]')) {
+    // Pointing anywhere but a live sash (the status bar, header, sidebar,
+    // preview rail) means the user left the surfaces the switch was between.
+    // A sash can still shift the split under the pointer, so keep the guard.
+    if (event.type === 'pointermove' && !target.closest('[data-sash-overlap]')) {
       lastHoverSwitch = null
     }
 
@@ -452,6 +455,7 @@ export function registerFloatingComposer(id: string, surface: Omit<FloatingCompo
       window.removeEventListener('blur', clearHoverBounce)
       document.documentElement.removeEventListener('pointerleave', clearHoverBounce)
       pointer = null
+      pointerDownTarget = null
       keyboardNavigation = false
       floatingLayerFocused = false
       lastHoverSwitch = null

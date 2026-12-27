@@ -1,7 +1,8 @@
 """Extract and rank exact identifiers for lean compaction summaries."""
 
+import heapq
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 _FILE = re.compile(r"\b[\w./-]+/[\w.-]+\.(?:py|ts|tsx|js|rs|md|yaml|yml|json|toml|sh)\b")
 _PATH_RUN = re.compile(r"[\w./-]+")
@@ -27,6 +28,54 @@ def _file_matches(text: str) -> Iterator[re.Match[str]]:
             yield match
 
 
+_BRANCH_KINDS = ("fix", "feat", "docs", "refactor", "chore", "salvage", "ent")
+_BRANCH = re.compile(rf"\b(?:{'|'.join(_BRANCH_KINDS)})/[A-Za-z0-9._/-]{{3,60}}")
+_ERROR_WORDS = ("Exception", "ENOSPC", "EACCES", "SIGKILL", "Traceback")
+_ERROR = re.compile(rf"\b(?:[A-Z][a-zA-Z]*Error|{'|'.join(_ERROR_WORDS)})\b[^\n]{{0,90}}")
+
+
+def _occurrences(text: str, literal: str) -> Iterator[int]:
+    at = text.find(literal)
+    while at >= 0:
+        yield at
+        at = text.find(literal, at + 1)
+
+
+def _error_name_starts(text: str) -> Iterator[int]:
+    """Where the ASCII-letter run holding each ``Error`` begins, once per run."""
+    seen = 0
+    for at in _occurrences(text, "Error"):
+        start = at
+        while start > seen and text[start - 1].isascii() and text[start - 1].isalpha():
+            start -= 1
+        if start > seen or not seen:
+            yield start
+        seen = at + 1
+
+
+def _matches_at(text: str, pattern: re.Pattern[str], *starts: Iterator[int]) -> Iterator[re.Match[str]]:
+    """``pattern.finditer(text)`` when every match begins at one of *starts* (each ascending). A leading
+    ``\\b`` makes the regex engine stop at every character; ``str.find`` skips to the few candidates."""
+    end = 0
+    for start in heapq.merge(*starts):
+        if start >= end and (match := pattern.match(text, start)):
+            yield match
+            end = match.end()
+
+
+def _branch_matches(text: str) -> Iterator[re.Match[str]]:
+    return _matches_at(text, _BRANCH, *(_occurrences(text, f"{kind}/") for kind in _BRANCH_KINDS))
+
+
+def _error_matches(text: str) -> Iterator[re.Match[str]]:
+    return _matches_at(text, _ERROR, _error_name_starts(text), *(_occurrences(text, word) for word in _ERROR_WORDS))
+
+
+# Same matches as the pattern's own ``finditer``, without its scan of every position.
+_SCANNERS: dict[re.Pattern[str], Callable[[str], Iterator[re.Match[str]]]] = {
+    _FILE: _file_matches, _BRANCH: _branch_matches, _ERROR: _error_matches}
+
+
 # Anchor ledger: mechanically harvested exact identifiers, no LLM, so needle facts
 # (SHAs, ids, error strings) cannot be paraphrased away; also a session_search map.
 _LEAN_ANCHOR_HEADING = "## Anchor Index (mechanically extracted, exact)"
@@ -34,9 +83,9 @@ _LEAN_ANCHOR_BUDGET_CHARS = 7_000
 _ANCHOR_PATTERNS: list[tuple[str, re.Pattern[str], int]] = [
     ("PRs/issues", re.compile(r"#\d{3,6}\b"), 120),
     ("commits", re.compile(r"\b[0-9a-f]{9,40}\b"), 40),
-    ("branches", re.compile(r"\b(?:fix|feat|docs|refactor|chore|salvage|ent)/[A-Za-z0-9._/-]{3,60}"), 40),
+    ("branches", _BRANCH, 40),
     ("files", _FILE, 80),
-    ("errors", re.compile(r"\b(?:[A-Z][a-zA-Z]*Error|Exception|ENOSPC|EACCES|SIGKILL|Traceback)\b[^\n]{0,90}"), 40),
+    ("errors", _ERROR, 40),
     ("handles", re.compile(r"@[A-Za-z0-9-]{3,30}\b"), 40),
     ("urls", re.compile(r"https?://[^\s)\"']{10,110}"), 30),
 ]
@@ -52,7 +101,7 @@ def build_anchor_index(text: str) -> str:
     for label, pattern, cap in _ANCHOR_PATTERNS:
         counts: dict[str, int] = {}
         last_seen: dict[str, int] = {}
-        matches = _file_matches(text) if pattern is _FILE else pattern.finditer(text)
+        matches = _SCANNERS.get(pattern, pattern.finditer)(text)
         for n, m in enumerate(matches):
             val = m.group(0).strip().rstrip(".,;:")
             if val.lower() in _ANCHOR_NOISE:

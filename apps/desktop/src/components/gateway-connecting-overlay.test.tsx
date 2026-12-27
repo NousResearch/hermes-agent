@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useRememberedNavigation } from '@/app/contrib/hooks/use-remembered-navigation'
@@ -106,8 +106,9 @@ describe('connecting overlay vs recovery surface', () => {
         expect(screen.queryByRole('button', { name: en.install.testConnection })).toBeNull()
         const toggle = screen.getByRole('button', { name: 'Switch account' })
         fireEvent.keyDown(toggle, { key: 'Enter' })
-        // A body portal can receive clicks even while hidden behind the setup overlay.
-        const item = within(container).getByRole('menuitem', { name: 'Sign in to another account' })
+        const item = screen.getByRole('menuitem', { name: 'Sign in to another account' })
+        expect(container.contains(item)).toBe(false)
+        expect(item.closest('[data-modal-inert]')?.contains(toggle)).toBe(true)
         fireEvent.keyDown(item, { key: 'Escape' })
         await act(async () => { await vi.advanceTimersByTimeAsync(0) })
         expect(toggle.ownerDocument.activeElement).toBe(toggle)

@@ -216,8 +216,12 @@ export function linuxGpuMarkerAfterSuccessfulBoot(options: {
  * it as a boot abort or a failed re-probe and engages software rendering. A sticky fallback
  * keeps its marker.
  */
-export function clearLinuxGpuBootMarker(userDataDir: string, fallbackSticky: boolean): void {
-  if (fallbackSticky) {
+export function clearLinuxGpuBootMarker(
+  userDataDir: string,
+  fallbackSticky: boolean,
+  platform: NodeJS.Platform = process.platform
+): void {
+  if (fallbackSticky || platform !== 'linux') {
     return
   }
 

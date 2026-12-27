@@ -1,0 +1,18 @@
+name: social-scraper
+title: Social Scraper
+repo: https://github.com/vadympetryshyn/social-scraper
+sha: 479462b900f6f6a32bc38e2262c262c06b1a4be5
+subdir: hermes
+version: "1.0.0"
+description: "Read public posts, profiles, comments, search results and video transcripts from 17 social networks (X, Instagram, TikTok, YouTube, LinkedIn, Reddit and others) in one shape, and watch accounts for new posts, through Social Scraper's hosted MCP server (remote streamable-http at https://api.socialscraper.ai/mcp, OAuth sign-in, no keys in config, a Social Scraper account needed). Agent Plugins v1 package, configuration only. Disclosure — every tool call goes to api.socialscraper.ai and reaches the user's own Social Scraper account; the tool set is served by that server at runtime and is not covered by the pinned sha; read calls run without asking and spend Social Scraper credits, and an alert, once created, spends them on each check until it is paused or deleted; Hermes stores the OAuth tokens. The package marks the server untrusted, so Hermes asks before each write-capable tool call and refuses those in unattended runs."
+maintainer: Social Scraper
+tier: community
+category: web
+requires_hermes: ">=0.21.6"
+docs_url: https://socialscraper.ai/docs/mcp
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

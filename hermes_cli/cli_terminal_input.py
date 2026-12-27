@@ -30,6 +30,13 @@ def _cli():
     return cli
 
 
+def _looks_like_slash_command(text: str) -> bool:
+    """``/help`` yes; ``/Users/x/file.md`` (a further ``/`` in the first word) and ``/ some words`` no."""
+    if not text or not text.startswith("/") or (text[1:2].isspace() and text.strip() != "/"):
+        return False
+    return "/" not in text.split()[0][1:]
+
+
 _IMAGE_EXTENSIONS = frozenset({
     '.png', '.jpg', '.jpeg', '.gif', '.webp',
     '.bmp', '.tiff', '.tif', '.svg', '.ico',

@@ -36,7 +36,7 @@ def _stale_match_error(history: list[str], content: str, old_string: str, strate
     find = dict(_SIMILARITY_TIER).get(strategy or "")
     if find is None or not any(_find_spans(fn, text, old_string) for text in history for _, fn in _PRECISE_STRATEGIES):
         return None
-    spans = _find_spans(find, content, old_string)
+    spans = find(content, old_string)
     if len(spans) != 1:
         return None
     # A replace_all can leave untouched lessons between edits. Require the matched lines

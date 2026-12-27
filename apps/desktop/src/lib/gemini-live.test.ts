@@ -207,6 +207,22 @@ describe('GeminiLiveSession', () => {
     expect($geminiScreenSharing.get()).toBe(false)
   })
 
+  it('releases capture immediately on connection loss, even with a JPEG still encoding', async () => {
+    const { session, ws } = await startLiveSession()
+    const { $geminiScreenSharing, startGeminiScreenShare } = await import('./gemini-screen-share')
+    const { track, encode } = fakeDisplay()
+    let complete!: BlobCallback
+    encode.mockImplementationOnce(callback => { complete = callback })
+    await startGeminiScreenShare()
+    ws.drop(1006, '')
+    expect($geminiScreenSharing.get()).toBe(false)
+    expect(track.stop).toHaveBeenCalledOnce()
+    complete(new Blob(['late'], { type: 'image/jpeg' }))
+    await Promise.resolve()
+    expect(ws.parsedSent().some(frame => 'realtimeInput' in frame)).toBe(false)
+    session.close()
+  })
+
   it('stops sharing when the browser ends the track', async () => {
     const { session } = await startLiveSession()
     const { $geminiScreenSharing, startGeminiScreenShare } = await import('./gemini-screen-share')

@@ -199,7 +199,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   private quotaStep = 0
   private receivedModelAudio = false
   private reconnecting = false
-  private screenUnbind: null | (() => void) = null
+  private screenCall: null | ReturnType<typeof bindGeminiScreenCall> = null
   private delegationCounter = 0
   private firstGrant: null | Promise<GeminiSessionResponse> = null
   /** `voice.greeting` is said once, on the first connect (never on a reconnect). */
@@ -314,7 +314,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       }
 
       this.phase = 'live'
-      this.screenUnbind = bindGeminiScreenCall({
+      this.screenCall = bindGeminiScreenCall({
         connected: () => this.connected,
         sendScreenFrame: data => {
           if (this.connected) {
@@ -1226,6 +1226,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
     this.reconnecting = true
     this.phase = 'reconnecting'
+    this.screenCall?.stop()
     this.turnOpen = false
     this.setUserSpeaking(false)
     this.clearGoAway()
@@ -1255,6 +1256,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
     this.reconnecting = true
     this.phase = 'reconnecting'
+    this.screenCall?.stop()
     this.clearGoAway()
     this.turnOpen = false
     this.setUserSpeaking(false)
@@ -1473,8 +1475,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   }
 
   private cleanupMediaAndTimers(): void {
-    this.screenUnbind?.()
-    this.screenUnbind = null
+    this.screenCall?.unbind()
+    this.screenCall = null
     this.clearGoAway()
 
     if (this.noticeTimer !== null) {

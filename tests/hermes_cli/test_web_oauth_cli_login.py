@@ -4,7 +4,6 @@ provider's ``auth_handler`` with the directory it signed in to."""
 
 from __future__ import annotations
 
-import contextlib
 import os
 import sys
 import threading
@@ -188,22 +187,27 @@ def test_a_failed_sign_in_waits_for_output_still_being_read(cli_app, monkeypatch
     from hermes_cli.web_routers import oauth_cli_login
 
     client, name, _ = cli_app
-    exited = threading.Event()
+    awaited = threading.Event()
     read_output = oauth_cli_login._read_output
-    release = oauth_cli_login.release_process_group_once_empty
+    spawn = oauth_cli_login.spawn_context_thread
 
-    def after_exit(*args, **kwargs):
-        exited.set()
-        return release(*args, **kwargs)
+    def spawn_reader(*args, **kwargs):
+        reader = spawn(*args, **kwargs)
+        join = reader.join
+
+        def joined(timeout=None):
+            awaited.set()
+            join(timeout)
+
+        monkeypatch.setattr(reader, "join", joined)
+        return reader
 
     def late_reader(sess):
-        assert exited.wait(timeout=20)
-        # Read only once the outcome is out, or once the waiter has shown it is holding it back.
-        with contextlib.suppress(AssertionError):
-            wait_until(lambda: sess["status"] != "pending", timeout=0.5)
+        # Read nothing until the waiter waits for this thread, or has written the outcome without it.
+        wait_until(lambda: awaited.is_set() or sess["status"] != "pending", timeout=20.0)
         read_output(sess)
 
-    monkeypatch.setattr(oauth_cli_login, "release_process_group_once_empty", after_exit)
+    monkeypatch.setattr(oauth_cli_login, "spawn_context_thread", spawn_reader)
     monkeypatch.setattr(oauth_cli_login, "_read_output", late_reader)
     sid = client.post(f"/api/providers/oauth/{name}/start", json={"account": "new"}).json()["session_id"]
     client.post(f"/api/providers/oauth/{name}/submit", json={"session_id": sid, "code": code})

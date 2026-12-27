@@ -10,12 +10,35 @@ import { flushSync } from 'react-dom'
 export function useTopRow(search: string, page: string | null) {
   const commandRef = useRef<HTMLDivElement>(null)
   const [enteredFor, setEnteredFor] = useState<string | null>(null)
+  const last = useRef<{ page: string | null; search: string; top: string | null } | null>(null)
+  const unasked = useRef<string | null>(null)
 
-  /** For when the rows of another text or page are on screen. cmdk marks its first row on Home. */
-  const markTopRow = useCallback(() => {
+  /** For when other rows are on screen, or another row came to the top. A row the person picked
+   *  stays marked when late rows arrive. cmdk marks its first row on Home. */
+  const markTopRow = useCallback((rowsPage: string | null, rowsSearch: string) => {
+    const valueOf = (row: string) => commandRef.current?.querySelector(row)?.getAttribute('data-value') ?? null
+    const before = last.current
+    const samePage = before?.page === rowsPage
+    const marked = valueOf('[cmdk-item][aria-selected="true"]')
+
+    if (before && samePage && before.search === rowsSearch && marked && marked !== before.top) {
+      return
+    }
+
+    const top = valueOf('[cmdk-item]:not([aria-disabled="true"])')
+    unasked.current = before && !(samePage && before.search !== rowsSearch) ? top : null
+    last.current = { page: rowsPage, search: rowsSearch, top }
     commandRef.current?.dispatchEvent(
       new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Home' })
     )
+  }, [])
+
+  /** Whether this highlight only came from opening a page or from late rows. It must not preview. */
+  const isUnasked = useCallback((value: string) => {
+    const is = unasked.current === value
+    unasked.current = null
+
+    return is
   }, [])
 
   return {
@@ -29,6 +52,7 @@ export function useTopRow(search: string, page: string | null) {
       },
       ref: commandRef
     },
+    isUnasked,
     /** For the row list. `rowsNow`: Enter came for this text, so its rows must not wait. */
     rows: { onRows: markTopRow, page, rowsNow: enteredFor === search, search }
   }

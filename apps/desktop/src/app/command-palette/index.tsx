@@ -360,8 +360,8 @@ interface PaletteGroupsProps {
   groups: PaletteGroup[]
   modHeld: boolean
   noResultsLabel: string
-  /** The rows on screen now belong to another text or page. */
-  onRows: () => void
+  /** Other rows are on screen, or another one is on top. */
+  onRows: (page: string | null, search: string) => void
   onSelectItem: (item: PaletteItem) => void
   onSelectMods: (event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => void
   page: string | null
@@ -397,7 +397,9 @@ const PaletteGroupList = memo(function PaletteGroupList({
   const following = useDeferredValue(latest)
   const shown = rowsNow ? latest : following
 
-  useEffect(onRows, [onRows, shown.page, shown.search])
+  const topId = shown.groups[0]?.items[0]?.id
+
+  useEffect(() => onRows(shown.page, shown.search), [onRows, shown.page, shown.search, topId])
 
   // While the rows are still catching up, an empty list means "not rendered
   // yet", not "nothing matched" — don't flash the empty state.
@@ -765,7 +767,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const [search, setSearch] = useState(() => $commandPaletteSeed.get() ?? '')
   const [page, setPage] = useState(pendingPage)
   const inputRef = useRef<HTMLInputElement>(null)
-  const { command, rows } = useTopRow(search, page)
+  const { command, isUnasked, rows } = useTopRow(search, page)
 
   const updateVersionLabel = useUpdateRowLabel()
 
@@ -1710,13 +1712,13 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     (value: string) => {
       const item = itemByValue.get(value)
 
-      if (item?.onHighlight) {
+      if (!isUnasked(value) && item?.onHighlight) {
         item.onHighlight()
       } else {
         clearThemePreview()
       }
     },
-    [clearThemePreview, itemByValue]
+    [clearThemePreview, isUnasked, itemByValue]
   )
 
   // A preview lives only while its rows show. If the page changes, give the

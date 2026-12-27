@@ -13,9 +13,10 @@ from itertools import pairwise
 from typing import Callable, Optional
 
 _INDICATOR_RE = re.compile(r" \((\d+)/(\d+)\)$")
-_CHUNK_INDICATOR_ON_FENCE_RE = re.compile(r'(?m)^``` (?P<indicator>(?:\\)?\(\d+/\d+(?:\\)?\))$')
+_CHUNK_INDICATOR_ON_FENCE_RE = re.compile(r'(?m)^(?P<fence>`{3,}) (?P<indicator>(?:\\)?\(\d+/\d+(?:\\)?\))$')
 # The marker of a raw chunk that ends on a closing fence (only a chunk's last line carries one).
-CHUNK_END_ON_FENCE_RE = re.compile(r"(?m)^``` (?=\(\d+/\d+\)\Z)")
+CHUNK_END_ON_FENCE_RE = re.compile(r"(?m)^(`{3,}) (?=\(\d+/\d+\)\Z)")
+_ADDED_CLOSE_RE = re.compile(r"\n`{3,}\Z")
 _SPACE_RE = re.compile(r"\s*")
 _MDV2_LINK_RE = re.compile(r"\[(?:\\.|`(?:\\.|[^`\\])*`|[^\]\\`])*\]\((?:\\.|[^)\\])*\)")
 _QUOTE_MARKER_RE = re.compile(r"(?:\*\*)?>+")
@@ -30,7 +31,7 @@ ENTITY_CARRY_RESERVE = 20
 def separate_chunk_indicator_from_fence(text: str) -> str:
     """Move a ``(N/M)`` chunk marker that ``truncate_message()`` appended to a synthesized closing
     fence onto its own line — Telegram rejects ````` \\(1/2\\)`` as a fence."""
-    return _CHUNK_INDICATOR_ON_FENCE_RE.sub(r'```\n\g<indicator>', text)
+    return _CHUNK_INDICATOR_ON_FENCE_RE.sub(r'\g<fence>\n\g<indicator>', text)
 
 
 def _code_span_end(text: str, i: int) -> Optional[int]:
@@ -156,7 +157,7 @@ def _cut_whitespace(content: str, pieces: list[str]) -> list[str]:
     def cuts(piece: str, pos: int) -> list[tuple[int, int]]:
         """``(end of the piece, start of the next one)`` for each way *piece* reads at *pos*."""
         head = piece.split("\n", 1)[1] if piece.startswith("```") and "\n" in piece else piece
-        tail = [p[:-4] for p in (piece, head) if p.endswith("\n```")]
+        tail = [p[:m.start()] for p in (piece, head) if (m := _ADDED_CLOSE_RE.search(p))]
         ends = [pos + len(core) for core in (piece, head, *tail) if content.startswith(core, pos)]
         return [(end, match.end()) for end in ends if (match := _SPACE_RE.match(content, end))]
 

@@ -5189,7 +5189,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Convert standard markdown to Telegram MarkdownV2 (``telegram_markdown.to_markdown_v2``).
         A split's trailing ``(N/M)`` marker leaves the closing fence's line first: a fence sharing its
         line does not close, and the whole code block would be escaped into literal backticks."""
-        return to_markdown_v2(_CHUNK_END_ON_FENCE_RE.sub("```\n", content))
+        return to_markdown_v2(_CHUNK_END_ON_FENCE_RE.sub(r"\1\n", content))
 
 
     # ── Group mention gating ──────────────────────────────────────────────

@@ -14,7 +14,7 @@ import { $customModels, withCustomModels } from '@/store/custom-models'
 import { CONTROL_TEXT } from './constants'
 import { displayProviders } from './delegation-model-provider-field'
 import { ModelSelect } from './model-select'
-import { useSettingsOwner } from './profile-scope'
+import { useSettingsRequestScope } from './profile-scope'
 import { SettingsAddRow, SettingsCard, SettingsEmptyRow } from './settings-card'
 
 // An entry is `{provider, model}` plus whatever routing the user hand-wrote
@@ -95,7 +95,7 @@ export function FallbackModelsField({
   value,
   onChange,
   onIncompleteChange,
-  scope,
+  scope: requestedScope,
   bleed = true,
   variant = 'inline'
 }: {
@@ -112,12 +112,11 @@ export function FallbackModelsField({
 }) {
   const { t } = useI18n()
   const m = t.settings.model
-  const owner = useSettingsOwner()
-  const effective = owner ?? scope
+  const scope = useSettingsRequestScope(undefined) ?? requestedScope
 
   const modelOptions = useQuery({
-    queryKey: effective ? ['model-options', 'global', profileScopeKey(effective)] : ['model-options', 'global'],
-    queryFn: () => getGlobalModelOptions(undefined, effective)
+    queryKey: scope ? ['model-options', 'global', profileScopeKey(scope)] : ['model-options', 'global'],
+    queryFn: () => getGlobalModelOptions(undefined, scope)
   })
 
   const customModels = useStore($customModels)

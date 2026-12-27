@@ -37,6 +37,7 @@ export function useFirstPaintFill(
   /** The mounted rows' structure while older rows are held back in a visible pane; falsy when there is none to add. */
   growable: false | string,
   {
+    initialScrollHeight,
     loadSettledRef,
     loadTargetRef,
     paneBudget,
@@ -44,6 +45,7 @@ export function useFirstPaintFill(
     scrollRef,
     setRenderBudget
   }: {
+    initialScrollHeight?: () => null | number
     loadSettledRef: RefObject<boolean>
     loadTargetRef: RefObject<ThreadScrollState>
     paneBudget: number
@@ -60,11 +62,11 @@ export function useFirstPaintFill(
     }
 
     const paneHeight = el.closest('[data-slot="thread"]')?.clientHeight ?? el.clientHeight
-    const { scrollHeight } = el
+    const scrollHeight = initialScrollHeight?.() ?? el.scrollHeight
     const budget = firstPaintFillBudget({ paneHeight, scrollHeight }, loadTargetRef.current, renderBudget, paneBudget)
 
     if (budget !== null) {
       setRenderBudget(budget)
     }
-  }, [growable, loadSettledRef, loadTargetRef, paneBudget, renderBudget, scrollRef, setRenderBudget])
+  }, [growable, initialScrollHeight, loadSettledRef, loadTargetRef, paneBudget, renderBudget, scrollRef, setRenderBudget])
 }

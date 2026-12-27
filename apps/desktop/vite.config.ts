@@ -2,6 +2,8 @@ import babel from '@rolldown/plugin-babel'
 import react, { reactCompilerPreset } from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
+import { rewriteNotProseSelector } from './scripts/rewrite-not-prose'
+
 /** React Compiler preset scoped to modules that can actually contain
  *  components/hooks (JSX syntax or a react-ish import). The preset's default
  *  code filter matches any PascalCase/use* declaration — effectively every TS
@@ -36,6 +38,7 @@ import { fileURLToPath } from 'url'
 
 import tailwindcss from '@tailwindcss/vite'
 
+import { assistantUiPatches } from './scripts/assistant-ui-patches.mjs'
 import { withCompilerCache } from './scripts/compiler-cache.mjs'
 
 // The runner loads this as ESM without the default bundler's CJS globals.
@@ -137,7 +140,14 @@ const emojibaseAssets = () => ({
 
 export default defineConfig(({ command }) => ({
   base: './',
-  plugins: [react(), cachedCompilerPass(command), tailwindcss(), emojibaseAssets()],
+  plugins: [
+    assistantUiPatches(),
+    react(),
+    cachedCompilerPass(command),
+    tailwindcss(),
+    emojibaseAssets(),
+    rewriteNotProseSelector()
+  ],
   css: {
     // Pin an explicit (empty) PostCSS config. Tailwind is handled entirely by
     // `@tailwindcss/vite`, so the renderer needs no PostCSS plugins — and
@@ -223,6 +233,8 @@ export default defineConfig(({ command }) => ({
   // session. It's pure ESM with no CJS deps, so serving it unoptimized is
   // free. Query and bare forms all listed — exclusion matches exact ids.
   optimizeDeps: {
+    // The dev server pre-bundles dependencies outside the plugin pipeline above.
+    rolldownOptions: { plugins: [assistantUiPatches()] },
     exclude: [
       'driver.js',
       'driver.js/dist/driver.js.iife.js',
@@ -233,6 +245,10 @@ export default defineConfig(({ command }) => ({
   resolve: {
     alias: {
       '@/debug/dev-only': debugEntry(command, process.env as Record<string, string>),
+      // Keep Radix focus guards permanently mounted (toggling tabIndex instead of
+      // inserting/removing before #root on every open/close, which restyles the
+      // entire document subtree).
+      '@radix-ui/react-focus-guards': path.resolve(__dirname, './src/lib/radix-focus-guards.tsx'),
       '@': path.resolve(__dirname, './src'),
       '@hermes/plugin-sdk': path.resolve(__dirname, './src/sdk/index.ts'),
       '@hermes/shared/billing': path.resolve(__dirname, '../shared/src/billing-types.ts'),

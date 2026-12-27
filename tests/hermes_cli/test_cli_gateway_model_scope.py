@@ -134,6 +134,7 @@ def _prepare_for_chat(monkeypatch, cli_mod, stub):
     stub._on_notice_clear = None
     stub._on_reaction = None
     stub._agent_status_print = lambda *_a, **_k: None
+    stub._worker_status_print = stub._print_inline_diff = lambda *_a, **_k: None
     stub._pending_title = None
     stub._auto_load_skills_result = None
     stub._mark_automation_stale = lambda: None
@@ -230,7 +231,7 @@ def test_once_on_a_resumed_session_asks_before_it_switches(monkeypatch):
     stub._confirm_expensive_model_switch = cli_mod.HermesCLI._confirm_expensive_model_switch.__get__(stub)
     stub._prompt_text_input_modal = lambda **kw: asked.append(kw) or "cancel"
     stub._normalize_slash_confirm_choice = cli_mod.HermesCLI._normalize_slash_confirm_choice.__get__(stub)
-    monkeypatch.setattr("agent.usage_anchor.persisted_anchor_tokens", lambda *_a, **_k: 200_000)
+    monkeypatch.setattr("agent.compaction.usage_anchor.persisted_anchor_tokens", lambda *_a, **_k: 200_000)
     cli_mod.HermesCLI._handle_model_switch(stub, "/model claude-sonnet-4.6 --provider anthropic --once")
     assert asked, "the large-context confirm did not appear"
     assert any("LARGE CONTEXT" in (kw.get("detail") or "") or "context" in (kw.get("title") or "").lower()

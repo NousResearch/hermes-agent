@@ -33,7 +33,7 @@ def _resolve(model=UNKNOWN, provider="bedrock", base_url=RUNTIME_URL, config_con
 
 
 def _resolve_and_mark(model=UNKNOWN, provider="bedrock", base_url=RUNTIME_URL, config_context_length=None):
-    from agent.context_pin import context_window_marker
+    from agent.compaction.context_pin import context_window_marker
     ctx = _resolve(model, provider, base_url, config_context_length)
     return ctx, context_window_marker(ctx, config_context_length, model=model, provider=provider, base_url=base_url)
 
@@ -60,7 +60,7 @@ class TestFallbackMarker:
             assert _resolve_and_mark() == (128_000, "")
 
     def test_a_window_no_resolution_defaulted_is_not_marked_fallback(self):
-        from agent.context_pin import context_window_marker
+        from agent.compaction.context_pin import context_window_marker
         _resolve()  # the Bedrock route defaulted; another route showing the same number did not
         assert context_window_marker(128_000, None, model=UNKNOWN, provider="openrouter",
                                      base_url="https://openrouter.ai/api/v1") == ""
@@ -84,7 +84,7 @@ class TestFallbackMarker:
     @pytest.mark.parametrize("defaulted_first", [True, False])
     def test_profiles_keep_their_own_label(self, tmp_path, defaulted_first):
         """Greptile: a multiplexed gateway resolves for several profiles; one profile's answer is not another's."""
-        from agent.context_pin import context_window_marker
+        from agent.compaction.context_pin import context_window_marker
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
         homes = {"defaulted": tmp_path / "a", "confirmed": tmp_path / "b"}
         for home in homes.values():
@@ -113,7 +113,7 @@ class TestFallbackSourceIsOwnedByTheCompressor:
 
     def test_a_later_lookup_on_the_same_route_keeps_a_live_compressors_label(self, _quiet_custom_endpoint):
         from agent.context_compressor import ContextCompressor
-        from agent.context_pin import agent_context_marker
+        from agent.compaction.context_pin import agent_context_marker
         from agent.model_metadata import DEFAULT_FALLBACK_CONTEXT
         compressor = ContextCompressor(model="mystery-model", base_url=LOCAL_URL, provider="custom", quiet_mode=True)
         agent = SimpleNamespace(model="mystery-model", provider="custom", base_url=LOCAL_URL, _config_context_length=None,
@@ -128,7 +128,7 @@ class TestFallbackSourceIsOwnedByTheCompressor:
     def test_a_moa_preset_keeps_its_aggregators_fallback(self, monkeypatch):
         """The preset's window is the aggregator's; when that lookup defaulted, so did the preset's."""
         from agent import model_metadata
-        from agent.context_pin import context_window_marker
+        from agent.compaction.context_pin import context_window_marker
 
         def _aggregator(model, custom_providers):
             return model_metadata.get_model_context_length(UNKNOWN, base_url=RUNTIME_URL, provider="bedrock")

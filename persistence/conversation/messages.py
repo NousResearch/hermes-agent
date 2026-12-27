@@ -201,7 +201,7 @@ class NewMessage:
 
     ``timestamp`` ``None`` takes the store's clock; ``message_uid`` ``None`` is minted at insert. ``repair_target`` and ``db_row_snapshot`` name the stored row a batch row already has and its ownership version, so ``append_batch`` repairs or adopts that row instead of inserting a duplicate; ``compact`` reads them too, to tell a replacement message that carries a row newer than its watermark (see ``MessageRepository.compact``). ``append_batch`` folds ``data_use`` into ``display_metadata`` as the store keeps it; a single ``append`` drops it. String ``content`` reads back as written (lone surrogates replaced), including a string that starts with the store's reserved ``\\x00json:`` prefix, which the store escapes on write; structured content reads back as its JSON round trip.
 
-    ``restored_from_store`` marks a row the writer saw durable in this session or a retry of a row whose uid it reserved in this session for a tool batch or an input-only write. ``append_batch`` does not insert such a row when it has no ``repair_target`` and no ``db_row_snapshot``, its uid names an active row of the session, and it replays exactly like that row: the same owned payload, ``api_content`` and ``codex_reasoning_items``, the stored content compared as a load returns it, and the stored token count, summary flag and uid maps standing in where the row lacks them. Its outcome is then ``REPAIRED`` with the stamp of the newest active row of its role carrying that uid. An edited copy, one with a new replay sidecar, or one whose uid names no active row is inserted as usual; nothing stores the mark. ``tool_write_retry`` marks a ``restored_from_store`` row that retries the writer's own tool-batch write still awaiting acknowledgement: that write may have committed and lost the row's compaction checkpoint to a newer one, so such a row also replays like its stored row without its checkpoint items, but only when a later ``tool_write_retry`` row of the batch still carries the checkpoint its own stored row holds. An exact replay is always tried first; nothing stores this mark either.
+    ``restored_from_store`` marks a row the writer saw durable in this session or a retry of a row whose uid it reserved in this session for a batch write. ``append_batch`` does not insert such a row when it has no ``repair_target`` and no ``db_row_snapshot``, its uid names an active row of the session, and it replays exactly like that row: the same owned payload, ``api_content`` and ``codex_reasoning_items``, the stored content compared as a load returns it, and the stored token count, summary flag and uid maps standing in where the row lacks them. Its outcome is then ``REPAIRED`` with the stamp of the newest active row of its role carrying that uid. An edited copy, one with a new replay sidecar, or one whose uid names no active row is inserted as usual; nothing stores the mark. ``tool_write_retry`` marks a ``restored_from_store`` row that retries the writer's own reserved batch write (tool or tool-free) still awaiting acknowledgement: that write may have committed and lost the row's compaction checkpoint to a newer one, so such a row also replays like its stored row without its checkpoint items, but only when a later ``tool_write_retry`` row of the batch still carries the checkpoint its own stored row holds. An exact replay is always tried first; nothing stores this mark either.
 
     ``merged_durable_rows``, ``unnamed_durable_rows`` and ``absorbed_row_ids`` are the alternation repair's markers, named as on ``HeldMessage``; they name no column and no read returns them: the user rows merged into the message (two or more; 0 for none), the further durable rows it stands for on a reload without row ids (rows the repair dropped behind it or folded into it), and the row ids merged into it. A ``compact`` without a holding coverage proof widens the carried tail's rewind by them for each carried row without a ``repair_target``.
     """
@@ -1342,11 +1342,17 @@ class MessageRepository(Protocol):
         """Count the rows a resume would load (the lineage display set, or with ``tip_only`` the tip's active rows) up to ``max_messages + 1`` and raise ``ResumeTooLarge`` above the limit. ``max_messages`` 0 returns 0 without counting; a negative limit is a ``ValueError``."""
         ...
 
-    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5) -> AnchoredWindow:
-        """Up to ``window`` rows of every visibility either side of ``anchor``; an anchor outside the session reads an empty window."""
+    def nearest_recall_id(self, session_id: SessionId, anchor: MessageId) -> Optional[MessageId]:
+        """First id after the missing ``anchor`` that an ``exclude_rewound`` read shows, otherwise the last one; ``None`` when there is none."""
         ...
 
-    def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3, keep_roles: Optional[tuple[str, ...]] = ("user", "assistant")) -> AnchoredView:
+    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5,
+                    exclude_rewound: bool = False) -> AnchoredWindow:
+        """Up to ``window`` rows either side of ``anchor`` (all visibilities by default). ``exclude_rewound`` leaves out, before counting, every message whose newest stored copy was undone; an original that compaction replaced with a later copy stays. Missing or excluded anchors give empty windows."""
+        ...
+
+    def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3, keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"),
+                           exclude_rewound: bool = False) -> AnchoredView:
         """``read_around`` filtered to ``keep_roles`` (``None`` keeps every role) plus the session bookends outside the window."""
         ...
 
@@ -1360,6 +1366,10 @@ class MessageRepository(Protocol):
 
     def read_session_timeline(self, session_id: SessionId, *, limit: int = 500, after_row_id: int = 0) -> SessionTimeline:
         """The session's human prompts in display order after the ``after_row_id`` cursor, at most ``limit``, from one snapshot."""
+        ...
+
+    def read_later_prompts(self, session_id: SessionId, message_id: MessageId, *, limit: int) -> tuple[MessageRecord, ...]:
+        """The first ``limit`` human prompts first stored in this session after ``message_id``'s message was, oldest first and once each, with the user's own words as ``content`` (no skill body, steer marker or compaction summary around them). Each is its newest stored copy; one whose newest copy was undone is left out. Work grows with the prompts read, not with the chat. Empty for a message of another session, and on a SQLite store without the uid index."""
         ...
 
     def read_prompt_page(

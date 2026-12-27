@@ -44,6 +44,7 @@ from persistence.housekeeping.maintenance import (
     TreeServeFacts,
     session_fingerprints,
 )
+from session_rules.activity import session_is_active
 from session_rules.imports import IMPORT_MESSAGE_JSON_FIELDS, validate_import_payload
 from session_rules.session_ids import new_session_id
 
@@ -173,6 +174,12 @@ def _stored_bytes(row: TranscriptRow) -> int:
 def _mint_session_id() -> str:
     """A foreign import's session id, minted with ``new_session_id(hex_len=12)``."""
     return new_session_id(hex_len=12)
+
+
+def _without_dead_clock(record: SessionRecord, recency: float) -> SessionRecord:
+    """An exported session that is not active runs no turn: its process was killed before it cleared the clock."""
+    active = session_is_active(record.ended_at, recency, time.time())
+    return record if active else dataclasses.replace(record, turn_started_at=None)
 
 
 def _export_row(record: SessionRecord, *, last_active: Optional[float] = None) -> SessionExportRow:
@@ -489,7 +496,8 @@ class InMemoryMaintenance:
         record = self._backend.sessions.get(session_id)
         if record is None:
             return None
-        return SessionExport(session=_export_row(record), messages=self._messages(session_id, include_compacted, include_inactive))
+        recency = self._recency(self._rows()[session_id])
+        return SessionExport(session=_export_row(_without_dead_clock(record, recency)), messages=self._messages(session_id, include_compacted, include_inactive))
 
     def export_session_lineage(self, session_id: SessionId, include_compacted: bool = False, include_inactive: bool = False) -> Optional[SessionLineageExport]:
         segments = tuple(
@@ -505,7 +513,7 @@ class InMemoryMaintenance:
         rows = [row for row in self._rows().values() if not source or row["source"] == source]
         ranked = sorted(((self._recency(row), row) for row in rows), key=lambda pair: (pair[0], pair[1]["started_at"], pair[1]["session_id"]), reverse=True)[:100000]
         return tuple(
-            SessionExport(session=_export_row(self._record(row), last_active=last_active), messages=self._messages(SessionId(row["session_id"]), include_compacted, include_inactive))
+            SessionExport(session=_export_row(_without_dead_clock(self._record(row), last_active), last_active=last_active), messages=self._messages(SessionId(row["session_id"]), include_compacted, include_inactive))
             for last_active, row in ranked
         )
 

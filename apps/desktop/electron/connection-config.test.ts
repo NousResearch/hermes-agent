@@ -435,6 +435,42 @@ const ROUTES = [
     expected: { backend: 'primary', descriptorProfile: 'coder', scopePath: true }
   },
   {
+    name: 'GET /api/memory/pending scopes on the shared host backend for primary and secondary profiles',
+    profile: 'coder',
+    opts: {
+      primaryProfile: 'coder',
+      globalRemote: false,
+      profileRemoteOverride: false,
+      requestMethod: 'GET',
+      requestPath: '/api/memory/pending'
+    },
+    expected: { backend: 'primary', descriptorProfile: 'coder', scopePath: true }
+  },
+  {
+    name: 'POST /api/memory/pending/{id}/approve shares the host backend with ?profile= scoping',
+    profile: 'coder',
+    opts: {
+      primaryProfile: 'default',
+      globalRemote: false,
+      profileRemoteOverride: false,
+      requestMethod: 'POST',
+      requestPath: '/api/memory/pending/2d143d90/approve'
+    },
+    expected: { backend: 'primary', descriptorProfile: 'coder', scopePath: true }
+  },
+  {
+    name: 'POST /api/memory/pending/{id}/discard shares the host backend with ?profile= scoping',
+    profile: 'coder',
+    opts: {
+      primaryProfile: 'default',
+      globalRemote: false,
+      profileRemoteOverride: false,
+      requestMethod: 'POST',
+      requestPath: '/api/memory/pending/2d143d90/discard'
+    },
+    expected: { backend: 'primary', descriptorProfile: 'coder', scopePath: true }
+  },
+  {
     name: 'a remote sub-profile without a local entry routes through the primary remote gateway',
     profile: 'pm',
     opts: {

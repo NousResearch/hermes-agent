@@ -2,7 +2,7 @@
 
 from unittest.mock import MagicMock, patch
 
-from agent.context_breakdown import compute_session_context_breakdown
+from agent.compaction.context_breakdown import compute_session_context_breakdown
 
 def _make_agent(
     *,
@@ -50,8 +50,8 @@ def test_breakdown_includes_major_categories():
 def test_context_used_never_exceeds_model_window():
     """Regression for #109760: anchor + appended-delta estimate can overshoot the window
     (355.8k / 262.1k); one prompt can never be larger than the model's context."""
-    from agent.context_breakdown import context_usage_fields
-    from agent.usage_anchor import capture_usage_anchor
+    from agent.compaction.context_breakdown import context_usage_fields
+    from agent.compaction.usage_anchor import capture_usage_anchor
 
     history = [{"role": "user", "content": "start"}, {"role": "assistant", "content": "ok"}]
     agent, parts = _make_agent(context_length=262_144)
@@ -95,7 +95,7 @@ def test_empty_transcript_still_reports_the_conversation_category():
 
 # ── /context renderers (pure functions over the payload) ────────────────────
 
-from agent.context_breakdown import (
+from agent.compaction.context_breakdown import (
     render_context_breakdown_lines,
     render_context_grid,
 )

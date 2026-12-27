@@ -27,6 +27,7 @@ class ContextEngine(ABC):
     threshold_tokens: int = 0
     context_length: int = 0
     compression_count: int = 0
+    awaiting_real_usage_after_compression: bool = False
     threshold_percent: float = 0.75
     protect_first_n: int = 3
     protect_last_n: int = 6
@@ -191,6 +192,30 @@ Real session boundary (CLI exit, /reset, gateway expiry) — never per-turn.
 
 ```python
 ContextEngine.on_session_end(session_id: str, messages: list[dict[str, Any]]) -> None
+```
+
+### ContextEngine.compaction_session [#context-engine-compaction-session]
+
+Host-owned `CompactionSession` for this engine: its window follows `context_length` and `threshold_tokens` (`agent.compaction.session_host.engine_policy`); the host reads it for provider-stated window clamping and resets it at session boundaries. Engines need not touch it.
+
+```python
+ContextEngine.compaction_session: CompactionSession
+```
+
+### ContextEngine.reset_compaction_session [#context-engine-reset-compaction-session]
+
+Host-called at a session boundary: clear the `compaction_session` latches and window clamp.
+
+```python
+ContextEngine.reset_compaction_session() -> None
+```
+
+### ContextEngine.discard_pending_compaction_verdict [#context-engine-discard-pending-compaction-verdict]
+
+Host-called when the compacted thread or session is replaced (retired Codex thread, prompt or provider change, session reset): the pending verdict (`awaiting_real_usage_after_compression`) goes.
+
+```python
+ContextEngine.discard_pending_compaction_verdict() -> None
 ```
 
 ### ContextEngine.on_session_reset [#context-engine-on-session-reset]

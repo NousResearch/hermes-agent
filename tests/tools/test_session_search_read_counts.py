@@ -80,6 +80,8 @@ def test_compaction_state_is_read_only_for_the_asking_lineage(store):
 @pytest.mark.parametrize("query,kwargs,fail_sid,nth", [
     ("recallprobe", {"exclude_session_ids": ["parent"]}, "echochild", 1),
     ("recallprobe", {"current_session_id": "parent"}, "echochild", 1),
+    # A real hit (not a recall echo) must not make a partial walk look like a verified root.
+    ("evidence OR more", {"current_session_id": "parent"}, "echochild", 1),
     ("recallprobe", {}, "echochild", 1),
     ("archiveprobe", {"current_session_id": "current", "sort": "newest"}, "current", 1),
     ("archiveprobe", {"current_session_id": "current", "sort": "newest"}, "current", 2),

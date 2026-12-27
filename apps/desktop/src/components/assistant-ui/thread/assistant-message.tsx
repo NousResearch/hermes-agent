@@ -1138,13 +1138,22 @@ const TurnErrorCard: FC<{ onDismiss?: () => void; surface?: ErrorSurface }> = ({
   const detailsId = useId()
   const { body, title } = errorCardText(copy, effectiveSurface)
   const severity = errorCardSeverity(effectiveSurface)
-  // A plan limit is not a fault: no diagnostics to bury the actions that fix it.
+  const deferred = effectiveSurface?.code === 'compression_deferred'
   const diagnostics = errorCardShowsDiagnostics(effectiveSurface)
 
   return (
-    <ErrorPrimitive.Root className="aui-error-card" data-severity={severity} data-slot="aui_error-card" role="alert">
+    <ErrorPrimitive.Root
+      className="aui-error-card"
+      data-severity={severity}
+      data-slot="aui_error-card"
+      role={deferred ? 'status' : 'alert'}
+    >
       <div className="aui-error-card-head">
-        <SquareAlertIcon className="aui-error-card-icon" />
+        {deferred ? (
+          <Codicon aria-hidden className="aui-error-card-icon" name="info" />
+        ) : (
+          <SquareAlertIcon className="aui-error-card-icon" />
+        )}
         <div className="aui-error-card-text">
           <div className="aui-error-card-title">{title}</div>
           <div className="aui-error-card-body">{body}</div>

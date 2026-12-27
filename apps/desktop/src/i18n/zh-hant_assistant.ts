@@ -112,6 +112,11 @@ export const zhHantAssistant = {
         streaming: '回覆完成前連線已中斷。請重試以重新傳送。'
       },
       errorCodes: {
+        compression_deferred: {
+          title: '等待上下文壓縮完成',
+          body: 'Hermes 需要先完成對話壓縮。請稍後再試。',
+          bodyNoRetry: '部分工具可能已執行。請先檢查執行結果，再繼續。'
+        },
         auth: {
           title: provider => `${provider} 拒絕了你的 API 金鑰`,
           body: () => '已儲存的金鑰無效或已被撤銷。請更新金鑰，然後重新傳送訊息。'

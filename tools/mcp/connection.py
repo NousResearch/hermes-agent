@@ -1287,20 +1287,22 @@ class MCPServerTask:
             attach_self_to_kill_on_close_job()
         except Exception:
             logger.debug("job-object self-attach failed before stdio spawn", exc_info=True)
-        await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
+        # A draft owns only the SDK context, never the saved servers' process ledger.
         new_pids: set = set()
         if not self._draft_probe:
+            await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
             _write_stderr_log_header(self.name)
         stderr = _StderrTee(None if self._draft_probe else _get_mcp_stderr_log())
         try:
             async with AsyncExitStack() as transport:
-                pids_before = _lifecycle._snapshot_child_pids()
+                pids_before = None if self._draft_probe else _lifecycle._snapshot_child_pids()
                 read_stream, write_stream = await transport.enter_async_context(
                     stdio_client(server_params, errlog=stderr.sink))
-                new_pids = await asyncio.to_thread(_lifecycle._stdio_spawn_pids, pids_before, spawn_id)
-                if new_pids:
-                    _track_spawned_children(self.name, new_pids)
-                self._stdio_child_pids = set(new_pids)
+                if pids_before is not None:
+                    new_pids = await asyncio.to_thread(_lifecycle._stdio_spawn_pids, pids_before, spawn_id)
+                    if new_pids:
+                        _track_spawned_children(self.name, new_pids)
+                    self._stdio_child_pids = set(new_pids)
                 async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
                     connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
                     return await self._serve_session(session, connect_timeout, mark_lifecycle=True)

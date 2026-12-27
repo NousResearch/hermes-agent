@@ -62,10 +62,16 @@ class ProcessOwnershipMixin:
         holder = update_lock.read_live_update()
         if holder is None or holder.pid <= 0:
             return False
-        try:
-            return session.pid in (holder.pid, *(p.pid for p in psutil.Process(holder.pid).parents()))
-        except psutil.Error:
-            return False
+        if session.pid == holder.pid:
+            return True
+        with suppress(psutil.Error):
+            # One link at a time: parents() reads the whole chain first, so an unreadable pid 1
+            # (hardened containers) would hide a match below it.
+            proc = psutil.Process(holder.pid)
+            while (proc := proc.parent()) is not None:
+                if proc.pid == session.pid:
+                    return True
+        return False
 
     def _spawn_job(self, session: Any, argv: list[str], persist_on_release: bool, **popen_kwargs) -> subprocess.Popen:
         """Start a pipe job in its own session, owned unless ``_owns_job`` says it must outlive us."""

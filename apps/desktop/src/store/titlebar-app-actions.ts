@@ -70,7 +70,8 @@ export function titlebarAppActionsClusterCounts(
 ): { left: number; right: number } {
   const shown = shownInMode(mode)
 
-  const count = (ids: readonly BandToolId[]) => ids.filter(id => !bandHidden?.has(id) && shown(BAND_TOOL_TIERS[id])).length
+  const count = (ids: readonly BandToolId[]) =>
+    ids.filter(id => !bandHidden?.has(id) && shown(BAND_TOOL_TIERS[id])).length
 
   const leading = bandHidden ? count(BAND_LEADING_IDS) : 1
   // The portal band never draws the app-action row (Settings/Layout/HUD), so a stored

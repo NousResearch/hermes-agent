@@ -38,7 +38,9 @@ function mergeCopy<T>(base: T, layer: unknown): T {
   }
 
   if (Array.isArray(base) && isRecord(layer)) {
-    return base.map((value, index) => (Object.hasOwn(layer, String(index)) ? mergeCopy(value, layer[index]) : value)) as T
+    return base.map((value, index) =>
+      Object.hasOwn(layer, String(index)) ? mergeCopy(value, layer[index]) : value
+    ) as T
   }
 
   if (isRecord(base) && isRecord(layer)) {

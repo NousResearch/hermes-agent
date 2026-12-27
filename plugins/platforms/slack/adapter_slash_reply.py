@@ -6,7 +6,8 @@ turn that starts (its processing hook, also for a follow-up the runner drains in
 session drain's per-row ``claim_admission_turn``, from the row's admitting event). A turn
 without that dict (a goal continuation, carry-over text) explicitly has no owner. So a reply
 reaches only the invocation it answers: never one a task inherited from the turn before it, and
-never none (a queued or replayed slash). It is process-local, never persisted.
+never none (a queued or replayed slash). It is process-local, never persisted: a row another
+process answers gets ``later_reply_owner``, which knows only who asked, and where.
 """
 
 from __future__ import annotations
@@ -29,6 +30,26 @@ def attach_reply_owner(command: dict[str, Any], user_id: str, channel_id: str, t
     command[REPLY_OWNER_KEY] = {
         "response_url": command["response_url"], "user_id": user_id, "channel_id": channel_id,
         "team_id": str(team_id or ""), "posts": 0, "ts": time.monotonic(), "dm_attempted": False}
+
+
+def later_reply_owner(event: Any, spent_posts: int) -> Optional[dict[str, Any]]:
+    """The raw message of a private invocation that an earlier process received: its response_url is gone, so
+    every reply takes chat.postEphemeral to the person who asked. None when the row does not name them."""
+    source = event.source
+    if str(source.chat_id).startswith("D"):
+        return {REPLY_OWNER_KEY: None}  # a DM is private on any lane
+    if not source.user_id:
+        return None
+    command: dict[str, Any] = {"response_url": ""}
+    attach_reply_owner(command, source.user_id, source.chat_id, source.scope_id or "")
+    command[REPLY_OWNER_KEY]["posts"] = spent_posts
+    return command
+
+
+def private_channel_asker(chat_id: str) -> Optional[dict[str, Any]]:
+    """The bound invocation's owner when *chat_id* is its channel, else None (a DM is private anyway)."""
+    ctx = _slash_reply_context.get()
+    return ctx if ctx and ctx["channel_id"] == chat_id and not chat_id.startswith("D") else None
 
 
 def claim_pending_turn(event: Any) -> Any:

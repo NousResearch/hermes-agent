@@ -233,6 +233,14 @@ def _require_viewer_room(
             raise AttachmentNotFoundError("Group Chat is unavailable to viewers")
 
 
+def _read_attachment_metadata(raw: str) -> Any:
+    """Unreadable publication or recipient evidence cannot establish availability."""
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise AttachmentNotFoundError("attachment metadata is unavailable") from exc
+
+
 # The committed, unexpired row this recipient or viewer may read; a room-visible file must be published in its event.
 def _read_committed_row(
     conn: sqlite3.Connection,
@@ -279,7 +287,7 @@ def _read_committed_row(
             for key in ("attachment_id", "kind", "name", "size", "mime")
         }
         payload = (
-            json.loads(owner["payload_json"]) if owner is not None else None
+            _read_attachment_metadata(owner["payload_json"]) if owner is not None else None
         )
         published = (
             payload.get("attachments") if isinstance(payload, Mapping) else None
@@ -288,7 +296,9 @@ def _read_committed_row(
             raise AttachmentNotFoundError(
                 "attachment is not published in this room"
             )
-    recipients = json.loads(str(row["recipient_member_ids_json"]))
+    recipients = _read_attachment_metadata(row["recipient_member_ids_json"])
+    if not isinstance(recipients, list):
+        raise AttachmentNotFoundError("attachment metadata is unavailable")
     if viewer:
         if int(row["viewer_access"] or 0) != 1:
             raise AttachmentNotFoundError(

@@ -2,6 +2,7 @@
 
 import importlib
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -93,6 +94,72 @@ def test_drift_activates_intact_chains_and_reports_the_live_verdict(checked_stor
     # Intact first stays ahead of the user's copies; damaged second and third, which
     # depends on it, stay off PATH so no toolchain is served half from the store.
     assert os.environ["PATH"].split(os.pathsep) == [str(binaries[0].parent), user_dir]
+
+
+@pytest.mark.parametrize("with_plugin", [True, False], ids=["enabled-plugin", "no-config"])
+def test_managed_startup_can_run_before_yaml_is_available(tmp_path, monkeypatch, with_plugin):
+    """A bare interpreter reports drift when it can, even without a YAML reader."""
+    from hermes_cli.venv_sync import check_runtime
+    from pm.environments import install_state_dir, runtime_facts_path
+    from pm.lock import Facts
+    from pm.packages import Venv
+    from pm.workspace import build_member_dirs
+
+    source = paths.repo_root()
+    root = tmp_path / "checkout"
+    root.mkdir()
+    (root / ".git").mkdir()
+    (root / "install-stamp.json").write_text('{"updateMechanism":"self"}', encoding="utf-8")
+    (root / "uv.lock").touch()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "store"))
+    monkeypatch.delenv("HERMES_INSTALL_STATE_DIR", raising=False)
+    monkeypatch.setattr(paths, "repo_root", lambda: root)
+    monkeypatch.setattr(paths, "lockfile_path", lambda: root / "lock.json")
+    if with_plugin:
+        plugin = home / "plugins" / "sample"
+        plugin.mkdir(parents=True)
+        (plugin / "plugin.yaml").write_text(
+            "name: sample\npython_dependencies: [fixture-dep==1]\n", encoding="utf-8",
+        )
+        (home / "config.yaml").write_text("plugins:\n  enabled: [sample]\n", encoding="utf-8")
+        assert plugin.resolve() in build_member_dirs([])
+
+    venv = install_state_dir(root) / "environments" / "current" / "venv"
+    venv.mkdir(parents=True)
+    (venv / "pyvenv.cfg").touch()
+    facts = Facts(runtime_facts_path(root))
+    stamp = Venv(root).expected_stamp([]) if with_plugin else "stale"
+    facts.record_state("venv", stamp, [], environment=venv)
+
+    probe = """
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from hermes_cli.venv_sync import check_runtime
+from pm import activate, paths
+
+root = Path(sys.argv[2])
+paths.repo_root = lambda: root
+paths.lockfile_path = lambda: root / "lock.json"
+assert activate(venv_current=False) == ["venv: out of sync with uv.lock"]
+print(check_runtime(root) or "")
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", probe, str(source), str(root)],
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    if with_plugin:
+        assert result.stdout.strip() == ""
+        assert check_runtime(root) is None
+        facts.record_state("venv", "stale", [], environment=venv)
+        assert "venv: out of sync with uv.lock" in (check_runtime(root) or "")
+    else:
+        assert "venv: out of sync with uv.lock" in result.stdout
 
 
 @pytest.mark.parametrize("surface", ["gateway", "cli"])

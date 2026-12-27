@@ -1,6 +1,7 @@
 """Physical worker liveness and cooperative Stop across every served authority."""
 import asyncio
 from contextlib import nullcontext, suppress
+from functools import partial
 import logging
 
 from gateway.session_authorities import all_authorities
@@ -296,6 +297,12 @@ async def tracked_write(authority, write, then=None, *, ordered=False, after=Non
         raise
     after(result)
     return result
+
+
+async def register_route(authority, source):
+    """``authority.register(source)`` with the durable half off the owner loop (``tracked_write``):
+    the route a first inbound message reserves, shared by a plugin turn opening a listed chat."""
+    return authority._publish_route(source, *await tracked_write(authority, partial(authority._reserve_route, source)))
 
 
 def start_turn_worker(runner, worker, agent_holder, run_sync):

@@ -680,6 +680,9 @@ class ProviderUsage(Result):
     Single-account providers keep the legacy ``windows`` gauge."""
 
     windows: list[ProviderUsageWindow] = Field(default_factory=list)
+    # Free-text display lines from the snapshot (e.g. "AI Gateway credits: $4.60"), trimmed and
+    # bounded by ``hermes_cli/model_picker_usage.py::wire_usage_details``; absent when there are none.
+    details: list[str] | None = None
     accounts: list[ProviderUsageAccount] | None = None
     # Set only after a failed refresh (``windows`` is then empty): the last reading, dated.
     last_known: ProviderUsageLastKnown | None = None

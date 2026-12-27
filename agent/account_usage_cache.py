@@ -49,7 +49,8 @@ _last_try: dict[tuple[str, str, str, str], float] = {}
 _rate_limited_until: dict[tuple[str, str, str, str], float] = {}
 _inflight: set[tuple[str, str, str, str]] = set()
 # slot key → monotonic start of the latest background refresh that failed (raised, or got
-# no windows); cleared once a fetch that started later lands windows in that slot
+# no windows or details); cleared once a fetch that started later lands a reading (windows
+# or details) in that slot
 _failed: dict[tuple[str, str, str, str], float] = {}
 # The resolver positively found conflicting or unreadable sources, not an anonymous provider.
 _AMBIGUOUS = "ambiguous"
@@ -172,8 +173,10 @@ def remember_account_usage(
 
     A trusted identity from the response wins. Otherwise the caller supplies the account or
     the login captured at fetch start. An ambiguous fetch must not populate a shared gauge.
+    A snapshot with windows or details (e.g. a credits-only balance) is a real reading; an
+    unavailable or empty one is never stored.
     """
-    if not provider or snapshot is None or not snapshot.available or not snapshot.windows:
+    if not provider or snapshot is None or not snapshot.available or not (snapshot.windows or snapshot.details):
         return
     started = time.monotonic() if started_monotonic is None else started_monotonic
     if identity_id is None and login_id == _UNCAPTURED:
@@ -341,7 +344,7 @@ def _refresh_claimed(provider: str, key: tuple[str, str, str, str], **kwargs: An
     started, ok = time.monotonic(), False
     try:
         snapshot = fetch_account_usage(provider, _attempt=attempt, **kwargs)  # remembers its own result
-        ok = snapshot is not None and snapshot.available and bool(snapshot.windows)
+        ok = snapshot is not None and snapshot.available and bool(snapshot.windows or snapshot.details)
     finally:
         with _lock:
             if attempt.identity and not kwargs.get("identity_id"):

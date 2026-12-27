@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_platform.host.runtime import is_wsl
+from tools.computer_use.atspi_page import Page, PageReader
 from tools.computer_use.backend import ActionResult, ComputerUseBackend, UIElement
 from tools.computer_use.cua_backend_capture import _CaptureMixin, _linux_x11_active_window_id, _x11_probe_env
 from tools.computer_use.cua_backend_daemon import _EmbeddedCuaDaemon
@@ -457,6 +458,8 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._write_only_indices: set[int] = set()
         self._snapshot_read: Optional[tuple[dict[str, Any], Any]] = None  # (request, the window_bounds it saw)
 
+    _pages: Optional[PageReader] = None
+
     def _set_active_target(self, target: dict[str, Any]) -> None:
         if hasattr(self, "notebook"):
             self.notebook.invalidate()
@@ -486,6 +489,31 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         if type(self._session) is not _CuaDriverSession or sandbox_mcp_invocation() is not None:
             return None
         return _linux_x11_active_window_id()
+
+    def _page_reader(self, target: dict[str, int]) -> Optional[tuple[PageReader, dict[str, str]]]:
+        if (env := self._local_x11()) is None:
+            return None
+        full = cua_driver_child_env()  # that screen's accessibility bus is found through its session bus
+        env = {**env, **{k: full[k] for k in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR") if k in full}}
+        if self._pages is None or self._pages.pid != target["pid"] or self._pages.env != env:
+            self._pages = PageReader(target["pid"], env)
+        return self._pages, env
+
+    def page_shown(self, target: dict[str, int]) -> Optional[Page]:
+        """The loaded page in this browser window, or None when that cannot be told (most apps, other systems)."""
+        if (found := self._page_reader(target)) is None:
+            return None
+        reader, env = found
+
+        def geometry() -> list[int]:
+            out = _x11_probe(env, "xdotool", "getwindowgeometry", "--shell", str(target["window_id"]))
+            fields = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+            return [int(fields[k]) for k in ("X", "Y", "WIDTH", "HEIGHT")]
+
+        return reader.read(geometry, lambda: _linux_x11_active_window_id(env) == target["window_id"])
+
+    def still_shows(self, target: dict[str, int], page: Page) -> bool:
+        return (found := self._page_reader(target)) is not None and found[0].shows(page)
 
     def _local_windows(self) -> bool:
         return _HAS_WIN32 and type(self._session) is _CuaDriverSession and sandbox_mcp_invocation() is None

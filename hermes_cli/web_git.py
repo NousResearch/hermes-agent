@@ -402,10 +402,13 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
         raise RuntimeError("git is not available")
     paths = [file_path or "."]
     if file_path:
-        # A staged rename is one row named after its new path: put the old file back too.
-        _, out, _ = _git_write(cwd, ["diff", "--cached", "-M", "--diff-filter=R", "--relative", "--name-status", "-z", "HEAD"])
+        cwd = repo_root(cwd) or cwd  # rows are named from the top of the repository
+        # A staged rename is one row named after its new path: put the old file back too, unless
+        # something new already sits there (that is its own row).
+        _, out, _ = _git_write(cwd, ["diff", "--cached", "-M", "--diff-filter=R", "--name-status", "-z", "HEAD"])
         fields = out.split("\0")
-        paths += [old for old, new in zip(fields[1::3], fields[2::3]) if new == file_path]
+        paths += [old for old, new in zip(fields[1::3], fields[2::3])
+                  if new == file_path and not os.path.lexists(os.path.join(cwd, old))]
     target = ["--", *paths]
     # Unstage first: a *staged* new file is invisible to both commands below. ``checkout HEAD``
     # can't restore what HEAD never had, and ``clean`` skips it as tracked.

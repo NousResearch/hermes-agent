@@ -38,6 +38,24 @@ def test_discard_one_staged_row_leaves_the_rest_alone(repo: Path) -> None:
     assert (repo / "old.txt").read_text(encoding="utf-8") == "old.txt\nbase\n"
 
 
+def test_discard_never_touches_another_row(repo: Path) -> None:
+    # A new file took the renamed file's old name: it is a row of its own.
+    _git(repo, "mv", "old.txt", "renamed.txt")
+    (repo / "old.txt").write_text("new implementation\n", encoding="utf-8")
+    web_git.review_revert(str(repo), "renamed.txt")
+    assert not (repo / "renamed.txt").exists()
+    assert (repo / "old.txt").read_text(encoding="utf-8") == "new implementation\n"
+
+    # Rows are named from the top of the repository, also when the open folder is below it.
+    (repo / "sub").mkdir()
+    for path in (repo / "README.md", repo / "sub" / "README.md"):
+        path.write_text("draft\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    web_git.review_revert(str(repo / "sub"), "README.md")
+    assert not (repo / "README.md").exists()
+    assert (repo / "sub" / "README.md").exists()
+
+
 def test_discard_that_git_refuses_is_not_reported_as_done(repo: Path) -> None:
     (repo / ".git" / "index.lock").touch()
     with pytest.raises(RuntimeError, match="index.lock"):

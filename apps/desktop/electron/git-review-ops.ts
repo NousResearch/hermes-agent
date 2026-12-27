@@ -589,20 +589,36 @@ async function headHas(git, target) {
 // confirms first. Restores tracked files and removes untracked ones.
 async function reviewRevert(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review revert' })
-  const git = gitFor(cwd, requireGit(gitBin))
+  const bin = requireGit(gitBin)
   const paths = [filePath || '.']
+  let git = gitFor(cwd, bin)
 
   if (filePath) {
-    // A staged rename is one row named after its new path: put the old file back too.
+    // Rows are named from the top of the repository.
+    const root = (await git.raw(['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '')
+
+    git = gitFor(root, bin)
+
+    // A staged rename is one row named after its new path: put the old file back too, unless
+    // something new already sits there (that is its own row).
     const renames = await git
-      .raw(['diff', '--cached', '-M', '--diff-filter=R', '--relative', '--name-status', '-z', 'HEAD'])
+      .raw(['diff', '--cached', '-M', '--diff-filter=R', '--name-status', '-z', 'HEAD'])
       .catch(() => '')
 
     const fields = renames.split('\0')
 
     for (let i = 0; i + 2 < fields.length; i += 3) {
+      const old = fields[i + 1]
+
       if (fields[i + 2] === filePath) {
-        paths.push(fields[i + 1])
+        const recreated = await fs.lstat(path.join(root, old)).then(
+          () => true,
+          () => false
+        )
+
+        if (!recreated) {
+          paths.push(old)
+        }
       }
     }
   }

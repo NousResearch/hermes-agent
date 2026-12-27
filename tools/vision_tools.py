@@ -864,14 +864,18 @@ async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
         logger.warning(empty_log)
         response = await async_call_llm(**call_kwargs)
         analysis = extract_content_or_reasoning(response)
+    choices = getattr(response, "choices", None) or [None]
+    cut = normalize_finish_reason(getattr(choices[0], "finish_reason", None)) == "length"
+    if cut:
+        logger.warning("Vision LLM stopped at its output limit (finish_reason=length)")
     if not analysis or not analysis.strip():
+        if cut:  # hidden reasoning can spend the whole budget: name the limit, not an "empty response"
+            raise RuntimeError(
+                "the vision model hit its output limit (finish_reason=length) before writing any visible "
+                "text. Ask a narrower question")
         return ""
     # A reply cut at the output limit reads like a finished one: say so, keep the partial text.
-    choices = getattr(response, "choices", None) or [None]
-    if normalize_finish_reason(getattr(choices[0], "finish_reason", None)) == "length":
-        logger.warning("Vision LLM stopped at its output limit (finish_reason=length)")
-        analysis += _LENGTH_CUT_NOTE
-    return analysis
+    return analysis + _LENGTH_CUT_NOTE if cut else analysis
 
 
 async def _run_analysis(

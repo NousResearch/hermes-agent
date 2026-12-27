@@ -271,9 +271,14 @@ class HostedRoomAuthorityRPC:
         return receipts[::-1]
 
     async def _info(self, params):
+        # Pending first: a turn that settles between the two reads is still running in this answer and delivered by the
+        # next. The other way round it would be in neither, and a room recovering it would give its answer up.
+        pending = self._rows(pending_only=True)
+        still_running = {row['admission_id'] for row, _, _ in pending}
         for row, task, generation in self._finished():
-            self._terminal(row, task, generation)
-        current = next(iter(self._rows(pending_only=True)), None)
+            if row['admission_id'] not in still_running:
+                self._terminal(row, task, generation)
+        current = next(iter(pending), None)
         result = {'active': current is not None and current[0]['status'] != 'unknown',
                   'task_id': current[1].task_id if current else None,
                   'execution_generation': current[2] if current else None,

@@ -862,12 +862,21 @@ class HostedRoomDriverRepository(Protocol):
         """The room's tasks in ``(source_event_seq, created_at, task_id)`` order, optionally of one status."""
         ...
 
+    def task_by_id(self, *, placement: HostedPlacement, room_id: str, task_id: str) -> Mapping[str, JsonValue] | None:
+        """The room's task with this id, whichever turn it is bound to, or None. ``get_task`` checks the whole identity."""
+        ...
+
+    def unpublished_tasks(self, *, placement: HostedPlacement, room_id: str) -> tuple[Mapping[str, JsonValue], ...]:
+        """Deferred and terminal tasks in admission order without a matching publication in this room.
+        Deferrals match only their execution generation. Any terminal receipt covers every terminal status."""
+        ...
+
     def room_task_summary(self, *, placement: HostedPlacement, room_id: str, statuses: Collection[str]) -> tuple[Mapping[str, int], tuple[Mapping[str, JsonValue], ...]]:
         """``({status: count}, the tasks in ``statuses`` in ``list_tasks`` order)`` for one room from one read: every status is counted, only the asked ones are read as task views."""
         ...
 
-    def room_change_rows(self, *, placement: HostedPlacement, statuses: Collection[str] = SHOWN_TASK_STATUSES) -> Mapping[str, RoomChangeRows]:
-        """Each live room of the placement by ``room_id``, with its ``RoomChangeRows`` over the tasks in ``statuses``; disbanded rooms are left out, and a placement holding no rooms answers no rows."""
+    def room_change_rows(self, *, placement: HostedPlacement, statuses: Collection[str] = SHOWN_TASK_STATUSES, room_id: str | None = None) -> Mapping[str, RoomChangeRows]:
+        """Each live room of the placement by ``room_id``, with its ``RoomChangeRows`` over the tasks in ``statuses``; disbanded rooms are left out, and a placement holding no rooms answers no rows. ``room_id`` reads only that room."""
         ...
 
     def get_task_for_turn(self, identity: HostedTaskIdentity, *, placement: HostedPlacement) -> Mapping[str, JsonValue] | None:

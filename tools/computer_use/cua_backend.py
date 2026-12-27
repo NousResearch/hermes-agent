@@ -471,12 +471,17 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._write_only_indices = set()
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
 
+    def local_env(self) -> Optional[dict[str, str]]:
+        """Environment of the desktop the driver acts on, or None when that is not on this machine."""
+        if type(self._session) is not _CuaDriverSession or sandbox_mcp_invocation():
+            return None
+        return cua_driver_child_env()
+
     def _local_x11(self) -> Optional[dict[str, str]]:
         """Probe env for the local X11 screen the driver acts on (a running Bot Desktop wins over this
         process's DISPLAY), or None when focus there cannot be read from this machine."""
-        if sys.platform != "linux" or type(self._session) is not _CuaDriverSession or sandbox_mcp_invocation():
+        if sys.platform != "linux" or (env := self.local_env()) is None:
             return None
-        env = cua_driver_child_env()
         if (not env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")
                 or env.get("XDG_SESSION_TYPE", "x11") != "x11"):
             return None

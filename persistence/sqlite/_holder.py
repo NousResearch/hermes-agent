@@ -55,6 +55,7 @@ from persistence.sqlite._state.readpool import (
 from persistence.sqlite._state import holders as _state_holders
 from persistence.sqlite._state import lockguard as _lockguard
 from persistence.sqlite._state.lockowners import log_write_lock_holders
+from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._state.write import WriterMutexTimeout, read_site, write_site, writer_mutex_until
 from persistence.sqlite._state.dbfile import (
     _chmod_pinned_inode, _connect_tracked_db, _fd_is_truly_unlinked, _is_operator_store_link, _prepare_connection_retirement,
@@ -1186,7 +1187,7 @@ class StoreHolder:
 
     def _read_all(self, sql: str, params: Any = ()) -> list[sqlite3.Row]:
         """``fetchall()`` of one read-only statement via ``_read_ctx``."""
-        return self._read_retrying_ioerr(lambda conn: conn.execute(sql, params).fetchall())
+        return self._read_retrying_ioerr(lambda conn: fetch_rows(conn, sql, params))
 
     def _read_retrying_ioerr(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         """Run an idempotent SELECT through ``_read_ctx``, retrying a transient SQLITE_IOERR.

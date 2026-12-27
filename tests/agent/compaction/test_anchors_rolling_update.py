@@ -91,6 +91,37 @@ def test_old_usage_anchor_path_still_exposes_the_config_keys(old: str, finder: b
     """)
 
 
+def test_config_key_fallbacks_match_the_persisted_vocabulary() -> None:
+    from agent.compaction.context_accounting import _VOCABULARY_KEYS
+    from persistence.workers import vocabulary
+
+    assert _VOCABULARY_KEYS == {name: getattr(vocabulary, name) for name in _VOCABULARY_KEYS}
+
+
+def test_usage_anchor_round_trips_beside_an_older_vocabulary_and_default_record() -> None:
+    """v0.23.x..v1.0.0 hold a persistence vocabulary without the anchor keys (their agent.usage_anchor
+    defined them) and a context_default_record without the confirmation record. The keys still import
+    through the old path, and the persist path's key lookup and window check do not raise."""
+    _run("""
+        import types
+        old_vocabulary = types.ModuleType("persistence.workers.vocabulary")
+        old_record = types.ModuleType("agent.context_default_record")
+        old_record.was_context_defaulted = lambda *_a, **_k: False
+        import persistence.workers, agent
+        sys.modules.update({old_vocabulary.__name__: old_vocabulary, old_record.__name__: old_record})
+        persistence.workers.vocabulary, agent.context_default_record = old_vocabulary, old_record
+        from agent.usage_anchor import USAGE_ANCHOR_MODEL_CONFIG_KEY, CONTEXT_ROUTE_MODEL_CONFIG_KEY
+        assert (USAGE_ANCHOR_MODEL_CONFIG_KEY, CONTEXT_ROUTE_MODEL_CONFIG_KEY) == ("_usage_anchor", "_context_route")
+        from types import SimpleNamespace
+        from agent.compaction import context_accounting as accounting
+        assert accounting._vocabulary_key("USAGE_ANCHOR_MODEL_CONFIG_KEY") == "_usage_anchor"
+        compressor = SimpleNamespace(_resolved_context_length=200_000, model="m", base_url="")
+        agent = SimpleNamespace(context_compressor=compressor, model="m", base_url="")
+        assert accounting._known_window(agent) is None  # nothing that release resolved was confirmed
+        print("ok")
+    """)
+
+
 def test_config_keys_resolve_lazily_and_keep_the_accounting_import_light() -> None:
     probe = textwrap.dedent("""
         import sys

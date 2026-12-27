@@ -1180,16 +1180,17 @@ def create_task(
     parents = tuple(p for p in parents if p)
     skills_list = _normalize_task_skills(skills)
 
-    # Idempotency check BEFORE the write txn (no lock held); a concurrent-create
-    # race may insert twice, the next lookup stabilises on the newest.
+    # Normalize before any lookup or insert: "" and blanks are not keys. The
+    # UNIQUE partial index's predicate includes "", so treating it as a key
+    # would let the second create hit a constraint instead of making a task.
+    idempotency_key = (idempotency_key or "").strip() or None
+
+    # Lock-free fast path for replays. Only the re-check inside write_txn below is
+    # authoritative: two creates can both miss here.
     if idempotency_key:
-        row = conn.execute(
-            "SELECT id FROM tasks WHERE idempotency_key = ? "
-            "AND status != 'archived' "
-            "ORDER BY created_at DESC LIMIT 1", (idempotency_key,),
-        ).fetchone()
-        if row:
-            return row["id"]
+        existing = _live_task_for_key(conn, idempotency_key)
+        if existing:
+            return existing
 
     now = int(time.time())
 
@@ -1207,6 +1208,12 @@ def create_task(
             # allow_nested: graph builders compose create_task under one outer
             # commit so the dispatcher never sees a half-built graph.
             with write_txn(conn, allow_nested=True):
+                # BEGIN IMMEDIATE holds the write lock from here to COMMIT, so
+                # this lookup and the INSERT below are one atomic reservation.
+                if idempotency_key:
+                    existing = _live_task_for_key(conn, idempotency_key)
+                    if existing:
+                        return existing
                 task_status, tenant = initial_task_state(conn, parents, initial_status, triage, tenant)
                 # Project worktree: fresh dir under the repo + deterministic
                 # branch, instead of the random ``wt/<id>`` worker fallback.
@@ -1283,9 +1290,52 @@ def create_task(
                 _inherit_notify_subs(conn, task_id, parents, created_at=now)
             return task_id
         except sqlite3.IntegrityError:
+            # Defense in depth: the in-txn lookup should make this unreachable,
+            # but if the unique partial index still fires, answer as a
+            # sequential replay would: the task that holds the key.
+            if idempotency_key:
+                existing = _live_task_for_key(conn, idempotency_key)
+                if existing:
+                    return existing
             if attempt == 1:
                 raise
     raise RuntimeError("unreachable")
+
+
+def _live_task_for_key(conn: sqlite3.Connection, idempotency_key: str) -> Optional[str]:
+    """The non-archived task holding ``idempotency_key``, else None.
+
+    The WHERE must imply ``idx_tasks_idempotency_active``'s predicate
+    (``kanban_db_connect._IDEMPOTENCY_LIVE_PREDICATE``) for SQLite to use it.
+    Oldest first: on a board whose pre-existing duplicates kept the unique index
+    from building, the original reservation wins.
+    """
+    row = conn.execute(
+        "SELECT id FROM tasks WHERE idempotency_key = ? AND status != 'archived' "
+        "ORDER BY created_at ASC, id ASC LIMIT 1",
+        (idempotency_key,),
+    ).fetchone()
+    return row["id"] if row else None
+
+
+class IdempotencyKeyHeld(ValueError):
+    """Restoring an archived task would give its ``idempotency_key`` a second live holder."""
+
+
+def assert_idempotency_key_free(conn: sqlite3.Connection, task_id: str) -> None:
+    """Refuse to bring an archived ``task_id`` back while another non-archived task
+    holds its key. Archive released the key; a create may have reused it since.
+    Call inside the restoring write transaction."""
+    row = conn.execute("SELECT idempotency_key FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    key = row["idempotency_key"] if row else None
+    if not key:
+        return
+    holder = _live_task_for_key(conn, key)
+    if holder and holder != task_id:
+        raise IdempotencyKeyHeld(
+            f"cannot restore {task_id}: idempotency_key {key!r} is held by {holder}; "
+            f"archive {holder} or clear this task's key first"
+        )
 
 
 def _board_meta_for(board: Optional[str]) -> dict:

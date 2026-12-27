@@ -300,6 +300,16 @@ def _relocate_imported_rows(conn: sqlite3.Connection, slug: str) -> tuple[dict[s
     return {"attachments": rehomed, "parked": len(parked)}, warnings
 
 
+def _discard_import_target(slug: str) -> None:
+    """Remove a board this function created; its slug was free when chosen.
+
+    ``remove_board`` refuses delegated children, but a board created by this
+    very call is ours, so the directory goes directly.
+    """
+    shutil.rmtree(kb.board_dir(slug), ignore_errors=True)
+    kb._INITIALIZED_PATHS.discard(str((kb.board_dir(slug) / "kanban.db").resolve()))
+
+
 def import_board(
     archive_path: str,
     slug: Optional[str] = None,
@@ -343,33 +353,56 @@ def import_board(
         board_root = kb.board_dir(target)
         if kb.kanban_db_path(board=target) != board_root / "kanban.db":
             raise ValueError("cannot import a new board while the database is pinned elsewhere")
-        board_root.mkdir(parents=True, exist_ok=True)
-        for tree in ("attachments", "logs"):
-            src = extracted / tree
-            if src.is_dir():
-                shutil.move(str(src), str(board_root / tree))
+        try:
+            board_root.mkdir(parents=True, exist_ok=True)
+            for tree in ("attachments", "logs"):
+                src = extracted / tree
+                if src.is_dir():
+                    shutil.move(str(src), str(board_root / tree))
 
-        # Rewritten rather than moved across: the archive's copy names a slug
-        # and a workdir that belong to the exporting machine.
-        name = str(staged_meta.get("name") or manifest.get("board_name") or target)
-        kb.write_board_metadata(
-            target,
-            name=name,
-            description=str(staged_meta.get("description") or ""),
-            icon=str(staged_meta.get("icon") or ""),
-            color=str(staged_meta.get("color") or ""),
-            archived=False,
-        )
-        # A fresh DB with this install's schema, not the archive's file.
-        kb.init_db(board=target)
+            # Rewritten rather than moved across: the archive's copy names a
+            # slug and a workdir that belong to the exporting machine.
+            name = str(staged_meta.get("name") or manifest.get("board_name") or target)
+            kb.write_board_metadata(
+                target,
+                name=name,
+                description=str(staged_meta.get("description") or ""),
+                icon=str(staged_meta.get("icon") or ""),
+                color=str(staged_meta.get("color") or ""),
+                archived=False,
+            )
+            # A fresh DB with this install's schema, not the archive's file.
+            kb.init_db(board=target)
 
-        with kbc.connect_closing(board=target) as conn:
-            conn.execute("ATTACH DATABASE ? AS archive", (str(staged_db),))
-            try:
-                stats, warnings = _relocate_imported_rows(conn, target)
-            finally:
-                conn.execute("DETACH DATABASE archive")
-            counts = _count_rows(conn)
+            with kbc.connect_closing(board=target) as conn:
+                conn.execute("ATTACH DATABASE ? AS archive", (str(staged_db),))
+                try:
+                    # A board export can hold two non-archived tasks on one
+                    # idempotency_key — base allowed that, so real boards do.
+                    # The fresh target's UNIQUE partial index would reject the
+                    # copy outright, so drop it for the relocation and rebuild
+                    # it (or stay degraded with a per-key warning) once the
+                    # rows are in.
+                    conn.execute(f"DROP INDEX IF EXISTS {kbc.IDEMPOTENCY_UNIQUE_INDEX}")
+                    stats, warnings = _relocate_imported_rows(conn, target)
+                    if not kbc._ensure_idempotency_unique_index(conn):
+                        held = kbc.live_duplicate_idempotency_keys(conn)
+                        detail = "; ".join(f"{key!r}: {', '.join(tasks)}" for key, tasks in held)
+                        warnings.append(
+                            f"import landed degraded: {len(held)} idempotency_key(s) "
+                            f"held by more than one non-archived task ({detail}); "
+                            "archive the superseded task(s) and reopen the board to "
+                            "rebuild the unique index"
+                        )
+                finally:
+                    conn.execute("DETACH DATABASE archive")
+                counts = _count_rows(conn)
+        except BaseException:
+            # The target was free when chosen; never leave a half-imported
+            # board behind (the old failure path left an empty board that
+            # list_boards() kept listing, with attachments/logs already moved).
+            _discard_import_target(target)
+            raise
 
     if activate:
         kb.set_current_board(target)

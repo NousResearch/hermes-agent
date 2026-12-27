@@ -979,7 +979,7 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
     # keeps re-running here cheap and correct on fresh DBs.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_assignee_status ON tasks(assignee, status)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_tenant ON tasks(tenant)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_idempotency ON tasks(idempotency_key)")
+    _ensure_idempotency_unique_index(conn)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_session_id ON tasks(session_id)")
 
     # task_events.run_id back-fills as NULL for historical events (they predate
@@ -1027,6 +1027,78 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
     # Build after the legacy event-table rebuild so upgrades keep this index too.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_events_non_heartbeat "
                  "ON task_events(task_id, id) WHERE kind != 'heartbeat'")
+
+
+# A key names at most one non-archived task; archive releases it. The WHERE text
+# must stay identical to the lookup in ``kanban_db._live_task_for_key``: SQLite
+# uses a partial index only when the query's WHERE implies the index's WHERE.
+IDEMPOTENCY_UNIQUE_INDEX = "idx_tasks_idempotency_active"
+_LEGACY_IDEMPOTENCY_INDEX = "idx_tasks_idempotency"
+_IDEMPOTENCY_LIVE_PREDICATE = "idempotency_key IS NOT NULL AND status != 'archived'"
+
+
+def live_duplicate_idempotency_keys(conn: sqlite3.Connection) -> list[tuple[str, list[str]]]:
+    """``[(key, ["<task_id>:<status>", ...]), ...]`` for every key held by more than
+    one non-archived task (oldest first). Read-only; empty on a clean board."""
+    rows = conn.execute(
+        "SELECT idempotency_key, id, status FROM tasks "
+        f"WHERE {_IDEMPOTENCY_LIVE_PREDICATE} AND idempotency_key IN ("
+        "  SELECT idempotency_key FROM tasks "
+        f"  WHERE {_IDEMPOTENCY_LIVE_PREDICATE} "
+        "  GROUP BY idempotency_key HAVING count(*) > 1"
+        ") ORDER BY idempotency_key, created_at, id"
+    ).fetchall()
+    grouped: dict[str, list[str]] = {}
+    for row in rows:
+        grouped.setdefault(row[0], []).append(f"{row[1]}:{row[2]}")
+    return list(grouped.items())
+
+
+def _index_exists(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name = ?", (name,)
+    ).fetchone() is not None
+
+
+def _ensure_idempotency_unique_index(conn: sqlite3.Connection) -> bool:
+    """Build the UNIQUE partial index on ``tasks.idempotency_key``; True when present.
+
+    Boards that already hold a key on two non-archived tasks cannot take the
+    index. Then this logs one warning per key naming the tasks, keeps the old
+    non-unique index for lookups, and changes no rows: which twin to archive
+    is an operator decision. ``create_task`` still serializes its lookup and
+    insert in one ``BEGIN IMMEDIATE`` transaction, so the concurrent-create
+    race stays closed; only writers that bypass ``create_task`` lose the
+    database-level guard. Runs on every first open, so the index builds by
+    itself once the duplicates are archived.
+    """
+    if _index_exists(conn, IDEMPOTENCY_UNIQUE_INDEX):
+        conn.execute(f"DROP INDEX IF EXISTS {_LEGACY_IDEMPOTENCY_INDEX}")
+        return True
+    duplicates = live_duplicate_idempotency_keys(conn)
+    if not duplicates:
+        try:
+            conn.execute(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS {IDEMPOTENCY_UNIQUE_INDEX} "
+                f"ON tasks(idempotency_key) WHERE {_IDEMPOTENCY_LIVE_PREDICATE}"
+            )
+        except sqlite3.IntegrityError:
+            # A writer slipped a duplicate in between the check and the CREATE.
+            duplicates = live_duplicate_idempotency_keys(conn)
+        else:
+            conn.execute(f"DROP INDEX IF EXISTS {_LEGACY_IDEMPOTENCY_INDEX}")
+            return True
+    for key, tasks in duplicates:
+        _kb._log.warning(
+            "kanban migration: idempotency_key %r is held by %d non-archived tasks "
+            "(%s); unique index %s not built and no rows changed. Archive the "
+            "superseded task(s); the next open builds the index.",
+            key, len(tasks), ", ".join(tasks), IDEMPOTENCY_UNIQUE_INDEX,
+        )
+    conn.execute(
+        f"CREATE INDEX IF NOT EXISTS {_LEGACY_IDEMPOTENCY_INDEX} ON tasks(idempotency_key)"
+    )
+    return False
 
 
 def _backfill_legacy_inflight_runs(conn: sqlite3.Connection) -> None:

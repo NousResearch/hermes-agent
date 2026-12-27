@@ -41,6 +41,7 @@ from tools.mcp.errors import (
     _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error)
 from tools.mcp.errors import liveness_for
 from tools.mcp.lost_reply import LOST_REPLY_MSG, reply_lost
+from tools.mcp.name_collisions import resolve_name_collisions
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -1331,54 +1332,20 @@ def _utility_candidates(name: str, entries: Iterable[Any], tool_timeout) -> list
     return out
 
 
-def _resolve_name_collisions(name: str, candidates: list[_Candidate]) -> list[_Candidate]:
-    """Preflight name collisions: exact duplicates dropped silently; a utility normalizing onto
-    a native tool's name is shadowed (native wins); any other multi-origin collision skips every
-    colliding entry (fail closed). Returns survivors in order."""
-    unique: list[_Candidate] = []
-    origins_by_name: dict[str, set[str]] = {}
-    for c in candidates:
-        origins = origins_by_name.setdefault(c.registry_name, set())
-        if c.origin in origins:
-            logger.debug("MCP server '%s': duplicate registration candidate %s for '%s'; keeping one",
-                         name, c.origin, c.registry_name)
-            continue
-        origins.add(c.origin)
-        unique.append(c)
-    ambiguous: dict[str, list[str]] = {}
-    shadowed: set[tuple[str, str]] = set()
-    for registry_name, origins in origins_by_name.items():
-        if len(origins) <= 1:
-            continue
-        utility_origins = sorted(o for o in origins if o.startswith(_UTILITY_ORIGIN_PREFIX))
-        native_origins = sorted(origins - set(utility_origins))
-        if len(native_origins) == 1 and utility_origins:
-            shadowed.update((registry_name, o) for o in utility_origins)
-            logger.info(
-                "MCP server '%s': generated utility %s normalizes onto server-native %s — keeping the native tool "
-                "and dropping the utility (the utility only applies when the server has no such tool of its own)",
-                name, ", ".join(utility_origins), native_origins[0])
-        else:
-            ambiguous[registry_name] = sorted(origins)
-    for registry_name, origins in sorted(ambiguous.items()):
-        logger.error("MCP server '%s': name normalization collision for '%s' from %s; skipping every colliding "
-                     "entry instead of choosing an arbitrary handler", name, registry_name, ", ".join(origins))
-    return [c for c in unique if c.registry_name not in ambiguous and (c.registry_name, c.origin) not in shadowed]
-
-
 def _register_candidates(name: str, candidates: list[_Candidate], *, check_fn: Callable,
                          scope: Callable[[], Optional[str]], lazy: bool, key=None, execution_timeout=None) -> list[str]:
     """Register candidates under toolset ``mcp-{name}``; returns the names that landed. The
     ownership pre-check is advisory (servers connect in parallel): ``registry.register()`` is
     the atomic gate and its verdict is re-read after every call. *key* is the connection whose
-    ``_server_tool_scopes`` records the registering scope (default: this scope's own)."""
+    ``_server_tool_scopes`` records the registering scope (default: this scope's own). Name collisions
+    are settled here, so live, adopted and schema-cached manifests follow one rule."""
     from tools.registry import registry
     toolset_name = f"mcp-{name}"
     registered: list[str] = []
     scope_value = scope()
     if key is None:
         key = _server_key(name, scope_value, current=False)
-    for c in candidates:
+    for c in resolve_name_collisions(name, candidates):
         existing_toolset = registry.get_toolset_for_tool(c.registry_name)
         if existing_toolset and existing_toolset != toolset_name:
             if lazy:
@@ -1457,7 +1424,7 @@ def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> 
             raise AuthorityRefusal('acp_mcp_schema_changed')
         server._editor_frozen_manifest = frozen
     registered = _register_candidates(
-        name, _resolve_name_collisions(name, candidates),
+        name, candidates,
         check_fn=_make_check_fn(name), scope=lambda: _models._server_registry_scope(key), lazy=False, key=key,
         execution_timeout=config.get("timeout"))
     if registered and not (_models._server_registry_scope(key) or '').startswith('editor-session:'):
@@ -1658,7 +1625,6 @@ def restore_adopter_overlay_for_server(
         candidates = _tool_candidates(name, server._tools, _make_tool_filter(name, config), server.tool_timeout)
         candidates += _utility_candidates(
             name, _select_utility_schemas(name, server, config), server.tool_timeout)
-        resolved_candidates = _resolve_name_collisions(name, candidates)
         loop = _store.loop
         if loop is None or not loop.is_running():
             return False
@@ -1681,7 +1647,7 @@ def restore_adopter_overlay_for_server(
                     return False
                 _record_scope_trust(name, config, scope)
                 names = _register_candidates(
-                    name, resolved_candidates,
+                    name, candidates,
                     check_fn=_make_check_fn(name), scope=lambda: scope, lazy=False, key=key,
                     execution_timeout=config.get("timeout"))
                 if replace_view:
@@ -1793,7 +1759,7 @@ def _register_connected_into_current_scope(servers: dict) -> int:
         candidates += _utility_candidates(
             name, _select_utility_schemas(name, server, config), server.tool_timeout)
         names = _register_candidates(
-            name, _resolve_name_collisions(name, candidates),
+            name, candidates,
             check_fn=_make_check_fn(name), scope=lambda: scope, lazy=False, key=key,
             execution_timeout=config.get("timeout"))
         if names:

@@ -133,6 +133,13 @@ def mark_rows_before_summary(rows: Sequence[Optional[dict[str, Any]]], summary: 
     ]
 
 
+def _is_steer_request(text: str) -> bool:
+    """True when a row's request text (see ``_turn_request_text``) is a mid-tool steer, not a turn's ask."""
+    from session_rules.turns import _STEER_MARKER_LEAD
+
+    return text.startswith(_STEER_MARKER_LEAD)
+
+
 def _typed_user_text(content: str) -> str:
     """A ``/skill``, bundle or auto-load turn as the user typed it (``/skill do X``); other text unchanged."""
     from agent.skill_commands import skills_loaded_by_scaffold
@@ -701,6 +708,117 @@ class HandoffAndInflightMixin:
             return compressed
 
         compressed.append(replay)
+        return compressed
+
+    @classmethod
+    def _turn_request_text(cls, message: dict[str, Any]) -> str:
+        """The user words a row carries as a request: a carrier's text after its last end marker, any row's
+        text after its last in-flight replay frame."""
+        from agent.compaction.attempt import _request_text_as_typed
+
+        text = _content_text_for_contains(message.get("content"))
+        if cls._is_context_summary_message(message):
+            text = text.rpartition(_SUMMARY_END_MARKER)[2]
+        return _request_text_as_typed(text).strip()
+
+    @classmethod
+    def _find_inflight_turn_ask(
+        cls, messages: list[dict[str, Any]], inflight: Optional[dict[str, Any]],
+    ) -> Optional[dict[str, Any]]:
+        """The opening ask of the in-flight turn when its newest user words are a mid-tool steer, else None.
+
+        ``_find_inflight_user_task`` returns the newest user words, so a steer stands in for the whole turn
+        and the ask it refines gets no restatement. Walk back from the steer over the turn's tool rounds and
+        earlier steers to the request that opened it. A finished assistant reply means the turn ended; a
+        summary means an earlier pass already folded whatever lies before it, and only a request restated
+        after that summary's end marker is still the turn's own.
+        """
+        is_steer = _is_steer_request
+        if inflight is None or not is_steer(cls._turn_request_text(inflight)):
+            return None
+        idx = next((i for i, msg in enumerate(messages) if msg is inflight), -1)
+        for msg in reversed(messages[:max(idx, 0)]):
+            if not isinstance(msg, dict):
+                continue
+            if cls._is_context_summary_message(msg):
+                text = cls._turn_request_text(msg)
+                return msg if cls._has_merged_inflight_replay(msg) and not is_steer(text) else None
+            role = msg.get("role")
+            if role == "assistant":
+                if not msg.get("tool_calls") and _content_text_for_contains(msg.get("content")).strip():
+                    return None
+            elif role == "user" and cls._is_real_user_turn(msg) and not is_steer(cls._turn_request_text(msg)):
+                return msg
+        return None
+
+    def _restate_inflight_turn_ask(
+        self, compressed: list[dict[str, Any]], ask: Optional[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Keep the in-flight turn's opening ask actionable after the summary when a later steer carries the
+        turn: the summary prefix says to act only on user messages after it, and a steer only refines the ask.
+
+        The ask goes right after the summary, before the kept tail, framed like any in-flight restatement: on a
+        user-role carrier it joins the request after the end marker (one frame: ask first, then whatever
+        request already sat there); otherwise it is its own user row after the carrier and that carrier's tool
+        results, or, when a steer row would directly follow it, the frame is prefixed onto that steer so two
+        user rows never touch. Nothing changes when the ask's words already stand after the summary.
+        """
+        if ask is None or not compressed:
+            return compressed
+        from agent.compaction.attempt import _restated_request_text
+
+        ask_text = self._turn_request_text(ask) if self._is_context_summary_message(ask) else (
+            _restated_request_text(ask.get("content")))
+        if not ask_text:
+            return compressed
+        carrier_idx = next(
+            (i for i in range(len(compressed) - 1, -1, -1) if self._is_context_summary_message(compressed[i])), -1)
+        if carrier_idx < 0:
+            return compressed
+        carrier = compressed[carrier_idx]
+        carried = [_content_text_for_contains(m.get("content")) for m in compressed[carrier_idx + 1:] if m.get("role") == "user"]
+        if carrier.get("role") == "user":
+            # The carrier's own words: a tail row it merged into (before the delimiter) and the request after
+            # its end marker. The summary between them quotes user messages as history, which does not count.
+            carrier_text = _content_text_for_contains(carrier.get("content"))
+            carried.append(carrier_text.partition(_MERGED_SUMMARY_DELIMITER)[0] if _MERGED_SUMMARY_DELIMITER in carrier_text else "")
+            carried.append(self._turn_request_text(carrier))
+        if any(ask_text in text for text in carried):
+            return compressed
+
+        def framed(rest: str) -> str:
+            return _INFLIGHT_TASK_REPLAY_HEADER + "\n" + ask_text + (f"\n\n{rest}" if rest else "")
+
+        if carrier.get("role") == "user":
+            content = carrier.get("content")
+            if not isinstance(content, str) or _SUMMARY_END_MARKER not in content:
+                return compressed
+            head, marker, _ = content.rpartition(_SUMMARY_END_MARKER)
+            carrier["content"] = head + marker + "\n\n" + framed(self._turn_request_text(carrier))
+            drop_stale_api_content(carrier)
+            return compressed
+
+        insert_at = carrier_idx + 1
+        if carrier.get("tool_calls"):
+            while insert_at < len(compressed) and compressed[insert_at].get("role") == "tool":
+                insert_at += 1
+        following = compressed[insert_at] if insert_at < len(compressed) else None
+        if following is not None and following.get("role") == "user":
+            # Two user rows must not touch: carry the ask in the steer's own frame, or leave any other row be.
+            if (not isinstance(following.get("content"), str) or self._is_context_summary_message(following)
+                    or not _is_steer_request(self._turn_request_text(following))):
+                return compressed
+            following["content"] = framed(self._turn_request_text(following))
+            drop_stale_api_content(following)
+            return compressed
+
+        from agent.message_metadata import mark_inflight_restatement
+        replay: dict[str, Any] = {"role": "user", "content": framed("")}
+        mark_inflight_restatement(replay)
+        compressed.insert(insert_at, replay)
+        if not self.quiet_mode:
+            logger.info("Restated the in-flight turn's opening ask after the compaction handoff (a later steer "
+                        "carries the turn)")
         return compressed
 
     def _ensure_last_n_user_messages_in_tail(

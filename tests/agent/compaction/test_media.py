@@ -2,13 +2,30 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import subprocess
+import sys
+import tempfile
+import textwrap
 from collections import OrderedDict
+from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from agent.compaction import context_accounting, media
+from agent.compaction.context_accounting import (
+    DEFAULT_IMAGE_TOKEN_COST,
+    anchored_context_tokens,
+    capture_usage_anchor,
+    calibrate_from_usage,
+    current_image_token_cost,
+    image_cost_context,
+    learned_image_token_cost,
+)
 from agent.compaction.media import (
     _MIN_413_PER_IMAGE_BYTES,
     _PAYLOAD_LIMIT_MAX_BYTES,
@@ -235,3 +252,159 @@ def test_image_part_label_keeps_http_handles_and_hides_data_urls(host: str, sche
     data = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"} if wrap else "data:image/png;base64,AAAA"}
     assert _image_part_label(data) == "[image]"
     assert _image_part_label({"type": "image_url", "image_url": {"url": None}, "url": url}) == "[image]"
+
+
+# ---------------------------------------------------------------------------
+# Per-image token cost (``agent.compaction.context_accounting``, re-exported here): learning, clamping,
+# per-turn binding
+# ---------------------------------------------------------------------------
+
+_BAND = (context_accounting._MIN_PLAUSIBLE, context_accounting._MAX_PLAUSIBLE)
+_MODEL, _BASE_URL = "prop-vision", "http://127.0.0.1:9/v1"
+
+
+@contextlib.contextmanager
+def _fresh_home() -> Iterator[None]:
+    """One example = one empty Hermes home: its own cache file and its own learned table."""
+    from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
+
+    with tempfile.TemporaryDirectory() as home:
+        token = set_hermes_home_override(home)
+        try:
+            yield
+        finally:
+            context_accounting._LEARNED_BY_HOME.pop(hermes_home_key(), None)
+            reset_hermes_home_override(token)
+
+
+def _image_turn(n: int) -> dict[str, Any]:
+    return {"role": "user", "content": [{"type": "text", "text": "look"}, *(_img_part(f"T{i}") for i in range(n))]}
+
+
+def _priced_image_turn(n_images: int) -> tuple[SimpleNamespace, list[dict[str, Any]], int]:
+    history: list[dict[str, Any]] = [{"role": "user", "content": "start"}, {"role": "assistant", "content": "ok"}]
+    anchor = capture_usage_anchor(10_000, 5, history)
+    history.append(_image_turn(n_images))
+    with image_cost_context(0):
+        text_only = anchored_context_tokens(history, anchor)
+    assert text_only is not None
+    return SimpleNamespace(_usage_anchor=anchor, model=_MODEL, base_url=_BASE_URL), history, text_only
+
+
+def test_media_reexports_the_image_cost_helpers():
+    for name in ("DEFAULT_IMAGE_TOKEN_COST", "bind_image_token_cost", "calibrate_from_usage",
+                 "current_image_token_cost", "image_cost_context", "learned_image_token_cost"):
+        assert getattr(media, name) is getattr(context_accounting, name)
+
+
+@settings(max_examples=60, deadline=None)
+@given(n_images=st.integers(1, 4), per_image=st.integers(-2_000, 60_000), rounding=st.integers(0, 3))
+def test_image_cost_learns_only_plausible_residuals(n_images: int, per_image: int, rounding: int):
+    agent, history, text_only = _priced_image_turn(n_images)
+    with _fresh_home(), image_cost_context(None):
+        learned = calibrate_from_usage(agent, history, text_only + n_images * per_image + rounding % n_images)
+        if _BAND[0] <= per_image <= _BAND[1]:
+            assert learned == per_image  # first observation for this route is taken as is
+            assert current_image_token_cost() == per_image  # bound for the rest of the turn
+            assert learned_image_token_cost(_MODEL, _BASE_URL) == per_image
+        else:
+            assert learned is None
+            assert current_image_token_cost() == DEFAULT_IMAGE_TOKEN_COST
+            assert context_accounting._table() == {}
+            assert learned_image_token_cost(_MODEL, _BASE_URL) == DEFAULT_IMAGE_TOKEN_COST
+
+
+@settings(max_examples=40, deadline=None)
+@given(observations=st.lists(st.integers(*_BAND), min_size=1, max_size=6))
+def test_image_cost_moving_average_stays_between_observations(observations: list[int]):
+    agent, history, text_only = _priced_image_turn(1)
+    learned_values = []
+    with _fresh_home(), image_cost_context(None):
+        for observed in observations:
+            learned = calibrate_from_usage(agent, history, text_only + observed)
+            assert learned is not None
+            learned_values.append(learned)
+    for i, learned in enumerate(learned_values):
+        seen = observations[: i + 1]
+        assert min(seen) <= learned <= max(seen)
+        assert _BAND[0] <= learned <= _BAND[1]
+        if i:
+            prior, observed = learned_values[i - 1], observations[i]
+            assert min(prior, observed) <= learned <= max(prior, observed)
+
+
+@given(costs=st.lists(st.one_of(st.none(), st.integers(0, 40_000)), max_size=5))
+def test_image_cost_context_nests_and_restores(costs: list[Any]):
+    outer = current_image_token_cost()
+
+    def _enter(rest: list[Any]) -> None:
+        if not rest:
+            return
+        before = current_image_token_cost()
+        with image_cost_context(rest[0]):
+            assert current_image_token_cost() == (DEFAULT_IMAGE_TOKEN_COST if rest[0] is None else rest[0])
+            _enter(rest[1:])
+        assert current_image_token_cost() == before
+
+    _enter(costs)
+    assert current_image_token_cost() == outer
+
+
+@settings(max_examples=30, deadline=None)
+@given(stored=st.dictionaries(st.text(min_size=1, max_size=8),
+                              st.one_of(st.integers(-10, 70_000), st.text(max_size=3), st.booleans(), st.none()),
+                              max_size=8))
+def test_image_cost_cache_reads_back_only_plausible_entries(stored: dict[str, Any]):
+    from utils import atomic_json_write
+
+    with _fresh_home():
+        atomic_json_write(context_accounting._cache_path(), stored)
+        expected = {k: v for k, v in stored.items() if type(v) is int and _BAND[0] <= v <= _BAND[1]}
+        assert context_accounting._read_cache() == expected
+        assert context_accounting._table() == expected
+
+
+def _run_probe(probe: str) -> None:
+    result = subprocess.run([sys.executable, "-c", textwrap.dedent(probe)], capture_output=True, text=True,
+                            timeout=120, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+def test_image_cost_reuses_the_old_modules_binding_across_an_update():
+    _run_probe("""
+        import sys, types
+        from contextvars import ContextVar
+        old = types.ModuleType("agent.compaction.image_token_cost")
+        old._image_cost_var = ContextVar("hermes_image_token_cost", default=None)
+        old._LEARNED, old._LOADED, old._LEARNED_BY_HOME = {"m@h": 900}, True, {}
+        sys.modules[old.__name__] = old
+        old._image_cost_var.set(2_345)
+        import agent.compaction.context_accounting as new
+        assert new._image_cost_var is old._image_cost_var and new.current_image_token_cost() == 2_345
+        assert new._LEARNED is old._LEARNED and new._LOADED is True and new._LEARNED_BY_HOME is old._LEARNED_BY_HOME
+        print("ok")
+    """)
+
+
+def test_image_cost_skips_an_unfinished_shim_ahead_of_the_real_old_module():
+    """The process holds the real flat module, then reaches the nested old path: its shim is in
+    ``sys.modules`` but still empty while it loads the new module, so it must not shadow the flat one."""
+    _run_probe("""
+        import sys, types
+        from contextvars import ContextVar
+        flat = types.ModuleType("agent.image_token_cost")
+        flat._image_cost_var = ContextVar("hermes_image_token_cost", default=None)
+        flat._LEARNED, flat._LOADED, flat._LEARNED_BY_HOME = {"m@h": 4_321}, True, {}
+        flat._image_cost_var.set(4_321)
+        sys.modules[flat.__name__] = flat
+        sys.modules["agent.compaction.image_token_cost"] = types.ModuleType("agent.compaction.image_token_cost")
+        import agent.compaction.context_accounting as new
+        from agent.model_metadata import estimate_messages_tokens_rough
+        assert new._image_cost_var is flat._image_cost_var and new._LEARNED is flat._LEARNED
+        assert new._LEARNED_BY_HOME is flat._LEARNED_BY_HOME
+        image = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}
+        assert new.current_image_token_cost() == 4_321
+        assert 4_321 <= estimate_messages_tokens_rough([image]) < 4_321 + new.DEFAULT_IMAGE_TOKEN_COST
+        print("ok")
+    """)

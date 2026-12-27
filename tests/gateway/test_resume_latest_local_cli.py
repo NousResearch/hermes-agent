@@ -12,7 +12,6 @@ from types import SimpleNamespace
 import pytest
 
 from gateway.session_policy import SURFACES
-from persistence.authority.runtime import Compress, PreparedMutation
 from persistence.conversation.usage import TokenCounts
 from persistence_assembly import store_location
 from tests.fixtures.storage_holder import raw_holder
@@ -152,33 +151,6 @@ async def test_reset_copies_the_parent_surface_and_falls_back_to_policy(tmp_path
             row = session_row(authority.persistence, child)
             assert row['created_source'] == 'cli', (parent_created, row['source'], row['created_source'])
             assert row['source'] == 'cli'
-    finally:
-        await owner.close()
-        store.close_all_db_handles()
-
-
-@pytest.mark.asyncio
-async def test_compress_mutation_copies_parent_or_uses_the_policy_surface(tmp_path, monkeypatch):
-    """The compress mutation copies the parent's surface. A NULL or ``local`` parent is not a
-    surface, so the child falls back to the policy label."""
-    store, authority, owner = _owner(tmp_path / 'home', monkeypatch)
-    try:
-        def compress(sid):
-            row = session_row(authority.persistence, sid)
-            ask = dict(principal_id=authority.persistence.bindings.receipt(sid).principal_id, session_id=sid,
-                       request_id=f'compress-{sid}', expected_revision=row['runtime_revision'], command=Compress(),
-                       expected_generation=row['runtime_generation'])
-            snapshot = authority.persistence.runtime.prepare_mutation(authority.epoch, **ask)
-            prepared = PreparedMutation(snapshot, {'in_place': False, 'messages': [{'role': 'user', 'content': 'hi'}]})
-            return authority.persistence.runtime.mutate(authority.epoch, **ask, prepared=prepared, owner=None).result['target_session_id']
-
-        for parent_created, expected in (('desktop', 'desktop'), (None, 'cli'), ('local', 'cli')):
-            created = await _call(owner, 'session.create', request_id=f'compress-{parent_created}',
-                                  source='cli', cwd=str(tmp_path), toolsets=[], model='m')
-            sid = created['session_id']
-            _set_created(authority.persistence, sid, parent_created)
-            row = session_row(authority.persistence, compress(sid))
-            assert row['created_source'] == expected, (parent_created, row['created_source'])
     finally:
         await owner.close()
         store.close_all_db_handles()

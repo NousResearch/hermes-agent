@@ -158,12 +158,73 @@
     box-shadow: var(--portal-shadow-workspace-highlight);
   }
 
-  /* Only the frame rounds: its tree clips every column to the outer 15px corners and carries the
-     1px perimeter stroke (Panels card 2366:20540). */
+  /* Only the frame rounds: keep the 1px perimeter stroke and 15px corners without clipping on this
+     ancestor (Panels card 2366:20540). Chromium's compositor hit-test rejects rounded-corner
+     overflow: clip/hidden ancestors above a scroller and forces a synchronous main-thread hit test
+     (Failed Hit Test) on every GestureScrollBegin; each child [data-tree-group] already clips its
+     own rectangle. */
   :root[data-shell='portal'] [data-slot='layout-tree'] {
-    overflow: clip;
+    overflow: visible;
     border: 1px solid var(--portal-stroke-hairline);
     border-radius: var(--portal-radius-frame);
+  }
+
+  /* Cover the four outer corner spandrels outside the 15px frame radius without adding
+     `overflow: clip` + `border-radius` above any scroller. Two frame-radius-tall strips (`::before`
+     top, `::after` bottom) avoid promoting a full-viewport layer over the scrolling chat body and
+     round all four outer corners regardless of sidebar or right-panel state. */
+  :root[data-shell='portal'] [data-slot='layout-tree']::before,
+  :root[data-shell='portal'] [data-slot='layout-tree']::after {
+    --corner-r: var(--portal-radius-frame);
+    --corner-inner: calc(var(--corner-r) - 1.25px);
+    --corner-stroke-in: calc(var(--corner-r) - 0.75px);
+    --corner-stroke-out: calc(var(--corner-r) - 0.25px);
+    --corner-outer: calc(var(--corner-r) + 0.25px);
+
+    content: '';
+    position: absolute;
+    z-index: var(--portal-layer-frame-corners);
+    inset-inline: -1px;
+    block-size: var(--corner-r);
+    pointer-events: none;
+  }
+
+  :root[data-shell='portal'] [data-slot='layout-tree']::before {
+    inset-block-start: -1px;
+    background:
+      radial-gradient(
+          circle at 100% 100%,
+          transparent var(--corner-inner),
+          var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
+          var(--portal-surface-canvas) var(--corner-outer)
+        )
+        0 0 / var(--corner-r) var(--corner-r) no-repeat,
+      radial-gradient(
+          circle at 0 100%,
+          transparent var(--corner-inner),
+          var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
+          var(--portal-surface-canvas) var(--corner-outer)
+        )
+        100% 0 / var(--corner-r) var(--corner-r) no-repeat;
+  }
+
+  :root[data-shell='portal'] [data-slot='layout-tree']::after {
+    inset-block-end: -1px;
+    background:
+      radial-gradient(
+          circle at 100% 0,
+          transparent var(--corner-inner),
+          var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
+          var(--portal-surface-canvas) var(--corner-outer)
+        )
+        0 100% / var(--corner-r) var(--corner-r) no-repeat,
+      radial-gradient(
+          circle at 0 0,
+          transparent var(--corner-inner),
+          var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
+          var(--portal-surface-canvas) var(--corner-outer)
+        )
+        100% 100% / var(--corner-r) var(--corner-r) no-repeat;
   }
 
   :root[data-shell='portal'] [data-overlay-surface][data-page-surface] {
@@ -172,6 +233,7 @@
   }
 
   :root[data-shell='portal'] [data-overlay-surface][data-page-surface] [data-glass-raised] {
+    overflow: visible;
     border: 1px solid var(--portal-stroke-hairline);
     border-radius: var(--portal-radius-frame);
     box-shadow: var(--portal-shadow-workspace);
@@ -846,32 +908,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   align-self: flex-start;
   inline-size: calc(max(var(--portal-rail-width), var(--window-native-start, 0px)) - 2.5rem + 1rem * var(--nav-p));
 }
-@supports not selector(::-webkit-scrollbar) {
-  :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
-    scrollbar-color: var(--portal-stroke-control) transparent;
-    scrollbar-width: thin;
-  }
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
+  scrollbar-color: var(--portal-stroke-control) transparent;
+  scrollbar-width: thin;
 }
 
-:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar {
-  width: var(--portal-scrollbar-size);
-}
-
-:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: var(--portal-radius-round);
-  background: var(--portal-stroke-control);
-  background-clip: content-box;
-}
-
-:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins:hover::-webkit-scrollbar-thumb {
-  background: var(--portal-stroke-strong);
-  background-clip: content-box;
-}
-
-:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar-thumb:hover {
-  background: var(--ui-text-secondary);
-  background-clip: content-box;
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins:hover {
+  scrollbar-color: var(--portal-stroke-strong) transparent;
 }
 /* Short (breakpoints.ts SHORT_QUERY: a landscape phone, a raised keyboard): the rail's rhythm
    tightens and the whole rail scrolls as one column, destinations and footer alike, so every
@@ -1687,6 +1730,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   width: min(24rem, calc(100vw - var(--workspace-left, 0px) - var(--workspace-right, 0px) - 2rem));
 }
 
+@supports (right: anchor(--a right, 0px)) and (width: anchor-size(--a width, 0px)) {
+  :where(:root[data-shell='portal']) .hermes-toast-region {
+    right: calc(anchor(--portal-workspace right, var(--workspace-right, 0px)) + 1rem + var(--portal-safe-end));
+    width: min(24rem, calc(anchor-size(--portal-workspace width, 100vw) - 2rem));
+  }
+}
+
 @supports (bottom: anchor(--a top, 0px)) {
   :where(:root[data-shell='portal']:not([data-discovery-splash])) .hermes-toast-region {
     /* The dock's own floor band is stage-coloured padding: rest on the card, not on that band. */
@@ -1748,7 +1798,9 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 /* The chat bar is an in-flow 48px row at the top of the chat column (tree-group), so the find bar
    rests under it rather than under a window band. A covered chat and the HUD keep the frame's own
    inset. */
-:root[data-shell='portal']:not([data-route-covered], [data-hud-window]) [data-slot='find-bar'] {
+/* Class selector instead of `[data-slot='find-bar']` so toggling `data-route-covered`
+   on `:root` does not invalidate every `[data-slot]` element in Blink's RuleFeatureSet. */
+:root[data-shell='portal']:not([data-route-covered], [data-hud-window]) .portal-find-bar {
   top: calc(var(--titlebar-band-height) + var(--portal-chat-bar-height));
 }
 
@@ -2101,13 +2153,13 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   text-transform: none;
 }
 
-:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > :not([aria-hidden]) {
+:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > .fit-text-visible {
   display: inline;
   flex-grow: 0;
   container-type: normal;
 }
 
-:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > :not([aria-hidden]) > * {
+:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > .fit-text-visible > * {
   display: inline;
   inline-size: auto;
   font-size: inherit;
@@ -2115,7 +2167,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   white-space: normal;
 }
 
-:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > [aria-hidden] {
+:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > .fit-text-measure {
   display: none;
 }
 

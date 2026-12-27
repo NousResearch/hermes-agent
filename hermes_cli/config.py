@@ -14,7 +14,6 @@ import difflib
 import json
 import logging
 import os
-import platform
 import re
 import shlex
 import shutil
@@ -86,7 +85,7 @@ class InvalidUserConfigError(RuntimeError):
     """Raised when a run that cannot repair config finds invalid user YAML."""
 
 
-_IS_WINDOWS = platform.system() == "Windows"
+_IS_WINDOWS = sys.platform == "win32"
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 # Env var names that influence how the next subprocess executes — never writable through
@@ -3390,9 +3389,9 @@ def _platform_plugin_manifests(home: Optional[Path] = None, source: PlatformMani
     flat ``plugins/*`` manifest proves it is one only by its content, so an unreadable one is
     skipped with a warning, as is an unsearchable plugin directory. A manifest that does not
     parse declares nothing (its adapter cannot load either) and is skipped. Every skip is appended
-    to ``skipped``, so a caller can tell a complete scan from a partial one. A safe worker reads
-    no plugin manifest at all."""
+    to ``skipped`` (complete vs partial scan). A safe worker reads no plugin manifest at all."""
     from agent.safe_worker_policy import safe_worker_enabled
+    from pm.plugin_declarations import parsed_manifest
 
     if safe_worker_enabled():
         return
@@ -3404,7 +3403,7 @@ def _platform_plugin_manifests(home: Optional[Path] = None, source: PlatformMani
             continue
         try:
             with open(manifest_path, "r", encoding="utf-8-sig") as f:
-                manifest = fast_safe_load(f) or {}
+                manifest = parsed_manifest(f.read()) or {}
         except OSError as exc:
             if strict and not require_kind:
                 raise

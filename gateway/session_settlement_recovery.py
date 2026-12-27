@@ -496,6 +496,7 @@ async def _collect_queued_media(authority, queue):
 async def run_claimed_admission(authority, ref, live, row, *, resume=None):
     """Execute and settle one claimed admission; False when the drain must stop after it."""
     from gateway.run_plugin_injection import admission_turn_scope
+    from gateway.session_claim_return import ClaimReturned, release_returned
     from gateway.session_managed_worker import ManagedExecutionUnknown, ManagedWorkerHandedOff
     from gateway.session_runtime_workers import track_mutation
     admission_id = row['admission_id']
@@ -514,6 +515,9 @@ async def run_claimed_admission(authority, ref, live, row, *, resume=None):
             raise  # The next owner will settle and deliver it.
         from gateway.session_ingress import fire_post_delivery
         await fire_post_delivery(authority, admission_id)  # cancelled mid-turn: as an adapter task's finally
+        if isinstance(exc, ClaimReturned):
+            release_returned(authority, ref, live)
+            return False
         if isinstance(exc, ManagedExecutionUnknown):
             return live.rescan  # a wake since the pause (a /discard) found this drain still running
         raise

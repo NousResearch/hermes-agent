@@ -63,6 +63,7 @@ import { ComposerTopSlot } from './composer-top-slot'
 import {
   acceptsTriggerCompletion,
   composerInputWidthClass,
+  composerSurfaceMode,
   implicitSlashAcceptIndex,
   liveComposerDraft,
   type QueueEditState,
@@ -94,11 +95,13 @@ import { useComposerPopout } from './hooks/use-composer-popout'
 import { useComposerQueue } from './hooks/use-composer-queue'
 import { useComposerScreenshot } from './hooks/use-composer-screenshot'
 import { useComposerSubmit } from './hooks/use-composer-submit'
+import { useComposerSurfaceFocus } from './hooks/use-composer-surface-focus'
 import { triggerKeyUpHandler, triggerMouseUpHandler, useComposerTrigger } from './hooks/use-composer-trigger'
 import { useComposerUndo } from './hooks/use-composer-undo'
 import { useComposerUrlDialog } from './hooks/use-composer-url-dialog'
 import { useComposerVoice } from './hooks/use-composer-voice'
 import { useEmojiCompletions } from './hooks/use-emoji-completions'
+import { useIdleCaret } from './hooks/use-idle-caret'
 import { useComposerMicroActions } from './hooks/use-micro-actions'
 import { useMiddlewareSubmit } from './hooks/use-middleware-submit'
 import { usePromptSuggestion } from './hooks/use-prompt-suggestion'
@@ -146,20 +149,6 @@ import {
 import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
 
 
-
-/** The Portal/Classic surface split (body, input a11y label, classic-only dictation banner), kept
- *  out of ChatBar's own branch count. `portal` is the simplified composer, not the HUD. */
-function composerSurfaceMode(
-  redesigned: boolean,
-  hudMode: boolean,
-  labels: { classic: string; hermes: string }
-): { label: string; portal: boolean; showClassicVoiceActivity: boolean } {
-  if (redesigned && !hudMode) {
-    return { label: labels.hermes, portal: true, showClassicVoiceActivity: false }
-  }
-
-  return { label: labels.classic, portal: false, showClassicVoiceActivity: true }
-}
 
 /** The composer's layout branch, kept out of ChatBar's own branch count. */
 function composerInputWidthClassFor(redesigned: boolean, stacked: boolean) {
@@ -325,7 +314,7 @@ function useEditorBlurComposition({
   closeTrigger,
   editorRevisionRef,
   endComposition,
-  flushEditorToDraft,
+  flushCompositionToDraft,
   inputDisabled,
   setComposing,
   voiceConversationActive
@@ -335,7 +324,7 @@ function useEditorBlurComposition({
   closeTrigger: () => void
   editorRevisionRef: { current: number }
   endComposition: (editor: HTMLElement) => void
-  flushEditorToDraft: (target: HTMLDivElement) => void
+  flushCompositionToDraft: (target: HTMLDivElement) => void
   inputDisabled: boolean
   setComposing: (next: boolean) => void
   voiceConversationActive: boolean
@@ -399,7 +388,7 @@ function useEditorBlurComposition({
       // Chinese "你好", Japanese, Korean) never reaches composer state, so
       // `hasComposerPayload` stays false and the send button stays hidden
       // until an unrelated edit forces a sync (#39614).
-      flushEditorToDraft(event.currentTarget)
+      flushCompositionToDraft(event.currentTarget)
     },
     onCompositionStart: (event: FormEvent<HTMLDivElement>) => {
       setComposing(true)
@@ -671,6 +660,7 @@ export const ChatBar = memo(function ChatBar({
     takeDraftRetry
   } = draft
 
+  useIdleCaret(editorRef)
   useComposerScreenshot({ sessionKey: activeQueueSessionKey, focusKey, onAttachImageBlob })
 
   // Undo/redo. The rich editor bypasses Chromium's editing pipeline for speed,
@@ -749,9 +739,7 @@ export const ChatBar = memo(function ChatBar({
   const dropHeldEnterRef = useRef<(() => void) | undefined>(undefined)
 
   const haltRun = useCallback(() => {
-    if (sessionLoading) {
-      return
-    }
+    if (sessionLoading) { return }
 
     // Every explicit halt says so once, whether it came from the Stop button or an Escape.
     announceComposer(t.composer.stopAnnouncement)
@@ -895,7 +883,7 @@ export const ChatBar = memo(function ChatBar({
     resetBrowseState(browseSessionIdRef.current)
   }, [activeQueueSessionKey, setUrlOpen, setUrlValue])
 
-  const { flushEditorToDraft, scheduleFlushEditorToDraft } = useComposerEditorFlush(
+  const { flushCompositionToDraft, flushEditorToDraft, scheduleFlushEditorToDraft } = useComposerEditorFlush(
     syncDraftFromEditor,
     refreshTrigger,
     editorRevisionRef
@@ -1603,6 +1591,11 @@ export const ChatBar = memo(function ChatBar({
     classic: t.composer.message,
     hermes: t.composer.messageHermes
   })
+  const surfaceFocusHandlers = useComposerSurfaceFocus({
+    dockRef: composerDockRef,
+    portal: surfaceMode.portal,
+    surfaceRef: composerSurfaceRef
+  })
   const inputWidthClass = composerInputWidthClassFor(redesigned, stacked)
   const blurCompositionHandlers = useEditorBlurComposition({
     activeQueueSessionKey,
@@ -1610,7 +1603,7 @@ export const ChatBar = memo(function ChatBar({
     closeTrigger,
     editorRevisionRef,
     endComposition,
-    flushEditorToDraft,
+    flushCompositionToDraft,
     inputDisabled,
     setComposing,
     voiceConversationActive
@@ -1844,6 +1837,7 @@ export const ChatBar = memo(function ChatBar({
                   dragActive && COMPOSER_DROP_ACTIVE_CLASS
                 )}
                 data-slot="composer-surface"
+                {...surfaceFocusHandlers}
                 ref={composerSurfaceRef}
               >
                 <ComposerSurfaceBacking guidedChat={guidedChat} />

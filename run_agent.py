@@ -119,8 +119,9 @@ from agent.turn_explainers import TurnExplainersMixin
 from agent.activity_tracking import ActivityTrackingMixin
 from agent.rate_limit_credits import RateLimitCreditsMixin
 from agent.session_persistence import SessionPersistenceMixin
-from agent.compaction.compression_facade import CompressionFacadeMixin
+from agent.compaction.turn.runtime_bridge import CompressionFacadeMixin
 from agent.turn_facade import TurnFacadeMixin
+from agent.turn_surface_tools import TurnSurfaceToolsMixin
 from agent.vision_message_prep import VisionMessagePrepMixin
 from agent.reasoning_params import ReasoningParamsMixin
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
@@ -188,7 +189,7 @@ def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> 
     engine = getattr(agent, "context_compressor", None)
     if engine:
         _quietly(lambda: engine.on_session_end(agent.session_id or "", messages or []))
-        from agent.compaction.session_host import reset_engine_compaction_session
+        from agent.compaction.turn.runtime_bridge import reset_engine_compaction_session
         _quietly(lambda: reset_engine_compaction_session(engine))
 
 
@@ -220,8 +221,11 @@ class AIAgent(
     ClientLifecycleMixin, StreamDeliveryMixin, StatusOutputMixin, ApiRequestHooksMixin, ApiErrorSummaryMixin,
     InterruptControlMixin, TurnExplainersMixin, ActivityTrackingMixin, RateLimitCreditsMixin,
     SessionPersistenceMixin, CompressionFacadeMixin, TurnFacadeMixin, VisionMessagePrepMixin, ReasoningParamsMixin,
+    TurnSurfaceToolsMixin,
 ):
     """AI Agent with tool calling capabilities."""
+
+    _pre_agent_fallback: bool = False
 
     _TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER = (
         "[hermes-agent: tool call arguments were corrupted in this session and "
@@ -401,7 +405,7 @@ class AIAgent(
             from agent.turn_usage import discard_pending_compaction_verdict
             discard_pending_compaction_verdict(engine)
             # Host-owned too: the engine's CompactionSession latches and any stated-window clamp.
-            from agent.compaction.session_host import reset_engine_compaction_session
+            from agent.compaction.turn.runtime_bridge import reset_engine_compaction_session
             reset_engine_compaction_session(engine)
 
         should_start = bool(old_session_id or previous_messages is not None or carry_over_context or extra_context)

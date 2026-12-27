@@ -51,7 +51,7 @@ def test_context_used_never_exceeds_model_window():
     """Regression for #109760: anchor + appended-delta estimate can overshoot the window
     (355.8k / 262.1k); one prompt can never be larger than the model's context."""
     from agent.compaction.context_breakdown import context_usage_fields
-    from agent.compaction.usage_anchor import capture_usage_anchor
+    from agent.compaction.context_accounting import capture_usage_anchor
 
     history = [{"role": "user", "content": "start"}, {"role": "assistant", "content": "ok"}]
     agent, parts = _make_agent(context_length=262_144)

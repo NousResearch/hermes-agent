@@ -209,9 +209,8 @@ class GatewayTurnHygieneMixin:
         """``(tokens, source)`` without a provider reading at hand: the anchor persisted on the session row
         (real count + delta of what was appended since, survives gateway restarts), else the rough estimate
         (runs 30-50% high, which only fires hygiene early — safe). Do NOT compensate with a threshold multiplier."""
-        from agent.compaction.image_token_cost import image_cost_context, learned_image_token_cost
+        from agent.compaction.context_accounting import image_cost_context, learned_image_token_cost, persisted_anchor_tokens
         from agent.model_metadata import estimate_messages_tokens_rough
-        from agent.compaction.usage_anchor import persisted_anchor_tokens
         store = getattr(self, "persistence", None)
         # Images in any local delta/estimate are priced at the cost learned from this model's usage.
         with image_cost_context(learned_image_token_cost(hs.model, hs.base_url)):
@@ -573,17 +572,18 @@ class GatewayTurnHygieneMixin:
     async def _hmwa_hygiene_adopt_transcript(
         self, attempt, _compressed, history, plan, *, session_entry, source, _quick_key, run_generation,
     ):
-        """Adopt a finished compression (rotation / in-place / refused); publishes the transcript to
+        """Adopt a finished compression (in-place / adopted continuation / refused); publishes the transcript to
         continue with on ``attempt.history``. Returns ``(rotated, in_place, new_count, new_tokens)``.
 
-        Rewrite only on rotation (NEW session id): in-place compaction already soft-archived the
+        Compaction itself never changes the session id; a NEW id means the agent adopted a live continuation an
+        older build or mixed-version worker published, which is persisted and repointed here. In-place compaction already soft-archived the
         old rows and rewrite_transcript() would DELETE them; neither rotation nor in-place signals
         FAILURE and an unconditional rewrite would leave only the summary. Write-before-repoint:
         a repoint-then-failed-rewrite would point the live entry at an empty session."""
         from gateway.run_turn import hygiene_no_commit_reason
         from agent.model_metadata import estimate_messages_tokens_rough
         _hyg_agent = attempt.agent
-        # _compress_context rotates to a NEW session_id so the old transcript stays intact/searchable.
+        # A NEW session_id: _compress_context adopted a continuation an older build already published.
         _hyg_new_sid = _hyg_agent.session_id
         _hyg_rotated = _hyg_new_sid != session_entry.session_id
         _hyg_in_place = bool(getattr(_hyg_agent, "_last_compaction_in_place", False))
@@ -786,9 +786,6 @@ class GatewayTurnHygieneMixin:
         _hyg_agent, _hyg_session_db = await self._hmwa_hygiene_build_agent(_hyg_model, _hyg_runtime, session_entry)
         attempt.agent = _hyg_agent
         try:
-            # Hygiene owns the session binding, so prefer in-place compaction over minting a
-            # continuation child. Without a SessionDB this stays False.
-            _hyg_agent.compression_in_place = True
             _hyg_engine = getattr(_hyg_agent, "context_compressor", None)
             _bind_hyg_state = getattr(_hyg_engine, "bind_session_state", None)
             if callable(_bind_hyg_state):

@@ -2,6 +2,7 @@ import { Button } from '@hermes/plugin-sdk'
 import { Fragment, type MouseEvent, useMemo, useRef } from 'react'
 
 import type { CanonicalGroupEvent } from './canonical-group-history'
+import { isWholeLog } from './canonical-group-log'
 import type { CanonicalRoomMember } from './canonical-groups'
 import { RoomBotAvatar } from './group-room-avatar'
 import { focusThread, isBusyStatus, memberOutcomes, memberStatus, type MemberStatus, type RoomCycle, roomCycle, type RoomLogEvent, type RoomMemberActivity } from './group-room-status'
@@ -94,6 +95,8 @@ export function CanonicalGroupCycle({ cycle, driver, members = [], labels, statu
     text={busy.length ? `${labels.memberWorking}: ${busy.map(canonicalMemberName).join(', ')}` : labels.groupWorking} working={[]} />
 }
 
+const NO_LOG: RoomLogEvent[] = []
+
 /** `value`, or the last one while equal by content. Each read builds new objects; the room's memos key on
  *  identity. Compares only when `value` itself is new (a read), never on a re-render that reuses it. */
 export function useSameValue<T>(value: T): T {
@@ -111,7 +114,9 @@ export function useSameValue<T>(value: T): T {
  *  Clock-free: it re-derives when the log or the live rows change, never as time passes. */
 export function useCanonicalRoomLive(events: CanonicalGroupEvent[], driver: CanonicalDriverStatus | undefined, members: CanonicalRoomMember[], replyThread?: string) {
   const activity = useSameValue(driver?.member_activity)
-  const log = events as RoomLogEvent[]
+  const whole = isWholeLog(events)
+  // Rounds, endings and outcomes hang off a discussion's first message, which a room still loading may lack.
+  const log = whole ? events as RoomLogEvent[] : NO_LOG
   const focus = useMemo(() => focusThread(log, replyThread), [log, replyThread])
   const outcomes = useMemo(() => memberOutcomes(log), [log])
   const stopConfirmed = !!driver?.counts && driver.working === false && activity?.length === 0 &&
@@ -122,8 +127,8 @@ export function useCanonicalRoomLive(events: CanonicalGroupEvent[], driver: Cano
     [log, activity, driver?.max_rounds, focus, stopConfirmed])
 
   const statuses = useMemo(
-    () => new Map(members.map(member => [member.member_id, memberStatus(member.member_id, activity, outcomes)])),
-    [members, activity, outcomes])
+    () => new Map(members.map(member => [member.member_id, memberStatus(member.member_id, activity, outcomes, whole)])),
+    [members, activity, outcomes, whole])
 
   return {
     // "Settled" isn't true while a turn waits on a person: its Retry and Discard say what's next.

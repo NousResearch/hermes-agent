@@ -13472,6 +13472,11 @@
             ],
             "default": null
           },
+          "hud_origin": {
+            "default": false,
+            "title": "Hud Origin",
+            "type": "boolean"
+          },
           "display_kind": {
             "anyOf": [
               {
@@ -22079,6 +22084,18 @@
             ],
             "default": null,
             "title": "Reply Surface"
+          },
+          "hud_origin": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hud Origin"
           },
           "observe_computer": {
             "anyOf": [
@@ -38771,6 +38788,18 @@
             ],
             "default": null,
             "title": "Voice Context"
+          },
+          "hud_origin": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hud Origin"
           },
           "voice_turn": {
             "anyOf": [

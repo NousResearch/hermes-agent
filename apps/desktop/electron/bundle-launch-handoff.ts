@@ -7,7 +7,7 @@
  *   launched while an older or newer Stable copy already holds SingletonLock)
  * - In-whenReady guard chain: macOS relocation/upgrade -> Linux AppImage
  *   upgrade/downgrade -> cross-platform source-to-bundle migration
- * - OS process/service helpers (macOS osascript graceful quit, Linux SIGTERM +
+ * - OS process/service helpers (macOS osascript graceful quit, Linux SIGINT +
  *   gateway stop + systemd unit refresh, bundled Python bundle_migration runner)
  */
 import fs from 'node:fs'
@@ -41,7 +41,7 @@ import {
   type LinuxAppImageGuardDeps,
   type LinuxAppImageGuardResult,
   readChromiumSingletonLockPid,
-  readLinuxProcessAppImage
+  readLinuxProcessInstallStamp
 } from './linux-appimage-guard'
 import {
   classifyMacBundleLocation,
@@ -70,7 +70,7 @@ import {
   type SourceMigrationExecutionResult,
   type SourceMigrationGuardResult
 } from './source-migration-guard'
-import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guard'
+import { bundleStampVersion, isStableBundledDesktop, isStableBundledStamp } from './stable-bundle-guard'
 import {
   checkBundledPayloadStateCompat,
   checkPayloadStateCompat,
@@ -104,7 +104,7 @@ export interface SecondaryBundleHandoffCheck {
   exists?: (file: string) => boolean
   readBundleVersion?: (bundlePath: string) => string | null
   readLockPid?: (userDataDir: string) => number | null
-  readProcessAppImage?: (pid: number) => string | null
+  readProcessInstallStamp?: (pid: number) => Readonly<InstallStamp> | null
 }
 
 export interface ProvisionBundledCliLinksOptions {
@@ -200,9 +200,7 @@ function shouldHandoffMacSecondary(check: SecondaryBundleHandoffCheck): boolean 
 }
 
 function shouldHandoffLinuxSecondary(check: SecondaryBundleHandoffCheck, env: NodeJS.ProcessEnv): boolean {
-  const runningAppImage = ownAppImage(check.execPath, env)
-
-  if (!runningAppImage) {
+  if (!ownAppImage(check.execPath, env)) {
     return false
   }
 
@@ -212,14 +210,17 @@ function shouldHandoffLinuxSecondary(check: SecondaryBundleHandoffCheck, env: No
     return false
   }
 
-  const ownerAppImage = (check.readProcessAppImage ?? readLinuxProcessAppImage)(lockPid)
+  // A Desktop built from source holds the same lock; it has no AppImage to update.
+  const owner = (check.readProcessInstallStamp ?? readLinuxProcessInstallStamp)(lockPid)
 
-  return Boolean(ownerAppImage && path.resolve(ownerAppImage) !== path.resolve(runningAppImage))
+  const ownerBuild = isStableBundledStamp(owner) ? payloadCopyKey(owner) : null
+
+  return ownerBuild !== null && ownerBuild !== payloadCopyKey(check.installStamp)
 }
 
 /**
  * Check Stable bundle eligibility before requesting the lock on macOS (different installed
- * version) or after losing it on Linux (different AppImage from the lock owner).
+ * version) or after losing it on Linux (different build from the lock owner's).
  */
 export function shouldAttemptSecondaryBundleHandoff(check: SecondaryBundleHandoffCheck): boolean {
   const env = check.env ?? process.env

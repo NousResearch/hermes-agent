@@ -13,6 +13,7 @@ from agent.usage_pricing import (
     format_duration_compact as _format_duration,
     has_known_pricing as _has_known_pricing,
 )
+from persistence.conversation.usage import TokenCounts
 from persistence_assembly import open_persistence, open_persistence_reader, profile_scope, store_location
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session, seed_usage
@@ -267,6 +268,18 @@ class TestInsightsPopulated:
         assert sum(m["cost"] for m in report["models"]) == pytest.approx(3.75)
         assert report["overview"]["estimated_cost"] == pytest.approx(3.75)
         assert report["overview"]["actual_cost"] == pytest.approx(3.0)
+
+    def test_many_short_auxiliary_calls_are_not_priced_as_one_long_prompt(self, db):
+        """Auxiliary rows store no cost status, so the report re-prices their sum; a context tier is per call."""
+        seed_session(db, session_id="aux", source="cli", model="main-model")
+        for _ in range(10):  # each below gemini-2.5-pro's 200k tier, their sum far above it
+            db.usage.record_auxiliary_usage(
+                "aux", "compression", model="gemini-2.5-pro", billing_provider="google",
+                tokens=TokenCounts(input_tokens=100_000), estimated_cost_usd=0.125)
+
+        report = InsightsEngine(db, persistence=db).generate(days=30)
+
+        assert {m["model"]: m["cost"] for m in report["models"]}["gemini-2.5-pro"] == pytest.approx(1.25)
 
     def test_tool_usage_sums_disjoint_sessions_without_double_counting_pairs(self, db):
         """One session records a call as tool_name only, another as tool_calls only: both count.

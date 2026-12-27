@@ -40,7 +40,14 @@ def test_astra_whole_request_price_tier_includes_cache_writes():
 
 _MODELS_DEV_REGISTRY = {
     "openai": {"models": {"gpt-5-nano": {"cost": {"input": 0.05, "output": 0.4, "cache_read": 0.005}}}},
-    "xai": {"models": {"grok-4.3": {"cost": {"input": 1.25, "output": 2.5, "cache_read": 0.2}}}},
+    "xai": {"models": {
+        "grok-4.3": {"cost": {"input": 1.25, "output": 2.5, "cache_read": 0.2}},
+        "grok-4.7": {"cost": {"input": 2, "output": 6, "cache_read": 0.5,
+                              "tiers": [{"input": 4, "output": 12, "cache_read": 1, "tier": {"type": "context", "size": 200_000}}]}},
+    }},
+    "anthropic": {"models": {"claude-tiered": {"cost": {
+        "input": 2, "output": 6, "cache_read": 0.5,
+        "tiers": [{"input": 4, "output": 12, "cache_read": 1, "tier": {"type": "context", "size": 200_000}}]}}}},
 }
 _USAGE = CanonicalUsage(input_tokens=1_000_000, output_tokens=1_000_000, cache_read_tokens=1_000_000)
 
@@ -70,6 +77,19 @@ def test_direct_first_party_route_prices_models_missing_from_snapshot(models_dev
     cost = estimate_usage_cost(model, _USAGE, provider=provider, base_url=base_url)
 
     assert (cost.status, cost.amount_usd) == expected
+
+
+@pytest.mark.parametrize(("provider", "model", "prompt_tokens", "expected"), [
+    # xAI bills the higher card from 200,000 prompt tokens; models.dev's own meaning is "above N".
+    ("xai", "grok-4.7", 199_999, Decimal("0.384998")),
+    ("xai", "grok-4.7", 200_000, Decimal("0.77")),  # 150K*4 + 50K*1 + 10K*12 per 1M
+    ("anthropic", "claude-tiered", 200_000, Decimal("0.385")),
+    ("anthropic", "claude-tiered", 200_001, Decimal("0.770004")),
+])
+def test_models_dev_context_tier_reprices_whole_request(models_dev_registry, provider, model, prompt_tokens, expected):
+    usage = CanonicalUsage(input_tokens=prompt_tokens - 50_000, cache_read_tokens=50_000, output_tokens=10_000)
+
+    assert estimate_usage_cost(model, usage, provider=provider).amount_usd == expected
 
 
 def test_normalize_usage_reads_deepseek_native_cache_hit_tokens():
@@ -226,9 +246,10 @@ def test_openrouter_metadata_uses_highest_applicable_prompt_tier(monkeypatch):
 
     assert estimate(4_000, 3_000, 3_000) == Decimal("0.0261")
     assert estimate(20_000, 10_000, 10_000) == Decimal("0.0757")
-    # The 128k row omits completion and cache-write, so those components
-    # inherit the 32k rates while input and cache-read use the highest tier.
-    assert estimate(100_000, 50_000, 50_000) == Decimal("0.3720")
+    # ``min_prompt_tokens`` is exclusive: exactly 32k still bills at the base rates.
+    assert estimate(12_000, 10_000, 10_000) == Decimal("0.061")
+    # Only the highest crossed row applies; the completion and cache-write rates it omits stay at base.
+    assert estimate(100_000, 50_000, 50_000) == Decimal("0.345")
 
 
 

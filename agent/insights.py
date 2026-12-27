@@ -29,17 +29,18 @@ def _fmt_est_cost(est_cost: float) -> str:
 
 
 def _estimate_cost(session_or_model: dict[str, Any] | str, input_tokens: int = 0, output_tokens: int = 0, *, cache_read_tokens: int = 0,
-                   cache_write_tokens: int = 0, provider: Optional[str] = None, base_url: Optional[str] = None) -> tuple[float, str]:
+                   cache_write_tokens: int = 0, api_call_count: int = 1, provider: Optional[str] = None,
+                   base_url: Optional[str] = None) -> tuple[float, str]:
     """Estimate the USD cost for a session row or a model/token tuple."""
     if isinstance(session_or_model, dict):
         s = session_or_model
         model = s.get("model") or ""
         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens = (int(s.get(k) or 0) for k in _TOKEN_KEYS)
-        usage = CanonicalUsage(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+        api_call_count = int(s.get("api_call_count") or 1)
         provider, base_url = s.get("billing_provider"), s.get("billing_base_url")
     else:
         model = session_or_model or ""
-        usage = CanonicalUsage(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+    usage = CanonicalUsage(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, request_count=api_call_count or 1)
     result = estimate_usage_cost(model, usage, provider=provider, base_url=base_url)
     return float(result.amount_usd or 0.0), result.status
 
@@ -269,7 +270,8 @@ class InsightsEngine:
             d["api_calls"] += counts["api_call_count"]
             if stored_cost is None:
                 estimate, status = _estimate_cost(model, counts["input_tokens"], counts["output_tokens"], cache_read_tokens=counts["cache_read_tokens"],
-                                                  cache_write_tokens=counts["cache_write_tokens"], provider=provider or None, base_url=base_url)
+                                                  cache_write_tokens=counts["cache_write_tokens"], api_call_count=counts["api_call_count"],
+                                                  provider=provider or None, base_url=base_url)
             else:
                 estimate, status = float(stored_cost or 0.0), cost_status or "unknown"
             d["cost"] += estimate

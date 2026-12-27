@@ -120,11 +120,13 @@ class BillingRoute:
 
 @dataclass(frozen=True)
 class PricingTier:
-    min_prompt_tokens: int
+    """Whole-request rates for a prompt of MORE than ``threshold_tokens``; a rate left None keeps the base one."""
+    threshold_tokens: int
     input_cost_per_million: Optional[Decimal] = None
     output_cost_per_million: Optional[Decimal] = None
     cache_read_cost_per_million: Optional[Decimal] = None
     cache_write_cost_per_million: Optional[Decimal] = None
+    cache_write_1h_cost_per_million: Optional[Decimal] = None
 
 
 @dataclass(frozen=True)
@@ -149,8 +151,7 @@ class PricingEntry:
     output_cost_per_million_above: Optional[Decimal] = None
     cache_read_cost_per_million_above: Optional[Decimal] = None
     cache_write_cost_per_million_above: Optional[Decimal] = None
-    # Provider metadata can publish multiple whole-request tiers. Rows are
-    # ordered by threshold so missing rates inherit from the previous tier.
+    # Tiers a live catalog publishes, any number of them: the highest one the prompt crosses applies.
     pricing_tiers: tuple[PricingTier, ...] = ()
 
 
@@ -647,17 +648,23 @@ def _pricing_entry_from_metadata(
     if "request" in rejected or (prompt is None and completion is None and request is None):
         return None
 
+    # https://openrouter.ai/docs/client-sdks/python/components/pricingoverride: ``min_prompt_tokens`` is
+    # exclusive. A row that also depends on the time of day or a unit position is not a context tier.
     tiers: list[PricingTier] = []
-    for override in pricing.get("overrides") or ():
+    overrides = pricing.get("overrides")
+    for override in overrides if isinstance(overrides, (list, tuple)) else ():
         threshold = override.get("min_prompt_tokens") if isinstance(override, Mapping) else None
         if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or threshold < 0:
             continue
+        if any(key.startswith("utc_") or key == "min_unit_index" for key in override):
+            continue
         tiers.append(PricingTier(
-            min_prompt_tokens=int(threshold),
+            threshold_tokens=int(threshold),
             input_cost_per_million=per_million(override, "prompt"),
             output_cost_per_million=per_million(override, "completion"),
             cache_read_cost_per_million=per_million(override, "cache_read", "cached_prompt", "input_cache_read"),
             cache_write_cost_per_million=per_million(override, "cache_write", "cache_creation", "input_cache_write"),
+            cache_write_1h_cost_per_million=per_million(override, "cache_write_1h", "input_cache_write_1h"),
         ))
     return PricingEntry(
         input_cost_per_million=prompt, output_cost_per_million=completion,
@@ -666,7 +673,7 @@ def _pricing_entry_from_metadata(
         cache_write_1h_cost_per_million=per_million(pricing, "cache_write_1h", "input_cache_write_1h"),
         request_cost=request, source="provider_models_api", source_url=source_url,
         pricing_version=pricing_version, fetched_at=_UTC_NOW(),
-        pricing_tiers=tuple(sorted(tiers, key=lambda tier: tier.min_prompt_tokens)),
+        pricing_tiers=tuple(tiers),
     )
 
 
@@ -692,6 +699,15 @@ def _models_dev_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
         cache_write_cost_per_million=_to_decimal(model_info.cost_cache_write),
         source="provider_models_api", source_url="https://models.dev", pricing_version="models.dev",
         fetched_at=_UTC_NOW(),
+        # models.dev publishes "above N". xAI bills its long-context rates from N itself
+        # (">= 200k prompt tokens", https://docs.grok.com/developers/pricing.md).
+        pricing_tiers=tuple(PricingTier(
+            threshold_tokens=tier["above"] - (route.provider == "xai"),
+            input_cost_per_million=_to_decimal(tier.get("input")),
+            output_cost_per_million=_to_decimal(tier.get("output")),
+            cache_read_cost_per_million=_to_decimal(tier.get("cache_read")),
+            cache_write_cost_per_million=_to_decimal(tier.get("cache_write")),
+        ) for tier in model_info.cost_context_tiers),
     )
 
 
@@ -903,14 +919,16 @@ def _unknown_cost(source: CostSource, *notes: str) -> CostResult:
 
 def _usage_charges(usage: CanonicalUsage, entry: PricingEntry) -> tuple[dict[str, Decimal], Optional[tuple[str, ...]]]:
     """``(dollars per kind of token used, None)``, or the notes of the first used kind *entry* has no rate for."""
-    for tier in entry.pricing_tiers:
-        if usage.prompt_tokens < tier.min_prompt_tokens:
-            break
+    # A tier is decided per request: a stored row that sums N calls is judged by its mean prompt.
+    prompt_tokens = usage.prompt_tokens / max(1, usage.request_count)
+    crossed = [tier for tier in entry.pricing_tiers if prompt_tokens > tier.threshold_tokens]
+    if crossed:
+        tier = max(crossed, key=lambda t: t.threshold_tokens)
         entry = replace(entry, **{f.name: rate for f in fields(PricingTier)
-                                  if f.name != "min_prompt_tokens" and (rate := getattr(tier, f.name)) is not None})
+                                  if f.name != "threshold_tokens" and (rate := getattr(tier, f.name)) is not None})
     # Whole-request context tier (e.g. Gemini Pro >200k prompts): above the
     # threshold the *_above rates apply to the entire request; None falls back.
-    above = entry.tier_threshold_tokens is not None and usage.prompt_tokens > entry.tier_threshold_tokens
+    above = entry.tier_threshold_tokens is not None and prompt_tokens > entry.tier_threshold_tokens
     charges: dict[str, Decimal] = {}
     for kind, tokens, rate, rate_above, note in (
         ("input", usage.input_tokens, entry.input_cost_per_million, entry.input_cost_per_million_above, ()),

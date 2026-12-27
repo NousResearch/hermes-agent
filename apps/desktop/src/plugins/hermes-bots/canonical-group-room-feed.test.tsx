@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -63,6 +63,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
 })
 
 import { roomLogPageAfter } from './canonical-group-log'
+import { $groupOverviews, CanonicalGroupOverview } from './canonical-group-overview'
 import { CanonicalGroupWorkspace } from './canonical-group-workspace'
 
 const binding = { connectionId: 'local', profile: 'team', roomId: 'feed', roomName: 'Room' }
@@ -98,7 +99,7 @@ beforeEach(() => { Object.defineProperty(window, 'hermesDesktop', { configurable
 const sdkHost = async () => (await import('@hermes/plugin-sdk')).host as { retainProfile?: unknown }
 const defaultRetain = sdkHost().then(host => host.retainProfile)
 afterEach(async () => {
-  cleanup(); request.mockReset(); listeners.clear(); localStorage.clear(); vi.useRealTimers()
+  cleanup(); vi.restoreAllMocks(); request.mockReset(); listeners.clear(); localStorage.clear(); vi.useRealTimers()
   Object.assign(await sdkHost(), { retainProfile: await defaultRetain })
 })
 
@@ -263,6 +264,109 @@ it('shows a message that arrives while the older part of a long room is still lo
   expect(screen.getByText('just sent')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
   expect(await screen.findByText('first words')).toBeTruthy()
+})
+
+/** Lays the transcript out like a browser without scroll anchoring: every row 80 px high, a pause with buttons 110. */
+function layOut(container: HTMLElement, clientHeight = 400) {
+  const scroller = container.querySelector<HTMLElement>('[data-room-transcript]')!
+  const column = scroller.firstElementChild!
+  const rows = () => [...column.children].flatMap(row => row.hasAttribute('data-room-earlier') ? [...row.children] : [row])
+  const size = (row: Element) => row.querySelector('[data-testid="room-continue"]') ? 110 : 80
+  const height = () => rows().reduce((sum, row) => sum + size(row), 0)
+  let top = 0
+  Object.defineProperties(scroller, {
+    clientHeight: { configurable: true, get: () => clientHeight },
+    scrollHeight: { configurable: true, get: () => Math.max(height(), clientHeight) },
+    scrollTop: { configurable: true, get: () => top, set: (value: number) => { top = Math.max(0, Math.min(value, height() - clientHeight)) } }
+  })
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const all = rows()
+    const at = all.findIndex(row => row.contains(this))
+    const y = at < 0 ? 0 : all.slice(0, at).reduce((sum, row) => sum + size(row), 0) - top
+
+    return { top: y, bottom: y + (at < 0 ? clientHeight : size(all[at])) } as DOMRect
+  })
+  const scrollTo = (value: number) => { scroller.scrollTop = value; fireEvent.scroll(scroller) }
+
+  return { scroller, scrollTo, places: () => new Map(rows().map(row => [row.textContent, row.getBoundingClientRect().top])) }
+}
+
+/** A busy room: a 1,200-event log whose newest events hold `shown` rows, a waiting pause before them and one in them. */
+function busyRoom(shown: number) {
+  const pause = (seq: number, discussion: number) => ({ ...message(seq, ''), kind: 'room.activity', event_id: `e${seq}`,
+    payload: { status: 'bounded', reason_code: 'max_rounds', discussion_event_id: `e${discussion}`, thread_id: `T${discussion}` } })
+
+  return Array.from({ length: 1200 }, (_, i) => {
+    const seq = i + 1
+
+    if (seq === 400) {return pause(seq, 100)}
+
+    if (seq === 1150) {return pause(seq, 300)}
+    const said = seq <= 900 ? seq % 20 === 0 : seq > 1200 - shown
+
+    return { ...message(seq, said ? `m${seq}` : ''), event_id: `e${seq}`, kind: said ? 'message.user' : 'turn.started', payload: { text: said ? `m${seq}` : '', thread_id: `T${seq}` } }
+  })
+}
+
+it.each([[8, 0], [25, 0], [28, 0], [25, 700], [40, 0]])('changes nothing on screen when the older part joins a tail of %i rows read at %i px', async (shown, at) => {
+  const log = busyRoom(shown) as ReturnType<typeof message>[]
+  const release = serveLongRoom(log)
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m1200')
+  const { places, scrollTo, scroller } = layOut(view.container)
+  scrollTo(at)
+
+  // The agents go on writing while the reader is up the log and the older part is on its way.
+  log.push(...Array.from({ length: 15 }, (_, i) => ({ ...message(1201 + i), event_id: `e${1201 + i}` }) as never))
+  emit('groups.changed')
+  await screen.findByText('m1215')
+  const before = places()
+
+  await act(async () => { release() })
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Show earlier messages' }) as HTMLButtonElement).disabled).toBe(false))
+  expect([...places()]).toEqual([...before])
+  expect(screen.queryByTestId('room-continue')).toBeNull()
+
+  // At the bottom it counts: the pauses that still wait are in reach, and the reader stays at the bottom.
+  scrollTo(scroller.scrollHeight)
+  expect(screen.getAllByTestId('room-continue')).toHaveLength(2)
+  expect(screen.getByText('m1201')).toBeTruthy()
+})
+
+it('keeps the messages in place when the reader asks for older ones, though a notice between them grows', async () => {
+  const release = serveLongRoom(busyRoom(25) as ReturnType<typeof message>[])
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m1200')
+  const { places, scrollTo } = layOut(view.container)
+  scrollTo(0)
+  await act(async () => { release() })
+  const button = screen.getByRole('button', { name: 'Show earlier messages' }) as HTMLButtonElement
+  await waitFor(() => expect(button.disabled).toBe(false))
+  const messages = () => [...places()].filter(([text]) => /m1(1[89]|200)/.test(text ?? ''))
+  const before = messages()
+  expect(before.length).toBeGreaterThan(10)
+  fireEvent.click(button)
+  expect(screen.getAllByTestId('room-continue')).toHaveLength(2)
+  expect(messages()).toEqual(before)
+})
+
+it('keeps the group details open to use while the older part loads, and marks what still needs it', async () => {
+  const release = serveLongRoom(longRoom(1200))
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('newest words')
+  const group = () => Object.values($groupOverviews.get())[0]
+  expect(group()?.room.name).toBe('Room')
+  const { container: panelView, rerender } = render(<CanonicalGroupOverview group={group()} />)
+  const panel = within(panelView.querySelector<HTMLElement>('[data-overview-kind="group"]')!)
+  expect(panel.getByText('Ops')).toBeTruthy()
+  expect(panel.getByRole('status').textContent).toBe('Loading…')
+  expect(panel.queryByText('Ready')).toBeNull()
+
+  await act(async () => { release() })
+  await waitFor(() => expect(group().events).toHaveLength(1200))
+  rerender(<CanonicalGroupOverview group={group()} />)
+  expect(panel.queryByRole('status')).toBeNull()
+  expect(panel.getByText('Failed')).toBeTruthy()
 })
 
 it('applies a page only from cursor+1, skipping events the view already holds', () => {

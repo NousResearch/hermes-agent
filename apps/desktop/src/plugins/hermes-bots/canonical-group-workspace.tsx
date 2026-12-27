@@ -10,7 +10,7 @@ import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { markRoomLead } from './canonical-group-lead'
-import { type AppliedLog, isWholeLog, type ReadLogPage, readNewEvents, useLogBackfill } from './canonical-group-log'
+import { type AppliedLog, type ReadLogPage, readNewEvents, useLogBackfill } from './canonical-group-log'
 import { useCanonicalGroupMemberEditor } from './canonical-group-member-editor'
 import { publishGroupOverview, unpublishGroupOverview } from './canonical-group-overview'
 import { peerRenewalBeforeSend, usePeerRenewal } from './canonical-group-peer-join'
@@ -161,8 +161,7 @@ function useGroupOverviewBridge({
   }
 
   useEffect(() => {
-    // Its statuses and file list need the whole log.
-    if (!visible || !state?.room || !isWholeLog(events)) {
+    if (!visible || !state?.room) {
       unpublishGroupOverview(roomKey)
 
       return

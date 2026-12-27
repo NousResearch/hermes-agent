@@ -182,6 +182,11 @@ describe.skipIf(process.platform !== 'linux')('the first launch after an in-app 
     const { image, launch } = updatedLaunch('Hermes-previous.AppImage')
     const apps = path.dirname(image)
     fs.writeFileSync(path.join(apps, 'Hermes.AppImage'), 'the image that never opened')
+    const { ino, size, mtimeMs } = fs.lstatSync(path.join(apps, 'Hermes.AppImage'))
+    fs.writeFileSync(
+      path.join(apps, '..', 'user-data', 'previous-appimage.json'),
+      JSON.stringify({ connected: { [`${ino}:${size}:${mtimeMs}`]: false } })
+    )
 
     const result = await launch()
 

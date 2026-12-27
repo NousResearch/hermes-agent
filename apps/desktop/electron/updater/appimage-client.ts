@@ -15,7 +15,7 @@ import { stageDownloadedPayload } from '../appimage-payload-stage'
 import { INSTALL_STAMP } from '../install-stamp'
 import { LAUNCHER_READY_FD_ENV } from '../linux-launcher-ready'
 import { restoreLaunchTmpdir } from '../linux-sandbox-relaunch'
-import { linkOrCopyAppImage } from '../previous-appimage'
+import { copyAppImageStatus, linkOrCopyAppImage } from '../previous-appimage'
 import {
   APPIMAGE_IN_APP_UPDATE_ENV,
   APPIMAGE_ROLLBACK_BACKUP_ENV,
@@ -307,6 +307,7 @@ export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater 
     try {
       if (destination === current) {
         state.currentBackedUp = linkOrCopyAppImage(current, state.backup)
+        copyAppImageStatus(this.app.userDataPath, current, state.backup)
       }
 
       moveIntoPlace(download, destination, () => {

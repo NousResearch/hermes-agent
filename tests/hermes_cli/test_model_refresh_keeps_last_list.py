@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_cli import model_catalog, models
+from hermes_cli import model_catalog, models, models_local
 from hermes_cli.model_switch_providers import list_authenticated_providers
 from hermes_cli.models_catalog_static import CuratedFallbackModels
 from providers import get_provider_profile
@@ -116,7 +116,6 @@ def test_a_recovered_endpoint_is_asked_again(endpoints):
     lab.up = False
     _open(lab.entry(), refresh=True)
     lab.up, lab.models = True, ["lab-3"]
-    models._probe_neg_cache.clear()
 
     assert "lab-3" in _open(lab.entry(), refresh=True)["Lab"]
     asked = lab.requests
@@ -235,7 +234,7 @@ def test_a_failed_background_check_also_waits_before_the_next(monkeypatch):
 def test_a_late_failure_does_not_touch_a_list_answered_meanwhile():
     answered = models._cache_entry("fp", ["new"])
     models._save_provider_models_cache({"anthropic": answered})
-    models.defer_recheck("anthropic")
+    models.defer_recheck("anthropic", {**answered, "recheck": "earlier"})
     assert models._load_provider_models_cache()["anthropic"] == answered
 
 
@@ -321,3 +320,106 @@ def test_openrouter_goes_live_and_keeps_its_saved_list_when_offline(monkeypatch,
         clock.advance(61)
         models.model_ids()
         assert len(calls) == 2
+
+
+def test_a_refresh_forgets_a_recent_timeout(endpoints, monkeypatch):
+    lab, _ = endpoints
+    _ask(lab, refresh=True)
+    real = models._get_json
+    monkeypatch.setattr(models, "_get_json", lambda *a, **k: (_ for _ in ()).throw(TimeoutError()))
+    _ask(lab, refresh=True)
+    assert models._probe_neg_cache
+    monkeypatch.setattr(models, "_get_json", real)
+    lab.models = ["lab-3"]
+
+    assert _ask(lab, refresh=True) == ["lab-3"]
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_a_check_from_before_the_refresh_cannot_make_it_wait(monkeypatch, background):
+    """The older check times out after the refresh: the refreshed list is still due an answer right away."""
+    monkeypatch.setattr(models, "_credential_fingerprint", lambda provider: "fp")
+    models._save_provider_models_cache({"anthropic": models._cache_entry("fp", ["old"])})
+    models.clear_provider_models_cache()
+
+    def fails_after_a_refresh(provider, **kwargs):
+        models.clear_provider_models_cache()
+        return []
+
+    monkeypatch.setattr(models, "provider_model_ids", fails_after_a_refresh)
+    assert models.cached_provider_model_ids("anthropic", non_blocking=background) == ["old"]
+    for thread in threading.enumerate():
+        if thread.name == "model-cache-swr-anthropic":
+            thread.join(timeout=30)
+    monkeypatch.setattr(models, "provider_model_ids", lambda provider, **k: ["new"])
+    assert models.cached_provider_model_ids("anthropic") == ["new"]
+
+
+def test_an_endpoint_timing_out_across_a_refresh_is_asked_again(endpoints, monkeypatch):
+    lab, _ = endpoints
+    _ask(lab, refresh=True)
+    real = models._get_json
+
+    def times_out_after_a_refresh(*args, **kwargs):
+        models.clear_provider_models_cache()
+        raise TimeoutError
+
+    monkeypatch.setattr(models, "_get_json", times_out_after_a_refresh)
+    assert _ask(lab, refresh=True) == ["lab-1", "lab-2"]
+    monkeypatch.setattr(models, "_get_json", real)
+    lab.models = ["lab-3"]
+    assert _ask(lab) == ["lab-3"]
+
+
+def test_openrouter_check_from_before_the_refresh_cannot_make_it_wait(monkeypatch):
+    monkeypatch.setattr(model_catalog, "manifest_written_at", lambda: 1.0)
+    monkeypatch.setattr(model_catalog, "get_curated_openrouter_models", lambda: [("vendor/new", "")])
+    models._write_openrouter_catalog_disk([("vendor/saved", "")], 1.0)
+    models.clear_provider_models_cache()
+    monkeypatch.setattr(models, "_fetch_live_catalog_index", lambda *a: models.clear_provider_models_cache())
+    assert models.model_ids() == ["vendor/saved"]
+
+    item = {"id": "vendor/new", "supported_parameters": ["tools"]}
+    monkeypatch.setattr(models, "_fetch_live_catalog_index", lambda *a: ([item], {"vendor/new": item}))
+    assert models.model_ids() == ["vendor/new"]
+
+
+def test_ollama_probe_from_before_the_refresh_is_not_remembered(monkeypatch):
+    def fails(req, **kwargs):
+        models.clear_provider_models_cache()
+        raise OSError("offline")
+
+    models_local.forget_ollama_probes()
+    monkeypatch.setattr(models, "_urlopen_model_catalog_request", fails)
+    assert models_local.probe_ollama_local_models("http://127.0.0.1:9") is None
+    assert not models_local._OLLAMA_LOCAL_PROBE_FAILURE_CACHE
+
+
+@pytest.mark.parametrize("provider, base_url, relay, has_listing", [
+    ("minimax", "", "", False),
+    ("minimax", "https://api.minimax.io/v1", "", True),
+    ("minimax-cn", "", "", False),
+    ("minimax-cn", "https://api.minimaxi.com/v1", "", False),
+    ("minimax-cn", "", "https://api.minimaxi.com/v1", False),
+    ("minimax-cn", "", "https://relay.invalid/v1", True),
+    ("tencent-tokenhub", "", "", False),
+    ("tencent-tokenhub", "", "https://relay.invalid/v1", True),
+    ("deepseek", "", "", True),
+])
+def test_a_refresh_brings_new_built_in_models_where_there_is_no_live_list(
+        monkeypatch, provider, base_url, relay, has_listing):
+    """Only an endpoint that lists its models and didn't answer keeps the older saved list."""
+    monkeypatch.setattr(models, "_credential_fingerprint", lambda provider: "fp")
+    monkeypatch.setattr(models, "_api_key_credentials", lambda provider: ("key", base_url))
+    monkeypatch.setattr(models, "_configured_relay_base_url", lambda *a, **k: relay)
+    monkeypatch.setattr("agent.models_dev.list_agentic_models", lambda provider: [])
+    profile = get_provider_profile(provider)
+    monkeypatch.setattr(type(profile), "fetch_models", lambda self, **k: None)
+    monkeypatch.setattr(models, "static_catalog", lambda provider: ["built-in", "new"])
+    models._save_provider_models_cache({provider: models._cache_entry("fp", ["built-in"])})
+    models.clear_provider_models_cache()
+
+    expected = ["built-in"] if has_listing else ["built-in", "new"]
+    for _ in range(2):  # the refresh, then reopening the picker
+        assert models.cached_provider_model_ids(provider) == expected
+    assert bool(models._load_provider_models_cache()[provider].get("recheck")) is has_listing

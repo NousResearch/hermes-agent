@@ -20,6 +20,13 @@ def _is_minimax_global_openai_base_url(base_url: str | None) -> bool:
 class MiniMaxProfile(ProviderProfile):
     """MiniMax — M3 OpenAI-compatible reasoning controls."""
 
+    def lists_models_at(self, base_url: str) -> bool:
+        """Neither ``/anthropic`` route lists models. The China host's ``/v1`` counts as one that
+        doesn't either, as in ``hermes doctor``."""
+        parsed = urlparse(base_url.strip())
+        host = (parsed.hostname or "").lower()
+        return host != "api.minimaxi.com" and not (host == "api.minimax.io" and parsed.path.startswith("/anthropic"))
+
     def build_api_kwargs_extras(
         self, *, reasoning_config: dict | None = None, model: str | None = None,
         base_url: str | None = None, **context: Any,

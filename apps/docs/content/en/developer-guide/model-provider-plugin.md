@@ -296,6 +296,7 @@ meaning says otherwise.
 | `supports_streaming` | `None` keeps transport defaults, `True` opts a process client into streaming, `False` disables it | `None` |
 | `supports_health_check` | `False`: `hermes doctor` skips the `/models` probe | `True` |
 | `supports_model_listing` | `False`: `fetch_models()` returns `None` without a network call | `True` |
+| `lists_models_at(base_url)` | Method: return `False` for a route with no model list, so the built-in list is the real catalog there | `supports_model_listing` |
 | `auth_handler` | Provider-owned `hermes auth add\|status\|logout\|refresh <name>`; truthy return = handled | `None` |
 | `refresh_credential` | Rotates a pooled OAuth row and returns the rotated fields | `None` |
 | `recheck_signed_out` | For an `external_process` provider whose pooled rows name logins the CLI keeps: whether a signed-out row is signed in again. Asked before Hermes refuses a pool whose every login is out, at most once per row every 5 minutes; `True` puts the row back in rotation, `False` or an exception leaves it out. A lookup on the gateway's event loop does not wait: it refuses, and the check runs in a background thread for the next one. Give the check its own time limit | `None` |

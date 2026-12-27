@@ -110,7 +110,7 @@ class TestStoreCacheEntry:
         if cleared:
             assert cleared not in cache
         else:
-            assert {name: row.get("recheck") for name, row in cache.items()} == {"openrouter": True, "anthropic": True}
+            assert {name: bool(row.get("recheck")) for name, row in cache.items()} == {"openrouter": True, "anthropic": True}
 
 # ---------------------------------------------------------------------------
 # Parallel prefetch (hermes_cli/model_switch.py)

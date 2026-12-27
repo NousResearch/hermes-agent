@@ -8,6 +8,7 @@ puts back the snapshot it loaded before its fetch, dropping rows written meanwhi
 import logging
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Optional, TypeGuard
@@ -110,12 +111,18 @@ def saved_catalog_lists(provider: str, model: str, api_key: str, base_url: Optio
     return login and entry.get("fp") == _m._credential_fingerprint(provider)
 
 
+def new_recheck() -> dict:
+    """The flag an explicit refresh puts on a saved list. Unique, so a check that started before the
+    refresh can't pass its failure off as the answer to it."""
+    return {"recheck": uuid.uuid4().hex, "retry_at": None}
+
+
 def rows_to_recheck(cache: dict) -> dict:
     """The rows an explicit refresh keeps: real catalogs, flagged so the next read that may use the
     network asks the provider first. A successful answer replaces the row; if the provider can't be
     reached, its last good list is still there to serve."""
     return {
-        key: {**row, "recheck": True, "retry_at": None} for key, row in cache.items()
+        key: {**row, **new_recheck()} for key, row in cache.items()
         if isinstance(row, dict) and isinstance(row.get("models"), list) and row["models"] and not row.get("fallback")}
 
 
@@ -138,28 +145,36 @@ def recheck_deferred(row: dict, now: float) -> bool:
     return isinstance(retry_at, (int, float)) and now < retry_at <= now + _RECHECK_RETRY_SECONDS
 
 
-def defer_recheck(cache_key: str) -> None:
-    """Start the wait after a failed recheck. A row that is no longer flagged was answered meanwhile."""
+def _deferred(row: Any, asked: Any) -> Optional[dict]:
+    """*row* with the wait started, or ``None`` when it isn't waiting on the refresh that *asked*, the
+    row read before the failed check, belongs to: it was answered or refreshed again meanwhile."""
+    if not (isinstance(row, dict) and isinstance(asked, dict) and row.get("recheck")):
+        return None
+    if row["recheck"] != asked.get("recheck"):
+        return None
+    return {**row, "retry_at": time.time() + _RECHECK_RETRY_SECONDS}
+
+
+def defer_recheck(cache_key: str, asked: Any) -> None:
+    """Start the wait after a failed recheck. *asked* is the saved row as read before the check."""
     from hermes_cli import models
 
     def write() -> None:
         cache = models._load_provider_models_cache()
-        row = cache.get(cache_key)
-        if isinstance(row, dict) and row.get("recheck"):
-            cache[cache_key] = {**row, "retry_at": time.time() + _RECHECK_RETRY_SECONDS}
+        if row := _deferred(cache.get(cache_key), asked):
+            cache[cache_key] = row
             models._save_provider_models_cache(cache)
 
     write_under_cache_lock(models._provider_models_cache_path(), write)
 
 
-def defer_openrouter_recheck() -> None:
-    """:func:`defer_recheck` for OpenRouter's own saved list, flagged by having no manifest."""
+def defer_openrouter_recheck(asked: Any) -> None:
+    """:func:`defer_recheck` for OpenRouter's own saved list."""
     from hermes_cli import models
     path = models._openrouter_catalog_disk_path()
 
     def write() -> None:
-        saved = models._read_json_cache(path)
-        if saved and saved.get("manifest_at") is None:
-            models._write_json_cache(path, {**saved, "retry_at": time.time() + _RECHECK_RETRY_SECONDS})
+        if row := _deferred(models._read_json_cache(path), asked):
+            models._write_json_cache(path, row)
 
     write_under_cache_lock(path, write)

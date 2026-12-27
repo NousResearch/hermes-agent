@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from agent import relay_llm
-from tests.fakes.fake_llm_provider import FakeLLMServer, Text
+from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall
 from tests.fakes.providers.openai_responses import FakeResponsesServer, Message, Turn
 
 
@@ -87,3 +87,35 @@ def test_codex_responses_label_the_childs_calls_delegated(call_roles, db):
 
         assert _calls_of_one_turn(parent, call_roles) == {("stream", "primary")}
         assert _calls_of_one_turn(_child(parent), call_roles) == {("stream", "delegated")}
+
+
+def test_observer_can_attribute_the_childs_requests_and_tools(monkeypatch, db):
+    from agent.subagents.spawn import _run_single_child
+    from hermes_cli import plugins
+    from hermes_sdk.hooks import model, tool
+
+    manager = plugins.PluginManager()
+    monkeypatch.setattr(plugins, "_plugin_manager", manager)
+    monkeypatch.setattr(plugins, "_plugin_managers_by_home", {})
+    ctx = plugins.PluginContext(plugins.PluginManifest(name="observer", source="user"), manager)
+    events = []
+    for name in ("subagent_start", "post_api_request", "post_tool_call"):
+        ctx.register_hook(name, lambda _name=name, **kw: events.append((_name, kw)))
+
+    with FakeLLMServer([Text("ready"), ToolCall("todo"), Text("done")]) as server:
+        parent = _parent(server, db)
+        parent.run_conversation("hello")
+        child = _child(parent)
+        result = _run_single_child(0, "list the tasks", child, parent)
+        assert result["status"] == "completed"
+
+    (start,) = [kw for name, kw in events if name == "subagent_start"]
+    parent_call, first, last = [kw for name, kw in events if name == "post_api_request"]
+    (finished,) = [kw for name, kw in events if name == "post_tool_call"]
+    assert "subagent_id" not in parent_call and "parent_session_id" not in parent_call
+    assert {"subagent_id", "parent_session_id"}.isdisjoint(model.request.finished.snapshot(parent_call).present)
+    for target, call in ((model.request.finished, first), (tool.finished, finished), (model.request.finished, last)):
+        assert call["session_id"] == start["child_session_id"]
+        event = target.snapshot(call)
+        assert call["subagent_id"] == event.subagent_id == start["child_subagent_id"]
+        assert call["parent_session_id"] == event.parent_session_id == parent_call["session_id"]

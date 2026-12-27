@@ -16,6 +16,9 @@ _DELEGATED_CHILD_CONTEXT: ContextVar[bool] = ContextVar("hermes_delegated_child_
 # The delegation's own id, fixed at entry: compression rotates the child's session id mid-run, and
 # resources scoped to the delegation (execute_code kernels) must keep one owner across rotations.
 _DELEGATION_ID: ContextVar[str] = ContextVar("hermes_delegation_id", default="")
+# The public child id and its immediate parent session. Neither the batch id nor a kernel
+# owner can identify this child to a plugin following subagent_start.
+_CHILD_HOOK_IDS: ContextVar[tuple[str, str] | None] = ContextVar("hermes_child_hook_ids", default=None)
 # Any in-process execution that is NOT the dispatcher-owned worker (cron jobs). Kept separate
 # so delegate_task-specific behaviour (subprocess env scrubbing, its error strings) is unchanged.
 _NON_DISPATCHER_OWNED_CONTEXT: ContextVar[bool] = ContextVar("hermes_non_dispatcher_owned_context", default=False)
@@ -29,19 +32,26 @@ KANBAN_ENV_KEYS: tuple[str, ...] = (
 
 
 @contextmanager
-def delegated_child_context(session_id: str | None = None, *, delegation_id: str | None = None) -> Iterator[None]:
+def delegated_child_context(
+    session_id: str | None = None, *, delegation_id: str | None = None,
+    subagent_id: str | None = None, parent_session_id: str | None = None,
+) -> Iterator[None]:
     """Mark child execution and isolate its task-local session identity. Even a context
     entered without an id must restore the parent's session ContextVar (child
     construction calls ``set_current_session_id``). ``delegation_id`` (default *session_id*)
     names the delegation for :func:`current_delegation_id` and outlives session id rotations."""
     token = _DELEGATED_CHILD_CONTEXT.set(True)
     id_token = _DELEGATION_ID.set(delegation_id or session_id or "")
+    # Construction of a nested child must not inherit the outer child's attribution.
+    ids = (subagent_id, parent_session_id) if subagent_id and parent_session_id else None
+    hook_token = _CHILD_HOOK_IDS.set(ids)
     try:
         from gateway.session_context import scoped_current_session_id  # lazy: it calls is_delegated_child_context()
 
         with scoped_current_session_id(session_id):
             yield
     finally:
+        _CHILD_HOOK_IDS.reset(hook_token)
         _DELEGATION_ID.reset(id_token)
         _DELEGATED_CHILD_CONTEXT.reset(token)
 
@@ -54,6 +64,11 @@ def is_delegated_child_context() -> bool:
 def current_delegation_id() -> str:
     """The innermost delegation's id as entered (``""`` outside one), unchanged by compression."""
     return _DELEGATION_ID.get()
+
+
+def child_hook_ids() -> tuple[str, str] | None:
+    """The running delegate's (subagent_id, parent_session_id), if known."""
+    return _CHILD_HOOK_IDS.get()
 
 
 def enter_non_dispatcher_owned_context() -> Token[bool]:

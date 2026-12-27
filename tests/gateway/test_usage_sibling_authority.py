@@ -1,13 +1,10 @@
-"""``session.stats`` / ``session.account_usage`` for a session in another served profile.
+"""A session's own readouts for a chat in another served profile, asked for by ``session_id`` alone.
 
-The mobile client sends only ``session_id`` (``session.account_usage`` / ``session.stats`` declare no
-``profile`` param in the canonical contract), so the request reaches the launch authority and
-``authority.resolve`` raised ``not_found`` for every non-default profile's bot chat. A host-scoped
-connection now looks the owning profile up across the served authorities; a profile-bound connection
-keeps the old refusal.
+The Hermes Mobile iOS app names no profile on these calls, so they reached the launch authority, which answered
+``not_found`` for every non-default profile's chat. A host-scoped connection is answered by the profile that holds
+the session; a profile-bound one keeps the refusal.
 """
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +12,7 @@ from persistence_assembly import close_stores_under
 from tests.gateway.test_session_authorities_multiplex import _reserve_homes, _runner
 
 _SUBJECT = 'uid:desk'
+_READOUTS = ('session.stats', 'session.account_usage', 'session.context_breakdown', 'session.info')
 
 
 class _Transport:
@@ -37,7 +35,6 @@ async def _usage_calls(tmp_path, monkeypatch, scope):
     try:
         runner = _runner(root, homes)
         await initialize_gateway_runtime(runner)
-        runner._cached_agent_for = lambda *args, **kwargs: SimpleNamespace(provider='custom', model='fake-model')
         ids = {name: str(home.resolve()) for name, home in homes}
         store = runner.session_ticket_store
         ticket = store.mint(profile_id=ids['default'], subject=_SUBJECT, purpose='interactive', scope=scope)
@@ -63,7 +60,7 @@ async def _usage_calls(tmp_path, monkeypatch, scope):
         sid = created.session_id
         replies = {}
         with owner_scope(connection.authority):
-            for i, method in enumerate(('session.stats', 'session.account_usage'), start=1):
+            for i, method in enumerate(_READOUTS, start=1):
                 replies[method] = await connection.dispatch({'id': i, 'method': method,
                                                              'params': {'session_id': sid}})
         return replies

@@ -150,7 +150,8 @@ def test_an_unusable_command_stays_published_when_its_folder_takes_no_new_file(p
 
 @pytest.mark.parametrize("default_dacl_names_user", [False, True], ids=["uac", "uac-off"])
 @pytest.mark.parametrize("folder_grants", [
-    "user-by-inheritance", "user-on-the-folder-only", "installer-cannot-delete-new-files"])
+    "user-by-inheritance", "user-on-the-folder-only", "user-may-only-list-and-enter",
+    "installer-cannot-delete-new-files"])
 def test_a_folder_the_user_can_only_read_gets_a_command_they_can_run_but_not_change(
         publish, tmp_path, folder_grants, default_dacl_names_user):
     import win32security
@@ -163,13 +164,15 @@ def test_a_folder_the_user_can_only_read_gets_a_command_they_can_run_but_not_cha
     _protected_root(commands, {
         "user-by-inheritance": [(system, 0, full), (admins, 0, full), (users, inherit, read_execute)],
         "user-on-the-folder-only": [(system, inherit, full), (admins, inherit, full), (users, 0, read_execute)],
+        "user-may-only-list-and-enter": [(system, inherit, full), (admins, inherit, full), (users, 0, 0x001200A1)],
         "installer-cannot-delete-new-files": [(system, 0, full), (admins, 0, modify), (users, inherit, read_execute)],
     }[folder_grants])
     try:
         exe = publish(default_dacl_names_user=default_dacl_names_user)
         assert _access(exe) == ""
-        file_write_data = 0x2
+        file_write_data, delete = 0x2, 0x00010000
         assert standard_user_access([exe], file_write_data)[exe] != ""
+        assert standard_user_access([exe], delete)[exe] != ""
         first = exe.stat().st_ino
         assert publish().stat().st_ino == first  # usable: not republished every time
         assert [entry.name for entry in commands.iterdir()] == ["hermes.exe"]

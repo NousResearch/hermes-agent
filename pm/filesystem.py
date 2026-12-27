@@ -283,7 +283,8 @@ def inherit_parent_acl(path: Path, *, staging: bool = False) -> bool:
 
 def denies_standard_user(path: Path) -> bool:
     """Windows: whether *path*'s own access rules stop this user's non-elevated processes from reading
-    and running it. False off Windows and whenever the kernel cannot be asked."""
+    and running the file, or listing and entering the folder. False off Windows and whenever the
+    kernel cannot be asked."""
     if os.name != "nt":
         return False
     api = _AclApi()
@@ -292,8 +293,9 @@ def denies_standard_user(path: Path) -> bool:
         return False
     try:
         descriptor = api._descriptor(path)
-        granted = None if descriptor is None else api._check(descriptor, token, _FILE_READ_EXECUTE)
-        return granted is not None and granted & _FILE_READ_EXECUTE != _FILE_READ_EXECUTE
+        needed = _FOLDER_LIST_ENTER if path.is_dir() else _FILE_READ_EXECUTE
+        granted = None if descriptor is None else api._check(descriptor, token, needed)
+        return granted is not None and granted & needed != needed
     finally:
         api.kernel32.CloseHandle(token)
 
@@ -318,7 +320,7 @@ def let_user_run(path: Path, folder: Path) -> bool:
         mask = None if descriptor is None else api._check(descriptor, token, _MAXIMUM_ALLOWED)
     finally:
         api.kernel32.CloseHandle(token)
-    if user is None or mask is None or mask & _FILE_READ_EXECUTE != _FILE_READ_EXECUTE:
+    if user is None or mask is None or mask & _FOLDER_LIST_ENTER != _FOLDER_LIST_ENTER:
         return False
     return api.set_dacl(path, [_allow_ace(user, _FILE_READ_EXECUTE | mask & _DELETE)])
 
@@ -326,6 +328,7 @@ def let_user_run(path: Path, folder: Path) -> bool:
 _ACCESS_ALLOWED = 0
 _OBJECT_INHERIT, _CONTAINER_INHERIT = 0x01, 0x02
 _FILE_READ_EXECUTE = 0x001200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
+_FOLDER_LIST_ENTER = 0x00000021  # FILE_LIST_DIRECTORY | FILE_TRAVERSE
 _DELETE = 0x00010000
 _MAXIMUM_ALLOWED = 0x02000000
 _FILE_ADD_ENTRIES = 0x00000006  # FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY

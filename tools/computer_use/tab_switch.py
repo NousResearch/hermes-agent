@@ -162,8 +162,10 @@ def _reason(result: Any) -> str:
 def bound(session_id: str, task_id: str | None) -> dict[str, Any]:
     """The window this chat already controls (``pid``, ``window_id`` and, when known, ``app``), or an empty dict.
     Peek only: a chat that never used the desktop must not start a driver over the word "tab"."""
+    # health: allow PLC0415 -- the device binding reaches terminal_tool's POSIX-only chain; this module is imported on Windows too
+    from tools.user_device.binding import device_task_for
     with tool._backend_lock:
-        backend = tool._backends.get(tool._scoped_sid(session_id, tool._device_task(task_id)))
+        backend = tool._backends.get(tool._scoped_sid(session_id, device_task_for(task_id)))
     target = getattr(backend, "_last_target", None)
     if not target or not callable(getattr(backend, "read_ax", None)):
         return {}

@@ -235,3 +235,62 @@ def test_format_footer_served_model_is_opt_in_and_skips_same_model():
     assert format_runtime_footer(
         model="gpt-5.4", context_tokens=0, context_length=None, cwd="/x",
         served_model=None, fields=["served_model"]) == ""
+
+
+# ---------------------------------------------------------------------------
+# effort — opt-in resolved reasoning-effort level
+# ---------------------------------------------------------------------------
+
+def test_format_footer_effort_is_opt_in_and_renders_after_model(monkeypatch, tmp_path):
+    """`effort` renders the turn's resolved level only when listed, in its configured position."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    # Default fields: effort is invisible.
+    default_line = format_runtime_footer(
+        model="z-ai/glm-5.3-flash", context_tokens=42_000, context_length=100_000,
+        cwd=str(tmp_path), effort="max")
+    assert "max" not in default_line
+    line = format_runtime_footer(
+        model="z-ai/glm-5.3-flash", context_tokens=42_000, context_length=100_000,
+        cwd=str(tmp_path), effort="max", fields=("model", "effort", "context_pct"))
+    assert line == "glm-5.3-flash · max · 42%"
+
+
+def test_format_footer_effort_skipped_when_unset_or_blank():
+    """Unset effort is skipped silently (no empty slot or phantom separator)."""
+    assert format_runtime_footer(
+        model="m", context_tokens=0, context_length=None, cwd="", effort=None,
+        fields=("model", "effort")) == "m"
+    assert format_runtime_footer(
+        model="m", context_tokens=0, context_length=None, cwd="", effort="   ",
+        fields=("model", "effort")) == "m"
+
+
+def test_format_footer_effort_renders_none_when_thinking_disabled():
+    out = format_runtime_footer(
+        model="m", context_tokens=0, context_length=None, cwd="", effort="none",
+        fields=("model", "effort"))
+    assert out == "m · none"
+
+
+def test_build_footer_line_threads_effort():
+    out = build_footer_line(
+        user_config={"display": {"runtime_footer": {"enabled": True, "fields": ["model", "effort"]}}},
+        platform_key="discord", model="openai/gpt-5.6", context_tokens=0, context_length=None,
+        cwd="", effort="high")
+    assert out == "gpt-5.6 · high"
+
+
+def test_default_build_footer_line_ignores_effort(monkeypatch):
+    """Byte-stability: the DEFAULT field set is unaffected when a caller supplies effort."""
+    monkeypatch.delenv("TERMINAL_CWD", raising=False)
+    common = dict(
+        user_config={"display": {"runtime_footer": {"enabled": True}}},
+        platform_key="discord",
+        model="openai/gpt-5.4",
+        context_tokens=50_247,
+        context_length=1_000_000,
+        cwd="/var/data",
+    )
+    baseline = build_footer_line(**common)
+    assert build_footer_line(**common, effort="high") == baseline
+    assert baseline == "gpt-5.4 · 5% · /var/data"

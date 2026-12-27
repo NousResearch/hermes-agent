@@ -95,7 +95,14 @@ it.each(['old', 'new'])('keeps CRLF over two saves and an overwrite through the 
   const { container } = render(
     <LocalFilePreview
       reloadKey={0}
-      target={{ kind: 'file', label: 'notes.txt', path, previewKind: 'text', source: path, url: 'file:///C:/work/notes.txt' }}
+      target={{
+        kind: 'file',
+        label: 'notes.txt',
+        path,
+        previewKind: 'text',
+        source: path,
+        url: 'file:///C:/work/notes.txt'
+      }}
     />
   )
 

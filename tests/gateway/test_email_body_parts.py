@@ -1,6 +1,7 @@
 """The agent reads the whole message, whichever way the mail client split it."""
 from email import message_from_bytes
 from email.mime.image import MIMEImage
+from email.mime.message import MIMEMessage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
@@ -28,6 +29,10 @@ def _photo():
     (_multipart("alternative", MIMEText("\r\n"), MIMEText("<p>Book Friday</p>", "html")), "Book Friday"),
     (_multipart("mixed", _multipart("alternative", MIMEText("<p>Book Friday</p>", "html")), MIMEText("-- \nlist footer")),
      "Book Friday\n\n-- \nlist footer"),
+    (_multipart("mixed", MIMEText("The invoice shows $500. The correct amount is:"), _photo(), MIMEText("$50")),
+     "The invoice shows $500. The correct amount is:\n\n$50"),
+    (_multipart("mixed", MIMEMessage(MIMEText("Invoice 418 is due Monday")), MIMEText("Sent from my phone")),
+     "Invoice 418 is due Monday\n\nSent from my phone"),
     # One version only: the alternatives, and the same text sent twice in a ``mixed``.
     (_multipart("alternative", MIMEText("Book Friday"), MIMEText("<p>Book <b>Friday</b></p>", "html")), "Book Friday"),
     (_multipart("mixed", MIMEText("Book Friday"), MIMEText("<p>Book <b>Friday</b></p>", "html")), "Book Friday"),

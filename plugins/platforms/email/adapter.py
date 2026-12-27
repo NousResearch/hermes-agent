@@ -272,20 +272,11 @@ def _is_attached_file(part: email_lib.message.Message) -> bool:
     return "attachment" in disposition or ("inline" in disposition and bool(part.get_filename()))
 
 
-def _first_body_part(msg: email_lib.message.Message, content_type: str) -> str:
-    """Decoded text of the first non-attachment part of *content_type*, or ''."""
-    for part in msg.walk():
-        if _is_attached_file(part) or part.get_content_type() != content_type:
-            continue
-        if payload := part.get_payload(decode=True):
-            return _safe_decode(payload, part.get_content_charset())
-    return ""
-
-
 def _body_text(part: email_lib.message.Message) -> str:
     """What the sender wrote in *part*: one version of an ``alternative``, every text of a ``mixed``
-    (Apple Mail splits the text around an inline photo; mailing lists append a footer part)."""
-    if _is_attached_file(part) or part.get_content_maintype() == "message":
+    (Apple Mail splits the text around an inline photo; mailing lists append a footer part), and the
+    text of a forwarded message, which is not cached as an attachment."""
+    if part.get_content_maintype() != "message" and _is_attached_file(part):
         return ""
     if not part.is_multipart():
         payload = part.get_payload(decode=True) if part.get_content_type() in {"text/plain", "text/html"} else None
@@ -295,22 +286,16 @@ def _body_text(part: email_lib.message.Message) -> str:
     if part.get_content_subtype() in {"alternative", "related"}:
         children = sorted(children, key=lambda child: child.get_content_type() != "text/plain")
         return next((text for child in children if (text := _body_text(child)).strip()), "")
-    texts: list[str] = []
+    texts: dict[str, str] = {}  # keyed by its words: some senders put the plain and HTML versions side by side
     for text in filter(str.strip, map(_body_text, children)):
-        # Some senders put the plain and HTML versions side by side in a ``mixed``: keep one.
-        if " ".join(text.split()) not in " ".join(" ".join(texts).split()):
-            texts.append(text)
-    return texts[0] if len(texts) == 1 else "\n\n".join(text.strip() for text in texts)
+        texts.setdefault(" ".join(text.split()), text)
+    return next(iter(texts.values())) if len(texts) == 1 else "\n\n".join(text.strip() for text in texts.values())
 
 
 def _extract_text_body(msg: email_lib.message.Message) -> str:
     """Extract the plain-text body from a potentially multipart email."""
     if msg.is_multipart():
-        if (text := _body_text(msg)).strip():
-            return text
-        # Nothing but a forwarded message: read that one.
-        html = _first_body_part(msg, "text/html")
-        return _first_body_part(msg, "text/plain") or (_strip_html(html) if html else "")
+        return _body_text(msg)
     text = _safe_decode(payload, msg.get_content_charset()) if (payload := msg.get_payload(decode=True)) else ""
     return _strip_html(text) if msg.get_content_type() == "text/html" else text
 

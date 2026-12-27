@@ -80,3 +80,20 @@ def _shell_tokens_with_spans(segment: str, start: int):
     if token_start is not None:
         flush(end_at)
     return tokens
+
+
+def _only_checks_syntax(options: list[list[str]]) -> bool:
+    """Whether a shell's option words (each with the value it owns) make it parse its ``-c`` script
+    without running it: ``-n`` or ``-o noexec``. Anything that may turn execution back on counts as
+    running: a ``+`` option, zsh's ``-o exec`` / ``--exec``, or ``-i`` (ksh ignores ``-n`` then)."""
+    noexec = False
+    for word, *value in options:
+        long = word.startswith("--")
+        named = word if long else "".join(value)
+        if word.startswith("+") or (named != "noexec" and "exec" in named.lower().replace("_", "")):
+            return False
+        if not long:
+            if "i" in word:
+                return False
+            noexec = noexec or "n" in word or named == "noexec"
+    return noexec

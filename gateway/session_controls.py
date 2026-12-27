@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 from contextvars import copy_context
+import importlib
 import logging
 import re
 from dataclasses import asdict
@@ -261,6 +262,26 @@ def _warm_if_idle(authority, session_id):
             None, copy_context().run, _warm_turn_modules, lambda: _stopping(runner) or not live.subscribers, skills)
     except Exception:
         logger.debug("First-turn preparation skipped", exc_info=True)
+
+
+# What ``AuthorityConnection.handlers`` imports (``gateway.session_<name>``).
+_HANDLER_MODULES = (
+    'busy_controls', 'queued_controls', 'config', 'tui_config', 'ancillary', 'shell', 'tui_ops', 'tui_side',
+    'hello', 'llm_oneshot', 'teammate_waits', 'images', 'complete_path', 'prune', 'prompt_history', 'usage',
+    'active_list', 'viewer_automation', 'reactions', 'clarify_lock', 'connections', 'handoff', 'control_actions',
+    'onboarding', 'stored_reads', 'inbox', 'worktrees', 'setup', 'detached_workers',
+)
+
+
+def preload_handler_modules() -> None:
+    """Import, on a worker thread, what the first request of a socket needs: ``handlers`` imports it all while it
+    answers on the loop, about 150 ms in which no other chat or window moves. One that fails here is imported
+    again by that request, which reports it."""
+    for name in _HANDLER_MODULES:
+        try:
+            importlib.import_module(f'gateway.session_{name}')
+        except Exception:  # health: allow BLE001 -- the request that needs it imports it again and answers the error
+            logger.debug('handler module session_%s did not preload', name, exc_info=True)
 
 
 class AuthorityConnection:

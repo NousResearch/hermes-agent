@@ -48,8 +48,9 @@ RESTORE_BACKUPS_RECORD = "replaced.txt"
 SKILL_SUPPORT_DIRS = frozenset(("references", "templates", "assets", "scripts"))
 
 def is_excluded_skill_dir(name: str) -> bool:
-    """True if *name* is a hidden or otherwise non-skill directory."""
-    return name in EXCLUDED_SKILL_DIRS or name.startswith(".")
+    """True if *name* is a hidden or otherwise non-skill directory. The repair backup stays walkable: it can hold
+    the only copy of a user's nested skill, and ``drop_replaced_restore_backups`` hides what was replaced."""
+    return name in EXCLUDED_SKILL_DIRS or (name.startswith(".") and name != RESTORE_BACKUPS_DIR)
 
 
 def is_excluded_skill_path(path, *, root: Optional[Path] = None) -> bool:
@@ -69,7 +70,7 @@ def is_excluded_skill_path(path, *, root: Optional[Path] = None) -> bool:
         anchor = max((i for i, part in enumerate(full) if part == "skills"), default=None)
         below = full[anchor + 1:] if anchor is not None else ()
     return (any(part in EXCLUDED_SKILL_DIRS for part in full)
-            or any(part.startswith(".") for part in below[:-1])
+            or any(is_excluded_skill_dir(part) for part in below[:-1])
             or is_skill_support_path(path, root=root))
 
 
@@ -125,7 +126,7 @@ def drop_replaced_restore_backups(skills_dir: Path, paths: list[str]) -> list[st
 
 def iter_installed_skill_mds(root: Path) -> list[Path]:
     """Every SKILL.md of a direct ``rglob`` under *root*, minus excluded paths and replaced backups."""
-    found = [str(md) for md in root.rglob("SKILL.md") if not is_excluded_skill_path(md)] if root.exists() else []
+    found = [str(md) for md in root.rglob("SKILL.md") if not is_excluded_skill_path(md, root=root)] if root.exists() else []
     return [Path(p) for p in drop_replaced_restore_backups(root, found)]
 
 

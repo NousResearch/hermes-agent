@@ -453,8 +453,8 @@ def test_codex_usage_401_retry_refreshes_the_explicit_credential_not_another_acc
 
 # ── Anthropic: 401 on an expired pool token → refresh once via the pool, then retry (#152270) ──
 
-_ANTHROPIC_PAYLOAD = {"five_hour": {"utilization": 0.5, "resets_at": "2026-10-11T23:00:00+00:00"},
-                      "seven_day": {"utilization": 0.71, "resets_at": "2026-10-14T05:00:00+00:00"}}
+_ANTHROPIC_PAYLOAD = {"five_hour": {"utilization": 50.0, "resets_at": "2026-10-11T23:00:00+00:00"},
+                      "seven_day": {"utilization": 71.0, "resets_at": "2026-10-14T05:00:00+00:00"}}
 
 
 def _http_401():

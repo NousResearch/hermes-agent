@@ -147,7 +147,7 @@ export function ownerLaunchPaths(argv: unknown, platform: NodeJS.Platform = proc
   }
 
   launch(items[0])
-  if (items[1] && items[0] !== '-m' && items[0] !== '-c' && !items[1].startsWith('-')) {launch(items[1])}
+  if (items[1] && !items[1].startsWith('-')) {launch(items[1])}
 
   return paths
 }
@@ -161,6 +161,8 @@ async function recordedIdentityReplaced(identity: unknown): Promise<boolean> {
   for (const key of ['executable', 'package'] as const) {
     const stamp = (identity as Record<string, any>)[key]
     if (!stamp || typeof stamp.path !== 'string') {continue}
+    // A path stamped missing at boot is broken whether or not a file later appears there.
+    if (stamp.missing === true) {return true}
     try {
       const info = await fs.stat(stamp.path, { bigint: true })
       if (stamp.ino != null && info.ino !== BigInt(stamp.ino)) {return true}
@@ -176,7 +178,7 @@ async function recordedIdentityReplaced(identity: unknown): Promise<boolean> {
 }
 
 async function linuxExecutableDeleted(pid: unknown): Promise<boolean> {
-  if (process.platform !== 'linux' || typeof pid !== 'number' || pid <= 0) {return false}
+  if (process.platform !== 'linux' || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {return false}
   try {
     return (await fs.readlink(`/proc/${pid}/exe`)).endsWith(' (deleted)')
   } catch {
@@ -252,13 +254,15 @@ export function createStaleGatewayRestarter(
   // A dial after a successful restart that could not move the owner (a unit pinned to another
   // checkout) attaches as-is. A refused or failed restart is retried: attaching would pin Desktop
   // to a gateway whose package may already be gone (#168592).
-  const restarts = new Map<string, { done: boolean; ok: boolean; broken: boolean; promise: Promise<GatewayOwnerRestartResult | void> }>()
+  const restarts = new Map<string, { done: boolean; ok: boolean; broken: boolean; promise: Promise<GatewayOwnerRestartResult | void>; ready: Promise<void> }>()
 
   return async (endpoint, stale) => {
     const key = `${gatewayOwnerProfile(endpoint)}\n${stale.gateway}\n${stale.client}`.toLowerCase()
     const pending = restarts.get(key)
 
     if (pending && !pending.done) {
+      await pending.ready
+
       return { done: pending.promise, broken: pending.broken }
     }
 
@@ -268,24 +272,36 @@ export function createStaleGatewayRestarter(
       return null
     }
 
-    const broken = await ownerInstallMissing(gatewayOwnerHome(endpoint))
-    log(`[gateway] owner runs ${stale.gateway} but this Hermes is ${stale.client}; restarting it`)
+    // Publish the in-flight entry before the install check so a concurrent ensure shares it.
+    let release = () => {}
     const entry = {
       done: false,
       ok: false,
-      broken,
-      promise: restart(gatewayOwnerProfile(endpoint), { force: broken }).then(
+      broken: false,
+      promise: Promise.resolve() as Promise<GatewayOwnerRestartResult | void>,
+      ready: new Promise<void>(resolve => { release = resolve })
+    }
+    restarts.set(key, entry)
+
+    try {
+      entry.broken = await ownerInstallMissing(gatewayOwnerHome(endpoint))
+      log(`[gateway] owner runs ${stale.gateway} but this Hermes is ${stale.client}; restarting it`)
+      entry.promise = restart(gatewayOwnerProfile(endpoint), { force: entry.broken }).then(
         outcome => outcome,
         error => ({ code: 1, stdout: '', stderr: error instanceof Error ? error.message : String(error) })
       )
-    }
-    restarts.set(key, entry)
-    void entry.promise.then(outcome => {
-      entry.done = true
-      entry.ok = !ownerRestartFailed(outcome)
-    })
+      void entry.promise.then(outcome => {
+        entry.done = true
+        entry.ok = !ownerRestartFailed(outcome)
+      })
 
-    return { done: entry.promise, broken }
+      return { done: entry.promise, broken: entry.broken }
+    } catch (error) {
+      restarts.delete(key)
+      throw error
+    } finally {
+      release()
+    }
   }
 }
 
@@ -369,9 +385,8 @@ async function reensureDuringRestart(
   }
 }
 
-/** After a stale-owner restart, a still-ready owner on the old code is attachable only when the
- *  restart itself succeeded (a unit pinned to another checkout). A refused or failed restart is a
- *  boot error: attaching reported "ready" on a gateway whose package could already be gone. */
+/** After a forced restart of a broken owner, a still-ready owner on the old code is a boot error.
+ *  A healthy stale owner is allowed to keep serving while its idle restart is pending. */
 async function refuseFailedStaleRestart(
   done: Promise<GatewayOwnerRestartResult | void>,
   result: { code: number },
@@ -400,10 +415,7 @@ async function refuseBrokenStaleRestart(
   payload: Record<string, any>,
   broken: boolean
 ): Promise<void> {
-  if (!broken || isRestartWait(payload)) {return}
-  const stillStale = result.code === 0 && payload.state === 'ready' ? staleGatewayCode(payload) : null
-
-  if (!stillStale) {return}
+  if (!broken) {return}
   await refuseFailedStaleRestart(done, result, payload)
 }
 
@@ -428,8 +440,8 @@ export async function ensureLocalGateway(
   const stale = restartStale && result.code === 0 && payload.state === 'ready' ? staleGatewayCode(payload) : null
 
   // Attaching would pin a stale owner (503 "Restart required" forever): replace it once, then
-  // take whatever answers the re-ensure. A refused restart that leaves the same stale owner
-  // ready is a boot failure, not "Hermes gateway is ready" (#168592, #171355).
+  // take whatever answers the re-ensure. A healthy stale owner may keep serving while an idle
+  // restart is pending. A failed forced restart of a broken owner is a boot failure (#168592, #171355).
   const restart = stale ? await restartStale!(payload.endpoint, stale) : null
 
   if (restart) {

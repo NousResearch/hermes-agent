@@ -49,7 +49,7 @@ def schedule_restart_when_idle(args) -> str:
     home = get_hermes_home()
     answer, reached, error = query_gateway_control_response(
         home, "restart-when-idle", timeout=_CLIENT_TIMEOUT_S)
-    if not reached or (answer is None and (error is None or str(error).startswith("unknown verb"))):
+    if not reached or (answer is None and (error is None or str(error).lower().startswith("unknown verb"))):
         return "unsupported"
     if not isinstance(answer, dict) or not answer.get("scheduled"):
         detail = ""

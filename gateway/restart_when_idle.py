@@ -399,7 +399,7 @@ def force_restart(runner, *, detached: bool = False, via_service: bool = True) -
     return True
 
 
-def restart_when_idle_handler(runner, loop):
+def restart_when_idle_handler(runner, loop, timeout: float = 5.0):
     """Control-socket verb ``restart-when-idle``: schedule the idle restart and return immediately."""
     import threading
 
@@ -417,9 +417,7 @@ def restart_when_idle_handler(runner, loop):
                 box.append(runner._describe_active_work())
             except Exception as exc:
                 logger.exception("restart-when-idle request failed")
-                box.append(False)
-                box.append([])
-                box.append(str(exc))
+                box[:] = [False, [], str(exc)]
             finally:
                 done.set()
 
@@ -427,7 +425,7 @@ def restart_when_idle_handler(runner, loop):
             loop.call_soon_threadsafe(_request)
         except RuntimeError:
             return {"scheduled": False, "waiting_on": [], "detail": "gateway event loop is closed"}
-        if not done.wait(timeout=5.0):
+        if not done.wait(timeout=timeout):
             return {"scheduled": False, "waiting_on": [], "detail": "restart-when-idle request timed out"}
         scheduled = bool(box and box[0])
         payload = {"scheduled": scheduled, "waiting_on": box[1] if len(box) > 1 else []}

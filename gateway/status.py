@@ -752,12 +752,10 @@ def _record_matches_live_gateway_pid(
 def _record_argv() -> list[str]:
     """``sys.argv`` with the inline-source placeholder replaced by the entry point this process runs.
 
-    The published launcher script (``_launchers._launcher_script``: the POSIX ``bin/hermes`` shell
-    launcher and the Windows ``.cmd``) imports ``hermes_cli.main`` inside ``python -I -c <script>``,
-    so ``sys.argv`` is ``["-c", "gateway", "run"]`` — a record the argv matcher can never accept
-    once the live command line is unreadable (Windows/EACCES fallback in
-    ``_record_matches_live_gateway_pid``). Recording the module path follows runpy's ``alter_sys``
-    convention, which is what the ``--run-module`` and store-launcher forms already persist."""
+    The published launcher imports ``hermes_cli.main`` inside ``python -I -c <script>``, so
+    ``sys.argv`` is ``["-c", "gateway", "run"]`` and the argv matcher cannot accept that record.
+    Recording the module path follows runpy's ``alter_sys`` convention, which the ``--run-module``
+    and store-launcher forms already persist."""
     argv = list(sys.argv)
     entry = sys.modules.get("hermes_cli.main")
     if argv[:1] == ["-c"] and isinstance(entry_file := getattr(entry, "__file__", None), str) and entry_file:
@@ -776,6 +774,8 @@ def _build_pid_record() -> dict:
         "hermes_home": str(_canonical_hermes_home(_get_process_hermes_home())), "pidns": pid_namespace_id(),
         "install_identity": install_identity(),
     }
+
+
 def _get_code_identity_fields() -> dict[str, Any]:
     """Code identity of THIS process for ``gateway_state.json`` (restart picked up new code?).
     Lazy import keeps ``gateway.status`` free of ``hermes_cli`` at import time. Never raises.

@@ -122,7 +122,7 @@ def test_restart_parser_accepts_when_idle():
     assert args.interrupt is False
 
 
-def test_restart_when_idle_handler_schedules_and_is_idempotent():
+def test_restart_when_idle_handler_schedules_and_is_idempotent(monkeypatch):
     from gateway.restart_when_idle import restart_when_idle_handler
 
     loop = asyncio.new_event_loop()
@@ -140,7 +140,7 @@ def test_restart_when_idle_handler_schedules_and_is_idempotent():
         return len(calls) == 1
 
     import gateway.restart_when_idle as idle_mod
-    idle_mod.request_restart = fake_request
+    monkeypatch.setattr(idle_mod, "request_restart", fake_request)
     handler = restart_when_idle_handler(Runner(), loop)
     thread_result = []
 
@@ -164,7 +164,7 @@ def test_restart_when_idle_handler_reports_a_timeout():
     from gateway.restart_when_idle import restart_when_idle_handler
 
     loop = asyncio.new_event_loop()
-    answer = restart_when_idle_handler(SimpleNamespace(), loop)({})
+    answer = restart_when_idle_handler(SimpleNamespace(), loop, timeout=0.05)({})
     loop.close()
     assert answer == {"scheduled": False, "waiting_on": [], "detail": "restart-when-idle request timed out"}
 

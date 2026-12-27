@@ -155,7 +155,7 @@ test('a restart wait is attached while the restart client is still running (#139
   expect(outcome).toMatchObject({ gatewayEndpoint: { instance_id: 'old' } })
 })
 
-test('a rejected restart promise refuses the stale owner and a later ensure retries', async () => {
+test('a rejected restart promise still attaches a healthy stale owner and a later ensure retries', async () => {
   let attempts = 0
   let owner = endpoint
   const restartStale = createStaleGatewayRestarter(async () => {
@@ -209,38 +209,72 @@ test('a missing launch executable, a replaced install stamp, or a deleted Linux 
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'gw-broken-'))
   const missing = path.join(home, 'gone', 'python')
 
-  await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [missing, '-m', 'hermes_cli.main', '/tmp/ignored'] }))
-  expect(await ownerInstallMissing(home)).toBe(true)
+  try {
+    await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [missing, '-m', 'hermes_cli.main', '/tmp/ignored'] }))
+    expect(await ownerInstallMissing(home)).toBe(true)
 
-  await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [process.execPath, '-m', 'hermes_cli.main'] }))
-  expect(await ownerInstallMissing(home)).toBe(false)
+    await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [process.execPath, '-m', 'hermes_cli.main'] }))
+    expect(await ownerInstallMissing(home)).toBe(false)
 
-  const info = await fs.stat(process.execPath, { bigint: true })
-  await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({
-    argv: ['/usr/bin/python3', '-m', 'hermes_cli.main'],
-    install_identity: { executable: { path: process.execPath, ino: String(info.ino), dev: String(info.dev), mtime_ns: String(info.mtimeNs + 1n), size: String(info.size) } }
-  }))
-  expect(await ownerInstallMissing(home)).toBe(true)
+    const info = await fs.stat(process.execPath, { bigint: true })
+    await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({
+      argv: ['/usr/bin/python3', '-m', 'hermes_cli.main'],
+      install_identity: { executable: { path: process.execPath, ino: String(info.ino), dev: String(info.dev), mtime_ns: String(info.mtimeNs + 1n), size: String(info.size) } }
+    }))
+    expect(await ownerInstallMissing(home)).toBe(true)
 
-  await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [] }))
-  expect(await ownerInstallMissing(home)).toBe(false)
+    await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({
+      argv: [process.execPath],
+      install_identity: { executable: { path: path.join(home, 'was-missing'), missing: true } }
+    }))
+    expect(await ownerInstallMissing(home)).toBe(true)
+
+    await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [] }))
+    expect(await ownerInstallMissing(home)).toBe(false)
+  } finally {
+    await fs.rm(home, { recursive: true, force: true })
+  }
 })
 
 test('a failed forced restart of a broken owner refuses attach and surfaces the diagnostic', async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'gw-broken-'))
   const broken = { ...endpoint, profile_id: home }
 
-  await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [path.join(home, 'deleted-python')] }))
-  const forced: boolean[] = []
-  const restartStale = createStaleGatewayRestarter(async (_profile, opts) => {
-    forced.push(opts?.force === true)
+  try {
+    await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [path.join(home, 'deleted-python')] }))
+    const forced: boolean[] = []
+    const restartStale = createStaleGatewayRestarter(async (_profile, opts) => {
+      forced.push(opts?.force === true)
 
-    return refused
+      return refused
+    }, () => undefined)
+
+    await expect(ensureLocalGateway(async () => ready(broken), undefined, restartStale))
+      .rejects.toThrow(/restart failed \(exit 1\).*still runs old.*forced restart did not replace/s)
+    expect(forced).toEqual([true])
+  } finally {
+    await fs.rm(home, { recursive: true, force: true })
+  }
+})
+
+test('two concurrent ensures share one stale-owner restart', async () => {
+  let calls = 0
+  let release = () => {}
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const restartStale = createStaleGatewayRestarter(async () => {
+    calls += 1
+    await gate
+
+    return { code: 0, stdout: 'Restart scheduled for when the gateway is idle', stderr: '' }
   }, () => undefined)
+  const ensure = () => ensureLocalGateway(async () => ready(endpoint), undefined, restartStale)
+  const first = ensure()
+  const second = ensure()
 
-  await expect(ensureLocalGateway(async () => ready(broken), undefined, restartStale))
-    .rejects.toThrow(/restart failed \(exit 1\).*still runs old.*forced restart did not replace/s)
-  expect(forced).toEqual([true])
+  await expect.poll(() => calls).toBe(1)
+  release()
+  await Promise.all([first, second])
+  expect(calls).toBe(1)
 })
 
 test('a successful idle schedule attaches to the still-stale healthy owner', async () => {

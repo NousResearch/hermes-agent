@@ -231,8 +231,12 @@ def test_a_helper_holding_the_output_open_does_not_keep_the_sign_in_pending(cli_
     with _oauth_sessions_lock:
         session = _oauth_sessions[sid]
     try:
+        _wait(client, name, sid, lambda s: s.get("auth_url") and s.get("callback_url"))
         client.post(f"/api/providers/oauth/{name}/submit", json={"session_id": sid, "code": "linger"})
         assert exited.wait(timeout=20)
+        # The app opens a page it is still offered after a short grace; this sign-in is already over.
+        ended = _poll(client, name, sid)
+        assert (ended["auth_url"], ended["callback_url"]) == (None, None)
         if cancel:
             assert client.delete(f"/api/providers/oauth/sessions/{sid}").json()["ok"] is True
         wait_until(lambda: session["status"] != "pending", timeout=20.0)

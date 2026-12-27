@@ -262,11 +262,15 @@ class HostModels:
         return ()
 
     def efforts(self, provider: str, model: str) -> tuple[str, ...]:
+        from agent.reasoning_effort import declared_reasoning_efforts
         from hermes_cli.main_provider_setup import _main_model_reasoning_efforts
         from hermes_cli.plugins_loader import _plugin_home_scope
 
         with _plugin_home_scope(self._home()):
-            levels = _main_model_reasoning_efforts(model, provider) or ()
+            # Without an endpoint URL, bare "custom" could pick any provider sharing this model ID.
+            named = (provider or "").strip().lower() not in ("", "custom")
+            declared = declared_reasoning_efforts(provider, model) if named else ()
+            levels = declared or _main_model_reasoning_efforts(model, provider) or ()
         return tuple(level for level in levels if level != "none")
 
     def known(self, provider: str) -> bool:

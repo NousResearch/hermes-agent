@@ -59,6 +59,7 @@ def model_parity(ctx: ToolCall):
             ("keyed", "claude-opus-5", "fast"), ("keyed", "m", "off"),
             ("anthropic", "claude-opus-5", "warp"), ("anthropic", "claude-opus-5", "auto"))],
         "efforts": list(models.efforts("no-such-provider", "m")),
+        "declared": [list(models.efforts(provider, "m")) for provider in ("keyed", "ollama")],
     }
 """
 
@@ -138,8 +139,8 @@ _PRICED: UsageCost = {"amount_usd": 0.0028, "status": "estimated", "label": "~$0
 def test_plugins_read_costs_ids_and_tiers_in_both_loaders(tmp_path, monkeypatch, keyed, mode) -> None:
     home = _home_with_plugins(tmp_path, monkeypatch, {"parity": _PLUGIN}, isolation=mode)
     _configure(home, model={"provider": "keyed", "default": "m"}, providers={
-        "keyed": {"base_url": keyed, "api_key": _KEY, "models": ["m"]},
-        "ollama": {"base_url": "http://127.0.0.1:9/v1", "models": ["o"]}})
+        "keyed": {"base_url": keyed, "api_key": _KEY, "models": {"m": {"reasoning_efforts": ["low", "high"]}}},
+        "ollama": {"base_url": "http://127.0.0.1:9/v1", "models": {"m": {"reasoning_efforts": ["medium", "high"]}}}})
     manager = plugins.get_plugin_manager()
     with isolated_provider_registry():
         try:
@@ -162,6 +163,20 @@ def test_plugins_read_costs_ids_and_tiers_in_both_loaders(tmp_path, monkeypatch,
     assert result["ids"] == ["anthropic", "openai-codex", "ollama", "nosuch", ""]
     assert result["tiers"] == ["fast", None, None, "normal", "unknown service tier: warp", "unknown service tier: auto"]
     assert "ultra" in result["efforts"] and "persistent" not in result["efforts"]
+    assert result["declared"] == [["low", "high"], ["medium", "high"]]
+
+
+def test_efforts_use_only_the_named_route_in_the_served_profile(tmp_path, monkeypatch) -> None:
+    def providers(level):
+        return {"relay": {"base_url": "https://relay.example/v1", "models": {"m": {"reasoning_efforts": [level]}}}}
+
+    _home(tmp_path, monkeypatch, providers=providers("high"))
+    served = tmp_path / "served"
+    served.mkdir()
+    _configure(served, providers=providers("none"))
+    models = HostModels(lambda: served)
+    assert models.efforts("relay", "m") == ()
+    assert "medium" in models.efforts("custom", "m")
 
 
 _URL_VARIABLES = ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "HERMES_CODEX_BASE_URL", "XAI_BASE_URL",

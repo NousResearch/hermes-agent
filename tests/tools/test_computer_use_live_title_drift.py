@@ -364,3 +364,94 @@ def test_a_sequence_goes_on_across_the_page_it_loaded(window):
     assert single({"action": "run_steps", "steps": [{"action": "click", "coordinate": [1, 1]}] * 2})["ok"]
     assert "error" not in single(SINGLE["exact capture"])
     assert single({"action": "program", "code": "click(1,1);click(1,1)"})["ok"] and window.clicks == 4
+
+
+INPUTS = {
+    "click": {"action": "click", "coordinate": [1, 1]},
+    "key": {"action": "key", "keys": "return"},
+    "type": {"action": "type", "text": "yes"},
+    "set_value": {"action": "set_value", "element": 1, "value": "yes"},
+}
+
+
+@pytest.fixture
+def sent(window, monkeypatch):
+    """Every input that reaches the driver; ``window.reply`` is its answer, ``on['sent 1']`` what it causes."""
+    window.page, window.reply, log = "page 1", {"ok": True, "effect": "confirmed"}, []
+
+    def driver(name):
+        def send(*_, **__):
+            log.append(name)
+            window.fire(f"sent {len(log)}")
+            return ActionResult(action=name, **window.reply)
+        return send
+
+    for name in ("click", "key", "type_text", "set_value"):
+        monkeypatch.setattr(window, name, driver(name))
+    return log
+
+
+def load(window, page="page 2"):
+    return lambda: setattr(window, "page", page)
+
+
+@pytest.mark.parametrize("args", INPUTS.values(), ids=INPUTS)
+@pytest.mark.parametrize("when, passes", [("never", True), ("before", False), ("approval", False), ("renamed", True)])
+def test_single_input_reaches_only_the_captured_page(window, sent, args, when, passes):
+    assert "error" not in single(SINGLE["exact capture"])
+    if when == "before":
+        load(window)()
+    if when == "approval":
+        window.on[f"prompt {window.prompts + 1}"] = load(window)
+    if when == "renamed":  # a page may retitle itself all the time; it is still the page
+        rename(window)()
+    result = single(args)
+    assert (result["ok"], len(sent)) == ((True, 1) if passes else (False, 0))
+    if not passes:
+        assert result["code"] == "stale_page" and single(args)["code"] == "stale_page"  # until the next capture
+        assert "error" not in single(SINGLE["exact capture"]) and single(args)["ok"]
+
+
+def test_single_inputs_go_on_across_the_page_they_loaded(window, sent):
+    window.on["sent 1"] = load(window)
+    assert "error" not in single(SINGLE["exact capture"])
+    assert all(single(INPUTS[name])["ok"] for name in ("key", "type", "click")) and len(sent) == 3
+
+
+@pytest.mark.parametrize("reply, kept", [
+    ({"ok": False, "code": "background_unavailable"}, True), ({"ok": True, "effect": "suspected_noop"}, True),
+    ({"ok": True, "effect": "unverifiable"}, False),
+], ids=["refused", "no-op", "delivered"])
+def test_an_input_that_did_not_land_leaves_the_page_check_in_place(window, sent, reply, kept):
+    assert "error" not in single(SINGLE["exact capture"])
+    window.reply = reply
+    single(INPUTS["click"])
+    load(window)()
+    assert (single(INPUTS["click"]).get("code") == "stale_page") is kept and len(sent) == (1 if kept else 2)
+
+
+@pytest.mark.parametrize("other", [False, True])
+def test_focusing_the_same_window_keeps_the_page_check(window, sent, monkeypatch, other):
+    def focus(app, raise_window=False):
+        window._set_active_target({"pid": 41, "window_id": 13 if other else 12})
+        return ActionResult(True, "focus_app")
+
+    monkeypatch.setattr(window, "focus_app", focus)
+    assert "error" not in single(SINGLE["exact capture"])
+    load(window)()
+    assert single({"action": "focus_app", "app": "Records"})["ok"]
+    assert (single(INPUTS["click"]).get("code") == "stale_page") is not other
+    assert "error" in single(NEXT["run_steps"])  # a sequence still needs its own capture
+
+
+@pytest.mark.parametrize("handed_back", [False, True])
+def test_takeover_during_the_page_check_sends_nothing(window, sent, monkeypatch, handed_back):
+    def shows(target, page):
+        lease.acquire("viewer")
+        if handed_back:
+            lease.release("viewer")
+        return True
+
+    assert "error" not in single(SINGLE["exact capture"])
+    monkeypatch.setattr(window, "still_shows", shows)
+    assert single(INPUTS["click"])["code"] == "human_has_control" and not sent

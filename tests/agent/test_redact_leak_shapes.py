@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from agent.redact import redact_for_egress, redact_sensitive_text, redact_terminal_output
+from agent.redact import redact_code_output, redact_for_egress, redact_sensitive_text, redact_terminal_output
 
 V = "q7Zr4Lm9Xc2Vb5Nw8Kd3Hf6J"
 SK = "sk-" + "q7Zr4Lm9Xc2Vb5Nw8Kd3Hf6Jt1Pa0Sg7Ye4Uo2"
@@ -397,12 +397,24 @@ def test_egress_url_query_mask_keeps_metadata_names(name):
     assert redact_for_egress(url, urls=True) == url
 
 
+@pytest.mark.parametrize("name", ["APP_SECRET", "client_secret", "export APP_SECRET"])
 @pytest.mark.parametrize("quote", ['"', "'"])
-def test_quoted_env_value_is_masked_through_its_last_line(quote):
-    lines = ["Zo4q8vN3kPw2" + "xR7tL", "second" + "Half99Qx", "third" + "Part77Zz"]
-    out = redact_sensitive_text(f"A=1\nexport APP_SECRET={quote}" + "\n".join(lines) + f"{quote}\nPORT=8080\n", force=True)
-    assert not any(line in out for line in lines)
-    assert out.startswith("A=1\nexport APP_SECRET=") and out.endswith("\nPORT=8080\n")
+def test_quoted_env_value_is_masked_through_its_last_line(name, quote):
+    lines = ["Zo4q8vN3kPw2" + "xR7tL", "second" + "Half99Qx", "EfGh" + "5678=="]  # the last one is base64 padding
+    text = f"A=1\n{name}={quote}" + "\n".join(lines) + f"{quote}\nPORT=8080\n"
+    outputs = [redact_sensitive_text(text, force=True), redact_terminal_output(text, "cat .env", force=True)]
+    if name != "client_secret":  # a script that prints lower-case names may be printing source
+        outputs.append(redact_code_output(text, force=True))
+    for out in outputs:
+        assert not any(line in out for line in lines), out
+        assert out.startswith(f"A=1\n{name}=") and out.endswith("\nPORT=8080\n")
+        assert out.count("\n") == text.count("\n")
+
+
+def test_quoted_env_value_with_an_escaped_quote_in_a_numbered_file_read():
+    text = '1|APP_SECRET="first\\"part' + 'Aa1\n2|second' + 'Half99Qx"\n3|PORT=8080\n'
+    out = redact_sensitive_text(text, force=True, file_read=True, secret_file=True)
+    assert "Half99Qx" not in out and out.splitlines()[1].startswith("2|") and out.endswith("\n3|PORT=8080\n")
 
 
 @pytest.mark.parametrize("rest", [

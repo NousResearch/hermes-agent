@@ -1122,3 +1122,21 @@ def test_length_cut_analysis_keeps_partial_text_and_says_it_is_incomplete():
     cut = asyncio.run(_call_vision_llm({}, "", reply("Line 1: the quick", "length")))
     assert cut.startswith("Line 1: the quick") and "finish_reason=length" in cut
     assert asyncio.run(_call_vision_llm({}, "", reply("Line 1: done.", "stop"))) == "Line 1: done."
+
+
+@pytest.mark.parametrize("reason,names_limit", [("length", True), ("stop", False)])
+def test_empty_analysis_names_the_output_limit_only_when_it_was_the_cause(tmp_path, reason, names_limit):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    image = tmp_path / "a.png"
+    Image.new("RGB", (32, 32), "white").save(image)
+    empty = SimpleNamespace(choices=[SimpleNamespace(
+        message=SimpleNamespace(content="", tool_calls=None), finish_reason=reason)])
+    call = AsyncMock(return_value=empty)
+    with patch("tools.vision_tools.async_call_llm", call):
+        result = json.loads(asyncio.run(vision_analyze_tool(str(image), "transcribe", "m")))
+    assert result["success"] is False and call.await_count == 2
+    assert ("output limit" in result["analysis"]) is names_limit
+    assert "does not support vision" not in result["analysis"]

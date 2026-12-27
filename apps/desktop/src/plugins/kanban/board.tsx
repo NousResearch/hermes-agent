@@ -67,13 +67,10 @@ import {
   $collapsedLanes,
   $introDismissed,
   $lanesByProfile,
-  BOARD_EDIT_KEY,
+  boardEditKey,
   boardKey,
-  boardKeyPrefix,
-  boardReads,
   boardsKey,
   bulkTasks,
-  countReads,
   createTask,
   deleteTask,
   estimateNew,
@@ -82,7 +79,9 @@ import {
   fetchProfiles,
   patchTask,
   profilesKey,
+  rereadBoards,
   taskKey,
+  undoEdit,
   useKanbanScope
 } from './api'
 import { BoardSwitcher } from './board-switcher'
@@ -380,10 +379,16 @@ function VirtualCards({
   tasks: KanbanTask[]
   tenants: readonly string[]
 }) {
-  const { slots, totalSize } = useCardWindow(tasks, scroller)
+  const { sizer, slots, totalSize } = useCardWindow(tasks, scroller)
 
   return (
-    <div className="relative w-full shrink-0" data-kanban-sizer="" role="list" style={{ height: `${totalSize}px` }}>
+    <div
+      className="relative w-full shrink-0"
+      data-kanban-sizer=""
+      ref={sizer}
+      role="list"
+      style={{ height: `${totalSize}px` }}
+    >
       {slots.map(slot => (
         <div
           aria-posinset={slot.index + 1}
@@ -765,8 +770,7 @@ function NewTaskDialog({
         host.notify({ kind: 'warning', message: warning })
       }
 
-      void qc.invalidateQueries(countReads(scope))
-      await qc.invalidateQueries(boardReads(scope))
+      await rereadBoards(scope)
       onClose()
     } catch (err) {
       setError(errText(err))
@@ -1078,7 +1082,7 @@ function SelectionBar({
   const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 })
 
   const finish = (failed: Array<{ error?: string; id: string }>) => {
-    void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) })
+    void rereadBoards(scope)
 
     if (failed.length > 0) {
       host.notify({
@@ -1200,7 +1204,7 @@ export function KanbanBoardPage() {
   // Live updates ride the events socket (bindApi); this interval is only the
   // slow heartbeat for socketless paths (OAuth remotes, dropped connections).
   const { data: board, error } = useQuery({
-    queryFn: () => fetchBoard(archived),
+    queryFn: () => fetchBoard(archived, slug),
     queryKey: boardKey(scope, slug, archived),
     refetchInterval: 60_000
   })
@@ -1302,53 +1306,51 @@ export function KanbanBoardPage() {
 
   const total = filtered?.columns.reduce((sum, col) => sum + col.tasks.length, 0) ?? 0
 
+  // The view an edit belongs to. In its mutation key too, so an edit still being saved when the user switches
+  // away finishes, or rolls back, on the board it was made on.
+  const view = boardKey(scope, slug, archived)
+
   const moveMut = useMutation({
-    mutationKey: BOARD_EDIT_KEY,
+    mutationKey: boardEditKey(view),
     mutationFn: ({ id, status }: { id: string; status: string }) => patchTask(id, { status }),
     onMutate: async ({ id, status }) => {
-      await qc.cancelQueries({ queryKey: boardKey(scope, slug, archived) })
-      const previous = qc.getQueryData<KanbanBoard>(boardKey(scope, slug, archived))
+      await qc.cancelQueries({ queryKey: view })
+      const previous = qc.getQueryData<KanbanBoard>(view)
 
       if (previous) {
-        qc.setQueryData(boardKey(scope, slug, archived), moveCard(previous, id, status))
+        qc.setQueryData(view, moveCard(previous, id, status))
       }
 
       return { previous }
     },
     onError: (err, _vars, context) => {
-      if (context?.previous) {
-        qc.setQueryData(boardKey(scope, slug, archived), context.previous)
-      }
-
+      undoEdit(view, context?.previous)
       host.notify({ kind: 'error', message: errText(err) })
     },
     onSettled: (_data, _err, vars) => {
-      void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) })
+      void rereadBoards(scope, view)
       void qc.invalidateQueries({ queryKey: taskKey(scope, slug, vars.id) })
     }
   })
 
   const deleteMut = useMutation({
-    mutationKey: BOARD_EDIT_KEY,
+    mutationKey: boardEditKey(view),
     mutationFn: (id: string) => deleteTask(id),
     onMutate: async id => {
-      await qc.cancelQueries({ queryKey: boardKey(scope, slug, archived) })
-      const previous = qc.getQueryData<KanbanBoard>(boardKey(scope, slug, archived))
+      await qc.cancelQueries({ queryKey: view })
+      const previous = qc.getQueryData<KanbanBoard>(view)
 
       if (previous) {
-        qc.setQueryData(boardKey(scope, slug, archived), removeCard(previous, id))
+        qc.setQueryData(view, removeCard(previous, id))
       }
 
       return { previous }
     },
     onError: (err, _id, context) => {
-      if (context?.previous) {
-        qc.setQueryData(boardKey(scope, slug, archived), context.previous)
-      }
-
+      undoEdit(view, context?.previous)
       host.notify({ kind: 'error', message: errText(err) })
     },
-    onSettled: () => void qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) })
+    onSettled: () => void rereadBoards(scope, view)
   })
 
   const onMove = (id: string, status: string) => {

@@ -500,8 +500,8 @@ def _dispatch_quick(rid, params, session, name, arg):
         # Sanitized env: the TUI server process holds every API key in os.environ.
         env = _tools_mod("terminal_backends.local").build_subprocess_env()
         r = subprocess.run(qc.get("command", ""), shell=True, env=env, **_capture_run_kwargs(30))  # noqa: S604 -- quick_commands are user-authored shell snippets from config, never model input
-        output = _joined_output(r)[:4000]
-        output = _tools_mod("agent.redact").redact_sensitive_text(output) if output else output
+        output = _tools_mod("agent.redaction.cut").hidden_head(
+            _joined_output(r), 4000, _tools_mod("agent.redact").redact_sensitive_text)
         if r.returncode != 0:
             return _err(rid, 4018, output or f"quick command failed with exit code {r.returncode}")
         return _exec_out(rid, output)

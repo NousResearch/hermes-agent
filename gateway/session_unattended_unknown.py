@@ -120,7 +120,8 @@ async def _tell_chat(authority, ref, row, notice):
     committed (and its transcript says the same), so a failed send only costs the reminder."""
     from gateway.platforms.event import MessageEvent
     from gateway.session_envelope import restore_native_source
-    from gateway.session_ingress import _execution_scope, deliver_response
+    from gateway.session_ingress import _adapter_turn, _execution_scope, deliver_response
+    from gateway.session_private_reply import bind_later_lane
     live = authority.sessions.get(ref.session_id)
     try:
         source = restore_native_source(row['payload'], authority.runner)
@@ -129,8 +130,11 @@ async def _tell_chat(authority, ref, row, notice):
             logger.warning('Lost chat turn %s settled, but no connected adapter could tell its chat',
                            row['admission_id'])
             return
-        with await _execution_scope(authority, None):
-            await deliver_response(adapter, MessageEvent(text='', source=source), live.route, f'⚠️ {notice}')
+        event = MessageEvent(text='', source=source)
+        if not bind_later_lane(adapter, row['payload'], event):
+            return
+        with await _execution_scope(authority, None), _adapter_turn(adapter, event):
+            await deliver_response(adapter, event, live.route, f'⚠️ {notice}')
     except Exception:
         logger.warning('Lost chat turn %s settled, but telling its chat failed', row['admission_id'], exc_info=True)
 

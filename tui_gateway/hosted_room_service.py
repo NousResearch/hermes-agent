@@ -9,8 +9,9 @@ import os
 import threading
 import time
 import weakref
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
+from itertools import zip_longest
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -44,6 +45,10 @@ from persistence_assembly import Persistence, store_location
 _HOSTED_ROOM_IDLE_FALLBACK_SECONDS = 5.0
 _HOSTED_ROOM_ACTIVE_POLL_SECONDS = 0.25
 _HOSTED_ROOM_TERMINAL_GRACE_SECONDS = 30.0
+# An unchanged idle room is still prepared this often: retention pruning runs on the clock, not on a change.
+_IDLE_ROOM_RECHECK_SECONDS = 300.0
+# What a preparation acts on: the room's log position, roster revision and unfinished attempts, and its authority.
+_RoomSignal = tuple[driver.RoomChangeRows | None, HostedRoomBinding]
 
 _TERMINAL_STATUSES = ("deferred", "settled", "failed", "cancelled")
 _LIVE_STATUSES = ("queued", "running", "stopping")
@@ -228,6 +233,10 @@ class HostedRoomService:
         self.peer_route_lock = threading.Lock()
         self._disbanding_rooms: set[str] = set()
         self._prepare_stalls = prepare_stall.PrepareStallTracker()
+        # Rooms whose last preparation had nothing to do and changed nothing: the state it read and when that
+        # expires. While it still reads the same, the worker leaves the room alone (``due_rooms``, #175524).
+        self._idle_rooms: dict[str, tuple[_RoomSignal, float]] = {}
+        self._due_lead, self._due_turns = 0, [0, 0]  # whose turn it is to lead a pass, and each kind's rotation
         self._router_calls = router_call.RouterCalls(self.store, self.placement)
         try:
             self._load_stored_links()
@@ -250,7 +259,7 @@ class HostedRoomService:
             task_progress=functools.partial(record_task_progress, owner=self.progress_owner),
             retire_task_progress=functools.partial(forget_task_progress, owner=self.progress_owner),
             remote_member=self._member_is_peer, confirm_deferred_stop=self._stop_deferred_peer,
-            maintain=self._maintain,
+            maintain=self._maintain, due_rooms=self.due_rooms,
             poll_interval_seconds=_HOSTED_ROOM_IDLE_FALLBACK_SECONDS,
             active_poll_interval_seconds=_HOSTED_ROOM_ACTIVE_POLL_SECONDS,
             turn_timeout_seconds=_hosted_room_turn_timeout_seconds())
@@ -734,12 +743,10 @@ class HostedRoomService:
     def _publish_terminal_tasks(self, room: Mapping[str, Any]) -> bool:
         changed, room_id, local_profiles = False, str(room["room_id"]), self.room_profiles(room)
         cursor = int(room["latest_seq"])
-        for task in self._list_tasks(room_id, _TERMINAL_STATUSES):
+        pending = driver.unpublished_tasks(self.store, placement=self.placement, room_id=room_id)
+        # Preserve the previous status priority and admission order within each status.
+        for task in sorted(pending, key=lambda task: _TERMINAL_STATUSES.index(task["status"])):
             status, execution_generation = task["status"], int(task["execution_generation"])
-            if self.policy_checkpoint.publication_exists(
-                room_id=room_id, task_id=task["identity"].task_id, status=status,
-                execution_generation=execution_generation):
-                continue
             task_events = self.policy_checkpoint.events_for_task(
                 room_id=room_id, source_event_seq=int(task["payload"]["source_event_seq"]),
                 input_context=task["payload"].get("input_context"), task_id=task["identity"].task_id)
@@ -792,15 +799,58 @@ class HostedRoomService:
                 "discussion_event_id": decision.discussion_event_id},
             authority_gateway_id=gateway_id, authority_epoch=epoch)
 
+    def due_rooms(self, bindings: Sequence[HostedRoomBinding]) -> list[HostedRoomBinding]:
+        """The rooms a worker pass has to visit, from one read of the store: every room but the unchanged idle
+        ones. Slots are few, so rooms with a turn waiting to start alternate with the others: quiet rooms do not
+        hold up a message, and turns that keep retrying an offline gateway do not hold up another room."""
+        rows = driver.room_change_rows(self.store, placement=self.placement)
+        blocked, now = set(self.runtime.status()["blocked_rooms"]), time.monotonic()
+        waiting, others = [], []
+        for binding in bindings:
+            row = rows.get(binding.room_id)
+            at_rest_as, expires_at = self._idle_rooms.get(binding.room_id, (None, 0.0))
+            if row is not None and any(task[1] == "queued" for task in row.tasks):
+                waiting.append(binding)
+            elif binding.room_id in blocked or (row, binding) != at_rest_as or now >= expires_at:
+                others.append(binding)
+        # The two kinds lead in turn, pass by pass, each with a rotation of its own that moves when it leads: with
+        # a single free slot every room still gets it within two passes per room of its kind.
+        kinds = [sorted(kind, key=lambda binding: binding.room_id) for kind in (waiting, others)]
+        lead = self._due_lead if kinds[self._due_lead] else 1 - self._due_lead
+        self._due_lead = 1 - lead
+        self._due_turns[lead] += 1
+        for i, kind in enumerate(kinds):
+            at = self._due_turns[i] % max(1, len(kind))
+            kinds[i] = kind[at:] + kind[:at]
+        return [binding for pair in zip_longest(kinds[lead], kinds[1 - lead]) for binding in pair if binding is not None]
+
+    def _room_signal(self, binding: HostedRoomBinding) -> _RoomSignal:
+        return driver.room_change_rows(
+            self.store, placement=self.placement, room_id=binding.room_id).get(binding.room_id), binding
+
     def prepare_room(self, binding: HostedRoomBinding) -> None:
         with self._policy_lock:
-            room = self._room(binding.room_id)
+            signal, now = self._room_signal(binding), time.monotonic()
+            self._idle_rooms.pop(binding.room_id, None)
+            decided = self._prepare_changed_room(binding, self._room(binding.room_id))
+            # Only a pass that found nothing to do is remembered, and only if the room still reads as it did
+            # before the pass: a write that landed meanwhile, the pass's own included, gets the next pass.
+            # An unresolved attempt needs the worker even in a room with nothing to plan.
+            if (decided == "idle" and signal[0] is not None
+                    and all(task[1] == "deferred" for task in signal[0].tasks)
+                    and self._room_signal(binding) == signal):
+                self._idle_rooms[binding.room_id] = signal, now + _IDLE_ROOM_RECHECK_SECONDS
+
+    def _prepare_changed_room(
+            self, binding: HostedRoomBinding, room: Mapping[str, Any]) -> discussion.DecisionStatus | None:
+        """Publish finished turns and admit the next one; the planner's decision, or None when it did not run."""
+        with self._policy_lock:
             snapshot = self._policy_snapshot(room)  # sync() side effect feeds the publish below
             try:
                 changed = self._publish_terminal_tasks(room)
             except EventCursorConflictError:
                 # Rebuild publication next poll; the settled task is never readmitted.
-                return
+                return None
             if changed:
                 room = self._room(binding.room_id)
                 snapshot = self._policy_snapshot(room)
@@ -808,7 +858,7 @@ class HostedRoomService:
             driver.prune_published_terminal_tasks(
                 self.store, placement=self.placement, room_id=binding.room_id, clock=self.runtime.clock)
             if next(iter(self._list_tasks(binding.room_id, _LIVE_STATUSES)), None) is not None:
-                return
+                return None
             # The snapshot holds one active discussion; its latest user message opened it.
             source_seq = max(
                 (int(event["seq"]) for event in snapshot.events if event.get("kind") == "message.user"), default=None)
@@ -847,6 +897,7 @@ class HostedRoomService:
                 self._append_room_status(room, decision)
             elif decision.status == "route":
                 self._start_router(binding, room, snapshot, decision)
+            return decision.status
 
     def profile_homes(self) -> Mapping[str, Path]:
         """Profile name -> home, for the router's member roles (``profile.yaml`` descriptions)."""

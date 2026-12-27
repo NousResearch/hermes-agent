@@ -3,6 +3,7 @@ import {
   type ComponentProps,
   type Dispatch,
   type DragEvent,
+  memo,
   type PointerEvent,
   type ReactNode,
   type RefObject,
@@ -22,7 +23,9 @@ import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Loader2, Plus } from '@/lib/icons'
 import { qualifiedAgentLabel } from '@/lib/machine-label'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { sameList, samePropsBy, sameShallow } from '@/lib/same-props'
+import { useRowHandlers } from '@/lib/use-row-handlers'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $botMeta, $lastRoster, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
 import { isBotPinned } from '@/plugins/hermes-bots/hidden-bots'
@@ -121,7 +124,7 @@ interface PortalAgentGroupsProps {
  *  shows a spinner: a slow gateway must not read as a dead click (a repeat click joins the pending
  *  tab, never a twin). */
 function AgentNewChatButton({ agent, ...props }: ComponentProps<typeof Button> & { agent: SimplifiedAgent }) {
-  const creating = useStore($pendingNewSessionTabs).has(newSessionTabKey(newSessionSplitTarget(agent)))
+  const creating = useStoreSelector($pendingNewSessionTabs, tabs => tabs.has(newSessionTabKey(newSessionSplitTarget(agent))))
 
   // `props` carries the Tip trigger's handlers and ref (asChild).
   return (
@@ -140,8 +143,8 @@ function AgentNewChatButton({ agent, ...props }: ComponentProps<typeof Button> &
 
 interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onNewSessionSplit' | 'onToggle' | 'onOpenAgent' | 'pending'> {
   agent: SimplifiedAgent
-  /** The agent key the focused chat belongs to: each card asks it for itself, so a click
-   *  re-renders the card it leaves and the card it lands on, not the whole list. */
+  /** The agent key the focused chat belongs to, read from the open tiles: each card asks it for
+   *  itself, so a click re-renders the card it leaves and the card it lands on, not the whole list. */
   viewedAgentKeyOf: (focused: null | string) => string
   open: boolean
   /** Whether the machine around this agent is open: its outline only shows while the device shows. */
@@ -221,29 +224,60 @@ function useCondensedChatCount(chats: AgentChatCount): string | undefined {
   return chats.more ? `${chats.value}+` : chats.value ? String(chats.value) : ''
 }
 
-/** An agent block inside its machine (1250:37611): colour tile, name over a second line, then the
- *  menu and a new chat (hover/focus affordances) and the disclosure, with its chats underneath. */
-function AgentCard({
+/** What a card's heading can do. One set per card, the same object on every render. */
+interface AgentHeadingVerbs extends Pick<
+  AgentCardOrder,
+  'onDragEnd' | 'onDragLeave' | 'onDragOver' | 'onDragStart' | 'onDrop' | 'onPointerDownCapture'
+> {
+  onMove: (delta: -1 | 1) => void
+  onNewChat: (event?: { ctrlKey?: boolean; metaKey?: boolean }) => void
+  onNewChatDrag: (event: PointerEvent<HTMLButtonElement>) => void
+  onOpen: () => void
+  onToggle: () => void
+}
+
+interface AgentCardHeadingProps extends Pick<
+  AgentCardProps,
+  'agent' | 'chats' | 'collapsedSessions' | 'deviceOpen' | 'forcedOpen' | 'hidden' | 'listed' | 'open'
+> {
+  dragging: boolean
+  dragOver: boolean
+  /** The machine holds another agent to move past. */
+  movable: boolean
+  moveDownDisabled: boolean
+  moveUpDisabled: boolean
+  pending: boolean
+  projectCount: number
+  selected: boolean
+  /** New chat can also be dragged out to a chat zone. */
+  splittable: boolean
+  verbs: AgentHeadingVerbs
+}
+
+/** The agent's own row: tile, name, menus, New chat and disclosure. The list above it renders for
+ *  every chat that starts, moves or ends; this draws again only when its own agent changes. */
+const AgentCardHeading = memo(function AgentCardHeading({
   agent,
-  viewedAgentKeyOf,
-  open,
+  chats,
+  collapsedSessions,
   deviceOpen,
+  dragging,
+  dragOver,
   forcedOpen,
   hidden,
-  chats,
-  projectCount = 0,
   listed,
-  collapsedSessions,
-  onToggle,
-  onOpenAgent,
-  onNewSessionSplit,
+  movable,
+  moveDownDisabled,
+  moveUpDisabled,
+  open,
   pending,
-  order,
-  children
-}: AgentCardProps) {
+  projectCount,
+  selected,
+  splittable,
+  verbs
+}: AgentCardHeadingProps) {
   const { t } = useI18n()
   const c = useHiddenAgentCopy()
-  const selected = useStoreSelector($focusedStoredSessionId, focused => viewedAgentKeyOf(focused) === agentKey(agent))
   const caretRef = useCaretFlip(open)
   const outlineRef = useAgentOutline(open, deviceOpen)
   const headingRef = useRevealWhenSelected<HTMLDivElement>(selected)
@@ -275,6 +309,113 @@ function AgentCard({
   // The disclosure is offered only when folding would hide something: chats or plugin chrome.
   const foldable = listed || headerItems.length > 0
 
+  return (
+    <PortalAgentContextMenu
+      agent={agent}
+      hidden={hidden}
+      moveDownDisabled={moveDownDisabled}
+      moveUpDisabled={moveUpDisabled}
+      onMove={movable ? verbs.onMove : undefined}
+      onNewChat={() => verbs.onNewChat()}
+      onOpen={verbs.onOpen}
+      pending={pending}
+    >
+      <div
+        className={cn(DROP_TARGET, dragging && DRAGGING)}
+        data-active-agent={selected ? '' : undefined}
+        data-drop-hover={dragOver ? 'true' : undefined}
+        data-slot="agent-heading"
+        data-working={collapsedLive.workingAttr}
+        draggable
+        onContextMenu={event => event.stopPropagation()}
+        onDragEnd={verbs.onDragEnd}
+        onDragLeave={verbs.onDragLeave}
+        onDragOver={verbs.onDragOver}
+        onDragStart={verbs.onDragStart}
+        onDrop={verbs.onDrop}
+        onPointerDownCapture={verbs.onPointerDownCapture}
+        ref={headingRef}
+      >
+        <svg aria-hidden="true" className="portal-agent-outline">
+          <rect pathLength={1} ref={outlineRef} rx={9} ry={9} />
+        </svg>
+        <SimplifiedBotChatRow
+          agent={agent}
+          ariaLabel={rollupSpoken ? `${agent.label}, ${rollupSpoken}` : undefined}
+          count={bareCount}
+          fallbackSummary={summary}
+          summary={collapsedRollup}
+        />
+        <PortalAgentMenu
+          agent={agent}
+          hidden={hidden}
+          moveDownDisabled={moveDownDisabled}
+          moveUpDisabled={moveUpDisabled}
+          onMove={movable ? verbs.onMove : undefined}
+          onNewChat={() => verbs.onNewChat()}
+          onOpen={verbs.onOpen}
+          pending={pending}
+        />
+        <Tip label={c.newChat}>
+          <AgentNewChatButton
+            agent={agent}
+            aria-label={`${c.newChat}: ${agent.label}`}
+            onClick={verbs.onNewChat}
+            onPointerDown={splittable ? verbs.onNewChatDrag : undefined}
+          />
+        </Tip>
+        {foldable && (
+          <SearchHeldTip held={forcedOpen} label={toggleLabel} reason={t.simplifiedAgents.clearSearchToCollapse}>
+            {reasonId => (
+              <Button
+                aria-describedby={reasonId}
+                aria-expanded={open}
+                aria-label={toggleLabel}
+                className="portal-agent-collapse"
+                disabled={forcedOpen}
+                onClick={() => {
+                  recordIaAction(open ? 'ia.section.agent_collapsed' : 'ia.section.agent_expanded')
+                  verbs.onToggle()
+                }}
+                size="icon-xs"
+                variant="ghost"
+              >
+                <span className="portal-caret-flip" ref={caretRef}>
+                  <ChevronDown aria-hidden />
+                </span>
+              </Button>
+            )}
+          </SearchHeldTip>
+        )}
+      </div>
+    </PortalAgentContextMenu>
+  )
+}, samePropsBy<AgentCardHeadingProps>({ agent: sameShallow, chats: sameShallow, collapsedSessions: sameList }))
+
+/** An agent block inside its machine (1250:37611): colour tile, name over a second line, then the
+ *  menu and a new chat (hover/focus affordances) and the disclosure, with its chats underneath. */
+function AgentCard({
+  agent,
+  viewedAgentKeyOf,
+  open,
+  deviceOpen,
+  forcedOpen,
+  hidden,
+  chats,
+  projectCount = 0,
+  listed,
+  collapsedSessions,
+  onToggle,
+  onOpenAgent,
+  onNewSessionSplit,
+  pending,
+  order,
+  children
+}: AgentCardProps) {
+  const selected = useStoresSelector(
+    [$focusedStoredSessionId, $sessionTiles],
+    () => viewedAgentKeyOf($focusedStoredSessionId.get()) === agentKey(agent)
+  )
   const startNewChat = (event?: { ctrlKey?: boolean; metaKey?: boolean }) => {
     clearPendingPortalProjectNewChat()
     recordAction('session.new', 'click')
@@ -291,6 +432,40 @@ function AgentCard({
     startSimplifiedAgentSession(agent)
   }
 
+  const verbs = useRowHandlers<AgentHeadingVerbs>({
+    onDragEnd: order.onDragEnd,
+    onDragLeave: order.onDragLeave,
+    onDragOver: order.onDragOver,
+    onDragStart: order.onDragStart,
+    onDrop: order.onDrop,
+    onMove: delta => order.onMove?.(delta),
+    onNewChat: startNewChat,
+    // Agent's New chat is a drag source too (HADESK-418): drop it on a chat zone's
+    // strip/edge/center to create that agent's chat exactly there. The drag session owns the
+    // gesture — a sub-threshold release stays the click above, and an engaged drag suppresses that
+    // click so it never double-creates. The create callback clears the armed project itself (the
+    // suppressed click can't).
+    onNewChatDrag: event => {
+      const target = newSessionSplitTarget(agent)
+
+      startNewSessionDrag(
+        placement => {
+          clearPendingPortalProjectNewChat()
+          onNewSessionSplit?.(placement.dir, {
+            anchor: placement.anchor,
+            before: placement.before,
+            ...target
+          })
+        },
+        event,
+        { label: agent.label, ...target }
+      )
+    },
+    onOpen: () => onOpenAgent(agent),
+    onPointerDownCapture: order.onPointerDownCapture,
+    onToggle: () => onToggle(agentKey(agent), open)
+  })
+
   return (
     <div
       aria-current={selected ? 'true' : undefined}
@@ -298,110 +473,26 @@ function AgentCard({
       data-slot="agent-group"
       role="group"
     >
-      <PortalAgentContextMenu
+      <AgentCardHeading
         agent={agent}
+        chats={chats}
+        collapsedSessions={collapsedSessions}
+        deviceOpen={deviceOpen}
+        dragging={order.dragging}
+        dragOver={order.dragOver}
+        forcedOpen={forcedOpen}
         hidden={hidden}
+        listed={listed}
+        movable={Boolean(order.onMove)}
         moveDownDisabled={order.moveDownDisabled}
         moveUpDisabled={order.moveUpDisabled}
-        onMove={order.onMove}
-        onNewChat={() => startNewChat()}
-        onOpen={() => onOpenAgent(agent)}
+        open={open}
         pending={pending !== null}
-      >
-        <div
-          className={cn(DROP_TARGET, order.dragging && DRAGGING)}
-          data-active-agent={selected ? '' : undefined}
-          data-drop-hover={order.dragOver ? 'true' : undefined}
-          data-slot="agent-heading"
-          data-working={collapsedLive.workingAttr}
-          draggable
-          onContextMenu={event => event.stopPropagation()}
-          onDragEnd={order.onDragEnd}
-          onDragLeave={order.onDragLeave}
-          onDragOver={order.onDragOver}
-          onDragStart={order.onDragStart}
-          onDrop={order.onDrop}
-          onPointerDownCapture={order.onPointerDownCapture}
-          ref={headingRef}
-        >
-          <svg aria-hidden="true" className="portal-agent-outline">
-            <rect pathLength={1} ref={outlineRef} rx={9} ry={9} />
-          </svg>
-          <SimplifiedBotChatRow
-            agent={agent}
-            ariaLabel={rollupSpoken ? `${agent.label}, ${rollupSpoken}` : undefined}
-            count={bareCount}
-            fallbackSummary={summary}
-            summary={collapsedRollup}
-          />
-          <PortalAgentMenu
-            agent={agent}
-            hidden={hidden}
-            moveDownDisabled={order.moveDownDisabled}
-            moveUpDisabled={order.moveUpDisabled}
-            onMove={order.onMove}
-            onNewChat={() => startNewChat()}
-            onOpen={() => onOpenAgent(agent)}
-            pending={pending !== null}
-          />
-          <Tip label={c.newChat}>
-            <AgentNewChatButton
-              agent={agent}
-              aria-label={`${c.newChat}: ${agent.label}`}
-              onClick={startNewChat}
-              onPointerDown={
-                onNewSessionSplit
-                  ? event => {
-                      // Agent's New chat is a drag source too (HADESK-418): drop it on a chat
-                      // zone's strip/edge/center to create that agent's chat exactly there. The
-                      // drag session owns the gesture — a sub-threshold release stays the click
-                      // above, and an engaged drag suppresses that click so it never
-                      // double-creates. The create callback clears the armed project itself
-                      // (the suppressed click can't).
-                      const target = newSessionSplitTarget(agent)
-
-                      startNewSessionDrag(
-                        placement => {
-                          clearPendingPortalProjectNewChat()
-                          onNewSessionSplit(placement.dir, {
-                            anchor: placement.anchor,
-                            before: placement.before,
-                            ...target
-                          })
-                        },
-                        event,
-                        { label: agent.label, ...target }
-                      )
-                    }
-                  : undefined
-              }
-            />
-          </Tip>
-          {foldable && (
-            <SearchHeldTip held={forcedOpen} label={toggleLabel} reason={t.simplifiedAgents.clearSearchToCollapse}>
-              {reasonId => (
-                <Button
-                  aria-describedby={reasonId}
-                  aria-expanded={open}
-                  aria-label={toggleLabel}
-                  className="portal-agent-collapse"
-                  disabled={forcedOpen}
-                  onClick={() => {
-                    recordIaAction(open ? 'ia.section.agent_collapsed' : 'ia.section.agent_expanded')
-                    onToggle(agentKey(agent), open)
-                  }}
-                  size="icon-xs"
-                  variant="ghost"
-                >
-                  <span className="portal-caret-flip" ref={caretRef}>
-                    <ChevronDown aria-hidden />
-                  </span>
-                </Button>
-              )}
-            </SearchHeldTip>
-          )}
-        </div>
-      </PortalAgentContextMenu>
+        projectCount={projectCount}
+        selected={selected}
+        splittable={Boolean(onNewSessionSplit)}
+        verbs={verbs}
+      />
       <PortalDisclosure
         className="portal-agent-body-clip"
         open={open}
@@ -661,7 +752,6 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const activeConnection = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
   const { agents, sessionsByAgent, owner } = props.agents
-  const tiles = useStore($sessionTiles)
   const truncated = useStore($sessionProfilesTruncated)
   const usage = useStore($sessionProfilesUsage)
   const machineOrder = useStore($portalMachineOrder)
@@ -719,7 +809,14 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   }
 
   const viewedAgentKeyOf = (focused: null | string) =>
-    viewedAgentKey({ activeConnection, activeProfile, allSessions: props.allSessions, focused, owner, tiles })
+    viewedAgentKey({
+      activeConnection,
+      activeProfile,
+      allSessions: props.allSessions,
+      focused,
+      owner,
+      tiles: $sessionTiles.get()
+    })
 
   const isHidden = (agent: SimplifiedAgent) => hidden.has(agentKey(agent))
 
@@ -1017,7 +1114,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                   <div className="portal-machine-agents">
                     {group.length > 0 ? (
                       renderMachineAgents(connectionId, machineKey, group, open)
-                    ) : (
+                    ) : machine.selected && machine.state !== 'open' ? null : (
                       <div className="portal-machine-empty" data-slot="gateway-empty">
                         <p className="portal-sidebar-empty">
                           {props.filtering && total > 0 ? t.sidebar.noFilterMatches : t.profiles.noProfiles}

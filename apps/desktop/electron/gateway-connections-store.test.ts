@@ -1086,16 +1086,28 @@ test("reports another app's changes even when this app writes before noticing th
   writeJson(path.join(userData, 'connections.json'), { version: 2, connections: ['a', 'b', 'c'].map(row) })
   const store = storeFor(root, userData)
   const web = storeFor(root, userData)
-  const polls = new Map<unknown, () => void>()
-  const watchFile = vi.spyOn(fs, 'watchFile').mockImplementation(((file: string, _options: unknown, poll: () => void) =>
-    void polls.set(file, poll)) as never)
+  const listeners: Array<() => void> = []
+  const watch = vi.spyOn(fs, 'watch').mockImplementation(((_dir: unknown, _options: unknown, listener: (ev: string, name: string) => void) => {
+    listeners.push(() => listener('change', path.basename(store.file)))
+    return { close: () => undefined, on: () => undefined }
+  }) as never)
+  const watchFile = vi.spyOn(fs, 'watchFile').mockImplementation(((file: string, _options: unknown, poll: () => void) => {
+    if (file === store.file) {listeners.push(poll)}
+  }) as never)
+  const intervals: Array<() => void> = []
+  const setInt = vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: () => void) => {
+    intervals.push(fn)
+    return { unref: () => undefined }
+  }) as never)
   const reported: string[][] = []
   const onRegistry = (changes: ReturnType<typeof registryChanges>) =>
     void reported.push(changes.map(change => `${change.reason} ${change.connectionId}`))
   const stop = store.watch({ onRegistry, onTokens: () => {} })
 
   try {
-    const poll = polls.get(store.file)!
+    const poll = () => {
+      for (const fn of listeners.length ? listeners : intervals) {fn()}
+    }
     const remove = (from: typeof store, id: string) => {
       const list = from.readStrict()
       from.write({ ...list, connections: list.connections.filter(entry => entry.id !== id) })
@@ -1113,6 +1125,8 @@ test("reports another app's changes even when this app writes before noticing th
     assert.deepEqual(reported, [['removed a']])
   } finally {
     stop()
+    watch.mockRestore()
     watchFile.mockRestore()
+    setInt.mockRestore()
   }
 })

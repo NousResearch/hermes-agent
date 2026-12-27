@@ -184,7 +184,7 @@ def is_programmatic_read() -> bool:
     return _programmatic_read.get()
 
 
-def _dedup_lookup(task_id: str, dedup_key: tuple) -> tuple[dict, object, bool]:
+def _dedup_lookup(task_id: str, dedup_key: tuple) -> tuple[dict, tuple | None, bool]:
     """``(task_data, cached_version, stub_eligible)`` for a read."""
     with _read_tracker_lock:
         task_data = _task_data(task_id)
@@ -280,6 +280,23 @@ def _file_metadata(resolved: str) -> tuple | None:
         return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
     except OSError:
         return None
+
+
+# Two writes this close together can carry the same timestamps: some filesystems count in steps of 2 s.
+_FILE_CLOCK_STEP_NS = 2_000_000_000
+
+
+def _dedup_version(snapshot: tuple) -> tuple:
+    """What a later read must match to be "unchanged": the metadata, and the digest too when the file had just
+    been written, because another write in the same clock step would not move the metadata."""
+    settled = time.time_ns() - max(snapshot[3], snapshot[4]) > _FILE_CLOCK_STEP_NS
+    return snapshot[:-1] if settled else snapshot
+
+
+def _is_unchanged(resolved: str, cached: tuple | None, metadata: tuple | None) -> bool:
+    if cached is None or metadata is None:
+        return False
+    return cached == metadata or (cached[:-1] == metadata and _file_version(resolved) == cached)
 
 
 def _file_version(resolved: str) -> tuple | None:

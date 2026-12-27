@@ -126,6 +126,7 @@ class HostedRoomRuntime:
         remote_member: Callable[[str, str], bool] | None = None,
         confirm_deferred_stop: Callable[[str, Mapping[str, Any]], bool] | None = None,
         maintain: Callable[[], Any] | None = None,
+        due_rooms: Callable[[Sequence[HostedRoomBinding]], Sequence[HostedRoomBinding]] | None = None,
         clock: Callable[[], float] = time.time,
         lease_ttl_seconds: float = 30.0, poll_interval_seconds: float = 5.0,
         active_poll_interval_seconds: float = 0.25, turn_timeout_seconds: float = 1830.0,
@@ -160,6 +161,8 @@ class HostedRoomRuntime:
         # Once per worker cycle, outside any room (owed grant revokes); truthy = it still owes work, so
         # an empty pass keeps the base interval instead of backing off.
         self.maintain = maintain
+        # Which of the rooms a pass has to visit, most urgent first; None visits every room in turn.
+        self.due_rooms = due_rooms
         for name, value in positive.items():
             setattr(self, name, float(value))
         self.max_concurrent_rooms = max_concurrent_rooms
@@ -798,7 +801,8 @@ class HostedRoomRuntime:
             return
         start = self._room_schedule_cursor % len(bindings)
         self._room_schedule_cursor = (start + 1) % len(bindings)
-        for binding in bindings[start:] + bindings[:start]:
+        rotated: Sequence[HostedRoomBinding] = bindings[start:] + bindings[:start]
+        for binding in rotated if self.due_rooms is None else self.due_rooms(rotated):
             if self._stop.is_set() or available <= 0:
                 return
             if binding.room_id in active_rooms:

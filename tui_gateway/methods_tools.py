@@ -1691,6 +1691,7 @@ def _plugin_rows_in_snapshot() -> list[dict]:
             "servers": _plugin_server_rows(_dir_path, key, portable=portable, catalog_titles=titles),
             # Tools this package's own code registered: Desktop's tool-media renderer ownership check.
             "tools": owned_tools.get(key, []),
+            **(cat.installed_source_fields(_dir_path) if _dir_path else {}),
             **provenance,
             "catalog_default": provenance.get("catalog_name") in defaults,
             **({"update_available": True, "update_target": target}

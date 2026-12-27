@@ -1939,7 +1939,19 @@ export interface MemoryStatusResponse {
     status: MemoryProviderStatus
   }[]
   builtin_files: { memory: number; user: number }
+  /** Write-approval records waiting for review; absent on older backends. */
+  pending_count?: number
 }
+
+// Pending memory writes live in their own module; re-exported here so the
+// REST type surface stays one import path.
+export type {
+  PendingMemoryApproveResponse,
+  PendingMemoryDiscardResponse,
+  PendingMemoryItem,
+  PendingMemoryOperation,
+  PendingMemoryResponse
+} from './pending-memory'
 
 /** `GET /api/curator` — background skill-curator status. */
 export interface CuratorStatusResponse {

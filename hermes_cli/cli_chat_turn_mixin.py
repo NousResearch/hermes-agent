@@ -611,6 +611,8 @@ class CLIChatTurnMixin:
                 self._pending_one_turn_model_restore = _one_turn_model_restore
             elif _one_turn_model_restore:
                 self._restore_model_runtime_snapshot(_one_turn_model_restore)
+            from hermes_cli.cli_model_switch_mixin import _follow_refused_persistent
+            _follow_refused_persistent(self, turn.result)
             # Credit notices paint cleanly above the prompt here, not behind streamed output.
             self._flush_credit_notices()
             # Safety refusal: take the whole refused turn (user row + any tool rounds + the refusal)

@@ -25,8 +25,9 @@ import { displayModelName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
 import { sessionBackgroundResume } from '@/store/background-delegation'
 import { sessionCompacting } from '@/store/compaction'
+import { $hudMode } from '@/store/hud'
 import { $localModelsEnabled } from '@/store/local-models-flag'
-import { sessionAwaitingInput } from '@/store/prompts'
+import { sessionAwaitingInput, sessionComputerUseApprovalPending } from '@/store/prompts'
 import { parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $currentModel, $currentProvider } from '@/store/session'
@@ -297,13 +298,27 @@ export const TranscriptPlaceholder: FC<{ clampToComposer: boolean }> = ({ clampT
   )
 }
 
+/** The wait before a reply has anything to show. In the HUD a computer-use card can come first, with no
+ *  model running: no row under it, and the wait after it is timed from the answer. */
 export const ResponseLoadingIndicator: FC<{ thinking?: boolean }> = ({ thinking = false }) => {
+  const { turnStartedAt } = useThreadSessionStatus()
+  const sessionId = useStore(useSessionView().$runtimeId)
+  const cardPending = useStore(useMemo(() => sessionComputerUseApprovalPending(sessionId), [sessionId]))
+  const onCard = useStore($hudMode) && cardPending
+  const [since, setSince] = useState(turnStartedAt)
+
+  useHandBackQuiet(onCard, turnStartedAt, setSince)
+
+  return onCard ? null : <ResponseLoadingRow since={since} thinking={thinking} />
+}
+
+const ResponseLoadingRow: FC<{ since: number | undefined; thinking: boolean }> = ({ since, thinking }) => {
   const { t } = useI18n()
   const portal = usePortalShell()
   const modelName = useSessionModelName()
-  const { compacting, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
-  const elapsed = useElapsedSeconds(true, undefined, turnStartedAt)
-  // Track when hidden reasoning started separately from turnStartedAt so a long
+  const { compacting, drafting, providerWait } = useThreadSessionStatus()
+  const elapsed = useElapsedSeconds(true, undefined, since)
+  // Track when hidden reasoning started separately from the wait's start so a long
   // pre-first-token wait does not immediately label fresh reasoning "Still thinking".
   const [thinkingState, setThinkingState] = useState<{ active: boolean; since: number | undefined }>(() => ({
     active: thinking,

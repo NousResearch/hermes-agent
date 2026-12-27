@@ -60,13 +60,14 @@ import { NativeAuthChangedError } from './native-access-token'
 import { nativeLoginKey, type NativeTokenSet, parseStoredTokenSet } from './native-oauth'
 import type { NativeTokenStoreIo } from './native-token-store'
 import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
+import { watchFileInParentDir } from './watch-storm-breaker'
 
 export const GATEWAY_CONNECTIONS_FILE = 'gateway-connections.json'
 export const GATEWAY_CONNECTION_TOKENS_FILE = 'gateway-connection-tokens.json'
 const LOCK_WAIT_MS = 3000
 const LOCK_STALE_MS = 10_000
 const LOCK_POLL_MS = 20
-const WATCH_INTERVAL_MS = 1500
+const WATCH_POLL_INTERVAL_MS = 5000
 const DEFAULT_LOCAL_LABEL = 'This device'
 
 export interface SecretEnvelope {
@@ -158,7 +159,7 @@ function tightenSecretFileOnRead(file: string): void {
   }
 }
 
-function readDoc<T>(file: string): DocRead<T> {
+export function readDoc<T>(file: string): DocRead<T> {
   let raw: string
 
   try {
@@ -247,7 +248,7 @@ export function withStoreLockSync<T>(file: string, run: (stillOurs: () => boolea
   }
 }
 
-function replaceDoc(file: string, doc: unknown, corrupt: boolean, stillOurs: () => boolean): void {
+export function replaceDoc(file: string, doc: unknown, corrupt: boolean, stillOurs: () => boolean): void {
   if (!stillOurs()) {
     // Broken as stale and re-taken: replacing now could drop the other writer's save.
     throw new Error('gateway connections store is busy')
@@ -1188,12 +1189,12 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
 
     const onTokensStat = () => handlers.onTokens()
 
-    fs.watchFile(file, { interval: WATCH_INTERVAL_MS, persistent: false }, onRegistryStat)
-    fs.watchFile(tokensFile, { interval: WATCH_INTERVAL_MS, persistent: false }, onTokensStat)
+    const stopRegistry = watchFileInParentDir(file, onRegistryStat, { pollMs: WATCH_POLL_INTERVAL_MS })
+    const stopTokens = watchFileInParentDir(tokensFile, onTokensStat, { pollMs: WATCH_POLL_INTERVAL_MS })
 
     return () => {
-      fs.unwatchFile(file, onRegistryStat)
-      fs.unwatchFile(tokensFile, onTokensStat)
+      stopRegistry()
+      stopTokens()
     }
   }
 

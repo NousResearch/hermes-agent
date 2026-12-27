@@ -26,12 +26,14 @@ def _compact(db, sid, tail):
                                  watermark=messages.get_active_message_watermark(db, sid))
 
 
-def test_keys_hashed_inside_the_write_do_not_grow_with_the_archive(tmp_path, monkeypatch):
-    hashed = {"writer": 0}
+@pytest.fixture
+def hashed(monkeypatch):
+    """How many display keys were hashed while the writer was held."""
+    count = {"writer": 0}
     real_identity, real_write, writing = messages._display_identity, StoreHolder._execute_write, []
 
     def identity(key):
-        hashed["writer"] += bool(writing)
+        count["writer"] += bool(writing)
         return real_identity(key)
 
     def write(self, fn, *args, **kwargs):
@@ -45,6 +47,10 @@ def test_keys_hashed_inside_the_write_do_not_grow_with_the_archive(tmp_path, mon
 
     monkeypatch.setattr(messages, "_display_identity", identity)
     monkeypatch.setattr(StoreHolder, "_execute_write", write)
+    return count
+
+
+def test_keys_hashed_inside_the_write_do_not_grow_with_the_archive(tmp_path, hashed):
     work = []
     with StoreHolder(tmp_path / "state.db") as db:
         for sid, archived in (("short", 40), ("long", 1200)):
@@ -56,6 +62,19 @@ def test_keys_hashed_inside_the_write_do_not_grow_with_the_archive(tmp_path, mon
             _compact(db, sid, 4)
             work.append(hashed["writer"])
     assert work[1] == work[0]
+
+
+def test_keys_hashed_inside_the_write_do_not_grow_with_every_carried_tail(tmp_path, hashed):
+    """Each compaction carries a tail and leaves a summary behind; neither may be keyed again by the next ones."""
+    work = []
+    with StoreHolder(tmp_path / "state.db") as db:
+        create_session(db, "chat", source="desktop")
+        for cycle in range(12):
+            messages.append_messages_batch(db, "chat", _turns(cycle * 10, 10))
+            hashed["writer"] = 0
+            _compact(db, "chat", 5)
+            work.append(hashed["writer"])
+    assert work[-1] == work[1]
 
 
 class _Rollback(Exception):

@@ -413,6 +413,9 @@ async def test_no_method_is_overtaken_unless_it_is_listed(rig, held):
     (("session.resume", {"title": "notes"}), False),
     (("slash.exec", {"command": "/status"}), True),
     (("command.dispatch", {"name": "usage"}), True),
+    (("session.mutate", {"operation": "rename"}), False),  # a list by title asked for next must show it
+    *((("session.mutate", {"operation": pick}), True)  # #177204: the chat's own policy, no one else's
+      for pick in ("model", "reasoning", "workspace", "editor_mcp", "edit_policy")),
 ], ids=str)
 async def test_new_chats_and_turns_wait_for_a_queued_change_but_not_for_a_harmless_command(rig, held, change, harmless):
     sock, _gates, log = rig

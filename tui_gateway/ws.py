@@ -133,14 +133,18 @@ _WS_OWNER_READ_METHODS = frozenset({
 # What may leave the ordered chain (``_WSDispatchLanes._place``): requests that name one chat this authority
 # owns and can neither save a default nor change the connection or another chat, so only that chat's
 # frames wait for them. Anything not listed, new methods included, keeps main's order. Besides these: a
-# manual compress and a slash command that only reads (``_harmless``). Turns and reopens read the profile's
-# settings, so all of them still wait for the chain's newest possible change (``_WS_CHANGES`` in ``last``).
+# manual compress, a chat's own picks (``_WS_CHAT_MUTATIONS``) and a slash command that only reads
+# (``_harmless``). Turns and reopens read the profile's settings, so all of them still wait for the chain's
+# newest possible change (``_WS_CHANGES`` in ``last``).
 _WS_CHAT_METHODS = frozenset({
     "prompt.submit",  # admits into this chat's queue
     "shell.exec",  # one captured ``!cmd`` in this chat's folder
     "session.resume",  # attaches to a chat already loaded; adopting an unloaded one stays in the chain
     "file.attach", "image.attach_bytes", "media.attach_bytes",  # staged for this chat's next submit
 })
+# ``session.mutate`` operations that rewrite only the named chat's own frozen policy. They can wait a minute on a
+# provider, an MCP server or a git call; the others touch the session list or another chat and keep the chain.
+_WS_CHAT_MUTATIONS = frozenset({"model", "reasoning", "workspace", "editor_mcp", "edit_policy"})
 _WS_CHANGES = object()
 # How long a request started on an idle socket holds the frames behind it. Quick requests finish within it,
 # so the chats a reconnect reopens still run one at a time and the first (the one on screen) is not
@@ -203,10 +207,16 @@ def _answers_open_request(req: Any) -> bool:
     return isinstance(req, dict) and (req.get("method") in _WS_ANSWER_METHODS or is_response_frame(req))
 
 
+def _mutation(req: Any) -> str | None:
+    """The operation of a ``session.mutate`` request."""
+    params = req.get("params") if isinstance(req, dict) and req.get("method") == "session.mutate" else None
+    operation = params.get("operation") if isinstance(params, dict) else None
+    return operation if isinstance(operation, str) else None
+
+
 def _starts_compress(req: Any) -> bool:
     """A manual compress: the one mutation that waits for a model (its summary takes minutes)."""
-    params = req.get("params") if isinstance(req, dict) and req.get("method") == "session.mutate" else None
-    return isinstance(params, dict) and params.get("operation") == "compress"
+    return _mutation(req) == "compress"
 
 
 def _harmless(req: Any, method: Any, params: dict) -> bool:
@@ -214,7 +224,7 @@ def _harmless(req: Any, method: Any, params: dict) -> bool:
     if method == "session.resume" and not params.keys().isdisjoint({"title", "latest"}):
         return False  # opens another chat than the one named, maybe an unloaded one
     if method not in ("slash.exec", "command.dispatch"):
-        return method in _WS_CHAT_METHODS or _starts_compress(req)
+        return method in _WS_CHAT_METHODS or _starts_compress(req) or _mutation(req) in _WS_CHAT_MUTATIONS
     from gateway.session_commands import _parse, command_verdict
     from hermes_cli.commands import resolve_command
     from persistence.core.errors import AuthorityRefusal
@@ -1035,13 +1045,15 @@ class _WSDispatchLanes:
         is_control = stage == "control_pending.put"
         oldest = next(iter(self.frames.values()), None)  # running: it waits for nothing older
         serial_req = (oldest.get("id"), oldest.get("method")) if isinstance(oldest, dict) else None
+        operation = None if is_control else _mutation(oldest)
+        change = f" operation={operation} session_id={self._params(oldest).get('session_id')}" if operation else ""
         active_req = self.active_control_req if is_control else serial_req
         queue_depth = self.control_pending.qsize() if is_control else self.pending.qsize()
         head_id, head_method = active_req if active_req is not None else (None, None)
         _log.warning(
             "ws dispatch lane stalled peer=%s stage=%s elapsed=%.2fs queue_depth=%d "
-            "head_method=%s head_id=%s — closing",
-            self.peer, stage, elapsed, queue_depth, head_method, head_id,
+            "head_method=%s%s head_id=%s — closing",
+            self.peer, stage, elapsed, queue_depth, head_method, change, head_id,
         )
         self._fail()
         if self.transport is not None:

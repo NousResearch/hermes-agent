@@ -21,7 +21,7 @@ from typing import Any, Callable
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import HostedPlacement, PolicyProjectionError, PolicySnapshot, RoomNotFoundError
 from session_rules.hosted_rooms import MAX_LOG_LIMIT, compact_json
-from session_rules.hosted_tasks import validate_task_input
+from session_rules.hosted_tasks import settled_member_watermark, validate_task_input
 
 from .._backend import SQLiteStore, register_repository, translated
 from ._hosted_rooms_common import fenced_update
@@ -36,7 +36,7 @@ MAX_ACTIVE_POLICY_EVENTS = 64
 # budget, so they are bounded on their own: sizing the reply budget exactly must leave room.
 MAX_ACTIVE_RETRY_RECEIPTS = 64
 MAX_THREAD_TRANSCRIPT_EVENTS = 24
-_TRANSCRIPT_SCHEMA_VERSION = 5  # 5: rebuild threads an old settle closed under a newer message
+_TRANSCRIPT_SCHEMA_VERSION = 6  # Rebuild watermarks that skipped messages before a late reply.
 _TERMINAL_KINDS = frozenset({"turn.settled", "turn.failed", "turn.cancelled", "turn.deferred"})
 # What a Continue restores into a reopened discussion's active projection (the cap's activity is not one).
 _REOPENED_KINDS = (*sorted(_TERMINAL_KINDS), "message.member", "room.assignment", "room.routed", "room.continued")
@@ -284,7 +284,7 @@ def _apply_discussion_event(conn: sqlite3.Connection, event: Mapping[str, Any], 
     if kind == "turn.settled" and payload.get("message_event_id"):
         committed = _settled_message(conn, room_id, discussion_event_id, payload["message_event_id"])
         if committed is not None:
-            seen_through_seq = max(seen_through_seq, int(committed["seq"]))
+            seen_through_seq = settled_member_watermark(seen_through_seq, int(committed["seq"]))
             _store_transcript_event(conn, event=committed, thread_id=thread_id, settled_seq=seq)
     else:
         # Non-visible receipts still supply historical reconstruction watermarks.

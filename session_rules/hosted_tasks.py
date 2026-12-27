@@ -34,6 +34,14 @@ _bounded_int = partial(bounded_int, error=DriverValidationError)
 MAX_TASK_INPUT_EVENTS = 128
 
 
+def settled_member_watermark(seen_through_seq: int, reply_seq: int) -> int:
+    """Count the author's reply as seen only when it immediately follows the turn's input.
+
+    A gap can contain a peer's reply that arrived while this turn was running or deferred.
+    """
+    return reply_seq if reply_seq == seen_through_seq + 1 else seen_through_seq
+
+
 def validate_task_input(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict) or set(value) != {"watermark", "event_seqs"}:
         raise ValueError("invalid task input context")

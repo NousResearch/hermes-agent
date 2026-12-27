@@ -27,6 +27,7 @@ from gateway.hosted_room_task_input import validate_task_input
 from gateway.hosted_rooms_common import compact_json
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
 from session_rules.hosted_rooms import room_tool_name
+from session_rules.hosted_tasks import settled_member_watermark
 
 
 MAX_DISCUSSION_MEMBERS = 6
@@ -587,7 +588,7 @@ def _derive_member_watermarks(events: Sequence[_ValidatedEvent]) -> dict[tuple[s
             if discussion_seq is None:
                 raise DiscussionValidationError("turn.settled references no matching user discussion")
             if watermark >= discussion_seq:
-                watermark = max(watermark, message.seq)
+                watermark = settled_member_watermark(watermark, message.seq)
         watermarks[key] = max(watermarks.get(key, 0), watermark)
     return watermarks
 
@@ -795,6 +796,9 @@ def _bounded_task_delta(messages: Sequence[_ValidatedEvent], *, watermark: int,
     for event in messages:
         if event.seq <= watermark:
             continue
+        # A late reply may be newer than its author's watermark. Only peers need to read it.
+        if event.kind == "message.member" and event.payload["member_id"] == member.member_id:
+            continue
         entries = _event_attachments(event, member)
         next_size = size + sum(item["size"] for item in entries)
         if len(attachments) + len(entries) > MAX_TASK_ATTACHMENTS or next_size > MAX_TASK_ATTACHMENT_BYTES:
@@ -900,7 +904,7 @@ def plan_next_task(
                 continue
             seen_through_seq = delta[-1].seq
             prompt = _build_prompt(
-                room=room, member=member, messages=thread_messages, watermark=watermark,
+                room=room, member=member, messages=delta, watermark=watermark,
                 seen_through_seq=seen_through_seq, context=context, addressed_by_job=_scheduled_job(discussion),
                 reply_required=_requires_direct_reply(room, discussion, member, round_index),
                 assigned_by=lead_round.lead if lead_round and round_index == 0 and member != lead_round.lead else None,

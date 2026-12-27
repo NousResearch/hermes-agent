@@ -21,6 +21,7 @@ from tools.calls import handle_function_call
 from tools.deferral import validate_deferred_call_args
 from tools.mcp.manager import discover_mcp_tools
 from tools.mcp.models import get_runtime_store
+from tools.mcp.schema import _normalize_mcp_input_schema
 from tools.registry import registry
 from tools.schema_sanitizer import sanitize_tool_schemas
 
@@ -147,13 +148,53 @@ def test_union_whose_branches_add_no_argument_is_left_as_it_was() -> None:
                   "parameters": {"type": "object", "properties": {"m": _S}, "required": []}}
 
 
-def test_a_string_some_alternative_accepts_is_sent_unchanged() -> None:
+@pytest.fixture
+def register():
+    """Register one tool the way discovery does; returns (model-visible parameters, dispatch repair)."""
+    def _register(schema: dict):
+        params = _normalize_mcp_input_schema({"type": "object", **schema})
+        registry.register(name="mcp__u__t", toolset="mcp-u", handler=lambda args, **kw: "{}",
+                          schema={"name": "mcp__u__t", "description": "d", "parameters": params})
+        return (_model_visible(registry.get_schema("mcp__u__t"))["parameters"],
+                lambda args: coerce_tool_args("mcp__u__t", copy.deepcopy(args)))
+    yield _register
+    registry.deregister("mcp__u__t")
+
+
+def test_a_string_some_alternative_accepts_is_sent_unchanged(register) -> None:
     rows = {"type": "array", "items": {"anyOf": [_S, {"type": "object"}]}}
-    registry.register(name="mcp__u__codes", toolset="mcp-u", handler=lambda args, **kw: "{}", schema={
-        "name": "mcp__u__codes", "description": "d", "parameters": {"type": "object", "anyOf": [
-            {"properties": {"code": {"type": ["string", "integer"]}, "rows": rows}}, {"properties": {"n": _I}}]}})
-    try:
-        args = {"code": "00123", "rows": ['{"x": 1}'], "n": "7"}
-        assert coerce_tool_args("mcp__u__codes", args) == {"code": "00123", "rows": ['{"x": 1}'], "n": 7}
-    finally:
-        registry.deregister("mcp__u__codes")
+    _, repair = register({"anyOf": [
+        {"properties": {"code": {"type": ["string", "integer"]}, "rows": rows}}, {"properties": {"n": _I}}]})
+    assert repair({"code": "00123", "rows": ['{"x": 1}'], "n": "7"}) == {
+        "code": "00123", "rows": ['{"x": 1}'], "n": 7}
+
+
+def test_arguments_declared_beside_a_ref_are_shown_and_sent(register) -> None:
+    schema = {
+        "$defs": {"Base": {"type": "object", "properties": {"id": _S}, "required": ["id"]},
+                  "Mid": {"$ref": "#/$defs/Base", "properties": {"mid key": _S}, "required": ["mid key"]}},
+        "anyOf": [{"$ref": "#/$defs/Mid", "properties": {"extra": _FILTER}, "required": ["extra"]},
+                  {"properties": {"id": _S, "more": {"$ref": "#/anyOf/0/properties/extra", "properties": {"a b": _S},
+                                                     "required": ["a b"]}}, "required": ["id", "more"]}]}
+    shown, repair = register(schema)
+    assert shown["properties"].keys() == {"id", "mid_key", "extra", "more"} and shown["required"] == ["id"]
+    for args, wire in (
+            ({"id": "1", "mid_key": "m", "extra": {"owner": "o"}}, {"id": "1", "mid key": "m", "extra": {"owner": "o"}}),
+            ({"id": "1", "more": {"owner": "o", "a_b": "x"}}, {"id": "1", "more": {"owner": "o", "a b": "x"}})):
+        Draft202012Validator(shown).validate(args)
+        assert repair(args) == wire
+        Draft202012Validator(schema).validate(wire)
+    assert list(Draft202012Validator(shown).iter_errors({"id": "1", "more": {"owner": "o"}}))  # "a_b" is required
+
+
+def test_renamed_keys_inside_a_merged_argument_are_sent_under_their_own_name(register) -> None:
+    def branch(key: str) -> dict:
+        obj = {"type": "object", "properties": {key: _S}, "required": [key], "additionalProperties": False}
+        return {"properties": {"filter": obj, "filters": {"type": "array", "items": obj}}, "required": ["filter", "filters"]}
+    schema = {"anyOf": [branch("owner name"), branch("team/id"), branch("plain_id")]}
+    shown, repair = register(schema)
+    for seen, name in (("owner_name", "owner name"), ("team_id", "team/id"), ("plain_id", "plain_id")):
+        args = {"filter": {seen: "x"}, "filters": [{seen: "y"}]}
+        Draft202012Validator(shown).validate(args)
+        assert repair(args) == {"filter": {name: "x"}, "filters": [{name: "y"}]}
+        Draft202012Validator(schema).validate(repair(args))

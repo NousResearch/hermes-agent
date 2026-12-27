@@ -74,6 +74,7 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
             fallback_entry.get('model') or 'default')
         if record_notice:
             set_pending_fallback(notice, {"provider": provider, "model": model})
+            runner._pre_agent_fallback_entry = fallback_entry
         return fallback_entry['model'], _runtime_agent_kwargs(runtime)
     kwargs = _runtime_agent_kwargs(runtime)
     return _default_model_if_unset(model, kwargs), kwargs
@@ -308,6 +309,7 @@ class GatewayTurnPrepareMixin:
         from agent.primary_auth_fallback import set_pending_fallback, set_pending_primary_auth_failure
         if record_notice:
             set_pending_fallback(None)
+            self._pre_agent_fallback_entry = None
         # This turn's context only (each gateway turn runs in its own context copy), so no record_notice gate.
         set_pending_primary_auth_failure(None)
         policy = policy_for_source(self, source) if source is not None else None
@@ -375,6 +377,7 @@ class GatewayTurnPrepareMixin:
         # Private notice metadata must never reach an ``AIAgent(**runtime_kwargs)`` spread; the turn
         # runner surfaces it through the agent's one-shot fallback notice (#74349).
         notice = runtime_kwargs.pop("_fallback_notice", None)
+        fb_entry = runtime_kwargs.pop("_fallback_entry", None)
         fell_back = bool(notice)  # the default route fell back: the entry's model runs, not a provider-less override's
         from agent.primary_auth_fallback import RUNTIME_KEY, failure_for_route, route_snapshot
         primary_auth_failure, resolved_route = runtime_kwargs.pop(RUNTIME_KEY, None), route_snapshot(runtime_kwargs)
@@ -394,6 +397,9 @@ class GatewayTurnPrepareMixin:
         set_pending_primary_auth_failure(failure_for_route(primary_auth_failure, resolved_route, runtime_kwargs))
         if record_notice:  # with the route the fallback stands in for, kept on the session (#167360)
             set_pending_fallback(*(() if replaced else (notice, primary_route)))
+            self._pre_agent_fallback_entry = (
+                None if (replaced or route_snapshot(runtime_kwargs) != resolved_route) else fb_entry
+            )
 
         model = _default_model_if_unset(model, runtime_kwargs)
         return _recover_or_remember_model(self, skey, model), runtime_kwargs

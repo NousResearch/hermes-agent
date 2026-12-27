@@ -16,10 +16,10 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.context_engine.contract import ContextEngine
-from agent.image_token_cost import calibrate_from_usage
+from agent.compaction.image_token_cost import calibrate_from_usage
 from agent.moa_accounting import has_moa_accounting, has_token_usage, positive_finite_usd
 from agent.stream_diag import api_timing_field
-from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
+from agent.compaction.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import (
     CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier,
 )
@@ -546,7 +546,8 @@ def record_response_usage(
         # introduced images, the residual is their real per-image cost (learned before re-anchoring).
         calibrate_from_usage(agent, messages, context_prompt_tokens or aggregator_usage.prompt_tokens)
         _new_anchor = capture_usage_anchor(
-            context_prompt_tokens or aggregator_usage.prompt_tokens, aggregator_usage.output_tokens, messages
+            context_prompt_tokens or aggregator_usage.prompt_tokens, aggregator_usage.output_tokens, messages,
+            previous=agent._usage_anchor,
         )
         if _new_anchor is not None:
             set_usage_anchor(agent, _new_anchor, turn_base=api_call_count == 1)

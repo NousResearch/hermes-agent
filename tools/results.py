@@ -693,7 +693,7 @@ def has_archive_pointer(content: str) -> bool:
     (the pointer is the only way back to the body)."""
     if len(content) >= 2_000 or ARCHIVE_POINTER_SEP not in content:
         return False
-    from agent.compaction.context_compressor_tail import without_skill_safety_rule  # health: allow PLC0415 -- tail imports results
+    from agent.compaction.attempt import without_skill_safety_rule  # health: allow PLC0415 -- tail imports results
     return _ARCHIVE_POINTER_RE.search(without_skill_safety_rule(content)) is not None
 
 
@@ -702,7 +702,7 @@ def _with_pointer(content: Any, display_path: str) -> Any:
     pointer = f"{ARCHIVE_POINTER_SEP}{display_path}"
     if isinstance(content, list):
         return [*content, {"type": "text", "text": pointer.strip(" —")}]
-    from agent.compaction.context_compressor_tail import _SKILL_SAFETY_SUFFIX
+    from agent.compaction.attempt import _SKILL_SAFETY_SUFFIX
 
     head, sep, rule = str(content).partition(_SKILL_SAFETY_SUFFIX)
     return f"{head}{pointer}{sep}{rule}"
@@ -836,7 +836,7 @@ def _sandbox_archive_paths(home: Any, refs: list[str]) -> list[str]:
             path = folder and folder + name
         else:
             path = _archive_stub_path(host_path)
-            if plain and (path is None or path.endswith("/" + name)):
+            if plain and (path is None or path == host_path or path.endswith("/" + name)):
                 folder, known = path and path[:-len(name)], True
         if path:
             paths.append(path)

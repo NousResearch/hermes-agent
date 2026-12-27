@@ -20,7 +20,7 @@ from agent.message_metadata import append_message
 from agent.message_sanitization import _sanitize_surrogates
 from agent.compaction.turn_context_compaction import _refund_api_call
 from agent.turn_interrupt_exit import interruptible_backoff_sleep
-from agent.usage_anchor import release_discarded_reply
+from agent.compaction.usage_anchor import release_discarded_reply
 from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 
 logger = logging.getLogger("agent.conversation_loop")

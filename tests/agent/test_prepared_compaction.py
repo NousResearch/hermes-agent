@@ -174,11 +174,10 @@ def test_pass_leaves_live_transcript_and_compressor_untouched():
     lambda a, cc: setattr(a, "_persist_disabled", True),  # background-review fork
     lambda a, cc: setattr(a, "api_mode", "codex_app_server"),
     lambda a, cc: setattr(a, "codex_responses_native_compaction", True),
-    lambda a, cc: setattr(cc, "_micro_compact_enabled", True),
     lambda a, cc: setattr(cc, "_summary_failure_cooldown_until", time.monotonic() + 60),
     lambda a, cc: setattr(cc, "_fallback_compression_streak", 2),  # summary model benched
 ], ids=["below-band", "small-trigger-large-window", "awaiting-usage", "disabled", "fork", "app-server", "native",
-        "micro", "cooldown", "benched"])
+        "cooldown", "benched"])
 def test_gates_start_no_pass(setup):
     cc = _compressor()
     agent = _agent(cc)
@@ -462,13 +461,15 @@ def test_compaction_waits_for_a_running_pass_and_forwards_its_progress():
 @pytest.mark.parametrize("host, idle", [("127.0.0.1", 10), ("192.168.1.2", 3610)])
 def test_join_counts_only_loopback_sleep_during_silent_prefill(monkeypatch, host, idle):
     from agent import conversation_compression, sleep_clock
-    from agent.conversation_compression import CompressionCommitFence
+    from agent.compaction import conversation_compression_fence
+    from agent.compaction.conversation_compression_fence import CompressionCommitFence
     from agent.compaction.conversation_compression_deadline import compression_call_clock, compression_deadline_scope
 
     now, awake = 1000.0, 1000.0
     fake = SimpleNamespace(monotonic=lambda: now)
     monkeypatch.setattr(pc, "time", fake)
     monkeypatch.setattr(conversation_compression, "time", fake)
+    monkeypatch.setattr(conversation_compression_fence, "time", fake)
     monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: awake)
     cc, msgs = _compressor(), _messages(30)
     cc.gate = threading.Event()
@@ -533,10 +534,13 @@ def test_join_shares_clock_key_across_pre_update_deadline_module(monkeypatch, ho
 
         now, awake = 1000.0, 1000.0
         fake = SimpleNamespace(monotonic=lambda: now)
+        from agent.compaction import conversation_compression_fence
         monkeypatch.setattr(pc, "time", fake)
         monkeypatch.setattr(pc, "CompressionClock", reloaded.CompressionClock)
         monkeypatch.setattr(conversation_compression, "time", fake)
         monkeypatch.setattr(conversation_compression, "CompressionClock", old_mod.CompressionClock)
+        monkeypatch.setattr(conversation_compression_fence, "time", fake)
+        monkeypatch.setattr(conversation_compression_fence, "CompressionClock", old_mod.CompressionClock)
         monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: awake)
         cc, msgs = _compressor(), _messages(30)
         cc.gate = threading.Event()

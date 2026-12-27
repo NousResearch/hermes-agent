@@ -14,7 +14,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional
 
-from agent.compaction.context_compressor_summary import accepts_keyword_argument
+from agent.compaction.summary import accepts_keyword_argument
+from agent.context_compressor import ContextCompressor
 from agent.context_engine import automatic_compaction_status_message
 from agent.conversation_compression import (
     PRE_API_COMPRESSION_STATUS_TEMPLATE, _reset_read_dedup_caches, compression_blocked_transiently,
@@ -103,6 +104,14 @@ def _relief_before_summary(
     return "continue"
 
 
+def _compressor_window_budget(compressor: Any) -> tuple[int, int]:
+    """Read ``(threshold, context_length)`` from ``CompactionPolicy`` on ``ContextCompressor``, else fallback attrs."""
+    if isinstance(compressor, ContextCompressor):
+        pol = compressor.policy
+        return pol.threshold, pol.context_length
+    return int(getattr(compressor, "threshold_tokens", 0) or 0), int(getattr(compressor, "context_length", 0) or 0)
+
+
 def run_preflight_compression(
     agent: Any, v: PreflightGateVerdict, *, compressor: Any, request_pressure_tokens: int,
     provider_overflow_preflight: bool, defer_preflight: Any, moa_prepared_request: Any,
@@ -175,8 +184,7 @@ def run_preflight_compression(
         # Compression is running: reset the blocked-overflow warning dedup so a
         # later blocked turn warns again.
         _clear_overflow_warn(agent)
-        _threshold = int(getattr(compressor, "threshold_tokens", 0) or 0)
-        _context_length = int(getattr(compressor, "context_length", 0) or 0)
+        _threshold, _context_length = _compressor_window_budget(compressor)
         logger.info(
             "Pre-API compression: ~%s request tokens >= %s threshold "
             "(context=%s, attempt=%s/%s)",
@@ -372,7 +380,7 @@ def compress_after_tool_results(
     # a compaction (-1 sentinel) there is no real count yet: never treat the schema-heavy rough
     # figure as pressure. The whole-request rough estimate is the last resort (usage-less
     # provider, post-disconnect, gateway restart), kept route-aware (#96995/#97602).
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.compaction.usage_anchor import anchored_context_tokens
 
     _anchored = anchored_context_tokens(messages, getattr(agent, "_usage_anchor", None))
     if _anchored is not None:
@@ -512,7 +520,7 @@ def _project_instead_of_summary(
     from agent.conversation_loop import _pressure_with_real_floor
     from agent.interrupt_control import detach_undispatched_steer_rows, reattach_undispatched_steer_rows
     from agent.prompt_cache_clock import prompt_cache_is_cold
-    from agent.usage_anchor import anchored_context_tokens, repriced_usage_anchor
+    from agent.compaction.usage_anchor import anchored_context_tokens, repriced_usage_anchor
 
     if has_replayable_native_compaction_checkpoint(agent, messages):
         # Rows before a replayable native Responses checkpoint are excluded from the wire request,
@@ -559,7 +567,7 @@ def _repriced_anchors(agent: Any, anchor: Any, before: list, after: list) -> tup
     """``(usage anchor, turn-base anchor)`` re-priced for a committed projection. The usage anchor is None when
     none priced *before*. The turn base is the same re-priced object when it was the same anchor (identity is
     what ``release_discarded_reply`` compares), else re-priced on its own, else left as it was."""
-    from agent.usage_anchor import repriced_usage_anchor
+    from agent.compaction.usage_anchor import repriced_usage_anchor
 
     usage = repriced_usage_anchor(anchor, before, after) if anchor is not None else None
     turn_base = agent._turn_base_usage_anchor
@@ -575,8 +583,8 @@ def _commit_projected_sizes(agent: Any, compressor: Any, anchor: Any, usage: Opt
     install the re-priced anchors, let the engine roll back a speculative seed and credit its real readings by
     the provider count the anchor lost (the gap kept), and move the interrupted-turn display snapshot along so
     a Stop before any response cannot restore a pre-projection count."""
-    from agent.compaction.context_compressor_prune import ProactivePruneMixin
-    from agent.usage_anchor import set_usage_anchor
+    from agent.compaction.stubs import ProactivePruneMixin
+    from agent.compaction.usage_anchor import set_usage_anchor
 
     credit = 0
     if usage is not None:

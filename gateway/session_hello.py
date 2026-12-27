@@ -20,6 +20,7 @@ replay, and the client drops exactly the cursor the owner refused.
 from __future__ import annotations
 
 import asyncio
+import json
 from functools import partial
 
 from persistence.core.errors import AuthorityRefusal
@@ -109,6 +110,9 @@ async def hello(connection, ref, params):
     watermarks = _validated_map(params.get("watermarks"), "watermarks", MAX_HELLO_SESSIONS)
     epochs = _validated_map(params.get("session_epochs"), "session_epochs", MAX_HELLO_SESSIONS)
     profiles = _validated_map(params.get("session_profiles"), "session_profiles", MAX_HELLO_SESSIONS)
+    budget = params.get("replay_budget_bytes")
+    if budget is not None and (type(budget) is not int or budget < 0):
+        raise AuthorityRefusal("invalid_params", field="replay_budget_bytes")
     try:
         capabilities = await _apply_capabilities_async(connection.transport, raw_caps or {})
     except ClientCapabilitiesRefused as exc:
@@ -118,9 +122,13 @@ async def hello(connection, ref, params):
     # Insertion order of ``watermarks`` is the client's own cursor order; nothing here re-sorts it.
     for session_id, last_seen in watermarks.items():
         entry, waiting = await _session_replay(
-            connection, session_id, last_seen, epochs.get(session_id), profiles.get(session_id)
+            connection, session_id, last_seen, epochs.get(session_id), profiles.get(session_id), budget
         )
         replay.append(entry)
+        if budget and entry["events"]:
+            spent = len(json.dumps(entry["events"], ensure_ascii=False, separators=(",", ":")).encode(
+                "utf-8", errors="surrogatepass"))
+            budget = max(0, budget - spent)
         for request in waiting:
             key = str(request.get("id"))
             if key in seen:
@@ -139,7 +147,7 @@ def _validated_map(value, field: str, limit: int) -> dict:
     return value
 
 
-async def _session_replay(connection, session_id, last_seen, epoch, profile=None):
+async def _session_replay(connection, session_id, last_seen, epoch, profile=None, max_bytes=None):
     """One session's window through the owner's own ``session.events.since`` handler.
 
     Returns ``(entry, open_requests)``: the entry is the contract's per-session snapshot (its own
@@ -162,6 +170,8 @@ async def _session_replay(connection, session_id, last_seen, epoch, profile=None
     call: dict[str, object] = {"last_seen": last_seen}
     if isinstance(epoch, str) and epoch:
         call["replay_epoch"] = epoch
+    if max_bytes is not None:
+        call["max_bytes"] = max_bytes
     try:
         if target is not connection:
             from gateway.session_authorities import async_owner_scope

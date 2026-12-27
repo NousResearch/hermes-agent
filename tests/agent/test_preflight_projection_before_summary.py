@@ -121,7 +121,7 @@ def _run_gate(
             _usage_anchor=None, _turn_base_usage_anchor=None, _turn_preflight_display_snapshot=None,
         )
         if anchor_prefix:
-            from agent.usage_anchor import capture_usage_anchor
+            from agent.compaction.usage_anchor import capture_usage_anchor
 
             agent._usage_anchor = capture_usage_anchor(last_prompt_tokens, 0, before[:anchor_prefix])
         v = PreflightGateVerdict(
@@ -282,7 +282,7 @@ def test_projection_commits_under_an_anchored_gap_that_still_fits():
 
 def _gap(anchor: dict | None, rows: list[dict]) -> int:
     """Provider-vs-rough excess an anchored reading of ``rows`` carries."""
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.compaction.usage_anchor import anchored_context_tokens
     from agent.model_metadata import estimate_messages_tokens_rough
 
     reading = anchored_context_tokens(rows, anchor)
@@ -291,7 +291,7 @@ def _gap(anchor: dict | None, rows: list[dict]) -> int:
 
 
 def _first_reading_gap(before: list[dict], prompt_tokens: int, priced: int) -> int:
-    from agent.usage_anchor import capture_usage_anchor
+    from agent.compaction.usage_anchor import capture_usage_anchor
 
     return _gap(capture_usage_anchor(prompt_tokens, 0, before[:priced]), before)
 

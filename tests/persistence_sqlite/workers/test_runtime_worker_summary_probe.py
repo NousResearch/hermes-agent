@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.compaction import context_compressor_prellm
+from agent.compaction import summary_input
 from agent.context_compressor import ContextCompressor
 from persistence.sqlite.conversation._store.sessions import get_session_model_config_value
 from tests.persistence_sqlite.workers._runtime_worker import worker as worker  # noqa: PLC0414 -- pytest fixture import
@@ -23,7 +23,7 @@ def test_summary_probe_recovers_across_worker_rebuilds(worker, monkeypatch, prob
     persistence, store = worker
     holder = persistence.holder()
     clock = SimpleNamespace(now=1000.0)
-    monkeypatch.setattr(context_compressor_prellm, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setattr(summary_input, "time", SimpleNamespace(time=lambda: clock.now))
     compressor = _compressor(store)
     compressor.record_completed_compaction(used_fallback=True)
     compressor.record_completed_compaction(used_fallback=True)

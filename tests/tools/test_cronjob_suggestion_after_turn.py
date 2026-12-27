@@ -468,8 +468,8 @@ def test_a_steer_the_turn_never_read_runs_next_instead_of_waiting_behind_a_card(
         next(gen, None)
 
 
-def test_an_answer_after_compression_rotated_the_chat_reaches_that_conversation_once(chat, tmp_path):
-    """``compression.in_place: false``: the card outlives rotations, and its note is queued under the old id."""
+def test_an_answer_after_compaction_reaches_that_conversation_once(chat, tmp_path):
+    """The card outlives compactions, which keep the session id its note is queued under."""
     from agent.turn_context import consume_cron_session_notes
     from approval import gate
     from cron.session_notes import _path
@@ -485,7 +485,7 @@ def test_an_answer_after_compression_rotated_the_chat_reaches_that_conversation_
     for _ in range(2):
         before = agent.session_id
         agent._compress_context(_msgs(), "sys", approx_tokens=120_000)
-        assert agent.session_id != before
+        assert agent.session_id == before
     seed_session(db, "branch", "telegram", parent_session_id="sess-chat", model_config={"_branched_from": "sess-chat"})
     seed_session(db, "after-new", "telegram", parent_session_id="sess-chat", model_config={"_reset_from": "sess-chat"})
     seed_session(db, "stranger", "telegram")

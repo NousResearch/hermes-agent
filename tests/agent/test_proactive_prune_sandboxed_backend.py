@@ -148,6 +148,7 @@ def test_sandbox_archive_is_read_at_the_path_the_sandbox_names(tmp_path, monkeyp
     assert "[truncated]" not in out["content"]
 
 
+@pytest.mark.platforms("any")
 def test_archive_list_translates_the_folder_once_and_follows_home_and_backend_changes(tmp_path, monkeypatch):
     from tools import results
 
@@ -160,11 +161,13 @@ def test_archive_list_translates_the_folder_once_and_follows_home_and_backend_ch
         monkeypatch.setenv("TERMINAL_ENV", backend)
         calls.clear()
         text = results.archive_list_for_summary(set(names), [])
-        root = root or str(tmp_path / folder)  # nothing says where such a backend reads: the host path stands
-        assert text.strip().split("\n") == [results.ARCHIVE_LIST_HEADING, *(f"- {root}/{name}" for name in names)]
+        # An unknown backend returns the native host path, including its separators.
+        paths = [f"{root}/{name}" if root else str(tmp_path / folder / name) for name in names]
+        assert text.strip().split("\n") == [results.ARCHIVE_LIST_HEADING, *(f"- {path}" for path in paths)]
         assert len(calls) == 1  # not once per archive
 
 
+@pytest.mark.require_symlinks
 def test_a_linked_archive_is_not_named_by_its_neighbours_folder(tmp_path, monkeypatch):
     """A running container cannot read a link that leaves its mounts: the list must keep leaving it out."""
     from types import SimpleNamespace

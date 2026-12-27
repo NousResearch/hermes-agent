@@ -145,7 +145,7 @@ def run_turn_start_compaction(
     if _idle_compaction(agent, out, system_message, user_message, effective_task_id):
         return out
     _preflight_compression(agent, out, system_message, user_message, effective_task_id, plugin_user_context)
-    from agent.compaction.turn_proactive_prune import turn_start_cold_prune
+    from agent.compaction.stubs import turn_start_cold_prune
 
     turn_start_cold_prune(agent, out, effective_task_id)
     return out

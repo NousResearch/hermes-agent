@@ -269,7 +269,8 @@ class SessionActiveListParams(ProfileParams):
 
 
 class SessionActiveItem(Result):
-    """``server._session_live_item``."""
+    """``server._session_live_item`` / ``gateway.session_active_list.active_list``. ``started_at`` is when the
+    session was created; ``turn_started_at`` when its running turn started (null while idle)."""
 
     current: bool
     id: str
@@ -282,6 +283,7 @@ class SessionActiveItem(Result):
     started_at: float
     status: LiveSessionStatus
     title: str
+    turn_started_at: float | None = None
 
 
 class SessionActiveListResult(Result):
@@ -568,7 +570,7 @@ class PromptCacheWindow(Result):
 
 
 class SessionContextBreakdownResult(Result):
-    """``agent.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)
+    """``agent.compaction.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)
     plus the per-file context manifest (empty until the agent exists)."""
 
     categories: list[ContextCategory]

@@ -3,6 +3,7 @@ file-tool shell-rc gate with its own approval key (#85321)."""
 
 import json
 import time
+from pathlib import Path
 
 import pytest
 
@@ -311,6 +312,33 @@ class TestFileToolShellRcGate:
                 [str(home / approved_target), str(home / other)]) or "")
         finally:
             approval.clear_session(session)
+
+
+@pytest.mark.parametrize("target", [".bashrc", ".ssh/config"])
+def test_home_write_approval_shows_the_proposed_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str,
+) -> None:
+    from tools.builtin.files.tool import patch_tool, write_file_tool
+    from tools.terminal_tool import set_approval_callback
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    path = tmp_path / target
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("before\n", encoding="utf-8")
+    prompts: list[str] = []
+    set_approval_callback(lambda command, description, **kw: prompts.append(command) or "deny")
+    try:
+        assert "BLOCKED" in json.loads(write_file_tool(str(path), "replacement\n"))["error"]
+        assert "BLOCKED" in json.loads(patch_tool(path=str(path), old_string="before", new_string="patched"))["error"]
+    finally:
+        set_approval_callback(None)
+    assert len(prompts) == 2
+    assert {"-before", "+replacement"} <= set(prompts[0].splitlines())
+    assert {"-before", "+patched"} <= set(prompts[1].splitlines())
+    assert path.read_text(encoding="utf-8") == "before\n"
 
 
 class TestApprovalGatedPathsStayInsideSafeRoot:

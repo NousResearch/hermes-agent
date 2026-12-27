@@ -656,9 +656,8 @@ class Ledger:
             assert new, f"{where}: the turn issued no model request"
             first = new[0]
             if compaction:
-                # Pre-turn compaction rewrites what this request carries; a post-turn pass (micro)
-                # rewrites the durable view after it. Either way the break lands on this request or
-                # the next turn's first request; both are declared.
+                # Pre-turn compaction rewrites what this request carries, so the break lands on this
+                # request or the next turn's first request; both are declared.
                 self.compaction_request_idx += [self._seen_main, len(reqs)]
             else:
                 if self.model_view is not None:

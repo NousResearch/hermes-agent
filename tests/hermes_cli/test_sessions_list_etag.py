@@ -142,6 +142,7 @@ class TestSessionsListEtag:
 
     def test_volatile_is_active_flip_rotates_the_etag(self, monkeypatch):
         from hermes_cli.web_routers import sessions as sessions_router
+        from session_rules.activity import ACTIVE_WINDOW_S
 
         self._seed("s-etag-active")
         clock = [time.time()]
@@ -155,7 +156,7 @@ class TestSessionsListEtag:
         # Advance the route's clock past the active window without modifying
         # any stored row data: only the computed `is_active` flag flips
         # true→false, so a 304 would serve a stale active badge.
-        clock[0] += sessions_router._ACTIVE_WINDOW_S + 60
+        clock[0] += ACTIVE_WINDOW_S + 60
         aged = self.client.get(
             "/api/sessions?limit=10&offset=0", headers={"If-None-Match": etag})
 

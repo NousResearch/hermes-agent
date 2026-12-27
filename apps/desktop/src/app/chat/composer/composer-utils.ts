@@ -261,3 +261,17 @@ export function isPendingDraftPersistCurrent(
 export function liveComposerDraft(editor: HTMLElement | null | undefined, mirror: string): string {
   return editor ? composerPlainText(editor) : mirror
 }
+
+/** The Portal/Classic surface split (body, input a11y label, classic-only dictation banner).
+ *  `portal` is the simplified composer, not the HUD. */
+export function composerSurfaceMode(
+  redesigned: boolean,
+  hudMode: boolean,
+  labels: { classic: string; hermes: string }
+): { label: string; portal: boolean; showClassicVoiceActivity: boolean } {
+  if (redesigned && !hudMode) {
+    return { label: labels.hermes, portal: true, showClassicVoiceActivity: false }
+  }
+
+  return { label: labels.classic, portal: false, showClassicVoiceActivity: true }
+}

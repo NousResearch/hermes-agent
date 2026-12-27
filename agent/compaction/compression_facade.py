@@ -236,7 +236,14 @@ def _rebind_caller_session_context(agent) -> None:
 
 
 class CompressionFacadeMixin:
-    """``_compress_context`` (see module docstring)."""
+    """``_compress_context`` and ``compaction_session`` (see module docstring)."""
+
+    @property
+    def compaction_session(self):
+        """The ``CompactionSession`` deciding automatic compaction for this agent's context engine,
+        synced to the engine's current window (``agent.compaction.session_host``)."""
+        from agent.compaction.session_host import agent_compaction_session
+        return agent_compaction_session(self)
 
     def _compress_context(
         self, messages: list, system_message: str, *, approx_tokens: int | None = None, task_id: str = "default",

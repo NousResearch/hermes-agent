@@ -69,11 +69,16 @@ def is_real_user_message(message: Any) -> bool:
     return not _turns.is_synthetic_compression_user_turn(message)
 
 
+def is_summary_carrier(message: Any) -> bool:
+    """True when *message* carries a compaction summary (single authoritative owner in ``agent/compaction/``)."""
+    return isinstance(message, dict) and bool(_turns._is_context_summary_message(message))
+
+
 def classify_row(message: Any) -> RowKind:
     """Classify a transcript row into a closed ``RowKind``."""
     if not isinstance(message, dict):
         return RowKind.OTHER
-    if _turns._is_context_summary_message(message):
+    if is_summary_carrier(message):
         return RowKind.CONTEXT_SUMMARY
 
     role = message.get("role")

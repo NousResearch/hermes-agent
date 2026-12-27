@@ -1,63 +1,108 @@
 #!/usr/bin/env python3
 """Source-side: extract selected Hermes sessions from state.db into a small carrier db.
-Deterministic + read-only on source. Run on the SOURCE machine, then scp the carrier over.
+
+Deterministic and read-only on the source. Run on the SOURCE machine, then copy the
+carrier over to the target. Always creates all four carrier tables (even when empty)
+so migrate_target.py never hits a missing-table crash.
 
 Usage:
-  python3 extract_source.py --db <state.db> --out carrier.db --by-cwd <folder>
-  python3 extract_source.py --db <state.db> --out carrier.db --ids <sid> [<sid> ...]
+  extract_source.py --db <state.db> --out carrier.db --by-cwd <folder>
+  extract_source.py --db <state.db> --out carrier.db --ids <sid> [<sid> ...]
 
-Pulls: sessions + messages + referenced system_prompts (FK) + state_meta receipts.
-Migrates the FULL cwd set incl. subagent runs (Desktop filters those from view; migrating costs nothing).
+Pulls sessions + messages + referenced system_prompts (FK) + state_meta receipts.
+Migrates the full cwd set including subagent runs (Desktop filters those from view).
 """
-import argparse, sqlite3, os
+import argparse
+import os
+import sqlite3
 
-ap = argparse.ArgumentParser()
-ap.add_argument('--db', required=True)
-ap.add_argument('--out', required=True)
-ap.add_argument('--ids', nargs='*', default=[])
-ap.add_argument('--by-cwd', default=None, help='sessions whose cwd is this folder or under it')
-a = ap.parse_args()
+BACKSLASH = chr(92)
 
-BS = chr(92)  # backslash, via chr() to avoid escape-sequence warnings
-if os.path.exists(a.out): os.remove(a.out)
-src = sqlite3.connect('file:' + a.db + '?mode=ro', uri=True)
-car = sqlite3.connect(a.out)
-sc, cc = src.cursor(), car.cursor()
 
-def copy(table, where, params):
-    sql = sc.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()[0]
-    cc.execute(sql)
-    cols = [r[1] for r in sc.execute('PRAGMA table_info(%s)' % table)]
-    rows = sc.execute('SELECT * FROM %s WHERE %s' % (table, where), params).fetchall()
-    ph = ','.join('?' * len(cols))
-    cc.executemany('INSERT INTO %s (%s) VALUES (%s)' % (table, ','.join(cols), ph), rows)
+def create_table(sc, cc, table):
+    row = sc.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
+    ).fetchone()
+    if row and row[0]:
+        cc.execute(row[0])
+
+
+def insert_rows(sc, cc, table, where, params):
+    cols = [r[1] for r in sc.execute(f"PRAGMA table_info({table})")]
+    rows = sc.execute(f"SELECT * FROM {table} WHERE {where}", params).fetchall()
+    if rows:
+        placeholders = ",".join("?" * len(cols))
+        collist = ",".join(cols)
+        cc.executemany(
+            f"INSERT INTO {table} ({collist}) VALUES ({placeholders})", rows
+        )
     return len(rows)
 
-if a.ids:
-    ph = ','.join('?' * len(a.ids))
-    sids = [r[0] for r in sc.execute('SELECT id FROM sessions WHERE id IN (%s)' % ph, a.ids)]
-elif a.by_cwd:
-    root = a.by_cwd.rstrip('/').rstrip(BS)
-    pats = [root, root + '/%', root + BS + '%']
-    sids = [r[0] for r in sc.execute('SELECT id FROM sessions WHERE cwd=? OR cwd LIKE ? OR cwd LIKE ?', pats)]
-else:
-    raise SystemExit('need --ids or --by-cwd')
-print('selected sessions:', len(sids))
-if not sids:
-    raise SystemExit('no sessions matched')
 
-ph = ','.join('?' * len(sids))
-n_s = copy('sessions', 'id IN (%s)' % ph, sids)
-n_m = copy('messages', 'session_id IN (%s)' % ph, sids)
-hashes = [r[0] for r in sc.execute('SELECT DISTINCT system_prompt_hash FROM sessions WHERE id IN (%s)' % ph, sids) if r[0]]
-n_sp = 0
-for h in hashes:
-    n_sp += copy('system_prompts', 'hash=?', (h,))
-meta_keys = []
-for s in sids:
-    meta_keys += ['gateway.local_policy.v1:' + s, 'gateway.local_legacy.v1:' + s, 'gateway.prompts.v1.' + s]
-phk = ','.join('?' * len(meta_keys))
-n_meta = copy('state_meta', 'key IN (%s)' % phk, meta_keys)
-car.commit()
-print('carrier: sessions=%d messages=%d system_prompts=%d state_meta=%d size=%d' % (n_s, n_m, n_sp, n_meta, os.path.getsize(a.out)))
-src.close(); car.close()
+def select_ids(sc, ids, by_cwd):
+    if ids:
+        placeholders = ",".join("?" * len(ids))
+        return [r[0] for r in sc.execute(
+            f"SELECT id FROM sessions WHERE id IN ({placeholders})", ids)]
+    if by_cwd is not None:
+        root = by_cwd.rstrip("/").rstrip(BACKSLASH)
+        return [r[0] for r in sc.execute(
+            "SELECT id FROM sessions WHERE cwd=? OR cwd LIKE ? OR cwd LIKE ?",
+            (root, root + "/%", root + BACKSLASH + "%"))]
+    raise SystemExit("need --ids or --by-cwd")
+
+
+def build_carrier(src_path, out_path, ids, by_cwd):
+    if os.path.exists(out_path):
+        os.remove(out_path)
+    src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True)
+    car = sqlite3.connect(out_path)
+    sc, cc = src.cursor(), car.cursor()
+
+    sids = select_ids(sc, ids, by_cwd)
+    if not sids:
+        raise SystemExit("no sessions matched")
+    print(f"selected sessions: {len(sids)}")
+
+    for table in ("sessions", "messages", "system_prompts", "state_meta"):
+        create_table(sc, cc, table)
+
+    placeholders = ",".join("?" * len(sids))
+    n_sessions = insert_rows(sc, cc, "sessions", f"id IN ({placeholders})", sids)
+    n_messages = insert_rows(sc, cc, "messages", f"session_id IN ({placeholders})", sids)
+
+    hashes = [r[0] for r in sc.execute(
+        f"SELECT DISTINCT system_prompt_hash FROM sessions WHERE id IN ({placeholders})",
+        sids) if r[0]]
+    n_sp = 0
+    for h in hashes:
+        n_sp += insert_rows(sc, cc, "system_prompts", "hash=?", (h,))
+
+    meta_keys = []
+    for s in sids:
+        meta_keys += ["gateway.local_policy.v1:" + s,
+                     "gateway.local_legacy.v1:" + s,
+                     "gateway.prompts.v1." + s]
+    placeholders_k = ",".join("?" * len(meta_keys))
+    n_meta = insert_rows(sc, cc, "state_meta", f"key IN ({placeholders_k})", meta_keys)
+
+    car.commit()
+    size = os.path.getsize(out_path)
+    print(f"carrier: sessions={n_sessions} messages={n_messages} system_prompts={n_sp} state_meta={n_meta} size={size}")
+    src.close()
+    car.close()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--db", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--ids", nargs="*", default=[])
+    ap.add_argument("--by-cwd", default=None,
+                    help="sessions whose cwd is this folder or under it")
+    args = ap.parse_args()
+    build_carrier(args.db, args.out, args.ids, args.by_cwd)
+
+
+if __name__ == "__main__":
+    main()

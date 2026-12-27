@@ -255,6 +255,9 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     const next = new URLSearchParams(searchParams);
 
     next.delete("resume");
+    // `new` is the sidebar's "New chat" nonce — strip it here too so the
+    // fresh-spawn path clears both triggers in one URL write.
+    next.delete("new");
     forceFreshPtyRef.current = true;
     reconnectAttemptRef.current = 0;
     clearReconnectTimer();
@@ -268,6 +271,20 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     setPtyState("connecting");
     setReconnectNonce((n) => n + 1);
   }, [clearReconnectTimer, searchParams, setSearchParams]);
+  // The app sidebar's "New chat" navigates to `/chat?new=<nonce>`.
+  // Each distinct nonce spawns a fresh PTY via the standard fresh-chat path,
+  // which also strips the nonce (and any `resume`) from the URL. A workspace
+  // picked in the sidebar is already in localStorage, which the connect effect
+  // reads for fresh spawns.
+  const newChatNonce = searchParams.get("new");
+  useEffect(() => {
+    if (!newChatNonce) return;
+    // The trigger is the URL (an external store), so there is no event
+    // handler to move the reset into: a fresh nonce must clear the resume
+    // target and respawn the PTY in one pass.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    startFreshDashboardChat();
+  }, [newChatNonce, startFreshDashboardChat]);
   // Clear mobile-input tracking refs when the tab is hidden so stale state
   // from a previous /chat visit doesn't cause the mobile-replacement logic
   // to misfire on the next activation (#106403: repeated last character).

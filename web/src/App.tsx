@@ -19,11 +19,14 @@ import {
   Navigate,
   useLocation,
   useNavigate,
+  useSearchParams,
 } from "react-router";
 import {
   Activity,
   BarChart3,
   BookOpen,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Code,
   Cpu,
@@ -65,6 +68,7 @@ import { cn } from "@/lib/utils";
 import { SidebarFooter } from "@/components/SidebarFooter";
 import { CockpitSidebarSlot } from "@/components/CockpitSidebarSlot";
 import { SidebarStatusStrip, gatewayLine } from "@/components/SidebarStatusStrip";
+import { ClaudeSidebar } from "@/components/claude-sidebar";
 import { useBelowBreakpoint } from "@nous-research/ui/hooks/use-below-breakpoint";
 import { useSidebarStatus } from "@/hooks/useSidebarStatus";
 import { AuthWidget } from "@/components/AuthWidget";
@@ -372,6 +376,7 @@ const SIDEBAR_COLLAPSED_KEY = "hermes-sidebar-collapsed";
 export default function App() {
   const { t } = useI18n();
   const { pathname } = useLocation();
+  const [searchParams] = useSearchParams();
   const { profile } = useProfileScope();
   const { manifests, loading: pluginsLoading } = usePlugins(profile);
   const { theme } = useTheme();
@@ -396,6 +401,8 @@ export default function App() {
   }, []);
   const isMobile = useBelowBreakpoint(1024);
   const isDesktopCollapsed = collapsed && !isMobile;
+  const activeSessionId = searchParams.get("resume");
+  const [moreOpen, setMoreOpen] = useState(false);
   const tooltipWarmRef = useRef(0);
   const sidebarStatus = useSidebarStatus();
   const isDocsRoute = pathname === "/docs" || pathname === "/docs/";
@@ -648,30 +655,75 @@ export default function App() {
 
             <ProfileSwitcher collapsed={isDesktopCollapsed} />
 
+            <div className="flex min-h-0 flex-1 flex-col border-t border-current/10">
+              <ClaudeSidebar
+                activeSessionId={activeSessionId}
+                collapsed={isDesktopCollapsed}
+                onNavigate={closeMobile}
+                profile={profile}
+              />
+            </div>
+
             <nav
-              className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden border-t border-current/10 py-2"
+              className="shrink-0 border-t border-current/10"
               aria-label={t.app.navigation}
             >
-              <ul className="flex flex-col">
-                {sidebarNav.coreItems.map((item) => (
-                  <SidebarNavLink
+
+              <button
+                aria-expanded={moreOpen}
+                className={cn(
+                  "flex items-center gap-2.5 rounded-lg py-2 text-[0.8125rem] text-text-secondary",
+                  "transition-colors hover:bg-current/5 hover:text-midground",
+                  isDesktopCollapsed
+                    ? "lg:mx-0 lg:w-full lg:justify-center lg:px-0"
+                    : "mx-2 my-1 w-[calc(100%-1rem)] px-2.5",
+                )}
+                onClick={() => setMoreOpen((open) => !open)}
+                type="button"
+              >
+                <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                  {moreOpen ? (
+                    <ChevronDown className="h-4 w-4" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4" />
+                  )}
+                </span>
+                <span
+                  className={cn(
+                    "min-w-0 flex-1 truncate text-left",
+                    isDesktopCollapsed && "lg:hidden",
+                  )}
+                >
+                  {t.claudeNav.more}
+                </span>
+              </button>
+
+              {moreOpen && (
+                <div className="max-h-[45vh] overflow-y-auto overflow-x-hidden py-1">
+                  <ul className="flex flex-col">
+                    {sidebarNav.coreItems
+                      .filter((item) => item.path !== "/chat")
+                      .map((item) => (
+                        <SidebarNavLink
+                          closeMobile={closeMobile}
+                          collapsed={isDesktopCollapsed}
+                          item={item}
+                          key={item.path}
+                          t={t}
+                          tooltipWarmRef={tooltipWarmRef}
+                        />
+                      ))}
+                  </ul>
+
+                  <SidebarPluginNav
                     closeMobile={closeMobile}
                     collapsed={isDesktopCollapsed}
-                    item={item}
-                    key={item.path}
+                    items={sidebarNav.pluginItems}
                     t={t}
                     tooltipWarmRef={tooltipWarmRef}
                   />
-                ))}
-              </ul>
-
-              <SidebarPluginNav
-                closeMobile={closeMobile}
-                collapsed={isDesktopCollapsed}
-                items={sidebarNav.pluginItems}
-                t={t}
-                tooltipWarmRef={tooltipWarmRef}
-              />
+                </div>
+              )}
             </nav>
 
             <CockpitSidebarSlot layoutVariant={layoutVariant} />

@@ -669,3 +669,16 @@ def calibrate_from_usage(agent: Any, messages: list[dict[str, Any]], prompt_toke
         n_images, f"{per_image:,}", f"{learned:,}", key,
     )
     return learned
+
+
+# Releases v0.23.2..v1.0.0 import these keys from agent.usage_anchor, which re-exported them at module level.
+# Resolved on first use so a normal import of this module does not load the persistence vocabulary.
+_VOCABULARY_KEYS = frozenset({"CONTEXT_ROUTE_MODEL_CONFIG_KEY", "USAGE_ANCHOR_MODEL_CONFIG_KEY"})
+
+
+def __getattr__(name: str) -> Any:
+    if name in _VOCABULARY_KEYS:
+        from persistence.workers import vocabulary
+
+        return getattr(vocabulary, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

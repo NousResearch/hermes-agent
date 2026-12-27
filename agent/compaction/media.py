@@ -785,3 +785,57 @@ def __getattr__(name: str) -> Any:
     value = getattr(importlib.import_module(module), name)
     globals()[name] = value
     return value
+
+
+def relocate_tool_images_for_role_strict_provider(api_messages: list[dict[str, Any]], model_key: str) -> int:
+    """Move tool-result image parts into synthetic user messages (send-path only).
+
+    For servers that accept images but only on user-role messages (see
+    ``agent.message_sanitization.image_role_strict``): each run of image-bearing tool results
+    (part lists or ``_multimodal`` envelopes) gets its image parts lifted verbatim into one
+    following ``user`` message, the tool messages keep a text placeholder, and user-role
+    images are untouched. Idempotent: after relocation the tool messages carry no images, so
+    a second pass on any assembly layer is a no-op. Returns images moved.
+    """
+    from agent.message_sanitization import image_role_strict
+    if not image_role_strict(model_key) or not api_messages:
+        return 0
+    out: list[dict[str, Any]] = []
+    moved = 0
+    i = 0
+    n = len(api_messages)
+
+    def _img_parts_of(m: Any) -> list[Any]:
+        if not (isinstance(m, dict) and m.get("role") == "tool"):
+            return []
+        parts = _tool_result_parts(m.get("content"))
+        return [p for p in parts if _is_image_part(p)] if isinstance(parts, list) else []
+
+    while i < n:
+        imgs = _img_parts_of(api_messages[i])
+        if not imgs:
+            out.append(api_messages[i])
+            i += 1
+            continue
+        collected: list[Any] = []
+        while i < n and isinstance(api_messages[i], dict) and api_messages[i].get("role") == "tool":
+            # Consume the WHOLE consecutive tool block (image-bearing or not) and insert only
+            # after it — inserting mid-block (between a screenshot tool and its text sibling in
+            # a parallel batch) splits the assistant tool_calls pairing and role-strict servers
+            # 400 again ("tool message must follow ...").
+            m = api_messages[i]
+            ii = _img_parts_of(m)
+            if ii:
+                collected.extend(ii)
+                stripped = _replace_image_parts(_tool_result_parts(m.get("content")), "[image moved to following user message]")
+                out.append(_rewritten(m, stripped if stripped is not None else m))
+            else:
+                out.append(m)
+            i += 1
+        parts: list[Any] = [{"type": "text", "text": "[Images from the tool results above]"}] + collected
+        out.append({"role": "user", "content": parts})
+        moved += len(collected)
+    if moved:
+        api_messages[:] = out
+    return moved
+

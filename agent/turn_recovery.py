@@ -30,6 +30,8 @@ from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, cla
 from agent.error_surface import auth_kind
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
+    image_role_strict,
+    _looks_like_image_role_rejection, note_image_role_rejection,
     _sanitize_messages_non_ascii,
     _sanitize_messages_surrogates, _sanitize_structure_non_ascii, _sanitize_structure_surrogates,
     _strip_non_ascii, record_reasoning_field_rejection, strip_request_images,
@@ -287,6 +289,24 @@ def recover_before_classification(
     _model_key = _provider_model_key(agent)
     _rejected = agent._image_rejecting_models
     _corrupt = _looks_like_corrupt_image_rejection(_err_body)
+    # Role-strict server (images legal only in user messages, e.g. sglang's Rust chat server):
+    # record the model so the send path relocates tool images into user messages instead of
+    # the blunt all-images strip below — the model keeps its vision.
+    if _status_ok and _model_key not in _rejected and not image_role_strict(_model_key) \
+            and _looks_like_image_role_rejection(_err_body) \
+            and _messages_carry_images(api_messages or messages):
+        # Not-yet-marked + actually-images: once marked, a SECOND role-strict 400 means the
+        # request shape still offends for another reason (e.g. audio parts from video_read) —
+        # relocating again would return True forever and burn the whole retry budget, so let
+        # it surface as a visible error instead. Echo guard: _status_ok passes on status=None,
+        # so a user's quoted sentence about the phrase must not blind a vision model.
+        note_image_role_rejection(_model_key)
+        _vlines(
+            agent,
+            "⚠️  Server accepts images only in user messages — moving tool-result images "
+            "there for this model, retrying...",
+        )
+        return True, active_system_prompt
     if _status_ok and (_corrupt or (_model_key not in _rejected and _looks_like_image_content_rejection(_err_body))):
         # Send-path only. A rejection says what THIS model accepts, not what the conversation
         # holds: stripping ``messages`` (canonical history) and forcing a flush deleted every

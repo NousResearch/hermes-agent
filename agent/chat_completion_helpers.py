@@ -2101,6 +2101,9 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     # Same send-path vision eviction as the main loop (#89296).
     from agent.context_compressor import evict_stale_outbound_tool_images, outbound_retired_image_ids
     evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
+    from agent.context_compressor import relocate_tool_images_for_role_strict_provider
+    from agent.message_sanitization import _provider_model_key
+    relocate_tool_images_for_role_strict_provider(api_messages, _provider_model_key(agent))
     # Same per-model image strip as turn_api_request.build_api_request: this path builds
     # api_messages by hand and calls _build_api_kwargs directly, so a model recorded in
     # agent._image_rejecting_models would otherwise get images here → 4xx → no summary.

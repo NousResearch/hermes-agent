@@ -54,6 +54,7 @@ from agent.compaction.media import (
     _summary_part_text,
     _tool_content_has_images,
     evict_stale_outbound_tool_images,
+    relocate_tool_images_for_role_strict_provider,
 )
 from agent.compaction.assembly import (
     OLD_QUOTE_LABEL, _COMPACTION_TAIL_MARKER, _NO_USER_TASK_SENTINEL,

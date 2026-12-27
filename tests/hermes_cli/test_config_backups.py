@@ -216,3 +216,19 @@ def test_backup_survives_metadata_the_user_cannot_copy(tmp_path: Path, monkeypat
 
     dest = backup_config(cfg, "good")
     assert dest is not None and dest.read_text() == "model: a\n"
+
+
+def test_backup_keeps_source_mode_when_chmod_is_skipped(tmp_path: Path, monkeypatch):
+    # Container path: _secure_file is a no-op there, so the copy itself must carry the mode.
+    monkeypatch.setattr("hermes_cli.config._container_or_chmod_skipped", lambda: True)
+    env = tmp_path / ".env"
+    env.write_text("KEY=placeholder\n")
+    env.chmod(0o600)
+
+    old_umask = os.umask(0o022)
+    try:
+        dest = backup_config(env, "good")
+    finally:
+        os.umask(old_umask)
+
+    assert dest is not None and dest.stat().st_mode & 0o777 == 0o600

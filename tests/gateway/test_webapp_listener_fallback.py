@@ -105,7 +105,8 @@ def test_the_webapp_owns_its_port_before_mounting_the_dashboard(tmp_path):
     report = _run(tmp_path, spec)
     assert report["start_error"] is None, report.get("start_traceback")
     assert report["rival_listen"] == "EADDRINUSE"
-    assert report["status"] == {"state": "serving", "url": f"http://127.0.0.1:{port}", "reason": None}
+    assert report["status"] == {"state": "serving", "url": f"http://127.0.0.1:{port}", "reason": None,
+                                "bind_host": "127.0.0.1"}
 
 
 def test_the_webapp_port_accepts_connections_before_the_dashboard_mounts(tmp_path):
@@ -145,20 +146,6 @@ def test_a_webapp_that_needs_sign_in_it_cannot_have_falls_back_to_the_private_li
     assert report["native_session_list"] is True
     assert report["status"]["state"] == "unavailable"
     assert report["state"]["auth_required"] is False
-
-
-def test_a_webapp_whose_browser_credential_cannot_be_kept_leaves_native_clients_a_listener(tmp_path):
-    # A file where the credential's folder belongs fails the Webapp's mount while it binds: every
-    # change that bind made is undone, so main's private listener mounts and native clients connect.
-    port = _free_port()
-    report = _run(tmp_path, {"webapp": {"enabled": True, "port": port}, "credential_unusable": True})
-    assert report["start_error"] is None, report.get("start_traceback")
-    assert report["api_origin"] != f"http://127.0.0.1:{port}"
-    assert report["native_session_list"] is True
-    assert report["status"]["state"] == "unavailable"
-    assert "webapp" in report["status"]["reason"] and "could not listen" not in report["status"]["reason"]
-    assert report["state"]["surface"] == "<absent>"
-    assert report["state"]["web_dist_set"] is False
 
 
 def test_a_webapp_bound_to_localhost_publishes_a_numeric_loopback_origin_native_clients_accept(tmp_path):

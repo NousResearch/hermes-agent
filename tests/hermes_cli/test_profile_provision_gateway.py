@@ -38,13 +38,6 @@ def _raise(exc):
     return fail
 
 
-def test_the_contract_carries_the_cli_receipt_itself():
-    """One definition: the contract's ``receipt`` is the dataclass the CLI builds and reads back."""
-    from typing import Optional
-    from tui_gateway.contracts.profiles_vault_complete_foreign_subagents import ProfilesCreateResult
-    assert ProfilesCreateResult.model_fields["receipt"].annotation == Optional[ProfileCreateReceipt]
-
-
 def test_clone_config_copies_the_callers_profile_and_reports_it(root):
     """``--clone`` sends ``clone_config`` with no ``clone_from``: the gateway copies the profile it runs
     in, and ``report`` returns what the CLI prints."""

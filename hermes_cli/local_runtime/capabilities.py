@@ -37,16 +37,27 @@ def is_managed_provider(provider: str, base_url: str = "") -> bool:
     return False
 
 
+def _managed_entry(provider: str, base_url: str, model_id: str):
+    """The catalog entry of a model this route serves from the managed server, else None."""
+    from hermes_cli.local_runtime.catalog import entry_for_model
+
+    entry = entry_for_model(model_id) if model_id else None
+    return entry if entry is not None and is_managed_provider(provider, base_url) else None
+
+
 def managed_reasoning_efforts(provider: str, base_url: str, model_id: str) -> tuple[str, ...] | None:
     """Reasoning-effort levels the chat template of this managed model accepts. None when the
     catalog lists none for the model (its template takes any level, or the model is not from the
     catalog) and when the route is someone else's server."""
-    from hermes_cli.local_runtime.catalog import entry_for_model
+    entry = _managed_entry(provider, base_url, model_id)
+    return entry.reasoning_efforts if entry is not None and entry.reasoning_efforts else None
 
-    entry = entry_for_model(model_id) if model_id else None
-    if entry is None or not entry.reasoning_efforts or not is_managed_provider(provider, base_url):
-        return None
-    return entry.reasoning_efforts
+
+def managed_reasoning_effort_overrides(provider: str, base_url: str, model_id: str) -> dict[str, str] | None:
+    """The level this managed model is sent for a level its chat template lacks, where its catalog
+    entry names one. None otherwise: the nearest weaker accepted level stands in."""
+    entry = _managed_entry(provider, base_url, model_id)
+    return entry.reasoning_effort_overrides if entry is not None and entry.reasoning_effort_overrides else None
 
 
 def _props_modalities(model_id: str) -> bool | None:
@@ -85,7 +96,10 @@ def managed_model_supports_vision(model_id: str) -> bool | None:
         # model downloaded before its mmproj (partial delete, old layout) genuinely cannot see.
         entry = entry_for_model(model_id)
         if entry is None:
-            return None
+            # A sideloaded model sees when a projector is declared for it or lies beside it.
+            from hermes_cli.local_runtime.sideload import companions_for_model_id
+
+            return True if "mmproj" in companions_for_model_id(model_id) else None
         return (entry.mmproj is not None
                 and (assets_dir() / entry.mmproj.local_name).exists())
     return None

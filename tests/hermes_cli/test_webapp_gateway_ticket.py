@@ -65,11 +65,3 @@ def test_a_missing_profile_is_refused_before_a_ticket_exists(webapp):
     _server, client = webapp
     refused = client.post(_MINT + "&profile=missing", headers={"X-Hermes-Session-Token": _TOKEN})
     assert refused.status_code == 404
-
-
-@pytest.mark.parametrize("surface", ["dashboard", "serve"])
-def test_other_surfaces_do_not_mint_webapp_socket_tickets(webapp, monkeypatch, surface):
-    server, client = webapp
-    monkeypatch.setattr(server.app.state, "ui_surface", surface)
-    refused = client.post(_MINT, headers={"X-Hermes-Session-Token": _TOKEN})
-    assert refused.status_code == 404

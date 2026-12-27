@@ -1,31 +1,32 @@
 name: bot-chat-agent
 repo: https://github.com/Tormen28/hermes-bot-chat-agent
-sha: 76e83e83517ba2a1a2d61d4757ed13c2ad3f1639
+sha: 861f54fae0584ae7776a3c104f7a67b23c2a480e
 subdir: ""
-title: Hermes Bots
-description: "Hermes Bots: a calmer Hermes Bot Chat that still does the work: short agentic replies, a block-only safety guard, a Desktop status card, mid-turn asks that are no longer dropped, background results delivered back to the same chat, a local short-term / long-term memory (decisions, project state, lessons; /memoria) with no API keys, and an opt-in panteón: Hermes may offer in one line to create a specialist bot and creates it only after your yes. Other sessions untouched. Disclosure — in sessions titled \"Bot Chat\" (and their subagent children) it injects a reply-style instruction, a bounded context / memory block, pending-ask reminders and (Desktop half enabled) a one-line specialist offer; blocks tool calls matching its rules (secrets, deletes, destructive git, protected-branch pushes, outbound messages, expensive models, kanban-lock bypasses, obfuscated exec, memory-injection) and, when team.assignees is configured, rewrites kanban_create arguments to add serialization parents and the teammate assignment; wraps tool output that looks like a prompt injection in an \"untrusted data\" label; it never approves anything. It opens <HERMES_HOME>/state.db, <HERMES_HOME>/kanban.db and <HERMES_HOME>/cron/executions.db (plus cron output files) read-only; writes plugin-local files under <HERMES_HOME>/bot-chat-agent/ (memory.db, deliveries.db, status.json, panteon-auto.json, dm-delegations.json, optional project-card.md) and its own team.assignees plugin setting; registers /memoria, /botmemory, /panteon and /pantheon; serves a small dashboard API at /api/plugins/bot-chat-agent; the Desktop half (opt-in in Capabilities → Plugins) calls the app's own profiles.create / profiles.configure for ONE preset profile, only after the user's explicit yes; changes the Desktop reasoning.collapsedByDefault setting while a Bot Chat is focused and restores it on leave/disable; makes no third-party network calls, no telemetry and no credential reads. Background work uses Hermes kanban / the gateway dispatcher when team.assignees is configured; on Hermes 0.23, results are offered into the next turn. A ContextEngine named bot-chat is registered but off until context.engine: bot-chat is set."
+title: "Hermes Panteón"
+description: "Hermes Panteón (same plugin as before, v1.0): your own pantheon of agents on Hermes' native Bot Mode bus. Hermes 0.23.6 ships the transport (bots/dm_delivery, bots/live_delivery, bots/relay, bots/roster_probe), the message_agent tool, the native teammate-waits card and the loop brakes (agent/bot_chain, gateway/bot_loop_guard), but it only turns any of that on when the session is titled \"Bot Chat\" AND a profile carries ui_meta['hermes-bots'] in its profile.yaml — which no fresh install has. v1.0 opens those two doors, governs what happens once they are open and shows the result: /panteon enrol <profiles> confirm writes the marker, /panteon status reports the bus, /panteon create builds profiles from neutral presets. Also keeps a pre_tool_call guard with strict/default/relaxed presets (secrets, deletes, destructive git, protected-branch pushes, outbound sends, expensive models, obfuscated exec, memory injection, direct kanban.db writes, closing a card a teammate still owns) and a short acknowledgement-then-work reply style. Disclosure — in sessions titled \"Bot Chat\" and their subagent children it injects a reply-style instruction, pending-ask reminders and a status header; blocks tool calls matching its guard rules (secrets, deletes, destructive git, protected-branch pushes, outbound messages, expensive models, obfuscated exec, memory injection, direct kanban.db writes, closing a card a teammate still owns), adds an idempotency key to kanban_create calls when team.assignees is set, and wraps tool output that looks like a prompt injection in an \"untrusted data\" label; it never approves anything. It reads <HERMES_HOME>/state.db and <HERMES_HOME>/kanban.db read-only and never writes them; it writes only <HERMES_HOME>/bot-chat-agent/ (status.json, dm-delegations.json, lang.json, panteon-requests.json) and its own team.assignees setting; it registers /panteon and /pantheon and serves a small dashboard API at /api/plugins/bot-chat-agent. The Desktop half (opt-in in Plugins & skills) shows the status card, applies queued requests from panteon-requests.json through the app's own profiles.create and profiles.configure (profile creation from presets, and ui_meta['hermes-bots'] for profiles you enrol with /panteon enrol … confirm) without a further prompt, and switches the Desktop reasoning.collapsedByDefault setting while a Bot Chat is focused, restoring it on leave. No third-party network calls, no telemetry and no credential reads."
 maintainer: Tormen28
 category: desktop
 tier: community
-requires_hermes: ">=0.22.5"
-version: "0.3.0"
+requires_hermes: ">=0.23.6"
+version: "1.0.1"
 docs_url: https://github.com/Tormen28/hermes-bot-chat-agent#readme
-image: https://raw.githubusercontent.com/Tormen28/hermes-bot-chat-agent/76e83e83517ba2a1a2d61d4757ed13c2ad3f1639/docs/hermes-bots-030-nous.jpg
+image: https://raw.githubusercontent.com/Tormen28/hermes-bot-chat-agent/d113295a05681a6179fda16d85cf060c1f260c53/docs/hermes-bots-030-nous.jpg
 screenshots:
-  - https://raw.githubusercontent.com/Tormen28/hermes-bot-chat-agent/76e83e83517ba2a1a2d61d4757ed13c2ad3f1639/docs/screenshots/02-answer.png
-  - https://raw.githubusercontent.com/Tormen28/hermes-bot-chat-agent/76e83e83517ba2a1a2d61d4757ed13c2ad3f1639/docs/screenshots/10-real-panteon-created.png
-  - https://raw.githubusercontent.com/Tormen28/hermes-bot-chat-agent/76e83e83517ba2a1a2d61d4757ed13c2ad3f1639/docs/screenshots/12-real-delegation-done.png
-  - https://raw.githubusercontent.com/Tormen28/hermes-bot-chat-agent/76e83e83517ba2a1a2d61d4757ed13c2ad3f1639/docs/screenshots/22-newuser-status-card-dark.png
-  - https://raw.githubusercontent.com/Tormen28/hermes-bot-chat-agent/76e83e83517ba2a1a2d61d4757ed13c2ad3f1639/docs/screenshots/24-newuser-english-god-ready.png
-  - https://raw.githubusercontent.com/Tormen28/hermes-bot-chat-agent/76e83e83517ba2a1a2d61d4757ed13c2ad3f1639/docs/screenshots/25-newuser-loop-guard-explained.png
+  - https://raw.githubusercontent.com/Tormen28/hermes-bot-chat-agent/d113295a05681a6179fda16d85cf060c1f260c53/docs/screenshots/02-answer.png
+  - https://raw.githubusercontent.com/Tormen28/hermes-bot-chat-agent/d113295a05681a6179fda16d85cf060c1f260c53/docs/screenshots/10-real-panteon-created.png
+  - https://raw.githubusercontent.com/Tormen28/hermes-bot-chat-agent/d113295a05681a6179fda16d85cf060c1f260c53/docs/screenshots/12-real-delegation-done.png
+  - https://raw.githubusercontent.com/Tormen28/hermes-bot-chat-agent/d113295a05681a6179fda16d85cf060c1f260c53/docs/screenshots/22-newuser-status-card-dark.png
+  - https://raw.githubusercontent.com/Tormen28/hermes-bot-chat-agent/d113295a05681a6179fda16d85cf060c1f260c53/docs/screenshots/24-newuser-english-god-ready.png
+  - https://raw.githubusercontent.com/Tormen28/hermes-bot-chat-agent/d113295a05681a6179fda16d85cf060c1f260c53/docs/screenshots/25-newuser-loop-guard-explained.png
 platforms: [linux, macos, windows]
 known_issues:
-  - "Per-turn cost: the plugin's own pre_llm_call hook takes about 15 ms p50 / 20 ms p95 on a Windows 11 PC and about 5 ms p50 on Linux (SQLite connections are shared per turn). Measured only with a mock model, so real-model time-to-first-token and the quality of the deterministic compactor are not measured; with context.engine: bot-chat requests were ~30% smaller than without the plugin in a mock 300-turn run. The engine is off by default."
-  - "The panteón offer is an instruction injected into Bot Chat turns; a real model follows it most of the time, not guaranteed. The Desktop half must be switched on in Capabilities → Plugins for offers and profile creation."
-  - "Background-result delivery on Hermes 0.23 uses the next-turn offer path; durable in-transcript writes need the core B1 API, which 0.23 does not expose. The core bot-loop guard (gateway.bot_loop_guard.max_hops, default 4) can refuse later delegations to the same teammate in one chat; the card then shows an error."
-  - "Long-term memory is written only when the turn text contains clear cues (Decision:, Decisión:, We decided, Decidimos, Lesson:, Remember that, Recuerda que, From now on, …). There is no model and no network."
-  - "Language follows the user (es/en/fr/pt/de, detected offline from the latest message; language: es|en|fr|pt|de forces one). Plugin-written text (status card, /memoria, /botmemory, /pantheon) is translated; lines the model writes (panteón offer, ready notice, stop explanation) get an instruction to answer in that language, which a real model usually but not always follows. Specialist role prompts and guard block messages stay en/es."
+  - "The roster and message_agent only appear in a session titled \"Bot Chat\" and only when at least one profile carries ui_meta['hermes-bots']; that is a core rule (bots/roster_probe.py: is_bot_mode_managed), not a plugin setting. /panteon enrol writes the marker for you."
+  - "Per-turn cost: the pre_llm_call hook takes about 15 ms p50 / 20 ms p95 on a Windows 11 PC and about 5 ms p50 on Linux. Measured with a mock model; real-model time-to-first-token is not measured."
+  - "A message_agent DM starts a full turn in the target profile, so it costs tokens and time. The core's brakes (gateway.bot_loop_guard.max_hops, default 4 messages per exchange; agent/bot_chain dedupe) bound runaway loops, not the cost of a legitimate delegation."
+  - "A newly created profile becomes visible to the model from the NEXT turn. Without the Desktop half enabled, /panteon create prints the equivalent hermes profile create lines instead of creating profiles."
+  - "1.0 removed the 0.3 delivery store, the team_flow mailbox, the automatic specialist offer, the context engine, the cron bridge, local memory (/memoria, /botmemory) and the project card, because the core covers them or they duplicated the bus. The plugin id and the data folder are unchanged, so updating moves nothing; memory.db and deliveries.db stay on disk but are no longer read."
   - "hermes plugins remove takes out the Python half only; your data folder and the Desktop half (installed by the core) stay until you delete them."
+  - "Language follows the user (es/en/fr/pt/de, detected offline from the latest message; language: es|en|fr|pt|de forces one). Guard block messages stay en/es."
 capabilities:
   provides_tools: []
   provides_hooks:
@@ -34,10 +35,5 @@ capabilities:
     - post_tool_call
     - transform_tool_result
     - post_llm_call
-    - agent_loop_stopped
-    - kanban_task_completed
-    - kanban_task_blocked
-    - kanban_task_claimed
-    - on_kanban_worker_spawned
   provides_middleware: []
   requires_env: []

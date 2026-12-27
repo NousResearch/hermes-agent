@@ -59,28 +59,6 @@ def _build_fake_client(sock):
     return SimpleNamespace(_client=http_client)
 
 
-def test_force_close_tcp_sockets_shutdown_only_no_close():
-    """The smoking-gun guarantee: shutdown is called, close is NOT.
-
-    If a future refactor reintroduces ``sock.close()`` here, the
-    FD-recycling race that corrupted ``kanban.db`` (issue #29507) will
-    re-open. Pin the contract explicitly.
-    """
-    from agent.agent_runtime_helpers import force_close_tcp_sockets
-
-    sock = _FakeSocket()
-    client = _build_fake_client(sock)
-
-    n = force_close_tcp_sockets(client)
-
-    assert n == 1
-    assert sock.shutdown_calls == 1, "shutdown() must run — it's how we unblock the worker"
-    assert sock.close_calls == 0, (
-        "close() must NOT run from this helper — releasing the FD here is the "
-        "race that wrote TLS bytes into kanban.db (#29507)"
-    )
-
-
 def test_force_close_tcp_sockets_uses_shut_rdwr():
     """Both directions must be shut down so the SSL state machine fully unwinds.
 

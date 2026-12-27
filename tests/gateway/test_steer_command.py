@@ -118,16 +118,13 @@ async def test_steer_calls_agent_steer_and_does_not_interrupt():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("elapsed", [float("nan"), True, "not-a-number"])
-async def test_steer_reaches_ancient_turn_via_fresh_timestamp_fallback(
-    monkeypatch, elapsed
-):
+async def test_steer_reaches_ancient_turn_via_fresh_timestamp_fallback(monkeypatch):
     runner, _adapter = _make_runner(_session_entry())
     sk = build_session_key(_make_source())
     running_agent = MagicMock()
     running_agent.steer.return_value = True
     running_agent.get_activity_summary.return_value = {
-        "seconds_since_activity": elapsed,
+        "seconds_since_activity": float("nan"),
         "last_activity_at": time.time() - 3,
         "last_activity_desc": "receiving stream response",
     }

@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
 from tools.connectors.gateway.names import parse_connector_name
-from tools.mcp_tool_schema import MCP_TOOL_NAME_PREFIX
+from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
 
 logger = logging.getLogger("tools.tool_labels")
 
@@ -160,6 +160,7 @@ def labels_for_call(function_name: str, function_args: Any) -> list[ToolLabel]:
     for entry in entries:
         entry = entry if isinstance(entry, dict) else {}
         arguments = entry.get("arguments")
-        label = label_for_tool_name(entry.get("name"), arguments)
+        entry_name = entry.get("name")
+        label = label_for_tool_name(entry_name, arguments) if isinstance(entry_name, str) else None
         labels.append(label if label is not None else _unnamed_label(arguments))
     return labels

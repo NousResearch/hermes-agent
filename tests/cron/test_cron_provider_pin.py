@@ -228,3 +228,57 @@ class TestRuntimeResolutionTargetModel:
         assert success is True, error
         assert resolve_kwargs["target_model"] == "my-pinned-model"
         assert resolve_kwargs["requested"] == "openrouter"
+
+
+class TestPinnedCustomRouteReplays:
+    """A pin taken on a route that resolves to the bare ``custom`` class must replay that route
+    at fire time (#109765, #158383): the real job store and resolver, under the test HERMES_HOME."""
+
+    URL = "http://127.0.0.1:18434/v1"
+
+    @staticmethod
+    def _pin_and_resolve(monkeypatch, cfg):
+        import os
+        from cron import jobs
+        from cron.scheduler import _load_cron_job_config, _resolve_job_runtime
+
+        for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "HERMES_INFERENCE_PROVIDER"):
+            monkeypatch.delenv(name, raising=False)
+        (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(json.dumps(cfg))
+        job = jobs.create_job(prompt="ping", schedule="every 1 hour", pinned=True)
+        saved = next(j for j in jobs.load_jobs() if j["id"] == job["id"])
+        runtime, _model = _resolve_job_runtime(saved, saved["id"], _load_cron_job_config(saved, saved["id"], ""))
+        return saved["provider"], runtime
+
+    def test_named_custom_entry_pin_replays_its_endpoint_and_key(self, monkeypatch):
+        """Two entries share one URL with different keys: the pin keeps the selected one."""
+        provider, runtime = self._pin_and_resolve(monkeypatch, {
+            "model": {"default": "local-model", "provider": "custom:omniroute"},
+            "custom_providers": [{"name": "other", "base_url": self.URL, "api_key": "other-key"},
+                                 {"name": "omniroute", "base_url": self.URL, "api_key": "entry-key"}],
+        })
+        assert provider == "custom:omniroute"
+        assert (runtime["base_url"], runtime["api_key"]) == (self.URL, "entry-key")
+
+    def test_llamacpp_runtime_pin_replays_the_runtime_key(self, monkeypatch):
+        """A llama-server Hermes did not start (no managed state): no entry names the endpoint,
+        so only the requested ``llamacpp`` name replays the runtime's key, not the config route's."""
+        monkeypatch.setattr("hermes_cli.local_runtime.endpoint.resolve_llamacpp_endpoint",
+                            lambda **_kw: {"base_url": self.URL, "api_key": "runtime-key"})
+        provider, runtime = self._pin_and_resolve(monkeypatch, {
+            "model": {"default": "local-model", "provider": "llamacpp", "base_url": self.URL},
+        })
+        assert provider == "llamacpp"
+        assert (runtime["base_url"], runtime["api_key"]) == (self.URL, "runtime-key")
+
+    def test_llamacpp_runtime_pin_ignores_a_named_entry_on_the_same_url(self, monkeypatch):
+        """The live route is llamacpp; a ``custom_providers`` entry that happens to share the URL
+        is a different credential recipient, so the pin must not become ``custom:<entry>``."""
+        monkeypatch.setattr("hermes_cli.local_runtime.endpoint.resolve_llamacpp_endpoint",
+                            lambda **_kw: {"base_url": self.URL, "api_key": "runtime-key"})
+        provider, runtime = self._pin_and_resolve(monkeypatch, {
+            "model": {"default": "local-model", "provider": "llamacpp", "base_url": self.URL},
+            "custom_providers": [{"name": "other", "base_url": self.URL, "api_key": "other-key"}],
+        })
+        assert provider == "llamacpp"
+        assert (runtime["base_url"], runtime["api_key"]) == (self.URL, "runtime-key")

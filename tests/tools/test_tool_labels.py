@@ -8,7 +8,7 @@ from tools.tool_labels import labels_for_call
 @pytest.mark.parametrize(
     ("language", "tool", "args", "expected_text"),
     [
-        ("zh", "tool_search", {"queries": ["日历"]}, "正在搜索工具 · 日历"),
+        ("zh", "tool_search", {"queries": ["", "日历", "邮件"]}, "正在搜索工具 · 日历"),
         ("zh", "tool_search", {"queries": []}, "正在搜索工具"),
         ("zh", "tool_describe", {"names": "calendar"}, "正在读取工具详情 · 1 个工具"),
         ("zh", "tool_describe", {"names": ["calendar", "tasks"]}, "正在读取工具详情 · 2 个工具"),

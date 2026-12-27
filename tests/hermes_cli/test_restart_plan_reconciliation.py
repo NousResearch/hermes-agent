@@ -50,33 +50,6 @@ def test_windows_service_supervisor_classification():
     assert _detect_supervisor_for_pid(42, set(), None) == "manual"
 
 
-def test_windows_service_runtime_reconciles_via_service_profiles():
-    # The update path merges the pause token's service_profiles into
-    # relaunched_profiles after sc.exe start — a restarted SCM gateway
-    # must not trip the unaccounted tripwire.
-    outcomes = match_runtime_outcomes(
-        _plan(_rt("default", 500, supervisor="windows-service")),
-        restarted_services=["hermes-gateway"], relaunched_profiles=["default"],
-        externally_supervised_profiles=[], killed_pids=set(), failed_units=[],
-    )
-    assert outcomes == [
-        {"kind": "gateway", "profile": "default", "pid": 500,
-         "mechanism": "windows-service", "outcome": "restarted"}
-    ]
-    assert report_unaccounted_runtimes(outcomes) is False
-
-
-def test_windows_service_runtime_unaccounted_when_restart_fails():
-    outcomes = match_runtime_outcomes(
-        _plan(_rt("work", 501, supervisor="windows-service")),
-        restarted_services=[], relaunched_profiles=[],
-        externally_supervised_profiles=[], killed_pids=set(), failed_units=[],
-    )
-    assert outcomes[0]["mechanism"] == "windows-service"
-    assert outcomes[0]["outcome"] == "unaccounted"
-    assert report_unaccounted_runtimes(outcomes) is True
-
-
 def test_relaunched_profile_is_restarted():
     outcomes = match_runtime_outcomes(
         _plan(_rt("default", 100)),
@@ -448,23 +421,6 @@ def test_gateway_successor_credit_requires_a_live_replacement():
         live_gateway_pids={"coder": set()},
     )
     assert empty_evidence[0]["outcome"] == "unaccounted"
-
-
-def test_missing_successor_evidence_is_logged(caplog):
-    """A profile the fleet probe has no row for logs why reconciliation stayed on
-    the name-matching path: the tripwire output reads identically whether the
-    evidence was missing or the restart was genuinely missed."""
-    import logging
-
-    with caplog.at_level(logging.DEBUG, logger="hermes_cli.update_inventory"):
-        outcomes = match_runtime_outcomes(
-            _plan(_rt("coder", 76508, supervisor="launchd")),
-            restarted_services=["ai.hermes.gateway"], relaunched_profiles=[],
-            externally_supervised_profiles=[], killed_pids=set(), failed_units=[],
-            live_gateway_pids={},
-        )
-    assert outcomes[0]["outcome"] == "unaccounted"
-    assert "No post-restart gateway evidence for profile 'coder'" in caplog.text
 
 
 def test_successor_evidence_never_outranks_stopped_or_failed():

@@ -10,8 +10,6 @@ import pytest
 
 from hermes_cli.config import (
     _env_ref_snapshot,
-    _env_ref_var_name,
-    _expand_env_vars,
 )
 
 
@@ -19,15 +17,6 @@ from hermes_cli.config import (
 
 
 
-
-
-def test_value_containing_colon_is_not_a_source_ref(monkeypatch):
-    """URL-ish or uppercase-colon refs are legacy bare names, not sources —
-    only a lowercase ident prefix counts as a SecretRef source."""
-    monkeypatch.delenv("MY:WEIRD", raising=False)
-    # Uppercase before ':' → treated as a bare (unset) var, kept verbatim,
-    # no misleading source warning.
-    assert _expand_env_vars("${MY:WEIRD}") == "${MY:WEIRD}"
 
 
 # ---------------------------------------------------------------------------

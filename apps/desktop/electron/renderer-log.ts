@@ -41,6 +41,10 @@ interface WindowLike {
 
 let didReportConsoleMessageSignatureDrift = false
 
+/** Warnings that reach desktop.log: Bot Chat wake, and Voice Chat's per-turn
+ *  latency line and spoken-reply failures (lib/voice-timing.ts, lib/voice-speech-failure.ts). */
+const DIAGNOSTIC_WARNING_PREFIXES = ['[bot-wake] ', '[voice-timing] ', '[voice-tts] ']
+
 function isConsoleMessageDetails(value: unknown): value is ConsoleMessageDetails {
   if (typeof value !== 'object' || value === null) {
     return false
@@ -69,10 +73,11 @@ export function formatRendererConsoleLine(label: string, details: ConsoleMessage
     return null
   }
 
-  // Retain the existing quiet console policy outside this support diagnostic.
-  const isWakeWarning = details.level === 'warning' && details.message.startsWith('[bot-wake] ')
+  // Retain the existing quiet console policy outside these support diagnostics.
+  const isDiagnosticWarning =
+    details.level === 'warning' && DIAGNOSTIC_WARNING_PREFIXES.some(prefix => details.message.startsWith(prefix))
 
-  if (details.level !== 'error' && !isWakeWarning) {
+  if (details.level !== 'error' && !isDiagnosticWarning) {
     return null
   }
 

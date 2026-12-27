@@ -24,6 +24,7 @@ from persistence.conversation.search import (
     SearchHit,
     SearchIndexRebuildStatus,
     SearchSort,
+    SenderScope,
 )
 
 from ..backend import InMemoryBackend, register_repository
@@ -363,6 +364,8 @@ class _Session:
     model: Optional[str]
     started_at: Optional[float]
     delegate_child: bool = False
+    #: Stored ``(user_id, chat_id, chat_type)``, what a ``SenderScope`` judges.
+    origin: tuple = (None, None, None)
 
 
 @dataclass
@@ -377,6 +380,7 @@ class _Row:
     tool_calls: Optional[str]
     visibility: RowVisibility
     display_kind: Optional[str]
+    recallable: bool = True
 
     def word_columns(self) -> list[str]:
         content = (self.content or "")[:FTS_TOOL_CONTENT_PREFIX_CHARS] if self.role == "tool" else self.content or ""
@@ -453,22 +457,39 @@ class InMemorySessionSearch:
         for sid, row in store.get("sessions", {}).items():
             started = row["started_at"]
             sessions[sid] = _Session(sid, row["source"], row["model"], started.timestamp() if started is not None else None,
-                                     "_delegate_from" in (row.get("model_config") or {}))
+                                     "_delegate_from" in (row.get("model_config") or {}),
+                                     (row.get("user_id"), row.get("chat_id"), row.get("chat_type")))
         out: dict[str, list[_Row]] = {}
         for sid, transcript in transcripts_of(self._backend, scope).items():
             if sid not in sessions:
                 continue
+            recallable = {stored.id for stored in transcript.recall_rows()}
             out[sid] = sorted((_Row(
                 stored.id, sessions[sid], stored.message.role, _stored_text(stored.message.content), stored.message.content,
                 stored.epoch, stored.message.tool_name,
                 json.dumps(list(stored.message.tool_calls)) if stored.message.tool_calls else None,
-                stored.visibility, stored.message.display_kind) for stored in transcript.rows), key=lambda r: (r.timestamp, r.id))
+                stored.visibility, stored.message.display_kind, stored.id in recallable) for stored in transcript.rows), key=lambda r: (r.timestamp, r.id))
         return out
 
     def _rebuild_authority(self, scope: ProfileScope) -> threading.Lock:
         """The per-store rebuild authority; kept off the scope store (the authority reference deep-copies those tables)."""
         with self._authorities_guard:
             return self._authorities.setdefault(scope.hermes_home_key, threading.Lock())
+
+    def _left_live(self, scope: ProfileScope, session_id: str) -> set[int]:
+        """Ids of the session's rows that left its live transcript, one per unchanged copy: compaction-archived and superseded originals."""
+        from .transcript_store import transcripts_of
+
+        transcript = transcripts_of(self._backend, scope).get(session_id)
+        kept: dict[Any, Any] = {}
+        for row in transcript.rows if transcript else ():
+            archived, m = row.visibility is RowVisibility.COMPACTION_ARCHIVED, row.message
+            if m.display_kind == "hidden" or not (archived or transcript.superseded(row)):
+                continue
+            key = (m.message_uid, json.dumps([m.content, m.tool_calls, m.tool_name], default=repr)) if m.message_uid else row.id
+            if key not in kept or (archived and kept[key].visibility is not RowVisibility.COMPACTION_ARCHIVED):
+                kept[key] = row
+        return {row.id for row in kept.values()}
 
     # ── fixture seeding seam ─────────────────────────────────────────────────
 
@@ -481,7 +502,8 @@ class InMemorySessionSearch:
 
     def seed_message(self, session_id: str, role: str, content: Any, *, timestamp: float,
                      tool_name: Optional[str] = None, tool_calls: Sequence[Mapping[str, Any]] = (),
-                     display_kind: Optional[str] = None, visibility: RowVisibility = RowVisibility.ACTIVE) -> MessageId:
+                     display_kind: Optional[str] = None, visibility: RowVisibility = RowVisibility.ACTIVE,
+                     message_uid: Optional[str] = None) -> MessageId:
         """Store one transcript row of a recorded session through the transcript store, in the given visibility."""
         scope = self._backend.scope
         from persistence.conversation.messages import NewMessage
@@ -492,7 +514,8 @@ class InMemorySessionSearch:
             raise ValueError(f"seed_message before seed_session for {session_id!r}")
         namespace = _messages_namespace(self._backend, scope)
         transcript = namespace["transcripts"].setdefault(session_id, _Transcript())
-        message = NewMessage(role, content, float(timestamp), tool_name=tool_name, tool_calls=tuple(tool_calls), display_kind=display_kind)
+        message = NewMessage(role, content, float(timestamp), tool_name=tool_name, tool_calls=tuple(tool_calls), display_kind=display_kind,
+                             message_uid=message_uid)
         row = insert_rows(namespace, transcript, [message])[0]
         row.visibility = visibility
         return MessageId(row.id)
@@ -521,6 +544,9 @@ class InMemorySessionSearch:
         self._tables(scope)
         return False
 
+    def any_term_query(self, query: str) -> Optional[str]:
+        return _or_relaxed(sanitize_query(query or ""))
+
     def search_index_rebuild_status(self) -> Optional[SearchIndexRebuildStatus]:
         scope = self._backend.scope
         marker = self._tables(scope).get("deferred_rebuild")
@@ -534,7 +560,13 @@ class InMemorySessionSearch:
                         exclude_sources: Optional[Sequence[str]] = None, role_filter: Optional[Sequence[str]] = None,
                         limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False,
                         fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None,
-                        before_ts: Optional[int] = None) -> tuple[SearchHit, ...]:
+                        before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None,
+                        compacted_in_session: str | Sequence[str] | None = None, sender_scope: Optional[SenderScope] = None) -> tuple[SearchHit, ...]:
+        if compacted_in_session is not None and not isinstance(compacted_in_session, str):
+            return tuple(hit for sid in compacted_in_session for hit in self.search_messages(
+                query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter, limit=limit,
+                offset=offset, sort=sort, include_inactive=include_inactive, fields=fields, after_ts=after_ts, before_ts=before_ts,
+                session_ids=session_ids, compacted_in_session=sid, sender_scope=sender_scope))
         scope = self._backend.scope
         projection = _search_fields(fields)
         if not query or not query.strip():
@@ -543,9 +575,11 @@ class InMemorySessionSearch:
         if not text:
             return ()
         transcripts = self._transcript_rows(scope)
+        left_live = None if compacted_in_session is None else self._left_live(scope, compacted_in_session)
         pool = [row for rows in transcripts.values() for row in rows if _eligible(
-            row, include_inactive=include_inactive, source_filter=source_filter, exclude_sources=exclude_sources,
-            role_filter=role_filter, after_ts=after_ts, before_ts=before_ts)]
+            row, include_inactive=include_inactive or left_live is not None, source_filter=source_filter,
+            exclude_sources=exclude_sources, role_filter=role_filter, after_ts=after_ts, before_ts=before_ts,
+            session_ids=session_ids, sender_scope=sender_scope) and (left_live is None or row.id in left_live) and (include_inactive or row.recallable)]
         tool_route = bool(role_filter) and "tool" in (role_filter or ())
         if tool_route:
             found = _tool_route(pool, text, sort, limit, offset)
@@ -569,7 +603,8 @@ class InMemorySessionSearch:
 
 
 def _eligible(row: _Row, *, include_inactive: bool, source_filter: Optional[Sequence[str]], exclude_sources: Optional[Sequence[str]],
-              role_filter: Optional[Sequence[str]], after_ts: Optional[int], before_ts: Optional[int]) -> bool:
+              role_filter: Optional[Sequence[str]], after_ts: Optional[int], before_ts: Optional[int],
+              session_ids: Optional[Sequence[str]] = None, sender_scope: Optional[SenderScope] = None) -> bool:
     """The filters every route shares (``_search_filter_clauses``); SQL NULL comparisons exclude a session without a source or start."""
     session = row.session
     checks = (
@@ -580,6 +615,8 @@ def _eligible(row: _Row, *, include_inactive: bool, source_filter: Optional[Sequ
         not role_filter or row.role in role_filter,
         after_ts is None or (session.started_at is not None and session.started_at >= int(after_ts)),
         before_ts is None or (session.started_at is not None and session.started_at < int(before_ts)),
+        session_ids is None or session.session_id in session_ids,
+        sender_scope is None or sender_scope.admits(session.source, *session.origin),
     )
     return all(checks)
 

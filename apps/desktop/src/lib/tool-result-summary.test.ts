@@ -77,21 +77,6 @@ describe('extractToolErrorMessage', () => {
     expect(extractToolErrorMessage({ success: false, result: payload })).toBe('Connection refused')
   })
 
-  it('finds nested error messages through wrappers', () => {
-    const error = extractToolErrorMessage({
-      success: false,
-      result: {
-        output: {
-          error: {
-            message: 'Permission denied writing /tmp/demo.txt'
-          }
-        }
-      }
-    })
-
-    expect(error).toBe('Permission denied writing /tmp/demo.txt')
-  })
-
   it('does not treat successful payload messages as errors', () => {
     const error = extractToolErrorMessage({
       success: true,

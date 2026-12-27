@@ -24,14 +24,14 @@ load no env file and no secret source from it: ``load_hermes_dotenv`` (run at th
 config-backend selector from them and resolves none of its ``secrets:`` sources, and a host that
 serves the profile resolves none of them either (``hydrate_profile_secret_sources``). Code that
 asks for one value later gets none from the home either: the ``.env`` tokenizer
-(``agent.secret_scope.load_env_file``, behind ``hermes_cli.config.load_env`` / ``get_env_value``,
+(``hermes_cli.profile_env.load_env_file``, behind ``hermes_cli.config.load_env`` / ``get_env_value``,
 the credential pool's seeding and the secret scope a host builds for a profile) reads an env file
 in a marked home as empty and does not open it. Hermes's own ``.env`` writers still write there, so
 a key the user saves through the marking plugin's host process lands in the file. The marking
 plugin supplies what its own host process needs.
 
 Nor does a host process start a command the profile's own files name: the host features that do
-(``tools.hosted_tool_policy.RUNS_PROFILE_COMMANDS``: shell hooks, MCP stdio servers, cron scripts,
+(``tools.context.RUNS_PROFILE_COMMANDS``: shell hooks, MCP stdio servers, cron scripts,
 inline skill shell) are off for a marked home, so ``hermes hooks test`` runs no hook, and the MCP
 probe behind ``hermes mcp test`` / ``mcp add`` refuses before it starts or calls a server. A
 ``quick_commands`` entry of ``type: exec`` is such a command too: the classic CLI, the gateway and
@@ -72,6 +72,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -388,6 +389,32 @@ def keys_note_for_this_home() -> str | None:
     return None if entry is None else entry.keys_note()
 
 
+def profiles_run_by_plugin(names: Collection[str], home: str | Path, *, whole_root: bool) -> list[str]:
+    """The marked profiles, sorted, whose marker names a plugin known as one of *names*.
+
+    With *whole_root*, or when *home* is the default profile's, every profile of *home*'s root is
+    asked about; else every marker that covers *home*, as :func:`run_elsewhere_for_home` reads it
+    but not only the first: under a name its path carries, or another name of the same root that
+    leads to the same directory. A marker that cannot be read names no plugin, so it is no
+    plugin's here, and it hides no other marker.
+    """
+    home = Path(os.path.expanduser(home))
+    readings = _home_readings(home)
+    target = _home_target(str(home))
+    marked: set[str] = set()
+    for root in {root for _profile, root in readings}:
+        folder = run_elsewhere_dir(root)
+        for name in _read_folder(folder).names:
+            if not (whole_root or ("default", root) in readings or (name, root) in readings):
+                other = str(root) if name == "default" else os.path.join(root, "profiles", name)
+                if not _is_directory(target) or _home_target(other) != target:
+                    continue
+            plugin = _read_entry(folder, name).plugin
+            if plugin is not None and plugin.strip() in names:
+                marked.add(name)
+    return sorted(marked)
+
+
 def without_profiles_run_elsewhere(profiles: list[tuple[str, Path]]) -> list[tuple[str, Path]]:
     """*profiles* (``(name, home)`` pairs of this process's root) minus the marked ones. Each is
     asked by its home (:func:`home_runs_elsewhere`), not by its name, so a second name that leads
@@ -502,9 +529,9 @@ def _publish_new(path: Path, payload: dict) -> bool:
             os.link(staged, path)
         except FileExistsError:
             return False
-        except OSError:
-            # No hard links on this filesystem (FAT, Android app storage): rename into place, which
-            # cannot tell two first writers apart.
+        except (OSError, AttributeError):
+            # No hard links on this filesystem (FAT, Android app storage) or no os.link at all
+            # (Termux's Python): rename into place, which cannot tell two first writers apart.
             atomic_json_write(path, payload, fsync_dir=True)
             return True
         fsync_directory(path.parent)

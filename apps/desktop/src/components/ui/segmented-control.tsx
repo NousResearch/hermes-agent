@@ -1,9 +1,11 @@
+import type { ReactNode } from 'react'
+
 import type { IconComponent } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 export interface SegmentedControlOption<T extends string> {
   id: T
-  label: string
+  label: ReactNode
   icon?: IconComponent
 }
 
@@ -40,6 +42,7 @@ export function SegmentedControl<T extends string>({
         disabled && 'opacity-50',
         className
       )}
+      data-slot="segmented-control"
     >
       {options.map(({ id, label, icon: Icon }) => {
         const active = value === id

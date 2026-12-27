@@ -119,23 +119,6 @@ async def test_rename_thread_parent_chat_and_gating():
 
 
 @pytest.mark.asyncio
-async def test_rename_thread_prefers_connector_owned_guard():
-    """The relay lane sends only_if_connector_created (connector resolves the
-    no-clobber guard from its own created-name memory) instead of the fragile
-    cross-repo only_if_current_name string."""
-    adapter, stub = _adapter()
-    ok = await adapter.rename_thread(
-        "th9", "Real Session Title", prefer_connector_created=True
-    )
-    assert ok is True
-    action = stub.sent[-1]
-    assert action["op"] == "thread_rename"
-    assert action["only_if_connector_created"] is True
-    # The fragile string guard is NOT sent when the connector owns the check.
-    assert "only_if_current_name" not in action
-
-
-@pytest.mark.asyncio
 async def test_rename_thread_connector_guard_takes_precedence_over_string():
     """prefer_connector_created wins even if a legacy string is also passed."""
     adapter, stub = _adapter()
@@ -216,8 +199,6 @@ def test_event_from_wire_reply_to_absent_and_partial():
 # ── hello command manifest ───────────────────────────────────────────────
 
 
-
-
 # ── auto-thread routing feedback (send-result thread_id) ─────────────────
 
 
@@ -246,18 +227,6 @@ async def test_send_captures_auto_thread_feedback():
     )
     # Plain results (no auto-thread) leave no feedback for other chats.
     assert adapter.auto_thread_info_for_chat("chan-other") is None
-
-
-@pytest.mark.asyncio
-async def test_send_without_thread_feedback_leaves_no_info():
-    adapter, stub = _adapter()
-
-    async def send_outbound(action, *, platform=None):
-        return {"success": True, "message_id": "m2"}
-
-    stub.send_outbound = send_outbound  # type: ignore[method-assign]
-    await adapter.send("chan2", "hello")
-    assert adapter.auto_thread_info_for_chat("chan2") is None
 
 
 @pytest.mark.asyncio

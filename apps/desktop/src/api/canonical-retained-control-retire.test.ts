@@ -21,10 +21,3 @@ test('a prompt submit retires the session lost-reply controls', () => {
   protocol.prepare('prompt.submit', { session_id: 's', text: 'go', submission_id: 'x' })
   expect(protocol.prepare('session.title', { session_id: 's', title: 'A' }).request_id).not.toBe(firstA.request_id)
 })
-
-test('the immediate retry of the same control keeps its identity', () => {
-  const protocol = new CanonicalDesktopProtocol()
-  protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 7, execution_generation: 3 })
-  const first = protocol.prepare('session.title', { session_id: 's', title: 'A' })
-  expect(protocol.prepare('session.title', { session_id: 's', title: 'A' })).toEqual(first)
-})

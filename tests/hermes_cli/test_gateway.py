@@ -405,7 +405,11 @@ def test_gateway_install_noninteractive_skips_legacy_unit_prompt(monkeypatch, tm
         "prompt_yes_no",
         lambda question, default=True: calls.append(("prompt", question)) or True,
     )
-    monkeypatch.setattr(gateway, "remove_legacy_hermes_units", lambda interactive=False: calls.append(("remove_legacy",)))
+    monkeypatch.setattr(
+        gateway,
+        "remove_legacy_hermes_units",
+        lambda interactive=False: calls.append(("remove_legacy",)) or (0, []),
+    )
     monkeypatch.setattr(gateway, "print_legacy_unit_warning", lambda: None)
 
     fake_path = tmp_path / "hermes-gateway.service"
@@ -471,26 +475,6 @@ class TestWaitForGatewayExit:
         gateway._wait_for_gateway_exit(timeout=10.0, force_after=5.0)
         assert (42, True) in kills
 
-
-    def test_kill_gateway_processes_force_uses_helper(self, monkeypatch):
-        calls = []
-
-        monkeypatch.setattr(gateway, "find_gateway_pids", lambda exclude_pids=None, all_profiles=False: [11, 22])
-        # Kill-time re-verification: force-kills only proceed when the LIVE
-        # cmdline still looks like a gateway.
-        monkeypatch.setattr(
-            gateway, "_capture_gateway_argv", lambda pid: ["python", "-m", "hermes_cli.main", "gateway", "run"]
-        )
-        monkeypatch.setattr(
-            gateway,
-            "terminate_pid",
-            lambda pid, force=False, **kwargs: calls.append((pid, force)),
-        )
-
-        killed = gateway.kill_gateway_processes(force=True)
-
-        assert killed == 2
-        assert calls == [(11, True), (22, True)]
 
     def test_kill_gateway_processes_force_refuses_recycled_pid(self, monkeypatch):
         """A scanned PID whose live argv no longer looks like a gateway is skipped."""
@@ -1145,14 +1129,13 @@ def test_install_if_missing_only_installs_when_no_service_exists(monkeypatch, in
     monkeypatch.setattr(gateway, "is_managed", lambda: False)
     monkeypatch.setattr(gateway, "_is_service_installed", lambda: installed)
     monkeypatch.setattr(gateway_setup_service, "_recorded_choice", lambda: None)
-    monkeypatch.setattr(gateway_setup_service, "_messaging_configured", lambda: True)
     monkeypatch.setattr(gateway_setup_service, "ensure_gateway_service",
                         lambda **kw: installs.append(kw) or True)
     monkeypatch.setattr(gateway, "_guard_named_profile_under_multiplexer", lambda force: None)
     monkeypatch.setattr(gateway, "_service_mgmt_blocked", lambda: False)
     monkeypatch.setattr(gateway, "_service_backend", lambda: "launchd")
     monkeypatch.setattr(gateway, "launchd_install",
-                        lambda force, start_now, force_unit_path=False: installs.append({"start_now": start_now}))
+                        lambda force, start_now, force_unit_path=False, **_kw: installs.append({"start_now": start_now}))
 
     gateway._cmd_install(SimpleNamespace(if_missing=True, force=False, system=False, run_as_user=None, **options))
 

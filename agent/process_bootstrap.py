@@ -10,6 +10,7 @@ runs sync httpx connects through the process-wide Happy Eyeballs racer
 from __future__ import annotations
 
 import functools
+import logging
 import socket
 import sys
 import threading
@@ -20,8 +21,11 @@ from utils import base_url_hostname, normalize_proxy_url
 from agent.proxy_bypass import first_proxy_env_value, should_bypass_proxy
 from agent.thread_scoped_output import _ThreadRoutingStream
 
+logger = logging.getLogger(__name__)
+
 
 _OPENAI_CLS_CACHE = None
+_OPENAI_INIT_LOCK = threading.Lock()
 
 # Process-wide pool of sync ``httpx.HTTPTransport`` objects shared by every
 # keepalive client with the same (verify, proxy, happy-eyeballs) identity.
@@ -70,6 +74,23 @@ class _HappyEyeballsSyncBackend:
         self._default_backend().sleep(seconds)
 
 
+# Idle keep-alive reap. 20 s stays below reverse proxies' 30-60 s idle timeouts, so no pooled socket
+# lingers in CLOSE-WAIT (#54049, #67012). Hosts listed here were measured to keep an idle connection
+# open for minutes (inference-api.nousresearch.com: still reused after 185 s), so their pool keeps one
+# for 120 s and a turn sent after the user read the last reply skips a fresh TCP+TLS handshake.
+_DEFAULT_KEEPALIVE_EXPIRY = 20.0
+_LONG_IDLE_KEEPALIVE_EXPIRY = 120.0
+_LONG_IDLE_HOSTS = frozenset({"inference-api.nousresearch.com"})
+
+
+def _keepalive_expiry(base_url: str, proxy: Optional[str]) -> float:
+    """The long expiry was measured against the origin only: a proxy in between (HTTPS_PROXY etc.) can
+    drop an idle tunnel after 30-60 s on its own, so any proxied route keeps the 20 s reap."""
+    if proxy is None and base_url_hostname(base_url).lower() in _LONG_IDLE_HOSTS:
+        return _LONG_IDLE_KEEPALIVE_EXPIRY
+    return _DEFAULT_KEEPALIVE_EXPIRY
+
+
 def _uses_codex_cloud_transport(base_url: str) -> bool:
     return base_url_hostname(base_url).lower() == "chatgpt.com" and "/backend-api/codex" in str(base_url).lower()
 
@@ -111,8 +132,18 @@ def enable_happy_eyeballs_on_client(client) -> None:
 def _load_openai_cls() -> type:
     """Import and cache ``openai.OpenAI``."""
     global _OPENAI_CLS_CACHE
-    if _OPENAI_CLS_CACHE is None:
-        from openai import OpenAI as _OPENAI_CLS_CACHE
+    if (cls := _OPENAI_CLS_CACHE) is not None:
+        return cls
+    # First initialization is serialized: a concurrent caller waits until the resources are imported
+    # (else it builds a client mid-import), and the class is published only after they are, so a failed
+    # resource import is retried by the next call instead of being skipped for the process.
+    with _OPENAI_INIT_LOCK:
+        if _OPENAI_CLS_CACHE is None:
+            from openai import OpenAI as cls
+
+            if not prewarm_openai_resource_modules():
+                return cls
+            _OPENAI_CLS_CACHE = cls
     return _OPENAI_CLS_CACHE
 
 
@@ -241,7 +272,7 @@ def _shared_transport_key(base_url: str, verify: Any, proxy: Optional[str]) -> t
         verify_key = ("path", verify)
     else:
         verify_key = ("id", id(verify))  # SSLContext / custom object: share by identity only
-    return (verify_key, proxy, _uses_codex_cloud_transport(base_url))
+    return (verify_key, proxy, _uses_codex_cloud_transport(base_url), _keepalive_expiry(base_url, proxy))
 
 
 def _get_shared_transport(key: tuple, build) -> Any:
@@ -273,7 +304,8 @@ def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False,
     Explicit no-proxy mounts disable httpx's ``trust_env`` path so macOS system
     proxies (which omit the ExceptionsList) are never applied. ``keepalive_expiry``
     reaps idle connections before reverse proxies' 30-60 s timeouts (a custom
-    socket_options transport broke streaming and stripped TCP_NODELAY). ``verify``
+    socket_options transport broke streaming and stripped TCP_NODELAY); hosts measured to keep idle
+    connections longer get a longer one (``_keepalive_expiry``). ``verify``
     goes on the client AND the mounts, since a mounted transport owns its SSL context.
 
     Every call returns a NEW ``httpx.Client`` (per-client close semantics), but sync clients
@@ -288,7 +320,8 @@ def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False,
     try:
         import httpx
         proxy = _get_proxy_for_base_url(base_url)
-        limits = httpx.Limits(max_keepalive_connections=20, max_connections=100, keepalive_expiry=20.0)
+        expiry = _keepalive_expiry(base_url, proxy)
+        limits = httpx.Limits(max_keepalive_connections=20, max_connections=100, keepalive_expiry=expiry)
         timeout = httpx.Timeout(connect=15.0, read=None, write=15.0, pool=10.0)  # read=None for SSE streaming
         transport_cls = httpx.AsyncHTTPTransport if async_mode else httpx.HTTPTransport
         client_cls = httpx.AsyncClient if async_mode else httpx.Client
@@ -303,7 +336,7 @@ def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False,
             # fan-out of concurrently streaming children. (Client-level ``limits`` never reach
             # mounted transports — they used to run on httpx defaults, keepalive_expiry=5s.)
             direct_limits = limits if async_mode else httpx.Limits(
-                max_keepalive_connections=50, max_connections=1000, keepalive_expiry=20.0,
+                max_keepalive_connections=50, max_connections=1000, keepalive_expiry=expiry,
             )
 
             def _build_direct():
@@ -339,6 +372,45 @@ def _install_safe_stdio() -> None:
             setattr(sys, stream_name, _SafeWriter(stream))
 
 
+def prewarm_openai_resource_modules() -> bool:
+    """Import the OpenAI SDK's lazily-loaded resource packages on the calling thread.
+
+    The SDK resolves ``client.chat`` and ``client.responses`` through
+    ``cached_property`` bodies that import on first touch. When two threads
+    first-touch different properties at once, each ends up holding one module
+    lock and waiting for the other's (``openai.resources`` and ``resources.chat``
+    via ``resources.beta``), and CPython raises ``_DeadlockError`` in the
+    loser. The auto-title thread loses that race today. Importing both subtrees once,
+    single-threaded, up front turns every later access into a plain attribute
+    read with no module lock in play. ``_load_openai_cls`` calls this right
+    after the first ``openai`` import, before any client exists. Failure is
+    non-fatal (returns False): the lazy paths still work without the prewarm.
+    """
+    try:
+        import openai.resources.chat
+        import openai.resources.responses
+    except (ImportError, RuntimeError):
+        logger.debug("OpenAI resource prewarm failed; resources will import lazily", exc_info=True)
+        return False
+    return True
+
+
+def warm_openai_sdk() -> None:
+    """Pay the SDK's once-per-process costs before the first chat does (gateway boot warm-up).
+
+    The first client imports the SDK and its ``chat``/``responses`` resources (~1.5 s), and the first
+    request computes the process-wide platform headers, which shells out to ``uname -p`` through
+    ``platform.platform()``. Both are cached for the process afterwards. Never raises."""
+    try:
+        _load_openai_cls()
+        from openai import __version__
+        from openai._base_client import platform_headers
+
+        platform_headers(__version__, platform=None)
+    except Exception:
+        logger.debug("OpenAI SDK warm-up failed; the first request pays it", exc_info=True)
+
+
 # Drop-in for ``openai.OpenAI``.
 OpenAI = _OpenAIProxy()
 
@@ -354,4 +426,5 @@ __all__ = [
     "build_keepalive_http_client",
     "close_shared_transports",
     "enable_happy_eyeballs_on_client",
+    "prewarm_openai_resource_modules",
 ]

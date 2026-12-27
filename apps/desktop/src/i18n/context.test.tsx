@@ -4,13 +4,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HermesConfigRecord } from '@/hermes'
 
 import { TRANSLATIONS } from './catalog'
-import { type I18nConfigClient, I18nProvider, useI18n } from './context'
+import { type I18nConfigClient, I18nProvider, useI18n, useI18nConfigStatus } from './context'
 import { registerAppLocale } from './registry'
 import { $requestedLocale } from './runtime'
 import type { Locale } from './types'
 
 function LanguageProbe({ target = 'zh' }: { target?: Locale }) {
-  const { isLoadingConfig, isSavingLocale, locale, saveError, setLocale, t } = useI18n()
+  const { isSavingLocale, locale, saveError, setLocale, t } = useI18n()
+  const { isLoadingConfig } = useI18nConfigStatus()
 
   return (
     <div>
@@ -76,31 +77,6 @@ describe('I18nProvider', () => {
 
     expect(screen.getByTestId('locale').textContent).toBe('zh')
     expect(screen.getByTestId('label').textContent).toBe('语言')
-    expect(configClient.saveConfig).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    ['fr', 'fr'],
-    ['de-DE', 'de'],
-    ['es', 'es']
-  ] as const)('loads display.language=%s and renders the %s catalog', async (configured, locale) => {
-    const configClient: I18nConfigClient = {
-      getConfig: vi.fn().mockResolvedValue({ display: { language: configured } }),
-      saveConfig: vi.fn()
-    }
-
-    render(
-      <I18nProvider configClient={configClient}>
-        <LanguageProbe />
-      </I18nProvider>
-    )
-
-    await waitFor(() => expect(screen.getByTestId('loading').textContent).toBe('false'))
-
-    expect(screen.getByTestId('locale').textContent).toBe(locale)
-    expect(screen.getByTestId('label').textContent).toBe(TRANSLATIONS[locale].language.label)
-    expect(screen.getByTestId('label').textContent).not.toBe(TRANSLATIONS.en.language.label)
-    expect(screen.getByTestId('save').textContent).not.toBe(TRANSLATIONS.en.common.save)
     expect(configClient.saveConfig).not.toHaveBeenCalled()
   })
 

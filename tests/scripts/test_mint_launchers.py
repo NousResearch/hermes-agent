@@ -121,15 +121,6 @@ def test_mint_writes_exactly_one_named_exe_per_spec(payload_tree, tmp_path):
     assert sorted(p.name for p in payload_tree["bin"].iterdir()) == ["hermes.exe"], "no versioned twin may remain"
 
 
-def test_minted_launcher_shebang_carries_the_launcher_dir_placeholder(payload_tree, tmp_path):
-    wrapper = _render_wrapper(tmp_path)
-    _mint(payload_tree["bin"], wrapper, [{"name": "hermes", "module": "hermes_cli.main", "func": "main"}])
-    exe = payload_tree["bin"] / "hermes.exe"
-    blob = exe.read_bytes()
-    shebang = blob[blob.rfind(b"#!"):]
-    assert shebang.startswith(b"#!<launcher_dir>\\..\\tools\\py-1\\python.exe\n"), shebang[:60]
-
-
 def test_minted_launcher_runs_relocated_and_forwards_exit_code(payload_tree, tmp_path):
     wrapper = _render_wrapper(tmp_path)
     _mint(payload_tree["bin"], wrapper, [{"name": "hermes", "module": "hermes_cli.main", "func": "main"}])

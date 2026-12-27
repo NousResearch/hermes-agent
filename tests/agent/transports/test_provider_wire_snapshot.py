@@ -57,7 +57,7 @@ MESSAGES = [
 MODELS = {
     "nous": "anthropic/claude-opus-5.5", "openai-codex": "gpt-5.5", "openai-api": "gpt-5.5",
     "xai-oauth": "grok-4", "qwen-oauth": "qwen3-coder-plus", "lmstudio": "qwen/qwen3-8b",
-    "gemini": "gemini-3-pro", "kimi-coding": "kimi-k3", "kimi-coding-cn": "kimi-k2.5",
+    "kimi-coding": "kimi-k3", "kimi-coding-cn": "kimi-k2.5",
     "stepfun": "step-3", "arcee": "trinity-large", "actual": "actual-1", "minimax": "MiniMax-M3",
     "minimax-oauth": "MiniMax-M3", "minimax-cn": "MiniMax-M3", "anthropic": "claude-opus-5.5",
     "alibaba": "qwen3.5-plus", "alibaba-coding-plan": "qwen3-coder-plus", "xai": "grok-4",
@@ -160,8 +160,8 @@ def _agent(provider: str, model: str, base_url: str, **agent_kwargs: Any):
     from agent.turn_context import _PER_TURN_RESET_STATE
     from run_agent import AIAgent
 
-    with patch("model_tools.get_tool_definitions", return_value=TOOLS), \
-         patch("model_tools.check_toolset_requirements", return_value={}), \
+    with patch("tools.schemas.get_tool_definitions", return_value=TOOLS), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}), \
          patch("agent.process_bootstrap.OpenAI"):
         agent = AIAgent(provider=provider, model=model, base_url=base_url, api_key="sk-tes...0000",
                         quiet_mode=True, skip_context_files=True, skip_memory=True, session_id="wire-snapshot",
@@ -217,7 +217,13 @@ def _load(snapshot: Path = SNAPSHOT) -> dict[str, Any]:
 
 CELLS = _cells()
 BASE_URL_CELLS = [(key, model, url) for key, (model, url) in BASE_URL_ONLY.items()]
-CELL_KEYS = frozenset({c[0] for c in CELLS} | set(BASE_URL_ONLY))
+COMPAT_CELLS = (
+    "direct-cap", "azure-cap", "family-cap", "ordinary-cap", "named-hook", "host-hook",
+    "profile-default-cap", "profile-explicit-cap", "legacy-gpt5", "legacy-codex", "nonleading-system",
+    "profile-prepared", "profile-cache-on", "profile-cache-off", "legacy-openai-cache", "legacy-lookalike",
+    "legacy-explicit-cache", "caller-top-cache", "caller-body-cache",
+)
+CELL_KEYS = frozenset({c[0] for c in CELLS} | set(BASE_URL_ONLY) | {f"compat:{c}" for c in COMPAT_CELLS})
 
 
 def _check(key: str, actual: dict[str, Any], meta: dict[str, Any], snapshot: Path = SNAPSHOT,
@@ -246,6 +252,63 @@ def test_provider_wire_matches_snapshot(offline, provider, model, base_url):
 @pytest.mark.parametrize("key,model,base_url", BASE_URL_CELLS, ids=[c[0] for c in BASE_URL_CELLS])
 def test_base_url_only_wire_matches_snapshot(offline, key, model, base_url):
     _check(key, _wire("", model, base_url), {"model": model, "base_url": base_url})
+
+
+@pytest.mark.parametrize("case", COMPAT_CELLS)
+def test_request_compat_wire_matches_snapshot(offline, monkeypatch, case):
+    from agent.transports.chat_completions import ChatCompletionsTransport
+    from providers.base import ProviderProfile
+    import providers
+
+    class HookProfile(ProviderProfile):
+        def max_tokens_param(self, **kwargs):
+            return "hook_budget"
+
+    class PreparedProfile(ProviderProfile):
+        def prepare_messages(self, messages):
+            return [{"role": "system", "content": "prepared"}, *messages]
+
+    model, url, provider = "my-model", "https://llm.example.com/v1", ""
+    if case in ("direct-cap", "legacy-openai-cache"):
+        url = "https://api.openai.com/v1"
+    elif case == "azure-cap":
+        url = "https://example.openai.azure.com/openai/v1"
+    elif case == "legacy-lookalike":
+        url = "https://api.openai.com.attacker.example/v1"
+    if case in ("family-cap", "legacy-gpt5", "nonleading-system", "profile-prepared"):
+        model = "gpt-5-test"
+    elif case == "legacy-codex":
+        model = "my-codex-model"
+    if case == "named-hook":
+        provider = "compat-test"
+    agent = _agent(provider, model, url)
+    if case == "named-hook":
+        hook = HookProfile(name=provider)
+        monkeypatch.setattr(providers, "get_provider_profile", lambda name: hook if name == provider else None)
+        monkeypatch.setattr(providers, "profile_for_host", lambda base_url: None)
+    elif case == "host-hook":
+        hook = HookProfile(name="compat-host")
+        monkeypatch.setattr(providers, "get_provider_profile", lambda name: None)
+        monkeypatch.setattr(providers, "profile_for_host", lambda base_url: hook)
+    messages = [{"role": "system", "content": "stable"}, {"role": "user", "content": "hello"}]
+    if case in ("nonleading-system", "profile-prepared"):
+        messages = [{"role": "user", "content": "hello"}, {"role": "system", "content": "later"}]
+    params = {"base_url": url, "provider_name": provider, "max_tokens_param_fn": agent._max_tokens_param,
+              "session_id": "compat-snapshot"}
+    if (case.endswith("-cap") and case != "profile-default-cap") or case in ("named-hook", "host-hook"):
+        params["max_tokens"] = 123
+    if case.startswith("profile-"):
+        cls = PreparedProfile if case == "profile-prepared" else ProviderProfile
+        params["provider_profile"] = cls(name="compat-profile", default_max_tokens=456 if "cap" in case else None,
+                                         supports_prompt_cache_key=case == "profile-cache-on")
+    if case == "legacy-explicit-cache":
+        params["supports_prompt_cache_key"] = True
+    if case == "caller-top-cache":
+        params["request_overrides"] = {"prompt_cache_key": "x" * 100}
+    if case == "caller-body-cache":
+        params["extra_body_additions"] = {"prompt_cache_key": "y" * 100}
+    actual = _scrub(ChatCompletionsTransport().build_kwargs(model, messages, TOOLS, **params))
+    _check(f"compat:{case}", actual, {"case": case})
 
 
 def test_snapshot_covers_every_provider():

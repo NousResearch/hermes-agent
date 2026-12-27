@@ -57,47 +57,6 @@ def test_route_commits_keep_the_stored_prompt(store, commit):
     assert session_row(store, SESSION_ID)["system_prompt"] == prompt
 
 
-def test_compression_tip_adoption_applies_the_identity_check(store):
-    """The other reader that seeds ``_cached_system_prompt`` from a stored row.
-
-    ``_adopt_live_compression_child`` bypasses ``_restore_or_build_system_prompt`` (the turn
-    only restores while the slot is None), so with the NULL gone it must apply the identity
-    check itself: a tip whose route moved since its last persist stays unseeded (the next
-    restore rebuilds), while a matching tip is adopted verbatim.
-
-    The slot starts NON-NULL — it holds the parent's prompt, exactly as a live agent that
-    cached a turn before the parent rotated. Adoption moves ``agent.session_id`` onto the
-    child, so a rejected child prompt must not leave the parent's bytes behind: the turn gate
-    (``turn_context``: restore/rebuild only while the slot is None) would then send the parent
-    session's prompt for the child turn unvalidated.
-    """
-    from agent.conversation_compression import _adopt_live_compression_child
-
-    stale = _stored_prompt("model-a", "prov-a")
-    parent_prompt = _stored_prompt("parent-model", "parent-provider")
-    seed_session(store, "parent", "discord", model="model-a", end_reason="compression")
-    seed_session(store, "child", "discord", model="model-a", parent_session_id="parent")
-    store.sessions.update_system_prompt("child", stale)
-    seed_messages(store, "child", {"role": "user", "content": "hi"})
-    store.sessions.update_model("child", "model-b", "prov-b", base_url="https://b/v1")
-
-    def _adopt(model: str, provider: str) -> MagicMock:
-        agent = MagicMock()
-        agent._cached_system_prompt = parent_prompt
-        agent.session_id = "parent"
-        agent.model, agent.provider = model, provider
-        agent.pass_session_id = False
-        agent.context_compressor = None
-        agent._memory_manager = None
-        assert _adopt_live_compression_child(agent, store, "parent", store) is not None
-        return agent
-
-    rejected = _adopt("model-b", "prov-b")
-    assert rejected.session_id == "child"
-    assert rejected._cached_system_prompt is None
-    assert _adopt("model-a", "prov-a")._cached_system_prompt == stale
-
-
 def _turn_agent(store, model: str, provider: str, prose: str = "") -> MagicMock:
     """A fresh per-turn agent (the gateway shape) whose rebuild renders the real trailer."""
     from agent.system_prompt import _timestamp_line
@@ -191,3 +150,44 @@ def test_switch_billing_route_keeps_the_stored_prompt(store, writer):
     assert row["system_prompt"] == prompt
     if writer:
         owner_client.update_session_billing_route.assert_not_called()
+
+
+def test_compression_tip_adoption_applies_the_identity_check(store):
+    """The other reader that seeds ``_cached_system_prompt`` from a stored row.
+
+    ``_adopt_live_compression_child`` bypasses ``_restore_or_build_system_prompt`` (the turn
+    only restores while the slot is None), so with the NULL gone it must apply the identity
+    check itself: a tip whose route moved since its last persist stays unseeded (the next
+    restore rebuilds), while a matching tip is adopted verbatim.
+
+    The slot starts NON-NULL — it holds the parent's prompt, exactly as a live agent that
+    cached a turn before the parent rotated. Adoption moves ``agent.session_id`` onto the
+    child, so a rejected child prompt must not leave the parent's bytes behind: the turn gate
+    (``turn_context``: restore/rebuild only while the slot is None) would then send the parent
+    session's prompt for the child turn unvalidated.
+    """
+    from agent.conversation_compression import _adopt_live_compression_child
+
+    stale = _stored_prompt("model-a", "prov-a")
+    parent_prompt = _stored_prompt("parent-model", "parent-provider")
+    seed_session(store, "parent", "discord", model="model-a", end_reason="compression")
+    seed_session(store, "child", "discord", model="model-a", parent_session_id="parent")
+    store.sessions.update_system_prompt("child", stale)
+    seed_messages(store, "child", {"role": "user", "content": "hi"})
+    store.sessions.update_model("child", "model-b", "prov-b", base_url="https://b/v1")
+
+    def _adopt(model: str, provider: str) -> MagicMock:
+        agent = MagicMock()
+        agent._cached_system_prompt = parent_prompt
+        agent.session_id = "parent"
+        agent.model, agent.provider = model, provider
+        agent.pass_session_id = False
+        agent.context_compressor = None
+        agent._memory_manager = None
+        assert _adopt_live_compression_child(agent, store, "parent", store) is not None
+        return agent
+
+    rejected = _adopt("model-b", "prov-b")
+    assert rejected.session_id == "child"
+    assert rejected._cached_system_prompt is None
+    assert _adopt("model-a", "prov-a")._cached_system_prompt == stale

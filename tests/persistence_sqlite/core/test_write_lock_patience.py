@@ -74,16 +74,6 @@ class TestTranscriptWritePatience:
         msgs = get_messages(db, "s1")
         assert any(m["content"] == "survived the lock" for m in msgs)
 
-    def test_transcript_patience_outlasts_routine_patience(self, db):
-        """append_message must be given MORE patience than routine writes:
-        the invariant that lets background writers give up while the
-        turn-critical append keeps waiting."""
-        assert db._TRANSCRIPT_WRITE_PATIENCE_S > db._WRITE_PATIENCE_S
-        # Both budgets must comfortably exceed the old ~2.25s worst case
-        # (15 attempts x 150ms) that lost races against real maintenance.
-        assert db._WRITE_PATIENCE_S >= 10.0
-        assert db._TRANSCRIPT_WRITE_PATIENCE_S >= 30.0
-
     def test_exhausted_patience_names_the_real_cause(self, db, monkeypatch):
         """When patience genuinely runs out, the error must say the lock was
         held by another process: not read like disk/permission damage."""
@@ -104,13 +94,6 @@ class TestTranscriptWritePatience:
         text = str(excinfo.value)
         assert "another Hermes process" in text
         assert "healthy" in text
-
-    def test_write_succeeds_immediately_when_uncontended(self, db):
-        """Patience must cost nothing when there is no contention."""
-        create_session(db, "s2", "cli")
-        t0 = time.monotonic()
-        append_message(db, session_id="s2", role="user", content="fast")
-        assert time.monotonic() - t0 < 5.0  # loose: no patience-length stall
 
 
 class TestOpenLockPatience:

@@ -38,6 +38,29 @@ export interface ApprovalCopy {
   effect: ApprovalEffectCopy
   /** The tool row badge for a call that ran on the user's computer, and the first-use card. */
   device: UserDeviceBadgeCopy
+  /** A write to a guarded file (`ApprovalRequest.fileDiff`): the card shows the diff. */
+  fileEdit: {
+    title: string
+    partial: string
+  }
+  schedule: {
+    title: string
+    allowSession: string
+    alwaysAllowMenu: string
+    alwaysTitle: string
+    alwaysDescription: string
+    timedOutSystemLine: string
+    editTitle: string
+    editTimedOutSystemLine: string
+    batchTitle: string
+    batchSelected: (kept: number, total: number) => string
+    batchNone: string
+    /** Beside the Undo under a reply: the job that was saved. */
+    savedJob: (name: string) => string
+    undo: string
+    undone: string
+    undoFailed: string
+  }
   /** On a command card: the machine the command will run on (`runs_on`). */
   runsOn: ApprovalRunsOnCopy
   boundary: ApprovalBoundaryCopy

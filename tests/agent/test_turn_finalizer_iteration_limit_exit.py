@@ -69,8 +69,6 @@ class _LimitAgent:
     def _persist_session(self, messages, conversation_history):
         self.persisted_messages = list(messages)
 
-    def _file_mutation_verifier_enabled(self):
-        return False
 
     def _turn_completion_explainer_enabled(self):
         return self._completion_explainer

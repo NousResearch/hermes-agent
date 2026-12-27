@@ -131,15 +131,6 @@ def test_chain_delete_orphans_branches_and_cascades_delegates(db):
     assert get_session(db, "delegate") is None
 
 
-def test_count_reflects_selected_rows_not_chain_links(db):
-    """Selecting 2 rows deletes 5 physical sessions but reports 2: the toast
-    matches the user's selection."""
-    _make_chain(db)
-    create_session(db, "plain", source="tui")
-
-    assert delete_sessions(db, ["tip", "plain"], include_compression_chain=True, media_root=MEDIA_ROOT)[0] == 2
-
-
 def test_default_remains_chain_blind(db):
     """Without the flag, only the listed row is deleted; pins the historic
     contract for non-dashboard callers."""

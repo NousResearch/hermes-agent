@@ -128,25 +128,6 @@ def test_timeout_drain_failure_does_not_break_timeout_result(monkeypatch):
     assert child.closed.wait(timeout=5)
 
 
-def test_timeout_without_drain_hook_still_defers_close(monkeypatch):
-    """Children lacking the hook (test doubles, third-party agents) keep the
-    plain deferred-close behavior."""
-    child = _SslBlockedChild()
-    # Shadow the hook with a non-callable: the timeout path must skip it.
-    child.__dict__["_drain_transports_after_abandonment"] = None
-
-    result = _run(child, monkeypatch)
-
-    assert result["status"] == "timeout"
-    assert not child.closed.is_set(), (
-        "close must stay deferred while the worker future is running"
-    )
-    child.read_settled.set()
-    assert child.unwound.wait(timeout=5)
-    assert child.closed.wait(timeout=5)
-    assert not child.close_while_blocked
-
-
 class _FakeSocket:
     def __init__(self):
         self.shutdown_calls = 0

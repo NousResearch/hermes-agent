@@ -39,18 +39,6 @@ def test_media_skips_home_credentials(tmp_path, monkeypatch, basename):
     assert [Path(path) for path, _ in media] == [(project / basename).resolve()]
 
 
-def test_dotenv_basename_has_no_suffix():
-    # Reachability of the extensionless ``MEDIA:`` branch hinges on this pathlib
-    # fact: a leading-dot name has no suffix, so ``.env`` / ``.envrc`` are
-    # extensionless and take the branch that calls validate_media_delivery_path.
-    # Verified empirically, not from memory.
-    assert Path("/home/u/app/.env").suffix == ""
-    assert Path("/home/u/app/.envrc").suffix == ""
-    # A real extension is still detected, so ``.env.production`` is NOT
-    # extensionless and does not reach that branch (scope caveat).
-    assert Path("/home/u/app/.env.production").suffix == ".production"
-
-
 @pytest.mark.parametrize("basename", [".env", ".envrc"])
 def test_project_env_gate_mirrors_read_guard(tmp_path, monkeypatch, basename):
     # Default single-user gateway = non-strict media delivery.

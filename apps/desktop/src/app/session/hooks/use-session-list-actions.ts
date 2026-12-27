@@ -25,6 +25,7 @@ import {
 } from '@/store/layout'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
+import { $remoteLaunchPicture, onRemoteLaunchLiveSessions } from '@/store/remote-launch'
 import {
   $messagingSessions,
   $selectedStoredSessionId,
@@ -52,8 +53,10 @@ import {
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
+import { keepUnchangedRows } from '@/store/session-row-identity'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
 import { recordSessionWindows } from '@/store/session-windows'
+import { isOpenDraftRow } from '@/store/sidebar-draft-rows'
 import {
   ensureSidebarSnapshotForScope,
   finishSidebarSnapshotRefresh,
@@ -195,13 +198,13 @@ interface RefreshSnapshot {
 function openRefreshSnapshot(sessionProfile: string): RefreshSnapshot {
   const scope = sidebarSnapshotScopeForProfile(sessionProfile)
 
-  if (scope) {
+  if (scope && !$remoteLaunchPicture.get()) {
     ensureSidebarSnapshotForScope(scope)
   }
 
   return {
     live: scope !== null && isSidebarSnapshotLive(scope),
-    painted: scope !== null && isSidebarSnapshotPainted(scope),
+    painted: (scope !== null && isSidebarSnapshotPainted(scope)) || $remoteLaunchPicture.get() !== null,
     scope
   }
 }
@@ -218,12 +221,12 @@ function retargetRefreshSnapshot(snapshot: RefreshSnapshot, sessionProfile: stri
 
   snapshot.scope = scope
 
-  if (scope) {
+  if (scope && !$remoteLaunchPicture.get()) {
     ensureSidebarSnapshotForScope(scope)
   }
 
   snapshot.live = scope !== null && isSidebarSnapshotLive(scope)
-  snapshot.painted = scope !== null && isSidebarSnapshotPainted(scope)
+  snapshot.painted = (scope !== null && isSidebarSnapshotPainted(scope)) || $remoteLaunchPicture.get() !== null
 }
 
 /** Whether a refresh should arm the sidebar's loading flag: initial empty loads
@@ -299,11 +302,15 @@ function markSnapshotIfAuthoritative(args: {
   sessionProfile: string
   snapshot: RefreshSnapshot
 }): void {
-  if (args.snapshot.scope === null) {
+  if (args.errors?.length && (args.recentsSessions?.length ?? 0) === 0) {
     return
   }
 
-  if (args.errors?.length && (args.recentsSessions?.length ?? 0) === 0) {
+  if (args.snapshot.scope === null || sidebarSnapshotScopeForProfile(args.sessionProfile) === args.snapshot.scope) {
+    onRemoteLaunchLiveSessions()
+  }
+
+  if (args.snapshot.scope === null) {
     return
   }
 
@@ -515,7 +522,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       setMessagingSessions(prev => {
         const previousInPlatform = prev.filter(inPlatform)
 
-        return [
+        return keepUnchangedRows(prev, [
           ...prev.filter(s => !inPlatform(s)),
           ...mergeSessionPage(
             previousInPlatform,
@@ -528,7 +535,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             }),
             sessionsToKeep(displayProfile)
           )
-        ]
+        ])
       })
 
       const total = result.total ?? incoming.length
@@ -729,11 +736,18 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             // (a stale previous slice can still hold the doomed row through
             // the keep set once the tombstone prune has cleared membership).
             const merged = dropRemovalRaced(
-              mergeSessionPage(previous, incoming, sessionsToKeep(sessionProfile)),
+              // Rows saved by an earlier launch outlive the picture they came from when the first list
+              // fails or is superseded. Only a row this launch listed may stay for being pinned or open,
+              // or an unsent chat, which no list ever names.
+              mergeSessionPage(
+                prev.filter(row => isOpenDraftRow(row) || (!snapshot.painted && !isSidebarSnapshotRow(row))),
+                incoming,
+                new Set([...sessionsToKeep(sessionProfile), ...prev.filter(isOpenDraftRow).map(row => row.id)])
+              ),
               removalSnapshot
             )
             carriedRecents = carriedRowsFromPrevious(previous, recents.sessions, merged)
-            const next = keepLandedPortalMemberships(merged, membershipEpoch)
+            const next = keepUnchangedRows(previous, keepLandedPortalMemberships(merged, membershipEpoch))
 
             committedRecents = next
 
@@ -943,8 +957,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       watchSidebarFetchProfile(
         () => profileScopeRef.current,
         () => {
-          void refreshSessions()
-          void refreshMessagingSessions()
+          // refreshSessions() already publishes recents, cron, and messaging for the selected bot;
+          // only fall back to refreshMessagingSessions() if the combined refresh fails.
+          void refreshSessions().catch(() => {
+            void refreshMessagingSessions()
+          })
         }
       ),
     [refreshMessagingSessions, refreshSessions]

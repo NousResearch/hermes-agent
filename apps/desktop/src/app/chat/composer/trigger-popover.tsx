@@ -327,6 +327,7 @@ export function ComposerTriggerPopover({
   const drawer = (
     <div
       className={PORTAL_DRAWER_CLASS}
+      data-modal-inert=""
       data-slot="composer-completion-drawer"
       data-state="open"
       onMouseDown={event => event.preventDefault()}

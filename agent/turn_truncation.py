@@ -24,6 +24,7 @@ from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
 from agent.route_verdicts import count_failed_route_attempt
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
+from agent.turn_surface_tools import request_tool_names
 from agent.usage_pricing import normalize_usage
 from hermes_constants import PARTIAL_STREAM_STUB_ID
 
@@ -166,7 +167,7 @@ def normalize_response_for_agent(agent: Any, response: Any) -> Any:
     if agent.api_mode == "anthropic_messages":
         return agent._get_transport().normalize_response(
             response, strip_tool_prefix=agent._is_anthropic_oauth,
-            tool_names=getattr(agent, "valid_tool_names", None),
+            tool_names=request_tool_names(agent, getattr(agent, "valid_tool_names", None)),
         )
     return agent._get_transport().normalize_response(response)
 
@@ -651,7 +652,7 @@ def continue_codex_incomplete(
                 if _key not in interim_msg:
                     continue
                 if _key == "codex_reasoning_items":
-                    from agent.native_compaction import merge_interim_reasoning_items
+                    from agent.compaction.native_compaction import merge_interim_reasoning_items
                     last_msg[_key] = merge_interim_reasoning_items(last_msg.get(_key), interim_msg[_key])
                     # The refreshed items are this response's: so is their replay price.
                     from agent.message_metadata import stamp_reasoning_tokens, stamped_reasoning_tokens
@@ -696,7 +697,8 @@ def continue_codex_incomplete(
                 # Alternation guard: the nudge may only follow an assistant row.
                 if not _already_nudged and _last_msg.get("role") == "assistant":
                     append_message(messages, {"role": "user", "content": _CODEX_INCOMPLETE_NUDGE})
-        if not interim_has_content and _codex_finish_reason(response) == "incomplete":
+        incomplete = _codex_finish_reason(response) == "incomplete"
+        if not interim_has_content and incomplete:
             agent._ephemeral_reasoning_off = True
             # No configured cap means the provider's own ceiling was hit: the observed
             # output_tokens IS that ceiling, so seed the escalation from it (else 4096).
@@ -705,6 +707,13 @@ def continue_codex_incomplete(
             agent._ephemeral_max_output_tokens = boosted_output_cap(
                 agent, None, n, base=agent.max_tokens or int(observed or 0) or 4096
             )
+        # The only durable record of this extra request: quiet surfaces (gateway, TUI) skip
+        # ``_vprint``, so without it a turn whose first calls returned no visible output shows
+        # an unexplained prompt_built -> http_send gap (the trace folds the later call's send).
+        logger.info(
+            "%sCodex response incomplete (reasoning_only=%s streak=%d incomplete_status=%s) — continuing turn (attempt %d)",
+            agent.log_prefix, reasoning_only, streak, incomplete, n,
+        )
         if not agent.quiet_mode:
             agent._vprint(f"{agent.log_prefix}↻ Codex response incomplete; continuing turn ({n}/3)", diagnostic=True)
         # Spinner/heartbeat notice: these retries can take minutes and otherwise look

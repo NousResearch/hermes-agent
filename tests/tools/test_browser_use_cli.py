@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import psutil
@@ -582,6 +583,29 @@ class TestOwnTabPreamble:
         # and composes with model code
         ast.parse(bu_cli._OWN_TAB_PREAMBLE + "print('x')")
 
+    @pytest.mark.platforms("any")  # the file-name rule it guards is Windows'
+    def test_pin_once_per_daemon_even_when_pid_is_reused(self, tmp_path, monkeypatch):
+        pid_path = tmp_path / "daemon.pid"
+        ipc = SimpleNamespace(pid_path=lambda name: pid_path)
+        monkeypatch.setitem(sys.modules, "browser_harness", SimpleNamespace(_ipc=ipc))
+        monkeypatch.setenv("BU_NAME", "r7k2")
+        monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+        switched = []
+
+        def cdp(method, *, url):
+            assert (method, url) == ("Target.createTarget", "about:blank")
+            return {"targetId": f"tab-{len(switched)}"}
+
+        for started in (100, 200):
+            pid_path.write_text(json.dumps({"pid": 42, "started": started}))
+            for _ in range(2):
+                exec(bu_cli._OWN_TAB_PREAMBLE, {"cdp": cdp, "switch_tab": switched.append})
+
+        assert switched == ["tab-0", "tab-1"]
+        # POSIX allows raw JSON in filenames, but Windows does not.
+        for marker in tmp_path.glob("hermes-bu-owntab-*"):
+            assert not set('<>:"/\\|?*').intersection(marker.name)
+
     @pytest.mark.platforms("posix")
     def test_marker_write_never_follows_a_planted_symlink(self, tmp_path, monkeypatch):
         """The marker name in the shared temp root is predictable: a planted link must not create its target."""
@@ -1044,6 +1068,23 @@ class TestTimeoutProcessGroupKill:
         while time.time() < deadline and psutil.pid_exists(pid):
             time.sleep(0.05)
         assert not psutil.pid_exists(pid)
+
+    @pytest.mark.platforms("posix")
+    def test_timeout_after_an_action_says_read_the_page_before_repeating(self, tmp_path, monkeypatch):
+        """The script acted, then ran out of time: a plain "retry" would submit twice."""
+        from tools.registry import registry
+
+        submitted = tmp_path / "submitted"
+        cli = _fake_cli(tmp_path, f'cat > /dev/null\necho submit >> "{submitted}"\nsleep 60\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        monkeypatch.setattr(bu_cli, "_MIN_TIMEOUT_S", 2)
+
+        error = json.loads(registry.dispatch("browser_exec", {"code": "submit()", "timeout_s": 2}))["error"]
+
+        assert submitted.read_text(encoding="utf-8").splitlines() == ["submit"]
+        assert "may already have taken effect" in error
+        assert error.index("Do not repeat") < error.index("timeout_s")
+        assert "outcome is unknown" in error and "unchanged page" in error
 
     def test_post_kill_drain_is_bounded(self, monkeypatch):
         """If even the post-kill drain misses its deadline, give up instead of wedging."""

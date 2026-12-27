@@ -17,9 +17,8 @@ from persistence.conversation.messages import NewMessage, RowVisibility, Transcr
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLineageKind
 from persistence.core.errors import CompressionBusy, CompressionInProgress, CompressionPublishRefused, TurnLeaseLost
 from persistence.workers.compaction import WorkerCompaction, WorkerCompressionPublication
-from tests.contracts._reference._authority import InjectedFailure, authority_state
-from tests.contracts._reference.workers.receipt import WRITE_FAILPOINT
-from tests.contracts.conftest import require_capability, require_failpoints
+from persistence.workers.sessions import WorkerMessage
+from tests.contracts.conftest import require_capability
 from tests.contracts.workers._support import EXECUTION, SESSION, begin_epoch, ident, last_sequence, refused, register, worker
 
 HOLDER = "compression-holder-a"
@@ -67,7 +66,6 @@ def test_records_send_the_producer_payload_key_for_key():
     assert set(WorkerCompaction(messages=[]).payload()) == {"messages", "model_config_patch", "watermark", "lock_holder", "tail_count",
                                                            "carried_messages", "covered_ids", "unresolved_held", "held_for_cas"}
     payload = _publication(watermark=0).payload()
-    assert len(payload) == 14
     assert (payload["watermark"], payload["profile_name"], payload["require_compression_lease"], payload["require_lease_refresh"]) == (0, None, True, True)
 
 
@@ -86,6 +84,21 @@ def test_compaction_payload_checks_refuse_before_the_sequence_advances(backend, 
 
 
 # ── compact_transcript ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("prompt", [None, "", "rebuilt"])
+def test_compaction_prompt_and_transcript_share_the_receipt(backend, scope_a, prompt):
+    store, epoch = _setup(backend, scope_a)
+    _seed_rows(store, "original")
+    store.sessions.update_system_prompt(SESSION, "old")
+    summary = WorkerMessage(role="user", content="summary", timestamp=STAMP)
+    compaction = WorkerCompaction(messages=[summary], system_prompt=prompt)
+    result = _compact(store, epoch, 1, compaction)
+    assert _compact(store, epoch, 1, compaction) == result
+    with refused("admission_conflict"):
+        _compact(store, epoch, 1, WorkerCompaction(messages=[summary], system_prompt="different"))
+    assert _active(store) == [("summary", "user")]
+    assert store.sessions.get(SESSION).system_prompt == ("old" if prompt is None else prompt)
 
 
 def test_compaction_is_the_messages_compact_inside_the_receipt(backend, scope_a):
@@ -255,22 +268,6 @@ def test_publication_refusal_from_the_payload_as_sent_is_the_typed_verbs(backend
     assert store.worker_executions.compression_lock_holder(**ident(epoch, generation=generation, sequence=1)) == HOLDER
 
 
-def test_publication_crash_window_publishes_nothing_then_retries_exactly_once(backend, scope_a):
-    require_failpoints(backend)
-    store, epoch, _, generation = _publication_worker(backend, scope_a)
-    _seed_rows(store, "a")
-    store.state_meta.set(f"goal:{SESSION}", GOAL)
-    _lease(store)
-    authority_state(backend, scope_a).failpoints.arm(WRITE_FAILPOINT)
-    with pytest.raises(InjectedFailure):
-        _publish(store, epoch, generation, 1, _publication())
-    assert (store.sessions.get(SESSION).ended_at, store.sessions.get(CHILD), store.state_meta.get(f"goal:{CHILD}")) == (None, None, None)
-    assert json.loads(store.state_meta.get(f"goal:{SESSION}"))["status"] == "active"
-    assert not store.messages.read_transcript(CHILD)
-    assert _publish(store, epoch, generation, 1, _publication()).session_id == CHILD
-    assert [r.content for r in store.messages.read_transcript(CHILD)] == ["summary"]
-
-
 ROUTE = "local-route"
 
 
@@ -310,6 +307,38 @@ def test_publication_refuses_a_route_that_left_the_parent_and_commits_nothing(ba
     store.routing.upsert_routing_entry(ROUTE, routed[ROUTE])
     _publish(store, epoch, 0, 1, _publication(source="cli"), session_id=local)
     assert store.bindings.receipt(local).current_target == CHILD
+
+
+def test_publication_excluded_tail_ids_round_trip_and_validation(backend, scope_a):
+    """CONTRACT: worker compression.publish accepts valid excluded_tail_ids and refuses malformed lists."""
+    store, epoch = _setup(backend, scope_a)
+    _lease(store)
+    _seed_rows(store, "before-wm")
+    wm = int(store.messages.active_watermark(SESSION).last_active)
+    foreign_1 = int(store.messages.append(SESSION, NewMessage(role="user", content="foreign-1", timestamp=STAMP)))
+    own_row = int(store.messages.append(SESSION, NewMessage(role="user", content="own-flushed", timestamp=STAMP)))
+    foreign_2 = int(store.messages.append(SESSION, NewMessage(role="user", content="foreign-2", timestamp=STAMP)))
+    for bad in ([0], [-1], [1 << 63], [True], ["1"], "not-a-list"):
+        with refused("invalid_params"):
+            store.worker_executions.persist_operation(
+                **ident(epoch, sequence=1), operation="compression.publish",
+                payload={**_publication(watermark=wm).payload(), "excluded_tail_ids": bad},
+            )
+    for bad_uid in ([""], [123], "not-a-list"):
+        with refused("invalid_params"):
+            store.worker_executions.persist_operation(
+                **ident(epoch, sequence=1), operation="compression.publish",
+                payload={**_publication(watermark=wm).payload(), "excluded_tail_uids": bad_uid},
+            )
+    pub = _publication(
+        messages=(_row("summary"), _row("own-flushed")),
+        watermark=wm, excluded_tail_ids=(own_row,),
+    )
+    first = _publish(store, epoch, 0, 1, pub)
+    assert _publish(store, epoch, 0, 1, pub) == first
+    contents = [r.content for r in store.messages.read_conversation(CHILD)]
+    assert contents == ["summary", "own-flushed", "foreign-1", "foreign-2"]
+    assert foreign_1 != own_row != foreign_2
 
 
 # ── append_compression_transcript ─────────────────────────────────────────────

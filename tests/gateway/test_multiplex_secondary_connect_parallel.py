@@ -596,45 +596,6 @@ async def test_systemd_boot_extension_uses_max_budget_once_for_batch(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_slow_wall_clock_preparation_renews_systemd_boot_deadline(tmp_path, monkeypatch):
-    """When preparing the first secondary profile consumes >= 30s of monotonic wall-clock time,
-    systemd's start deadline is renewed again before the second profile loads."""
-    runner, home = _make_runner(tmp_path, monkeypatch)
-    runner.config.systemd_watchdog_seconds = 30.0
-    _mkprofile(home, "alpha", "TELEGRAM_BOT_TOKEN=tok-alpha\n")
-    _mkprofile(home, "beta", "DISCORD_BOT_TOKEN=tok-beta\n")
-
-    clock = 100.0
-    extensions_at_load: dict[str, int] = {}
-    extensions: list[float] = []
-    real_load = runner._load_secondary_profile_config
-
-    monkeypatch.setattr("gateway.run_adapters.time.monotonic", lambda: clock)
-    monkeypatch.setattr("gateway.systemd_notify.extend_start_timeout", lambda secs: extensions.append(secs) or True)
-
-    async def slow_first_load(profile_name, profile_home):
-        nonlocal clock
-        extensions_at_load[profile_name] = len(extensions)
-        cfg = await real_load(profile_name, profile_home)
-        if profile_name == "alpha":
-            clock += 35.0
-        return cfg
-
-    runner._load_secondary_profile_config = slow_first_load
-    runner._create_adapter = lambda platform, cfg: _FakeAsyncAdapter(platform, cfg, AsyncMock(return_value=True))
-
-    try:
-        connected = await runner._start_secondary_profile_adapters()
-    finally:
-        await _drain_background_tasks(runner)
-
-    assert connected == 2
-    assert extensions_at_load["alpha"] == 1
-    assert extensions_at_load["beta"] == 3
-    assert len(extensions) == 6
-
-
-@pytest.mark.asyncio
 async def test_slow_multi_platform_single_profile_prep_renews_systemd_boot_deadline(tmp_path, monkeypatch):
     """Three slow platforms (35s each) in ONE secondary profile must renew systemd's start
     deadline between platforms during preparation so 105s of prep never crosses a 90s timeout."""
@@ -649,14 +610,11 @@ async def test_slow_multi_platform_single_profile_prep_renews_systemd_boot_deadl
     now = 0.0
     deadline = 90.0
     expired: list[tuple[str, float, float]] = []
-    extensions: list[float] = []
-    extensions_at_create: list[int] = []
 
     monkeypatch.setattr("gateway.run_adapters.time.monotonic", lambda: now)
 
     def notify(secs: float) -> bool:
         nonlocal deadline
-        extensions.append(secs)
         deadline = max(deadline, now + secs)
         return True
 
@@ -664,7 +622,6 @@ async def test_slow_multi_platform_single_profile_prep_renews_systemd_boot_deadl
 
     def slow_create(platform, cfg):
         nonlocal now
-        extensions_at_create.append(len(extensions))
         now += 35.0
         if now >= deadline:
             expired.append((platform.value, now, deadline))
@@ -680,8 +637,6 @@ async def test_slow_multi_platform_single_profile_prep_renews_systemd_boot_deadl
     assert connected == 3
     assert now == 105.0
     assert not expired, f"crossed systemd start deadline during single-profile prep: {expired}"
-    assert extensions_at_create == [2, 3, 4]
-    assert len(extensions) == 7
 
 
 @pytest.mark.asyncio

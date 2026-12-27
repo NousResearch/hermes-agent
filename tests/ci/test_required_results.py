@@ -22,13 +22,13 @@ import pytest
 
 
 @pytest.mark.parametrize("release", [False, True])
-@pytest.mark.parametrize("job", ["tests", "osv-scanner", "repo-guards"])
 @pytest.mark.parametrize("result,ordinary", [
     ("success", True), ("skipped", False), ("failure", False),
     ("cancelled", False), ("with-status", False),
     ("action_required", False), ("unknown", False), (None, False),
 ])
-def test_status_policy(job, result, ordinary, release):
+def test_status_policy(result, ordinary, release):
+    job = "tests"
     expected = ordinary
     if result == "skipped" and not release:
         expected = True

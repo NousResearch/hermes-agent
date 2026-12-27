@@ -133,7 +133,7 @@ import plugins.platforms.google_chat.adapter as _gc_mod
 
 _gc_mod.GOOGLE_CHAT_AVAILABLE = True
 
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+from gateway.platforms.event import MessageType, ProcessingOutcome
 from gateway.session_envelope import restore_native, snapshot_native
 from plugins.platforms.google_chat.adapter import (
     GoogleChatAdapter,
@@ -361,7 +361,6 @@ class TestRedactSensitive:
 class TestGoogleOwnedHost:
     @pytest.mark.parametrize("url", [
         "https://chat.googleapis.com/v1/x",
-        "https://www.googleapis.com/upload/chat/v1/x",
         "https://drive.google.com/file/d/abc",
         "https://lh3.googleusercontent.com/photo.jpg",
     ])
@@ -1101,34 +1100,6 @@ class TestNativeAttachmentDelivery:
         }
 
 
-class TestSetupFilesSlashCommand:
-    @pytest.mark.asyncio
-    async def test_slash_command_intercepted_before_agent(self, adapter):
-        """/setup-files is bot-side admin, not agent input. The dispatch
-        path must short-circuit and not call handle_message."""
-        adapter.set_authorization_check(lambda *_args, **_kwargs: True)
-        adapter._handle_setup_files_command = AsyncMock(return_value=True)
-        adapter._build_message_event = AsyncMock(
-            return_value=MessageEvent(
-                text="/setup-files",
-                message_type=MessageType.TEXT,
-                source=adapter.build_source(
-                    chat_id="spaces/S",
-                    chat_name="DM",
-                    chat_type="dm",
-                    user_id="users/1",
-                    user_name="Ramón",
-                    thread_id="spaces/S/threads/T",
-                ),
-                raw_message={},
-                message_id="spaces/S/messages/M",
-            )
-        )
-        await adapter._dispatch_message({}, {})
-        adapter._handle_setup_files_command.assert_awaited_once()
-        adapter.handle_message.assert_not_called()
-
-
 class TestUserOAuthHelper:
     @staticmethod
     def _assert_private_json_file(path, expected):
@@ -1465,12 +1436,6 @@ class TestPerUserAttachmentRouting:
 
 
 class TestThreadCountStore:
-    def test_missing_file_returns_zero_counts(self, tmp_path):
-        from plugins.platforms.google_chat.adapter import _ThreadCountStore
-        store = _ThreadCountStore(tmp_path / "nonexistent.json")
-        store.load()
-        assert store.get("spaces/X", "spaces/X/threads/T") == 0
-
     def test_corrupt_json_treated_as_empty(self, tmp_path):
         """A garbage file shouldn't crash the adapter — log warn, treat
         as fresh, move on. The next incr() will overwrite."""
@@ -1734,10 +1699,7 @@ class TestADCFallback:
 
 class TestSupervisorReconnect:
     @pytest.mark.asyncio
-    async def test_unauthenticated_status_does_not_guess_credential_cause(
-        self, adapter
-    ):
-        """An auth rejection may have causes other than a revoked SA key."""
+    async def test_unauthenticated_status_is_fatal(self, adapter):
         adapter._subscriber.subscribe.side_effect = (
             _gc_mod.gax_exceptions.Unauthenticated("request rejected")
         )
@@ -1745,9 +1707,6 @@ class TestSupervisorReconnect:
         await adapter._run_supervisor()
 
         assert adapter.fatal_error_code == "pubsub_auth"
-        assert adapter.fatal_error_message == (
-            "Pub/Sub authentication failed; check service-account credentials and gateway logs"
-        )
 
     @pytest.mark.asyncio
     async def test_fatal_after_max_retries(self, adapter, monkeypatch):

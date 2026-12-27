@@ -63,6 +63,7 @@ import {
   clearSecondaryLivenessReprobe,
   clearTimer,
   dialRoute,
+  getFocusedRuntimeId,
   isLegacySecondary,
   isOpen,
   joinedDialOpened,
@@ -71,8 +72,7 @@ import {
   parksUntilOpen,
   parksUntilSignIn,
   routeOpened,
-  type Secondary,
-  secondaryDialTarget,
+  type Secondary, secondaryDialTarget,
   wakingDial
 } from '@/store/gateway-socket-entry'
 import { noteGatewaySocketState } from '@/store/gateway-socket-states'
@@ -421,7 +421,7 @@ function beginGatewayActivation(): number {
 // `shownProfile`: the profile the window keeps showing while the route is the
 // shared primary socket (the mirror would otherwise publish the primary's).
 // Requests name it too, so pages and session lists keep asking for it.
-function applyActive(profile: string, activationEpoch: number, shownProfile?: string): boolean {
+function applyActive(profile: string, activationEpoch: number, shownProfile?: string, registryOwner?: string): boolean {
   if (gatewayActivationEpoch() !== activationEpoch) {
     return false
   }
@@ -452,7 +452,7 @@ function applyActive(profile: string, activationEpoch: number, shownProfile?: st
     g.config?.onActiveRouteChanged?.(shown)
 
     if (g.activeKey === g.primaryProfile && shown === g.primaryProfile) {
-      republishPrimaryConnection()
+      republishPrimaryConnection(registryOwner, shown)
     }
   })
 
@@ -790,7 +790,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
   // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
   const gateway = new HermesGateway({
     closeLogTarget: () => entry.connection,
-    dialTarget: () => secondaryDialTarget(entry),
+    dialTarget: () => secondaryDialTarget(entry), focusedRuntimeId: getFocusedRuntimeId,
     role: 'secondary',
     workingSessionCount: () => secondaryWorkCount(entry)
   })
@@ -1567,7 +1567,7 @@ export async function ensureGatewayForAgent(
       return false
     }
 
-    await ensureGatewayForProfile(profile)
+    await ensureGatewayForProfile(profile, { registryOwner: connectionId && isPrimaryRegistryRoute(connectionId, profile) ? connectionId : undefined })
 
     return !signal?.aborted
   }
@@ -1649,12 +1649,12 @@ export async function ensureGatewayForAgent(
 // A profile that rides the shared primary socket is shown with its own
 // descriptor; `show: false` keeps the window on the primary's profile instead
 // (redialProfileGateway, for a profile the window does not show).
-export async function ensureGatewayForProfile(profile: string, { show = true } = {}): Promise<void> {
+export async function ensureGatewayForProfile(profile: string, { registryOwner, show = true }: { registryOwner?: string; show?: boolean } = {}): Promise<void> {
   const key = normKey(profile)
   const activationEpoch = beginGatewayActivation()
 
   if (key === g.primaryProfile) {
-    applyActive(key, activationEpoch)
+    applyActive(key, activationEpoch, undefined, registryOwner)
 
     return
   }

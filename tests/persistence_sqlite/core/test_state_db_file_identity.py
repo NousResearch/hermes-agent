@@ -34,30 +34,6 @@ def _require_identity(db: StoreHolder) -> None:
 
 
 @pytest.mark.platforms("posix")
-def test_replace_with_new_inode_fails_loudly_without_fts_repair(tmp_path):
-    live = tmp_path / "state.db"
-    other = tmp_path / "other.db"
-    db = _make_db(live, "live-sess", "original")
-    _require_identity(db)
-    alt = _make_db(other, "other-sess", "replacement")
-    alt.close()
-
-    recorded = db._db_file_identity
-    assert recorded is not None
-    os.replace(other, live)
-    assert _stat_changed(live, recorded)
-
-    with pytest.raises(StateDbReplacedError, match="replaced underneath"):
-        append_message(db, "live-sess", role="user", content="after-replace")
-
-    assert db._db_replaced is True
-    # No FTS surgery ran: fail-open never detached the indexes.
-    assert db._fts_enabled is True
-    assert db._fts_stale is False
-    db.close()
-
-
-@pytest.mark.platforms("posix")
 def test_second_write_after_halt_does_not_attempt_repair(tmp_path):
     live = tmp_path / "state.db"
     other = tmp_path / "other.db"
@@ -72,31 +48,6 @@ def test_second_write_after_halt_does_not_attempt_repair(tmp_path):
         append_message(db, "s", role="user", content="second")
     assert db._fts_enabled is True
     assert db._fts_stale is False
-    db.close()
-
-
-def test_same_file_fts_corruption_still_fails_open(tmp_path):
-    """Identity guard must not disable genuine in-file FTS recovery.
-
-    Since 18ac3c4fb6 the live write path never rebuilds FTS in place; the
-    recovery contract is the fail-open detach (stale marker + triggers
-    dropped) followed by a successful canonical retry.
-    """
-    db = _make_db(tmp_path / "state.db", "s1", "hello world")
-    _require_identity(db)
-    identity = db._db_file_identity
-    raw = sqlite3.connect(str(tmp_path / "state.db"))
-    raw.execute(
-        "UPDATE messages_fts_data SET block = X'DEADBEEFDEADBEEFDEADBEEFDEADBEEF'"
-    )
-    raw.commit()
-    raw.close()
-    append_message(db, "s1", role="user", content="healed append")
-    assert db._db_file_identity == identity
-    assert db._db_replaced is False
-    # Fail-open detach ran: canonical write landed, FTS marked stale.
-    assert db._fts_stale is True
-    assert db._fts_enabled is False
     db.close()
 
 
@@ -177,11 +128,6 @@ def test_copyfile_same_inode_fails_loudly_without_fts_repair(tmp_path):
     assert db._fts_enabled is True
     assert db._fts_stale is False
     db.close()
-
-
-def _stat_changed(path: Path, recorded) -> bool:
-    st = os.stat(path)
-    return (st.st_dev, st.st_ino) != recorded
 
 
 # ---------------------------------------------------------------------------

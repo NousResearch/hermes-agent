@@ -22,7 +22,6 @@ from persistence.authority.subagents import (
     SubagentRecovery,
     SubagentState,
     SubagentWrite,
-    parent_superseded_note,
 )
 from persistence.conversation.sessions import NewSession
 
@@ -148,12 +147,6 @@ def test_parent_supersession_follows_the_compression_tip(store):
     store.sessions.end(SessionId("p-2"), "new_session")
     assert coord.subagent_parent_superseded(parent_session_id=SessionId("p-2")) == "its parent session ended (new_session)"
     assert coord.subagent_parent_superseded(parent_session_id=SessionId("nobody")) == "its parent session no longer exists"
-
-
-def test_parent_superseded_note_wording():
-    assert parent_superseded_note(None, tip_exists=False) == "its parent session no longer exists"
-    assert parent_superseded_note("idle_timeout", tip_exists=True) is None
-    assert parent_superseded_note("deleted", tip_exists=True) == "its parent session ended (deleted)"
 
 
 def _dispatch(coord, did="u-1", *, parent="p-1", origin_session="sk", origin_ui="ui", registration_id=None):

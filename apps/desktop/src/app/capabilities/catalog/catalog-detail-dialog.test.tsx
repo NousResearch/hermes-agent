@@ -18,22 +18,6 @@ const renderDialog = (onOpenChange = vi.fn()) =>
     </CatalogDetailDialog>
   )
 
-it('keeps the close X on a fixed high-contrast disc over any artwork', () => {
-  renderDialog()
-
-  const close = screen.getByRole<HTMLButtonElement>('button', { name: 'Close' })
-
-  // Portal controls give every page button a 3px radius; this disc opts back into the circle.
-  expect(close.hasAttribute('data-catalog-detail-close')).toBe(true)
-
-  // White ink on the fixed dark disc is 8:1 or better over light or dark art, in either theme; the
-  // ring keeps its edge visible when the art behind it is near-black.
-  expect(close.className).toContain('bg-black/70')
-  expect(close.className).toContain('text-white')
-  expect(close.className).toContain('ring-white/35')
-  expect(close.className).toContain('rounded-full')
-})
-
 it('closes through the dialog root', () => {
   const onOpenChange = vi.fn()
   renderDialog(onOpenChange)

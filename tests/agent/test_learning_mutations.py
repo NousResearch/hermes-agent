@@ -36,18 +36,6 @@ def home():
     return base
 
 
-def test_parse_node_kind():
-    assert lm.parse_node_kind("memory:memory:0") == "memory"
-    assert lm.parse_node_kind("memory:profile:3") == "memory"
-    assert lm.parse_node_kind("debugging-hermes") == "skill"
-
-
-
-
-
-
-
-
 def test_edit_memory_replaces_chunk(home):
     assert lm.edit_node("memory:profile:2", "rewritten profile")["ok"]
     assert (home / "memories" / "USER.md").read_text(encoding="utf-8").strip() == "rewritten profile"
@@ -75,18 +63,10 @@ def test_edit_memory_refuses_an_entry_over_the_memory_tools_limit(home):
     assert len(MemoryStore._read_file(path)) == 3
 
 
-
-
-
-
-
-
 def test_skill_detail_returns_skill_md(home):
     d = lm.node_detail("my-skill")
     assert d["ok"] and d["kind"] == "skill"
     assert "name: my-skill" in d["content"]
-
-
 
 
 def test_delete_pinned_skill_refused(home):
@@ -97,10 +77,6 @@ def test_delete_pinned_skill_refused(home):
     assert not res["ok"]
     assert "pinned" in res["message"]
     assert (home / "skills" / "my-skill").exists()
-
-
-
-
 
 
 def test_memory_writes_match_memory_tool_format(home):

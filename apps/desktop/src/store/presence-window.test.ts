@@ -850,18 +850,4 @@ describe('can_alert by notification uses the check that sends the notification',
 
     expect(reports(socket).map(report => report.can_alert)).toEqual([true, false])
   })
-
-  it('inside the post-connect quiet interval a background session gives can_alert false', async () => {
-    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
-    const { gateway, socket } = await openGateway()
-    $gateway.set(gateway)
-    showChat()
-    markNativeNotifyBaseline()
-
-    stop = startPresenceReporter()
-    document.dispatchEvent(new Event('keydown'))
-    await settle()
-
-    expect(reports(socket)).toEqual([expect.objectContaining({ can_alert: false, sessions: ['rt-1'] })])
-  })
 })

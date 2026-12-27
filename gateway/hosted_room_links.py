@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Mapping
 
 from gateway import hosted_rooms
 from gateway.hosted_room_peer import (
-    GatewayRoomCatalog, HostedRoomPeerError, TransportSecurity, validate_room_link_url)
+    GatewayRoomCatalog, HostedRoomPeerError, TransportSecurity, saved_machine_target, stored_room_link_url)
 from gateway.hosted_rooms_common import compact_json, exact_fields, identifier
 from persistence.gateway.hosted_rooms import HostedPlacement
 
@@ -27,12 +27,12 @@ MAX_GRANT_CHARS = 16 * 1024
 _LEGACY_FIELDS = {
     "room_id", "member_id", "target_url", "target_profile", "grant", "catalog", "cancellation_scope_id", "trace_id",
     "updated_at"}
-_OPTIONAL_FIELDS = {"transport_security", "status"}
+_OPTIONAL_FIELDS = {"transport_security", "status", "connection_id"}
 # SQLite record columns that map 1:1 onto mapping fields, in record order
 # (``catalog_json`` is the serialized ``catalog``).
 _RECORD_FIELDS = (
     "room_id", "member_id", "target_url", "target_profile", "grant", "cancellation_scope_id", "trace_id",
-    "transport_security", "status", "updated_at")
+    "transport_security", "status", "updated_at", "connection_id")
 _STATUSES = {"ready", "unavailable", "needs_reauthorization"}
 
 
@@ -49,6 +49,9 @@ class StoredRoomLink:
     transport_security: TransportSecurity
     status: str
     updated_at: float
+    #: The saved machine the route goes over, or "" for a RoomLink URL. ``target_url`` decides: a Hermes
+    #: that predates the column can replace the row's address and leave this stale.
+    connection_id: str = ""
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> StoredRoomLink:
@@ -56,7 +59,7 @@ class StoredRoomLink:
         room_id = _short_string(value["room_id"], "room_id")
         member_id = _short_string(value["member_id"], "member_id")
         target_profile = _short_string(value["target_profile"], "target_profile")
-        target_url, detected_security = validate_room_link_url(value["target_url"])
+        target_url, detected_security = stored_room_link_url(value["target_url"])
         transport_security = str(value.get("transport_security") or detected_security)
         if transport_security != detected_security:
             raise HostedRoomPeerError("transport_security does not match target_url")
@@ -74,7 +77,7 @@ class StoredRoomLink:
             grant=grant, catalog=GatewayRoomCatalog.from_mapping(value["catalog"]),
             cancellation_scope_id=_short_string(value["cancellation_scope_id"], "cancellation_scope_id"),
             trace_id=_short_string(value["trace_id"], "trace_id"), transport_security=transport_security,
-            status=status, updated_at=updated_at)
+            status=status, updated_at=updated_at, connection_id=saved_machine_target(target_url)[0])
 
     @classmethod
     def from_record(cls, value: Mapping[str, Any]) -> StoredRoomLink:
@@ -128,9 +131,11 @@ def load_room_links_tolerant(
     return tuple(links), tuple(errors)
 
 
-def save_room_link(store: Persistence, link: StoredRoomLink, *, placement: HostedPlacement) -> None:
+def save_room_link(
+    store: Persistence, link: StoredRoomLink, *, placement: HostedPlacement, repin_member: bool = False) -> None:
     hosted_rooms.upsert_room_link_record(
-        store, placement=placement, record=link.as_record(), max_links=MAX_LINKS, hold_replaced=True)
+        store, placement=placement, record=link.as_record(), max_links=MAX_LINKS, hold_replaced=True,
+        repin_member=repin_member)
 
 
 def mark_room_link_status(
@@ -145,7 +150,7 @@ def mark_room_link_status(
 def make_stored_link(
     *, room_id: str, member_id: str, target_url: str, target_profile: str, grant: str, catalog: GatewayRoomCatalog,
     cancellation_scope_id: str, trace_id: str) -> StoredRoomLink:
-    target_url, transport_security = validate_room_link_url(target_url)
+    target_url, transport_security = stored_room_link_url(target_url)
     return StoredRoomLink.from_mapping({
         "room_id": room_id, "member_id": member_id, "target_url": target_url, "target_profile": target_profile,
         "grant": grant, "catalog": catalog.as_mapping(), "cancellation_scope_id": cancellation_scope_id,

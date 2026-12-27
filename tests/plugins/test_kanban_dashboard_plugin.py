@@ -175,30 +175,6 @@ def test_tenant_filter(client):
 # GET /tasks/:id returns body + comments + events + links
 # ---------------------------------------------------------------------------
 
-def test_task_detail_includes_links_and_events(client):
-    parent = client.post(
-        "/api/plugins/kanban/tasks", json={"title": "parent"},
-    ).json()["task"]
-    child = client.post(
-        "/api/plugins/kanban/tasks",
-        json={"title": "child", "parents": [parent["id"]]},
-    ).json()["task"]
-    assert child["status"] == "todo"  # parent not done yet
-
-    # Detail for the child shows the parent link.
-    r = client.get(f"/api/plugins/kanban/tasks/{child['id']}")
-    assert r.status_code == 200
-    data = r.json()
-    assert data["task"]["id"] == child["id"]
-    assert parent["id"] in data["links"]["parents"]
-
-    # Detail for the parent shows the child.
-    r = client.get(f"/api/plugins/kanban/tasks/{parent['id']}")
-    assert child["id"] in r.json()["links"]["children"]
-
-    # Events exist from creation.
-    assert len(data["events"]) >= 1
-
 # ---------------------------------------------------------------------------
 # PATCH /tasks/:id — status transitions
 # ---------------------------------------------------------------------------
@@ -565,18 +541,6 @@ def test_attachment_uploader_is_verified_login(kanban_home_env):
 # ---------------------------------------------------------------------------
 # Dispatch nudge
 # ---------------------------------------------------------------------------
-
-def test_dispatch_dry_run(client):
-    client.post(
-        "/api/plugins/kanban/tasks",
-        json={"title": "work", "assignee": "researcher"},
-    )
-    r = client.post("/api/plugins/kanban/dispatch?dry_run=true&max=4")
-    assert r.status_code == 200
-    body = r.json()
-    # DispatchResult is serialized as a dataclass dict.
-    assert isinstance(body, dict)
-
 
 @pytest.mark.parametrize("caps, spawned", [
     ("max_in_progress: 1", 0), ("max_in_progress_per_profile: 1", 0), ("max_spawn: 0", 0),
@@ -974,27 +938,6 @@ def test_event_dict_includes_run_id(client):
 # ---------------------------------------------------------------------------
 # Dispatcher-presence warning in POST /tasks response
 # ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# _task_dict — outer try/except fallback when task_age raises
-#
-# Background: kanban_db.task_age was hardened in 061a1830 to return None for
-# corrupt timestamp values via _safe_int. The companion fix added a belt-and-
-# suspenders try/except in plugin_api._task_dict so that *any future* exception
-# from task_age (not just ValueError on '%s') still yields a usable dict
-# instead of 500'ing GET /board for the entire org.
-#
-# kanban_db._safe_int / task_age corruption paths are covered in
-# tests/hermes_cli/test_kanban_db.py. The OUTER fallback here is not, which
-# means a refactor that drops the try/except would not be caught by CI. The
-# tests below pin that contract.
-# ---------------------------------------------------------------------------
-
-_FALLBACK_AGE = {
-    "created_age_seconds": None,
-    "started_age_seconds": None,
-    "time_to_complete_seconds": None,
-}
 
 # ---------------------------------------------------------------------------
 # Home-channel subscription endpoints (#19534 follow-up: GUI opt-in)

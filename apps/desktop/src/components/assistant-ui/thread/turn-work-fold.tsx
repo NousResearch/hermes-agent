@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { createContext, memo, type ReactNode, use, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { cronUndoJobs } from '@/components/assistant-ui/tool/cron-undo'
 import { delegateRowsFromCall } from '@/components/assistant-ui/tool/delegate-model'
 import { formatDurationSeconds, parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
 import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
@@ -12,20 +13,29 @@ import { SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS, ScaffoldRow } from '@/compon
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import { connectorTitle } from '@/lib/connector-tools'
+import { stripReasoningBlocks } from '@/lib/markdown-preprocess'
+import { hasReadableReasoning } from '@/lib/reasoning-blocks'
 import { isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { $subagentsBySession } from '@/store/subagents'
+
 /**
- * A finished turn's work folds into one line.
+ * A finished turn reads as one "Worked for 1m 3s" line, then its final message.
  *
  * While the agent works, every thought and tool call is its own one-line row,
- * with whatever it said between them. Once the turn settles, the thoughts and
- * calls fold into a single "Worked for 1m 3s" line above the answer; opening it
- * brings the rows back, and each row still opens onto its command and output.
+ * with whatever it said between them. Once the turn settles, the thoughts, the
+ * calls and the notes between them fold into that line, at the place the work
+ * began (`TurnWorkRun`). Opening it brings the notes and rows back in the order
+ * they happened, and each row still opens onto its command and output.
  *
- * Prose never folds. Anything the agent wrote for the user (a report before a
- * last check, a note between two calls) stays in view where it was written; the
- * cutoffs below only ever hide thoughts and tool rows.
+ * A note is text a later tool call of the same turn follows, so live bubbles and
+ * stored history agree on it. The turn's last text is never a note: it is the
+ * final message, or what a stopped turn leaves the reader with.
+ *
+ * What stays in view (that last text, a long answer followed by a shorter last
+ * text, a note that delivers a file or an image, a kept card) cuts the work in
+ * two, and each side gets a line of its own there: nothing moves ahead of the
+ * work it followed.
  *
  * "Work" is everything up to the turn's last thought or tool call, across every
  * bubble the turn spans (the live view spreads one turn over several bubbles,
@@ -60,11 +70,54 @@ export interface TurnWorkAction {
   toolName: string
 }
 
+/** A message's parts between two things that stay in view, both ends included. */
+export interface TurnWorkSpan {
+  from: number
+  to: number
+}
+
+/** A message's parts between two pieces of prose or kept cards. */
+interface RowWorkSpan extends TurnWorkSpan {
+  /** The text just before the span, when it folds if it turns out to be a note. */
+  note?: { at: number; endedAt?: number; startedAt?: number }
+  /** How much there is to read in the text just before the span. */
+  textLength?: number
+  /** Index of the first readable thought or drawn call; -1 when the span holds none. */
+  at: number
+  calls: number
+  thought: boolean
+  userDevice: boolean
+  startedAt?: number
+  completedAt?: number
+}
+
+/** An unbroken run of folded work, across every bubble it spans. */
+export interface TurnWorkRun {
+  /** The message and part the run begins at, which is where its line goes. */
+  id: string
+  at: number
+  /** Something in view comes before the run in that same message, so its line goes between the parts. */
+  inside: boolean
+  /** How many of the turn's `actions` are this run's. None: thoughts alone, already one line each, so they never fold. */
+  calls: number
+  /** The run holds more than its calls: a note or a thought. */
+  mixed: boolean
+  /** Per message id: the indexes of the notes that fold with the run. */
+  notes: Readonly<Record<string, readonly number[]>>
+  spans: Readonly<Record<string, TurnWorkSpan>>
+  userDevice: boolean
+  durationS?: number
+}
+
 /** One message of a response, as the fold needs it. */
 export interface TurnWorkRow {
+  /** The message cut at its prose and kept cards; a message with neither is one span. */
+  spans: readonly RowWorkSpan[]
   /** The calls this row contributes to the turn's work summary. */
   actions: TurnWorkAction[]
   id: string
+  /** Index of the message's last tool call, drawn or not; -1 when it holds none. */
+  lastCallIndex: number
   /** Index of the message's last reasoning or drawn tool-call part; -1 when it holds none. */
   lastWorkIndex: number
   /** Index of the message's last non-empty text part; -1 when it holds none. */
@@ -74,8 +127,6 @@ export interface TurnWorkRow {
   /** Tool calls the fold hides: silent tools such as `todo` draw no row, and an image or a consent
    *  card stays outside the fold, so neither is work it can fold away. */
   tools: number
-  /** A call acted on the user's computer: the folded line says so, like the row it hides. */
-  userDevice: boolean
   /** Unix seconds: earliest part start, latest part end, and the measured turn length. */
   startedAt?: number
   completedAt?: number
@@ -92,8 +143,96 @@ export interface TurnWorkFold {
   cutoffs: Readonly<Record<string, number>>
   /** Per answer message id holding late work after its text: parts past this index (the answer text) fold too. */
   lateAfter: Readonly<Record<string, number>>
+  /** The turn's runs of work, in order. */
+  runs: readonly TurnWorkRun[]
   durationS?: number
-  userDevice: boolean
+}
+
+/** A note longer than this can be the turn's real answer; progress notes run a sentence or three. */
+const FULL_ANSWER_LENGTH = 600
+
+/** The end of work so far once its next piece is known: unknown while that piece's own end is. */
+const latest = (before: number | undefined, end: number | undefined) =>
+  end === undefined ? undefined : Math.max(before ?? end, end)
+
+/**
+ * The runs a turn's work falls into. A lone line is the turn's work, so it reports the turn's length;
+ * several each report their own first start to last end, or no length when the stored rows lack one.
+ */
+function turnWorkRuns(rows: readonly TurnWorkRow[], turnDurationS?: number): TurnWorkRun[] {
+  const runs: {
+    completedAt?: number
+    run: TurnWorkRun & { notes: Record<string, number[]>; spans: Record<string, TurnWorkSpan> }
+    startedAt?: number
+  }[] = []
+
+  let current: (typeof runs)[number] | undefined
+  const lastText = rows.findLastIndex(row => row.lastTextIndex >= 0)
+  const lastCall = rows.findLastIndex(row => row.lastCallIndex >= 0)
+
+  const isNote = (row: number, at: number) =>
+    !(row === lastText && at === rows[row]!.lastTextIndex) &&
+    (row < lastCall || (row === lastCall && at < rows[row]!.lastCallIndex))
+
+  // "Full answer, one more call, Done.": the last long note that says more than the final message stays in view.
+  const texts = rows.flatMap((row, index) =>
+    row.spans.map(span => ({ folds: isNote(index, span.from - 1), length: span.textLength ?? 0, note: span.note }))
+  )
+  const finalLength = texts.reduce((sum, text) => (text.folds ? sum : sum + text.length), 0)
+  const fullAnswer = texts.findLast(
+    ({ folds, length, note }) => folds && note && length > Math.max(FULL_ANSWER_LENGTH, finalLength)
+  )?.note
+
+  rows.forEach((row, rowIndex) => {
+    let inside = false
+
+    const runFrom = (at: number, startedAt?: number) => {
+      if (!current) {
+        const run = { at, calls: 0, id: row.id, inside, mixed: false, notes: {}, spans: {}, userDevice: false }
+        current = { run, startedAt }
+        runs.push(current)
+      }
+
+      return current
+    }
+
+    row.spans.forEach((span, index) => {
+      const note = span.note && span.note !== fullAnswer && isNote(rowIndex, span.note.at) ? span.note : undefined
+
+      if (note) {
+        const open = runFrom(note.at, note.startedAt)
+
+        open.run.mixed = true
+        ;(open.run.notes[row.id] ??= []).push(note.at)
+        open.run.spans[row.id] = { from: open.run.spans[row.id]?.from ?? note.at, to: span.to }
+        open.completedAt = note.endedAt ?? open.completedAt
+      } else if (index > 0) {
+        current = undefined
+        inside = true
+      }
+
+      if (span.at < 0) {
+        return
+      }
+
+      const open = runFrom(span.at, span.startedAt)
+
+      open.completedAt = latest(open.completedAt, span.completedAt)
+      open.run.calls += span.calls
+      open.run.mixed ||= span.thought
+      open.run.spans[row.id] = { from: open.run.spans[row.id]?.from ?? span.from, to: span.to }
+      open.run.userDevice ||= span.userDevice
+    })
+  })
+
+  const lines = runs.filter(({ run }) => run.calls > 0).length
+
+  return runs.map(({ completedAt, run, startedAt }) => {
+    const own = startedAt !== undefined && completedAt !== undefined ? Math.round(completedAt - startedAt) : 0
+    const durationS = lines === 1 ? turnDurationS : own > 0 ? own : undefined
+
+    return { ...run, ...(durationS !== undefined ? { durationS } : {}) }
+  })
 }
 
 /**
@@ -160,12 +299,14 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
     durationS = completedAt - startedAt
   }
 
+  const rounded = durationS === undefined ? undefined : Math.round(durationS)
+
   return {
     actions: rows.flatMap(row => row.actions),
     cutoffs,
     lateAfter,
-    userDevice: rows.some(row => row.userDevice),
-    ...(durationS !== undefined ? { durationS: Math.round(durationS) } : {})
+    runs: turnWorkRuns(rows, rounded),
+    ...(rounded !== undefined ? { durationS: rounded } : {})
   }
 }
 
@@ -334,13 +475,83 @@ function turnWorkAction(rowId: string, index: number, part: WorkPart): TurnWorkA
   }
 }
 
+const isProse = (part: WorkPart) => part.type === 'text' && typeof part.text === 'string' && part.text.trim() !== ''
+const isDrawnCall = (part: WorkPart) => part.type === 'tool-call' && !isSilentTool(part.toolName ?? '')
+const isKeptCard = (part: WorkPart) => keepsWhenWorkFolded({ result: part.result, toolName: part.toolName ?? '' })
+const isReadableThought = (part: WorkPart) =>
+  part.type === 'reasoning' && typeof part.text === 'string' && hasReadableReasoning(part.text)
+
+/** A `MEDIA:` file (rendered as a `#media:` link) or an inline image: something handed to the reader. */
+const DELIVERS_MEDIA_RE = /\]\(\s*#media:|!\[[^\]\n]*\]\(/
+
+/** The characters a reader sees: no inline reasoning, link targets or layout whitespace. */
+const readLength = (text: string) =>
+  stripReasoningBlocks(text)
+    .replace(/\]\([^)\n]*\)/g, ']')
+    .replace(/\s+/g, ' ')
+    .trim().length
+
+/** A message's parts, cut at its prose and at the cards the fold keeps. */
+function workSpans(parts: readonly WorkPart[]): RowWorkSpan[] {
+  const spanFrom = (from: number): RowWorkSpan => ({ at: -1, calls: 0, from, thought: false, to: ALL_PARTS, userDevice: false })
+  const spans = [spanFrom(0)]
+
+  parts.forEach((part, index) => {
+    const span = spans.at(-1)!
+    const call = isDrawnCall(part)
+
+    if (isProse(part) || (call && isKeptCard(part))) {
+      const next = spanFrom(index + 1)
+
+      if (!call) {
+        next.textLength = readLength(part.text as string)
+      }
+
+      if (!call && !DELIVERS_MEDIA_RE.test(part.text as string)) {
+        const startedAt = finiteSeconds(part.timestamp)
+
+        next.note = { at: index, endedAt: finiteSeconds(part.completedAt) ?? startedAt, startedAt }
+      }
+
+      span.to = index - 1
+      spans.push(next)
+
+      return
+    }
+
+    if (!call && !isReadableThought(part)) {
+      return
+    }
+
+    if (span.at < 0) {
+      span.at = index
+      span.startedAt = finiteSeconds(part.timestamp)
+    }
+
+    // A stored thought carries only its row's time, written as the thought ended.
+    span.completedAt = latest(
+      span.completedAt,
+      finiteSeconds(part.completedAt) ?? (call ? undefined : finiteSeconds(part.timestamp))
+    )
+
+    if (call) {
+      span.calls += 1
+      span.userDevice ||= ranOnUserDevice(part)
+    } else {
+      span.thought = true
+    }
+  })
+
+  return spans
+}
+
 /** The fold's view of one message: its parts, plus the times stamped on the message itself. */
 export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkMessageTimes = {}): TurnWorkRow {
+  let lastCallIndex = -1
   let lastWorkIndex = -1
   let lastTextIndex = -1
   let lastWorkBeforeTextIndex = -1
   let tools = 0
-  let userDevice = false
   const actions: TurnWorkAction[] = []
   const starts: number[] = []
   const ends: number[] = []
@@ -348,21 +559,24 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
   parts.forEach((part, index) => {
     // A silent call (a `todo` update) draws no row, so it is not where the work
     // ends: an answer written beside it is still the answer and stays out of the fold.
-    const drawnCall = part.type === 'tool-call' && !isSilentTool(part.toolName ?? '')
+    const drawnCall = isDrawnCall(part)
+
+    if (part.type === 'tool-call') {
+      lastCallIndex = index
+    }
 
     if (part.type === 'reasoning' || drawnCall) {
       lastWorkIndex = index
     }
 
-    if (part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+    if (isProse(part)) {
       lastTextIndex = index
       lastWorkBeforeTextIndex = lastWorkIndex
     }
 
-    if (drawnCall && !keepsWhenWorkFolded({ result: part.result, toolName: part.toolName ?? '' })) {
+    if (drawnCall && !isKeptCard(part)) {
       tools += 1
       actions.push(turnWorkAction(id, index, part))
-      userDevice ||= ranOnUserDevice(part)
     }
 
     for (const value of [part.timestamp, part.completedAt]) {
@@ -399,11 +613,12 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
   return {
     actions,
     id,
+    lastCallIndex,
     lastTextIndex,
     lastWorkBeforeTextIndex,
     lastWorkIndex,
+    spans: workSpans(parts),
     tools,
-    userDevice,
     ...(starts.length ? { startedAt: Math.min(...starts) } : {}),
     ...(ends.length ? { completedAt: Math.max(...ends) } : {}),
     ...(measured !== undefined ? { durationS: measured } : {})
@@ -433,6 +648,12 @@ type FoldParts = Pick<TurnWorkFold, 'cutoffs' | 'lateAfter'>
 
 interface FoldState extends FoldParts {
   folded: boolean
+  /** Per message id: the indexes of the in-between notes a line holds. */
+  notes?: Readonly<Record<string, readonly number[]>>
+  /** Per message id: parts in view although they are work, of a run the reader opened or one of thoughts alone. */
+  shown?: Readonly<Record<string, readonly TurnWorkSpan[]>>
+  /** Per message id and part index: the line of a run that begins between that message's parts. */
+  lines?: Readonly<Record<string, Readonly<Record<number, ReactNode>>>>
   /** Tool-call ids whose rows a summary draws itself; their own cards stay hidden. */
   summaryOwned: ReadonlySet<string>
 }
@@ -454,33 +675,66 @@ export function workFolded(fold: FoldParts, messageId: string, index: number): b
   return index <= (fold.cutoffs[messageId] ?? -1) || (answerAt !== undefined && Number.isFinite(index) && index > answerAt)
 }
 
-/** Whether the part (or part group) starting at `index` is folded away right now. */
-export function useWorkFolded(messageId: string, index: number): boolean {
-  const fold = use(TurnWorkFoldContext)
+const partShown = (fold: FoldState, messageId: string, index: number) =>
+  fold.shown?.[messageId]?.some(span => index >= span.from && index <= span.to) === true
 
-  return fold?.folded ? workFolded(fold, messageId, index) : false
+/** Whether the thought or call (or part group) starting at `index` is folded away right now. */
+export function partFolded(fold: FoldState | null, messageId: string, index: number): boolean {
+  return fold?.folded === true && workFolded(fold, messageId, index) && !partShown(fold, messageId, index)
+}
+
+/** Whether the text at `index` is an in-between note folded away right now. */
+export function noteFolded(fold: FoldState | null, messageId: string, index: number): boolean {
+  return (
+    fold?.folded === true && fold.notes?.[messageId]?.includes(index) === true && !partShown(fold, messageId, index)
+  )
+}
+
+/** The line of the run that begins at one of the message's parts `from`..`to`, for the part group drawing them. */
+export function workLineAt(fold: FoldState | null, messageId: string, from: number, to: number): ReactNode {
+  const lines = fold?.lines?.[messageId]
+  const at = lines && Object.keys(lines).find(index => Number(index) >= from && Number(index) <= to)
+
+  return at === undefined ? null : lines![Number(at)]
 }
 
 /**
  * Marks a bubble that holds nothing but folded work, so it leaves no gap,
  * timestamp or notice behind (styles.css hides a root carrying the mark). A card
- * the fold keeps, or a failure, still shows. A leaf rather than a class on the
+ * the fold keeps, an error, or a stop still shows. A leaf rather than a class on the
  * message root, so a turn settling never re-renders the root.
  */
 export const FoldedMessageMark = memo(function FoldedMessageMark(): ReactNode {
   const fold = use(TurnWorkFoldContext)
   const hidden = useAuiState(s => {
-    if (cutoffFor(fold, s.message.id) !== ALL_PARTS) {
+    const { content, id, metadata, status } = s.message
+
+    if (!fold?.folded || fold.shown?.[id]) {
       return false
     }
 
-    return !(
-      s.message.status?.type === 'incomplete' ||
-      s.message.content.some(
-        part =>
-          (part.type === 'tool-call' && keepsWhenWorkFolded({ result: part.result, toolName: part.toolName })) ||
-          (part.type === 'text' && part.text.trim() !== '')
-      )
+    const beforeLastWork = cutoffFor(fold, id) === ALL_PARTS
+
+    const onlyWork = content.every((part, index) =>
+      part.type === 'text'
+        ? part.text.trim() === '' || noteFolded(fold, id, index)
+        : part.type === 'tool-call'
+          ? !keepsWhenWorkFolded({ result: part.result, toolName: part.toolName }) &&
+            (isSilentTool(part.toolName) || partFolded(fold, id, index))
+          : beforeLastWork || partFolded(fold, id, index)
+    )
+
+    // The thread's last bubble carries the turn's own footer (its changed files) even when its work folds.
+    const hasWork = beforeLastWork || (content.length > 0 && s.thread.messages.at(-1)?.id !== id)
+
+    // A job Hermes saved without a card keeps its bubble: the Undo under it must stay in sight.
+    return (
+      onlyWork &&
+      hasWork &&
+      status?.type !== 'incomplete' &&
+      !metadata?.custom?.interrupted &&
+      !metadata?.custom?.resolvedError &&
+      cronUndoJobs(content).length === 0
     )
   })
 
@@ -520,18 +774,16 @@ const SettledTasks = memo(function SettledTasks({ tasks }: { tasks: readonly Tur
   return <WorkTaskList tasks={rows} />
 })
 
-/** The single line a finished turn's work folds into. */
+/** The line one run of a finished turn's work folds into. */
 export const TurnWorkSummary = memo(function TurnWorkSummary({
   action,
-  actions,
   durationS,
   onToggle,
   open,
   userDevice
 }: {
-  /** The one call this turn did, when it did exactly one. */
+  /** The one call this run did, when it did exactly one, with no note or thought around it. */
   action?: TurnWorkAction
-  actions: readonly TurnWorkAction[]
   durationS?: number
   onToggle?: () => void
   open: boolean
@@ -569,7 +821,7 @@ export const TurnWorkSummary = memo(function TurnWorkSummary({
 
   const label = action ? actionLabel(action, copy) : durationS === undefined ? t.assistant.thread.worked : t.assistant.thread.workedFor(formatWorkDuration(durationS))
   const actionDuration = action?.durationS
-  const details = actions.length > 1 || Boolean(action?.hasDetail)
+  const details = !action || action.hasDetail
 
   return (
     <div className="min-w-0" data-conversation-scaffold="" data-slot="aui_turn-work-summary">

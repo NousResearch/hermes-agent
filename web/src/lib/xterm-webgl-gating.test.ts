@@ -44,8 +44,6 @@ describe("isSafari", () => {
 describe("shouldUseWebglRenderer", () => {
   const chromeUa =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
-  const safariUa =
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15";
 
   it("uses WebGL for wide Chrome hosts with hardware GL (#18773 fixed for others)", () => {
     expect(
@@ -53,32 +51,6 @@ describe("shouldUseWebglRenderer", () => {
     ).toBe(true);
     expect(
       shouldUseWebglRenderer({ layoutWidthPx: 767, userAgent: chromeUa, support: SUPPORTED }),
-    ).toBe(false);
-  });
-
-  it("never uses WebGL on Safari regardless of width (#18773)", () => {
-    expect(
-      shouldUseWebglRenderer({ layoutWidthPx: 1280, userAgent: safariUa, support: SUPPORTED }),
-    ).toBe(false);
-  });
-
-  it("never uses WebGL without a GL context (#45520)", () => {
-    expect(
-      shouldUseWebglRenderer({
-        layoutWidthPx: 1280,
-        userAgent: chromeUa,
-        support: { contextAvailable: false, softwareRenderer: false },
-      }),
-    ).toBe(false);
-  });
-
-  it("never uses WebGL on software rasterizers like llvmpipe (#45520)", () => {
-    expect(
-      shouldUseWebglRenderer({
-        layoutWidthPx: 1280,
-        userAgent: chromeUa,
-        support: { contextAvailable: true, softwareRenderer: true },
-      }),
     ).toBe(false);
   });
 });

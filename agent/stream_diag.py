@@ -89,6 +89,9 @@ def _best_effort(default: Any = None):
 def api_timing_start(agent: Any) -> dict:
     """The request is about to be sent: open a fresh attempt clock (returned, and current on the agent)."""
     timing = agent._api_timing = {"send": time.monotonic()}
+    trace = getattr(agent, "_api_turn_trace", None)
+    if trace is not None and not trace.logged:
+        trace.sends += 1
     return timing
 
 
@@ -111,15 +114,21 @@ def _current_timing(agent: Any) -> Optional[dict]:
     return timing if isinstance(timing, dict) else {}
 
 
-def api_timed_open(agent: Any, open_fn: Any, *args: Any, **kwargs: Any) -> Any:
-    """Send through ``open_fn`` on a fresh attempt clock owned by the calling thread. The SDK openers
-    return once the headers arrived, so ``headers`` is stamped on THIS attempt's dict."""
+def api_timing_owned_start(agent: Any) -> Optional[dict]:
+    """Open a fresh attempt clock owned by the calling thread (its later output stamps this clock)."""
     timing = api_timing_start(agent)
     if isinstance(timing, dict):
         # Weak keys: a finished agent's entry goes with it (pool workers live for the process).
         by_agent = _attempt_owner.__dict__.setdefault("by_agent", weakref.WeakKeyDictionary())
         with contextlib.suppress(TypeError):
             by_agent[agent] = timing
+    return timing
+
+
+def api_timed_open(agent: Any, open_fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Send through ``open_fn`` on a fresh attempt clock owned by the calling thread. The SDK openers
+    return once the headers arrived, so ``headers`` is stamped on THIS attempt's dict."""
+    timing = api_timing_owned_start(agent)
     opened = open_fn(*args, **kwargs)
     api_timing_mark(timing, "headers")
     return opened
@@ -159,11 +168,12 @@ _PARKED_MAX = 512
 class TurnTrace:
     """Monotonic stamps for one turn's hops plus span notes (``*_ms``, ``rows``, ``agent``)."""
 
-    __slots__ = ("logged", "marks", "notes", "owner", "session_id", "t0")
+    __slots__ = ("logged", "marks", "notes", "owner", "sends", "session_id", "t0")
 
     def __init__(self, *, session_id: str = "", t0: Optional[float] = None) -> None:
         self.t0 = time.monotonic() if t0 is None else t0
         self.session_id, self.marks, self.notes, self.logged = session_id, {"received": self.t0}, {}, False
+        self.sends = 0  # instrumented attempts opened before first output, not confirmed wire sends
         self.owner: Any = None  # weakref to the agent whose conversation this turn is (bind_turn_trace)
 
     def mark(self, hop: str, **notes: Any) -> TurnTrace:
@@ -181,6 +191,8 @@ class TurnTrace:
         if "prompt_start" in self.marks and "prompt_built" in self.marks:
             self.notes["prompt_build_ms"] = round((self.marks["prompt_built"] - self.marks["prompt_start"]) * 1000)
         notes = " ".join(f"{k}={v}" for k, v in self.notes.items())
+        if self.sends > 1:  # retries and continuations can precede the answering attempt
+            notes = f"{notes} sends={self.sends}".lstrip()
         return f"session={self.session_id or '-'} {hops} (ms since received) {notes}".rstrip()
 
 
@@ -246,6 +258,18 @@ def bind_turn_trace(agent: Any) -> Optional[TurnTrace]:
 # Stop/finish reasons meaning "the model declined": Anthropic ``refusal``, OpenAI-style ``content_filter``,
 # Bedrock ``content_filtered`` / ``guardrail_intervened``.
 _REFUSAL_STOPS = frozenset({"refusal", "content_filter", "content_filtered", "guardrail_intervened"})
+
+
+def has_kept_tool_call(calls: Any) -> bool:
+    """Match ChatCompletionsTransport: a call without a function name is discarded."""
+    return isinstance(calls, (list, tuple)) and any(
+        getattr(getattr(call, "function", None), "name", None) is not None for call in calls)
+
+
+@_best_effort()
+def note_replayed_tool(agent: Any, calls: Any) -> None:
+    if has_kept_tool_call(calls):
+        note_first_output(agent, "tool")
 
 
 @_best_effort()

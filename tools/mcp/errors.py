@@ -2,7 +2,6 @@
 headers, redirect header stripping, exception-group unwrapping, auth/session-expired/
 method-not-found detection and connect-error formatting. Split from tools/mcp/client.py."""
 
-import asyncio
 import contextlib
 import contextvars
 import errno
@@ -25,7 +24,8 @@ from hermes_platform.resolver.base import Effort
 from hermes_platform.resolver.core import CheckState
 from typing import Any, List, Optional
 from urllib.parse import urlparse
-from tools.mcp.models import _exc_str, _sanitize_error
+from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detail, _unwrap_exception_group
+from tools.mcp.models import _sanitize_error
 
 logger = logging.getLogger("tools.mcp.client")
 from tools.mcp import models as _models
@@ -180,12 +180,6 @@ _HTTP_REJECTION_BODY_CHARS = 300
 # in a copy of the sending task's context, so the response hook writes into the call that sent the request.
 _TOOL_CALL_STATUSES: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
     "mcp_tool_call_statuses", default=None)
-# Same per-call scoping for the rejection detail (status/method/URL/body head) behind a non-2xx, so a
-# tools/call failure can name what the server actually said instead of only the SDK's opaque -32603.
-_TOOL_CALL_REJECTIONS: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
-    "mcp_tool_call_rejections", default=None)
-
-
 _TRACKED_RPC_METHODS = frozenset({
     "ping",  # keepalive: a folded 401/403 must not fall back to list_tools
     "tools/call",
@@ -260,23 +254,6 @@ def _make_http_rejection_recorder(sink: dict):
     return _record
 
 
-def _http_rejection_detail(exc: BaseException, rejection: Optional[dict]) -> str:
-    """`` (HTTP <status> from <method> <url>: <body head>)`` when *exc*'s root is the SDK's opaque
-    ``-32603 Server returned an error response`` and the recorder saw the rejection behind it, else
-    ``""`` — the status and the server's own words never reach that exception on their own."""
-    if not rejection:
-        return ""
-    root = _unwrap_exception_group(exc)
-    opaque = (getattr(getattr(root, "error", None), "code", None) == -32603
-              and "server returned an error response" in str(root).lower())
-    if not opaque:
-        return ""
-    detail = f"HTTP {rejection['status']} from {rejection['method']} {rejection['url']}"
-    if rejection.get("body"):
-        detail += f": {rejection['body']}"
-    return f" ({detail})"
-
-
 def _describe_http_failure(exc: BaseException, rejection: dict) -> str:
     """``str(root cause)`` of a Streamable HTTP connect failure, with the recorded rejection appended
     when the root is the SDK's opaque -32603 (see :func:`_http_rejection_detail`)."""
@@ -299,27 +276,6 @@ def _credentials_rejected_error(server_name: str, rejection: dict, *,
         f"{': ' + body if body else ''}); {fix}, then run /reload mcp", status=status)
 
 
-def _unwrap_exception_group(exc: BaseException) -> BaseException:
-    """Root-cause leaf of anyio ``(Base)ExceptionGroup`` wrappers (group ``str()`` is opaque). A
-    ``KeyboardInterrupt``/``SystemExit`` leaf anywhere is re-raised, never flattened into a loggable
-    error; a non-cancellation leaf is preferred over the ``CancelledError`` noise anyio sprays on siblings."""
-    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
-        leaf = exc.split((KeyboardInterrupt, SystemExit))[0]
-        if leaf is not None:
-            while isinstance(leaf, BaseExceptionGroup) and leaf.exceptions:
-                leaf = leaf.exceptions[0]
-            raise leaf
-        exc = next((sub for sub in exc.exceptions if not _contains_only_cancellation(sub)), exc.exceptions[0])
-    return exc
-
-
-def _contains_only_cancellation(exc: BaseException) -> bool:
-    """True if ``exc`` is (or a group containing only) CancelledError."""
-    if isinstance(exc, BaseExceptionGroup):
-        return all(_contains_only_cancellation(sub) for sub in exc.exceptions)
-    return isinstance(exc, asyncio.CancelledError)
-
-
 def _auth_error_detail(exc: BaseException) -> str:
     """`` <guidance>`` when *exc* (or its group root) is the SDK's ``OAuthRegistrationError``, else ``""``. The DCR
     guard in ``HermesMCPOAuthProvider`` raises one naming the next step (pre-register an OAuth client), and the
@@ -331,16 +287,6 @@ def _auth_error_detail(exc: BaseException) -> str:
     root = _unwrap_exception_group(exc)
     text = str(root).strip() if isinstance(root, OAuthRegistrationError) else ""
     return f" {_sanitize_error(text)}" if text else ""
-
-
-def _mcp_call_failed_message(exc: BaseException, rejection: Optional[dict] = None) -> str:
-    """Generic tool-error text naming the group root cause: the transport's TaskGroup wrapper ``str()`` is
-    "unhandled errors in a TaskGroup (1 sub-exception)", which tells the model nothing. When this call's
-    recorded HTTP rejection sits behind an opaque -32603, its status and body head are appended so a
-    quota/auth/outage answer is not mistaken for a connectivity failure."""
-    root = _unwrap_exception_group(exc)
-    return _sanitize_error(
-        f"MCP call failed: {type(root).__name__}: {_exc_str(root)}{_http_rejection_detail(exc, rejection)}")
 
 
 def _classify_mcp_failure(exc: BaseException) -> str:

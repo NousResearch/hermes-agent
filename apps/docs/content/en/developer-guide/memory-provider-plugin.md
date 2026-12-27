@@ -6,6 +6,11 @@ description: "How to build a memory provider plugin for Hermes Agent"
 
 # Building a Memory Provider Plugin
 
+:::caution[Legacy native API]
+`ctx.register_memory_provider` is deprecated for new Python plugins. Use `plugin.memory(factory)` with [`MemoryProvider`](./plugins/sdk/providers.md#memory-provider) and the [memory types](./plugins/sdk/memory.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API.
+:::
+
 Memory provider plugins give Hermes Agent persistent, cross-session knowledge beyond the built-in MEMORY.md and USER.md. This guide covers how to build one.
 
 :::tip
@@ -254,8 +259,8 @@ while the review ran stays pending for the next one.
 ### Oversized prefetch results
 
 External `prefetch()` results are returned in full by default, preserving the
-provider's relevance-ranked recall, up to a safety ceiling of 10×
-`hooks.output_spill.max_chars` (at least 100,000 characters) above which they
+provider's relevance-ranked recall, up to a safety ceiling of 100,000 characters
+(or 10× `hooks.output_spill.max_chars` when that is set and more) above which they
 still spill. Keep your own recall budget well under that. To opt into spilling oversized results for
 the active agent, set:
 
@@ -264,8 +269,8 @@ memory:
   prefetch_spill_enabled: true  # default: false
 ```
 
-When enabled, results above the shared `hooks.output_spill.max_chars` threshold
-(default `10,000` characters) are written to a private spill file and replaced
+When enabled, results above `10,000` characters (or above
+`hooks.output_spill.max_chars` when it is set) are written to a private spill file and replaced
 with the configured head/tail preview plus its path. The default preview keeps
 only the first and last `500` characters; the model must read the file to recover
 the middle. Results at or below the threshold remain unchanged.
@@ -323,9 +328,7 @@ and each refusal names `compression.checkpoint_required` as the key to disable.
 
 The gate binds to every compaction authority the host runs, not just the
 Hermes summarizer: server-side native compaction (`compression.codex_responses_native`)
-is suppressed while the gate is armed, post-turn micro-compaction
-(`compression.micro_compact`) is forced off at agent init (it absorbs old
-exchanges into a rolling summary with no checkpoint hook in its path), the
+is suppressed while the gate is armed, the
 proactive tool-result prune (`compression.proactive_prune_tokens`) is
 suppressed at its call site (off by default, so a default install has nothing
 to suppress there), and the `codex_app_server` API mode is refused at agent

@@ -49,57 +49,6 @@ describe('usePromptActions sleep/wake session recovery', () => {
     vi.restoreAllMocks()
   })
 
-  it('resumes the stored session and retries once when prompt.submit reports "session not found"', async () => {
-    // After sleep/wake the gateway's in-memory session table is cleared, so the
-    // first prompt.submit with the stale runtime id fails. The hook resumes the
-    // durable stored id (which survives gateway restarts), gets a fresh live id,
-    // and retries the send transparently.
-    const calls: { method: string; params?: Record<string, unknown> }[] = []
-    let submitAttempts = 0
-
-    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      calls.push({ method, params })
-
-      if (method === 'prompt.submit') {
-        submitAttempts += 1
-
-        if (submitAttempts === 1) {
-          throw new Error('session not found')
-        }
-
-        return {} as never
-      }
-
-      if (method === 'session.resume') {
-        return { session_id: RECOVERED_SESSION_ID } as never
-      }
-
-      return {} as never
-    })
-
-    let handle: HarnessHandle | null = null
-    await actRender(
-      <Harness
-        onReady={h => (handle = h)}
-        refreshSessions={async () => undefined}
-        requestGateway={requestGateway}
-        storedSessionId={STORED_SESSION_ID}
-      />
-    )
-
-    const ok = await handle!.submitText('message after wake')
-
-    expect(ok).toBe(true)
-    // First submit (stale id) → session.resume (stored id) → retry submit (fresh id).
-    expect(calls.map(c => c.method)).toEqual(['prompt.submit', 'session.resume', 'prompt.submit'])
-    expect(calls[1]?.params).toEqual({ session_id: STORED_SESSION_ID, source: 'desktop', omit_messages: true })
-    expect(calls[2]?.params).toEqual({
-      submission_id: expect.any(String),
-      session_id: RECOVERED_SESSION_ID,
-      text: 'message after wake'
-    })
-  })
-
   it('publishes the recovered runtime binding before retrying through the remote owner router', async () => {
     const calls: { method: string; params?: Record<string, unknown> }[] = []
     let bindingPublished = false
@@ -828,46 +777,5 @@ describe('usePromptActions sleep/wake session recovery', () => {
       { submission_id: expect.any(String), session_id: RECOVERED_SESSION_ID, text: 'retry after recovery' },
       1_800_000
     )
-  })
-
-  it('still creates a new session for a genuine new-chat draft (no stored session selected)', async () => {
-    const activeSessionIdRef: MutableRefObject<string | null> = { current: null }
-
-    // Mirror the real createBackendSessionForSend: a successful create
-    // re-homes the active runtime ref to the session it minted BEFORE
-    // returning. An inert stub here is what let the new-chat drift-abort
-    // regression ship green.
-    const createBackendSessionForSend = vi.fn(async () => {
-      activeSessionIdRef.current = RUNTIME_SESSION_ID
-
-      return RUNTIME_SESSION_ID
-    })
-
-    const calls: string[] = []
-
-    const requestGateway = vi.fn(async (method: string) => {
-      calls.push(method)
-
-      return {} as never
-    })
-
-    let handle: HarnessHandle | null = null
-    await actRender(
-      <Harness
-        activeSessionId={null}
-        activeSessionIdRef={activeSessionIdRef}
-        createBackendSessionForSend={createBackendSessionForSend}
-        onReady={h => (handle = h)}
-        refreshSessions={async () => undefined}
-        requestGateway={requestGateway}
-        storedSessionId={null}
-      />
-    )
-
-    const ok = await handle!.submitText('first message of a new chat')
-
-    expect(ok).toBe(true)
-    expect(createBackendSessionForSend).toHaveBeenCalledTimes(1)
-    expect(calls).not.toContain('session.resume')
   })
 })

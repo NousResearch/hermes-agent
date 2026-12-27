@@ -6,9 +6,13 @@ import contextlib
 import threading
 import time
 import weakref
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+
+from hermes_constants import hermes_home_key
+from home_retirement import in_use, on_retire
 
 _INITIAL_RETRY_DELAY_SECONDS = 1.0
 _MAX_RETRY_DELAY_SECONDS = 60.0
@@ -52,6 +56,15 @@ def _registry_owned(handle: Any) -> bool:
     return getattr(inner, "_shared_registry_owned", None) is True
 
 
+_caches: weakref.WeakSet[RecoverableHandleCache] = weakref.WeakSet()
+
+
+@on_retire
+def _forget_home(home_key: str) -> None:
+    for cache in list(_caches):
+        cache.forget(home_key)
+
+
 class RecoverableHandleCache:
     """Cache handles by path while allowing failed opens to heal in-process.
 
@@ -77,6 +90,7 @@ class RecoverableHandleCache:
         self._health_source = _HealthSource()
         self._generation = 0
         self._close_rejected: Callable[[Any], None] | None = None
+        _caches.add(self)
 
     def _is_stale(self, path: Path, unavailable: _Unavailable, generation: int) -> bool:
         """Caller holds ``lock``: True when close_all ran or the slot was replaced mid-open."""
@@ -152,6 +166,22 @@ class RecoverableHandleCache:
             on_recovered()
         return handle
 
+    def forget(self, home_key: str) -> None:
+        """Drop the entries of a profile that is gone. A handle several caches share is closed once, by the first;
+        one that outliving work may still write through stays open."""
+        release = not in_use(home_key)
+        with self.lock:
+            paths = [path for path in {*self.handles, *self._unavailable} if hermes_home_key(path) == home_key]
+            handles = [self.handles.pop(path, None) for path in paths]
+            for path in paths:
+                self._registry_backed.discard(path)
+                self._unavailable.pop(path, None)  # an open under way is rejected (``_is_stale``)
+        for handle in handles:
+            if handle is not None and release:
+                with contextlib.suppress(Exception):
+                    handle.close()
+        self._forget_health(paths)
+
     def last_error(self, path: Path) -> str:
         """The exception the latest failed open of *path* raised (``''`` when none is recorded)."""
         target = Path(path).resolve()
@@ -171,6 +201,9 @@ class RecoverableHandleCache:
         for handle in handles:
             with contextlib.suppress(Exception):
                 close(handle)
+        self._forget_health(paths)
+
+    def _forget_health(self, paths: Iterable[Path]) -> None:
         with _health_lock:
             states = _health_states.get(self._health_source, {})
             for path in paths:

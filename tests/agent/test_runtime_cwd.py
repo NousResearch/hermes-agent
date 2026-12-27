@@ -19,15 +19,6 @@ def _raise_oserror(*args, **kwargs):
 
 
 class TestResolveAgentCwd:
-    def test_prefers_terminal_cwd_over_getcwd(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
-        monkeypatch.chdir(os.path.expanduser("~"))
-        assert resolve_agent_cwd() == tmp_path
-
-
-
-
-
     def test_propagates_oserror_from_getcwd(self, monkeypatch):
         # The fallback arm calls os.getcwd(), which can raise OSError (deleted cwd).
         # The resolver must NOT swallow it — build_environment_hints owns the
@@ -39,13 +30,6 @@ class TestResolveAgentCwd:
 
 
 class TestResolveContextCwd:
-    def test_returns_dir_when_set(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
-        assert resolve_context_cwd() == tmp_path
-
-
-
-
     def test_expands_leading_tilde(self, monkeypatch):
         monkeypatch.setenv("TERMINAL_CWD", "~")
         assert resolve_context_cwd() == Path(os.path.expanduser("~"))

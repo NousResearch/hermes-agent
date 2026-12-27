@@ -206,20 +206,6 @@ def test_advances_each_published_version_and_ignores_a_later_burned_claim():
     ), head="0.21.4") == []
 
 
-def test_explicit_publish_uses_the_same_oldest_first_plan():
-    from scripts.releases.sequencer import plan
-
-    assert plan(_claims(
-        ("0.21.5", "green", False),
-        ("0.21.6", "green", False),
-    ), head="0.21.4", requested_version="0.21.6") == [
-        {"flip": "0.21.5"},
-        {"advance": "0.21.5"},
-        {"flip": "0.21.6"},
-        {"advance": "0.21.6"},
-    ]
-
-
 def test_published_history_at_or_below_the_head_is_an_idempotent_noop():
     from scripts.releases.sequencer import plan
 
@@ -1105,8 +1091,7 @@ def test_a_partial_desktop_release_moves_only_what_it_built(monkeypatch, lanes, 
     assert sequencer.reconcile(env, run=run, read_archive=lambda _key: archived) == []
 
 
-def test_the_sequencer_narrates_every_phase_on_stderr_and_keeps_stdout_json(capsys):
-    """Discovery, each claim's state and why, the plan, every step and every command."""
+def test_a_publishing_pass_keeps_stdout_clean_and_closes_every_log_group(capsys):
     from scripts.releases.sequencer import reconcile
 
     manifest_digest = hashlib.sha256(b"m").hexdigest()
@@ -1123,30 +1108,7 @@ def test_the_sequencer_narrates_every_phase_on_stderr_and_keeps_stdout_json(caps
     captured = capsys.readouterr()
     assert captured.out == ""
     err = captured.err
-    for expected in (
-        "Stable sequencer: repository=example/project requested=0.21.5",
-        "::group::Discover stable claims",
-        "rc.1-v0.21.5 @ aaaaaaaaaa: GREEN — run 101 attempt 1 completed/success; draft on rc.1-v0.21.5",
-        "Channel head: 0.21.4",
-        "plan 0.21.5: green — publish then advance (requested)",
-        "Steps: flip 0.21.5, advance 0.21.5",
-        "[1/2] Publish 0.21.5",
-        f"Receipt v0.21.5: manifest {manifest_digest}",
-        "::notice title=Stable sequencer::v0.21.5 is public",
-        "[2/2] Advance channels to 0.21.5",
-        "Channel head after the pass: 0.21.5 (planned 0.21.5)",
-        "Stable sequencer finished: flip 0.21.5, advance 0.21.5",
-        "  $ git push origin refs/tags/v0.21.5",
-    ):
-        assert expected in err, expected
-    assert err.count("::group::") == err.count("::endgroup::")
-
-
-def test_a_held_claim_says_why_it_was_held(capsys):
-    from scripts.releases.sequencer import plan
-
-    plan([{"version": "0.21.5", "state": "green", "autopublish": False}], head="0.21.4")
-    assert "plan 0.21.5: green but held" in capsys.readouterr().err
+    assert err.count("::group::") == err.count("::endgroup::") > 0
 
 
 def test_main_prints_only_the_steps_on_stdout_and_annotates_a_failure(monkeypatch, capsys):

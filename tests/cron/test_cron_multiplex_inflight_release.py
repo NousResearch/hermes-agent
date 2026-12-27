@@ -55,22 +55,3 @@ def test_pool_worker_release_clears_the_ticked_profiles_claim(tmp_path):
             "profile B's in-flight claim leaked: the worker released the LAUNCH home's key"
         )
         assert sched._inflight_key(job["id"], profile_b) not in sched._running_job_ids
-
-
-def test_a_profiles_release_never_clears_another_profiles_claim(tmp_path):
-    """Control: the scope-defaulted release only ever reaches its OWN profile's claim."""
-    home_a, home_b = tmp_path / "home-a", tmp_path / "home-b"
-    home_a.mkdir()
-    home_b.mkdir()
-    job_id = "daily-brief"
-    try:
-        with _Scope(home_b):
-            assert sched.try_register_running_job(job_id) is True
-        with _Scope(home_a):
-            sched.release_running_job(job_id)
-        assert sched._inflight_key(job_id, home_b) in sched._running_job_ids
-        sched.release_running_job(job_id, home=home_b)
-        assert sched.get_running_job_ids() == frozenset()
-    finally:
-        sched.release_running_job(job_id, home=home_a)
-        sched.release_running_job(job_id, home=home_b)

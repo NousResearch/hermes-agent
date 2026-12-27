@@ -80,6 +80,10 @@ class TurnContext:
     # "internal_notification" for async-delegation/background notifications (#82888).
     persist_user_display_kind: Optional[str] = None
     persist_user_display_metadata: Optional[dict] = None
+    # The wire ``turn_id`` the claim's ``message.start`` carried; a background notice's
+    # persisted user row reuses it as ``message_uid`` so Desktop's hydrate-then-replay
+    # recognises the card instead of painting a second one.
+    wire_turn_id: Optional[str] = None
     user_config: Any = None
     mute_notification_reply: bool = False
     voice_turn: bool = False  # a voice-note turn: runs on auxiliary.voice_chat

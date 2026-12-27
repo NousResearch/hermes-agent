@@ -40,7 +40,12 @@ vi.mock('node:child_process', async importActual => {
 })
 
 import { applyConnectionConfigAtomically } from './connection-config-apply'
-import { mergeConnectionInput, normalizeConnectionInput, normalizeRegistry } from './connection-registry'
+import {
+  mergeConnectionInput,
+  normalizeConnectionInput,
+  normalizeRegistry,
+  reconcileAppliedGlobalConnection
+} from './connection-registry'
 import {
   createGatewayConnectionsStore,
   GATEWAY_CONNECTION_TOKENS_FILE,
@@ -128,18 +133,19 @@ const hand = {
   cloudAccountId: link.accountId, cloudMachineId: link.machineId
 }
 
-test.each(['linked', 'legacy', 'legacy replacement'])('ticket renewal preserves the selected login: %s', async mode => {
+test.each(['linked', 'linked, id left out', 'legacy', 'legacy replacement'])('ticket renewal preserves the selected login: %s', async mode => {
   const { root, userData } = scratch()
   const store = storeFor(root, userData)
   const { url } = hand
   writeJson(path.join(userData, 'connections.json'), { version: 2, connections: [hand] })
   const cache = createNativeTokenCache(store.nativeTokenIo(), u => u)
-  const linked = mode === 'linked'
+  const linked = mode.startsWith('linked')
   cache.store(url, { ...tokenSet('before'), loginId: linked ? 'native:A' : undefined })
   const coordinator = createNativeAccessTokenCoordinator({
     loadTokens: cache.load, clearTokens: cache.clear, storeTokens: cache.store,
     commitRefresh: cache.commitRefresh, normalizeBaseUrl: u => u, tokenNeedsRefresh: () => true,
-    isRefreshAuthRejection: () => false, refreshTokens: async (_, old) => ({ ...tokenSet('rotated'), loginId: old.loginId })
+    isRefreshAuthRejection: () => false,
+    refreshTokens: async (_, old) => ({ ...tokenSet('rotated'), loginId: mode === 'linked' ? old.loginId : undefined })
   })
   const logins = new RemoteLogins(() => {}, cache)
   const first = logins.dial(url, 'test')
@@ -158,11 +164,15 @@ test.each(['linked', 'legacy', 'legacy replacement'])('ticket renewal preserves 
     cache.store(url, tokenSet('other'))
     assert.throws(() => logins.dial(url, 'test'))
   }
+  const post = vi.fn(async (_url: string, _body: unknown) => ({ revoked: true }))
   const result = await logins.logout(url, {
-    clear: coordinator.clearTokens, cloud: () => false, post: async () => ({ revoked: true }),
+    clear: coordinator.clearTokens, cloud: () => false, post,
     clearCookies: async () => true, liveCookies: async () => false
   })
   assert.equal(result.remoteConfirmed, linked)
+  assert.deepEqual(post.mock.calls.map(call => call[1]), linked
+    ? [{ token: 'rt-rotated', access_token: 'rotated', login_id: 'native:A' }]
+    : [])
   assert.equal(loadNativeTokenSet(url, store.nativeTokenIo())?.accessToken, mode === 'legacy replacement' ? 'other' : undefined)
 })
 
@@ -620,6 +630,45 @@ test('a win32 write gives the registry and token temp files the owner-only DACL'
   }
 })
 
+test('on win32 this process reads its own sign-in write back without a second icacls; another writer’s file gets one', () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const tokens = path.join(root, GATEWAY_CONNECTION_TOKENS_FILE)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const aclTargets = () => aclExec.calls.filter(call => call.file === 'icacls').map(call => String(call.args[0]))
+
+  store.read()
+  aclExec.calls.length = 0
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+
+  try {
+    const io = store.nativeTokenIo()
+    io.writeStoreText(
+      JSON.stringify({ 'https://hand.example': { encoding: 'plain', value: JSON.stringify(tokenSet('win')) } })
+    )
+    assert.match(io.readStoreText(), /hand\.example/)
+    assert.equal(aclTargets().filter(target => target === tokens).length, 0)
+
+    fs.utimesSync(tokens, 1, 1) // another writer's replacement carries its own mtime
+    io.readStoreText()
+    assert.equal(aclTargets().filter(target => target === tokens).length, 1)
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
+test.skipIf(process.platform === 'win32')('a sign-in file loosened right after a save is private again once read', () => {
+  const { root, userData } = scratch()
+  const io = storeFor(root, userData).nativeTokenIo()
+  const tokens = path.join(root, GATEWAY_CONNECTION_TOKENS_FILE)
+  io.writeStoreText(
+    JSON.stringify({ 'https://hand.example': { encoding: 'plain', value: JSON.stringify(tokenSet('posix')) } })
+  )
+  fs.chmodSync(tokens, 0o644)
+  assert.match(io.readStoreText(), /hand\.example/)
+  assert.equal(fs.statSync(tokens).mode & 0o777, 0o600)
+})
+
 test('a lock reclaimed during the win32 ACL call keeps the newer save', () => {
   const { root, userData } = scratch()
   const store = storeFor(root, userData)
@@ -847,6 +896,56 @@ test('a write made from a stale read keeps the other writer’s save', () => {
   )
 })
 
+test('Webapp saves preserve Light’s Portal pick without granting it machine-sync ownership', async () => {
+  const { dir, root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const picked = reconcileAppliedGlobalConnection(
+    store.read(),
+    { mode: 'cloud', remote: { name: 'Atlas', url: 'https://atlas.example', authMode: 'oauth' } },
+    'agent-atlas'
+  )
+  store.write(picked)
+
+  const web = async (action: string) => {
+    const env = { HERMES_HOME: root, HOME: dir, PATH: process.env.PATH, PYTHONPATH: repo }
+    const script = `from hermes_cli import gateway_connections as g\n${action}`
+    await promisify(execFile)(python, ['-c', script], { env })
+    return store.read().connections.find(row => row.id === picked.primary)
+  }
+
+  const afterRename = await web('g.save_connection({"kind": "local", "id": "local", "label": "Workstation"})')
+  assert.equal(afterRename?.portalAgentId, 'agent-atlas')
+  const edited = await web(
+    'g.save_connection({"kind": "cloud", "id": g.read_registry()["primary"], "label": "New", "portalAgentId": "other"})'
+  )
+  assert.equal(edited?.label, 'New')
+  assert.equal(edited?.portalAgentId, 'agent-atlas')
+  assert.equal(edited?.cloudMachineId, undefined)
+  assert.equal(await web('g.remove_connection(g.read_registry()["primary"])'), undefined)
+  assert.deepEqual(store.read().disconnectedCloudMachines ?? [], [])
+
+  const rePicked = reconcileAppliedGlobalConnection(
+    store.read(),
+    { mode: 'cloud', remote: { name: 'Atlas', url: 'https://atlas.example', authMode: 'oauth' } },
+    'agent-atlas'
+  )
+  store.write(rePicked)
+  const { stdout: switched } = await promisify(execFile)(
+    python,
+    [
+      '-c',
+      'import json; from hermes_cli import gateway_connections as g; pub, _ = g.save_connection({"kind": "remote", "id": g.read_registry()["primary"], "label": "New", "url": "https://atlas.example", "token": "tok"}); print(json.dumps(pub))'
+    ],
+    { env: { HERMES_HOME: root, HOME: dir, PATH: process.env.PATH, PYTHONPATH: repo } }
+  )
+  assert.equal(JSON.parse(switched).portalAgentId, undefined)
+  assert.equal(
+    readJson(path.join(root, GATEWAY_CONNECTIONS_FILE)).connections.find((row: any) => row.id === rePicked.primary)
+      ?.portalAgentId,
+    undefined
+  )
+})
+
 test('the Python writer and this module share one file, one lock and each other’s saves', async () => {
   const { dir, root, userData } = scratch()
   const store = storeFor(root, userData)
@@ -1018,4 +1117,55 @@ test('Apply rolls back both stores if token cleanup fails after registry replace
   assert.equal(activated, false)
   assert.equal(config, 'old')
   assert.deepEqual(readJson(store.file).connections.map((row: { id: string }) => row.id), ['local', 'hand'])
+})
+
+test("reports another app's changes even when this app writes before noticing them, and never its own", () => {
+  const { root, userData } = scratch()
+  const row = (id: string) => ({ id, kind: 'ssh' as const, label: id, host: id })
+  writeJson(path.join(userData, 'connections.json'), { version: 2, connections: ['a', 'b', 'c'].map(row) })
+  const store = storeFor(root, userData)
+  const web = storeFor(root, userData)
+  const listeners: Array<() => void> = []
+  const watch = vi.spyOn(fs, 'watch').mockImplementation(((_dir: unknown, _options: unknown, listener: (ev: string, name: string) => void) => {
+    listeners.push(() => listener('change', path.basename(store.file)))
+    return { close: () => undefined, on: () => undefined }
+  }) as never)
+  const watchFile = vi.spyOn(fs, 'watchFile').mockImplementation(((file: string, _options: unknown, poll: () => void) => {
+    if (file === store.file) {listeners.push(poll)}
+  }) as never)
+  const intervals: Array<() => void> = []
+  const setInt = vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: () => void) => {
+    intervals.push(fn)
+    return { unref: () => undefined }
+  }) as never)
+  const reported: string[][] = []
+  const onRegistry = (changes: ReturnType<typeof registryChanges>) =>
+    void reported.push(changes.map(change => `${change.reason} ${change.connectionId}`))
+  const stop = store.watch({ onRegistry, onTokens: () => {} })
+
+  try {
+    const poll = () => {
+      for (const fn of listeners.length ? listeners : intervals) {fn()}
+    }
+    const remove = (from: typeof store, id: string) => {
+      const list = from.readStrict()
+      from.write({ ...list, connections: list.connections.filter(entry => entry.id !== id) })
+    }
+    store.read()
+    remove(web, 'a')
+    store.write({ ...store.readStrict(), lastUsed: 'b' })
+    remove(store, 'b')
+    poll()
+    poll()
+    assert.deepEqual(reported, [['removed a']])
+
+    remove(store, 'c')
+    poll()
+    assert.deepEqual(reported, [['removed a']])
+  } finally {
+    stop()
+    watch.mockRestore()
+    watchFile.mockRestore()
+    setInt.mockRestore()
+  }
 })

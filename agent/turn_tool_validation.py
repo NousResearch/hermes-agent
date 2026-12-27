@@ -27,6 +27,7 @@ from agent.message_sanitization import (
 from tools.results import tool_may_have_side_effect
 from session_rules.turns import coalesce_tool_call_id
 from agent.turn_failure_copy import site_copy, stamp_failure
+from agent.turn_surface_tools import request_tool_names
 from hermes_constants import FINISH_REASON_LENGTH
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -74,7 +75,7 @@ def _route_deferred_call(agent, tc) -> bool:
     """Rewrite a call to a deferred tool by its real name into the ``tool_call`` bridge call, so
     the executor's scope check, schema probe and hooks run on it as on a model-written one."""
     from agent.tool_executor import _canonical_tool_name, _tool_search_scoped_names
-    from session_rules.recovery import TOOL_CALL_NAME
+    from session_rules.tool_call_entries import TOOL_CALL_NAME
 
     # A legacy alias (``process``) names a deferred tool too, and hints still spell it that way.
     name = _canonical_tool_name(tc.function.name)
@@ -326,7 +327,7 @@ def validate_tool_calls(
     turn_retry_receipt.resolve(agent, "provider_delay", turn_retry_receipt.REPAIRED)
     # The reserved client video_read tool is never offered as a function; only its Responses items produce it.
     from agent.transports.video_read import VIDEO_READ_TOOL
-    valid_names = {*agent.valid_tool_names, VIDEO_READ_TOOL}
+    valid_names = {*request_tool_names(agent, agent.valid_tool_names), VIDEO_READ_TOOL}
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ToolValidationVerdict:
         return ToolValidationVerdict(action=action, result=result, mixed_invalid_batch=_mixed_invalid_batch)

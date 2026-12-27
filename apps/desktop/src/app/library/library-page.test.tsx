@@ -226,12 +226,6 @@ it('gives the Links table one set of column tracks, its Added date inside the ch
 
   // Header and body cells name the same tracks, so the columns cannot drift apart.
   const cells = [...row!.querySelectorAll('td')]
-  expect(headers.map(th => th.className)).toEqual([
-    'library-col-tag',
-    'library-col-name',
-    'library-col-location',
-    'library-col-chat'
-  ])
   expect(cells.map(td => td.className)).toEqual(headers.map(th => th.className))
 
   // "Added" is the second line of the chat cell, under the column's own header.

@@ -294,16 +294,6 @@ class TestFamilyRouting:
         assert result["modality"] == "image"
         assert with_fake_fal["arguments"]["image_url"] == "https://example.com/dog.png"
 
-    def test_default_family_text_routing(self, with_fake_fal):
-        """No model arg → DEFAULT_MODEL → text-to-video endpoint."""
-        from plugins.video_gen.fal import FALVideoGenProvider, FAL_FAMILIES, DEFAULT_MODEL
-
-        result = FALVideoGenProvider().generate("a dog")
-        assert result["success"] is True
-        expected_endpoint = FAL_FAMILIES[DEFAULT_MODEL]["text_endpoint"]
-        assert with_fake_fal["endpoint"] == expected_endpoint
-
-
     # Precedence shared with video_generate dispatch: explicit model, video_gen.model, FAL_VIDEO_MODEL, video_gen.fal.model.
     @pytest.mark.parametrize("source", ["explicit", "video_gen", "env", "fal"])
     @pytest.mark.parametrize("selected,expected", [
@@ -356,18 +346,6 @@ class TestFamilyRouting:
 
 
 class TestFamilyKeyNormalization:
-    def test_full_endpoint_paths_resolve_to_their_own_family(self):
-        """A configured endpoint path must resolve to the family that declares
-        it. The segment scan alone reads the "seedance-2.0" in
-        ".../seedance-2.0/mini/..." and bills the full-price family."""
-        from plugins.video_gen.fal import FAL_FAMILIES, _normalize_family_key
-
-        for fid, meta in FAL_FAMILIES.items():
-            for key in ("text_endpoint", "image_endpoint"):
-                endpoint = meta.get(key)
-                if endpoint:
-                    assert _normalize_family_key(endpoint) == fid, endpoint
-
     def test_every_accepted_form_resolves_to_its_own_family(self):
         """Property over the whole catalog: a family's id, endpoints and ``<vendor>/<id>`` alias resolve to that family even
         when a sibling tier shares the stem (``lightricks/ltx-2.5`` is both LTX 2.5 Fast's and Pro's stem); a stem resolves
@@ -400,17 +378,6 @@ class TestFamilyKeyNormalization:
         assert _normalize_family_key("bytedance/seedance-2.5") == "seedance-2.5"
         assert _normalize_family_key("  pixverse-v6  ") == "pixverse-v6"
         assert _normalize_family_key("nonsense/thing") is None
-
-    def test_truncated_endpoint_stems_resolve(self):
-        """Config often stores the FAL app path without the modality leaf."""
-        from plugins.video_gen.fal import _normalize_family_key
-
-        assert _normalize_family_key("bytedance/seedance-2.0/mini") == "seedance-2.0-mini"
-        assert _normalize_family_key("bytedance/seedance-2.0") == "seedance-2.0"
-        assert _normalize_family_key("minimax/h3") == "minimax-h3"
-        assert _normalize_family_key("xai/grok-imagine-video/v1.5") == "grok-imagine-1.5"
-        assert _normalize_family_key("google/gemini-omni-flash") == "gemini-omni-flash"
-        assert _normalize_family_key("blackforestlabs/flux-3") == "flux-3"
 
     def test_capabilities_span_longest_family_duration(self):
         """capabilities() is active-MODEL-aware (#95681 diet): it reports

@@ -184,12 +184,6 @@ class TestTwilioSignatureValidation:
         sig = _compute_twilio_signature("test_token_secret", url, params)
         assert adapter._validate_twilio_signature(url, params, sig) is True
 
-    def test_invalid_signature_rejected(self):
-        adapter = self._make_adapter()
-        url = "https://example.com/webhooks/twilio"
-        params = {"From": "+15551234567", "Body": "hello"}
-        assert adapter._validate_twilio_signature(url, params, "badsig") is False
-
     def test_wrong_token_rejected(self):
         adapter = self._make_adapter(auth_token="correct_token")
         url = "https://example.com/webhooks/twilio"

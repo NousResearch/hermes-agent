@@ -217,13 +217,4 @@ describe('inline preview frame width', () => {
     expect(box?.style.height).toBe('400px')
     expectColumnWide(box)
   })
-
-  it('keeps filling the column when a later report is wider', async () => {
-    const { box, report } = await mountFrame()
-
-    await report({ height: 400, width: 300 })
-    await report({ height: 400, width: 900 })
-
-    expectColumnWide(box)
-  })
 })

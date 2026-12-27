@@ -40,6 +40,9 @@ class Turn:
             await asyncio.wait_for(self.release.wait(), 30)
             if row['payload']['text'] == fail:
                 raise RuntimeError('the receiving turn failed')
+            # As a real turn: once its worker returned, its result waits in pending_results for settlement.
+            authority.pending_results[row['admission_id']] = {'result': {'final_response': 'done', 'messages': []},
+                                                              'usage': {}}
             return 'done'
         monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
 

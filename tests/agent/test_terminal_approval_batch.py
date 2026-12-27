@@ -90,7 +90,8 @@ def test_desktop_publishes_final_commands_before_wait_and_runs_in_order(tmp_path
     key = "desktop-terminal-batch"
     agent = _agent()
     published = queue.Queue()
-    approval.register_gateway_notify(key, published.put)
+    from approval.context import _approval_tool_name
+    approval.register_gateway_notify(key, lambda request: published.put((_approval_tool_name.get(), request)))
     from tui_gateway import server
     monkeypatch.setattr(server, "_sessions", {key: {
         "session_key": key, "source": "desktop", "agent": agent, "cwd": str(tmp_path),
@@ -155,8 +156,9 @@ def test_desktop_publishes_final_commands_before_wait_and_runs_in_order(tmp_path
         worker = threading.Thread(target=propagate_context_to_thread(run), daemon=True)
         worker.start()
         try:
-            first = published.get(timeout=10)
-            second = published.get(timeout=5)
+            first_tool, first = published.get(timeout=10)
+            second_tool, second = published.get(timeout=5)
+            assert first_tool == second_tool == "terminal"
             assert [first["command"], second["command"]] == list(commands.values())
             assert policy == list(commands)
             assert executed == []

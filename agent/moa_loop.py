@@ -23,9 +23,10 @@ from typing import Any
 from agent.auxiliary_client import call_llm
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import DATA_USE
+from agent.moa_accounting import has_token_usage, positive_finite_usd, retire_moa_facade
 from agent.moa_alternation import destination_key, is_role_alternation_rejection, merge_same_role_messages
 from agent.transports import get_transport
-from agent.usage_pricing import CanonicalUsage, positive_finite_usd
+from agent.usage_pricing import CanonicalUsage
 
 logger = logging.getLogger(__name__)
 
@@ -1089,7 +1090,7 @@ class MoAChatCompletions:
                 self._retired = True
             if interrupt:
                 self._interrupt_generation += 1
-        if legacy_usage.has_tokens or legacy_cost is not None:
+        if has_token_usage(legacy_usage) or legacy_cost is not None:
             entries.append(PendingReferenceSpend(None, None, None, legacy_usage, legacy_cost))
         return entries
 
@@ -1137,7 +1138,7 @@ class MoAChatCompletions:
         """Store ownership-bearing fan-out spend under ``_accounting_lock``, or book directly onto
         the owning agent when this facade has been retired or superseded by an interrupt."""
         parsed_cost = positive_finite_usd(cost)
-        has_tokens = isinstance(usage, CanonicalUsage) and usage.has_tokens
+        has_tokens = isinstance(usage, CanonicalUsage) and has_token_usage(usage)
         if not has_tokens and parsed_cost is None:
             return
         entry_usage = usage if has_tokens else CanonicalUsage()
@@ -1649,5 +1650,4 @@ def bind_moa_runtime(agent, preset_name: Any, api_key: Any = None, *, retire_pre
     agent._client_kwargs = {}
     agent.client = build_moa_facade(agent, agent.model)
     if retire_previous:
-        from agent.turn_usage import retire_moa_facade
         retire_moa_facade(agent, old_client, agent.client, model=old_model)

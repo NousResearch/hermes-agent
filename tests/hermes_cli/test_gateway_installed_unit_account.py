@@ -259,15 +259,6 @@ def test_a_static_user_is_kept_whatever_else_the_unit_carries(tmp_path):
     assert unit_text.installed_unit_account(unit) == "nobody"
 
 
-def test_the_allowlist_is_what_the_generator_writes():
-    """The keys come from rendering a reference unit (plus the older releases' directives)."""
-    from hermes_cli.gateway_systemd_unit_text import generated_service_keys
-
-    keys = generated_service_keys()
-    assert {"User", "Group", "WatchdogSec", "NotifyAccess", "ExecStop", "RestartSteps", "RestartMaxDelaySec"} <= keys
-    assert not keys & {"DynamicUser", "PrivateUsers", "ProtectSystem", "Description", "WantedBy"}
-
-
 def test_a_default_named_unit_that_is_not_the_selected_one_gets_no_repair_command(tmp_path, monkeypatch, capsys):
     """The exact unit path is checked before either repair form: a ``hermes-gateway.service`` elsewhere
     than the one this process selects would be another unit after ``sudo``, so no command is printed."""

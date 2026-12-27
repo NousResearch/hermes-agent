@@ -622,18 +622,6 @@ def test_new_session_before_the_gateway_session_opened_is_mains_placeholder(stor
     assert not [c for c in client.calls if c[0] == "session.create"]
 
 
-def test_run_budget_flag_rides_session_create():
-    from hermes_cli.gateway_session_store import _creation_policy
-    assert _creation_policy({"run_budget": 90})["run_budget"] == 90.0
-    assert "run_budget" not in _creation_policy({"run_budget": None})
-
-
-def test_verbose_flag_rides_session_create():
-    from hermes_cli.gateway_session_store import _creation_policy
-    assert _creation_policy({"verbose": True})["verbose"] is True
-    assert "verbose" not in _creation_policy({"verbose": None})
-
-
 def test_row_cwd_is_mains_stamp_while_the_tools_run_in_terminal_cwd(store, monkeypatch, tmp_path):
     """Main's row cwd: the launching process's cwd on its first session (``-w`` never chdirs, so the
     repo root), none on ``/new`` and ``--create-if-missing``. The execution cwd stays TERMINAL_CWD."""

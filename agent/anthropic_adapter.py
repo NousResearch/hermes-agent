@@ -427,6 +427,20 @@ def _client_timeout(timeout):
     return Timeout(timeout=float(read), connect=10.0)
 
 
+def stream_timeout_kwargs(agent: Any, stale: float | None) -> dict[str, Any]:
+    """The ``timeout`` one ``messages.stream()`` call needs over its client's own. The client reads with the
+    provider's request timeout; when that is the profile's default it must not end a stream before the *stale*
+    deadline, nor before a local server has read the prompt. Empty when the client's own timeout is right."""
+    from agent.process_transport import waits_like_local
+    from hermes_cli.timeouts import get_provider_request_timeout, get_stream_read_timeout
+    request = get_provider_request_timeout(agent.provider, agent.model)
+    if request is None:
+        return {}
+    read = get_stream_read_timeout(agent.provider, agent.model, request, stale=stale,
+                                   local=waits_like_local(agent.base_url, agent.provider))
+    return {"timeout": _client_timeout(read)} if read > request else {}
+
+
 def _request_origin(url) -> tuple[str, str, int | None]:
     """``(scheme, host, port)`` exactly as httpx compares origins: host verbatim, and only an absent
     port means the scheme default (an explicit ``:0`` is its own origin)."""

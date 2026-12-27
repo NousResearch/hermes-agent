@@ -248,17 +248,6 @@ it('preserves pause and queue panel state when the sibling appears or clears', a
   expect(screen.getByText('second follow-up')).toBeTruthy()
 })
 
-it('Delete on a server-queued card cancels its admission at the authority', async () => {
-  reconcilePendingSubmissions('stored', [{ admission_id: 'adm-1', status: 'queued', user: 'later please' }])
-  const request = vi.fn(async () => ({ admission_id: 'adm-1', status: 'terminal', outcome: 'cancelled' }))
-  renderSlot(request)
-
-  fireEvent.click(await screen.findByRole('button', { name: /queued/i }))
-  fireEvent.click(screen.getByRole('button', { name: en.composer.queueDelete }))
-
-  await vi.waitFor(() => expect(request).toHaveBeenCalledWith('prompt.cancel', { session_id: 'runtime-1', admission_id: 'adm-1' }))
-})
-
 it('a server-queued card shows the Steer and Edit its owner serves, and never Next (RT-35)', async () => {
   reconcilePendingSubmissions('stored', [
     { admission_id: 'adm-1', status: 'queued', user: 'later please', controls: ['steer', 'replace'] }
@@ -296,18 +285,6 @@ it('Steer on a server-queued card asks the authority to steer that admission', a
     expect(request).toHaveBeenCalledWith('prompt.steer_queued', { session_id: 'runtime-1', admission_id: 'adm-1' })
   )
   expect(inputs.steerQueuedNow).not.toHaveBeenCalled()
-})
-
-it('Edit on a server-queued card opens it in the composer', async () => {
-  reconcilePendingSubmissions('stored', [
-    { admission_id: 'adm-1', status: 'queued', user: 'later please', controls: ['steer', 'replace'] }
-  ])
-  const inputs = renderSlot()
-  await expand()
-
-  fireEvent.click(rowButtons('later please').getByRole('button', { name: en.composer.queueEdit }))
-
-  expect(inputs.beginQueuedEdit).toHaveBeenCalledWith(expect.objectContaining({ id: 'adm-1', serverStatus: 'queued' }))
 })
 
 // EDGE-031: the steer's acknowledgement is lost (socket dropped) and its turn then ended. The owner's

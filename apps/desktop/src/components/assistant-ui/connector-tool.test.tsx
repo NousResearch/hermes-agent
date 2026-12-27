@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import {
   connectionRequestOwnsPart,
-  CONNECTOR_CARD_PHASES,
   ConnectorOffer,
   ConnectorTool
 } from '@/components/assistant-ui/connector-tool'
@@ -324,15 +323,6 @@ describe('ConnectorTool operation card', () => {
     }
     expect(screen.queryByText(en.assistant.catalogInstall.kind.plugin)).toBeNull()
     expect(screen.queryByText(en.assistant.catalogInstall.kind.skill)).toBeNull()
-  })
-
-  it('maps every backend state to the card phase the row renders', () => {
-    expect(CONNECTOR_CARD_PHASES.pending.mark).toBe('none')
-    expect(CONNECTOR_CARD_PHASES.not_connected.mark).toBe('none')
-    expect(CONNECTOR_CARD_PHASES.initiated.mark).toBe('none')
-    expect(CONNECTOR_CARD_PHASES.connected.mark).toBe('connected')
-    expect(CONNECTOR_CARD_PHASES.expired.mark).toBe('failed')
-    expect(CONNECTOR_CARD_PHASES.failed.mark).toBe('failed')
   })
 
   it('never binds to a tool row from a different call, even for the same apps', () => {

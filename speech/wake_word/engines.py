@@ -88,15 +88,17 @@ class _OpenWakeWordEngine(_Engine):
     feature, section = "wake-openwakeword", "openwakeword"
 
     def _build(self, cfg, sub, ww) -> None:
-        from pyopen_wakeword import OpenWakeWord, OpenWakeWordFeatures
+        from pyopen_wakeword import Model, OpenWakeWord, OpenWakeWordFeatures
 
         model_ref = str(sub.get("model") or ww._BUNDLED_MODEL_NAME).strip()
-        # Default (or explicit "hey_hermes") → the bundled model; a custom path
-        # is used as-is. pyopen-wakeword bundles the shared feature models
+        # Default (or explicit "hey_hermes") → the bundled model; a name the package
+        # ships (hey_jarvis, alexa, ...) → its built-in model; anything else is a path.
+        # pyopen-wakeword bundles the shared feature models
         # (melspectrogram + embedding — byte-identical to the openWakeWord
         # v0.5.1 files) inside its wheel, so there is no download_models step.
         if model_ref.lower() in ww._BUNDLED_MODEL_ALIASES:
             model_ref = ww._bundled_wakeword_path()
+        builtin = next((m for m in Model if m.value == model_ref.lower()), None)
         # pyopen-wakeword returns a 0..1 score per completed window; sensitivity
         # IS the raw threshold a score must clear. Higher = stricter (fewer
         # false fires). Default 0.6 sits above openWakeWord's permissive 0.5
@@ -105,8 +107,32 @@ class _OpenWakeWordEngine(_Engine):
         self._confirm_needed = ww._confirmation_frames(cfg)
         self._confirm_streak = 0
         self._features = OpenWakeWordFeatures.from_builtin()
-        self._model = OpenWakeWord.from_model(model_ref)
+        if builtin is not None:
+            self._model = OpenWakeWord.from_builtin(builtin)
+        else:
+            path = os.path.expanduser(model_ref)
+            self._refuse_unloadable(path)
+            self._model = OpenWakeWord.from_model(path)
         self._labels = [self._model.id]
+
+    def _refuse_unloadable(self, path: str) -> None:
+        """Raise when TFLite cannot run ``path``. pyopen-wakeword ignores every failure TFLite reports for
+        a missing, damaged or wrong-type file, and carrying on segfaults the whole process."""
+        lib = self._features.lib
+        model = lib.TfLiteModelCreateFromFile(str(Path(path).resolve()).encode("utf-8"))
+        interpreter = lib.TfLiteInterpreterCreate(model, None) if model else None
+        usable = bool(interpreter) and lib.TfLiteInterpreterAllocateTensors(interpreter) == 0
+        if interpreter:
+            lib.TfLiteInterpreterDelete(interpreter)
+        if model:
+            lib.TfLiteModelDelete(model)
+        if usable:
+            return
+        self._features.close()
+        problem = "is not a working wake word model" if os.path.exists(path) else "was not found"
+        raise ValueError(
+            f"Wake word model {path!r} {problem}. Set wake_word.openwakeword.model "
+            "to the full path of a .tflite file, or to hey_hermes.")
 
     def process(self, frame) -> bool:
         # frame is a 1-D int16 ndarray; the features pipeline consumes int16

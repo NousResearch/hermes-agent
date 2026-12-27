@@ -419,6 +419,11 @@ def compress_after_tool_results(
         if _projected is not messages:
             messages = _projected
             return _verdict(False)
+        # Only a real tool-result jump that local projection couldn't absorb needs a new worker.
+        if _anchored is not None and not turn_compaction_guard.paused and defer_for_running_prepared(
+            agent, messages, _real_tokens, start_after_jump=True,
+        ):
+            return _verdict(False)
         agent._deferred_prepared_pass = None
         compression_attempts += 1
         # Compression is running: reset blocked-overflow warning dedup so a

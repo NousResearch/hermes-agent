@@ -10,8 +10,8 @@
  * they paint. House pattern: `app/chat/sidebar/virtual-session-list.tsx`.
  *
  * Two behaviours keep a virtual list from feeling worse than a long one:
- *  - the card the reader is looking at holds its place when cards land above it (a completion lands at
- *    the top of done and, without this, pushes what they were reading down a row), and
+ *  - what the reader is looking at holds its place when cards land, leave or turn out taller above it (a
+ *    completion lands at the top of done and, without this, pushes what they were reading down a row), and
  *  - a row in use (focused, being dragged, its menu open) stays mounted, so scrolling or a board change
  *    never drops the keyboard's place or the drag.
  *
@@ -20,7 +20,7 @@
  */
 
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type RefObject, useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 
 /** The 0.5rem (gap-2) the column puts between cards; the virtualizer lays rows out on its own. */
 const ROW_GAP_PX = 8
@@ -46,6 +46,42 @@ export interface VirtualSlot {
   style: { transform: string }
 }
 
+/** A laid-out row: which card, and where in the scroll area. */
+interface Row {
+  end: number
+  id: string
+  start: number
+}
+
+/**
+ * How far what the reader sees moved between two layouts, from the rows around the viewport in the old one.
+ * The rows that kept their order are the list the reader is in; the first of them in view is what must stay
+ * put. A card that itself went elsewhere (a priority change) is out of order and is not followed. When fewer
+ * than two thirds kept it the list was sorted anew: there is no place to keep, and nothing moves.
+ */
+export function readerShift(before: Row[], startOf: (id: string) => number | undefined, view: Omit<Row, 'id'>): number {
+  const rows = before.flatMap(row => {
+    const now = startOf(row.id)
+
+    return now === undefined ? [] : [{ ...row, now }]
+  })
+
+  // Longest run of rows, ending at each, that are still in order.
+  const runs = rows.reduce<Array<typeof rows>>((all, row) => {
+    const longest = all.reduce<typeof rows>(
+      (best, run) => (run.at(-1)!.now < row.now && run.length > best.length ? run : best),
+      []
+    )
+
+    return [...all, [...longest, row]]
+  }, [])
+
+  const kept = runs.reduce<typeof rows>((best, run) => (run.length > best.length ? run : best), [])
+  const held = kept.find(row => row.end > view.start && row.start < view.end)
+
+  return held && kept.length * 3 >= rows.length * 2 ? held.now - held.start : 0
+}
+
 /** The scroll element, handed to the virtualizer once it exists. The first render has no element, so a
  *  callback ref is what lets the virtualizer see one. */
 export function useScrollerElement(): [(element: HTMLDivElement | null) => void, HTMLElement | null] {
@@ -56,13 +92,13 @@ export function useScrollerElement(): [(element: HTMLDivElement | null) => void,
 }
 
 /**
- * The slots to mount for `items`, inside a scroll area `totalSize` tall. The caller renders each slot's
- * own card and gives it `ref={slot.measure}` and `style={slot.style}`.
+ * The slots to mount for `items`, inside a scroll area (`ref={sizer}`) `totalSize` tall. The caller renders
+ * each slot's own card and gives it `ref={slot.measure}` and `style={slot.style}`.
  */
 export function useCardWindow<T extends { id: string }>(
   items: T[],
   scroller: HTMLElement | null
-): { slots: VirtualSlot[]; totalSize: number } {
+): { sizer: RefObject<HTMLDivElement | null>; slots: VirtualSlot[]; totalSize: number } {
   const indexOf = useMemo(() => new Map(items.map((entry, index) => [entry.id, index])), [items])
 
   const virtualizer = useVirtualizer({
@@ -101,6 +137,10 @@ export function useCardWindow<T extends { id: string }>(
     }
   })
 
+  // The layout effect below keeps the reader's place for every reason at once; the virtualizer's own
+  // correction for a row that turned out taller would be added on top of it.
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false
+
   const slots = virtualizer.getVirtualItems().flatMap(item => {
     const entry = items[item.index]
 
@@ -116,71 +156,51 @@ export function useCardWindow<T extends { id: string }>(
       : []
   })
 
-  // ---- keep the reader's place when rows land above them --------------------
+  // ---- keep the reader's place ----------------------------------------------
 
-  // The anchor: the first row in view and its offset from the top of the viewport. Re-read on every
-  // scroll, so it is always the card the reader is actually looking at. None at the very top: there a
-  // card that lands first belongs on screen, as in a plain list.
-  const anchor = useRef<null | { id: string; offset: number }>(null)
-  // The rows last mounted, refreshed every render (scroll updates them, and a re-render always follows a
-  // scroll-driven change).
-  const mounted = useRef<Array<{ end: number; index: number; start: number }>>([])
+  const sizer = useRef<HTMLDivElement>(null)
+  /** The rows around the viewport as last laid out. */
+  const laidOut = useRef<Row[]>([])
+  const [, showNewWindow] = useReducer((n: number) => n + 1, 0)
 
-  mounted.current = virtualizer.getVirtualItems()
-
-  const capture = useCallback(() => {
-    const top = scroller?.scrollTop ?? 0
-    const first = top > 0 ? mounted.current.find(row => row.end > top) : undefined
-    const id = first && items[first.index]?.id
-
-    anchor.current = first && id !== undefined ? { id, offset: first.start - top } : null
-  }, [items, scroller])
-
-  useEffect(() => {
-    if (!scroller) {
-      return
-    }
-
-    scroller.addEventListener('scroll', capture, { passive: true })
-
-    return () => scroller.removeEventListener('scroll', capture)
-  }, [capture, scroller])
-
-  const starts = virtualizer.measurementsCache
-  const measuredFor = useRef<null | unknown>(null)
-
+  // After every commit: the refs above have measured the rows it mounted, so these are the real positions.
   useLayoutEffect(() => {
-    const held = anchor.current
+    const totalSize = virtualizer.getTotalSize()
 
-    // First paint has nothing on screen to hold, and a render that did not change the rows holds trivially.
-    if (measuredFor.current === items || !scroller) {
-      measuredFor.current = items
+    const startOf = (id: string) => {
+      const index = indexOf.get(id)
+
+      return index === undefined ? undefined : virtualizer.measurementsCache[index]?.start
+    }
+
+    // Where the reader was. Not `scroller.scrollTop`: a list that got shorter has already pulled that back.
+    const top = virtualizer.scrollOffset ?? 0
+    const before = laidOut.current
+
+    // At the very top nothing is held: a card that lands first belongs on screen, as in a plain list.
+    const shift =
+      scroller && top > 0
+        ? readerShift(before, startOf, { end: top + scroller.clientHeight, start: top })
+        : 0
+
+    if (scroller && Math.abs(shift) >= 1) {
+      // The area still has the height it was rendered with, which may be too short to scroll to the place.
+      sizer.current!.style.height = `${totalSize}px`
+      scroller.scrollTop = top + shift
+      virtualizer.scrollOffset = scroller.scrollTop
+      // The same rows at their new positions, then a render for the window around them, before the paint.
+      laidOut.current = before.flatMap(({ end, id, start }) => {
+        const now = startOf(id)
+
+        return now === undefined ? [] : [{ end: now + end - start, id, start: now }]
+      })
+      showNewWindow()
 
       return
     }
 
-    measuredFor.current = items
+    laidOut.current = virtualizer.getVirtualItems().map(({ end, key, start }) => ({ end, id: String(key), start }))
+  })
 
-    if (!held) {
-      return
-    }
-
-    const index = indexOf.get(held.id)
-    const start = index === undefined ? undefined : starts[index]?.start
-
-    if (start === undefined) {
-      // The held card left the column: hold the one now in its place.
-      capture()
-
-      return
-    }
-
-    const wanted = start - held.offset
-
-    if (Math.abs(wanted - scroller.scrollTop) >= 1) {
-      scroller.scrollTop = wanted
-    }
-  }, [capture, indexOf, items, scroller, starts])
-
-  return { slots, totalSize: virtualizer.getTotalSize() }
+  return { sizer, slots, totalSize: virtualizer.getTotalSize() }
 }

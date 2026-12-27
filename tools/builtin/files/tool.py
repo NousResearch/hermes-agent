@@ -141,7 +141,8 @@ def _redact_page(content: str, uncut: str, cut_lines: dict[int, str], offset: in
     rows = content.split("\n")
     first = uncut.split("\n", 1)[0]
     if len(rows) == 1 and len(rows[0]) < len(first):
-        rows[0] = hide(seal("", rows[0], first[len(rows[0]):], hide))
+        rest = first[len(rows[0]):].removesuffix(CUT_LINE_MARK) + cut_lines.get(offset, "")
+        rows[0] = hide(seal("", rows[0], rest, hide))
     for number, after in cut_lines.items():
         row = number - offset
         if row < len(rows) and rows[row].endswith(CUT_LINE_MARK):

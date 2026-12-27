@@ -19,9 +19,10 @@ from utils.text import strip_ansi
 
 # Text either side of a cut a caller keeps for the check. A 4096-bit private key is about 3,300 characters.
 CONTEXT_CHARS = 8_192
-# What the check reads of it when no private key is near: every other secret is short, or an unbroken run.
+# What the check reads of it when no private key is near, and from there to the ends of the lines.
 _NEAR_CHARS = 1_024
-# An unbroken run (a long token) reaching further back than that is read up to this far.
+# How much further back a line's start, or that of a private key, is looked for. A name even further in front of its
+# value is not seen; the value then counts as ordinary text.
 LONG_RUN_CHARS = 65_536
 # Hiding must have found nothing up to this far beyond the cut: longer than what a mask shows of a secret
 # (``ghp_Q7...VbNm``) and than the name in front of one (``Proxy-Authorization: Bearer ``).
@@ -80,21 +81,28 @@ def join_cut(head: str, notice: str, tail: str, secret: bool, hide: Hide) -> str
 
 def seal(before: str, shown: str, after: str, hide: Hide) -> str:
     """*shown*, cut out of ``before + shown + after``, without the ends that are part of a secret."""
-    if after:
-        shown = shown[:clean_cut(shown + after, len(shown), hide, keep="head")]
-    if before and shown:
-        shown = shown[clean_cut(before + shown, len(before), hide, keep="tail") - len(before):]
-    return shown
+    before, after = before[-CONTEXT_CHARS - LONG_RUN_CHARS:], after[:CONTEXT_CHARS]
+    text = before + shown + after
+    end = clean_cut(text, len(before) + len(shown), hide, keep="head") if after else len(text)
+    start = clean_cut(text, len(before), hide, keep="tail") if before else 0
+    return text[max(start, len(before)):end]
 
 
 def _window(text: str, at: int) -> tuple[int, int]:
+    """What to read around a cut: whole lines, and the private key block the cut is in. The name that makes a value
+    a secret (``Cookie:``, ``"password":``) can stand far in front of it, on the same line."""
+    floor = max(0, at - CONTEXT_CHARS - LONG_RUN_CHARS)
     far = text[max(0, at - CONTEXT_CHARS):at + CONTEXT_CHARS]
     context = CONTEXT_CHARS if any(cue in far for cue in _PRIVATE_KEY_CUES) else _NEAR_CHARS
     start = max(0, at - context)
-    floor = max(0, start - LONG_RUN_CHARS)
-    while start > floor and not text[start - 1].isspace():
-        start -= 1
-    return start, min(len(text), at + context)
+    if (cue := text.rfind(_PRIVATE_KEY_CUES[0], floor, start)) >= 0 and "BEGIN" in text[max(floor, cue - 32):cue]:
+        start = cue  # an unfinished block: it is longer than the context
+    start = max(floor, text.rfind("\n", floor, start) + 1)
+    end, limit = min(len(text), at + context), min(len(text), at + CONTEXT_CHARS)
+    if end < limit:
+        line_end = text.find("\n", end, limit)
+        end = line_end if line_end >= 0 else limit
+    return start, end
 
 
 def _candidates(text: str, at: int, start: int, end: int, keep: str) -> Iterator[int]:

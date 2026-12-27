@@ -4,10 +4,13 @@ import json
 import re
 import sys
 import urllib.error
+from functools import partial
 from pathlib import Path
 
 import pytest
 
+from agent.redact import redact_sensitive_text, redact_terminal_output
+from agent.redaction.cut import hidden_tail
 from agent.redaction.exact_stream import ExactValueStreamScrubber
 
 TOKEN = "ghp_Q7wE9rT2yU5iO8pA3sD6fG1hJ4kL0zXcVbNm"
@@ -211,6 +214,41 @@ def test_a_shortened_message(message, tmp_path):
             shown = ApiErrorSummaryMixin._summarize_api_error(
                 type("GeminiAPIError", (Exception,), {})(with_token(1000 - offset, 500)))
         assert_no_part(shown)
+
+
+@pytest.mark.parametrize("line", [
+    "Cookie: preferences={0}; sid={1}", "Set-Cookie: preferences={0}; sid={1}; Path=/", "Authorization: Bearer {0}{1}",
+    "X-Api-Key: {0}{1}", "API_KEY={0}{1}", '{{"id": 7, "password": "{0}{1}"}}', "https://host.example/x?access_token={0}{1}",
+    "-----BEGIN RSA PRIVATE KEY-----\n{0}\n{1}\n-----END RSA PRIVATE KEY-----"])
+@pytest.mark.parametrize("filler", [1_800, 12_000, 60_000])
+def test_a_name_far_in_front_of_its_value(line, filler):
+    from terminal_backends.process_registry import ProcessSession
+    from terminal_backends.process_registry_results import output_tail
+
+    value = "yU5iO8pA3sD6fG1hJ4kL0zXc"
+    text = f"start\n{line.format('Qw7e' * (filler // 4), value)}"
+    hide = partial(redact_sensitive_text, force=True, redact_url_credentials=True)
+    for shown_chars in (30, 200, 1_500):
+        shown = hidden_tail(text, shown_chars, hide)
+        assert value[-12:] not in shown and "Qw7eQw7eQw7e" not in shown
+    session = ProcessSession(id="proc_far", command="make", output_buffer=text + "\nbuild done")
+    assert value[-12:] not in hide(output_tail(session, 200, hide))
+
+
+@pytest.mark.parametrize("printed", [50, 5_000])
+def test_a_secret_half_printed_when_its_command_moves_to_the_background(printed, monkeypatch):
+    """The end of what was printed so far must stay as it is: its other half is still to come."""
+    from terminal_backends.environment_output import _BoundedOutputCollector
+    from terminal_backends.process_registry import ProcessSession
+    from terminal_backends.process_registry_results import output_tail
+
+    output = _BoundedOutputCollector(1_000)
+    output.append(words(printed)[:300] + " " + TOKEN + " " + words(printed) + "\nkey " + TOKEN[:22])
+    so_far = output.render(final=False)
+    if output.cut:
+        so_far = output.cut.sealed(so_far, redact_terminal_output, more_follows=True)
+    session = ProcessSession(id="proc_moved", command="make", output_buffer=so_far + output.held_back() + TOKEN[22:])
+    assert_no_part(redact_terminal_output(output_tail(session, 2_000)))
 
 
 def test_a_cut_stays_where_nothing_is_hidden_and_clears_a_long_key():

@@ -39,7 +39,7 @@ _RESULT_FIELDS = (
 
 def secret_hider(command: str | None, *, force: bool = False) -> Hide:
     """What hides secrets in *command*'s output."""
-    from agent.redact import redact_terminal_output
+    from agent.redact import redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module
     return lambda text: redact_terminal_output(text, command or "", force=force)
 
 
@@ -151,7 +151,7 @@ def save_completed_result(session) -> None:
             record = {key: getattr(session, key) for key in _RESULT_FIELDS}
             record["output"] = raw_output_tail(session, MAX_OUTPUT_CHARS, secret_hider(session.command, force=True))
         # Live-output opt-out must not persist raw credentials in durable receipts.
-        from agent.redact import redact_sensitive_text, redact_terminal_output
+        from agent.redact import redact_sensitive_text, redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module
         record["output"] = redact_terminal_output(record["output"], record["command"], force=True)
         record["command"] = redact_sensitive_text(record["command"], code_file=True, force=True)
         directory = get_hermes_home() / "logs" / "process-results"

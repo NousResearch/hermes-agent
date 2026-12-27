@@ -16,8 +16,8 @@ def truncate_middle(text: str, max_chars: int, hide: Hide, *, label: str = "OUTP
     left out whole and counted as omitted."""
     if len(text) <= max_chars:
         return text
-    from agent.redaction.exact_stream import redact_exact_values
-    from tools.results import head_tail_split, truncation_notice
+    from agent.redaction.exact_stream import redact_exact_values  # health: allow PLC0415 -- as on main: not loaded with this module
+    from tools.results import head_tail_split, truncation_notice  # health: allow PLC0415 -- as on main: not loaded with this module
     text = redact_exact_values(text)
     if len(text) <= max_chars:
         return text
@@ -47,7 +47,7 @@ def captured_stream(payload: dict[str, Any], name: str) -> str:
         return text
     notice = _CLIPPED_STDERR_RE.search(text) if name == "stderr" else None
     end = notice.start() if notice else len(text)
-    from agent.redact import redact_code_output
+    from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
     shown = seal("", text[:end], after, redact_code_output)
     if not notice:
         return shown

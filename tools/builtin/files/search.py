@@ -499,7 +499,8 @@ def _match_window(segment: str, half: int, span: int) -> Optional[tuple[str, tup
     before = pre[line_start:].decode("utf-8", "ignore")
     after = (post if line_end < 0 else post[:line_end]).decode("utf-8", "ignore")
     whole_line = (line_start > 0 or int(rel) < span) and (line_end >= 0 or len(raw) < 2 * span)
-    if "\0" in before + after or (whole_line and len(before + after.rstrip("\r")) <= _PREVIEW_CHARS):
+    near = 4 * half  # room for `half` characters of 4-byte UTF-8
+    if b"\0" in pre[line_start:][-near:] + (post if line_end < 0 else post[:line_end])[:near] or (whole_line and len(before + after.rstrip("\r")) <= _PREVIEW_CHARS):
         return None
     lead = "..." if len(before) > half or (line_start == 0 and int(rel) == span) else ""
     kept = 2 * half - min(len(before), half)
@@ -1538,7 +1539,7 @@ class Searcher:
         if not long_rows:
             return
         half = (_PREVIEW_CHARS - 6) // 2
-        span = 4 * half  # bytes on each side: room for `half` characters of 4-byte UTF-8
+        span = CONTEXT_CHARS  # bytes on each side: what is not shown tells whether a cut goes through a secret
         rg, pat = self._quote_executable(rg_executable), self.shell.quote(pattern, translate_path=False)
         reads = []
         for m in long_rows:

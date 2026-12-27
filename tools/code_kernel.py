@@ -452,7 +452,7 @@ class _BoundedBuffer:
         text = head.decode("utf-8", errors="replace")
         if not omitted:
             return text
-        from agent.redact import redact_code_output
+        from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
         shown = seal("", text, after.decode("utf-8", errors="replace"), redact_code_output)
         total, omitted = omitted + len(head), omitted + len(text[len(shown):].encode("utf-8"))
         return shown + truncation_notice(omitted, total, unit="bytes")
@@ -1091,7 +1091,7 @@ def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str, after: str = ""
                 if fd >= 0:
                     os.close(fd)
             from tools.code_execution_tool import _spill_full_stdout
-            from agent.redact import redact_code_output
+            from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
             raw = capped_spill(raw, after, "\n\n[... spill capped ...]", redact_code_output)
             return _spill_full_stdout(raw) or ""
         finally:

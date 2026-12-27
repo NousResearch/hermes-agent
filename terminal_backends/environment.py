@@ -574,7 +574,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                     try:
                         so_far = output.render(final=False)
                         if output.cut and (hide := getattr(yield_handler, "hide", None)):
-                            so_far = output.cut.sealed(so_far, hide)
+                            so_far = output.cut.sealed(so_far, hide, more_follows=True)
                         handed = yield_handler(proc, so_far, output.held_back())
                     except Exception:
                         logger.warning("yield-to-background handoff failed; continuing to wait", exc_info=True)

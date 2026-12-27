@@ -222,7 +222,7 @@ describe('Bot Chat reset guard', () => {
     for (const stored of ['bot-root', 'bot-tip']) {
       live.stored = stored
 
-      for (const text of ['/new', '/reset']) {
+      for (const text of ['/new', '/reset', '/clear']) {
         hostMock.notify.mockClear()
         expect(await handler({ text })).toEqual({ text: '/compact' })
         expect(hostMock.notify).toHaveBeenCalledOnce()
@@ -232,7 +232,7 @@ describe('Bot Chat reset guard', () => {
     for (const stored of ['scratch-chat', 'other-chat', null]) {
       live.stored = stored
 
-      for (const text of ['/new', '/reset']) {
+      for (const text of ['/new', '/reset', '/clear']) {
         hostMock.notify.mockClear()
         const draft = { text }
         expect(await handler(draft)).toBe(draft)

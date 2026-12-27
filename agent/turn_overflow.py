@@ -499,7 +499,7 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
 
     The agent's ``CompactionSession`` decides: ``on_overflow`` reads the stated window and
     clamps (never grows) the session policy; the engine then adopts the clamped window."""
-    from agent.compaction.session_host import agent_compaction_session
+    from agent.compaction.turn.session_host import agent_compaction_session
     from agent.model_metadata import save_provider_context_length
 
     agent = st.agent

@@ -4,15 +4,18 @@ The ``session_db`` / ``persistence`` a context engine hook binds, and the compac
 (immediate, or deferred for an outer host transaction). Split from the facade (FILE_LINES cap), which
 re-exports every name, including the pinned ``finalize_context_engine_compression_notification``. Names tests
 patch on ``agent.conversation_compression`` are read through :func:`_facade` at call time.
+
+Kept in its own module, re-exported by ``agent.compaction.session``: a process updated in place may
+already hold its pre-update ``session`` in ``sys.modules``, without these names, so every caller imports
+them from here, a module no older release had, which such a process loads fresh from disk.
+The summary and context-engine host modules are imported at call time,
+so that re-export keeps ``session`` (which the turn loop imports) light.
 """
 
 from __future__ import annotations
 
 import logging
 from typing import Any
-
-from agent.compaction.summary import accepts_keyword_argument
-from agent.context_engine.host import PENDING_CONTEXT_ENGINE_NOTIFICATION, DeferredEngineNotice
 
 logger = logging.getLogger("agent.conversation_compression")
 
@@ -25,6 +28,8 @@ def _facade():
 
 def context_engine_persistence(hook, persistence):
     """``{"persistence": persistence}`` for a context engine hook that accepts that keyword, else ``{}``."""
+    from agent.compaction.summary import accepts_keyword_argument
+
     return {"persistence": persistence} if accepts_keyword_argument(hook, "persistence") else {}
 
 
@@ -79,6 +84,8 @@ def _notify_context_engine_compression_complete(agent: Any, *, new_session_id: s
 
 def _queue_context_engine_compression_notification(agent: Any, *, new_session_id: str, old_session_id: str) -> None:
     """Stage exactly one existing hook call for an outer host transaction."""
+    from agent.context_engine.host import PENDING_CONTEXT_ENGINE_NOTIFICATION, DeferredEngineNotice
+
     if isinstance(getattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, None), DeferredEngineNotice):
         raise RuntimeError("a compression notification is already pending")
     setattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, DeferredEngineNotice(agent, lambda: _facade()._notify_context_engine_compression_complete(
@@ -87,6 +94,8 @@ def _queue_context_engine_compression_notification(agent: Any, *, new_session_id
 
 def finalize_context_engine_compression_notification(agent: Any, *, committed: bool) -> bool:
     """Emit or discard a deferred notification; repeated calls are no-ops."""
+    from agent.context_engine.host import PENDING_CONTEXT_ENGINE_NOTIFICATION, DeferredEngineNotice
+
     pending = getattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, None)
     setattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, None)
     return pending.settle(committed) if isinstance(pending, DeferredEngineNotice) else False

@@ -65,7 +65,7 @@ release.set();t.join()
 print(json.dumps({'interrupt':{'elapsed':round(elapsed,4),'result_type':type(r.result).__name__,'result':str(r.result)}}),flush=True)
 # Feed provider-shaped data to the production writer, not fabricated _last_turn_usage.
 # Price lookup is unrelated and potentially networked; only pricing is stubbed.
-tu.estimate_usage_cost=lambda *args,**kwargs: NS(amount_usd=None,status='unknown',source='offline')
+tu.estimate_usage_cost=lambda *args,**kwargs: NS(amount_usd=None,status='unknown',source='offline')  # ty: ignore[invalid-assignment]
 up.estimate_usage_cost=tu.estimate_usage_cost
 class Compressor:
     context_length=200000

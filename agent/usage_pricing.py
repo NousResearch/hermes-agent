@@ -673,8 +673,7 @@ def get_pricing_entry(
     model_name: str, provider: Optional[str] = None, base_url: Optional[str] = None,
     api_key: Optional[str] = None,
 ) -> Optional[PricingEntry]:
-    """The published price of the route. Callers that decide something from a price use this, so a user's
-    ``pricing_overrides`` rate (``estimate_usage_cost`` only) never changes what a request does."""
+    """The published price of the route, never a user's ``pricing_overrides`` rate."""
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
     if route.billing_mode == "subscription_included":
         return _INCLUDED_ENTRY
@@ -904,8 +903,10 @@ def _usage_charges(usage: CanonicalUsage, entry: PricingEntry) -> tuple[dict[str
 
 def estimate_usage_cost(
     model_name: str, usage: CanonicalUsage, *, provider: Optional[str] = None,
-    base_url: Optional[str] = None, api_key: Optional[str] = None,
+    base_url: Optional[str] = None, api_key: Optional[str] = None, use_declared: bool = True,
 ) -> CostResult:
+    """Cost of *usage*. A caller that decides something from the amount passes ``use_declared=False`` to get the
+    published price: a user's ``pricing_overrides`` rate is for reports."""
     from providers import get_provider_profile
     profile = get_provider_profile(provider or '')
     reported = profile.get_usage_cost(model_name, usage) if profile else None
@@ -922,7 +923,7 @@ def estimate_usage_cost(
         )
 
     from agent.pricing_overrides import declared_pricing_entry
-    if declared := declared_pricing_entry(route):  # final: no served-speed premium on top of the user's own rate
+    if use_declared and (declared := declared_pricing_entry(route)):  # final: no served-speed premium on top of the user's own rate
         return _priced(usage, declared, route)
     entry = get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key)
     if route.provider == "anthropic" and _served_fast(usage):

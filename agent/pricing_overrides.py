@@ -1,8 +1,7 @@
 """User-declared model prices: the opt-in ``pricing_overrides:`` list in config.yaml.
 
-For reports only. A declared rate must never change what a request does, so ``get_pricing_entry`` (cache
-warming, the expensive-model confirmation) does not consult this module and the empty-response retry guard
-ignores costs whose source is ``user_override``.
+For reports only. A declared rate must never change what a request does: code that decides something from a
+price reads ``get_pricing_entry`` or passes ``use_declared=False`` to ``estimate_usage_cost``.
 """
 
 from __future__ import annotations
@@ -68,8 +67,13 @@ def _provider_matches(declared: str, route: BillingRoute) -> bool:
 def declared_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
     """The first usable ``pricing_overrides`` entry for *route*, else None."""
     from hermes_cli.config import load_config_readonly
+    from hermes_cli.config_backend import ConfigBackendUnavailable
 
-    rows = load_config_readonly().get("pricing_overrides")
+    try:
+        rows = load_config_readonly().get("pricing_overrides")
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- pricing is optional (the outage is a SystemExit)
+        logger.debug("pricing_overrides unreadable; using published prices", exc_info=True)
+        return None
     for row in rows if isinstance(rows, list) else ():
         if not isinstance(row, dict):
             continue

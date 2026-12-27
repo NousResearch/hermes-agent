@@ -890,18 +890,21 @@ class PromptCacheWarmer:
             priced = with_write_tier(canonical, request_write_tier(
                 run.api_kwargs, canonical, provider=b["provider"], base_url=b["base_url"], api_mode=b["api_mode"],
                 model=b["model"]))
-            cost = estimate_usage_cost(
-                b["model"], priced, provider=b["provider"], base_url=b["base_url"], api_key=b["api_key"],
-            )
+            route = dict(provider=b["provider"], base_url=b["base_url"], api_key=b["api_key"])
+            cost = estimate_usage_cost(b["model"], priced, **route)
             amount = float(cost.amount_usd) if cost.amount_usd is not None else None
-            if amount is not None:
+            # Totals and stored usage take the user's declared rate; the budget and stops take the published one.
+            published = (estimate_usage_cost(b["model"], priced, **route, use_declared=False)
+                         if cost.source == "user_override" else cost).amount_usd
+            if published is not None:
+                billed = float(published)
                 with self._lock:
                     if run.inflight_tool:
-                        run.tool_spent_usd += amount - reserved
+                        run.tool_spent_usd += billed - reserved
                     else:
-                        run.budget.spent_usd += amount - reserved
-                    run.budget.last_warm_usd = amount
-                    run.last_billed_usd = amount
+                        run.budget.spent_usd += billed - reserved
+                    run.budget.last_warm_usd = billed
+                    run.last_billed_usd = billed
             # Compression keeps the running counters (a refresh still adds to them); only
             # ``reset_session_state`` zeroes them, and it advances the reset epoch with them under
             # this same lock, so a reset never lands between the epoch check and the add.
@@ -937,7 +940,7 @@ class PromptCacheWarmer:
         if canonical.cache_read_tokens <= 0 or canonical.cache_write_tokens > canonical.cache_read_tokens:
             return (f"cache refresh missed (read={canonical.cache_read_tokens}, "
                     f"write={canonical.cache_write_tokens}, cost={f'${amount:.4f}' if amount is not None else '?'})")
-        if amount is None:
+        if published is None:
             return "cache refresh cost unavailable"
         return None
 
@@ -1027,7 +1030,7 @@ class PromptCacheWarmer:
                 if self._marked else
                 CanonicalUsage(input_tokens=uncached_tokens + cached_tokens, output_tokens=cap))
         try:
-            return all(estimate_usage_cost(agent.model, usage, **route).amount_usd is not None
+            return all(estimate_usage_cost(agent.model, usage, **route, use_declared=False).amount_usd is not None
                        for usage in (refresh, miss))
         except Exception:  # health: allow BLE001 -- unpriced means never warm; logged
             logger.debug("prompt cache warm cost estimate unavailable", exc_info=True)

@@ -10,7 +10,7 @@ class TestApprovalKeyIndependence:
     def test_ssh_config_approval_does_not_authorize_shell_rc(self, tmp_path, monkeypatch):
         from agent.file_safety import is_write_approval_required
         import approval.gate as _approval
-        import tools.file_tools as ft
+        from tools.builtin.files import guards as ft
 
         fake_home = tmp_path / "home"
         fake_home.mkdir()
@@ -49,7 +49,7 @@ class TestApprovalKeyIndependence:
 
     def test_shell_rc_approval_does_not_authorize_ssh_config(self, tmp_path, monkeypatch):
         import approval.gate as _approval
-        import tools.file_tools as ft
+        from tools.builtin.files import guards as ft
 
         fake_home = tmp_path / "home"
         fake_home.mkdir()
@@ -82,7 +82,7 @@ class TestApprovalKeyIndependence:
 
     def test_mixed_batch_requires_both_keys(self, tmp_path, monkeypatch):
         import approval.gate as _approval
-        import tools.file_tools as ft
+        from tools.builtin.files import guards as ft
 
         fake_home = tmp_path / "home"
         fake_home.mkdir()
@@ -116,7 +116,7 @@ class TestApprovalKeyIndependence:
 
     def test_mixed_batch_passes_when_both_keys_approved(self, tmp_path, monkeypatch):
         import approval.gate as _approval
-        import tools.file_tools as ft
+        from tools.builtin.files import guards as ft
 
         fake_home = tmp_path / "home"
         fake_home.mkdir()
@@ -145,7 +145,7 @@ class TestApprovalKeyIndependence:
     def test_profile_switch_keeps_real_and_current_home_rc_keys(self, tmp_path, monkeypatch):
         from agent.file_safety import is_shell_rc_path, is_write_approval_required
         from hermes_constants import set_hermes_home_override, reset_hermes_home_override
-        from tools.file_tools import write_file_tool
+        from tools.builtin.files.tool import write_file_tool
         import json
 
         real_home = tmp_path / "real-home"

@@ -116,7 +116,7 @@ afterEach(() => {
 const withQuery = (ui: ReactNode) => <QueryClientProvider client={client}>{ui}</QueryClientProvider>
 
 const mountedDone = () => screen.queryAllByText(/^done card \d{4}$/)
-const scrollerOf = (name: string) => document.querySelector<HTMLElement>(`[data-kanban-scroller="${name}"]`)!
+const scrollerOf = (name: string) => window.document.querySelector<HTMLElement>(`[data-kanban-scroller="${name}"]`)!
 
 const scrollTo = async (scroller: HTMLElement, top: number) => {
   Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: top, writable: true })
@@ -238,6 +238,24 @@ describe('the virtual column keeps the board interactions', () => {
     expect(screen.getByText('1 selected')).toBeTruthy()
   })
 
+  it('a card being dragged stays mounted when the column scrolls under it', async () => {
+    await mountBoard()
+
+    const cardEl = screen.getByText(doneTitle(1)).closest<HTMLElement>('[draggable]')!
+
+    fireEvent.dragStart(cardEl, { dataTransfer: { setData: vi.fn(), setDragImage: vi.fn() } })
+
+    const scroller = scrollerOf('done')
+
+    await scrollTo(scroller, sizerHeight(scroller) - VIEWPORT_PX)
+    await waitFor(() => expect(screen.queryByText(doneTitle(0))).toBeNull())
+    expect(cardEl.isConnected).toBe(true)
+
+    fireEvent.dragEnd(cardEl)
+    await scrollTo(scroller, scroller.scrollTop - ROW_PX)
+    await waitFor(() => expect(screen.queryByText(doneTitle(1))).toBeNull())
+  })
+
   it('a client-side filter narrows the column and the window follows', async () => {
     await mountBoard()
 
@@ -275,6 +293,27 @@ describe('a board change while the user is reading history', () => {
     // The new row sits above the reader, so the scroll offset moved with it.
     await waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(top))
     expect(rowStart(doneTitle(500)) - scroller.scrollTop).toBeCloseTo(before, 5)
+  })
+
+  it('shows a card that lands first to a reader who scrolled back to the top', async () => {
+    await mountBoard()
+
+    const scroller = scrollerOf('done')
+
+    await scrollToCard(scroller, 100)
+    await scrollTo(scroller, 0)
+
+    await act(async () => {
+      client.setQueryData(boardKey('local', '', false), {
+        ...currentBoard,
+        columns: currentBoard.columns.map(col =>
+          col.name === 'done' ? { ...col, tasks: [card('t_done_new', 'done', 'done card just now'), ...col.tasks] } : col
+        )
+      })
+    })
+
+    expect(await screen.findByText('done card just now')).toBeTruthy()
+    expect(scroller.scrollTop).toBe(0)
   })
 
   it('does not move the reader when nothing above them changed', async () => {

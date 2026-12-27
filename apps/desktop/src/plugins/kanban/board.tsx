@@ -67,6 +67,7 @@ import {
   $collapsedLanes,
   $introDismissed,
   $lanesByProfile,
+  BOARD_EDIT_KEY,
   boardKey,
   boardKeyPrefix,
   boardsKey,
@@ -287,6 +288,7 @@ function Card({
             selected && 'border-(--dt-composer-ring) bg-[color-mix(in_srgb,var(--dt-composer-ring)_7%,transparent)]',
             dragging && 'opacity-40'
           )}
+          data-dragging={dragging || undefined}
           data-kanban-card={task.id}
           draggable
           onClick={event => (event.metaKey || event.ctrlKey ? onToggleSelect(task.id) : onOpen(task.id))}
@@ -379,14 +381,17 @@ function VirtualCards({
   const { slots, totalSize } = useCardWindow(tasks, scroller)
 
   return (
-    <div className="relative w-full shrink-0" data-kanban-sizer="" style={{ height: `${totalSize}px` }}>
+    <div className="relative w-full shrink-0" data-kanban-sizer="" role="list" style={{ height: `${totalSize}px` }}>
       {slots.map(slot => (
         <div
+          aria-posinset={slot.index + 1}
+          aria-setsize={tasks.length}
           className="absolute top-0 left-0 w-full"
           data-index={slot.index}
           data-kanban-row=""
           key={slot.item.id}
           ref={slot.measure}
+          role="listitem"
           style={slot.style}
         >
           <Card
@@ -1295,6 +1300,7 @@ export function KanbanBoardPage() {
   const total = filtered?.columns.reduce((sum, col) => sum + col.tasks.length, 0) ?? 0
 
   const moveMut = useMutation({
+    mutationKey: BOARD_EDIT_KEY,
     mutationFn: ({ id, status }: { id: string; status: string }) => patchTask(id, { status }),
     onMutate: async ({ id, status }) => {
       await qc.cancelQueries({ queryKey: boardKey(scope, slug, archived) })
@@ -1320,6 +1326,7 @@ export function KanbanBoardPage() {
   })
 
   const deleteMut = useMutation({
+    mutationKey: BOARD_EDIT_KEY,
     mutationFn: (id: string) => deleteTask(id),
     onMutate: async id => {
       await qc.cancelQueries({ queryKey: boardKey(scope, slug, archived) })

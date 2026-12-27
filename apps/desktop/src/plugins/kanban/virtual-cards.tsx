@@ -12,7 +12,8 @@
  * Two behaviours keep a virtual list from feeling worse than a long one:
  *  - the card the reader is looking at holds its place when cards land above it (a completion lands at
  *    the top of done and, without this, pushes what they were reading down a row), and
- *  - the row that holds focus stays mounted, so scrolling never drops the keyboard's place.
+ *  - a row in use (focused, being dragged, its menu open) stays mounted, so scrolling or a board change
+ *    never drops the keyboard's place or the drag.
  *
  * This module is the window only: the caller renders each slot's own card, so it never imports the
  * board's card component (no cycle with board.tsx).
@@ -33,6 +34,9 @@ const OVERSCAN_ROWS = 8
 /** Below this a column keeps the plain list: a virtualizer over twelve cards buys nothing and costs a
  *  resize observer, a sizer element and an absolutely placed row per card. */
 export const VIRTUALIZE_AT = 40
+
+/** A card the user is holding: focus inside it, a drag that started on it, or its open context menu. */
+const HELD_CARD = '[data-kanban-card]:is([data-dragging], [data-state="open"], :focus, :focus-within)'
 
 /** One mounted row: where it goes, and what to attach its measurement to. */
 export interface VirtualSlot {
@@ -59,6 +63,8 @@ export function useCardWindow<T extends { id: string }>(
   items: T[],
   scroller: HTMLElement | null
 ): { slots: VirtualSlot[]; totalSize: number } {
+  const indexOf = useMemo(() => new Map(items.map((entry, index) => [entry.id, index])), [items])
+
   const virtualizer = useVirtualizer({
     count: items.length,
     estimateSize: () => CARD_ROW_ESTIMATE_PX,
@@ -70,8 +76,8 @@ export function useCardWindow<T extends { id: string }>(
     // The browser's own offsetHeight: unlike a bounding rect it ignores the row's translateY.
     measureElement: element => (element as HTMLElement | null)?.offsetHeight ?? 0,
     overscan: OVERSCAN_ROWS,
-    // The window, plus the row that holds focus: a scrolled-away focused row must not unmount, or focus
-    // drops to the body and the keyboard user loses their place.
+    // The window, plus the rows in use: unmounting one would drop focus to the body, or end the drag's
+    // own events while the pointer is still down.
     rangeExtractor: range => {
       const indexes = new Set<number>()
 
@@ -81,10 +87,12 @@ export function useCardWindow<T extends { id: string }>(
         }
       }
 
-      const focused = document.activeElement?.closest<HTMLElement>('[data-kanban-row]')?.dataset.index
+      for (const held of scroller?.querySelectorAll<HTMLElement>(HELD_CARD) ?? []) {
+        const index = indexOf.get(held.dataset.kanbanCard ?? '')
 
-      if (focused !== undefined && Number(focused) < items.length) {
-        indexes.add(Number(focused))
+        if (index !== undefined) {
+          indexes.add(index)
+        }
       }
 
       return [...indexes].sort((a, b) => a - b)
@@ -109,21 +117,21 @@ export function useCardWindow<T extends { id: string }>(
   // ---- keep the reader's place when rows land above them --------------------
 
   // The anchor: the first row in view and its offset from the top of the viewport. Re-read on every
-  // scroll, so it is always the card the reader is actually looking at.
+  // scroll, so it is always the card the reader is actually looking at. None at the very top: there a
+  // card that lands first belongs on screen, as in a plain list.
   const anchor = useRef<null | { id: string; offset: number }>(null)
-  // What the virtualizer last put in view, refreshed every render (scroll updates it, and a re-render
-  // always follows a scroll-driven change).
-  const inView = useRef<Array<{ index: number; start: number }>>([])
+  // The rows last mounted, refreshed every render (scroll updates them, and a re-render always follows a
+  // scroll-driven change).
+  const mounted = useRef<Array<{ end: number; index: number; start: number }>>([])
 
-  inView.current = virtualizer.getVirtualItems()
+  mounted.current = virtualizer.getVirtualItems()
 
   const capture = useCallback(() => {
-    const first = inView.current[0]
-    const id = first === undefined ? undefined : items[first.index]?.id
+    const top = scroller?.scrollTop ?? 0
+    const first = top > 0 ? mounted.current.find(row => row.end > top) : undefined
+    const id = first && items[first.index]?.id
 
-    if (first && id !== undefined && scroller) {
-      anchor.current = { id, offset: first.start - scroller.scrollTop }
-    }
+    anchor.current = first && id !== undefined ? { id, offset: first.start - top } : null
   }, [items, scroller])
 
   useEffect(() => {
@@ -136,7 +144,6 @@ export function useCardWindow<T extends { id: string }>(
     return () => scroller.removeEventListener('scroll', capture)
   }, [capture, scroller])
 
-  const indexOf = useMemo(() => new Map(items.map((entry, index) => [entry.id, index])), [items])
   const starts = virtualizer.measurementsCache
   const measuredFor = useRef<null | unknown>(null)
 

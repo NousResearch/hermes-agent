@@ -676,7 +676,7 @@ def _run_job_windows(
         return job, proc.returncode, (stdout + stderr).strip(), time.monotonic() - t0
     except BaseException as exc:
         if proc is not None:
-            _winapi.CloseHandle(job_handle)
+            _winapi.CloseHandle(job_handle)  # ty: ignore[missing-attribute]
             job_handle = 0
             try:
                 proc.kill()
@@ -688,7 +688,7 @@ def _run_job_windows(
         raise
     finally:
         if job_handle:
-            _winapi.CloseHandle(job_handle)
+            _winapi.CloseHandle(job_handle)  # ty: ignore[missing-attribute]
 
 
 def _run_job(

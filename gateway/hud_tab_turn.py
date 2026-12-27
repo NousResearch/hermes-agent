@@ -94,7 +94,8 @@ def _answer(agent: Any, command: Any, target: dict[str, Any], text: str, history
     from agent.conversation_loop import _ra
     from agent.message_metadata import begin_turn_token
     from agent.turn_context import _bind_interrupt_scope
-    from agent.turn_facade_lease import LEASE_TTL_SECONDS
+    from agent.turn_facade import _close_turn
+    from agent.turn_facade_lease import LEASE_TTL_SECONDS, DurableTurnLease, _committed_lease_expiry
     from agent.turn_finalizer import _settle_leftover_steer
     from process_identity import holder_namespace_token
     from tools.computer_use.tab_switch import TabSwitch
@@ -102,22 +103,27 @@ def _answer(agent: Any, command: Any, target: dict[str, Any], text: str, history
     if store is None:
         return None
     holder = f'pid={os.getpid()}{holder_namespace_token()}:turn=hud-tab-{uuid.uuid4().hex[:8]}:platform={agent.platform}'
-    session_id = agent.session_id
+    session_id, asked_at = agent.session_id, time.time()
     if not store.coordination.try_acquire_turn_lease(session_id=session_id, holder=holder, ttl_seconds=LEASE_TTL_SECONDS):
         return None  # another process is mid-turn here: the ordinary turn waits for it
-    agent._touch_activity("browser tab switch")
+    # From here the ordinary turn's lease: renewed while the approval card waits, and lost ownership ends the turn.
+    lease = DurableTurnLease(agent, getattr(agent, '_session_db', None), session_id, holder, persistence=store,
+                             expires_at=_committed_lease_expiry(store, session_id, holder, asked_at))
     agent._active_session_turn_lease_holder, agent._active_session_turn_lease_ttl_seconds = holder, LEASE_TTL_SECONDS
     try:
+        lease.build_threads()
+        lease.start()
+        agent._touch_activity("browser tab switch")
         _bind_interrupt_scope(agent, _ra)  # Stop also ends a wait on the approval card
         # Hooks and guardrails see a turn of its own, not the previous one's id and counters.
         agent._current_turn_id, agent._current_api_request_id = f'{session_id}:hud-tab:{uuid.uuid4().hex[:8]}', ''
         agent._tool_guardrails.reset_for_turn()
         reply = TabSwitch(command, target, session_id, kwargs.get('task_id'),
-                          halted=lambda: bool(agent._interrupt_requested or agent._pending_steer),
+                          halted=lambda: bool(agent._interrupt_requested or agent._pending_steer or not lease.is_owned()),
                           call=partial(_computer_use_call, agent, kwargs.get('task_id'))).run()
         if reply is None:
             return None
-        interrupted = bool(agent._interrupt_requested)
+        interrupted = bool(agent._interrupt_requested or not lease.is_owned())
         messages = [*history, _user_row(text, kwargs), {'role': 'assistant', 'content': reply}]
         # This turn's own values: the last agent turn left its time and message id here, and they win over the row's.
         begin_turn_token(agent)
@@ -132,8 +138,7 @@ def _answer(agent: Any, command: Any, target: dict[str, Any], text: str, history
         _settle_leftover_steer(agent, result)
         return result
     finally:
-        agent._active_session_turn_lease_holder = agent._active_session_turn_lease_ttl_seconds = None
-        store.coordination.release_turn_lease(session_id=session_id, holder=holder)
+        _close_turn(agent, lease, admitted=True)
 
 
 def _user_row(text: str, kwargs: dict[str, Any]) -> dict[str, Any]:

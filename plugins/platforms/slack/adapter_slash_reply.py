@@ -34,7 +34,10 @@ def attach_reply_owner(command: dict[str, Any], user_id: str, channel_id: str, t
 
 def later_reply_owner(event: Any, spent_posts: int) -> Optional[dict[str, Any]]:
     """The raw message of a private invocation that an earlier process received: its response_url is gone, so
-    every reply takes chat.postEphemeral to the person who asked. None when the row does not name them."""
+    every reply takes chat.postEphemeral to the person who asked. None when the row does not name them.
+
+    A result of work the invocation started (``event.internal``) can come hours later, and an ephemeral message
+    is not kept for someone who is away: it is ``late`` and takes the person's direct message."""
     source = event.source
     if str(source.chat_id).startswith("D"):
         return {REPLY_OWNER_KEY: None}  # a DM is private on any lane
@@ -42,8 +45,20 @@ def later_reply_owner(event: Any, spent_posts: int) -> Optional[dict[str, Any]]:
         return None
     command: dict[str, Any] = {"response_url": ""}
     attach_reply_owner(command, source.user_id, source.chat_id, source.scope_id or "")
-    command[REPLY_OWNER_KEY]["posts"] = spent_posts
+    command[REPLY_OWNER_KEY].update(posts=spent_posts, late=event.internal)
     return command
+
+
+def answered_privately(text: str) -> bool:
+    """A slash command is answered to its sender only; other text after ``/hermes`` is a question for the channel."""
+    return text.startswith("/")
+
+
+def queued_text_is_private(text: str) -> bool:
+    """``answered_privately`` for a row an earlier version queued. A command that Hermes turned into a prompt
+    (/plan, /learn, a skill) starts with "[". /queue, /steer and /retry left the bare text, exactly as
+    ``/hermes <question>`` did: such a row reads as the question, as it did in that version."""
+    return answered_privately(text) or text.startswith("[")
 
 
 def private_channel_asker(chat_id: str) -> Optional[dict[str, Any]]:

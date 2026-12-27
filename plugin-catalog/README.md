@@ -264,17 +264,19 @@ the plugin integrates into Hermes, and that company is well known or reputable.
 `verified`; a contributor PR that sets either is changed to `community` in
 review. The required `Plugin catalog trusted-tier approval` check
 (`.github/workflows/plugin-catalog-trusted-tier.yml`) blocks any PR that adds an
-entry at `official` or `verified`, moves an entry onto one of them, changes the
-`name`, `repo` or `subdir` of such an entry (also while moving it to `community`),
+entry at `official` or `verified`, moves an entry onto, off or between them,
+deletes such an entry, renames its file, changes its `name`, `repo` or `subdir`,
 sets or changes `default` (`true` or a version spec), changes `platforms`,
 `requires_hermes` or `category` on an entry with `default` on, takes a plugin off
 `removed.yaml`, touches a catalog YAML file whose path is not all lower case, or
 leaves an entry carrying `reviewed_scan_findings` with any change beyond its
 display-only keys (`description`, `title`, `category`, `docs_url`, `image`,
 `screenshots`, `readme`, `known_issues`), until @teknium1 or
-@unsupportedpastels approves it. Pin bumps of an entry already at its tier, dropping a `default`, a move to `community` that
-keeps the source and adding a `removed.yaml` row are not gated. An entry or a
-`removed.yaml` the check cannot read is.
+@unsupportedpastels approves it. Installs follow an entry by its name, so giving up
+a trusted name is reviewed like granting one. Pin bumps of an entry already at its
+tier, dropping a `default`, deleting, renaming or otherwise editing a `community`
+entry and adding a `removed.yaml` row are not gated. An entry or a `removed.yaml` the check
+cannot read is.
 
 `default: true` ships an entry to every Hermes home at its pinned commit and
 enables it automatically:
@@ -362,7 +364,8 @@ the change and time to update before anything is delisted.
 
 Entries whose repository was deleted, or whose pinned commit no longer exists (force-pushed
 away), are delisted automatically: `.github/workflows/catalog-dead-repos.yml` checks every entry
-each week and opens one PR deleting the dead ones, for a maintainer to review.
+each week and opens one PR deleting the dead ones, for a maintainer to review. When one of them is
+`official` or `verified`, that PR needs the named approval described under `tier` above.
 
 ## Names
 

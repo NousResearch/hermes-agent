@@ -1557,6 +1557,14 @@ The calling client or messaging platform, empty outside a session.
 SessionService.surface: str
 ```
 
+### SessionService.terminal_is_local [#session-service-terminal-is-local]
+
+Whether the calling context's effective terminal backend runs on the Hermes host: `True` local, `False` remote/sandboxed, `None` no reliable terminal policy. Context only, never permission to execute anything.
+
+```python
+SessionService.terminal_is_local: bool | None
+```
+
 ### SessionService.cron [#session-service-cron]
 
 The scheduled job run executing this call in this profile, else `None`.

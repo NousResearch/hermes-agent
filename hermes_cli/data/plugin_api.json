@@ -272,6 +272,12 @@
       ]
     },
     {
+      "source": "user-guide/features/plugins.md § Plugin code inside the gateway: is the session's terminal local",
+      "entries": [
+        "hermes_cli.plugin_session:session_terminal_is_local"
+      ]
+    },
+    {
       "source": "plugins/index.md § Check file paths and read YAML with Hermes's own helpers",
       "entries": [
         "agent.file_safety:get_read_block_error",

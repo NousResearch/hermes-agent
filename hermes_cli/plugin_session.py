@@ -211,6 +211,34 @@ def session_cwd() -> str:
     return scoped_session_cwd() or (policy.cwd if policy is not None else "") or scope_terminal_cwd().strip()
 
 
+def session_terminal_is_local() -> bool | None:
+    """Whether the calling context's effective terminal backend runs on the Hermes host:
+    ``True`` for the local backend, ``False`` for a remote/sandbox backend or a hosted scope,
+    ``None`` under a terminal policy refusal scope (no reliable policy could be resolved).
+
+    Follows the profile's per-turn terminal scope, frozen session policies and the turn's registered
+    task overrides — the same resolution the terminal tool uses — never the gateway process's cwd or
+    a bare ``os.environ`` read. In ingress hooks (``pre_gateway_dispatch``), which run before a
+    session, it describes the profile's terminal backend. This is context only, not permission to
+    run anything locally: a ``True`` result neither makes :func:`session_cwd` a safe path to use nor
+    bypasses approval. A plugin that runs an operator-configured command from a cwd should require
+    this to be explicitly ``True`` so an SSH/Docker cwd that happens to exist on the host does not
+    select the wrong checkout."""
+    from terminal_backends.hosted_scope import hosted_scope
+    if hosted_scope() is not None:
+        return False
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable
+    try:
+        from terminal_backends.backends import task_env_type
+        from terminal_backends.terminal_scope import bound_terminal_task
+        from tools.terminal_tool import _get_env_config, resolve_task_overrides
+
+        backend = task_env_type(_get_env_config(), resolve_task_overrides(bound_terminal_task()))
+    except TerminalPolicyUnavailable:
+        return None
+    return str(backend or "").strip().lower() in ("local", "")
+
+
 def context_surface(manager) -> str:
     """``session_surface()`` for a plugin context: the classic CLI process itself is ``cli``."""
     return "cli" if manager._cli_ref is not None else session_surface()

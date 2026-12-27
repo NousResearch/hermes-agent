@@ -1088,6 +1088,7 @@ class _CallFacts(Protocol):
     def webhook_delivery_platforms(self) -> tuple[str, ...] | None: ...
     def in_delegated_child(self, include_subprocesses: bool) -> bool: ...
     def kanban_task_id(self) -> str | None: ...
+    def terminal_is_local(self) -> bool | None: ...
 
 
 class _NoFacts:
@@ -1118,6 +1119,9 @@ class _NoFacts:
         return False
 
     def kanban_task_id(self) -> str | None:
+        return None
+
+    def terminal_is_local(self) -> bool | None:
         return None
 
 
@@ -1287,6 +1291,11 @@ class SessionService:
     def surface(self) -> str:
         """The calling client or messaging platform, empty outside a session."""
         return self._surface()
+
+    @property
+    def terminal_is_local(self) -> bool | None:
+        """Whether the calling context's effective terminal backend runs on the Hermes host: `True` local, `False` remote/sandboxed, `None` no reliable terminal policy. Context only, never permission to execute anything."""
+        return self._facts.terminal_is_local()
 
     @property
     def cron(self) -> "CronExecution | None":

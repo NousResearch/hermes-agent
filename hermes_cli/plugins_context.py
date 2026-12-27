@@ -705,6 +705,15 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         from hermes_cli.plugin_session import context_cwd
         return context_cwd(self._manager)
 
+    def session_terminal_is_local(self) -> bool | None:
+        """Whether the calling context's effective terminal backend is the local host
+        (``plugin_session.session_terminal_is_local``): ``True`` local, ``False`` remote/sandboxed,
+        ``None`` no reliable context. Context only, never execution permission. Works in turn hooks
+        such as ``transform_llm_output`` under ``plugins.isolation: host`` too, where it calls back
+        into the gateway in the calling hook's context."""
+        from hermes_cli.plugin_session import session_terminal_is_local
+        return session_terminal_is_local()
+
     def session_surface(self) -> str:
         """The calling session's client (``cli``/``tui``/``desktop``/``acp``) or messaging platform."""
         from hermes_cli.plugin_session import context_surface

@@ -429,7 +429,7 @@ A local conversation with a transcript of posts, edits and injected turns.
 `from hermes_sdk.testing import FakeSession`
 
 ```python
-FakeSession(session_id: str = '', *, cwd: str | Path = '', surface: str = 'test', key: str = '', origin: SessionOrigin | None = None, source: str = '', platform: str = '', fork_origin: str = '', turn_origin: str | None = None, turn_client: ClientInfo | None = None, viewers: Sequence[ClientPresence] = (), webhook_delivery_platforms: Sequence[str] | None = None, delegated_child: bool = False, kanban_task_id: str | None = None)
+FakeSession(session_id: str = '', *, cwd: str | Path = '', surface: str = 'test', key: str = '', origin: SessionOrigin | None = None, source: str = '', platform: str = '', fork_origin: str = '', turn_origin: str | None = None, turn_client: ClientInfo | None = None, viewers: Sequence[ClientPresence] = (), webhook_delivery_platforms: Sequence[str] | None = None, delegated_child: bool = False, kanban_task_id: str | None = None, terminal_is_local: bool | None = None)
 ```
 
 See [`SessionOrigin`](./services.md#session-origin), [`ClientInfo`](./services.md#client-info), [`ClientPresence`](./services.md#client-presence).

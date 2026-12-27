@@ -297,6 +297,9 @@ class _FakeFacts:
     def kanban_task_id(self) -> str | None:
         return self._read().kanban_task_id
 
+    def terminal_is_local(self) -> bool | None:
+        return self._read().terminal_is_local
+
 
 class FakeSession(_Guarded):
     """A local conversation with a transcript of posts, edits and injected turns."""
@@ -318,6 +321,7 @@ class FakeSession(_Guarded):
         webhook_delivery_platforms: Sequence[str] | None = None,
         delegated_child: bool = False,
         kanban_task_id: str | None = None,
+        terminal_is_local: bool | None = None,
     ) -> None:
         super().__init__()
         self.session_id = session_id
@@ -334,6 +338,7 @@ class FakeSession(_Guarded):
         self.webhook_delivery_platforms = webhook_delivery_platforms
         self.delegated_child = delegated_child
         self.kanban_task_id = kanban_task_id
+        self.terminal_is_local = terminal_is_local
         self.posts: dict[str, str] = {}
         """Posted messages by ID, with edits applied."""
         self.injected: list[str] = []

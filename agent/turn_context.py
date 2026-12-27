@@ -1238,7 +1238,7 @@ def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> st
     the search with ``""``. A multimodal turn's injected context sits in its parts, so its ask is read from
     the ``TYPED_ASK`` stamp; an older row without one has only the memory fence stripped."""
     from agent.context_compressor import user_originated_turn_view
-    from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding, without_merged_todo_snapshot
+    from agent.compaction._scaffolding import is_user_role_scaffolding, without_merged_todo_snapshot
     from agent.prompt_builder import STEER_MARKER_OPEN
     from gateway.message_timestamps import strip_leading_message_timestamps
 

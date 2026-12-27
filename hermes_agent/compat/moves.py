@@ -124,7 +124,7 @@ MOVES: dict[str, str] = {
     "agent.context_compressor_handoff_drive": "agent.compaction.assembly",
     "agent.relay_compaction": "agent.compaction.compaction_events",
     "agent.agent_init_compression_notice": "agent.compaction.agent_init_compression_notice",
-    "agent.conversation_compression_feasibility": "agent.compaction.conversation_compression_feasibility",
+    "agent.conversation_compression_feasibility": "agent.compaction._feasibility",
     "agent.compression_lock_attestation": "agent.compaction.compression_lock_attestation",
     "agent.compression_marker": "agent.compaction.stubs",
     "agent.native_compaction": "agent.compaction.native_compaction",
@@ -133,7 +133,7 @@ MOVES: dict[str, str] = {
     # Same move; processes that outlived an update import these lazily.
     "agent.compaction_events": "agent.compaction.compaction_events",
     "agent.conversation_compression_archive": "agent.compaction.conversation_compression_archive",
-    "agent.conversation_compression_scaffolding": "agent.compaction.conversation_compression_scaffolding",
+    "agent.conversation_compression_scaffolding": "agent.compaction._scaffolding",
     "agent.conversation_compression_store": "agent.compaction.conversation_compression_store",
     "agent.conversation_compression_watermark": "agent.compaction.conversation_compression_watermark",
     "agent.manual_compression_feedback": "agent.compaction.manual_compression_feedback",
@@ -151,6 +151,13 @@ MOVES: dict[str, str] = {
     # Collapsed into agent.compaction.attempt; a canary process that outlived an update imports them lazily.
     "agent.compaction.context_compressor_durable": "agent.compaction.attempt",
     "agent.compaction.context_compressor_refill": "agent.compaction.attempt",
+    # Folded behind agent.compaction.policy / session / attempt / assembly (which re-export them), into new
+    # modules: a process updated in place may already hold the pre-update owners, so callers import these.
+    # A canary imports the feasibility and scaffolding paths lazily (agent/route_binding.py, agent/turn_context.py).
+    "agent.compaction.conversation_compression_context_engine": "agent.compaction._engine_bindings",
+    "agent.compaction.conversation_compression_feasibility": "agent.compaction._feasibility",
+    "agent.compaction.conversation_compression_scaffolding": "agent.compaction._scaffolding",
+    "agent.compaction.in_place_config": "agent.compaction._in_place",
     "agent.context_compressor_summary": "agent.compaction.summary",
     "agent.context_compressor_tail": "agent.compaction.attempt",
     "agent.context_compressor_window": "agent.compaction.attempt",

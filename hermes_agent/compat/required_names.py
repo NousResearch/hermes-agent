@@ -65,6 +65,8 @@ REQUIRED_NAMES: dict[str, str] = {
     "agent.conversation_compression_image_shrink": "module",  # v0.21.6..v1.1.0: agent/turn_request_assembly.py:139@v1.1.0
     "agent.compaction.conversation_compression_image_shrink": "module",  # canary.20261226T064437Z-v1.1.1: agent/turn_request_assembly.py:139@canary.20261226T064437Z-v1.1.1
     "agent.compaction.context_compressor_handoff_drive": "module",  # canary.20261226T064437Z-v1.1.1: agent/conversation_loop.py:194@canary.20261226T064437Z-v1.1.1
+    "agent.compaction.conversation_compression_feasibility": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261226T205946Z-v1.1.1: agent/route_binding.py:210@canary.20261226T205946Z-v1.1.1 (also agent/agent_runtime_helpers.py:1843, agent/chat_completion_helpers.py:1948)
+    "agent.compaction.conversation_compression_scaffolding": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261226T205946Z-v1.1.1: agent/turn_context.py:1241@canary.20261226T205946Z-v1.1.1 (also agent/compaction/conversation_compression_reply_anchor.py:329)
     "agent.compaction.replay_cleanup": "module",  # main 6a312e46653..589490d613b: agent/turn_context.py:1861@589490d613b
     # Regrouped into agent.compaction.turn: canary sessions that outlive an update import these lazily
     # from compaction and turn code they had already loaded.

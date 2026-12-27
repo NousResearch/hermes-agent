@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from agent.compaction.conversation_compression_scaffolding import _SYNTHETIC_USER_FLAGS, _message_text
+from agent.compaction._scaffolding import _SYNTHETIC_USER_FLAGS, _message_text
 from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message
 
 def conversation_history_after_compression(

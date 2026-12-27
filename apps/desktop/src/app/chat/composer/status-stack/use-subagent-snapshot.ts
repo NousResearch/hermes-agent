@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { $liveWorkRoster, latestRosterKindAt } from '@/store/live-work-roster'
+import { $onBattery, batteryPollInterval } from '@/store/power'
 import { $gatewayState, $sessions, lineageAliases } from '@/store/session'
 import { knownOwnerForSession, requestForOwnedSession } from '@/store/session-states'
 import {
@@ -12,18 +13,28 @@ import {
   type SubagentPayload
 } from '@/store/subagents'
 
+/** Safety-net poll while a subagent is running with no recent stream updates. */
+export const SUBAGENT_POLL_MS = 5_000
+/** Slower backstop while live `subagent.*` events are actively updating this session. */
+export const SUBAGENT_EVENT_BACKSTOP_MS = 30_000
+/** How long after the last live event the session is still considered actively streaming. */
+export const SUBAGENT_EVENT_FRESH_MS = 10_000
+
+const isWindowViewed = () => document.visibilityState === 'visible' && document.hasFocus()
+
 export const rejectUnownedSubagentRequest = async <T>(): Promise<T> => {
   throw new Error('Subagent owner unavailable')
 }
 
 /** Hydrate even an empty composer; live events remain authoritative over reads.
- *  `poll` keeps the 5s safety-net refresh — armed only while live subagents
- *  exist; one-shot hydrate, focus refresh, and `$liveWorkRoster` backstop
- *  cover idle panes without periodic RPCs. */
+ *  `poll` keeps the 5s safety-net refresh when a running subagent goes quiet,
+ *  and relaxes to a 30s backstop while live `subagent.*` events are flowing for
+ *  the session (paused while unfocused/hidden); one-shot hydrate, focus refresh,
+ *  and `$liveWorkRoster` backstop cover idle panes without periodic RPCs. */
 export function useSubagentSnapshot(sessionId: string | null, poll = true, storedSessionId: string | null = null) {
   const gatewayState = useStore($gatewayState)
   const paneVisible = usePaneVisible()
-  const stateRef = useRef({ failures: 0, gen: 0, pending: false })
+  const stateRef = useRef({ failures: 0, gen: 0, lastRefreshAt: -Infinity, pending: false, reconciling: false })
 
   const refresh = useCallback(async () => {
     if (!sessionId) {
@@ -38,6 +49,7 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
 
     const gen = state.gen
     state.pending = true
+    state.lastRefreshAt = Date.now()
     const before = $subagentsBySession.get()[sessionId]
     const owner = JSON.stringify(knownOwnerForSession(sessionId))
 
@@ -55,8 +67,14 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
           before === $subagentsBySession.get()[sessionId] &&
           Array.isArray(snapshot.subagents)
         ) {
-          reconcileSubagentSnapshot(sessionId, snapshot.subagents, snapshot.delegations ?? [])
-          recordDelegationOutcomes(sessionId, Array.isArray(snapshot.outcomes) ? snapshot.outcomes : [])
+          state.reconciling = true
+
+          try {
+            reconcileSubagentSnapshot(sessionId, snapshot.subagents, snapshot.delegations ?? [])
+            recordDelegationOutcomes(sessionId, Array.isArray(snapshot.outcomes) ? snapshot.outcomes : [])
+          } finally {
+            state.reconciling = false
+          }
         }
 
         state.failures = 0
@@ -91,11 +109,21 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
       void refresh()
     }
 
+    const retryOnVisible = () => {
+      if (document.visibilityState === 'visible') {
+        retry()
+      }
+    }
+
     window.addEventListener('focus', retry)
+    document.addEventListener('visibilitychange', retryOnVisible)
+    const stopPower = window.hermesDesktop?.onPowerResume?.(retry)
 
     return () => {
       state.gen += 1
       window.removeEventListener('focus', retry)
+      document.removeEventListener('visibilitychange', retryOnVisible)
+      stopPower?.()
     }
   }, [sessionId, gatewayState, paneVisible, refresh])
 
@@ -105,14 +133,71 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
     }
 
     if (poll) {
-      const timer = window.setInterval(() => {
-        if (document.visibilityState === 'visible') {
-          void refresh()
+      let lastObserved = $subagentsBySession.get()[sessionId]
+      let lastEventAt = -Infinity
+      const stopEvents = $subagentsBySession.listen(map => {
+        const next = map[sessionId]
+
+        if (next !== lastObserved) {
+          lastObserved = next
+
+          if (!stateRef.current.reconciling) {
+            lastEventAt = Date.now()
+          }
         }
-      }, 5000)
+      })
+
+      let timer: null | number = null
+
+      const stopTimer = () => {
+        if (timer !== null) {
+          window.clearInterval(timer)
+          timer = null
+        }
+      }
+
+      const startTimer = () => {
+        if (timer === null) {
+          timer = window.setInterval(() => {
+            if (!isWindowViewed()) {
+              return
+            }
+
+            const now = Date.now()
+            const eventsFresh = now - lastEventAt < SUBAGENT_EVENT_FRESH_MS
+            const cadenceMs = eventsFresh
+              ? batteryPollInterval(SUBAGENT_EVENT_BACKSTOP_MS, $onBattery.get())
+              : SUBAGENT_POLL_MS
+
+            if (now - stateRef.current.lastRefreshAt >= cadenceMs) {
+              void refresh()
+            }
+          }, SUBAGENT_POLL_MS)
+        }
+      }
+
+      const syncViewed = () => {
+        if (isWindowViewed()) {
+          startTimer()
+        } else {
+          stopTimer()
+        }
+      }
+
+      if (isWindowViewed()) {
+        startTimer()
+      }
+
+      window.addEventListener('focus', syncViewed)
+      window.addEventListener('blur', syncViewed)
+      document.addEventListener('visibilitychange', syncViewed)
 
       return () => {
-        window.clearInterval(timer)
+        stopEvents()
+        stopTimer()
+        window.removeEventListener('focus', syncViewed)
+        window.removeEventListener('blur', syncViewed)
+        document.removeEventListener('visibilitychange', syncViewed)
       }
     }
 

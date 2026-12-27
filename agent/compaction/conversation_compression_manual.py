@@ -101,9 +101,8 @@ def compress_now(
     ``_compress_context`` still does useful work there — codex_app_server native compaction, and the
     phase-1 tool-result prune / blank-echo drop that ``ContextCompressor.compress`` commits even when no
     summary window exists."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy, stamp_db_persisted_markers
+    from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
     from agent.conversation_compression import finalize_context_engine_compression_notification
-    from agent.compaction.conversation_compression_store import RetainedTail
     from agent.compaction.manual_compression_feedback import summarize_manual_compression
     from hermes_cli.partial_compress import (
         rejoin_compressed_head_and_tail, split_history_for_partial_compress, summarize_compress_preview)
@@ -127,7 +126,7 @@ def compress_now(
     # it must store the tail again itself. It gets copies because the insert writes row ids onto them. A copy
     # keeps its source's row id only while the source is unchanged since it was loaded (marker present): a
     # resume merge rewrote the row and dropped the marker, and its id no longer bounds what the row holds.
-    tail_rows = RetainedTail()
+    tail_rows: list[dict[str, Any]] = []
     for m in tail:
         row = _fresh_compaction_message_copy(m)
         if not m.get(_DB_PERSISTED_MARKER):
@@ -159,21 +158,10 @@ def compress_now(
         finalize_context_engine_compression_notification(agent, committed=False)
         return CompressResult("lock_skipped", before, before, before_tokens, before_tokens, request,
                               lock_holder=lock_signal if isinstance(lock_signal, str) else None)
-    # Stamped copies mean the commit (in place or rotated) stored the tail and already returned head + tail.
-    # A no-op or a rolled-back commit leaves them unstamped, and the tail is then only in the caller's dicts.
-    if tail_rows.adopted_parent is not None and agent.session_id == tail_rows.adopted_parent:
-        # A rotation that adopted the grown parent re-cut the tail from its stored rows (late appends included) and
-        # then published nothing: those rows, not the caller's, follow the head it handed back. Checked first: a
-        # resume merge in that tail is projected, not stored, so it carries no stamp either way. Every one of them
-        # is already in the parent, so stamp them: the next flush (a retry's pre-adoption flush included) must
-        # not write a merge a second time.
-        stamp_db_persisted_markers(tail_rows)
-        compressed = rejoin_compressed_head_and_tail(compressed, tail_rows)
-    elif tail and not all(row.get(_DB_PERSISTED_MARKER) is True for row in tail_rows):
+    # Stamped copies mean the commit stored the tail and already returned head + tail. A no-op or a
+    # rolled-back commit leaves them unstamped, and the tail is then only in the caller's dicts.
+    if tail and not all(row.get(_DB_PERSISTED_MARKER) is True for row in tail_rows):
         compressed = rejoin_compressed_head_and_tail(compressed, tail)
-    if tail_rows.adopted_parent is not None:
-        # Published or not, only the history handed back to the open chat gets the original attachments.
-        compressed = tail_rows.with_live_media(compressed)
     after_tokens = estimate_request_tokens(agent, compressed)
     # A gateway-backed agent compresses on its owner, whose compressor holds the abort/refusal/reason
     # flags: the owner's report is the result. Type-pinned (dict) for the MagicMock reason above.

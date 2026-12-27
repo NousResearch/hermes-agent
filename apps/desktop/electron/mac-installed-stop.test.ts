@@ -57,7 +57,7 @@ describe('stopInstalledMacApp', () => {
     expect(log).not.toHaveBeenCalled()
   })
 
-  it('stops the GUI and helpers, leaving the detached gateway out of the SIGTERM rescan and the wait', async () => {
+  it('stops the GUI and helpers, leaving the detached gateway out of the rescan and the wait', async () => {
     const withGui = [`  1476 ${MAIN}`, `  1480 ${HELPER}`, `  1357 ${GATEWAY_PYTHON}`].join('\n')
     answerExec([withGui, withGui, `  1357 ${GATEWAY_PYTHON}\n`], true)
     const log = vi.fn()
@@ -65,8 +65,8 @@ describe('stopInstalledMacApp', () => {
     await expect(stopInstalledMacApp(BUNDLE, 'Hermes Agent', log)).resolves.toEqual({ stopped: true })
 
     expect(kill.mock.calls).toEqual([
-      [1476, 'SIGTERM'],
-      [1480, 'SIGTERM']
+      [1476, 'SIGINT'],
+      [1480, 'SIGINT']
     ])
   })
 })

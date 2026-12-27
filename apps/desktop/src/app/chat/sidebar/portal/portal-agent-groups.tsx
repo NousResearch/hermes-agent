@@ -22,7 +22,7 @@ import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Loader2, Plus } from '@/lib/icons'
 import { qualifiedAgentLabel } from '@/lib/machine-label'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $botMeta, $lastRoster, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
 import { isBotPinned } from '@/plugins/hermes-bots/hidden-bots'
@@ -140,8 +140,8 @@ function AgentNewChatButton({ agent, ...props }: ComponentProps<typeof Button> &
 
 interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onNewSessionSplit' | 'onToggle' | 'onOpenAgent' | 'pending'> {
   agent: SimplifiedAgent
-  /** The agent key the focused chat belongs to: each card asks it for itself, so a click
-   *  re-renders the card it leaves and the card it lands on, not the whole list. */
+  /** The agent key the focused chat belongs to, read from the open tiles: each card asks it for
+   *  itself, so a click re-renders the card it leaves and the card it lands on, not the whole list. */
   viewedAgentKeyOf: (focused: null | string) => string
   open: boolean
   /** Whether the machine around this agent is open: its outline only shows while the device shows. */
@@ -243,7 +243,10 @@ function AgentCard({
 }: AgentCardProps) {
   const { t } = useI18n()
   const c = useHiddenAgentCopy()
-  const selected = useStoreSelector($focusedStoredSessionId, focused => viewedAgentKeyOf(focused) === agentKey(agent))
+  const selected = useStoresSelector(
+    [$focusedStoredSessionId, $sessionTiles],
+    () => viewedAgentKeyOf($focusedStoredSessionId.get()) === agentKey(agent)
+  )
   const caretRef = useCaretFlip(open)
   const outlineRef = useAgentOutline(open, deviceOpen)
   const headingRef = useRevealWhenSelected<HTMLDivElement>(selected)
@@ -661,7 +664,6 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const activeConnection = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
   const { agents, sessionsByAgent, owner } = props.agents
-  const tiles = useStore($sessionTiles)
   const truncated = useStore($sessionProfilesTruncated)
   const usage = useStore($sessionProfilesUsage)
   const machineOrder = useStore($portalMachineOrder)
@@ -719,7 +721,14 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   }
 
   const viewedAgentKeyOf = (focused: null | string) =>
-    viewedAgentKey({ activeConnection, activeProfile, allSessions: props.allSessions, focused, owner, tiles })
+    viewedAgentKey({
+      activeConnection,
+      activeProfile,
+      allSessions: props.allSessions,
+      focused,
+      owner,
+      tiles: $sessionTiles.get()
+    })
 
   const isHidden = (agent: SimplifiedAgent) => hidden.has(agentKey(agent))
 
@@ -1017,7 +1026,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                   <div className="portal-machine-agents">
                     {group.length > 0 ? (
                       renderMachineAgents(connectionId, machineKey, group, open)
-                    ) : (
+                    ) : machine.selected && machine.state !== 'open' ? null : (
                       <div className="portal-machine-empty" data-slot="gateway-empty">
                         <p className="portal-sidebar-empty">
                           {props.filtering && total > 0 ? t.sidebar.noFilterMatches : t.profiles.noProfiles}

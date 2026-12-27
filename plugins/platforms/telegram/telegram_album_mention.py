@@ -145,11 +145,20 @@ def take_earlier_album_items(adapter: Any, msg: Any) -> list[tuple[Any, Optional
 
 
 async def dispatch_earlier_album_items(adapter: Any, msg: Any) -> None:
-    """Route the items the gate dropped before ``msg`` addressed their album into the album's turn."""
+    """Route the items the gate dropped before ``msg`` addressed their album into the album's turn.
+
+    They run without ``msg``'s update claim: queueing one would accept that update before ``msg`` itself is
+    downloaded, and a restart in between would drop its redelivery. A broken item never costs ``msg`` its turn."""
+    admission = getattr(adapter, "_update_admission", None)
     for item, update_id in take_earlier_album_items(adapter, msg):
+        claim = admission.set(None) if admission is not None else None
         try:
             await adapter._dispatch_media_message(item, update_id, [])
+        except Exception:  # health: allow BLE001 -- an optional sibling; the addressed item still runs
+            logger.warning("[Telegram] Could not include earlier album item %s", getattr(item, "message_id", None), exc_info=True)
         finally:
+            if claim is not None:
+                admission.reset(claim)
             release_text_claim(adapter, item)  # the handler's decorator only releases ``msg``'s own claim
 
 

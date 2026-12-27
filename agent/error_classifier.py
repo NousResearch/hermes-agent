@@ -1208,12 +1208,18 @@ def _by_status(c: _Ctx) -> Optional[Verdict]:
     return _STATUS_HANDLERS[status](c) if status in _STATUS_HANDLERS else default
 
 
-# Stage order: plugin hooks → the provider's own profile hook → provider-specific special cases →
-# HTTP status → MoA shapes → structured error code → message patterns → SSL → disconnect +
+def _unparseable_model_output(c: _Ctx) -> Optional[Verdict]:
+    """Bounded retries for output the server could not parse, whatever the status. Runs before every message rule:
+    Groq echoes the rejected text in ``failed_generation``. Not ``server_error``: that adds the minutes-long outage wait."""
+    return _V_UNKNOWN if c.code == "tool_use_failed" or _UNPARSEABLE_OUTPUT.search(c.msg) else None
+
+
+# Stage order: plugin hooks → the provider's own profile hook → unparseable model output → provider-specific
+# special cases → HTTP status → MoA shapes → structured error code → message patterns → SSL → disconnect +
 # large session → transport types → unknown (retryable with backoff).
 _STAGES: Sequence[Callable[[_Ctx], Optional[Verdict]]] = (
-    _plugin_verdict, _profile_verdict, _provider_special_cases, _by_status, _moa_special_cases,
-    _by_error_code, _by_message, _by_transport,
+    _plugin_verdict, _profile_verdict, _unparseable_model_output, _provider_special_cases, _by_status,
+    _moa_special_cases, _by_error_code, _by_message, _by_transport,
 )
 
 
@@ -1546,13 +1552,6 @@ def _oversized_message_content_rejection(body: Any) -> bool:
     return False
 
 
-def _bad_model_output_verdict(msg: str, code: str) -> Optional[Verdict]:
-    """400s that blame what the model wrote, not the request Hermes sent."""
-    if code == "tool_use_failed" or _UNPARSEABLE_OUTPUT.search(msg):
-        return _V_UNKNOWN  # plain bounded retries; server_error would add the minutes-long outage wait
-    return _V_MALFORMED_TOOL_ARGS if any(p in msg for p in _MALFORMED_TOOL_ARGS_PATTERNS) else None
-
-
 def _classify_400(c: _Ctx) -> Verdict:
     """400 Bad Request — image/tool shapes, request-shape rejections, overflow, or generic."""
     msg, code = c.msg, c.code
@@ -1598,9 +1597,8 @@ def _classify_400(c: _Ctx) -> Verdict:
     # prompt_cache_retention ~20% of the time): transient, retry identical request.
     if _is_server_injected_param_rejection(msg, c.provider_slug):
         return _V_SERVER_ERROR
-    verdict = _bad_model_output_verdict(msg, code)
-    if verdict is not None:
-        return verdict
+    if any(p in msg for p in _MALFORMED_TOOL_ARGS_PATTERNS):
+        return _V_MALFORMED_TOOL_ARGS
     if any(p in msg for p in _ROLE_ALTERNATION_PATTERNS):
         return _V_ROLE_ALTERNATION
     # Request byte caps precede invalid-body and token-overflow rules (Novita, Z.AI).

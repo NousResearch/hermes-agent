@@ -152,10 +152,21 @@ def _marker_names(key: str, entries: list, manifests: list | None = None) -> set
     return names
 
 
+def _traversal_root(anchor: str, link_targets: dict[Path, Path | None]) -> Path:
+    root = Path(anchor)
+    if os.name != "posix" or anchor != "//":
+        return root
+    # Resolve only the POSIX root: full-path resolution would hide intermediate links.
+    canonical = link_targets.get(root)
+    if canonical is None:
+        canonical = link_targets[root] = root.resolve()
+    return canonical
+
+
 def _path_traverses(found: Path, removed: Path, link_targets: dict[Path, Path | None]) -> bool:
     """Whether resolving *found* passes through the canonical directory entry *removed*."""
     parts = list(found.absolute().parts)
-    current = Path(parts.pop(0))
+    current = _traversal_root(parts.pop(0), link_targets)
     links = 0
     while parts:
         part = parts.pop(0)
@@ -180,7 +191,7 @@ def _path_traverses(found: Path, removed: Path, link_targets: dict[Path, Path | 
         if links > 64:
             return False
         if target.is_absolute():
-            current = Path(target.anchor)
+            current = _traversal_root(target.anchor, link_targets)
             parts = list(target.parts[1:]) + parts
         else:
             parts = list(target.parts) + parts

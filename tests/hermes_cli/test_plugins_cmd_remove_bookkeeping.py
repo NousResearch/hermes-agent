@@ -137,9 +137,13 @@ def test_remove_of_a_symlink_inside_the_plugins_dir_unlinks_only_the_link(home):
     ids=["capability-pins", "shared-and-extract", "env-shared-and-extract"],
 )
 def test_remove_clears_only_selections_for_disappearing_web_providers(home, monkeypatch, layout, web, expected):
+    monkeypatch.setenv("TEST_WEB_BACKEND", "test-web")
+    _check_web_removal(home, layout, web, expected)
+
+
+def _check_web_removal(home, layout, web, expected):
     from tools.tool_backend_helpers import read_web_capability_selection
 
-    monkeypatch.setenv("TEST_WEB_BACKEND", "test-web")
     plugins = home / "plugins"
     linked = layout.endswith("-link")
     category = layout.startswith("category")
@@ -214,6 +218,10 @@ def test_remove_preserves_web_selections_for_remaining_providers(home, tmp_path,
 def test_unlink_plain_plugin_does_not_discover_unrelated_enabled_plugins(
     home, monkeypatch, layout, interface,
 ):
+    _check_plain_alias_removal(home, monkeypatch, layout, interface)
+
+
+def _check_plain_alias_removal(home, monkeypatch, layout, interface):
     from hermes_cli.plugins import get_plugin_manager
 
     plugins = home / "plugins"
@@ -262,6 +270,39 @@ def test_unlink_plain_plugin_does_not_discover_unrelated_enabled_plugins(
         assert _config(home)["web"] == web
     finally:
         manager.unload()
+
+
+def _use_double_root(home, monkeypatch, layout):
+    def double_root(path):
+        return type(path)("//", *path.parts[1:])
+
+    if layout == "home":
+        monkeypatch.setenv("HERMES_HOME", str(double_root(home)))
+    elif layout == "home-link":
+        linked_home = home.parent / "linked-home"
+        linked_home.symlink_to(double_root(home), target_is_directory=True)
+        monkeypatch.setenv("HERMES_HOME", str(linked_home))
+    else:
+        plugins = home / "plugins"
+        storage = home.parent / "plugin-storage"
+        plugins.rename(storage)
+        plugins.symlink_to(double_root(storage), target_is_directory=True)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("layout", ["home", "home-link", "plugins-link"])
+@pytest.mark.parametrize("install", ["plugin", "plugin-link"])
+def test_remove_clears_web_selections_through_a_double_root(home, monkeypatch, layout, install):
+    _use_double_root(home, monkeypatch, layout)
+    web = {"backend": "exa", "search_backend": "test-web", "extract_backend": "test-extract"}
+    _check_web_removal(home, install, web, {"backend": "exa"})
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("layout", ["home", "home-link", "plugins-link"])
+def test_unlink_plain_alias_through_a_double_root_does_not_discover_plugins(home, monkeypatch, layout):
+    _use_double_root(home, monkeypatch, layout)
+    _check_plain_alias_removal(home, monkeypatch, "plain", "dashboard")
 
 
 def test_web_path_traversal_tolerates_a_link_disappearing_before_readlink(home, monkeypatch):

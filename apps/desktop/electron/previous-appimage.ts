@@ -58,14 +58,17 @@ function readRecord(userDataDir: string): AppImageRecord {
   }
 }
 
-function writeRecord(userDataDir: string, { wayBack, ...record }: AppImageRecord): void {
+/** False when it could not be written: the old record stays then. Without any, nothing is deleted. */
+function writeRecord(userDataDir: string, { wayBack, ...record }: AppImageRecord): boolean {
   try {
     // Not in place: a full disk would take the record of the way back with it.
     const written = `${recordPath(userDataDir)}.tmp`
     fs.writeFileSync(written, JSON.stringify({ file: wayBack, ...record }))
     fs.renameSync(written, recordPath(userDataDir))
+
+    return true
   } catch {
-    // The old record stays. Without any, nothing is deleted.
+    return false
   }
 }
 
@@ -235,7 +238,14 @@ function connects({ userDataDir, build, running }: RunningAppImage, runningId: s
     }
   }
 
-  writeRecord(userDataDir, { wayBack: running, id: runningId, replacedBy: null, replaced: [], connected })
+  if (!writeRecord(userDataDir, { wayBack: running, id: runningId, replacedBy: null, replaced: [], connected })) {
+    // The old record still says this version never connected, and the next update would delete it for that.
+    try {
+      fs.rmSync(recordPath(userDataDir), { force: true })
+    } catch (error) {
+      log(`[install] could not record that this version works: ${String(error)}`)
+    }
+  }
 }
 
 function removeReplaced(file: string, log: (message: string) => void): void {

@@ -64,6 +64,20 @@ function updateInApp(build: string, current: string, running = current, beforeRe
   })
 }
 
+/** Nothing more fits: writing the record leaves an empty file. */
+function diskFillsUp() {
+  const write = fs.writeFileSync
+
+  return vi.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+    if (String(file).includes('previous-appimage.json')) {
+      write(file, '')
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+    }
+
+    write(file, data, options)
+  })
+}
+
 /** The file `running` starts and passes its checks; what it returns is a window connecting. */
 const starts = (running: string) => startAppImage({ userDataDir: dir, build: read(at(running)), running: at(running) }, () => undefined)
 const connects = (running: string) => starts(running)()
@@ -483,19 +497,35 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
 
   it('is still named when the disk fills up while the record is written', () => {
     upgradeFromDownload('broken', put('H-0.25.0.AppImage', 'broken'), put('Hermes.AppImage', 'works'))
-    const write = fs.writeFileSync
-    vi.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
-      if (String(file).includes('previous-appimage.json')) {
-        write(file, '')
-        throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
-      }
-
-      write(file, data, options)
-    })
+    diskFillsUp()
 
     starts('Hermes.AppImage')
     starts('Hermes.AppImage')
     expect(previousAppImage()).toBe(at('Hermes-previous.AppImage'))
+  })
+
+  it('is kept by the next update although the disk was full when it connected', () => {
+    connects(path.basename(put('Hermes.AppImage', 'installed')))
+    put('Side.AppImage', 'works too')
+    const windowConnects = starts('Side.AppImage')
+    const full = diskFillsUp()
+    windowConnects()
+    full.mockRestore()
+
+    updateInApp('broken', at('Side.AppImage'))
+    expect(images()).toMatchObject({ 'Hermes.AppImage': 'installed', 'Side-previous.AppImage': 'works too' })
+  })
+
+  it('does not stop a window from connecting when the record can be neither written nor removed', () => {
+    put('Side.AppImage', 'works')
+    const windowConnects = starts('Side.AppImage')
+    diskFillsUp()
+    vi.spyOn(fs, 'rmSync').mockImplementation(() => {
+      throw Object.assign(new Error('EROFS'), { code: 'EROFS' })
+    })
+
+    expect(windowConnects).not.toThrow()
+    vi.restoreAllMocks()
   })
 
   it('stays when a version not known to work is installed again', () => {

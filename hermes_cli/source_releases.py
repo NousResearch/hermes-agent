@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.request
 
@@ -20,6 +21,9 @@ _GITHUB_ORIGIN = re.compile(
     r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", re.IGNORECASE,
 )
 _SHA = re.compile(r"[0-9a-f]{40}")
+# An explicit update's tries at origin's release tag. GitHub's git backend answers in ~1 s but
+# has a tail past 60 s and drops connections (exit 128), so one try aborted updates at random.
+_TAG_PROBE_ATTEMPTS = 3
 
 
 def source_repository(git_cmd=None, cwd=None) -> str:
@@ -56,6 +60,8 @@ class SourceTarget:
         return self.requested_channel != self.channel
 
     ahead: bool = False
+    # A forward-only pin to HEAD is kept on an unknown relation too; this says whether it was proven.
+    ahead_proven: bool = False
 
     @property
     def label(self) -> str:
@@ -88,11 +94,11 @@ def resolve_source_target(channel: str, git_cmd=None, cwd=None, *, repository=No
     """
     target = _resolve_source_target(channel, git_cmd, cwd, repository=repository)
     if forward_only and target.commit and git_cmd is not None and cwd is not None:
-        head = _head_containing(git_cmd, cwd, target.commit, target.repository)
-        if head is not None and head != target.commit:
+        found = _head_containing(git_cmd, cwd, target.commit, target.repository)
+        if found is not None and found[0] != target.commit:
             from dataclasses import replace
 
-            return replace(target, commit=head, ahead=True)
+            return replace(target, commit=found[0], ahead=True, ahead_proven=found[1])
     return target
 
 
@@ -114,11 +120,20 @@ def _probe(git_cmd, cwd, *args):
         return None
 
 
-def _head_containing(git_cmd, cwd, commit: str, repository: str) -> str | None:
-    """HEAD's sha unless HEAD is PROVEN not to contain ``commit``, then None.
+def _commit_is_local(git_cmd, cwd, commit: str) -> bool:
+    from hermes_cli.update_downgrade_guard import local_presence
+
+    def read(args: list[str]) -> str | None:
+        result = _probe(git_cmd, cwd, *args)
+        return result.stdout if result is not None and result.returncode == 0 else None
+    return local_presence(read, commit, ()) != "absent"
+
+
+def _head_containing(git_cmd, cwd, commit: str, repository: str) -> tuple[str, bool] | None:
+    """(HEAD's sha, whether HEAD is proven to contain ``commit``), or None when HEAD is PROVEN not to.
 
     An unchosen default must never move a checkout backward on a guess, so an
-    unknown relation (shallow history, GitHub unreachable) keeps HEAD.
+    unknown relation (shallow history, GitHub unreachable) keeps HEAD, unproven.
     """
     from hermes_cli.source_check import _github_compare, source_git_env
 
@@ -128,17 +143,19 @@ def _head_containing(git_cmd, cwd, commit: str, repository: str) -> str | None:
     ).stdout.strip()
     if not _SHA.fullmatch(head):
         return None
-    # An unanswered probe falls through to the comparison API, as a shallow checkout's does.
-    ancestry = _probe(git_cmd, cwd, "merge-base", "--is-ancestor", commit, head)
+    # An unanswered probe falls through to the comparison API, as a shallow checkout's does. So
+    # does a commit this clone lacks: looking it up walks every promisor pack first (#148759).
+    ancestry = _probe(git_cmd, cwd, "merge-base", "--is-ancestor", commit, head) if _commit_is_local(
+        git_cmd, cwd, commit) else None
     if ancestry is not None and ancestry.returncode == 0:
-        return head
+        return head, True
     # A shallow boundary makes exit 1 a guess; full history makes it proof.
     if ancestry is not None and ancestry.returncode == 1:
         shallow = _probe(git_cmd, cwd, "rev-parse", "--is-shallow-repository")
         if shallow is not None and shallow.stdout.strip() == "false":
             return None
     status = (_github_compare(commit, head, repository) or {}).get("status")
-    return None if status in ("behind", "diverged") else head
+    return None if status in ("behind", "diverged") else (head, status in ("ahead", "identical"))
 
 
 def _resolve_source_target(channel: str, git_cmd=None, cwd=None, *, repository=None) -> SourceTarget:
@@ -291,8 +308,13 @@ def _json(url: str):
     Anonymous api.github.com is 60 requests/hour per address, so an unauthenticated
     stable lookup fails for everyone behind one office, CI or container exit.
     """
+    from hermes_cli.release_channels import retries_requested
     from hermes_cli.source_check import _request
 
+    if retries_requested():
+        from pm.network import retry_network
+
+        return json.loads(retry_network(lambda: _request(url)))
     return json.loads(_request(url))
 
 
@@ -358,15 +380,8 @@ def _resolve_release(channel: str, git_cmd=None, cwd=None, *, repository=None,
     if not isinstance(sha, str) or not _SHA.fullmatch(sha):
         raise ValueError(f"No published commit for release {tag}")
     if git_cmd is not None:
-        from hermes_cli.source_check import source_git_env
-
         ref = f"refs/tags/{tag}"
-        result = subprocess.run(
-            [*git_cmd, "ls-remote", "--tags", "origin", ref, ref + "^{}"],
-            cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            check=True, timeout=60, stdin=subprocess.DEVNULL,
-            env=source_git_env(),
-        )
+        result = _origin_tag_probe([*git_cmd, "ls-remote", "--tags", "origin", ref, ref + "^{}"], cwd)
         refs = dict((parts[1], parts[0]) for line in result.stdout.splitlines()
                     if len(parts := line.split()) == 2)
         if refs.get(ref + "^{}", refs.get(ref)) != sha:
@@ -374,6 +389,31 @@ def _resolve_release(channel: str, git_cmd=None, cwd=None, *, repository=None,
     if pinned_sha is not None and sha != pinned_sha:
         raise ValueError(f"Release {tag} no longer matches its published commit")
     return tag, sha
+
+
+def _origin_tag_probe(argv: list[str], cwd) -> subprocess.CompletedProcess:
+    """Origin's answer for the release tag; raises on a timeout or a git failure.
+
+    One try outside ``retrying_reads()`` (passive checks stay quick). An explicit update
+    retries a hung or failed probe: the tag is verified before anything moves, so a single
+    slow draw no longer ends the run as ``channel_unresolved``.
+    """
+    from hermes_cli.release_channels import retries_requested
+    from hermes_cli.source_check import remote_git_run
+
+    attempts = _TAG_PROBE_ATTEMPTS if retries_requested() else 1
+    for attempt in range(1, attempts + 1):
+        result = remote_git_run(argv, cwd=cwd, timeout=60)
+        if result is not None and not result.returncode:
+            return result
+        if attempt < attempts:
+            logger.warning("origin's release tag check %s; retrying (%d/%d)",
+                           "timed out" if result is None else f"failed (exit {result.returncode})",
+                           attempt, attempts - 1)
+            time.sleep(attempt)
+    if result is None:
+        raise subprocess.TimeoutExpired(argv, 60)
+    raise subprocess.CalledProcessError(result.returncode, argv, result.stdout, result.stderr)
 
 
 def resolve_source_release(channel: str, git_cmd=None, cwd=None, *, repository=None,

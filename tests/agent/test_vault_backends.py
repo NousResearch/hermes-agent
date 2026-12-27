@@ -112,20 +112,21 @@ def test_unlock_uses_vendor_passwordenv_contract_then_fill_routes_by_prefix(fake
              patch("tools.browser_vault_tool._eval_js", return_value={"success": True, "result": json.dumps([
                  {"tag": "input", "type": "password", "name": "password", "id": "pw", "autocomplete": "current-password",
                   "visible": True}])}), \
-             patch("tools.browser_vault_tool._eval_js_secret", return_value={"success": True, "result": json.dumps(
-                 {"filled": 1})}) as secret_eval:
+             patch("tools.browser_vault_tool._eval_js_secret", side_effect=lambda task_id, expr: {
+                 "success": True, "result": json.dumps(
+                     {"landed": 1, "reverted": 0, "missing": []} if "reverted" in expr else {"filled": 1})}) as secret_eval:
             out = json.loads(browser_vault_fill("bw:abc", task_id="t"))
             out.pop("next")
             assert out == {"success": True, "filled_fields": 1, "backend": "bitwarden", "kind": "login",
-                           "origin": "https://example.com"}
+                           "origin": "https://example.com", "identifier_filled": False}
             assert prompts == [("bitwarden", "Bitwarden")]
             # Now unlocked: listing exposes metadata only, never the password.
             listed = json.loads(browser_vault_list())
             assert listed["items"][0]["handle"] == "bw:abc"
             assert listed["items"][0]["identifier"] == "jane@example.com"
             assert "plain sentence nobody would flag 7" not in json.dumps(listed)
-            # The password reached the fill script, and only there.
-            assert "plain sentence nobody would flag 7" in secret_eval.call_args.args[1]
+            # The password reached the fill script (and its read-back), never a listing.
+            assert "plain sentence nobody would flag 7" in secret_eval.call_args_list[0].args[1]
     finally:
         unlock_mod.set_unlock_prompt_callback(None)
 
@@ -168,6 +169,40 @@ def test_lock_during_unlock_wins_and_only_the_owning_session_release_drops_a_tok
         unlock_mod.release_session("sess-A")
         assert not backend.is_unlocked()
         unlock_mod.set_current_session_id(None)
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+def test_npm_installed_bw_uses_hermes_node_in_place(tmp_path, monkeypatch, sealed):
+    """Only the writable Hermes node can successfully run the npm wrapper in this fixture."""
+    store, writable, user, npm = (tmp_path / name for name in ("WindowsApps", "writable", "user", "npm"))
+    for directory, name, script in (
+        (store, "node", "#!/bin/sh\necho 'Access is denied.' >&2\nexit 1\n"),
+        (writable, "node", "#!/bin/sh\nprintf SESSION-TOKEN-123\n"),
+        (user, "node", "#!/bin/sh\nexit 2\n"),
+        (npm, "bw", "#!/usr/bin/env node\n"),
+    ):
+        directory.mkdir()
+        (directory / name).write_text(script, encoding="utf-8")
+        (directory / name).chmod(0o755)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setattr("pm.install._store_path_dirs", lambda: [str(store)])
+    monkeypatch.setattr("pm.user_facing.applies", lambda: sealed)
+    monkeypatch.setattr("pm.user_facing._sealed_dirs", lambda name: [str(store)] if name == "node" else [])
+    monkeypatch.setattr("pm.user_facing._copy_dirs", lambda name: [str(writable)])
+    rest = [str(npm), str(user), "/usr/bin", "/bin"]
+    monkeypatch.setenv("PATH", os.pathsep.join([str(store), *rest]))
+    unlock_mod.lock()
+    backend = BitwardenLoginBackend()
+    try:
+        assert backend._env(None)["PATH"].split(os.pathsep) == [str(writable if sealed else store), *rest]
+        if sealed:
+            backend.unlock("correct horse")
+            assert backend.is_unlocked()
+        else:
+            with pytest.raises(RuntimeError, match="Access is denied"):
+                backend.unlock("correct horse")
+    finally:
+        unlock_mod.lock()
 
 
 def test_bitwarden_multi_uri_item_binds_every_saved_web_origin():

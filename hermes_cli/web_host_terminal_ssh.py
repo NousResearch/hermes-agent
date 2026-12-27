@@ -84,7 +84,10 @@ async def serve_ssh_terminal(ws: WebSocket, connection_id: str, admitted: str) -
     connection = await asyncio.to_thread(_entry, path, connection_id)
     if connection is None or connection["kind"] != "ssh":
         return False
-    if not policy(ws.app.state).gateway_connections or not request_allowed():
+    from hermes_cli.web_server import app
+
+    # The same app state ``request_allowed`` reads: one authority for which surface this is.
+    if not policy(app.state).gateway_connections or not request_allowed():
         await ws.close(code=4403)
         return True
     ws.state.ssh_terminal = (connection, path)

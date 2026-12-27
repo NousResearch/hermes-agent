@@ -20,37 +20,40 @@ import re
 import sys
 import threading
 import types
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
-from functools import cached_property, wraps
+from functools import cached_property
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, Tuple, Union
 
-from hermes_constants import get_hermes_home, get_process_hermes_home, hermes_home_key
+from hermes_constants import (
+    PROFILE_ID_RE, get_hermes_home, get_process_hermes_home, hermes_home_key, named_profile_is_deleted,
+)
 from registration_lifecycle import replacement_coordinator
 from utils import env_var_enabled
+from hermes_cli.commands import registered_command_key
 from hermes_cli.config import load_config_readonly
+from hermes_cli.config_env_routing import note_loaded_plugin_env
 from hermes_cli.middleware import VALID_MIDDLEWARE
 from hermes_cli.plugin_capabilities import plugin_capability_granted
+from hermes_cli.plugin_sdk import LegacyNotices
 from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV, legacy_relay_plugin_keys
 # Sibling modules' names are re-exported here (origin) so plugins and tests keep one import path.
 from hermes_cli.plugins_manifest import (
     _CONFIG_SCHEMA_TYPES, SUPPORTED_MANIFEST_VERSION, PluginManifest, _portable_data_namespace,
-    manifest_key, parse_manifest_file, resolve_module_origin, resolve_plugin_load_order,
-    validate_config_schema,
+    manifest_key, parse_manifest_file, resolve_module_origin, resolve_plugin_load_order, validate_config_schema,
 )
 from hermes_cli.plugins_discovery import (
     ENTRY_POINTS_GROUP, _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests,
-    discover_entrypoint_manifests, gate_manifest, plugin_discovery_suppressed, resolve_manifest_winners,
-    scan_directory,
+    discover_entrypoint_manifests, gate_manifest, plugin_discovery_suppressed, plugin_tree_signature,
+    resolve_manifest_winners, scan_directory,
 )
 from hermes_cli.plugins_loader import (
-    PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
+    PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
     _plugin_home_scope, _serialized_replacement, in_plugin_load_worker,
 )
 from hermes_cli.plugins_dispatch import (
-    DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS, HERMES_EVENT_NAMESPACE, MAX_SYSTEM_PROMPT_SECTION_CHARS,
-    MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS, PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START,
+    HERMES_EVENT_NAMESPACE, PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START,
     SYSTEM_PROMPT_SECTION_POSITIONS, _EVENT_EMIT_DEPTH_CAP, _EVENT_PENDING_CAP,
     _HOOK_CALLBACK_TIMEOUT_SECS, _HOOK_TIMEOUT_SUPPRESSION_SECONDS, _MAX_HOOK_CALLBACK_TIMEOUT_SECS,
     _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE, PluginDispatchMixin, PluginSystemPromptSection,
@@ -71,10 +74,8 @@ from hermes_cli.plugins_context import PluginContext, _UNSET, _ignore_after_aban
 def get_bundled_plugins_dir() -> Path:
     """Bundled ``plugins/`` dir: ``HERMES_BUNDLED_PLUGINS`` (Nix wrapper / packaged installs, read-only
     store paths) first, else the in-repo path."""
-    env_override = os.getenv("HERMES_BUNDLED_PLUGINS")
-    if env_override:
-        return Path(env_override)
-    return Path(__file__).resolve().parent.parent / "plugins"
+    from hermes_cli.plugin_identity import bundled_plugins_dir
+    return bundled_plugins_dir()
 
 
 class PluginToolOverrideError(PermissionError):
@@ -108,17 +109,23 @@ def _install_plugin_debug_handler(force: bool = False) -> None:
 
 _install_plugin_debug_handler()
 
+# The function that fires each name is listed in apps/docs/content/en/developer-guide/plugins/index.md
+# ("Where each hook fires"); add a row there when you add a hook.
 VALID_HOOKS: set[str] = {
-    "pre_tool_call", "post_tool_call", "transform_terminal_output", "transform_tool_result",
+    # on_tool_start: non-blocking fail-open observer right after pre_tool_call/guardrails approve execution.
+    "pre_tool_call", "on_tool_start", "post_tool_call", "transform_terminal_output", "transform_tool_result",
     # transform_llm_output: return a replacement string (first non-None wins) or None.
     "transform_llm_output", "pre_llm_call", "post_llm_call",
     # Streaming observers (agent.plugin_stream_hooks), off the token path; payloads are immutable
     # normalized text/lifecycle and cannot transform the stream.
     "on_stream_start", "on_stream_delta", "on_stream_end", "on_interim_message",
+    # on_steer_drained: the running turn appended pending /steer text as a user row (stage
+    # "before_request" or "after_tools"). Kwargs: session_id, turn_id, platform, text, stage. Observer.
+    "on_steer_drained",
     # pre_verify: once per turn when the agent edited code and is about to verify/finish. Return
     # {"action": "continue", "message"} (or Claude-Code Stop {"decision": "block", "reason"}) to keep
     # going; anything else finishes. Bounded by agent.max_verify_nudges.
-    "pre_verify", "pre_api_request", "post_api_request", "api_request_error",
+    "pre_verify", "pre_api_request", "post_api_request", "api_request_error", "llm_http_response",
     # pre/post_auxiliary_call: once per physical provider attempt of an auxiliary LLM call
     # (agent/auxiliary_hooks.py — titling, compression, MoA, vision, approval, ...). Same payload
     # shape as pre/post_api_request plus ``aux_task``; distinct events so turn-scoped
@@ -147,8 +154,13 @@ VALID_HOOKS: set[str] = {
     "agent_loop_stopped",
     # Approval observers (returns ignored; veto via pre_tool_call). Kwargs: command, description, pattern_key,
     # pattern_keys, session_key, surface ("cli"|"gateway"|"smart"|"mcp-elicitation/<server>"|"mcp-trust/<server>"|
-    # "vault-payment"); post_approval_response adds choice/decided_by. on_human_input_*: tools/human_input_hooks.py.
+    # "vault-payment"); post_approval_response adds choice/decided_by. on_human_input_*: approval/human_input_hooks.py.
     "pre_approval_request", "post_approval_response", "on_human_input_request", "on_human_input_resolved",
+    # on_session_prompt*: a gateway session owner opened / closed a prompt a person answers for its viewers
+    # (approval, clarify, sudo, secret, vault.*), with the prompt_id that answers it; observer, off-thread,
+    # in the owning profile. Kwargs: session_id, kind, prompt_id, execution_generation, then params
+    # (force-redacted) or reason. gateway/session_prompt_hooks.py.
+    "on_session_prompt", "on_session_prompt_settled",
     # on_room_member_activity: a hosted Group Chat member's live runtime events (tool.started/completed,
     # request.opened, message.delta, reasoning.delta, turn.error, ...) stamped with room_id, thread_id,
     # member_id, turn_id, task_id, execution_generation. Observer, queued per consumer off the token
@@ -208,11 +220,17 @@ VALID_HOOKS: set[str] = {
     # post_curator_run: after a curator pass wrote logs/curator/<run>/ (run.json + REPORT.md). Kwargs:
     # run_dir, run_json_path, report_md_path, dry_run. Observer; returns ignored.
     "post_curator_run",
+    # pre_background_review: once per AUTOMATIC memory/skill review (never /refine), after the fork is
+    # built and before its first request. Kwargs: model, provider (the fork's resolved runtime; no
+    # fallback chain), routed, parent_model, parent_provider, review_memory, session_id, platform.
+    # Return {"action": "skip_skills"} to skip a skill-only review or run a memory/combined one
+    # memory-only (skill_manage undispatchable). Fail-open.
+    "pre_background_review",
 }
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review", "llm_http_response"}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 
@@ -229,8 +247,14 @@ class LoadedPlugin:
     commands_registered: list[str] = field(default_factory=list)
     enabled: bool = False
     error: Optional[str] = None
+    load_failed: bool = False  # its import or register() raised or overran its deadline
     # Bundled platform recorded as a not-yet-imported loader (see _register_deferred_platform).
     deferred: bool = False
+    # Declared requirements this process cannot import, as the turn-start notice last read them
+    # (agent_init_plugin_deps); None until then, () once satisfied. A rediscovery builds fresh entries.
+    missing_dependencies: Optional[tuple[str, ...]] = None
+    dependencies_read_on: Optional[tuple[str, ...]] = None  # the sys.path that verdict was read under
+    revision: Optional[str] = None  # plugins_revision.plugin_revision: its code as this load read it
 
 
 def _resolve_hook_callback_timeout() -> float:
@@ -264,15 +288,29 @@ def _resolve_hook_callback_timeout() -> float:
 class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     """Central manager that discovers, loads, and invokes plugins."""
 
-    def __init__(self, scope_key: Optional[str] = None) -> None:
+    def __init__(self, scope_key: Optional[str] = None, owner_home: Optional[Path] = None) -> None:
         # Capture the home immutably. Unload can run from a different ambient
         # profile context, but every inverse must target the registration's
         # original scope.  Normalize through hermes_home_key so the scope
         # matches the key the registries store under (normcase on Windows).
         self.scope_key = hermes_home_key(scope_key)
         self.home_path = Path(self.scope_key)
+        # The home as the profile was named (see ``owner_home``). Made absolute now, links kept: a relative
+        # home (a symbolic profile id) must keep naming the directory ``home_path`` keys.
+        self._named_home = Path(owner_home).expanduser().absolute() if owner_home is not None else self.home_path
+        # Whether the directory has existed while this manager served it (``_leads_here``): one removed before the
+        # first lookup (background discovery) is removed, not never created.
+        self._saw_home = os.path.isdir(self.home_path)
+        self.legacy_notices = _plugin_process.legacy_notices
         self._discovery_lock = threading.RLock()
         self._discovered: bool = False
+        # Set once a sweep has finished: ``_discovered`` flips when one starts (re-entrancy guard).
+        self._sweep_finished: bool = False
+        # A delivery waited the full budget for this manager's sweep once: its later deliveries stop waiting.
+        self._sweep_wait_abandoned: bool = False
+        # The plugin tree the last sweep ran against (``plugin_tree_signature`` under ``owner_home``); None
+        # before the first.
+        self.tree_signature: Optional[tuple] = None
         # True once a discovery re-applied plugin secret sources for this home: the per-home snapshot and
         # the installed scope may then hold plugin-supplied names, and a later discovery that finds NO
         # enabled plugin source (plugin removed / disabled) must still reconcile once to drop them.
@@ -288,11 +326,15 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # metadata), portable MCP servers, auxiliary tasks, approval transports, Slack action handlers
         # (matcher, callback, plugin_name), platform handler factories (lowercase platform -> list).
         self._plugins: dict[str, LoadedPlugin] = {}
+        # What the last sweep found, set before it loads anything (``installed_manifests``).
+        self._installed_manifests: dict[str, PluginManifest] | None = None
         self._hooks: dict[str, list[Callable]] = {}
+        self._hook_owners: dict[tuple[str, int], str] = {}
         # Fallback hooks registered by a memory provider before general discovery.
         self._memory_hook_registrations: dict[tuple[str, str], list[PluginRegistration]] = {}
         self._middleware: dict[str, list[Callable]] = {}
         self._plugin_tool_names: set[str] = set()
+        # tool name -> platforms its toolset defaults on for (``register_tool(default_platforms=...)``).
         self._plugin_platform_names: set[str] = set()
         self._cli_commands: dict[str, dict] = {}
         self._plugin_commands: dict[str, dict] = {}
@@ -306,22 +348,26 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._approval_transports: dict[str, Any] = {}
         self._slack_action_handlers: list[tuple] = []
         self._platform_handler_factories: dict[str, list[tuple]] = {}
-        # Process-owned discovery listeners (``on_plugin_loaded``); never cleared by unload().
+        # Process-owned discovery listeners (``on_plugin_loaded``, ``on_plugins_reloaded``); never cleared by unload().
         self._plugin_loaded_listeners: list[Callable] = []
+        self._plugins_reloaded_listeners: list[Callable] = []
         # Event bus: owner-tagged subscriptions (unload removes zombies); one daemon worker keeps
         # registration order while emitters never block; per-worker chain depth caps mutual emitters.
         self._subscriptions: dict[str, list[_EventSubscription]] = {}
         self._event_lock = threading.RLock()
         self._event_idle = threading.Condition(self._event_lock)
         self._event_generation = 0
+        # Bumped by every unload of all plugins (a forced reload): what was bound before it is over.
+        self._unload_generation = 0
         self._event_pending_by_generation: dict[int, int] = {0: 0}
         self._event_queue: queue.Queue[Any] = queue.Queue(maxsize=_EVENT_PENDING_CAP)
         self._event_worker: Optional[threading.Thread] = None
         self._emit_depth = threading.local()
         # In-flight / recently-timed-out hook callbacks keyed by (hook_name, id(cb), call_identity)
         # so a stuck policy hook cannot spawn a new abandoned thread on every fire.
-        self._hook_running_callbacks: dict[tuple, object] = {}
+        self._hook_running_callbacks: dict[tuple, threading.Event] = {}
         self._hook_abandoned: dict[tuple, set] = {}
+        self._hook_slow_delivery: set[threading.Event] = set()  # workers whose delivery timed out, until they end
         self._hook_timeout_suppressed_until: dict[tuple, float] = {}
         self._hook_timeout_lock = threading.Lock()
         self._hook_timeout_suppression_seconds = _HOOK_TIMEOUT_SUPPRESSION_SECONDS
@@ -349,6 +395,58 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # and contributed tool names (so `hermes plugins list` still attributes them).
         self._predeclared_modules: dict[str, types.ModuleType] = {}
         self._predeclared_tools: dict[str, list[str]] = {}
+
+    @property
+    def owner_home(self) -> Path:
+        """The home this manager's code runs under (discovery, a plugin's calls, the plugin host): the profile's
+        name, because a marked profile whose directory is a link out of the Hermes root is found by that name
+        only. That is the name it was opened by while it still leads to this manager's directory; after a
+        rename, the name beside it that does. With no such name left, :class:`PluginHomeMoved`: the directory
+        alone reads as an unmarked profile. ``home_path`` stays the registries' key."""
+        home = self._name_leading_here()
+        if home is None:
+            raise PluginHomeMoved(f"no profile name leads to {self.home_path} any more ({self._named_home} was "
+                                  "repointed, renamed or removed): restart Hermes to run this profile's plugins")
+        return home
+
+    def _name_leading_here(self) -> Optional[Path]:
+        """:attr:`owner_home`, or None when no name leads here. The old name is kept then, so a name that leads
+        here later is still found."""
+        named = self._named_home
+        if self._leads_here(named):  # even a name equal to the directory: it may have been replaced by a link
+            return named
+        renamed = next((p for p in self._profile_names_beside(named) if self._leads_here(p)), None)
+        if renamed is not None:
+            self._named_home = renamed
+        return renamed
+
+    def _leads_here(self, path: Path) -> bool:
+        # The process's remembered key for that spelling too (hermes_home_key keeps one per path text): a name
+        # repointed here from another directory still keys that one, so plugin code bound to it would run there.
+        # The directory's key, not scope_key: a transient hook manager's scope_key carries a suffix.
+        here = os.fspath(self.home_path)
+        if os.path.normcase(os.path.realpath(path)) != here or hermes_home_key(path) != here:
+            return False
+        # A plain directory's name resolves to itself even once it is removed or renamed away: after the directory
+        # was seen, a name that leads to no directory leads nowhere. A home not created yet still counts.
+        if os.path.isdir(path):
+            self._saw_home = True
+            return True
+        return not self._saw_home
+
+    @staticmethod
+    def _profile_names_beside(named: Path) -> list[Path]:
+        """The other live named profiles of the root *named* is a profile of (none for a home outside
+        ``profiles/``): a name the marker lookup reads as a named profile (lowercased, as a case-insensitive
+        volume opens any case), not ``default``, not deleted."""
+        if named.parent.name != "profiles":
+            return []
+        try:
+            entries = sorted(named.parent.iterdir())
+        except OSError:
+            return []
+        return [p for p in entries if p.name != named.name and p.name.lower() != "default"
+                and PROFILE_ID_RE.match(p.name.lower()) and not named_profile_is_deleted(p)]
 
     @property
     def has_gateway_message_injector(self) -> bool:
@@ -388,6 +486,13 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         registered = self._tui_message_injector
         return registered is not None and bool(registered[1](**kwargs))
 
+    def tree_changed(self) -> bool:
+        """Whether the plugin tree differs from the one the last sweep ran against. Read under this
+        manager's own home, as the sweep reads it: the signature carries manifest paths, so a read under
+        another spelling of the directory (a relative ``HERMES_HOME``, a link) would never compare equal."""
+        with _plugin_home_scope(self.owner_home):
+            return self.tree_signature != plugin_tree_signature()
+
     def discover_and_load(self, force: bool = False) -> None:
         """Scan all plugin sources and load each plugin found; ``force`` unloads first so config
         changes / new bundled backends become visible in long-lived sessions."""
@@ -402,17 +507,22 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             # deadline worker that cannot re-acquire the sweep's RLock; the flag is already set for the
             # whole sweep, so return where the locked re-entry used to. Every other caller still waits.
             return
-        with self._discovery_lock, _plugin_home_scope(self.home_path):
+        with self._discovery_lock, _plugin_home_scope(self.owner_home):
             if self._discovered and not force:
                 return
             # ``on_plugin_loaded`` reports the plugins this sweep loads that the process did not have before
             # (boot: everything; a mid-run install/enable: just the newcomer), keyed on the pre-sweep set.
-            loaded_before = frozenset(k for k, p in self._plugins.items() if not p.error and not p.deferred)
+            # ``on_plugins_reloaded`` reports previously-loaded plugins that were activated again or unloaded
+            # so live adapters re-wire even when no newcomer appeared (#166360). Each activation has its own
+            # record; the module may be reused (unchanged SDK package) or absent (plugin host).
+            loaded_before = {k: p for k, p in self._plugins.items() if not p.error and not p.deferred}
+            # Read before the scan: a tree that moves while the sweep runs differs at the next compare.
+            self.tree_signature = plugin_tree_signature()
             if force:
                 self.unload()  # the ledger owns teardown of process-global registries
             if env_var_enabled("HERMES_SAFE_MODE"):
                 logger.info("HERMES_SAFE_MODE=1 — plugin discovery skipped")
-                self._discovered = True
+                self._discovered = self._sweep_finished = True
                 return
             # Flag set up front as a re-entrancy guard (register() can trigger discovery again) but
             # reset on failure so a failed scan is NOT cached as "discovered with an empty registry"
@@ -434,11 +544,23 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                     # Re-register so force-reload is symmetric (#60036; tracking #64178 — salvaged from PR
                     # #64188; outbound webhooks added per #92682 review).
                     self._re_register_config_hooks_after_force()
+                    # Model providers load through providers/ discovery, which this sweep skips: re-scan
+                    # this home's provider plugins too, so an updated one reloads now (#153300). A
+                    # process that never imported providers has nothing stale to reload.
+                    if (providers := sys.modules.get("providers")) is not None:
+                        providers.refresh_bound_home()
             except BaseException:
                 self._discovered = False
                 raise
+            self._sweep_finished = True
+            loaded_after = {k: p for k, p in self._plugins.items() if not p.error and not p.deferred}
+            reloaded_keys = [k for k, old in loaded_before.items() if loaded_after.get(k) is not old]
+            loaded_before_keys = frozenset(loaded_before)
+            del loaded_before, loaded_after
         # Outside the lock: a listener (the gateway's re-wire) may read the registry from another thread.
-        self._notify_plugin_loaded(loaded_before)
+        self._notify_plugin_loaded(loaded_before_keys)
+        if reloaded_keys:
+            self._notify_plugins_reloaded(reloaded_keys)
 
     def _re_register_config_hooks_after_force(self) -> None:
         """Restore config-owned shell hooks/outbound webhooks after a force clear; each guarded
@@ -508,8 +630,14 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         except Exception as exc:
             logger.debug("secret source re-apply after discovery failed: %s", exc)
 
-    def _discover_and_load_inner(self) -> None:
-        """The actual discovery sweep — see :meth:`discover_and_load`."""
+    def installed_manifests(self) -> dict[str, PluginManifest]:
+        """Every plugin discovery finds for this home by registry key, enabled, loaded or not. The same answer
+        before, during and after a sweep, so an ownership check does not depend on load order."""
+        found = self._installed_manifests
+        return self._winning_manifests() if found is None else found
+
+    def _winning_manifests(self) -> dict[str, PluginManifest]:
+        """Read every manifest, without loading any plugin, and settle key collisions."""
         manifests: list[PluginManifest] = self._collect_directory_manifests()
         # Entry points are separate from the directory scan: the startup MCP probe must not import
         # or register them.
@@ -520,6 +648,13 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         ep_manifests = [m for m in self._scan_entry_points() if manifest_key(m) not in directory_keys]
         logger.debug("  entrypoints: %d manifest(s)", len(ep_manifests))
         manifests.extend(ep_manifests)
+        # Later sources win on key collision (project > user > bundled) except a flat impostor claiming a
+        # bundled key from another directory (resolve_manifest_winners).
+        return resolve_manifest_winners(manifests)
+
+    def _discover_and_load_inner(self) -> None:
+        """The actual discovery sweep — see :meth:`discover_and_load`."""
+        winners = self._installed_manifests = self._winning_manifests()
         disabled = _get_disabled_plugins()
         enabled = _get_enabled_plugins()  # None = opt-in default (nothing enabled)
         stale_relay_keys = legacy_relay_plugin_keys(enabled)
@@ -528,27 +663,26 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                            "remove it and configure a standard user or system Relay plugins.toml, or use %s "
                            "for an explicit user-file override",
                            ", ".join(stale_relay_keys), RELAY_PLUGINS_CONFIG_ENV)
-        # Later sources win on key collision (project > user > bundled) except a flat impostor claiming a
-        # bundled key from another directory (resolve_manifest_winners); gate the winners, then
-        # load survivors in requires_plugins order (see resolve_plugin_load_order).
-        winners = resolve_manifest_winners(manifests)
-        to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled)}
+        # Gate the winners, then load survivors in requires_plugins order (see resolve_plugin_load_order).
+        to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled, frozenset(winners))}
         for lookup_key in resolve_plugin_load_order(to_load):
             manifest = to_load[lookup_key]
             self._warn_python_dependencies(manifest)
             self._validate_plugin_config_schema(manifest)
             self._load_plugin(manifest)
-        if manifests:
+        if winners:
             logger.info("Plugin discovery complete: %d found, %d enabled", len(self._plugins),
                         sum(1 for p in self._plugins.values() if p.enabled))
 
     def _gate_manifest(
-        self, manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]],
+        self, manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]], keys=frozenset(),
     ) -> bool:
         """Route one winning manifest per :func:`gate_manifest`: load now, defer, or record as
         skipped (introspection-only placeholder). Returns True only for plugins that go through the
         dependency-ordered load pass."""
-        verdict = gate_manifest(manifest, disabled, enabled)
+        verdict = gate_manifest(manifest, disabled, enabled, keys)
+        if manifest.kind == "platform" and verdict.action in {"load", "load_now", "defer"}:
+            note_loaded_plugin_env(manifest)  # reload_env's known set, also after an in-process install
         if verdict.action == "load":
             return True
         if verdict.action == "load_now":
@@ -589,8 +723,9 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         return registered
 
     def _collect_directory_manifests(self) -> list[PluginManifest]:
-        """Directory manifests in full-discovery order (see :func:`collect_directory_manifests`)."""
-        return collect_directory_manifests()
+        """Directory manifests in full-discovery order (see :func:`collect_directory_manifests`). User plugins
+        are read from ``home_path``, so their paths outlive a rename of the link the profile was opened by."""
+        return collect_directory_manifests(self.home_path)
 
     def has_enabled_portable_mcp(self, raw_config: Mapping[str, Any]) -> bool:
         """Probe enabled portable MCP packages without loading plugins (shares the full-discovery
@@ -664,7 +799,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     def list_plugin_skills(self, plugin_name: str) -> list[str]:
         """Return sorted bare names of all skills registered by *plugin_name*."""
         prefix = f"{plugin_name}:"
-        return sorted(e["bare_name"] for qn, e in self._plugin_skills.items() if qn.startswith(prefix))
+        return sorted(e["bare_name"] for qn, e in list(self._plugin_skills.items()) if qn.startswith(prefix))
 
     def list_plugin_skill_metadata(self) -> list[dict[str, Any]]:
         """Return progressive-disclosure metadata for registered plugin skills."""
@@ -684,10 +819,20 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
 
     def get_portable_mcp_servers(self) -> dict[str, dict[str, Any]]:
         """Return a defensive copy of enabled portable MCP server configs."""
-        return {name: dict(config) for name, config in self._portable_mcp_servers.items()}
+        return {name: dict(config) for name, config in list(self._portable_mcp_servers.items())}
 
     def get_portable_mcp_server_plugins(self) -> dict[str, str]:
         return dict(self._portable_mcp_server_plugins)
+
+    def get_portable_mcp_server_descriptions(self) -> dict[str, str]:
+        """Map each portable MCP server name to its owning plugin manifest description."""
+        out: dict[str, str] = {}
+        for server_name, plugin_key in list(self._portable_mcp_server_plugins.items()):
+            loaded = self._plugins.get(plugin_key)
+            desc = (getattr(getattr(loaded, "manifest", None), "description", "") or "").strip()
+            if desc:
+                out[server_name] = desc
+        return out
 
     def remove_plugin_skill(self, qualified_name: str) -> None:
         """Remove a stale registry entry (silently ignores missing keys)."""
@@ -705,11 +850,21 @@ sys.modules[PluginContext.__module__].PluginManager = PluginManager
 # working — ``get_plugin_manager()`` still reads/writes this name.
 _plugin_manager: Optional[PluginManager] = None
 
-# Resolved Hermes home -> PluginManager. A process can switch profiles via
+# Hermes home key -> PluginManager. A process can switch profiles via
 # ``set_hermes_home_override()``; a single slot would leak one profile's plugin/context-engine state
-# into another, and keying by resolved home lets a re-entered profile reuse its imported modules.
-_plugin_managers_by_home: dict[Path, PluginManager] = {}
-_plugin_managers_lock = threading.RLock()
+# into another, and keying by the home's key lets a re-entered profile reuse its imported modules.
+_plugin_managers_by_home: dict[str, PluginManager] = {}
+
+
+class _PluginProcess:
+    """Shared across managers, profile changes and plugin worker restarts."""
+
+    def __init__(self) -> None:
+        self.manager_lock = threading.RLock()
+        self.legacy_notices = LegacyNotices()
+
+
+_plugin_process = _PluginProcess()
 
 # Process-wide messaging-gateway host. A multiplexed gateway owns one scheduler while plugins are
 # isolated in per-profile managers, so every manager in this process must see the same live host.
@@ -723,13 +878,15 @@ _published_tui_message_injector: tuple[object, Callable] | None = None
 _published_tui_host_lock = threading.Lock()
 
 
-def _plugin_home_key() -> Path:
-    """Resolved active Hermes home — the key for per-profile plugin managers (plugins capture the
-    home at registration, so a process serving several profiles cannot share one manager)."""
-    try:
-        return get_hermes_home().expanduser().resolve()
-    except Exception:
-        return get_hermes_home().expanduser()
+def _plugin_home_key() -> str:
+    """The active Hermes home's remembered key (``hermes_home_key``): the key for per-profile plugin managers
+    (plugins capture the home at registration, so a process serving several profiles cannot share one manager).
+    Not the link's live target: a name repointed while the process runs finds the manager it was opened by, never
+    the manager of the directory it now leads to. That manager runs under whichever profile name still leads to its
+    directory (a renamed profile's new name) and refuses when none does (``PluginManager.owner_home``), so a name
+    reused for another profile reaches that profile's plugins only after a restart. A relative home is
+    made absolute first, so a later lookup from another working directory finds the directory it names there."""
+    return hermes_home_key(get_hermes_home().absolute())
 
 
 def _clear_plugin_submodules(manager: Optional[PluginManager]) -> None:
@@ -738,7 +895,7 @@ def _clear_plugin_submodules(manager: Optional[PluginManager]) -> None:
     """
     if manager is None:
         return
-    for loaded in getattr(manager, "_plugins", {}).values():  # tolerates test-double managers
+    for loaded in list(getattr(manager, "_plugins", {}).values()):  # tolerates test-double managers
         module_name = getattr(getattr(loaded, "module", None), "__name__", None)
         if not module_name or not module_name.startswith(f"{_NS_PARENT}."):
             continue
@@ -749,7 +906,7 @@ def _clear_plugin_submodules(manager: Optional[PluginManager]) -> None:
 
 
 def _known_plugin_managers() -> list[PluginManager]:
-    with _plugin_managers_lock:
+    with _plugin_process.manager_lock:
         managers = list(dict.fromkeys(_plugin_managers_by_home.values()))
         if _plugin_manager is not None and _plugin_manager not in managers:
             managers.append(_plugin_manager)
@@ -822,7 +979,7 @@ def get_plugin_manager() -> PluginManager:
     profile switch gets its own manager and plugin submodules)."""
     global _plugin_manager
     current_home = _plugin_home_key()
-    with _plugin_managers_lock:
+    with _plugin_process.manager_lock:
         # Tests/embedders monkeypatch ``_plugin_manager`` directly: adopt a single-slot manager the
         # keyed cache doesn't know about at all.
         if _plugin_manager is not None and _plugin_manager not in _plugin_managers_by_home.values():
@@ -831,7 +988,7 @@ def get_plugin_manager() -> PluginManager:
         else:
             manager = _plugin_managers_by_home.get(current_home)
             if manager is None:
-                manager = PluginManager(scope_key=hermes_home_key(current_home))
+                manager = PluginManager(scope_key=current_home, owner_home=get_hermes_home())
                 _plugin_managers_by_home[current_home] = manager
             _plugin_manager = manager
     _attach_published_gateway_host(manager)
@@ -842,7 +999,7 @@ def get_plugin_manager() -> PluginManager:
 def _reset_plugin_managers_for_tests() -> None:
     """Test-only: drop every cached manager and its submodules for a fully clean slate."""
     global _plugin_manager, _published_gateway_message_injector, _published_tui_message_injector
-    with _plugin_managers_lock:
+    with _plugin_process.manager_lock:
         managers = list(dict.fromkeys(_plugin_managers_by_home.values()))
         if _plugin_manager is not None and _plugin_manager not in managers:
             managers.append(_plugin_manager)
@@ -938,13 +1095,32 @@ def _persist_plugin_toolset_keys() -> None:
             portable = sorted(get_plugin_manager().get_portable_mcp_servers())
         except Exception:
             portable = []
-        atomic_json_write(_plugin_toolset_keys_cache_path(), {"toolset_keys": keys, "portable_mcp": portable}, indent=None, mode=0o600)
+        scoped = {ts: sorted(p) for ts, p in get_plugin_toolset_default_platforms().items()}
+        atomic_json_write(_plugin_toolset_keys_cache_path(),
+                          {"toolset_keys": keys, "portable_mcp": portable, "toolset_default_platforms": scoped},
+                          indent=None, mode=0o600)
     except Exception:
         logger.debug("plugin toolset key persist failed", exc_info=True)
 
 
-def _nowait_plugin_set(cache_field: str, live: Callable[[PluginManager], set[str]]) -> set[str]:
-    """Shared body of the ``*_nowait`` probes: live registry, else last launch's cache, else block."""
+def _cached_str_set(values: Any) -> set[str] | None:
+    return set(values) if isinstance(values, list) and all(isinstance(v, str) for v in values) else None
+
+
+def _cached_platform_map(values: Any) -> dict[str, frozenset[str]] | None:
+    if not isinstance(values, dict):
+        return None
+    parsed: dict[str, frozenset[str]] = {}
+    for ts, platforms in values.items():
+        if not isinstance(ts, str) or (found := _cached_str_set(platforms)) is None:
+            return None
+        parsed[ts] = frozenset(found)
+    return parsed
+
+
+def _nowait_plugin_set(cache_field: str, live: Callable[[PluginManager], Any], parse: Callable[[Any], Any] = _cached_str_set):
+    """Shared body of the ``*_nowait`` probes: live registry, else last launch's cache (``parse`` gives
+    None for a malformed field), else block."""
     manager = get_plugin_manager()
     t = _background_discovery_thread
     in_flight = t is not None and t.is_alive()
@@ -953,9 +1129,9 @@ def _nowait_plugin_set(cache_field: str, live: Callable[[PluginManager], set[str
     if in_flight:
         with suppress(Exception):
             blob = json.loads(_plugin_toolset_keys_cache_path().read_text(encoding="utf-8-sig"))
-            values = blob.get(cache_field) if isinstance(blob, dict) else None
-            if isinstance(values, list) and all(isinstance(v, str) for v in values):
-                return set(values)
+            values = parse(blob.get(cache_field) if cache_field else blob) if isinstance(blob, dict) else None
+            if values is not None:
+                return values
     discover_plugins()
     return live(manager)
 
@@ -972,7 +1148,34 @@ def get_portable_mcp_server_names_nowait() -> set[str]:
     return _nowait_plugin_set("portable_mcp", lambda m: set(m.get_portable_mcp_servers()))
 
 
+def _cached_toolset_view(blob: dict) -> tuple[set[str], dict[str, frozenset[str]]] | None:
+    keys = _cached_str_set(blob.get("toolset_keys"))
+    if keys is None:
+        return None
+    if "toolset_default_platforms" not in blob:  # a Hermes before default_platforms: none of its keys had a rule
+        return keys, {}
+    scoped = _cached_platform_map(blob["toolset_default_platforms"])
+    return None if scoped is None else (keys, scoped)
+
+
+def get_plugin_toolset_view_nowait() -> tuple[set[str], dict[str, frozenset[str]]]:
+    """Plugin toolset keys with their default platforms, both from ONE source (live registry, else last
+    launch's cache, else block), so a discovery finishing between two reads cannot pair one source's names
+    with the other's rules; same contract as :func:`get_plugin_toolset_keys_nowait`."""
+    return _nowait_plugin_set("", lambda _m: ({ts_key for ts_key, _, _ in get_plugin_toolsets()},
+                                              get_plugin_toolset_default_platforms()), _cached_toolset_view)
+
+
+def get_plugin_toolset_default_platforms_nowait() -> dict[str, frozenset[str]]:
+    """:func:`get_plugin_toolset_default_platforms`; same contract as :func:`get_plugin_toolset_keys_nowait`."""
+    return _nowait_plugin_set("toolset_default_platforms", lambda _m: get_plugin_toolset_default_platforms(),
+                              _cached_platform_map)
+
+
 _delivery_join_abandoned = False
+# Below the default per-plugin load deadline (10 s): a register() that joins a helper thread which fires a hook
+# gets its answer late, not a timed-out plugin. A first sweep normally takes well under a second.
+_DELIVERY_SWEEP_WAIT_SECONDS = 5.0
 
 
 def _delivery_manager() -> PluginManager:
@@ -988,6 +1191,16 @@ def _delivery_manager() -> PluginManager:
         _delivery_join_abandoned = _join_background_discovery()
     if not getattr(manager, "_discovered", True):
         manager.discover_and_load()
+    elif not (getattr(manager, "_sweep_finished", True) or manager._sweep_wait_abandoned or in_plugin_load_worker()):
+        # A sweep another thread's hook started is still in flight: wait for its lock instead of reading the
+        # half-loaded registry and dropping this delivery. Bounded, and given up for good on THIS manager after
+        # one miss (each profile has its own): a register() that never returns costs one wait, not every hook.
+        if not manager._discovery_lock.acquire(timeout=_DELIVERY_SWEEP_WAIT_SECONDS):
+            manager._sweep_wait_abandoned = True
+        else:
+            manager._discovery_lock.release()
+            if not manager._discovered:  # that sweep failed and un-cached itself: run our own
+                manager.discover_and_load()
     return manager
 
 
@@ -1008,12 +1221,17 @@ def invoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
 async def ainvoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
     """:func:`invoke_hook` for callers on an event loop: ``async def`` callbacks are awaited
     there instead of bridged through a helper thread (see ``PluginManager.ainvoke_hook``)."""
-    return await _delivery_manager().ainvoke_hook(hook_name, **kwargs)
+    # A first sweep still in flight is waited for off the loop: the wait is a blocking lock acquire.
+    settled = getattr(get_plugin_manager(), "_sweep_finished", True)
+    manager = _delivery_manager() if settled else await asyncio.to_thread(_delivery_manager)
+    return await manager.ainvoke_hook(hook_name, **kwargs)
 
 
-def render_system_prompt_sections(session_info: Mapping[str, Any]) -> list[RenderedPluginSystemPromptSection]:
+def render_system_prompt_sections(
+    session_info: Mapping[str, Any], context_length: Optional[int] = None,
+) -> list[RenderedPluginSystemPromptSection]:
     """Render plugin prompt sections after idempotent plugin discovery."""
-    return _ensure_plugins_discovered().render_system_prompt_sections(session_info)
+    return _ensure_plugins_discovered().render_system_prompt_sections(session_info, context_length)
 
 
 def invoke_middleware(kind: str, **kwargs: Any) -> list[Any]:
@@ -1047,19 +1265,46 @@ def has_hook(hook_name: str) -> bool:
     return _delivery_manager().has_hook(hook_name)
 
 
-def hook_unused_nowait(hook_name: str) -> bool:
-    """True when this home's plugins are loaded and none handles *hook_name*. Never discovers or
-    waits (an unloaded home, or one whose (re)load is still running on another thread, answers False:
-    unknown, not unused), so it is safe on an event loop."""
+@contextmanager
+def settled_plugin_registrations() -> Iterator[None]:
+    """Hold this home's plugin discovery lock, so registrations read inside are never a force reload's
+    midpoint (it unregisters every plugin's platforms and tools first, then re-registers them as it loads
+    each plugin). Blocking: waits out a sweep in flight, so never call it on an event loop."""
+    with get_plugin_manager()._discovery_lock:
+        yield
+
+
+def _loaded_registry_nowait(check: Callable[[PluginManager], bool]) -> bool:
+    """``check(manager)`` when this home's plugins are loaded, else False (unknown). Never discovers or
+    waits. ``_discovered`` is set before a sweep finishes and a force reload clears the registries
+    first, so a held discovery lock is unknown, and ``check`` reads the registry under that lock."""
     manager = get_plugin_manager()
-    # ``_discovered`` is set before a sweep finishes and a force reload clears ``_hooks`` first, so a
-    # sweep in flight could read as "no consumer": treat a held discovery lock as unknown.
     if not manager._discovery_lock.acquire(blocking=False):
         return False
     try:
-        return manager._discovered and not manager.has_hook(hook_name)
+        return manager._discovered and check(manager)
     finally:
         manager._discovery_lock.release()
+
+
+def hook_unused_nowait(hook_name: str) -> bool:
+    """True when this home's plugins are loaded and none handles *hook_name*; safe on an event loop."""
+    return _loaded_registry_nowait(lambda manager: not manager.has_hook(hook_name))
+
+
+def plugin_command_absent_nowait(name: str) -> bool:
+    """True when this home's plugins are loaded and none registered command *name*. Never discovers
+    (discovery runs every plugin's ``register()``, which needs the caller's profile scope)."""
+    return _loaded_registry_nowait(lambda manager: name not in manager._plugin_commands)
+
+
+def failed_plugin_loads_nowait() -> Optional[list[LoadedPlugin]]:
+    """``PluginManager.failed_loads()`` once this home's plugins are loaded; None while that is unknown
+    (no sweep finished, the last one raised, or another thread's sweep holds the discovery lock; the
+    sweeping thread itself would see its partial registry). Safe on an event loop."""
+    failed: list[LoadedPlugin] = []
+    loaded = _loaded_registry_nowait(lambda manager: failed.extend(manager.failed_loads()) or True)
+    return failed if loaded else None
 
 
 def iter_hook_callbacks(hook_name: str) -> tuple[Callable, ...]:
@@ -1193,9 +1438,19 @@ def resolve_pre_tool_block(
     return _dispatch_pre_tool_call_hooks(tool_name, args, **hook_kwargs)[0]
 
 
+def _connector_effect(tool_name: str, details: _PreToolCallDirective, args: Optional[dict[str, Any]]):
+    """The effect summary of a connector call, read from the arguments that will run (a hook's
+    ``modify`` included), or None for any other tool."""
+    from tools.connectors.gateway.names import is_connector_name
+    if not is_connector_name(tool_name):
+        return None
+    from tools.connectors.effects import effect_summary
+    return effect_summary(tool_name, details.modified_args if details.modified_args is not None else args)
+
+
 def _resolve_block_from_details(
     details: _PreToolCallDirective, tool_name: str, *, turn_id: str = "", tool_call_id: str = "",
-    session_id: str = "",
+    session_id: str = "", args: Optional[dict[str, Any]] = None,
 ) -> Optional[str]:
     """The ONE place for the fail-closed approval logic: ``block`` blocks with its message; an
     ``approve`` whose gate errors, denies, or times out is blocked; anything else proceeds."""
@@ -1204,14 +1459,16 @@ def _resolve_block_from_details(
     if details.action != "approve":
         return None
     try:
-        from tools.approval import request_tool_approval
-        from tools.approval_context import reset_current_observability_context, set_current_observability_context
+        from approval.gate import request_tool_approval
+        from approval.context import reset_current_observability_context, set_current_observability_context
         approval_tokens = None
         with suppress(Exception):
             approval_tokens = set_current_observability_context(
-                turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id)
+                turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id, tool_name=tool_name)
+        effect = _connector_effect(tool_name, details, args)
         try:
-            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name)
+            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
+                                           effect=effect)
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):
@@ -1222,6 +1479,10 @@ def _resolve_block_from_details(
         return f"BLOCKED: plugin approval gate failed for {tool_name}"
     if not result.get("approved"):
         return str(result.get("message") or f"BLOCKED: plugin approval required for {tool_name}")
+    if effect is not None:
+        # The caller freezes this before execution middleware runs (tools/calls.py).
+        from tools.connectors.effects import note_approved
+        note_approved(effect)
     return None
 
 
@@ -1232,7 +1493,8 @@ def _dispatch_pre_tool_call_hooks(
     block/approve message (``None`` to proceed) and merged ``modify`` args (``None`` if none)."""
     details = _get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs)
     block_msg = _resolve_block_from_details(
-        details, tool_name, **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
+        details, tool_name, args=args,
+        **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
     return (block_msg, details.modified_args)
 
 
@@ -1331,15 +1593,49 @@ def get_plugin_command_handler(name: str) -> Optional[Callable]:
     return entry["handler"] if entry else None
 
 
+def registered_plugin_command(name: str) -> Optional[str]:
+    """The registered plugin command typed as *name* (a handler answers it), else None: the exact
+    spelling, then the case-insensitive and ``_``/``-`` match (:func:`registered_command_key`), then
+    Telegram's ``_`` -> ``-`` respelling. Exact-first keeps plugins ``my_tool`` and ``my-tool`` apart."""
+    candidates = (name, registered_command_key(get_plugin_commands(), name), name.replace("_", "-"))
+    return next((key for key in dict.fromkeys(candidates) if key and get_plugin_command_handler(key)), None)
+
+
 def get_plugin_commands() -> dict[str, dict]:
     """Plugin commands dict (name -> {handler, description, plugin}) after idempotent discovery."""
     return _ensure_plugins_discovered()._plugin_commands
+
+
+def plugin_command_runs_mid_turn(registered: str | None) -> bool:
+    """True when the plugin command registered as *registered* (a name the dispatch resolver returned:
+    :func:`registered_plugin_command`, :func:`registered_command_key`; never a typed spelling) has
+    ``busy_policy="dispatch"``: the classic CLI and messaging run it while the turn runs."""
+    entry = get_plugin_commands().get(registered) if registered else None
+    return isinstance(entry, dict) and entry.get("busy_policy") == "dispatch"
 
 
 def get_plugin_auxiliary_tasks() -> list[dict[str, Any]]:
     """Plugin auxiliary-task registration dicts sorted by ``key`` (after idempotent discovery)."""
     manager = _ensure_plugins_discovered()
     return [manager._aux_tasks[k] for k in sorted(manager._aux_tasks)]
+
+
+def get_plugin_toolset_default_platforms() -> dict[str, frozenset[str]]:
+    """Plugin toolsets that default on only for some platforms: toolset -> the union of the
+    ``default_platforms`` its tools were registered with. A toolset absent here defaults on everywhere,
+    including one where any tool left ``default_platforms`` empty (that tool asked for every platform)."""
+    manager = get_plugin_manager()
+    from tools.registry import registry
+    scoped: dict[str, set[str]] = {}
+    everywhere: set[str] = set()
+    for tool_name in list(manager._plugin_tool_names):
+        if (entry := registry.get_entry(tool_name)) is None:
+            continue
+        if platforms := entry.default_platforms:
+            scoped.setdefault(entry.toolset, set()).update(platforms)
+        else:
+            everywhere.add(entry.toolset)
+    return {ts: frozenset(p) for ts, p in scoped.items() if ts not in everywhere}
 
 
 def get_plugin_toolsets() -> list[tuple]:
@@ -1351,15 +1647,19 @@ def get_plugin_toolsets() -> list[tuple]:
         from tools.registry import registry
     except Exception:
         return []
+    from tools.toolsets import TOOLSETS
     # Group plugin tool names by their toolset, then map each toolset back to the plugin that
     # registered it (first owner wins) for the description.
     toolset_tools: dict[str, list[str]] = {}
-    for tool_name in manager._plugin_tool_names:
+    for tool_name in list(manager._plugin_tool_names):
         entry = registry.get_entry(tool_name)
-        if entry:
+        # A toolset that tools/toolsets.py declares stays a core toolset when a plugin adds a tool to it,
+        # the rule tools.toolsets._get_plugin_toolset_names applies. Counted as a plugin toolset it would
+        # be turned on for every platform (tools_config._enabled_plugin_toolsets).
+        if entry and entry.toolset not in TOOLSETS:
             toolset_tools.setdefault(entry.toolset, []).append(entry.name)
     toolset_plugin: dict[str, LoadedPlugin] = {}
-    for loaded in manager._plugins.values():
+    for loaded in list(manager._plugins.values()):
         for tool_name in loaded.tools_registered:
             entry = registry.get_entry(tool_name)
             if entry and entry.toolset in toolset_tools:

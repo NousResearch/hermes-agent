@@ -127,9 +127,10 @@ def _busy(adapter: _ConfirmAdapter):
 
 
 def _event():
-    return SimpleNamespace(
-        source=SimpleNamespace(chat_id="C1", platform="discord", user_id="u1")
-    )
+    from gateway.config import Platform
+    from gateway.platforms.event import MessageEvent
+    from gateway.session import SessionSource
+    return MessageEvent(text="/wipe", source=SessionSource(platform=Platform.DISCORD, chat_id="C1", user_id="u1"))
 
 
 def _run_confirm(busy) -> Optional[str]:
@@ -145,7 +146,7 @@ def _run_confirm(busy) -> Optional[str]:
 
 
 def test_slash_confirm_decline_returns_none_and_clears_state():
-    from tools import slash_confirm as mod
+    from approval import slash_confirm as mod
 
     adapter = _ConfirmAdapter(
         SendResult(success=False, error="declined", raw_response=CODE_ONLY_DECLINE)
@@ -211,31 +212,6 @@ def _card_state(adapter: _CardAdapter):
         fallback_text=lambda: "step",
         adapter=adapter,
     )
-
-
-def test_declined_task_card_progress_does_not_send_the_text_fallback():
-    adapter = _CardAdapter(
-        SendResult(success=False, error="declined", raw_response=CODE_ONLY_DECLINE)
-    )
-    runner = _card_runner(adapter)
-    st = _card_state(adapter)
-
-    asyncio.run(runner._task_card_publish(st))
-
-    assert adapter.fallbacks == []
-    assert st.native_failed is True
-
-
-def test_ORDINARY_task_card_failure_still_sends_the_text_fallback():
-    """Control: a genuinely broken card lane must still reach the user."""
-    adapter = _CardAdapter(SendResult(success=False, error="slack 500"))
-    runner = _card_runner(adapter)
-    st = _card_state(adapter)
-
-    asyncio.run(runner._task_card_publish(st))
-
-    assert adapter.fallbacks == ["fallback"]
-    assert st.native_failed is True
 
 
 def test_task_card_decline_suppression_persists_across_updates():

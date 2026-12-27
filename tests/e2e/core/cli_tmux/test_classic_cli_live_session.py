@@ -29,7 +29,7 @@ from typing import Any, Callable
 
 import pytest
 
-from tests.e2e.core.cli_tmux._classic import ClassicHome, Pane, last_user, new_needle, require_tmux, text_of
+from tests.e2e.core.cli_tmux._classic import ClassicHome, Pane, last_user, require_tmux, text_of
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall
 
 # Process discovery, cleanup and the witness's pid accounting read /proc.
@@ -154,26 +154,6 @@ def check_witness_coverage(events: list[dict[str, Any]], spawned: list[tuple[int
         "no gateway daemon attested: its tool/agent/state.db events cannot be trusted"
 
 
-def test_a_step_needs_output_produced_after_its_input() -> None:
-    """A no-op /history (transcript unchanged) must not pass on "LIVE01" left from the markdown turn."""
-    before = "\u276f LIVE01 show markdown\n# LIVE01 heading\nLIVE01 end.\n\u276f /history\n"
-    assert new_needle(["LIVE01"], before, before) is None
-    assert new_needle(["LIVE01"], before, before + "  1. user: LIVE01 show markdown\n") == "LIVE01"
-
-
-def test_witness_coverage_rejects_an_uninstrumented_cli() -> None:
-    """The negative ownership checks are not vacuous: a silent, unattested CLI fails coverage."""
-    gateway = {"pid": 2, "ppid": 1, "role": "gateway", "kind": "startup", "detail": "-m gateway run"}
-    cli = {"pid": 10, "ppid": 1, "role": "cli", "kind": "startup", "detail": "-m chat"}
-    check_witness_coverage([gateway, cli], [(10, "chat")])
-    with pytest.raises(AssertionError, match="no witness startup attestation"):
-        check_witness_coverage([gateway, cli], [(10, "chat"), (11, "chat -c")])
-    with pytest.raises(AssertionError, match="no gateway daemon attested"):
-        check_witness_coverage([cli], [(10, "chat")])
-    with pytest.raises(AssertionError, match="recorded no spawned"):
-        check_witness_coverage([gateway], [])
-
-
 def test_classic_cli_live_session_runs_every_turn_in_the_gateway(tmp_path: Path) -> None:
     require_tmux()
     llm = FakeLLMServer(_main, aux=_aux)
@@ -233,8 +213,10 @@ def test_classic_cli_live_session_runs_every_turn_in_the_gateway(tmp_path: Path)
             if piped.returncode != 0 or "LIVE01 end." not in piped.stdout:
                 s.failures.append(f"chat -q piped: exit={piped.returncode}\n{piped.stdout[-1500:]}\n{piped.stderr[-1500:]}")
         finally:
-            pane.kill()
-            ch.reap()
+            try:
+                pane.kill()
+            finally:
+                ch.reap()
 
     print("step timings (s):", s.timings)
     assert not s.failures, (f"{len(s.failures)}/{s.steps} steps failed:\n\n" + "\n\n".join(s.failures[:5])

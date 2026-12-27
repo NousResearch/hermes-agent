@@ -2,6 +2,9 @@
 inbound webhooks (text, media attachments, typing indicators, read receipts)."""
 
 import asyncio
+import hashlib
+import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -9,23 +12,25 @@ import re
 import uuid
 from collections import OrderedDict
 from contextlib import suppress
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import parse_qs, quote
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms._shared import extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret
 from gateway.platforms._shared import config_connected_extra
+from gateway.platforms._shared import secrets_match
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, describe_proxy_error, env_proxy_for_redaction,
     cache_image_from_bytes_async, cache_audio_from_bytes_async, cache_document_from_bytes_async,
 )
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.media_cache import ext_for_mime
-from gateway.platforms.helpers import compile_mention_patterns, strip_markdown
+from gateway.platforms.helpers import compile_mention_patterns, spoken_mention_clips, strip_markdown
+from gateway.platforms.helpers import voice_mention_gate_enabled, authorization_ready
 from utils import TRUTHY_STRINGS
 
 # Historical BlueBubbles mime→ext maps, preserved verbatim as overrides for the shared dispatch in
@@ -72,12 +77,45 @@ def _redact(text: str) -> str:
     return _EMAIL_RE.sub("[REDACTED]", _PHONE_RE.sub("[REDACTED]", text))
 
 
+def _safe_error(exc: BaseException, server_url: Optional[str]) -> str:
+    """Log/SendResult text for a REST failure. Every request URL carries ``?password=`` and
+    httpx's HTTPStatusError text embeds that URL, so query credentials are masked here: the
+    default log redaction leaves URL query params alone. Empty text falls back to the type name
+    so the base-layer timeout guard can still match it (#78183)."""
+    from agent.redact import redact_sensitive_text
+    return (describe_proxy_error(exc, env_proxy_for_redaction(server_url))
+            or redact_sensitive_text(str(exc), force=True, redact_url_credentials=True) or type(exc).__name__)
+
+
 def check_bluebubbles_requirements() -> bool:
     try:
         import aiohttp
     except ImportError:
         return False
     return True
+
+
+def _webhook_token_for(password: str) -> str:
+    """Callback credential registered with BlueBubbles instead of the server password: the callback
+    URL travels with every event (often plain HTTP), while the server password grants full REST access."""
+    return hmac.new(password.encode("utf-8", "surrogatepass"), b"bluebubbles-webhook", hashlib.sha256).hexdigest()
+
+
+def _is_plain_http_remote(url: str) -> bool:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if parts.scheme.lower() != "http" or host == "localhost":
+        return False
+    with suppress(ValueError):
+        return not ipaddress.ip_address(host).is_loopback
+    return True
+
+
+def _advertised_callback(raw: str) -> str:
+    """Operator-given callback URL minus any ``password`` field (the token is appended to it) and fragment."""
+    parts = urlsplit(raw.strip())
+    query = urlencode([(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "password"])
+    return urlunsplit(parts._replace(query=query, fragment="")) if raw.strip() else ""
 
 
 def _normalize_server_url(raw: str) -> str:
@@ -94,13 +132,18 @@ def _closed_ext(mime: str, overrides: dict[str, str], fallback: str) -> str:
 
 
 def _temp_guid() -> str:
-    return f"temp-{datetime.utcnow().timestamp()}"
+    return f"temp-{datetime.now(UTC).timestamp()}"
 
 
 def _ok():
     """Plain ``ok`` acknowledgement for webhook events we accept but don't process."""
     from aiohttp import web
     return web.Response(text="ok")
+
+
+def _is_voice_attachment(att: dict[str, Any]) -> bool:
+    """An audio attachment or a ``.caf`` voice memo (which may arrive without an audio MIME)."""
+    return (att.get("mimeType") or "").lower().startswith("audio/") or (att.get("uti") or "").endswith("caf")
 
 
 class BlueBubblesAdapter(BasePlatformAdapter):
@@ -115,7 +158,14 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         super().__init__(config, Platform.BLUEBUBBLES)
         extra = config.extra or {}
         self.server_url = _normalize_server_url(_extra_or_secret(extra, "server_url", "BLUEBUBBLES_SERVER_URL"))
-        self.password = extra.get("password") or _get_scoped_secret("BLUEBUBBLES_PASSWORD", "")
+        # Whitespace-only is unset (connect() then refuses rather than accept "   " on the webhook); any
+        # other value is kept byte-exact, since the same string is sent to the server on every request.
+        self.password = str(extra.get("password") or _get_scoped_secret("BLUEBUBBLES_PASSWORD", "") or "")
+        if not self.password.strip():
+            self.password = ""
+        self._webhook_secret = _webhook_token_for(self.password) if self.password else ""
+        # Advertised callback URL (e.g. https via a TLS proxy or tunnel) when it differs from the listener.
+        self.advertised_webhook_url = _advertised_callback(str(_extra_or_secret(extra, "webhook_url", "BLUEBUBBLES_WEBHOOK_URL", "") or ""))
         self.webhook_host = _extra_or_secret(extra, "webhook_host", "BLUEBUBBLES_WEBHOOK_HOST", DEFAULT_WEBHOOK_HOST)
         self.webhook_port = int(_extra_or_secret(extra, "webhook_port", "BLUEBUBBLES_WEBHOOK_PORT", str(DEFAULT_WEBHOOK_PORT)))
         path = str(_extra_or_secret(extra, "webhook_path", "BLUEBUBBLES_WEBHOOK_PATH", DEFAULT_WEBHOOK_PATH))
@@ -178,7 +228,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             msg_id = str(data.get("guid") or data.get("messageGuid") or "ok")
             return SendResult(success=True, message_id=msg_id, raw_response=res)
         except Exception as exc:
-            return SendResult(success=False, error=describe_proxy_error(exc, env_proxy_for_redaction(self.server_url)) or str(exc) or type(exc).__name__)
+            return SendResult(success=False, error=_safe_error(exc, self.server_url))
 
     async def _private_api_chat_call(self, chat_id: str, action: str, method: str) -> bool:
         """Fire a private-API chat action (typing/read); True only if the call was made."""
@@ -211,7 +261,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             logger.info("[bluebubbles] connected to %s (private_api=%s, helper=%s)",
                         self.server_url, self._private_api_enabled, self._helper_connected)
         except Exception as exc:
-            logger.error("[bluebubbles] cannot reach server at %s: %s", self.server_url, describe_proxy_error(exc, env_proxy_for_redaction(self.server_url)) or exc)
+            logger.error("[bluebubbles] cannot reach server at %s: %s", self.server_url, _safe_error(exc, self.server_url))
             await self._close_client()
             return False
         # client_max_size makes aiohttp enforce the cap on every read path, incl. chunked requests
@@ -254,6 +304,8 @@ class BlueBubblesAdapter(BasePlatformAdapter):
     def _webhook_url(self) -> str:
         """External webhook URL for BlueBubbles registration (local binds → localhost). In
         shared-listener mode it is the default listener's ``/p/<profile>/`` URL."""
+        if self.advertised_webhook_url:
+            return self.advertised_webhook_url
         shared = getattr(self, "_shared_ingress_url", None)
         if shared:
             return shared
@@ -261,34 +313,65 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         return f"http://{host}:{self.webhook_port}{self.webhook_path}"
 
     def _webhook_register_url_with(self, password_param: str) -> str:
-        return f"{self._webhook_url}?password={password_param}" if self.password else self._webhook_url
+        url = self._webhook_url
+        return f"{url}{'&' if '?' in url else '?'}password={password_param}" if self.password else url
 
     @property
     def _webhook_register_url(self) -> str:
-        """Registered webhook URL with the password as a query param: BlueBubbles posts to the exact
-        registered URL and cannot set custom headers, so this is the only way to authenticate inbound
-        webhooks without disabling auth."""
-        return self._webhook_register_url_with(quote(self.password, safe=""))
+        """Registered webhook URL with the callback token as a query param: BlueBubbles posts to the
+        exact registered URL and cannot set custom headers, so this is the only way to authenticate
+        inbound webhooks without disabling auth."""
+        return self._webhook_register_url_with(self._webhook_secret)
 
     @property
     def _webhook_register_url_for_log(self) -> str:
         return self._webhook_register_url_with("***")
 
-    async def _find_registered_webhooks(self, url: str) -> list:
-        """Return list of BB webhook entries matching *url*."""
-        with suppress(Exception):
-            data = (await self._api_get("/api/v1/webhook")).get("data")
+    async def _find_registered_webhooks(self, url: Optional[str], *, attempts: int = 1) -> list:
+        """Return list of BB webhook entries matching *url* (every entry when None)."""
+        for _ in range(attempts):
+            try:
+                listing = await self._api_get("/api/v1/webhook")
+            except (httpx.HTTPError, ValueError):
+                continue
+            data = listing.get("data") if isinstance(listing, dict) else None
             if isinstance(data, list):
-                return [wh for wh in data if wh.get("url") == url]
+                return [wh for wh in data if isinstance(wh, dict) and url in (None, wh.get("url"))]
+        logger.warning("[bluebubbles] could not list webhook registrations; check for stale callbacks")
         return []
+
+    def _carries_server_password(self, url: Any) -> bool:
+        with suppress(ValueError):  # urlsplit rejects e.g. a malformed IPv6 netloc
+            query = parse_qs(urlsplit(url).query) if isinstance(url, str) else {}
+            return any(secrets_match(value, self.password) for value in query.get("password", ()))
+        return False
+
+    async def _remove_password_webhooks(self, registrations: list) -> None:
+        """Drop registrations whose URL still carries the server password (older releases put it
+        there); BlueBubbles would keep sending it with every event."""
+        assert self.client is not None
+        stale = [wh["id"] for wh in registrations
+                 if wh.get("id") and self._carries_server_password(wh.get("url"))]
+        for wh_id in stale:  # one at a time: another profile may already have removed some of them
+            try:
+                (await self.client.delete(self._api_url(f"/api/v1/webhook/{wh_id}"))).raise_for_status()
+                logger.info("[bluebubbles] removed webhook registration carrying the server password")
+            except httpx.HTTPError as exc:
+                logger.warning("[bluebubbles] could not remove old webhook registration: %s", _safe_error(exc, self.server_url))
 
     async def _register_webhook(self) -> bool:
         """Register this webhook URL, reusing an existing registration if present (crash resilience —
         avoids duplicates after an unclean shutdown)."""
         if not self.client:
             return False
+        registrations = await self._find_registered_webhooks(None, attempts=2)
+        await self._remove_password_webhooks(registrations)
+        if _is_plain_http_remote(self._webhook_url):
+            logger.warning("[bluebubbles] webhook callback %s is plain http to a non-loopback host: events and the "
+                           "callback token travel unencrypted; set webhook_url to an https address (TLS proxy or "
+                           "tunnel) or keep the link private", self._webhook_url)
         webhook_url, log_url = self._webhook_register_url, self._webhook_register_url_for_log
-        if await self._find_registered_webhooks(webhook_url):
+        if any(wh.get("url") == webhook_url for wh in registrations):
             logger.info("[bluebubbles] webhook already registered: %s", log_url)
             return True
         try:
@@ -301,7 +384,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             logger.warning("[bluebubbles] webhook registration returned status %s: %s", status, res.get("message"))
             return False
         except Exception as exc:
-            logger.warning("[bluebubbles] failed to register webhook with server: %s", exc)
+            logger.warning("[bluebubbles] failed to register webhook with server: %s", _safe_error(exc, self.server_url))
             return False
 
     async def _unregister_webhook(self) -> bool:
@@ -317,7 +400,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             if removed:
                 logger.info("[bluebubbles] webhook unregistered: %s", self._webhook_register_url_for_log)
         except Exception as exc:
-            logger.debug("[bluebubbles] failed to unregister webhook (non-critical): %s", exc)
+            logger.debug("[bluebubbles] failed to unregister webhook (non-critical): %s", _safe_error(exc, self.server_url))
         return removed
 
     # --- Chat GUID resolution ---
@@ -415,7 +498,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                                   raw_response=result)
             return SendResult(success=False, error=result.get("message", "Attachment upload failed"))
         except Exception as e:  # httpx reads HTTPS_PROXY itself: the text may echo it
-            return SendResult(success=False, error=describe_proxy_error(e, env_proxy_for_redaction(self.server_url)) or str(e))
+            return SendResult(success=False, error=_safe_error(e, self.server_url))
 
     async def send_image(self, chat_id: str, image_url: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
@@ -476,7 +559,9 @@ class BlueBubblesAdapter(BasePlatformAdapter):
 
     async def _download_attachment(self, att_guid: str, att_meta: dict[str, Any]) -> Optional[str]:
         """Download an attachment and cache it locally; local path or None on failure."""
-        if not self.client:
+        # quote() keeps "." and "..", which httpx resolves as dot segments: the request
+        # would leave /api/v1/attachment/ and hit another endpoint with the password.
+        if not self.client or att_guid in {".", ".."}:
             return None
         try:
             resp = await self.client.get(self._api_url(f"/api/v1/attachment/{quote(att_guid, safe='')}/download"),
@@ -491,7 +576,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             # Videos, documents, and everything else
             return await cache_document_from_bytes_async(data, att_meta.get("transferName", "") or f"file_{uuid.uuid4().hex[:8]}")
         except Exception as exc:
-            logger.warning("[bluebubbles] failed to download attachment %s: %s", _redact(att_guid), exc)
+            logger.warning("[bluebubbles] failed to download attachment %s: %s", _redact(att_guid), _safe_error(exc, self.server_url))
             return None
 
     # --- Webhook handling ---
@@ -522,9 +607,10 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             return json.loads(payload_str) if payload_str else {}
 
     async def _collect_attachments(self, record: dict[str, Any]):
-        """Download inbound attachments; returns (media_urls, media_types, msg_type)."""
+        """Download inbound attachments; returns (media_urls, media_types, msg_type, voice_paths)."""
         media_urls: list[str] = []
         media_types: list[str] = []
+        voice_paths: list[str] = []
         msg_type = MessageType.TEXT
         for att in record.get("attachments") or []:
             att_guid = att.get("guid", "")
@@ -533,13 +619,17 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                 continue
             mime = (att.get("mimeType") or "").lower()
             media_urls.append(cached)
+            is_voice = _is_voice_attachment(att)
+            if is_voice and not mime.startswith("audio/"):  # a CAF memo sent as octet-stream is still audio
+                mime = "audio/x-caf"
             media_types.append(mime)
-            is_voice = mime.startswith("audio/") or (att.get("uti") or "").endswith("caf")
+            if is_voice:
+                voice_paths.append(cached)
             msg_type = (MessageType.PHOTO if mime.startswith("image/") else MessageType.VOICE if is_voice
                         else MessageType.VIDEO if mime.startswith("video/") else MessageType.DOCUMENT)
         if len(media_urls) > 1 and any(m.split("/")[0] == "image" for m in media_types):  # any image → PHOTO
             msg_type = MessageType.PHOTO
-        return media_urls, media_types, msg_type
+        return media_urls, media_types, msg_type, voice_paths
 
     def _webhook_token(self, request) -> Optional[str]:
         return (request.query.get("password") or request.query.get("guid") or request.headers.get("x-password")
@@ -565,7 +655,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
     async def _handle_webhook(self, request):
         from aiohttp import web
 
-        if self._webhook_token(request) != self.password:
+        if not secrets_match(self._webhook_token(request), self._webhook_secret):
             return web.json_response({"error": "unauthorized"}, status=401)
         try:
             payload = self._parse_webhook_body(await request.read())
@@ -587,18 +677,39 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         is_group = bool(record.get("isGroup")) or (";+;" in (chat_guid or ""))
         # Mention gate BEFORE the attachment downloads: an unmentioned group message must not
         # pull every attachment through the REST API only to be dropped.
-        if is_group and self.require_mention:
+        # A captionless voice memo can match only once transcribed (opt-in, #102330).
+        spoken = (is_group and self.require_mention and not text and voice_mention_gate_enabled(self.config.extra)
+                  and any(map(_is_voice_attachment, record.get("attachments") or ())))
+        if is_group and self.require_mention and not spoken:
             if not self._message_matches_mention_patterns(text):
                 logger.debug("[bluebubbles] ignoring group message (require_mention=true, no mention pattern matched)")
                 return _ok()
             text = self._clean_mention_text(text)
-        media_urls, media_types, msg_type = await self._collect_attachments(record)
-        if not text and media_urls:
+        chat_type = "group" if is_group else "dm"
+        # The fetch spends the server password and disk on a sender-chosen file: only the gateway's explicit
+        # True permits it. The message still dispatches so the runner applies denial/pairing.
+        has_attachments = bool(record.get("attachments"))
+        media_urls, media_types, msg_type, voice_paths = [], [], MessageType.TEXT, []
+        if has_attachments and await authorization_ready(self) and self._is_sender_authorized(sender, chat_type, session_chat_id) is True:
+            media_urls, media_types, msg_type, voice_paths = await self._collect_attachments(record)
+        # Only the memo's audio enters gate STT; a rejected envelope's other files are deleted with it.
+        if spoken and not await spoken_mention_clips(
+                voice_paths, self._mention_patterns, adapter=self, source=self.build_source(
+                    chat_id=session_chat_id, chat_name=chat_identifier or sender, chat_type="group",
+                    user_id=sender, user_name=sender, chat_id_alt=chat_identifier)):
+            for path in set(media_urls) - set(voice_paths):
+                with suppress(OSError):
+                    os.remove(path)
+            logger.debug("[bluebubbles] ignoring group voice memo (require_mention=true, no wake word spoken)")
+            return _ok()
+        if spoken:  # speech admitted it: a photo/PDF beside the memo must not demote its audio out of STT
+            msg_type = MessageType.VOICE
+        if not text and (media_urls or has_attachments):
             text = "(attachment)"
         if not sender or not (chat_guid or chat_identifier) or not text:
             return web.json_response({"error": "missing message fields"}, status=400)
         source = self.build_source(chat_id=session_chat_id, chat_name=chat_identifier or sender,
-                                   chat_type="group" if is_group else "dm", user_id=sender, user_name=sender,
+                                   chat_type=chat_type, user_id=sender, user_name=sender,
                                    chat_id_alt=chat_identifier)
         event = MessageEvent(
             text=text, message_type=msg_type, source=source, raw_message=payload,
@@ -608,7 +719,10 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         task = asyncio.create_task(self.handle_message(event))
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
-        if self.send_read_receipts and session_chat_id:  # fire-and-forget read receipt
+        # Fire-and-forget read receipt, only for senders the runner admits: BlueBubbles runs on the owner's
+        # own Apple ID, so a "Read" to a stranger comes from the owner (#149024).
+        if (self.send_read_receipts and session_chat_id
+                and self._is_sender_authorized(sender, chat_type, session_chat_id) is True):
             asyncio.create_task(self.mark_read(session_chat_id))
         return _ok()
 
@@ -677,7 +791,7 @@ def interactive_setup() -> None:
     _prompt_allowlist("BLUEBUBBLES_ALLOWED_USERS", "Allowed iMessage addresses (comma-separated, leave empty for open access)",
                       "BlueBubbles allowlist configured", "⚠️  No allowlist set — anyone who can iMessage you can use the bot!")
     _info(None, "📬 Home Channel: phone or email for cron job delivery and notifications.",
-          "   You can also set this later with /set-home in your iMessage chat.")
+          "   You can also set this later with /sethome in your iMessage chat.")
     save_prompted("BLUEBUBBLES_HOME_CHANNEL", "Home channel address (leave empty to set later)")
     _info(None, "Advanced settings (defaults are fine for most setups):")
     if prompt_yes_no("Configure webhook listener settings?", False):

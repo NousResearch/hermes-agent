@@ -230,10 +230,7 @@ def _make_runner():
     runner.session_store.load_transcript.return_value = []
     runner.session_store.has_any_sessions.return_value = True
     runner._running_agents = {}
-    runner._running_agents_ts = {}
     runner._pending_messages = {}
-    runner._pending_approvals = {}
-    runner._queued_events = {}
     runner._session_db = MagicMock()
     runner._session_db.get_session_title.return_value = None
     runner._reasoning_config = None
@@ -244,7 +241,6 @@ def _make_runner():
     runner._set_session_env = lambda _context: None
     runner._should_send_voice_reply = lambda *_a, **_k: False
     runner._send_voice_reply = AsyncMock()
-    runner._capture_gateway_honcho_if_configured = lambda *a, **k: None
     runner._emit_gateway_run_progress = AsyncMock()
     runner._busy_input_mode = "interrupt"
     runner._draining = False
@@ -260,8 +256,7 @@ def _make_runner():
     runner._goal_queued_by_session = set()
     runner._is_telegram_topic_root_lobby = lambda _source: False
     runner._should_send_telegram_lobby_reminder = lambda _source: False
-    runner._check_slash_access = lambda _source, _command: None
-    runner._begin_session_run_generation = lambda _key: 1
+    runner._check_slash_access = lambda _source, _command, *_alternatives: None
     runner._release_running_agent_state = (
         lambda key, run_generation=None: runner._running_agents.pop(key, None)
     )

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $gateway } from '@/store/gateway'
@@ -76,6 +77,35 @@ describe('send-diagnostics store', () => {
       expect(state?.phase).toBe('done')
       expect(state?.result?.viewUrl).toBe('https://nas.example/view/x1')
     } finally {
+      restoreDesktop()
+      restoreGateway()
+    }
+  })
+
+  it('attaches captured browser client logs as browser-client.log on browser hosts', async () => {
+    const request = vi.fn().mockResolvedValue({
+      ok: true,
+      view_url: 'https://nas.example/view/b1',
+      upload_id: 'b1'
+    })
+
+    const restoreGateway = stubGateway(request)
+    const restoreDesktop = stubDesktopLogs(['2026-12-06 01:02:03,004 [browser error] ws failed'])
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      requestSendDiagnostics('layer: gateway')
+      expect(request).not.toHaveBeenCalled()
+
+      await confirmSendDiagnostics()
+
+      expect(request).toHaveBeenCalledTimes(1)
+      const [method, params] = request.mock.calls[0]
+      expect(method).toBe('diagnostics.share_nous')
+      expect(params.extra_files['browser-client.log']).toContain('[browser error] ws failed')
+      expect(params.extra_files['desktop.log']).toBeUndefined()
+    } finally {
+      document.documentElement.removeAttribute('data-hermes-desktop-host')
       restoreDesktop()
       restoreGateway()
     }

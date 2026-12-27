@@ -13,7 +13,7 @@ import pytest
 from pm.plugin_inputs import Candidates, Selection, StagedUpdate
 
 from tests.pm.test_worker import client, isolated_python, _current_environment
-from tests.pm._fixtures import installing_member, worker_toolchain
+from tests.pm._fixtures import installing_member, windows_account, worker_toolchain
 
 
 def test_worker_publishes_selection_even_when_dependencies_are_current(client, tmp_path, monkeypatch):
@@ -356,6 +356,52 @@ def test_staged_publication_preserves_a_concurrent_sibling_install_record(
     assert (target / "code.py").read_text() == "new code"
 
 
+def _icacls(path: Path) -> list[str]:
+    out = subprocess.run(["icacls", str(path)], capture_output=True, text=True, encoding="oem",
+                         errors="replace", check=True).stdout
+    return [line.replace(str(path), "").strip() for line in out.splitlines() if ":(" in line]
+
+
+@pytest.mark.platforms("windows")
+def test_published_plugin_takes_the_plugins_dir_permissions_not_the_staging_folders(
+    client, tmp_path, monkeypatch, isolated_python,  # health: allow F811 -- pytest injects the imported client and isolated_python fixtures by parameter name
+):
+    """`plugins install` / `update` stage in tempfile.TemporaryDirectory, which Python >= 3.13 gives a
+    private, protected DACL on Windows (SYSTEM, Administrators, OWNER RIGHTS), and os.replace keeps it.
+    The published plugin then lacks every entry of plugins/: the user's own, the sandbox groups'. A
+    gateway run as a Windows service is elevated, so the __pycache__ it writes there is owned by
+    Administrators and the same user's non-elevated hermes can neither read nor delete it."""
+    import tempfile
+
+    from pm.store import tree_digest
+
+    _current_environment(tmp_path, monkeypatch, [])
+    home = tmp_path / "home"
+    plugins = home / "plugins"
+    plugins.mkdir(parents=True)
+    (home / "config.yaml").write_text("plugins:\n  enabled: []\n", encoding="utf-8")
+    # An entry only plugins/ carries, so inheritance is visible whatever tmp_path's own DACL is.
+    subprocess.run(["icacls", str(plugins), "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"], check=True, capture_output=True)
+    worker_toolchain(client, monkeypatch, isolated_python, "")
+    target = plugins / "example"
+    with tempfile.TemporaryDirectory(prefix=".install-", dir=plugins) as tmp:
+        staged = Path(tmp) / "plugin"
+        (staged / "pkg").mkdir(parents=True)
+        (staged / "plugin.yaml").write_text("name: example\n", encoding="utf-8")
+        (staged / "pkg" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+        client.sync_venv(explicit=True, plugins=StagedUpdate({
+            "target": str(target), "staged": str(staged), "target_digest": None,
+            "old_metadata": {}, "new_metadata": {"example": {"revision": "new"}},
+        }))
+
+    assert (target / "pkg" / "mod.py").read_text(encoding="utf-8-sig") == "x = 1\n"
+    users = windows_account("S-1-5-32-545")
+    for path in (target, target / "pkg", target / "pkg" / "mod.py"):
+        entries = _icacls(path)
+        assert any(line.startswith(f"{users}:(I)") for line in entries), (path, entries)
+        assert all("(I)" in line for line in entries), (path, entries)
+
+
 def test_inactive_portable_publication_does_not_inspect_unrelated_dependency_manifests(client, tmp_path, monkeypatch):
     from pm.store import tree_digest
     _current_environment(tmp_path, monkeypatch, [])
@@ -429,3 +475,48 @@ def test_stale_enablement_cannot_replace_a_newer_selection(client, tmp_path, mon
     with pytest.raises(AdmissionRefused, match="changed"):
         pc._set_plugin_enabled("second", enable=True)
     assert fast_safe_load(config.read_bytes())["plugins"]["enabled"] == ["first"]
+
+
+@pytest.mark.usefixtures("client")
+def test_enablement_waits_out_another_process_installer_pass(tmp_path, monkeypatch):
+    """Another process's unattended installer pass (the default-plugins child a fresh home starts) commits
+    an enable while it holds the installer lock: a user's enable waits that pass out before reading, so it
+    lands on that selection instead of being refused as stale."""
+    from hermes_cli import plugins_cmd as pc
+    from hermes_constants import get_hermes_home
+    from pm.environments import dependency_home_root
+    from utils import fast_safe_load
+    _current_environment(tmp_path, monkeypatch, [])
+    config = tmp_path / "home/config.yaml"
+    config.write_text("plugins: {enabled: [], disabled: []}\n")
+    go = tmp_path / "installer-go"
+    checkout = Path(__file__).resolve().parents[2]
+    installer = subprocess.Popen([sys.executable, "-I", "-B", "-c", (
+        f"import sys, time; from pathlib import Path; sys.path.insert(0, {str(checkout)!r})\n"
+        "from hermes_cli.default_plugins import installer_lock\n"
+        "from pm.environments import dependency_home_root\n"
+        "with installer_lock(30):\n"
+        "    print(dependency_home_root(), flush=True)\n"
+        "    deadline = time.monotonic() + 2\n"
+        f"    while not Path({str(go)!r}).exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(0.02)\n"
+        f"    Path({str(config)!r}).write_text('plugins: {{enabled: [first], disabled: []}}\\n')\n"
+    )], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env={**os.environ, "HERMES_HOME": str(get_hermes_home())})
+    try:
+        assert installer.stdout.readline().strip() == str(dependency_home_root()), installer.stderr.read()
+        from pm import plugins_state
+
+        read = plugins_state.read_home_selection
+        def read_while_the_installer_runs(home):
+            selection = read(home)
+            go.touch()  # the installer commits now: after this read, unless the read waited for it
+            installer.wait(30)
+            return selection
+        monkeypatch.setattr(plugins_state, "read_home_selection", read_while_the_installer_runs)
+        assert pc._set_plugin_enabled("second", enable=True) is True
+        assert sorted(fast_safe_load(config.read_bytes())["plugins"]["enabled"]) == ["first", "second"]
+    finally:
+        if installer.poll() is None:
+            installer.kill()
+        installer.communicate(timeout=10)

@@ -14,6 +14,7 @@ from gateway.platforms.event import MessageEvent
 from gateway.run import _profile_runtime_scope
 from gateway.session import SessionSource
 from hermes_constants import get_hermes_home
+from tests.fixtures.storage_holder import raw_holder
 
 HOOK = "post_gateway_admission"
 
@@ -162,15 +163,13 @@ async def test_webhook_deliveries_fire_the_hook_once_per_admission_never_on_a_pr
     ``_handle_message``: plugins still see each delivery once, a consumed one is never committed
     (its reply goes to the route's destination), and a provider retry of a committed delivery
     is not offered again."""
-    import hashlib
-    import hmac
     import json
 
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
 
     from gateway.platforms.webhook import WebhookAdapter
-    from tests.gateway.fixtures.webhook_route_authority import mount_authority
+    from tests.gateway.fixtures.webhook_route_authority import mount_authority, standard_webhook_headers
 
     fired = []
     _register(lambda **kwargs: fired.append(kwargs["message_id"]) or (
@@ -189,12 +188,11 @@ async def test_webhook_deliveries_fire_the_hook_once_per_admission_never_on_a_pr
 
     async def _post(client, text, delivery_id):
         body = json.dumps({"text": text}).encode()
-        signature = "sha256=" + hmac.new(b"owned-secret", body, hashlib.sha256).hexdigest()
-        return await client.post("/webhooks/fixture", data=body, headers={
-            "X-GitHub-Delivery": delivery_id, "X-Hub-Signature-256": signature})
+        return await client.post("/webhooks/fixture", data=body,
+                                 headers=standard_webhook_headers("owned-secret", delivery_id, body))
 
     async with TestClient(TestServer(app)) as client:
-        db = adapter._message_handler.__self__.session_authority.db
+        db = raw_holder(adapter._message_handler.__self__.session_authority.persistence)
         assert (await _post(client, "eat this", "d-eat")).status == 202
         assert sent == ["plugin took it"] and not db._read_all("SELECT 1 FROM session_admissions")
         assert (await _post(client, "keep this", "d-keep")).status == 202

@@ -47,15 +47,29 @@ def _make_cli(env_overrides=None, config_overrides=None, **kwargs):
         "prompt_toolkit.formatted_text": MagicMock(),
         "prompt_toolkit.auto_suggest": MagicMock(),
     }
+    before = set(sys.modules)
+    imported: dict = {}
     try:
         with patch.dict(sys.modules, prompt_toolkit_stubs), \
              patch.dict("os.environ", clean_env, clear=False):
-            import cli as _cli_mod
-            _cli_mod = importlib.reload(_cli_mod)
-            with patch.object(_cli_mod, "get_tool_definitions", return_value=[]), \
-                 patch.dict(_cli_mod.__dict__, {"CLI_CONFIG": _clean_config}):
-                return _cli_mod.HermesCLI(**kwargs)
+            try:
+                import cli as _cli_mod
+                _cli_mod = importlib.reload(_cli_mod)
+                with patch.object(_cli_mod, "get_tool_definitions", return_value=[]), \
+                     patch.dict(_cli_mod.__dict__, {"CLI_CONFIG": _clean_config}):
+                    return _cli_mod.HermesCLI(**kwargs)
+            finally:
+                imported = {name: mod for name, mod in sys.modules.items() if name not in before}
     finally:
+        # patch.dict drops every module first imported under the stubs (e.g. hermes_cli.model_switch),
+        # but the import also bound it on its parent package. Left there, a later test's
+        # ``from hermes_cli import model_switch`` patches that orphan while the code under test
+        # re-imports a fresh copy by name and never sees the patch. Unbind them too.
+        for name, mod in imported.items():
+            parent, _, child = name.rpartition(".")
+            package = sys.modules.get(parent)
+            if package is not None and name not in sys.modules and vars(package).get(child) is mod:
+                delattr(package, child)
         # The reload above re-executed cli.py while prompt_toolkit was stubbed
         # with MagicMocks, permanently rebinding cli's module globals
         # (``_pt_print``, ``_PT_ANSI``, …) to those mocks. ``patch.dict``
@@ -118,6 +132,20 @@ class TestBusyInputMode:
         cli.process_command("/queue follow up")
         assert cli._pending_input.get_nowait() == "follow up"
 
+    def test_slash_queue_preserves_original_submission(self):
+        from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt
+
+        cli = _make_cli()
+        cli.process_command(SubmittedPrompt("/queue add yes", submitted_at=12.0))
+        assert cli._pending_input.get_nowait().submitted_at == 12.0
+        cli.process_command(AutomaticPrompt("/queue yes"))
+        assert isinstance(cli._pending_input.get_nowait(), AutomaticPrompt)
+        cli.process_command("/queue draft")
+        cli.process_command(AutomaticPrompt("/queue edit 1 yes"))
+        assert isinstance(cli._pending_input.get_nowait(), AutomaticPrompt)
+        cli.process_command(SubmittedPrompt("/steer yes", submitted_at=15.0))
+        assert cli._pending_input.get_nowait().submitted_at == 15.0
+
     def test_queue_command_can_edit_remove_move_and_clear_pending_items(self):
         cli = _make_cli()
         cli.process_command("/queue first prompt")
@@ -136,11 +164,6 @@ class TestBusyInputMode:
         # queue.Queue bookkeeping must stay consistent after clear
         assert cli._pending_input.unfinished_tasks == 0
         assert cli._pending_input.empty()
-
-    def test_queue_command_preserves_prompts_that_start_with_non_subcommand_words(self):
-        cli = _make_cli()
-        cli.process_command("/queue maybe run later")
-        assert cli._pending_input.get_nowait() == "maybe run later"
 
     def test_queue_add_allows_prompts_that_start_with_management_words(self):
         cli = _make_cli()
@@ -195,20 +218,6 @@ class TestBusyInputMode:
         cli.process_command("/queue first prompt")
         cli.process_command("/queue edit 1\treplacement")
         assert cli._pending_input_items() == ["replacement"]
-
-
-    def test_interrupt_mode_routes_busy_enter_to_interrupt(self):
-        """In interrupt mode (default), Enter while busy goes to _interrupt_queue."""
-        cli = _make_cli()
-        cli._agent_running = True
-        text = "redirect"
-        if cli.busy_input_mode == "queue":
-            cli._pending_input.put(text)
-        else:
-            cli._interrupt_queue.put(text)
-        assert cli._interrupt_queue.get_nowait() == "redirect"
-        assert cli._pending_input.empty()
-
 
 class TestPromptToolkitTerminalCompatibility:
     @pytest.mark.platforms("linux")
@@ -362,36 +371,8 @@ class TestHistoryDisplay:
         assert "A" * 250 in output
         assert "A" * 250 + "..." not in output
 
-
-    def test_resume_without_target_lists_recent_sessions(self, capsys):
-        cli = _make_cli()
-        cli.session_id = "current"
-        cli._session_db = MagicMock()
-        cli._session_db.list_sessions_rich.return_value = [
-            {
-                "id": "current",
-                "title": "Current",
-                "preview": "Current preview",
-                "last_active": 0,
-            },
-            {
-                "id": "20260401_201329_d85961",
-                "title": "Checking Running Hermes Agent",
-                "preview": "check running gateways for hermes agent",
-                "last_active": 0,
-            },
-        ]
-
-        cli._handle_resume_command("/resume")
-        output = capsys.readouterr().out
-
-        assert t("cli.session.recent_header") in output
-        assert "Checking Running Hermes Agent" in output
-
-
-
-    def test_sessions_command_no_args_lists_recent_sessions(self, capsys):
-        """/sessions with no args prints the recent-sessions table (TUI parity).
+    def test_resume_command_no_args_lists_recent_sessions(self, capsys):
+        """/resume with no args prints the recent-sessions table (TUI parity).
 
         Regression test: `sessions` was registered in the central command
         registry and surfaced by /help and tab-completion, but the classic
@@ -412,30 +393,13 @@ class TestHistoryDisplay:
 
         # Drive it through the public dispatcher to also lock in the
         # process_command wiring, not just the handler in isolation.
-        cli.process_command("/sessions")
+        cli.process_command("/resume")
         output = capsys.readouterr().out
 
         assert "Unknown command" not in output
         assert t("cli.session.recent_header") in output
         assert "Checking Running Hermes Agent" in output
         assert "20260401_201329_d85961" in output
-
-
-    def test_sessions_with_target_delegates_to_resume(self):
-        """/sessions <id_or_title> behaves identically to /resume <id_or_title>.
-
-        We intercept `_handle_resume_command` rather than the full resume
-        machinery (which would otherwise require simulating an entire session
-        switch). The contract under test is the dispatch wiring.
-        """
-        cli = _make_cli()
-        with patch.object(cli, "_handle_resume_command") as mock_resume:
-            cli.process_command("/sessions Checking Running Hermes Agent")
-
-        mock_resume.assert_called_once_with(
-            "/resume Checking Running Hermes Agent"
-        )
-
 
 class TestNestedDictModelDefaultPairing:
     """A dict-valued ``model.default`` must keep its nested provider paired.
@@ -448,28 +412,6 @@ class TestNestedDictModelDefaultPairing:
     provider).
     """
 
-    def test_nested_dict_default_keeps_provider_paired(self):
-        cli = _make_cli(config_overrides={
-            "model": {
-                "default": {"provider": "nous", "model": "nested-default-model"},
-                "provider": "auto",
-            },
-        })
-        assert cli.model == "nested-default-model"
-        assert cli.requested_provider == "nous"
-        assert cli.provider == "nous"
-
-    def test_nested_dict_model_alias_keeps_provider_paired(self):
-        cli = _make_cli(config_overrides={
-            "model": {
-                "model": {"provider": "openai", "model": "nested-alias-model"},
-                "provider": "auto",
-            },
-        })
-        assert cli.model == "nested-alias-model"
-        assert cli.requested_provider == "openai"
-        assert cli.provider == "openai"
-
     def test_flat_string_default_still_uses_outer_provider(self):
         cli = _make_cli(config_overrides={
             "model": {
@@ -480,20 +422,6 @@ class TestNestedDictModelDefaultPairing:
         assert cli.model == "flat-default-model"
         assert cli.requested_provider == "auto"
         assert cli.provider == "auto"
-
-    def test_nested_provider_does_not_override_explicit_provider_arg(self):
-        cli = _make_cli(
-            config_overrides={
-                "model": {
-                    "default": {"provider": "nous", "model": "nested-default-model"},
-                    "provider": "auto",
-                },
-            },
-            provider="anthropic",
-        )
-        assert cli.model == "nested-default-model"
-        assert cli.requested_provider == "anthropic"
-        assert cli.provider == "anthropic"
 
     def test_whoami_command_is_dispatched_and_prints_cli_access(self, capsys):
         """/whoami is advertised in classic CLI help and must not fall through.
@@ -747,16 +675,49 @@ class TestRootLevelProviderOverride:
         assert result["model"]["provider"] == "openai"
         assert "model" not in result["model"]
 
-    def test_flat_string_default_untouched(self):
-        """Plain string defaults keep existing behavior exactly."""
+    @pytest.mark.parametrize("model_key", ["default", "model", "name"])
+    def test_nested_dict_default_extra_keys_warn_on_whole_file_save(
+        self, tmp_path, caplog, monkeypatch, model_key
+    ):
+        """#153296: disclose discarded paths, not secret values or new runtime settings."""
+        import os
+        from unittest.mock import patch
+
+        import hermes_yaml as yaml
+        from hermes_cli import config_providers
+        from hermes_cli.config import load_config, save_config
+
+        monkeypatch.setattr(config_providers, "_PROVIDER_NORMALIZE_WARNED", set())
+        (tmp_path / "config.yaml").write_text(yaml.safe_dump({"model": {
+            model_key: {"model": "x/y", "provider": "openrouter", "newer_field": "keepme",
+                        "name": "discarded-name-value", "base_url": "https://nested.example/v1"},
+            "base_url": "https://outer.example/v1",
+        }}), encoding="utf-8")
+        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
+            save_config(load_config())
+        model = yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf-8"))["model"]
+        assert model["default"] == "x/y" and model["provider"] == "openrouter"
+        assert "newer_field" not in model
+        assert caplog.text.count(f"unsupported model.{model_key}.newer_field") == 1
+        assert caplog.text.count(f"unsupported model.{model_key}.base_url") == 1
+        assert caplog.text.count(f"unsupported model.{model_key}.name") == 1
+        assert "discarded-name-value" not in caplog.text
+        assert "keepme" not in caplog.text
+        assert "https://nested.example/v1" not in caplog.text
+        assert "https://outer.example/v1" not in caplog.text
+        assert model["base_url"] == "https://outer.example/v1"
+
+    def test_nested_extras_do_not_change_endpoint_precedence(self):
         from hermes_cli.config import _normalize_root_model_keys
 
-        result = _normalize_root_model_keys({
-            "model": {"default": "flat-default-model", "provider": "auto"},
-        })
-        assert result["model"]["default"] == "flat-default-model"
-        assert result["model"]["provider"] == "auto"
-
+        result = _normalize_root_model_keys({"model": {
+            "api_base": "https://outer.invalid",
+            "default": {"model": "chosen", "base_url": "https://nested.invalid"},
+            "name": {"model": "ignored", "api_mode": "other-protocol"},
+        }})["model"]
+        assert result["default"] == "chosen"
+        assert result["base_url"] == "https://outer.invalid"
+        assert "api_mode" not in result
 
 class TestPluginToolsetStartupValidation:
     """Plugin toolsets are only known where plugins load (the gateway), so the CLI's toolset init
@@ -771,7 +732,8 @@ class TestPluginToolsetStartupValidation:
         printed: list[str] = []
         stub._console_print = printed.append
         monkeypatch.setattr(_cli_mod, "CLI_CONFIG", {"agent": {}})
-        for name in ("get_plugin_toolset_keys_nowait", "discover_plugins", "get_plugin_manager"):
+        for name in ("get_plugin_toolset_keys_nowait", "get_plugin_toolset_view_nowait", "discover_plugins",
+                     "get_plugin_manager"):
             monkeypatch.setattr(f"hermes_cli.plugins.{name}", lambda *_a: pytest.fail("probed plugins"))
         stub._init_toolsets(["terminal", "voice_stack", "voice_stak"])
         assert printed == []

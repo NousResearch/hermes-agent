@@ -1,6 +1,9 @@
 """Durable ``/v1/runs`` admission, status, events, and control handlers."""
 
+from __future__ import annotations
+
 import asyncio
+import concurrent.futures
 import contextvars
 import functools
 import hashlib
@@ -11,7 +14,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -26,9 +29,12 @@ except ImportError:
     # would reset the already-imported ``web`` to None (500 on POST /v1/runs).
     RequestKey = None  # type: ignore[assignment,misc]
 
+from gateway.platforms import api_server_drain
 from gateway.platforms.api_server_room_grants import _json_error, _room_grant_error_response, room_run_claims
 from gateway.turn_executor import _UnboundedThreadExecutor
+from gateway.platforms.api_server_run_busy import apply_if_busy, cancel_queued_run, parse_if_busy
 from gateway.platforms.api_server_run_idempotency import TERMINAL_STATUSES
+from persistence import AuthorityRefusal
 
 
 logger = logging.getLogger("gateway.platforms.api_server")
@@ -39,14 +45,14 @@ logger = logging.getLogger("gateway.platforms.api_server")
 # ``run_in_executor`` keeps running -- so the shutdown close gate cannot rely on it. This
 # module-level count is taken on the submitting thread before ``run_in_executor`` and released
 # in the worker thread's own ``finally``, which also keeps it visible past ``adapters.clear()``.
-_API_WORKER_LOCK = threading.Lock()
+_API_WORKER_LOCK = threading.Condition()  # notified as the count falls (``wait_api_workers_idle``)
 _API_WORKER_LIVE = 0
 # API-server agent turns and cron fires run on their own executor, as Desktop and messaging turns
 # do (``GatewayRunner._get_executor``). asyncio's default pool is ``min(32, cpu_count + 4)`` threads
 # shared with every ``asyncio.to_thread`` SessionDB read in the session handlers, so once live
 # turns filled it each /api/sessions read queued behind a whole turn (#144362). Turn concurrency is
 # bounded where it is refused: ``gateway.api_server.max_concurrent_runs`` (429 past the cap).
-# Created on first use and retired at adapter disconnect (``_close_run_state``), so its parked
+# Created on first use and retired at adapter disconnect (``APIServerAdapter.disconnect``), so its parked
 # threads do not outlive the adapter that used them; the loop's default executor this replaced
 # went away with its loop the same way.
 _API_TURN_EXECUTOR: _UnboundedThreadExecutor | None = None
@@ -83,39 +89,73 @@ def api_worker_live_count() -> int:
         return _API_WORKER_LIVE
 
 
+def wait_api_workers_idle(timeout: float | None = None) -> bool:
+    """Block until no API-server agent turn is inside its executor thread (or ``timeout``); True when idle."""
+    with _API_WORKER_LOCK:
+        return _API_WORKER_LOCK.wait_for(lambda: _API_WORKER_LIVE <= 0, timeout)
+
+
 async def on_turn_executor(fn, /, *args, **kwargs):
     """``asyncio.to_thread`` (context copied the same way) on the API turn executor."""
     call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
     return await asyncio.get_running_loop().run_in_executor(api_turn_executor(), call)
 
 
-def _submit_api_worker(loop, fn):
+class _ReleaseUnlessRun(concurrent.futures.Executor):
+    """Submits to ``executor`` and calls ``release`` when the item's executor future settles without
+    its callable having run: cancelled while queued, or its thread could not be started (a loop-side
+    cold start delivers that on the future). Keyed on the executor future, never the asyncio wrapper:
+    the wrapper can be cancelled while a worker that already took the item is about to run it."""
+
+    def __init__(self, executor, release, ran) -> None:
+        self._executor, self._release, self._ran = executor, release, ran
+
+    def submit(self, fn, /, *args, **kwargs):
+        future = self._executor.submit(fn, *args, **kwargs)
+        future.add_done_callback(lambda _f: None if self._ran() else self._release())
+        return future
+
+
+def _submit_api_worker(loop, fn, *, drain_gate=None):
     """``loop.run_in_executor(api_turn_executor(), fn)`` with the worker-lifetime count held for the submission.
 
     Increment on the submitting (handler) thread so the count is live before the worker can
     exit; decrement in the worker thread's own ``finally`` so handler cancellation cannot drop
-    it early. When submission itself fails (executor shut down, or no thread can be started
-    -> RuntimeError) the worker never runs, so the count is released here instead — a leaked
-    count would make the shutdown close gate skip the SessionDB close for the process lifetime.
+    it early. When the worker never runs, the count is released here instead: submission fails
+    (executor shut down -> RuntimeError), its thread cannot be started, or the item is cancelled
+    before it starts. A leaked count would make the shutdown close gate skip the SessionDB close
+    for the process lifetime. A worker marks its future RUNNING before calling ``_counted``, so
+    the executor future cannot be cancelled once ``ran`` can still turn True.
     """
     global _API_WORKER_LIVE
     with _API_WORKER_LOCK:
         _API_WORKER_LIVE += 1
+    if drain_gate is not None:
+        drain_gate.acquire()
+    ran = []
+
+    def _release():
+        global _API_WORKER_LIVE
+        with _API_WORKER_LOCK:
+            _API_WORKER_LIVE -= 1
+            _API_WORKER_LOCK.notify_all()
+        if drain_gate is not None:
+            drain_gate.release()
 
     def _counted():
+        ran.append(True)
         try:
             return fn()
         finally:
-            global _API_WORKER_LIVE
-            with _API_WORKER_LOCK:
-                _API_WORKER_LIVE -= 1
+            _release()
 
     try:
-        return loop.run_in_executor(api_turn_executor(), _counted)
+        return loop.run_in_executor(_ReleaseUnlessRun(api_turn_executor(), _release, lambda: bool(ran)), _counted)
     except BaseException:
-        with _API_WORKER_LOCK:
-            _API_WORKER_LIVE -= 1
+        _release()
         raise
+
+
 _ROOM_RETENTION_REQUEST_KEY = (
     RequestKey("hermes.room_run_retention_until", float) if RequestKey is not None
     else "hermes.room_run_retention_until")
@@ -289,7 +329,15 @@ def _http_routes(self) -> list[tuple[str, str, Any]]:
         ("POST", "/v1/runs/{run_id}/clarify", self._handle_run_clarify),
         ("POST", "/v1/runs/{run_id}/steer", self._handle_steer_run),
         ("POST", "/v1/runs/{run_id}/resolve-unknown", self._handle_resolve_unknown_run),
-        ("POST", "/v1/runs/{run_id}/stop", self._handle_stop_run)]
+        ("POST", "/v1/runs/{run_id}/stop", self._handle_stop_run),
+        ("POST", "/v1/runs/{run_id}/cancel", _cancel_route(self))]
+
+
+def _cancel_route(self):
+    async def handler(request):
+        from gateway.platforms import api_server
+        return await _handle_cancel_run(self, request, _api_server=api_server)
+    return handler
 
 
 def _idempotency_capabilities(self, *, store_type) -> dict[str, Any]:
@@ -299,8 +347,7 @@ def _idempotency_capabilities(self, *, store_type) -> dict[str, Any]:
         "retention_seconds": store_type.RETENTION_SECONDS}
 
 
-def _close_run_state(self) -> None:
-    retire_api_turn_executor()
+def _close_run_idempotency_store(self) -> None:
     try:
         if getattr(self, "_run_idempotency_store", None) is not None:
             self._run_idempotency_store.close()
@@ -327,7 +374,7 @@ def _set_run_status(self, run_id: str, status: str, **fields: Any) -> dict[str, 
         status != previous_status
         or status in TERMINAL_STATUSES
         or bool(field_names & {
-            "output", "error", "usage", "pending_steer", "session_id", "shutdown_requested_at"}))
+            "output", "error", "usage", "pending_steer", "session_id", "shutdown_requested_at", "delivery"}))
     if run_id in self._run_idempotency_ids and should_persist:
         try:
             self._run_idempotency_store.update_status(run_id, current)
@@ -406,7 +453,7 @@ def _make_run_event_callback(self, run_id: str, loop: asyncio.AbstractEventLoop,
 # and clarify share the grant's ``approve`` permission. Acknowledging a lost owner epoch
 # ends the run like a stop, so ``/resolve-unknown`` rides the ``stop`` permission.
 _ROOM_CONTROL_PERMISSIONS = {
-    "/stop": "stop", "/resolve-unknown": "stop", "/approval": "approve", "/clarify": "approve"}
+    "/stop": "stop", "/cancel": "stop", "/resolve-unknown": "stop", "/approval": "approve", "/clarify": "approve"}
 
 
 def _room_permission_for(request: web.Request) -> str:
@@ -462,9 +509,15 @@ def _durable_run_status(self, request: web.Request, run_id: str) -> dict[str, An
     canonical = run_projection(self, run_id)
     if canonical is not None:
         # The documented poll shape: the canonical projection decides status/output/usage; the
-        # retained run record still names the object, the requested model and the served runtime.
-        retained = self._run_statuses.get(run_id) or {}
-        return {"object": "hermes.run", **{key: retained[key] for key in ("model", "runtime", "created_at")
+        # retained run record still names the object, the requested model, the served runtime, and
+        # the busy-policy delivery (hydrated from the durable idempotency store after eviction/restart).
+        retained = self._run_statuses.get(run_id)
+        if retained is None:
+            scope = self._run_idempotency_scope(request)
+            record = self._run_idempotency_store.status_for_run(
+                scope, run_id, retention_until=_room_retention_until(request))
+            retained = dict(record["status"]) if record is not None else {}
+        return {"object": "hermes.run", **{key: retained[key] for key in ("model", "runtime", "created_at", "delivery")
                                            if key in retained}, **canonical}
     status = self._run_statuses.get(run_id)
     if status is not None:
@@ -537,7 +590,7 @@ async def _resolve_chained_history(self, body: dict, raw_input: Any, *, _openai_
     stored session the chain moved past (``walked_from``), else None."""
     from gateway.platforms.api_server_authority_runs import continued_session
     # Off the loop: a previous_response_id chain reads (and json-decodes) the stored history.
-    history, instructions, chain_root, error = await asyncio.to_thread(
+    history, instructions, chain_root, error = await api_server_drain.drain_gate(self).to_thread(
         _resolve_conversation_history, self, body, raw_input, _openai_error=_openai_error)
     stored_session_id = chain_root
     if error is None:
@@ -546,24 +599,67 @@ async def _resolve_chained_history(self, body: dict, raw_input: Any, *, _openai_
         chain_root if stored_session_id and stored_session_id != chain_root else None)
 
 
-def _accepted_response(run_id: str, status: str, gateway_session_key, *, replayed: bool) -> web.Response:
-    """202 admission response; replays are flagged via ``Idempotency-Replayed``."""
+def _accepted_response(run_id: str, status: str, gateway_session_key, *, replayed: bool,
+                       delivery: Optional[str] = None) -> web.Response:
+    """202 admission response; replays are flagged via ``Idempotency-Replayed``. ``delivery``
+    (only for a request that sent ``if_busy``) says how the busy policy landed."""
     headers = {"Idempotency-Replayed": "true"} if replayed else {}
     if gateway_session_key:
         headers["X-Hermes-Session-Key"] = gateway_session_key
-    return web.json_response(
-        {"run_id": run_id, "status": status, "replayed": replayed}, status=202, headers=headers)
+    body = {"run_id": run_id, "status": status, "replayed": replayed}
+    if delivery is not None:
+        body["delivery"] = delivery
+    return web.json_response(body, status=202, headers=headers)
 
 
-def _replay_or_conflict(self, request, outcome, record, gateway_session_key, _openai_error) -> web.Response:
-    """409 for a fingerprint conflict, else a 202 replay of the already-admitted run."""
+@asynccontextmanager
+async def _pending_if_busy_gate(owner, run_id: str, active: bool):
+    """Hold concurrent exact Idempotency-Key retries until this run's admission and ``if_busy``
+    decision settle, propagating any admission refusal so a waiting retry never replays a deleted
+    reservation as a phantom 202."""
+    gate: dict[str, Any] = {"refused": None}
+    if not active:
+        yield gate
+        return
+    ready = asyncio.Event()
+    pending = vars(owner).setdefault("_pending_if_busy_decisions", {})
+    pending[run_id] = (ready, gate)
+    try:
+        yield gate
+    finally:
+        ready.set()
+        pending.pop(run_id, None)
+
+
+async def _replay_or_conflict(self, request, outcome, record, gateway_session_key, _openai_error) -> web.Response:
+    """409 for a fingerprint conflict, else a 202 replay of the already-admitted run.
+    When the original request's admission / ``if_busy`` decision is still in flight, waits for it to
+    settle: if admission was refused (and the reservation deleted), mirrors the refusal instead of
+    falling back to the stale pre-wait record."""
     if outcome == "conflict":
         return _json_error(
             _openai_error, "Idempotency-Key was already used with a different request payload",
             code="idempotency_key_conflict", status=409)
     original_id = str(record["run_id"])
-    status = self._durable_run_status(request, original_id) or record["status"]
-    return _accepted_response(original_id, status.get("status", "queued"), gateway_session_key, replayed=True)
+    pending_entry = vars(self).get("_pending_if_busy_decisions", {}).get(original_id)
+    waited = pending_entry is not None
+    if pending_entry is not None:
+        ready, gate = pending_entry
+        await ready.wait()
+        refused = gate.get("refused")
+        if refused is not None:
+            assert web is not None
+            headers = {k: v for k, v in refused.headers.items() if k.lower() != "content-length"}
+            return web.Response(status=refused.status, body=refused.body, headers=headers)
+    status = self._durable_run_status(request, original_id)
+    if status is None:
+        if waited:
+            return _json_error(
+                _openai_error, "Run admission did not complete; retry the request",
+                code="service_unavailable", status=503)
+        status = record["status"]
+    return _accepted_response(original_id, status.get("status", "queued"), gateway_session_key, replayed=True,
+                              delivery=status.get("delivery", record["status"].get("delivery")))
 
 
 @dataclass(slots=True)
@@ -628,12 +724,11 @@ async def _resolve_live_session_id(self, session_id: str) -> str:
     a /v1/runs run bound to a pre-rotation id would otherwise load a stale history slice and
     write its turn into the closed parent (CompressionSessionClosedError). Same canonical
     resolution ``/api/sessions/{id}/messages`` reads use; fails open to the original id."""
-    db = await self._ensure_session_db_async()
-    resolver = getattr(db, "resolve_resume_session_id", None) if db is not None else None
-    if not callable(resolver):
+    store = self._store_beside(await self._ensure_store_async())
+    if store is None:
         return session_id
     try:
-        resolved = await asyncio.to_thread(resolver, session_id)
+        resolved = await store.aio.lineage.resolve_resume_target(session_id)
         return str(resolved) if resolved else session_id
     except Exception:
         logger.debug("/v1/runs live-session resolve failed for %s", session_id, exc_info=True)
@@ -728,6 +823,15 @@ def _run_user_message(raw_input, _openai_error) -> tuple:
     return user_message, None
 
 
+def _run_request_input(body, _openai_error) -> tuple:
+    """POST /v1/runs ``input`` and ``if_busy`` -> ``(user_message, if_busy, error_response_or_None)``."""
+    user_message, input_err = _run_user_message(body.get("input"), _openai_error)
+    if_busy, if_busy_err = parse_if_busy(body)
+    if input_err is None and if_busy_err is not None:
+        input_err = _json_error(_openai_error, if_busy_err, code="invalid_if_busy", status=400)
+    return user_message, if_busy, input_err
+
+
 async def _admit_run_to_authority(
     self, launch, run_id, session_history_delivery, _declared_selected,
     idempotency_scope, idempotency_key, _openai_error,
@@ -736,12 +840,11 @@ async def _admit_run_to_authority(
     from gateway.platforms.api_server_authority_runs import run_admission, store_error_response
     from gateway.session_api_turn import admit_api_turn_async
     from gateway.session_contract import SessionRef
-    from hermes_state_runtime import RuntimeStoreError
     try:
         with self._profile_scope(launch.request_profile):
             launch.admission = await admit_api_turn_async(self, user_message=launch.user_message,
                 conversation_history=launch.conversation_history, active_run_id=run_id,
-                run_owner_scope=self._run_owners[run_id],
+                run_owner_scope=self._run_owners[run_id], durable_approvals=True,
                 turn_author=launch.turn_author,
                 history_from_session=session_history_delivery,
                 session_history_delivery='1' if session_history_delivery else '',
@@ -750,7 +853,8 @@ async def _admit_run_to_authority(
     except Exception as exc:  # health: allow BLE001 -- answered below; a committed admission is kept
         # A storage failure after the admission committed (a later media-release write) still
         # owns that run: forgetting it would let a keyed retry admit the same work twice.
-        owned = None if isinstance(exc, RuntimeStoreError) else await asyncio.to_thread(run_admission, self, run_id)
+        owned = None if isinstance(exc, AuthorityRefusal) else await asyncio.to_thread(
+            run_admission, self, run_id)
         if owned is not None:
             launch.admission = (owned[0], SessionRef(owned[0].profile_id, owned[1]['target_session_id']), owned[1])
             return None
@@ -791,7 +895,7 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     idempotency_scope, idempotency_fingerprint = _run_idempotency_identity(
         self, request, body, gateway_session_key, idempotency_key)
     raw_input = body.get("input")
-    user_message, input_err = _run_user_message(raw_input, _openai_error)
+    user_message, if_busy, input_err = _run_request_input(body, _openai_error)
     if input_err is not None:
         return input_err
     try:
@@ -819,7 +923,7 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
             idempotency_scope, idempotency_key, idempotency_fingerprint,
             retention_until=_room_retention_until(request))
         if outcome == "conflict" or (outcome == "reused" and record is not None):
-            return _replay_or_conflict(self, request, outcome, record, gateway_session_key, _openai_error)
+            return await _replay_or_conflict(self, request, outcome, record, gateway_session_key, _openai_error)
     # Enforce concurrency only for a genuinely new run.
     limited = self._concurrency_limited_response()
     if limited is not None:
@@ -831,7 +935,7 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     # An explicit or chained session owns its routing key and is never rebound to the header.
     _declared_selected = not session_id and bool(gateway_session_key)
     selected_session_id = session_id or (
-        await asyncio.to_thread(self._declared_conversation_session, gateway_session_key)
+        await api_server_drain.drain_gate(self).to_thread(self._declared_conversation_session, gateway_session_key)
         if _declared_selected else None)
     # A client-addressed id from before a compression rotation must adopt the live tip (#98619):
     # history loads from it, the turn writes to it, and a detached delivery row persisted to it
@@ -864,41 +968,46 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
             _forget_run(
                 self, run_id, self._run_streams, self._run_streams_created, self._run_approval_sessions,
                 self._run_statuses, self._run_owners)
-            return _replay_or_conflict(self, request, outcome, record, gateway_session_key, _openai_error)
+            return await _replay_or_conflict(self, request, outcome, record, gateway_session_key, _openai_error)
         self._run_idempotency_ids.add(run_id)
-    launch = _RunLaunch(
-        self, run_id, q, session_id, gateway_session_key, _declared_selected, user_message,
-        conversation_history, session_history_delivery,
-        agent_kwargs=dict(
-            ephemeral_system_prompt=instructions, session_id=session_id, gateway_session_key=gateway_session_key,
-            route=route, room_dispatch=room_dispatch, room_execution_policy=room_execution_policy,
-            **{k: agent_overrides.get(k) for k in ("requested_model", "requested_provider", "model_options")}),
-        request_profile=_api_server._api_request_profile.get(),
-        turn_author=turn_author, walked_from=walked_from if session_id == stored_session_id else None)
-    # A canonical Bot Chat that a Desktop holds live is that Desktop's to run: executing here would
-    # be a second writer beside its lease (#114959). The owner's mailbox takes the turn and its
-    # receipt drives this run's status, so `peer run` keeps its run_id and `peer status` still works.
-    # Under session authority the same call admits the turn to the Bot Chat's own FIFO, which is
-    # why it is decided BEFORE ``admit_api_turn`` would bind the chat as an API conversation.
-    admitted = await self._admit_to_live_bot_chat(session_id, user_message, turn_author) if selected_session_id else None
-    _retarget_to_delivered_chat(self, launch, admitted)
-    if admitted is None and getattr(self.gateway_runner, 'session_authority', None) is not None:
-        refused = await _admit_run_to_authority(
-            self, launch, run_id, session_history_delivery, _declared_selected,
-            idempotency_scope, idempotency_key, _openai_error)
-        if refused is not None:
-            return refused
-    self._activate_admitted_request()
-    if admitted is not None:
-        task = self._active_run_tasks[run_id] = asyncio.create_task(
-            _execute_run_via_live_owner(self, launch, *admitted, _api_server=_api_server))
-    else:
-        task = self._active_run_tasks[run_id] = asyncio.create_task(_execute_run(self, launch, _api_server=_api_server))
-    with suppress(TypeError):
-        self._background_tasks.add(task)  # tracked for shutdown drain
-    if hasattr(task, "add_done_callback"):
-        task.add_done_callback(self._background_tasks.discard)
-    return _accepted_response(run_id, "started", gateway_session_key, replayed=False)
+    async with _pending_if_busy_gate(self, run_id, bool(idempotency_key and if_busy is not None)) as _busy_gate:
+        launch = _RunLaunch(
+            self, run_id, q, session_id, gateway_session_key, _declared_selected, user_message,
+            conversation_history, session_history_delivery,
+            agent_kwargs=dict(
+                ephemeral_system_prompt=instructions, session_id=session_id, gateway_session_key=gateway_session_key,
+                route=route, room_dispatch=room_dispatch, room_execution_policy=room_execution_policy,
+                **{k: agent_overrides.get(k) for k in ("requested_model", "requested_provider", "model_options")}),
+            request_profile=_api_server._api_request_profile.get(),
+            turn_author=turn_author, walked_from=walked_from if session_id == stored_session_id else None)
+        # A canonical Bot Chat that a Desktop holds live is that Desktop's to run: executing here would
+        # be a second writer beside its lease (#114959). The owner's mailbox takes the turn and its
+        # receipt drives this run's status, so `peer run` keeps its run_id and `peer status` still works.
+        # Under session authority the same call admits the turn to the Bot Chat's own FIFO, which is
+        # why it is decided BEFORE ``admit_api_turn`` would bind the chat as an API conversation.
+        admitted = await self._admit_to_live_bot_chat(session_id, user_message, turn_author) if selected_session_id else None
+        _retarget_to_delivered_chat(self, launch, admitted)
+        if admitted is None and getattr(self.gateway_runner, 'session_authority', None) is not None:
+            refused = await _admit_run_to_authority(
+                self, launch, run_id, session_history_delivery, _declared_selected,
+                idempotency_scope, idempotency_key, _openai_error)
+            if refused is not None:
+                _busy_gate["refused"] = refused
+                return refused
+        self._activate_admitted_request()
+        if admitted is not None:
+            task = self._active_run_tasks[run_id] = asyncio.create_task(
+                _execute_run_via_live_owner(self, launch, *admitted, _api_server=_api_server))
+        else:
+            task = self._active_run_tasks[run_id] = asyncio.create_task(_execute_run(self, launch, _api_server=_api_server))
+        with suppress(TypeError):
+            self._background_tasks.add(task)  # tracked for shutdown drain
+        if hasattr(task, "add_done_callback"):
+            task.add_done_callback(self._background_tasks.discard)
+        # After the launch: the admitted run executes (and its drain is scheduled) whatever the busy
+        # policy step does. The decision is recorded so an exact keyed retry reports it again.
+        delivery = await apply_if_busy(launch, if_busy)
+    return _accepted_response(run_id, "started", gateway_session_key, replayed=False, delivery=delivery)
 
 
 def _retarget_to_delivered_chat(self, launch: _RunLaunch, admitted) -> None:
@@ -943,8 +1052,8 @@ def _run_agent_sync(self, run: _RunLaunch, agent, approval_notify, *, _api_serve
     # a config with a few stdio servers — even for sessions that never run a worker-routed command. Sessions
     # held by a live transport are never reaped, so with the desktop app open for days those fleets
     # accumulate until the OS refuses new process spawns.
-    from tools.approval import register_gateway_notify, unregister_gateway_notify
-    from tools.approval_context import reset_current_session_key, set_current_session_key
+    from approval.gate import register_gateway_notify, unregister_gateway_notify
+    from approval.context import reset_current_session_key, set_current_session_key
     session_id = run.session_id
     effective_task_id = session_id or run.run_id
     # (token, reset) pairs unwound in the finally block; bound only once each step succeeds.
@@ -954,7 +1063,7 @@ def _run_agent_sync(self, run: _RunLaunch, agent, approval_notify, *, _api_serve
             # Contextvars, not process env: concurrent runs must not share identity.
             resets.append((set_current_session_key(run.approval_session_key), reset_current_session_key))
             # chat_id carries the raw session id like _run_agent() does; without it
-            # tools.async_delegation sees no HERMES_SESSION_CHAT_ID and forces delegations sync.
+            # agent.subagents.background sees no HERMES_SESSION_CHAT_ID and forces delegations sync.
             session_tokens = self._bind_api_server_session(
                 chat_id=session_id or "", session_key=run.approval_session_key, session_id=session_id or "",
                 profile=run.request_profile or "",
@@ -1144,7 +1253,8 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
             self._active_run_agents[run_id] = agent
             approval_notify = _make_approval_notify(self, run, _api_server=_api_server)
             result, usage, served_runtime = await _submit_api_worker(
-                loop, lambda: _run_agent_sync(self, run, agent, approval_notify, _api_server=_api_server))
+                loop, lambda: _run_agent_sync(self, run, agent, approval_notify, _api_server=_api_server),
+                drain_gate=api_server_drain.drain_gate(self))
         # Publish request metrics (daily counters + latency) with each completed run (#52323).
         self._record_api_metrics(usage, time.perf_counter() - _run_started_at)
         if not isinstance(result, dict):
@@ -1195,7 +1305,7 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
 def _unregister_approval_notify(approval_session_key: Optional[str]) -> None:
     """Best-effort release of a run's approval waiter (no-op without a key)."""
     with suppress(Exception):
-        from tools.approval import unregister_gateway_notify
+        from approval.gate import unregister_gateway_notify
         if approval_session_key:
             unregister_gateway_notify(approval_session_key)
 
@@ -1355,9 +1465,6 @@ def _mark_run_event(self, run_id: str, name: str, **fields: Any) -> None:
             q.put_nowait(_run_event(run_id, name, **fields))
 
 
-_APPROVAL_CHOICE_ALIASES = {"approve": "once", "approved": "once", "allow": "once"}
-
-
 async def _handle_run_approval(self, request: web.Request, *, _api_server) -> web.Response:
     """POST /v1/runs/{run_id}/approval — resolve a pending run approval."""
     _openai_error = _api_server._openai_error
@@ -1373,8 +1480,10 @@ async def _handle_run_approval(self, request: web.Request, *, _api_server) -> we
         if self._room_grant_token(request) and body.get('choice') not in {'once', 'deny'}:
             return _json_error(_openai_error, 'Room approvals require once or deny', status=400)
         return await _respond_authority_run(self, run_id, body, kind='approval', _api_server=_api_server)
-    raw_choice = str(body.get("choice", "")).strip().lower()
-    choice = _APPROVAL_CHOICE_ALIASES.get(raw_choice, raw_choice)
+    # Normalize before the allow-list check below so aliases ("approve") aren't rejected here; the
+    # alias map lives in approval.gate (lazy import: this module must not pull it in at load time).
+    from approval.gate import canonical_approval_choice
+    choice = canonical_approval_choice(body.get("choice", ""))
     room_scoped = bool(self._room_grant_token(request))
     raw_request_id = body.get("request_id")
     request_id = raw_request_id.strip() if isinstance(raw_request_id, str) else ""
@@ -1397,7 +1506,7 @@ async def _handle_run_approval(self, request: web.Request, *, _api_server) -> we
         if failed:
             return _json_error(_openai_error, message, code=code, status=status)
     try:
-        from tools.approval import resolve_gateway_approval
+        from approval.gate import resolve_gateway_approval
         resolved = resolve_gateway_approval(
             approval_session_key, choice, resolve_all=resolve_all, request_id=request_id or None)
     except Exception as exc:
@@ -1415,11 +1524,10 @@ async def _handle_run_approval(self, request: web.Request, *, _api_server) -> we
 
 async def _respond_authority_run(self, run_id, body, *, kind, _api_server):
     from gateway.platforms.api_server_authority_runs import respond_run, store_error_response
-    from hermes_state_runtime import RuntimeStoreError
     try:
         result = await respond_run(self, run_id, body, kind=kind)
         return web.json_response({'run_id': run_id, **result})
-    except RuntimeStoreError as exc:
+    except AuthorityRefusal as exc:
         return store_error_response(_api_server._openai_error, exc)
 
 
@@ -1467,19 +1575,19 @@ async def _handle_steer_run(self, request: web.Request, *, _api_server) -> web.R
             code="invalid_steer_input", status=400)
     if owned is not None:
         from gateway.session_contract import SessionRef
-        from hermes_state_runtime import RuntimeStoreError
         authority, row = owned
         sid, latched = row['target_session_id'], False
         try:
-            with authority.sessions[sid].event_stream.lock:
-                authority.check_approval_generation(sid, row['generation'])
-                # Before the claimed turn adopts its agent the steer is latched for that agent.
-                agent, latched = authority.steer_agent(SessionRef(authority.profile_id, sid), row['generation'], steer_text)
-        except (KeyError, RuntimeStoreError):
+            # Before the claimed turn adopts its agent the steer is latched for that agent.
+            agent, latched = await authority.with_running_generation_async(
+                sid, row['generation'],
+                lambda: authority.steer_agent(SessionRef(authority.profile_id, sid), row['generation'], steer_text))
+        except (KeyError, AuthorityRefusal):
             agent = None
         if not latched and not hasattr(agent, "steer"):
             return _steer_refused(_openai_error, run_id)
         if latched:
+            _person_steer_joined(owned)
             _mark_run_event(self, run_id, "run.steered", accepted=True)
             return web.json_response({"object": "hermes.run.steer", "run_id": run_id, "accepted": True})
     try:
@@ -1490,8 +1598,21 @@ async def _handle_steer_run(self, request: web.Request, *, _api_server) -> web.R
     if not accepted:
         return _json_error(
             _openai_error, f"Run did not accept steer text: {run_id}", code="steer_not_accepted", status=409)
+    if owned is not None:
+        _person_steer_joined(owned)
     _mark_run_event(self, run_id, "run.steered", accepted=True)
     return web.json_response({"object": "hermes.run.steer", "run_id": run_id, "accepted": True})
+
+
+def _person_steer_joined(owned):
+    """An accepted steer into an owned run's turn: it now carries the caller's input too."""
+    from gateway.session_busy_controls import person_input_joined
+    from gateway.session_contract import SessionRef
+    authority, row = owned
+    try:
+        person_input_joined(authority, SessionRef(authority.profile_id, row['target_session_id']))
+    except KeyError:
+        pass  # the session left the authority meanwhile: no turn to clear
 
 
 async def _handle_stop_run(self, request: web.Request, *, _api_server) -> web.Response:
@@ -1506,10 +1627,9 @@ async def _handle_stop_run(self, request: web.Request, *, _api_server) -> web.Re
     if (getattr(self.gateway_runner, 'session_authority', None) is not None
             and not (task is not None and status.get("delivery_id"))):
         from gateway.platforms.api_server_authority_runs import stop_run, store_error_response
-        from hermes_state_runtime import RuntimeStoreError
         try:
             return web.json_response(await stop_run(self, run_id))
-        except RuntimeStoreError as exc:
+        except AuthorityRefusal as exc:
             return store_error_response(_openai_error, exc)
     if status.get("status") in TERMINAL_STATUSES:
         return web.json_response(status)
@@ -1528,6 +1648,27 @@ async def _handle_stop_run(self, request: web.Request, *, _api_server) -> web.Re
     return web.json_response({"run_id": run_id, "status": "stopping"})
 
 
+async def _handle_cancel_run(self, request, *, _api_server):
+    """POST /v1/runs/{run_id}/cancel — withdraw a run still waiting in its session's queue;
+    ``409 run_not_cancellable`` once it started (``/stop`` interrupts that) or settled."""
+    from aiohttp import web
+    _openai_error = _api_server._openai_error
+    run_id, status, _, _, err = _load_owned_run(
+        self, request, _api_server=_api_server, permission="stop", active_fallback=False)
+    if err is not None:
+        return err
+    from gateway.platforms.api_server_authority_runs import store_error_response
+    try:
+        cancelled = await cancel_queued_run(self, run_id)
+    except AuthorityRefusal as exc:
+        return store_error_response(_openai_error, exc)
+    if cancelled is None:
+        current = (self._durable_run_status(request, run_id) or status).get("status")
+        return _json_error(_openai_error, f"Run is not queued ({current}): {run_id}",
+                           code="run_not_cancellable", status=409)
+    return web.json_response(cancelled)
+
+
 async def _handle_resolve_unknown_run(
     self, request: web.Request, *, _api_server
 ) -> web.Response:
@@ -1541,11 +1682,10 @@ async def _handle_resolve_unknown_run(
     except (ValueError, LookupError):  # bad JSON/UTF-8 (ValueError) or unknown charset: no body
         body = None
     from gateway.platforms.api_server_authority_runs import resolve_unknown_run, store_error_response
-    from hermes_state_runtime import RuntimeStoreError
     try:
         result = await resolve_unknown_run(self, run_id, body)
         return web.json_response({'run_id': run_id, **result})
-    except RuntimeStoreError as exc:
+    except AuthorityRefusal as exc:
         return store_error_response(_api_server._openai_error, exc)
 
 

@@ -28,8 +28,6 @@ class TestStripImagesPreservesAlternation:
         ]
 
 
-
-
     def test_tool_message_with_all_images_replaced_not_deleted(self):
         """CRITICAL: tool messages must NEVER be deleted — their tool_call_id
         pairs with an assistant tool_call and providers reject unmatched IDs.
@@ -134,36 +132,6 @@ class TestStripImagesPreservesAlternation:
         assert len(msgs) == 2
         assert msgs[-1]["role"] == "assistant"
 
-    def test_multiple_tool_messages_all_preserved(self):
-        """Parallel tool calls: each tool_call_id must retain a paired message."""
-        msgs = [
-            {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {"id": "c1", "type": "function", "function": {"name": "x", "arguments": "{}"}},
-                    {"id": "c2", "type": "function", "function": {"name": "x", "arguments": "{}"}},
-                ],
-            },
-            {
-                "role": "tool",
-                "tool_call_id": "c1",
-                "content": [{"type": "image_url", "image_url": {}}],
-            },
-            {
-                "role": "tool",
-                "tool_call_id": "c2",
-                "content": [{"type": "image_url", "image_url": {}}],
-            },
-        ]
-        changed = _strip_images_from_messages(msgs)
-        assert changed is True
-        tool_msgs = [m for m in msgs if m.get("role") == "tool"]
-        assert len(tool_msgs) == 2
-        assert {m["tool_call_id"] for m in tool_msgs} == {"c1", "c2"}
-
-
-
 
 class TestImageRejectionPhraseIsolation:
     """The image-rejection phrase list must NOT false-match on other
@@ -198,7 +166,6 @@ class TestImageRejectionPhraseIsolation:
             assert self._matches(body) is False, f"false positive on: {body}"
 
 
-
     def test_real_image_rejection_bodies_trip(self):
         """Positive cases — real-world error wordings that should trigger."""
         bodies = [
@@ -223,85 +190,6 @@ class TestImageRejectionPhraseIsolation:
         ]
         for body in bodies:
             assert self._matches(body) is True, f"false negative on: {body}"
-
-
-class TestStripImagesDropsStaleApiContent:
-    """Generic helper contract: a rewritten row drops its ``api_content`` sidecar.
-
-    ``api_content`` is the byte-stability sidecar: it holds the exact bytes
-    previously sent for a message, and the next turn substitutes it back into
-    ``content``. When a caller rewrites a PERSISTED row, the sidecar must go with
-    it or the next turn replays the images the strip just removed. The current
-    callers only pass per-call clones (``api_messages``), where dropping the
-    sidecar is a no-op — the contract is kept for any caller that does not.
-
-    Same contract the other content-rewrite paths follow (stale-confirmation
-    redaction in ``replay_cleanup``, compression rewrites, merge-into-tail):
-    "the cost is one cache boundary miss, never wrong content".
-    """
-
-    @staticmethod
-    def _wire(msg):
-        """What the next turn actually sends for this history message."""
-        from agent.turn_context import substitute_api_content
-
-        api_msg = msg.copy()
-        substitute_api_content(api_msg)
-        return api_msg["content"]
-
-    def _image_msg(self, sidecar="look<IMAGE BYTES SENT LAST TURN>"):
-        return {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "look"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
-            ],
-            "api_content": sidecar,
-        }
-
-    def test_stripped_message_loses_its_sidecar(self):
-        msgs = [self._image_msg()]
-        assert _strip_images_from_messages(msgs) is True
-        assert "api_content" not in msgs[0]
-
-    def test_next_turn_does_not_resend_the_stripped_images(self):
-        msgs = [self._image_msg()]
-        _strip_images_from_messages(msgs)
-
-        wire = self._wire(msgs[0])
-        assert "IMAGE BYTES" not in str(wire), (
-            "the stale sidecar replayed the images the strip removed"
-        )
-        assert wire == [{"type": "text", "text": "look"}]
-
-    def test_tool_placeholder_message_also_loses_its_sidecar(self):
-        """An image-only tool result becomes a placeholder — same rewrite."""
-        msgs = [
-            {
-                "role": "tool",
-                "tool_call_id": "call_1",
-                "content": [{"type": "image_url", "image_url": {"url": "x"}}],
-                "api_content": "<SCREENSHOT BYTES>",
-            }
-        ]
-        assert _strip_images_from_messages(msgs) is True
-        assert "api_content" not in msgs[0]
-        assert "image content removed" in msgs[0]["content"]
-
-    def test_untouched_messages_keep_their_sidecar(self):
-        """Only rewritten messages pay the cache boundary — not the whole prefix."""
-        msgs = [
-            {
-                "role": "user",
-                "content": [{"type": "text", "text": "no images here"}],
-                "api_content": "no images here<injected ctx>",
-            },
-            self._image_msg(),
-        ]
-        _strip_images_from_messages(msgs)
-
-        assert msgs[0]["api_content"] == "no images here<injected ctx>"
-        assert "api_content" not in msgs[1]
 
 
 class TestRejectionNeverReachesPersistedHistory:

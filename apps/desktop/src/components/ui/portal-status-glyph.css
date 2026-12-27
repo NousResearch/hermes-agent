@@ -1,0 +1,52 @@
+/* Portal live status indicator glyphs (shared by sidebar rows, chat wait status,
+   and #/design-system). Live variants wrap the `<svg>` in `.portal-indicator-layer`
+   so Chromium composites the stepped rotation via Web Animations (`steps(N)`,
+   synced to timeline origin 0) off the main thread instead of running
+   `ScheduleStyleRecalculation` + `Layerize` every display frame on `<svg>`. */
+
+.portal-indicator-glyph {
+  display: block;
+  width: 0.6875rem;
+  height: 0.6875rem;
+  flex-shrink: 0;
+  color: var(--portal-text-brand);
+}
+
+.portal-indicator-layer {
+  transform-origin: 50% 50%;
+  contain: strict;
+}
+
+.portal-indicator-layer[data-animating='true'] {
+  will-change: transform;
+}
+
+.portal-indicator-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.portal-indicator-done {
+  color: var(--portal-status-online);
+}
+
+.portal-indicator-error {
+  color: var(--portal-status-error-ink);
+}
+
+.portal-indicator-dot {
+  display: block;
+  width: var(--portal-sidebar-dot);
+  height: var(--portal-sidebar-dot);
+  flex-shrink: 0;
+  border-radius: var(--portal-radius-round);
+}
+
+.portal-indicator-dot--attention {
+  background: var(--portal-sidebar-amber);
+}
+
+.portal-indicator-dot--unread {
+  background: var(--portal-text-primary);
+}

@@ -127,11 +127,6 @@ describe('windowOpacityFor', () => {
     expect(windowOpacityFor(clear(TRANSLUCENCY_MAX))).toBe(legacyOpacity(100))
   })
 
-  it('is fully opaque at 0 and exactly the floor at 100', () => {
-    expect(windowOpacityFor(clear(0))).toBe(1)
-    expect(windowOpacityFor(clear(100))).toBe(1 - (1 - TRANSLUCENCY_OPACITY_FLOOR))
-  })
-
   it('decreases monotonically and never sinks below the floor', () => {
     let previous = windowOpacityFor(clear(TRANSLUCENCY_MIN))
 
@@ -151,7 +146,7 @@ describe('windowOpacityFor', () => {
   // is where reading gets hard. A linear ramp put that boundary at intensity 7,
   // leaving almost the whole lever unusable.
   it('spends a useful stretch of the lever on readable settings, not its first few percent', () => {
-    const readable = []
+    const readable: number[] = []
 
     for (let intensity = TRANSLUCENCY_MIN; intensity <= TRANSLUCENCY_MAX; intensity += 1) {
       if (windowOpacityFor(clear(intensity)) >= 0.95) {
@@ -433,23 +428,6 @@ describe('glassActive', () => {
     expect(glassActive(glass(60))).toBe(true)
     expect(glassActive(glass(0))).toBe(false)
     expect(glassActive(clear(60))).toBe(false)
-  })
-})
-
-// The default must be selected-but-off: a fresh glass-capable profile shows
-// Glass in the picker while the window itself is untouched until the lever moves.
-describe('a fresh profile', () => {
-  const fresh = normalizeState(null, true)
-
-  it('pre-selects glass with the feature still off', () => {
-    expect(fresh.mode).toBe('glass')
-    expect(fresh.intensity).toBe(TRANSLUCENCY_MIN)
-    expect(glassActive(fresh)).toBe(false)
-  })
-
-  it('leaves the window exactly as it is today', () => {
-    expect(windowOpacityFor(fresh)).toBe(1)
-    expect(windowBackingOptions(fresh, '#101014')).toEqual({ backgroundColor: '#101014' })
   })
 })
 

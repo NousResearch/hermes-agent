@@ -9,6 +9,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type * as GroupChatModule from './group-chat'
+import { HELD_GROUP_ROOM } from './group-test-utils'
 import type * as I18nModule from './i18n'
 import type { RosterRow } from './types'
 
@@ -37,6 +38,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     paneVisibility: vi.fn(() => ({ get: () => false, listen: () => () => undefined })),
     request: vi.fn(async () => ({})),
     state: {
+      connectionId: atom('local'),
       focusedStoredSessionId: { get: () => null, listen: () => () => undefined },
       gateway: { get: () => 'open', listen: () => () => undefined },
       profile: { get: () => 'default', listen: () => () => undefined }
@@ -123,23 +125,31 @@ const stored = await (async () => {
   return writes.get('group-chats')
 })()
 
+function registerWithRooms(rooms: unknown) {
+  $groupChats.set({})
+  plugin.register({
+    i18n: { register: () => () => undefined },
+    onDispose: () => undefined,
+    register: () => () => undefined,
+    storage: { get: async (key: string) => (key === 'group-chats' ? rooms : undefined), set: async () => undefined }
+  } as never)
+}
+
 describe('group-chat hydration', () => {
   it("keeps a stored room's Desktop engine and adds none to a room without one", async () => {
-    try {
-      plugin.register({
-        i18n: { register: () => () => undefined },
-        onDispose: () => undefined,
-        register: () => () => undefined,
-        storage: { get: async (key: string) => (key === 'group-chats' ? stored : undefined), set: async () => undefined }
-      } as never)
-    } catch {
-      // Registration walks UI surfaces the stub does not model; hydration is
-      // started before any throw.
-    }
+    registerWithRooms(stored)
 
     await vi.waitFor(() => expect(Object.keys($groupChats.get())).toEqual(['Mixed', 'Plain']))
 
     expect($groupChats.get().Mixed.engine).toBe('desktop')
     expect($groupChats.get().Plain.engine).toBeUndefined()
+  })
+
+  it('restores every stored durable field', async () => {
+    registerWithRooms({ Held: structuredClone(HELD_GROUP_ROOM) })
+
+    await vi.waitFor(() => expect($groupChats.get().Held).toBeDefined())
+
+    expect($groupChats.get().Held).toEqual({ ...HELD_GROUP_ROOM, epoch: 0, running: false })
   })
 })

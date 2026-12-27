@@ -144,6 +144,7 @@ async def test_complete_preview_survives_long_flood_fallback_failure(monkeypatch
 
     adapter.send.assert_awaited_once()
     sleep.assert_not_awaited()
+    adapter.delete_message.assert_not_awaited()  # the preview is the only copy of the answer
     assert consumer.final_response_sent is False
     assert consumer.final_content_delivered is True
     assert consumer.delivered_final_matches("Final answer") is True
@@ -219,38 +220,3 @@ async def test_empty_fallback_preview_delete_retries_once(monkeypatch):
     assert adapter.delete_message.await_count == 2
     sleep.assert_awaited_once_with(1.0)
     assert consumer.final_response_sent is True
-
-
-@pytest.mark.asyncio
-async def test_flood_capped_resend_keeps_single_bubble_reply_first(monkeypatch):
-    """#71047 Problem B end-to-end shape: preview as reply, finalize edit and
-    fresh resend both flood-capped — the gateway suppression decision must
-    keep the complete ACKed preview as the single visible bubble instead of
-    letting the normal final send create a second one.
-    """
-    adapter = _adapter()
-    # Fresh-commit resend flood-capped past the inline retry budget.
-    adapter.send.return_value = SendResult(
-        success=False,
-        error="flood_control:41.0",
-        retry_after=41.0,
-    )
-    sleep = AsyncMock()
-    monkeypatch.setattr("gateway.stream_consumer.asyncio.sleep", sleep)
-
-    consumer = GatewayStreamConsumer(
-        adapter, "chat-1", initial_reply_to_id="111",
-    )
-    consumer._message_id = "preview-1"
-    consumer._last_sent_text = "Final answer"
-    consumer._already_sent = True
-    consumer._fallback_final_send = True
-
-    await consumer._send_fallback_final("Final answer")
-
-    # Preview must NOT be deleted — it is the only copy of the answer.
-    adapter.delete_message.assert_not_awaited()
-    # Mirror the gateway/run.py suppression decision: content delivered and
-    # the recorded payload reconciles, so the normal final send is skipped.
-    assert consumer.final_content_delivered is True
-    assert consumer.delivered_final_matches("Final answer") is True

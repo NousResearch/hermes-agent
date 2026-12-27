@@ -26,6 +26,10 @@ export const jaNotifications = {
       label: 'バックグラウンドタスク完了',
       description: 'バックグラウンドのターミナルコマンドが完了しました。'
     },
+    inbox: {
+      label: 'スケジュール済みジョブの結果',
+      description: 'スケジュール済みジョブが完了し、結果が受信トレイに届きました。'
+    },
     credits: {
       label: 'クレジット通知',
       description: 'クレジットの利用が停止または復旧しました。'
@@ -47,6 +51,15 @@ export const jaNotifications = {
       unsupported: 'このブラウザーは通知を表示できません。タブのタイトルは引き続き点滅します。'
     }
   },
+  phonePresence: {
+    title: 'スマートフォン通知でのこのコンピューター',
+    description: 'このウィンドウがあなたの在席について Hermes に伝える内容です。どう扱うかはスマートフォン通知プラグインが決めます。',
+    unsupported: 'このバックエンドでは、スマートフォン通知はアクティビティの影響を受けません。',
+    disconnected: '接続されていません。',
+    watchingComputer: (time: string) => `このウィンドウで会話を開いている間、このコンピューターを最後に使った時刻が Hermes に伝えられます。最後の入力は${time}前です。`,
+    watchingWindow: (time: string) => `このウィンドウで会話を開いている間、このウィンドウを最後に使った時刻が Hermes に伝えられます。最後の入力は${time}前です。`,
+    watchingWindowNoInput: 'このウィンドウで会話を開いている間、このウィンドウを最後に使った時刻が Hermes に伝えられます。まだ入力はありません。'
+  },
   test: 'テスト通知を送信',
   testTitle: 'Hermes',
   testBody: '通知は正常に動作しています。',
@@ -57,5 +70,7 @@ export const jaNotifications = {
     '完了・ウェイクワード・思考中の自動通知音、触覚フィードバック、OS 通知の音を無効にします。サウンドのプレビューと音声による応答は引き続き再生されます。',
   completionSoundTitle: '完了サウンド',
   completionSoundDesc: 'エージェントのターン終了時に再生されます。プリセットを選んでここで試聴できます。',
-  completionSoundPreview: '試聴'
+  completionSoundPreview: '試聴',
+  completionSoundVolumeTitle: '完了サウンドの音量',
+  completionSoundVolumeDesc: 'ターン終了時に再生される完了サウンドの音量を調整します。'
 }

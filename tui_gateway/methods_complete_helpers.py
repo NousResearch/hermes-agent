@@ -27,6 +27,9 @@ def _git_repo_files(root: str):
 
     :func:`noninteractive_git_env` (GHSA-7x36-8jrh-v4pw): runs on a keystroke in the session cwd,
     and ``ls-files`` reads the index, which executes a repo-configured ``core.fsmonitor``."""
+    from hermes_platform.resolver.git import resolve_usable_git
+    if resolve_usable_git() is None:
+        return
     from hermes_cli._subprocess_compat import noninteractive_git_env, windows_hide_flags
     run_kw = dict(capture_output=True, timeout=2.0, check=False, stdin=subprocess.DEVNULL,
                   creationflags=windows_hide_flags(), env=noninteractive_git_env())
@@ -129,20 +132,9 @@ def _abs_completion_prefix_exists(path_part: str) -> bool:
 
 
 def _model_picker_context(agent):
-    """Layer live session state onto config without losing custom identity."""
-    from hermes_cli.inventory import load_picker_context
-    ctx = load_picker_context()
-    provider, base_url, model = (getattr(agent, k, "") if agent else "" for k in ("provider", "base_url", "model"))
-    if str(provider or "").strip().lower() == "custom":
-        try:
-            from hermes_cli.runtime_provider import canonical_custom_identity
-            provider = canonical_custom_identity(
-                base_url=base_url or None, config_provider=ctx.current_provider, model=model or None,
-                requested=getattr(agent, "requested_provider", None)) or provider
-        except Exception:
-            logger.debug("custom provider identity recovery failed (model picker)", exc_info=True)
-    return ctx.with_overrides(
-        current_provider=provider, current_model=model or _resolve_model(), current_base_url=base_url)
+    """Keep the legacy one-argument helper and its launch-model fallback."""
+    from hermes_cli.inventory import session_picker_context
+    return session_picker_context(agent, fallback_model=None if getattr(agent, "model", None) else _resolve_model())
 
 
 def register(server) -> None:

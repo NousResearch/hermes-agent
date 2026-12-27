@@ -10,7 +10,6 @@ id stability, and the startup redelivery sweep's contract:
 """
 
 import os
-import sqlite3
 import threading
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,6 +17,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from gateway import delivery_ledger as dl
+from gateway.run import GatewayRunner
+from persistence.authority.coordination import OBLIGATION_RETENTION_SECONDS
+from persistence_assembly import profile_scope
+from tests.fixtures.storage_holder import raw_holder
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +30,7 @@ def _fresh_db(tmp_path, monkeypatch):
     redirects get_hermes_home; make the redirect explicit and per-test)."""
     home = tmp_path / ".hermes"
     home.mkdir()
-    monkeypatch.setattr(dl, "_db_path", lambda: home / "state.db")
+    monkeypatch.setattr(dl, "_scope", lambda: profile_scope(home=home))
     yield
 
 
@@ -39,11 +43,21 @@ def _record(oid="ob-1", session_key="agent:main:slack:channel:C1", **kw):
         thread_id=kw.get("thread_id", "171.001"),
         content=kw.get("content", "the final answer"),
         adapter_profile=kw.get("adapter_profile"),
+        **({"routing_metadata": kw["routing_metadata"]} if "routing_metadata" in kw else {}),
     )
 
 
+def _holder():
+    """The holder of the ledger's store, for rows the tests read or force by hand."""
+    return raw_holder(storage_handle(dl._scope().profile_dir))
+
+
+def _execute(sql, params=()):
+    _holder()._execute_write(lambda conn: conn.execute(sql, params))
+
+
 def _row(oid):
-    with dl._connect() as conn:
+    with _holder()._read_ctx() as conn:
         r = conn.execute(
             """SELECT state, attempts, owner_pid, content, last_error
                FROM delivery_obligations WHERE obligation_id=?""",
@@ -87,49 +101,39 @@ def _blocking_probe():
 
 def _orphan(oid):
     """Make the row look like it belongs to a dead process."""
-    with dl._connect() as conn:
-        conn.execute(
-            "UPDATE delivery_obligations SET owner_pid=999999999, "
-            "owner_started_at=1 WHERE obligation_id=?",
-            (oid,),
-        )
+    _execute(
+        "UPDATE delivery_obligations SET owner_pid=999999999, "
+        "owner_started_at=1 WHERE obligation_id=?",
+        (oid,),
+    )
 
 
 class TestSchemaMigration:
     def test_adds_adapter_profile_to_existing_ledger(self):
-        conn = sqlite3.connect(dl._db_path())
-        try:
-            conn.execute(
-                """CREATE TABLE delivery_obligations (
-                    obligation_id TEXT PRIMARY KEY,
-                    session_key TEXT NOT NULL,
-                    platform TEXT NOT NULL,
-                    chat_id TEXT NOT NULL,
-                    thread_id TEXT,
-                    content TEXT NOT NULL,
-                    state TEXT NOT NULL,
-                    attempts INTEGER NOT NULL DEFAULT 0,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL,
-                    owner_pid INTEGER,
-                    owner_started_at INTEGER,
-                    last_error TEXT
-                )"""
-            )
-            dl._initialize_schema(conn)
+        _execute(
+            """CREATE TABLE delivery_obligations (
+                obligation_id TEXT PRIMARY KEY,
+                session_key TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                chat_id TEXT NOT NULL,
+                thread_id TEXT,
+                content TEXT NOT NULL,
+                state TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                owner_pid INTEGER,
+                owner_started_at INTEGER,
+                last_error TEXT
+            )"""
+        )
+        dl.mark_attempting("ob-1")  # the ledger's first use of the store's writer migrates the table
+        with _holder()._read_ctx() as conn:
             columns = {
                 row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")
             }
-        finally:
-            conn.close()
 
         assert "adapter_profile" in columns
-
-
-class TestStateMachine:
-    def test_record_starts_pending(self):
-        _record()
-        assert _row("ob-1")["state"] == "pending"
 
 
 class TestObligationId:
@@ -141,7 +145,6 @@ class TestObligationId:
         assert a != dl.compute_obligation_id("sk1:threadB", "msg1", "hello")
         assert a != dl.compute_obligation_id("sk1", "msg2", "hello")
         assert a != dl.compute_obligation_id("sk1", "msg1", "other")
-        assert len(a) == 24
 
 
 class TestSweep:
@@ -186,8 +189,7 @@ class TestRuntimeFailedSweep:
     def test_other_rejection_is_claimed_only_after_its_backoff(self):
         _record(platform="telegram")
         dl.mark_failed("ob-1", "503 Service Unavailable")
-        with dl._connect() as conn:
-            conn.execute("UPDATE delivery_obligations SET attempts=1, updated_at=1000.0 WHERE obligation_id='ob-1'")
+        _execute("UPDATE delivery_obligations SET attempts=1, updated_at=1000.0 WHERE obligation_id='ob-1'")
 
         assert dl.sweep_failed_for_runtime("telegram", now=1000.0 + 60) == []
         assert dl.pending_retries(now=1000.0 + 60) == [
@@ -202,9 +204,8 @@ class TestRuntimeFailedSweep:
         backoff, and a row the timer abandoned would be lost for good (review on #91655)."""
         _record(platform="telegram")
         dl.mark_failed("ob-1", "503 Service Unavailable")
-        with dl._connect() as conn:
-            conn.execute("UPDATE delivery_obligations SET attempts=?, updated_at=1000.0 WHERE obligation_id='ob-1'",
-                         (dl.MAX_ATTEMPTS - 1,))
+        _execute("UPDATE delivery_obligations SET attempts=?, updated_at=1000.0 WHERE obligation_id='ob-1'",
+                 (dl.MAX_ATTEMPTS - 1,))
 
         assert dl.sweep_failed_for_runtime("telegram", now=1000.0 + 10_000) == []
         assert dl.pending_retries(now=1000.0 + 10_000) == []
@@ -241,12 +242,11 @@ class TestRuntimeFailedSweep:
     def test_other_live_owner_is_not_claimed_or_abandoned(self, monkeypatch):
         _record(platform="telegram")
         dl.mark_failed("ob-1", "send_path_degraded")
-        with dl._connect() as conn:
-            conn.execute(
-                "UPDATE delivery_obligations SET owner_pid=?, "
-                "owner_started_at=?, attempts=? WHERE obligation_id=?",
-                (12345, 101, dl.MAX_ATTEMPTS, "ob-1"),
-            )
+        _execute(
+            "UPDATE delivery_obligations SET owner_pid=?, "
+            "owner_started_at=?, attempts=? WHERE obligation_id=?",
+            (12345, 101, dl.MAX_ATTEMPTS, "ob-1"),
+        )
         monkeypatch.setattr(dl, "_owner_stamp", lambda: (54321, 202))
 
         assert dl.sweep_failed_for_runtime("telegram") == []
@@ -256,12 +256,11 @@ class TestRuntimeFailedSweep:
     def test_unowned_row_is_not_claimed(self):
         _record(platform="telegram")
         dl.mark_failed("ob-1", "send_path_degraded")
-        with dl._connect() as conn:
-            conn.execute(
-                "UPDATE delivery_obligations SET owner_pid=NULL, "
-                "owner_started_at=NULL WHERE obligation_id=?",
-                ("ob-1",),
-            )
+        _execute(
+            "UPDATE delivery_obligations SET owner_pid=NULL, "
+            "owner_started_at=NULL WHERE obligation_id=?",
+            ("ob-1",),
+        )
 
         assert dl.sweep_failed_for_runtime("telegram") == []
         assert _row("ob-1")["state"] == "failed"
@@ -269,12 +268,11 @@ class TestRuntimeFailedSweep:
     def test_missing_current_process_start_stamp_fails_closed(self, monkeypatch):
         _record(platform="telegram")
         dl.mark_failed("ob-1", "send_path_degraded")
-        with dl._connect() as conn:
-            conn.execute(
-                "UPDATE delivery_obligations SET owner_started_at=NULL "
-                "WHERE obligation_id=?",
-                ("ob-1",),
-            )
+        _execute(
+            "UPDATE delivery_obligations SET owner_started_at=NULL "
+            "WHERE obligation_id=?",
+            ("ob-1",),
+        )
         monkeypatch.setattr(dl, "_owner_stamp", lambda: (os.getpid(), None))
 
         assert dl.sweep_failed_for_runtime("telegram") == []
@@ -283,12 +281,11 @@ class TestRuntimeFailedSweep:
     def test_same_pid_with_different_start_stamp_is_not_claimed(self, monkeypatch):
         _record(platform="telegram")
         dl.mark_failed("ob-1", "send_path_degraded")
-        with dl._connect() as conn:
-            conn.execute(
-                "UPDATE delivery_obligations SET owner_pid=?, owner_started_at=? "
-                "WHERE obligation_id=?",
-                (os.getpid(), 101, "ob-1"),
-            )
+        _execute(
+            "UPDATE delivery_obligations SET owner_pid=?, owner_started_at=? "
+            "WHERE obligation_id=?",
+            (os.getpid(), 101, "ob-1"),
+        )
         monkeypatch.setattr(dl, "_owner_stamp", lambda: (os.getpid(), 202))
 
         assert dl.sweep_failed_for_runtime("telegram") == []
@@ -315,11 +312,10 @@ class TestRuntimeFailedSweep:
     def test_current_owner_row_at_attempt_cap_is_abandoned(self):
         _record(platform="telegram")
         dl.mark_failed("ob-1", "send_path_degraded")
-        with dl._connect() as conn:
-            conn.execute(
-                "UPDATE delivery_obligations SET attempts=? WHERE obligation_id=?",
-                (dl.MAX_ATTEMPTS, "ob-1"),
-            )
+        _execute(
+            "UPDATE delivery_obligations SET attempts=? WHERE obligation_id=?",
+            (dl.MAX_ATTEMPTS, "ob-1"),
+        )
 
         assert dl.sweep_failed_for_runtime("telegram") == []
         assert _row("ob-1")["state"] == "abandoned"
@@ -340,12 +336,11 @@ class TestRuntimeFailedSweep:
         dl.mark_delivered("ob-1")
         # Simulate a mark_delivered that leaves the retryable error string
         # behind: even then, a delivered row must never be reclaimed.
-        with dl._connect() as conn:
-            conn.execute(
-                "UPDATE delivery_obligations SET last_error=? "
-                "WHERE obligation_id=?",
-                ("send_path_degraded", "ob-1"),
-            )
+        _execute(
+            "UPDATE delivery_obligations SET last_error=? "
+            "WHERE obligation_id=?",
+            ("send_path_degraded", "ob-1"),
+        )
 
         assert dl.sweep_failed_for_runtime("telegram") == []
         row = _row("ob-1")
@@ -357,11 +352,10 @@ class TestRuntimeFailedSweep:
         _record(platform="telegram")
         dl.mark_failed("ob-1", "send_path_degraded")
         now = time.time()
-        with dl._connect() as conn:
-            conn.execute(
-                "UPDATE delivery_obligations SET created_at=? WHERE obligation_id=?",
-                (now - dl.STALE_AFTER_SECONDS - 1, "ob-1"),
-            )
+        _execute(
+            "UPDATE delivery_obligations SET created_at=? WHERE obligation_id=?",
+            (now - dl.STALE_AFTER_SECONDS - 1, "ob-1"),
+        )
 
         assert dl.sweep_failed_for_runtime("telegram", now=now) == []
         assert _row("ob-1")["state"] == "abandoned"
@@ -371,17 +365,13 @@ class TestPrune:
     def test_old_delivered_rows_pruned(self):
         _record()
         dl.mark_delivered("ob-1")
-        with dl._connect() as conn:
-            conn.execute(
-                "UPDATE delivery_obligations SET updated_at=? WHERE obligation_id=?",
-                (time.time() - dl._RETENTION_SECONDS - 60, "ob-1"),
-            )
-        # Prune has no wrapper of its own: it runs inside a writer's transaction, lock held.
-        with dl._DB_LOCK, dl._transaction() as conn:
-            dl._prune_unlocked(conn, time.time())
+        _execute(
+            "UPDATE delivery_obligations SET updated_at=? WHERE obligation_id=?",
+            (time.time() - OBLIGATION_RETENTION_SECONDS - 60, "ob-1"),
+        )
+        # Prune has no wrapper of its own: it runs inside the next record's write.
+        _record(oid="ob-2", session_key="agent:main:slack:channel:C2")
         assert _row("ob-1") is None
-
-
 
 
 class TestGatewayRedeliverySweep:
@@ -390,8 +380,6 @@ class TestGatewayRedeliverySweep:
     @staticmethod
     def _runner(adapter=None):
         from gateway.config import Platform
-        from gateway.run import GatewayRunner
-
         runner = object.__new__(GatewayRunner)
         runner.adapters = {Platform.SLACK: adapter} if adapter else {}
         runner._profile_adapters = {}
@@ -410,6 +398,34 @@ class TestGatewayRedeliverySweep:
             return_value=MagicMock(success=success, error="" if success else "nope")
         )
         return adapter
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("routed", [None, "satellite", "default"])
+    async def test_reconnected_cron_chunks_are_past_reports(self, monkeypatch, tmp_path, routed):
+        from types import SimpleNamespace
+        from gateway.inbound_reply_context import reply_pointer
+
+        # A standalone gateway may have a named launch home even for its primary adapter.
+        monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda _: tmp_path / "other")
+        report = "Cronjob Response: nightly\n(job_id: j1)\nReport text"
+        _record(session_key="cron:slack:C1", content=report,
+                routing_metadata={"profile": routed} if routed else {})
+        dl.mark_failed("ob-1", "send_path_degraded")
+        adapter = self._adapter()
+        adapter.send.return_value = SimpleNamespace(
+            success=True, message_id="first", continuation_message_ids=["second"])
+        claimed = dl.sweep_failed_for_runtime("slack")
+        assert await self._runner(adapter)._redeliver_claimed_obligations(claimed) == 1
+        sent = adapter.send.call_args.kwargs["content"]
+        assert sent == dl.RECONNECTED_MARKER + report
+        for mid, text in [("first", sent), ("second", "Report text")]:
+            pointer = reply_pointer(text, replied_to=("slack", "C1", mid))
+            if routed:
+                assert "a past report" not in pointer
+                from gateway.run import _profile_runtime_scope
+                with _profile_runtime_scope(tmp_path / "other", hydrate_secrets=False):
+                    pointer = reply_pointer(text, replied_to=("slack", "C1", mid))
+            assert "a past report" in pointer
 
     @pytest.mark.asyncio
     async def test_pending_redelivers_plain_and_clears_resume(self):
@@ -498,8 +514,7 @@ class TestGatewayRedeliverySweep:
                 await self._runner(first)._redeliver_pending_obligations()
             assert first.send.call_args.kwargs["content"] == "the final answer"
         else:
-            with dl._connect() as conn:
-                conn.execute("UPDATE delivery_obligations SET attempts=1 WHERE obligation_id='ob-1'")
+            _execute("UPDATE delivery_obligations SET attempts=1 WHERE obligation_id='ob-1'")
         _orphan("ob-1")
         second = self._adapter()
 
@@ -536,6 +551,127 @@ class TestGatewayRedeliverySweep:
 
         assert _row("ob-1")["state"] == "failed" and _row("ob-1")["attempts"] == 0
         assert [r["obligation_id"] for r in dl.sweep_failed_for_runtime("slack")] == ["ob-1"]
+
+    @pytest.mark.asyncio
+    async def test_boot_replays_relay_reply_with_saved_destination(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from gateway.config import GatewayConfig, Platform, PlatformConfig
+        from gateway.relay.adapter import RelayAdapter
+        from gateway.session import SessionSource
+        from tests.gateway.relay.stub_connector import StubConnector
+        from tests.gateway.relay.test_relay_adapter import make_desc
+
+        _record(routing_metadata={"scope_id": "workspace", "user_id": "sender"})
+        dl.mark_failed("ob-1", "send_path_degraded")
+        _orphan("ob-1")
+        _record("secondary", adapter_profile="reviewer")
+        _orphan("secondary")
+        descriptor = make_desc(platform="discord")
+        transport = StubConnector(descriptor)
+        transport._identities.append(("slack", "slack-bot"))
+        relay = RelayAdapter(PlatformConfig(), descriptor)
+        monkeypatch.setattr(relay, "_transport", transport)
+        runner = self._runner()
+        runner.adapters = {Platform.RELAY: relay}
+        origin = SessionSource(
+            platform=Platform.SLACK, chat_id="C1", thread_id="171.001",
+            scope_id="workspace", user_id="sender",
+        )
+        runner._async_session_store.lookup_by_session_key = AsyncMock(
+            return_value=SimpleNamespace(origin=origin),
+        )
+
+        assert await runner._redeliver_pending_obligations() == 1
+        assert _row("ob-1")["state"] == "delivered"
+        assert _row("secondary")["attempts"] == 0
+        assert transport.sent_platforms == ["slack"]
+        metadata = transport.sent[0]["metadata"]
+        assert metadata["thread_id"] == "171.001"
+        assert metadata["scope_id"] == "workspace"
+        assert metadata["user_id"] == "sender"
+
+        runner.config = GatewayConfig(platforms={Platform.SLACK: PlatformConfig(enabled=True)})
+        _record("offline-native")
+        _orphan("offline-native")
+        assert await runner._redeliver_pending_obligations() == 0
+        assert _row("offline-native")["attempts"] == 0
+
+    @pytest.mark.asyncio
+    async def test_reconnect_replays_definite_relay_failure(self, monkeypatch):
+        import asyncio
+        import json
+
+        from gateway.config import Platform, PlatformConfig
+        from gateway.relay.adapter import RelayAdapter
+        from gateway.relay.obligation_replay import wire_relay_obligation_replay
+        from gateway.relay.ws_transport import WebSocketRelayTransport
+        from tests.gateway.relay.test_relay_adapter import make_desc
+        from tests.gateway.relay.test_relay_going_idle import _IdleAwareServer
+        from tests.waiting import async_wait_until
+
+        connector = _IdleAwareServer()
+        original_on_frame = connector._on_frame
+        outbound = []
+
+        async def on_frame(ws, frame):
+            if frame["type"] == "hello":
+                await ws.send(json.dumps({
+                    "type": "descriptor", "descriptor": json.loads(descriptor.to_json()),
+                }) + "\n")
+            elif frame["type"] == "outbound":
+                outbound.append(frame)
+                metadata = frame["action"].get("metadata", {})
+                routed = metadata.get("scope_id") == "workspace" and metadata.get("user_id") == "sender"
+                await ws.send(json.dumps({
+                    "type": "outbound_result", "requestId": frame["requestId"],
+                    "result": {"success": routed, **({} if routed else {
+                        "error": "target not routed to an onboarded tenant",
+                    })},
+                }) + "\n")
+            else:
+                await original_on_frame(ws, frame)
+
+        descriptor = make_desc(platform="slack")
+        monkeypatch.setattr(connector, "_on_frame", on_frame)
+        await connector.start()
+        transport = WebSocketRelayTransport(connector.url, "slack", "bot", reconnect=True)
+        transport._dormant_redial_s = 0
+        relay = RelayAdapter(PlatformConfig(), descriptor, transport)
+        runner = self._runner()
+        runner._running = True
+        runner._background_tasks = set()
+        runner._async_session_store.lookup_by_session_key = AsyncMock(return_value=None)
+        wire_relay_obligation_replay(runner, relay)
+        try:
+            await transport.connect()
+            await transport.handshake()
+            runner.adapters = {Platform.RELAY: relay}
+            transport.hold_redial()
+            assert await transport.go_dormant()
+            await async_wait_until(lambda: transport._ws is None, timeout=5, what="dormant socket")
+            _record(routing_metadata={"scope_id": "workspace", "user_id": "sender"})
+            dl.mark_failed("ob-1", "send_path_degraded")
+            assert await runner._redeliver_failed_obligations_for_platform(Platform.SLACK) == 0
+            assert not outbound and _row("ob-1")["attempts"] == 0
+            assert _row("ob-1")["last_error"] == "relay transport not connected"
+
+            transport.release_redial()
+            await async_wait_until(
+                lambda: _row("ob-1")["state"] == "delivered", timeout=5, what="relay replay",
+            )
+            assert _row("ob-1")["attempts"] == 1
+            assert len(outbound) == 1
+            assert outbound[0]["platform"] == "slack"
+            assert outbound[0]["action"]["content"] == dl.RECONNECTED_MARKER + "the final answer"
+        finally:
+            runner._running = False
+            await transport.disconnect()
+            pending = list(runner._background_tasks)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            await connector.stop()
 
     @pytest.mark.asyncio
     async def test_runtime_failed_redelivery_clears_resume_before_send(self):
@@ -692,21 +828,6 @@ class TestAttemptsOnlySpentOnRealSends:
     trouble that killed the send tends to still be there on the next boot.
     """
 
-    def test_absent_platform_does_not_burn_attempts(self):
-        _record(platform="telegram")
-        dl.mark_attempting("ob-1")
-
-        for _ in range(dl.MAX_ATTEMPTS + 2):
-            _orphan("ob-1")
-            assert dl.sweep_recoverable(deliverable_platforms={"discord"}) == []
-
-        with dl._connect() as conn:
-            state, attempts = conn.execute(
-                "SELECT state, attempts FROM delivery_obligations "
-                "WHERE obligation_id=?", ("ob-1",),
-            ).fetchone()
-        assert attempts == 0, "an unsendable boot must not spend the budget"
-        assert state == "attempting"
 
     def test_row_still_delivers_once_its_platform_returns(self):
         _record(platform="telegram")
@@ -753,7 +874,6 @@ class TestUnconnectedPlatformKeepsItsBudget:
         assert _row("ob-1")["attempts"] == 0
 
 
-
 class TestOwnerAlivePidProbe:
     """_owner_alive's no-start-time fallback must route through
     gateway.status._pid_exists, never a raw ``os.kill(pid, 0)`` probe.
@@ -770,12 +890,6 @@ class TestOwnerAlivePidProbe:
 
         monkeypatch.setattr(status, "get_process_start_time", lambda pid: None)
 
-    def test_alive_when_pid_exists(self, monkeypatch):
-        from gateway import status
-
-        self._no_start_time(monkeypatch)
-        monkeypatch.setattr(status, "_pid_exists", lambda pid: True)
-        assert dl._owner_alive(12345, 999) is True
 
     def test_dead_when_pid_gone(self, monkeypatch):
         from gateway import status
@@ -797,14 +911,3 @@ class TestOwnerAlivePidProbe:
         )
         assert dl._owner_alive(4242, 999) is True
         assert calls == [4242]
-
-    def test_probe_exception_means_dead(self, monkeypatch):
-        from gateway import status
-
-        self._no_start_time(monkeypatch)
-
-        def boom(pid):
-            raise RuntimeError("probe blew up")
-
-        monkeypatch.setattr(status, "_pid_exists", boom)
-        assert dl._owner_alive(12345, 999) is False

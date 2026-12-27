@@ -1,11 +1,10 @@
-"""C4 manual compaction: ``/compress``, ``/compress here N`` and rolling micro-compaction, end to end.
+"""C4 manual compaction: ``/compress`` and ``/compress here N``, end to end.
 
 ``/compress`` goes through the TUI/Desktop choke point (``tui_gateway`` ``_compress_session_history`` ->
-``compress_now``) on a real AIAgent + SessionDB after a seeded session; micro-compaction runs from the
-real turn finalizer. After the compaction the same invariants as the automatic suite are asserted:
+``compress_now``) on a real AIAgent + SessionDB after a seeded session. After the compaction the same invariants as the automatic suite are asserted:
 
 * no user message is lost from state.db (live, or archived as summarized history);
-* the live rows equal the host's in-memory history (what the TUI keeps and sends next);
+* the live rows in replay order equal the host's in-memory history (what the TUI keeps and sends next);
 * the next turn from the in-memory history AND the next turn from a fresh agent resumed off state.db
   (the gateway shape) both send exactly the persisted history (+ the new message);
 * a failed summary never commits: history and state.db stay byte-identical.
@@ -21,14 +20,16 @@ from tests.e2e.core.compaction._helpers import (
     GOOD_SUMMARY_TOKEN,
     MARKER_RE,
     Scenario,
+    TurnSpec,
     active_rows,
     assert_db_matches_history,
     assert_db_recoverable,
     db_rows,
     generate_transcript,
+    norm_db_history,
     norm_list,
-    _row_msg,
 )
+from tests.fakes.fake_llm_provider import Text
 
 # Manual tests keep the automatic trigger out of the way so only the command under test compacts.
 HIGH_THRESHOLD = 60_000
@@ -54,7 +55,7 @@ def _compress_via_tui(sc: Scenario, args: str) -> int:
 
 
 def _live(sc: Scenario) -> list[tuple]:
-    return norm_list(_row_msg(r) for r in active_rows(db_rows(sc.db_path, sc.session_id)))
+    return norm_db_history(db_rows(sc.db_path, sc.session_id))
 
 
 def _run_after(sc: Scenario, specs, where: str) -> None:
@@ -66,6 +67,28 @@ def _run_after(sc: Scenario, specs, where: str) -> None:
         sc.run_turn(spec)
     sc.resume_from_db()
     sc.run_turn(specs[-1])
+
+
+def test_resume_replays_parallel_results_in_call_order(make_scenario):
+    """Seed a fast second result on disk without depending on worker scheduling."""
+    sc = make_scenario(threshold_tokens=HIGH_THRESHOLD)
+    calls = [{"id": cid, "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+             for cid in ("call_slow", "call_fast")]
+    sc.build_agent()._flush_messages_to_session_db([
+        {"role": "user", "content": "Read both files"},
+        {"role": "assistant", "content": "", "tool_calls": calls},
+        {"role": "tool", "tool_call_id": "call_fast", "content": "second"},
+        {"role": "tool", "tool_call_id": "call_slow", "content": "first"},
+        {"role": "assistant", "content": "Read both."},
+    ])
+    rows = db_rows(sc.db_path, sc.session_id)
+    assert [r["tool_call_id"] for r in rows if r["role"] == "tool"] == ["call_fast", "call_slow"]
+
+    sc.resume_from_db()
+    rec = sc.run_turn(TurnSpec("U1x1x123abc", "U1x1x123abc compare them", [Text("done")], "chat"))
+    sent = rec.main_requests[0]["messages"]
+    assert [(m["tool_call_id"], m["content"]) for m in sent if m["role"] == "tool"] == [
+        ("call_slow", "first"), ("call_fast", "second")]
 
 
 # Each boundary form once; seeds alternate so both seeded session shapes meet full and partial compress.
@@ -115,17 +138,3 @@ def test_manual_compress_with_failed_summary_changes_nothing(make_scenario, tmp_
     assert db_rows(sc.db_path, sc.session_id) == rows_before, f"a {mode} summary changed state.db"
     assert norm_list(sc.history) == norm_list(history_before), f"a {mode} summary changed the live history"
     _run_after(sc, specs[PRE_TURNS:], f"after failed /compress {args!r}")
-
-
-@pytest.mark.parametrize("seed", (3, 29))
-def test_micro_compaction_keeps_every_invariant(make_scenario, tmp_path, seed):
-    """Rolling micro-compaction folds one old exchange per turn into a summary marker between turns,
-    carrying a non-contiguous prefix + suffix; summarized rows must be archived, carried rows kept."""
-    sc = make_scenario("good", threshold_tokens=HIGH_THRESHOLD, extra="  micro_compact: true\n")
-    specs = generate_transcript(seed, 10, tmp_path / "work", kinds=("tools", "parallel", "chat"))
-    for i, spec in enumerate(specs):
-        if i == 6:
-            sc.resume_from_db()
-        sc.run_turn(spec)
-    assert sc.summary_calls, "micro-compaction never ran"
-    assert sc.committed_compactions() > 0, "micro-compaction never archived a summarized exchange"

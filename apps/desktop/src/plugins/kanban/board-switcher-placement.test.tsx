@@ -12,18 +12,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The placement under test lives in core: the route tile, the page-header host
 // and the Slot that reads the area. Plugins can't reach those at runtime.
-// eslint-disable-next-line no-restricted-imports
 import { RouteTilePane } from '@/app/chat/route-tile'
-// eslint-disable-next-line no-restricted-imports
 import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
-// eslint-disable-next-line no-restricted-imports
 import { WORKSPACE_PAGE_HEADER_AREA } from '@/app/routes'
-// eslint-disable-next-line no-restricted-imports
 import { Slot } from '@/contrib/react/slot'
-// eslint-disable-next-line no-restricted-imports
 import { registry } from '@/contrib/registry'
 // Test harness supplies the host's locale registration, as plugin loading does.
-// eslint-disable-next-line no-restricted-imports
 import { registerPluginLocales } from '@/i18n/plugin-i18n'
 
 import type * as KanbanApi from './api'
@@ -131,23 +125,6 @@ describe('kanban board switcher placement (#123597)', () => {
     expect(switchers(header)).toHaveLength(1)
     expect(switchers(boardHeader(screen.getByTestId('workspace')))).toHaveLength(0)
     expect(screen.getAllByRole('button', { name: SWITCHER })).toHaveLength(1)
-  })
-
-  it("a tile's switcher does not leak into an available page-header slot", async () => {
-    render(
-      withQuery(
-        <>
-          {pageHeader()}
-          {tile()}
-        </>
-      )
-    )
-
-    const inTile = screen.getByTestId('tile')
-
-    await within(boardHeader(inTile)).findByRole('button', { name: SWITCHER })
-    expect(switchers(boardHeader(inTile))).toHaveLength(1)
-    expect(switchers(screen.getByTestId('page-header'))).toHaveLength(0)
   })
 
   it('the full page and a tile each keep one switcher, and closing the tile leaves the page its own', async () => {

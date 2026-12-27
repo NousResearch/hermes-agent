@@ -1,4 +1,9 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { SessionInfo } from '@/hermes'
+import { deferred } from '@/test/deferred'
+import { makeSessionInfo } from '@/test/session-info'
 
 import type { SidebarSessionsResponse } from './sessions'
 
@@ -12,12 +17,14 @@ vi.mock('./client', () => ({
   getApiRequestProfile: vi.fn(() => null),
   hermesApi: vi.fn(),
   profileScoped: vi.fn(() => ({})),
+  sessionMutationOwnerPin: vi.fn(() => ({})),
   sessionReadOwnerPin: vi.fn(() => ({}))
 }))
 
 const client = await import('./client')
 
 const {
+  clearLatestSessionMessagesPrefetch,
   deleteSession,
   getSession,
   getLatestSessionMessages,
@@ -26,13 +33,19 @@ const {
   setSessionArchived,
   setSessionPinnedRemote,
   setSessionUnreadRemote,
-  listSidebarSessions
+  listSidebarSessions,
+  listAllProfileSessions,
+  listSessions,
+  resetSidebarBatchCapability
 } = await import('./sessions')
 
 const hermesApi = vi.mocked(client.hermesApi)
 
 beforeEach(() => {
   vi.clearAllMocks()
+  clearLatestSessionMessagesPrefetch()
+  resetSidebarBatchCapability()
+  vi.mocked(client.ambientOwnerConnectionId).mockReturnValue('prometheus')
   vi.mocked(client.getApiRequestConnection).mockReturnValue('prometheus')
   vi.mocked(client.getApiRequestProfile).mockReturnValue(null)
   // Session writes scope through the same helper as reads: a named owner is
@@ -40,6 +53,53 @@ beforeEach(() => {
   vi.mocked(client.capabilityScoped).mockImplementation(scope =>
     typeof scope === 'string' && scope.trim() ? { profile: scope.trim() } : {}
   )
+})
+
+describe('immutable list source ownership', () => {
+  it.each([listSessions, listAllProfileSessions])('stamps a delayed list with the source it was sent to', async list => {
+    const pending = deferred<{ sessions: SessionInfo[] }>()
+    vi.mocked(client.getApiRequestConnection).mockReturnValue('remote-a')
+    hermesApi.mockReturnValueOnce(pending.promise as never)
+    const request = list()
+    vi.mocked(client.getApiRequestConnection).mockReturnValue('remote-b')
+    pending.resolve({ sessions: [makeSessionInfo({ id: 'same', profile: 'default' })] })
+
+    expect((await request).sessions[0].connection_id).toBe('remote-a')
+  })
+
+  it('stamps every sidebar slice before foreground changes and preserves explicit owners', async () => {
+    const pending = deferred<SidebarSessionsResponse>()
+    vi.mocked(client.getApiRequestConnection).mockReturnValue('remote-a')
+    hermesApi.mockReturnValueOnce(pending.promise as never)
+
+    const request = listSidebarSessions({
+      recentsProfile: 'all',
+      recentsLimit: 50,
+      recentsExclude: [],
+      cronLimit: 50,
+      messagingLimit: 100,
+      messagingExclude: []
+    })
+
+    vi.mocked(client.getApiRequestConnection).mockReturnValue('remote-b')
+    const served = makeSessionInfo({ id: 'same' })
+    const spliced = makeSessionInfo({ id: 'same', connection_id: 'remote-c' })
+    pending.resolve({
+      recents: { sessions: [served, spliced] },
+      cron: { sessions: [{ ...served, source: 'cron' }] },
+      messaging: { sessions: [{ ...served, source: 'telegram' }] }
+    })
+    const result = await request
+    expect(result.recents.sessions.map(row => row.connection_id)).toEqual(['remote-a', 'remote-c'])
+    expect(result.cron.sessions[0].connection_id).toBe('remote-a')
+    expect(result.messaging.sessions[0].connection_id).toBe('remote-a')
+  })
+
+  it('keeps connectionless primary lists on their profile-only route', async () => {
+    vi.mocked(client.getApiRequestConnection).mockReturnValue(null)
+    hermesApi.mockResolvedValueOnce({ sessions: [makeSessionInfo({ id: 'legacy' })] })
+    expect((await listSessions()).sessions[0].connection_id).toBeUndefined()
+  })
 })
 
 describe('deleteSession profile scoping', () => {
@@ -303,6 +363,7 @@ describe('listSidebarSessions storage health', () => {
 describe('session reads pin the owner connection (#125372)', () => {
   beforeEach(() => {
     // Ambient default: no explicit pin, no owner stamp.
+    hermesApi.mockResolvedValue({ messages: [], sessions: [], total: 0 } as never)
     vi.mocked(client.capabilityScoped).mockReturnValue({})
     vi.mocked(client.sessionReadOwnerPin).mockReturnValue({})
   })
@@ -351,5 +412,105 @@ describe('searchSessions profile scope', () => {
       path: '/api/sessions/search?q=zebra&profile=research',
       profile: 'research'
     })
+  })
+})
+
+describe('listAllProfileSessions multi-connection windowing', () => {
+  it('keeps up to limit rows per connection instead of dropping remote-only profiles behind local rows', async () => {
+    hermesApi.mockResolvedValue({
+      sessions: [
+        ...Array.from({ length: 5 }, (_, index) => ({
+          connection_id: 'local',
+          id: `local-${index}`,
+          last_active: 2000 - index,
+          profile: 'default'
+        })),
+        ...Array.from({ length: 3 }, (_, index) => ({
+          connection_id: 'remote-b',
+          id: `remote-${index}`,
+          last_active: 1000 - index,
+          profile: 'agent-a'
+        }))
+      ],
+      total: 8
+    } as never)
+
+    const result = await listAllProfileSessions(5, 1, 'exclude', 'recent', 'all')
+
+    expect(result.sessions.filter(s => s.connection_id === 'local')).toHaveLength(5)
+    expect(result.sessions.filter(s => s.connection_id === 'remote-b').map(s => s.id)).toEqual([
+      'remote-0',
+      'remote-1',
+      'remote-2'
+    ])
+  })
+
+  it('preserves uncovered_connections on every slice in listSidebarSessionsLegacy fallback', async () => {
+    hermesApi.mockImplementation(async request => {
+      if (request.path.startsWith('/api/profiles/sessions/sidebar')) {
+        throw new Error('404: {"detail":"Not Found"}')
+      }
+
+      return {
+        sessions: [{ connection_id: 'local', id: 'local-1', profile: 'default' }],
+        total: 1,
+        uncovered_connections: ['mini']
+      } as never
+    })
+
+    // Make the client report the 404 as a missing REST endpoint for this test.
+    const rpc = await import('@/lib/gateway-rpc')
+    const spy = vi.spyOn(rpc, 'isMissingRestEndpoint').mockReturnValue(true)
+
+    try {
+      const sidebar = await listSidebarSessions({
+        cronLimit: 20,
+        messagingExclude: [],
+        messagingLimit: 40,
+        recentsExclude: [],
+        recentsLimit: 50,
+        recentsProfile: 'all'
+      })
+
+      expect(sidebar.recents.uncovered_connections).toEqual(['mini'])
+      expect(sidebar.cron.uncovered_connections).toEqual(['mini'])
+      expect(sidebar.messaging.uncovered_connections).toEqual(['mini'])
+    } finally {
+      spy.mockRestore()
+      resetSidebarBatchCapability()
+    }
+  })
+
+  it('preserves connection-tagged slice errors when primary and secondary both report partial failures', async () => {
+    hermesApi.mockResolvedValueOnce({
+      cron: { sessions: [] },
+      errors: [{ connection_id: 'local', error: 'primary locked', profile: 'default' }],
+      messaging: { sessions: [] },
+      recents: {
+        errors: [
+          { connection_id: 'local', error: 'primary locked', profile: 'default' },
+          { connection_id: 'mini', error: 'remote locked', profile: 'work' }
+        ],
+        sessions: [{ connection_id: 'mini', id: 'mini-ok', profile: 'default' }]
+      }
+    } as never)
+
+    const sidebar = await listSidebarSessions({
+      cronLimit: 20,
+      messagingExclude: [],
+      messagingLimit: 40,
+      recentsExclude: [],
+      recentsLimit: 50,
+      recentsProfile: 'all'
+    })
+
+    expect(sidebar.recents.errors).toEqual([
+      { connection_id: 'local', error: 'primary locked', profile: 'default' },
+      { connection_id: 'mini', error: 'remote locked', profile: 'work' }
+    ])
+    // Slices without their own errors still fall back to top-level errors.
+    expect(sidebar.cron.errors).toEqual([
+      { connection_id: 'local', error: 'primary locked', profile: 'default' }
+    ])
   })
 })

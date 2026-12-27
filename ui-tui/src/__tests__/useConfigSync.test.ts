@@ -11,6 +11,7 @@ import {
   normalizeStatusBar,
   syncMcpReload
 } from '../app/useConfigSync.js'
+import { $programResumeEnabled } from '../lib/programResume.js'
 
 describe('applyDisplay', () => {
   beforeEach(() => {
@@ -153,6 +154,20 @@ describe('applyDisplay', () => {
     )
 
     expect($uiState.get().sections).toEqual({ activity: 'hidden' })
+  })
+
+  it('tracks display.program_resume and preserves it on config RPC failure', () => {
+    const setBell = vi.fn()
+    $programResumeEnabled.set(null)
+
+    applyDisplay({ config: { display: {} } }, setBell)
+    expect($programResumeEnabled.get()).toBe(true)
+
+    applyDisplay({ config: { display: { program_resume: false } } }, setBell)
+    expect($programResumeEnabled.get()).toBe(false)
+
+    applyDisplay(null, setBell)
+    expect($programResumeEnabled.get()).toBe(false)
   })
 })
 
@@ -420,6 +435,16 @@ describe('syncMcpReload (revision-aware ack)', () => {
     await syncMcpReload(gw, 's1', 'rev-b', state)
 
     expect(state.accepted).toBe('rev-c')
+  })
+
+  it('keeps accepted when the server reports no loaded rev (config moved on every pass)', async () => {
+    const gw = gwOk({ status: 'reloaded', loaded_rev: '' })
+    const state = freshState()
+
+    await syncMcpReload(gw, 's1', 'rev-b', state)
+
+    expect(state.accepted).toBe('rev-a')
+    expect(state.refused).toBeUndefined()
   })
 
   it('is a no-op when the revision is already accepted or empty', async () => {

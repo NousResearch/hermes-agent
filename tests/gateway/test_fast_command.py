@@ -1,8 +1,6 @@
 """Tests for gateway /fast support and Priority Processing routing."""
 
-import sys
 import threading
-import types
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,47 +14,10 @@ from gateway.session import SessionSource
 from gateway.session_state import SERVICE_TIER_UNSET
 
 
-class _CapturingAgent:
-    last_init = None
-    last_run = None
-
-    def __init__(self, *args, **kwargs):
-        type(self).last_init = dict(kwargs)
-        self.tools = []
-
-    def run_conversation(
-        self,
-        user_message,
-        conversation_history=None,
-        task_id=None,
-        persist_user_message=None,
-        persist_user_timestamp=None,
-    ):
-        type(self).last_run = {
-            "user_message": user_message,
-            "conversation_history": conversation_history,
-            "task_id": task_id,
-            "persist_user_message": persist_user_message,
-            "persist_user_timestamp": persist_user_timestamp,
-        }
-        return {
-            "final_response": "ok",
-            "messages": [],
-            "api_calls": 1,
-            "completed": True,
-        }
-
-
 def _tier_overrides(runner):
     """Sessions holding a /fast override (an explicit None counts), keyed by session key."""
     return {k: st.conversation.service_tier_override for k, st in runner._sessions_map().items()
             if st.conversation.service_tier_override is not SERVICE_TIER_UNSET}
-
-
-def _install_fake_agent(monkeypatch):
-    fake_run_agent = types.ModuleType("run_agent")
-    fake_run_agent.AIAgent = _CapturingAgent
-    monkeypatch.setitem(sys.modules, "run_agent", fake_run_agent)
 
 
 def _make_runner():
@@ -80,7 +41,6 @@ def _make_runner():
         get_or_create_session=lambda source: SimpleNamespace(session_id="session-1"),
         load_transcript=lambda session_id: [],
     )
-    runner._get_or_create_gateway_honcho = lambda session_key: (None, None)
     runner._enrich_message_with_vision = AsyncMock(return_value="ENRICHED")
     return runner
 
@@ -91,19 +51,6 @@ def _make_source() -> SessionSource:
         chat_id="12345",
         chat_type="dm",
         user_id="user-1",
-    )
-
-
-def _make_discord_auto_thread_source() -> SessionSource:
-    return SessionSource(
-        platform=Platform.DISCORD,
-        chat_id="999",
-        chat_type="thread",
-        user_id="user-1",
-        thread_id="999",
-        parent_chat_id="100",
-        auto_thread_created=True,
-        auto_thread_initial_name="raw user prompt",
     )
 
 

@@ -45,10 +45,11 @@ def writable_copy(name: str, *, realize: bool = True, explicit: bool = False,
     """
     from pm import paths
     from pm.filesystem import long_root
-    from pm.install import _install, _installed_location, _lockfile, _refuse_lazy, lazy_installs_allowed
+    from pm.install import (_install, _installed_location, _lockfile, _refresh_found_env, _refuse_lazy,
+                            lazy_installs_allowed)
     from pm.lock import Facts
     from pm.registry import get_package
-    from pm.store import Store, current_target
+    from pm.store import Store, current_target, digest_matches
 
     package, lockfile, target = get_package(name), _lockfile(), current_target()
     location = _installed_location(package, lockfile, target)
@@ -59,6 +60,21 @@ def writable_copy(name: str, *, realize: bool = True, explicit: bool = False,
     if location[1].root == writable:
         return location
     copied = _installed_location(package, lockfile, target, verify=explicit, roots=(writable,))
+    # A prior source/CLI install can leave an unsigned tree for the exact same pin in the
+    # shared writable store; compare against the sealed payload's post-signing digest so a
+    # bundled Windows build replaces it with its signed copy instead of reusing it.
+    source_digest = (location[0].get(name) or {}).get("digest")
+    if copied is not None and source_digest and (copied[0].get(name) or {}).get("digest") != source_digest:
+        copied = None
+    if copied is not None and name == "ripgrep":
+        # The writable files can change independently of facts.json. Check
+        # against the sealed digest before handing an external shell the path.
+        entry = copied[1].entry(copied[0].get(name)["entry"])
+        if not digest_matches(entry, source_digest):
+            copied = None
+    if copied is not None and realize:
+        # Another install's copy of this pin: running on it makes this checkout an owner (#149497).
+        _refresh_found_env(package, copied, target, None)
     if copied is not None or not realize:
         return copied
     if not explicit and not lazy_installs_allowed():
@@ -90,23 +106,127 @@ def _copy_dirs(name: str) -> list[str]:
     try:
         location = writable_copy(name)
     except (InstallError, OSError) as exc:
-        LOG.debug("user-facing %s stays the packaged copy: %s", name, exc)
+        if name == "ripgrep":
+            LOG.warning("Cannot prepare ripgrep outside WindowsApps: %s. Install ripgrep on PATH or "
+                        "enable lazy installs and check the writable store permissions.", exc)
+        else:
+            LOG.debug("user-facing %s stays the packaged copy: %s", name, exc)
         return []
     return _dirs(*location, name) if location is not None else []
 
 
+def in_package() -> bool:
+    """True when the sealed store lies inside an installed MSIX package (the Store build): only
+    there can a program the terminal starts not run packaged Git."""
+    from hermes_platform.resolver.windows_package import package_full_name
+    from pm import paths
+    from pm.install import sealed
+
+    return sealed() and package_full_name(str(paths.store_root()), os.environ) is not None
+
+
+def git_path_for_children(path: str) -> str:
+    """Keep PATH order, substituting only inherited MSIX Git dirs for their verified copies.
+
+    The kernel can run packaged Git, but an external program it starts cannot. Unlike
+    the terminal, a kernel must not add store tools to a client's own toolchain.
+    """
+    if "windowsapps" not in path.casefold() or not in_package():
+        return path
+    entries = path.split(os.pathsep)
+    packaged = [Path(d) for d in _sealed_dirs("git")]
+    if not set(packaged).intersection(map(Path, entries)):
+        return path
+    copied = _copy_dirs("git")
+    if len(copied) != len(packaged):
+        return path
+    swap = dict(zip(packaged, copied))
+    return os.pathsep.join(swap.get(Path(d), d) for d in entries)
+
+
 def copies(dirs: list[str]) -> list[str]:
     """*dirs* with each packaged npm, node and python dir swapped for its writable copy on a
-    sealed Windows payload. A packaged dir stays when PM may not copy it (lazy installs off)."""
+    sealed Windows payload. Inside MSIX, Git's bash and the ripgrep it launches must both
+    run outside the package (#161495, #173618). Omit an unavailable ripgrep
+    so command lookup can use a user install or the search tool's fallback."""
     if not applies():
         return list(dirs)
-    swap: dict[str, list[str]] = {}
-    for name in COPIED:
-        sealed = _sealed_dirs(name)
-        copied = _copy_dirs(name) if sealed else []
-        if copied:
-            swap.update((os.path.normcase(d), copied) for d in sealed)
+    swap = _copy_map(dirs, COPIED + (("git", "ripgrep") if in_package() else ()))
     return list(dict.fromkeys(c for d in dirs for c in swap.get(os.path.normcase(d), [d])))
+
+
+def _copy_map(dirs: list[str], names: tuple[str, ...]) -> dict[str, list[str]]:
+    """Map only inherited package dirs to available copies, without adding new tools."""
+    inherited = set(map(os.path.normcase, dirs))
+    swap: dict[str, list[str]] = {}
+    for name in names:
+        sealed = inherited.intersection(map(os.path.normcase, _sealed_dirs(name)))
+        copied = _copy_dirs(name) if sealed else []
+        if copied or name == "ripgrep":
+            swap.update((d, copied) for d in sealed)
+    return swap
+
+
+def node_env(base_env: dict[str, str] | None = None, *,
+             for_subprocess: bool = False, explicit: bool = False) -> dict[str, str]:
+    """PM's paired npm/Node environment, optionally runnable through cmd.exe in a Windows package.
+
+    Dependency setup surfaces refused or failed copies. Use :func:`npm_command` to select
+    the matching npm executable without searching the current directory or ambient PATH.
+    """
+    from pm.install import env_for
+    from pm.package import InstallError
+
+    env = env_for("npm", base_env=base_env)
+    if not for_subprocess or not applies():
+        return env
+    swap: dict[str, list[str]] = {}
+    for name in ("node", "npm"):
+        packaged_dirs = _sealed_dirs(name)
+        if not packaged_dirs:
+            continue  # The caller provisions missing tools before preparing this environment.
+        location = writable_copy(name, explicit=explicit,
+                                 why="a writable npm/Node toolchain is required for Windows subprocesses")
+        if location is None:
+            raise InstallError(name, "installed tool is unavailable outside the Windows package")
+        copied_dirs = _dirs(*location, name)
+        swap.update((os.path.normcase(directory), copied_dirs) for directory in packaged_dirs)
+    path_key = next((key for key in env if key.upper() == "PATH"), "PATH")
+    env[path_key] = os.pathsep.join(dict.fromkeys(
+        copied for directory in env.get(path_key, "").split(os.pathsep)
+        for copied in swap.get(os.path.normcase(directory), [directory]) if copied
+    ))
+    return env
+
+
+def npm_command(base_env: dict[str, str] | None = None, *,
+                explicit: bool = False) -> tuple[str, dict[str, str]]:
+    """The selected PM npm executable and its runnable, paired Node environment.
+
+    Resolve from installed facts, including the writable copy on sealed Windows. Never
+    search CWD or PATH for Hermes's npm. Provision a missing toolchain under PM's
+    existing lazy-install and explicit-consent policy.
+    """
+    from pm import ensure, is_installed
+    from pm.filesystem import native
+    from pm.install import _installed_location, _lockfile
+    from pm.package import InstallError
+    from pm.registry import get_package
+    from pm.store import current_target
+
+    if not all(is_installed(name) for name in ("node", "npm")):
+        ensure("npm", explicit=explicit)
+    env = node_env(base_env, for_subprocess=True, explicit=explicit)
+    package, target = get_package("npm"), current_target()
+    location = (writable_copy("npm", realize=False) if applies()
+                else _installed_location(package, _lockfile(), target))
+    if location is None:
+        raise InstallError("npm", "npm binary is missing after preparation")
+    facts, store = location
+    binary = package.binary(store.entry(facts.get("npm")["entry"]), target)
+    if binary is None:
+        raise InstallError("npm", "npm has no executable for this platform")
+    return native(binary), env
 
 
 def _python_stub_dir(directory: str) -> bool:
@@ -128,6 +248,19 @@ def _python_dirs() -> list[str]:
     from pm.install import env_for
 
     return [d for d in env_for("python", base_env={"PATH": ""}).get("PATH", "").split(os.pathsep) if d]
+
+
+def user_cli_path(path: str) -> str:
+    """*path* for a CLI the user installed that Hermes's own code runs (``bw``, a plugin's manager CLI).
+
+    Keep Hermes's tools first. On sealed Windows, cmd.exe running npm's ``bw.cmd``
+    cannot start the packaged Node, so substitute writable npm/Node copies in place.
+    """
+    if not applies():
+        return path
+    dirs = path.split(os.pathsep)
+    swap = _copy_map(dirs, ("npm", "node"))
+    return os.pathsep.join(c for d in dirs for c in swap.get(os.path.normcase(d), [d]))
 
 
 def user_facing_path(path: str) -> str:

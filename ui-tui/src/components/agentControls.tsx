@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import type { GatewayClient } from '../gatewayClient.js'
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
-import { asRpcResult } from '../lib/rpc.js'
+import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import type { Theme } from '../theme.js'
 
 import { TextInput } from './textInput.js'
@@ -71,7 +71,7 @@ export function AgentSteerForm({
         setText('')
       }
     } catch (error) {
-      setFeedback(T.notQueuedError(error instanceof Error ? error.message : String(error)))
+      setFeedback(T.notQueuedError(rpcErrorMessage(error)))
     } finally {
       setPending(false)
     }

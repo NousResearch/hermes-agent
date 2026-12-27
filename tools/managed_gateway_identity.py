@@ -42,6 +42,7 @@ class CallRef:
 
     turn_id: Optional[str] = None
     tool_call_id: Optional[str] = None
+    task_id: Optional[str] = None
 
 
 def _platform_name() -> str:

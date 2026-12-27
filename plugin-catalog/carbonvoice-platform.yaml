@@ -14,4 +14,4 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env:
-  - name
+  - CARBONVOICE_PAT

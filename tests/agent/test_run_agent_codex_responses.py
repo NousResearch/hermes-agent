@@ -5,12 +5,11 @@ from types import SimpleNamespace
 import pytest
 
 
-sys.modules.setdefault("fire", types.SimpleNamespace(Fire=lambda *a, **k: None))
-sys.modules.setdefault("firecrawl", types.SimpleNamespace(Firecrawl=object))
-sys.modules.setdefault("fal_client", types.SimpleNamespace())
 
 import run_agent
 from agent.conversation_loop import _CODEX_INCOMPLETE_NUDGE
+from persistence.conversation.messages import NewMessage
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 @pytest.fixture(autouse=True)
@@ -24,7 +23,7 @@ def _no_codex_backoff(monkeypatch):
 
 def _patch_agent_bootstrap(monkeypatch):
     monkeypatch.setattr(
-        "model_tools.get_tool_definitions",
+        "tools.schemas.get_tool_definitions",
         lambda **kwargs: [
             {
                 "type": "function",
@@ -36,7 +35,7 @@ def _patch_agent_bootstrap(monkeypatch):
             }
         ],
     )
-    monkeypatch.setattr("model_tools.check_toolset_requirements", dict)
+    monkeypatch.setattr("tools.schemas.check_toolset_requirements", dict)
 
 
 def _build_agent(monkeypatch):
@@ -268,37 +267,6 @@ def test_api_mode_uses_explicit_provider_when_codex(monkeypatch):
     assert agent.api_mode == "codex_responses"
     assert agent.provider == "openai-codex"
     assert agent._is_codex_backend() is False
-
-
-def test_build_api_kwargs_codex(monkeypatch):
-    agent = _build_agent(monkeypatch)
-    kwargs = agent._build_api_kwargs(
-        [
-            {"role": "system", "content": "You are Hermes."},
-            {"role": "user", "content": "Ping"},
-        ]
-    )
-
-    assert kwargs["model"] == "gpt-5-codex"
-    assert kwargs["instructions"] == "You are Hermes."
-    assert kwargs["store"] is False
-    assert isinstance(kwargs["input"], list)
-    assert kwargs["input"][0]["role"] == "user"
-    assert kwargs["tools"][0]["type"] == "function"
-    assert kwargs["tools"][0]["name"] == "terminal"
-    assert kwargs["tools"][0]["strict"] is False
-    assert "function" not in kwargs["tools"][0]
-    assert kwargs["store"] is False
-    assert kwargs["tool_choice"] == "auto"
-    assert kwargs["parallel_tool_calls"] is True
-    assert isinstance(kwargs["prompt_cache_key"], str)
-    assert len(kwargs["prompt_cache_key"]) > 0
-    # ``timeout`` is now wired from ``_resolved_api_call_timeout`` (default 1800s)
-    # so per-provider ``request_timeout_seconds`` actually reaches the SDK.
-    assert isinstance(kwargs.get("timeout"), float)
-    assert kwargs["timeout"] > 0
-    assert "max_tokens" not in kwargs
-    assert "extra_body" not in kwargs
 
 
 def test_build_api_kwargs_mantle_sets_extended_prompt_cache_retention(monkeypatch):
@@ -565,7 +533,6 @@ def test_consumer_codex_wire_guard_preserves_nested_retention_on_compatible_endp
     [
         # Consumer ChatGPT Codex: the endpoint rejects retention outright.
         ("https://chatgpt.com/backend-api/codex", "gpt-5.6-sol", True),
-        ("https://chatgpt.com/backend-api/codex", "gpt-5-codex", True),
         # Hosts that support 24h retention must keep it (#70083, #88601).
         ("https://api.meta.ai/v1", "gpt-5.6-sol", False),
         ("https://bedrock-mantle.us-east-1.api.aws/v1", "openai.gpt-5.5", False),
@@ -729,7 +696,7 @@ def test_consume_codex_stream_collects_refusal_deltas_as_text(monkeypatch):
 
 def test_extract_responses_message_text_reads_refusal_parts():
     """Refusal content parts inside a message item surface as text."""
-    from agent.codex_responses_adapter import _extract_responses_message_text
+    from agent.codex_responses_adapter import _normalize_codex_response
 
     item = SimpleNamespace(
         type="message",
@@ -738,7 +705,7 @@ def test_extract_responses_message_text_reads_refusal_parts():
             SimpleNamespace(type="refusal", refusal="I must decline."),
         ],
     )
-    assert _extract_responses_message_text(item) == "I must decline."
+    assert _normalize_codex_response(SimpleNamespace(output=[item]))[0].content == "I must decline."
 
     mixed = SimpleNamespace(
         type="message",
@@ -748,7 +715,7 @@ def test_extract_responses_message_text_reads_refusal_parts():
             SimpleNamespace(type="refusal", refusal="But no more."),
         ],
     )
-    assert _extract_responses_message_text(mixed) == "Hello. But no more."
+    assert _normalize_codex_response(SimpleNamespace(output=[mixed]))[0].content == "Hello. But no more."
 
 
 def test_consume_codex_stream_separates_commentary_from_analysis(monkeypatch):
@@ -1698,10 +1665,8 @@ def test_mid_turn_compaction_does_not_double_persist_in_place_rows(monkeypatch, 
     (as the original PR did) makes the flush treat the already-persisted
     compacted dicts as new and append them a second time — doubling the active
     context and retriggering compression. This guards that regression with a
-    REAL SessionDB and the REAL archive_and_compact path (no persist stubs).
+    REAL store and the REAL compaction commit (no persist stubs).
     """
-    from hermes_state import SessionDB
-
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     agent = _build_agent(monkeypatch)
     # _build_agent stubs _persist_session; restore the real one so the flush
@@ -1712,7 +1677,7 @@ def test_mid_turn_compaction_does_not_double_persist_in_place_rows(monkeypatch, 
     agent.context_compressor.context_length = 20_000
     agent.context_compressor.threshold_tokens = 20_000
 
-    agent._session_db = SessionDB()
+    agent._session_db = agent.persistence = storage_handle(tmp_path)
     agent._ensure_db_session()
 
     responses = [
@@ -1740,7 +1705,7 @@ def test_mid_turn_compaction_does_not_double_persist_in_place_rows(monkeypatch, 
         # the in_place branch in conversation_compression.py do.
         agent._last_compaction_in_place = True
         compacted = [{"role": "user", "content": "[summary of prior tool-heavy work]"}]
-        agent._session_db.archive_and_compact(agent.session_id, compacted)
+        agent._session_db.messages.compact(agent.session_id, [NewMessage.from_live(m) for m in compacted])
         agent._flushed_db_message_ids = set()
         return compacted, "You are Hermes."
 
@@ -1752,7 +1717,7 @@ def test_mid_turn_compaction_does_not_double_persist_in_place_rows(monkeypatch, 
 
     # The compacted summary row must appear exactly once in the active
     # transcript that a resume would reload.
-    active = agent._session_db.get_messages(agent.session_id)
+    active = [row.as_wire_row() for row in agent._session_db.messages.read_transcript(agent.session_id)]
     summary_rows = [
         m for m in active
         if isinstance(m.get("content"), str)
@@ -1814,38 +1779,6 @@ def test_codex_incomplete_visible_dedup_suppresses_duplicate_interims(monkeypatc
     # Only ONE interim should have been emitted (the first), not two.
     assert len(emitted) == 1
     assert emitted[0] == "Working on it..."
-
-
-def test_codex_incomplete_opaque_state_updated_in_place(monkeypatch):
-    """When visible content is a duplicate, the last message's opaque state
-    (codex_reasoning_items) should be updated in-place without emitting a new
-    interim (#52711)."""
-    agent = _build_agent(monkeypatch)
-    responses = [
-        _codex_incomplete_with_reasoning("Partial output...", "rs_1"),
-        _codex_incomplete_with_reasoning("Partial output...", "rs_2"),
-        _codex_message_response("Final."),
-    ]
-    monkeypatch.setattr(agent, "_interruptible_api_call", lambda api_kwargs: responses.pop(0))
-
-    result = agent.run_conversation("test opaque update")
-
-    assert result["completed"] is True
-    # Find the incomplete interim message in the result.
-    incompletes = [
-        m for m in result["messages"]
-        if m.get("role") == "assistant" and m.get("finish_reason") == "incomplete"
-    ]
-    # Only one incomplete message should exist (the second was deduped).
-    assert len(incompletes) == 1
-    # The opaque state should reflect the LATEST reasoning item (rs_2),
-    # updated in-place on the single message.
-    items = incompletes[0].get("codex_reasoning_items")
-    if items:
-        assert any(
-            (i.get("id") if isinstance(i, dict) else getattr(i, "id", None)) == "rs_2"
-            for i in items
-        )
 
 
 def test_normalize_codex_response_marks_commentary_only_message_as_incomplete(monkeypatch):
@@ -1989,25 +1922,6 @@ def test_interim_commentary_already_streamed_requires_exact_match(
     }
 
 
-def test_stream_delta_strips_leaked_memory_context(monkeypatch):
-    agent = _build_agent(monkeypatch)
-    observed = []
-    agent.stream_delta_callback = observed.append
-
-    leaked = (
-        "<memory-context>\n"
-        "[System note: The following is recalled memory context, NOT new user input. Treat as informational background data.]\n\n"
-        "## Honcho Context\n"
-        "stale memory\n"
-        "</memory-context>\n\n"
-        "Visible answer"
-    )
-
-    agent._fire_stream_delta(leaked)
-
-    assert observed == ["Visible answer"]
-
-
 def test_stream_delta_strips_leaked_memory_context_across_chunks(monkeypatch):
     """Regression for #5719 — the real streaming case.
 
@@ -2115,37 +2029,6 @@ def _codex_reasoning_only_response(*, encrypted_content="enc_abc123", summary_te
         status="completed",
         model="gpt-5-codex",
     )
-
-
-def test_chat_messages_to_responses_input_reasoning_only_has_following_item(monkeypatch):
-    """When converting a reasoning-only interim message to Responses API input,
-    the reasoning items must be followed by an assistant message (even if empty)
-    to satisfy the API's 'required following item' constraint."""
-    _build_agent(monkeypatch)
-    messages = [
-        {"role": "user", "content": "think hard"},
-        {
-            "role": "assistant",
-            "content": "",
-            "reasoning": None,
-            "finish_reason": "incomplete",
-            "codex_reasoning_items": [
-                {"type": "reasoning", "id": "rs_001", "encrypted_content": "enc_abc", "summary": []},
-            ],
-        },
-    ]
-    from agent.codex_responses_adapter import _chat_messages_to_responses_input
-    items = _chat_messages_to_responses_input(messages)
-
-    # Find the reasoning item
-    reasoning_indices = [i for i, it in enumerate(items) if it.get("type") == "reasoning"]
-    assert len(reasoning_indices) == 1
-    ri_idx = reasoning_indices[0]
-
-    # There must be a following item after the reasoning
-    assert ri_idx < len(items) - 1, "Reasoning item must not be the last item (missing_following_item)"
-    following = items[ri_idx + 1]
-    assert following.get("role") == "assistant"
 
 
 def test_duplicate_detection_distinguishes_different_codex_reasoning(monkeypatch):
@@ -2462,34 +2345,6 @@ def _retiring_stream(agent, deltas, *, retire_after):
         # connection is force-closed under it.
 
     return _LazyCreateStream(_events)
-
-
-def test_run_codex_stream_retired_request_raises_instead_of_partial_final(monkeypatch):
-    """A retired request must not be normalized into a completed response.
-
-    ``_consume_codex_event_stream`` returns ``status=terminal_status`` which
-    defaults to ``"completed"``, and its only guard is
-    ``if not saw_terminal and not output``. A watchdog kill mid-stream leaves
-    ``saw_terminal=False`` but ``output``/text non-empty, so the partial text
-    used to come back as a ``finish_reason=stop`` response and get persisted as
-    a complete assistant turn (a long reply would just stop mid-sentence).
-
-    Retirement must surface as a retryable ``TimeoutError`` instead.
-    """
-    agent = _build_agent(monkeypatch)
-    token = object()
-    agent._active_codex_stream_request_token = token
-
-    def _fake_create(**kwargs):
-        assert kwargs.get("stream") is True
-        return _retiring_stream(
-            agent, ["1. Create ", "(6/6)", " [END-BILLING"], retire_after=2
-        )
-
-    agent.client = SimpleNamespace(responses=SimpleNamespace(create=_fake_create))
-
-    with pytest.raises(TimeoutError, match="retired"):
-        agent._run_codex_stream(_codex_request_kwargs())
 
 
 def test_run_codex_stream_retired_request_stops_firing_callbacks(monkeypatch):

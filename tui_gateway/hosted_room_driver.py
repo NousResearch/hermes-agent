@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, ContextManager, Protocol, cast
 
 from gateway import hosted_room_driver as state
 from gateway import hosted_rooms
-from gateway.hosted_room_discussion import turn_tool_records
+from gateway.hosted_room_discussion import addressees, turn_tool_records
 from tui_gateway.hosted_room_lease_keeper import LeaseKeeper
 from persistence.gateway.hosted_rooms import (
     TERMINAL_STATUSES, DriverLease, DriverStateError, HostedPlacement, HostedTaskIdentity, InvalidTaskTransitionError,
@@ -228,7 +228,7 @@ class HostedRoomRuntime:
         # Deferred turns the last pass found nothing to do for until their room changes, by room.
         self._parked: dict[str, set[str]] = {}
         self.outages: MemberOutageMonitor | None = None
-        self._stop_fences: dict[str, tuple[int, int, dict[str, int]]] = {}
+        self._stop_fences: dict[str, tuple[int, int, dict[tuple[str, str], int]]] = {}
         self._blocked_rooms: set[str] = set()
         self._status_lock, self._current_tasks = threading.Lock(), {}
         self._room_schedule_cursor, self._cycles = 0, 0
@@ -395,16 +395,17 @@ class HostedRoomRuntime:
             raise inspection.history_error  # running the turn again could answer it twice
         return self._requeue(state.requeue_indeterminate_task, task, lease, identity.room_id)
 
-    def _room_log_state(self, room_id: str) -> tuple[int, dict[str, int]]:
-        """Latest durable user Stop and newest user-message seq by thread, read incrementally.
+    def _room_log_state(self, room_id: str) -> tuple[int, dict[tuple[str, str], int]]:
+        """Latest durable user Stop and newest user-message seq by thread and addressed member ("" for
+        one whose addressees cannot be told), read incrementally.
 
-        The per-room cache stores (fence, scanned-through seq, thread heads): a later call reads
+        The per-room cache stores (fence, scanned-through seq, those heads): a later call reads
         only the events appended since, so a room with a deferred turn pays the full scan once.
         """
         with self._status_lock:
             cached = self._stop_fences.get(room_id)
         fence, seen, heads = cached if cached is not None else (0, 0, {})
-        heads = dict(heads)
+        heads, room = dict(heads), None
         while True:
             page = hosted_rooms.read_events(
                 self.store, placement=self.placement, room_id=room_id, since_seq=seen,
@@ -415,7 +416,10 @@ class HostedRoomRuntime:
                 elif event["kind"] == "message.user":
                     thread_id = (event.get("payload") or {}).get("thread_id")
                     if isinstance(thread_id, str):
-                        heads[thread_id] = max(heads.get(thread_id, 0), int(event["seq"]))
+                        room = room or hosted_rooms.room_state(self.store, placement=self.placement, room_id=room_id)
+                        asked = addressees(room, event)
+                        for member_id in ("",) if asked is None else asked:
+                            heads[thread_id, member_id] = max(heads.get((thread_id, member_id), 0), int(event["seq"]))
             # Advance by the page's own cursor, never by latest_seq: skipping the pages in
             # between would hide a Stop recorded beyond the first page.
             cursor = int(page["cursor"])
@@ -428,8 +432,8 @@ class HostedRoomRuntime:
             current = self._stop_fences.get(room_id)
             if current is not None:
                 fence = max(fence, int(current[0]))  # keep a Stop recorded locally meanwhile
-                for thread_id, seq in current[2].items():
-                    heads[thread_id] = max(heads.get(thread_id, 0), int(seq))
+                for head, seq in current[2].items():
+                    heads[head] = max(heads.get(head, 0), int(seq))
             self._stop_fences[room_id] = (fence, seen, heads)
         return fence, heads
 
@@ -438,9 +442,10 @@ class HostedRoomRuntime:
         return self._room_log_state(room_id)[0]
 
     def _superseded_by_newer_user_message(self, room_id: str, task: Mapping[str, Any]) -> bool:
-        """Whether a later user message in the same thread makes this deferred turn stale.
+        """Whether a later user message to the same member in the same thread makes this deferred turn stale.
 
-        Retrying it would answer an older request after the user already moved the thread on.
+        Retrying it would answer an older request after the user already moved the thread on. A message to
+        somebody else does not: nothing but this turn would ever answer what this member was asked.
         An unreadable room log errs toward leaving the turn deferred.
         """
         try:
@@ -449,7 +454,8 @@ class HostedRoomRuntime:
             self._record_error(f"could not read the user messages of room {room_id}: {exc}")
             return True
         source_seq = int(task["payload"]["source_event_seq"])
-        return heads.get(task["identity"].thread_id, 0) > source_seq
+        thread_id = task["identity"].thread_id
+        return max(heads.get((thread_id, member_id), 0) for member_id in ("", _member_id(task))) > source_seq
 
     def _behind_stop_fence(self, room_id: str, task: Mapping[str, Any]) -> bool:
         """Whether the turn's source message is at or behind the room's durable Stop fence.

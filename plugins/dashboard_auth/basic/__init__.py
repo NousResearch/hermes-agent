@@ -330,7 +330,7 @@ def _write_key(path: Path, *, only_if_missing: bool) -> None:
     then read the same one (where the filesystem has hard links)."""
     fresh = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
     try:
-        with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+        with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:  # windows-footgun: ok -- binary
             out.write(secrets.token_bytes(_KEY_BYTES))
         if only_if_missing:
             try:

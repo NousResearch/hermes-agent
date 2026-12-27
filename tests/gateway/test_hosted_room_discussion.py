@@ -619,6 +619,17 @@ def test_newer_same_thread_user_event_cancels_a_late_result(
     assert "Second request." in current.payload["prompt"]
 
 
+def test_a_newer_message_to_another_member_does_not_discard_this_reply(room_db: tuple[Persistence, dict]):
+    db, room = room_db
+    _append_user(db, event_id="user-1", text=f"@{room['members'][0]['handle']} First request.")
+    asked = _next_task(room, db)
+    _append_user(db, event_id="user-2", text=f"@{room['members'][1]['handle']} Something else.")
+
+    publication = discussion.plan_publication(
+        room, _events(db), asked, status="settled", result={"text": "Wanted answer."}, local_profiles=LOCAL_PROFILES)
+    assert [event.kind for event in publication.events] == ["message.member", "turn.settled"]
+
+
 def test_cross_thread_newer_user_does_not_discard_completed_old_reply(
     room_db: tuple[Persistence, dict],
 ):

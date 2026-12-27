@@ -152,3 +152,30 @@ def test_messages_to_an_offline_member_wait_visibly_and_are_answered_once(gatewa
 
     with _machines(g) as machines:
         asyncio.run(drive(*machines))
+
+
+def test_a_message_to_someone_else_leaves_an_offline_members_turn_to_be_answered(gateways):
+    """In the same thread. One turn was never sent and one was cut off with its reply unknown: the first is
+    answered once when the machine is back, the second ends with its reason, and neither is dropped."""
+    g = gateways('HOLD_CRASH')
+
+    async def drive(home_desc, target_desc, start, kill):
+        async with websocket(g.home, home_desc) as ws:
+            async with websocket(g.target, target_desc) as target_ws:
+                await _seat(ws, target_ws, 'room')
+            await _send(ws, 'room', 'sent', '@reviewer HOLD_CRASH', thread='cut')
+            assert await asyncio.to_thread(g.target_model.gates['HOLD_CRASH'][0].wait, 90)
+            await asyncio.to_thread(kill)
+            await _log(ws, 'room', lambda events: _kinds(events, 'turn.deferred'))
+            await _send(ws, 'room', 'one', '@reviewer FIRST_ASK')
+            await _log(ws, 'room', lambda events: len(_kinds(events, 'turn.deferred')) == 2)
+            for thread in ('thread', 'cut'):
+                await _send(ws, 'room', f'host-{thread}', f'@host HOST_ASK {thread}', thread=thread)
+            await _log(ws, 'room', lambda events: _texts(events).count('HOME_REPLY') == 2)
+            await asyncio.to_thread(start)
+            events = await _log(ws, 'room', lambda events: _texts(events).count('PEER_REPLY') == 2 and _kinds(events, 'turn.failed'))
+            assert (_runs(g, 'FIRST_ASK'), _runs(g, 'HOLD_CRASH')) == (1, 1)
+            assert not _kinds(events, 'turn.cancelled'), events
+
+    with _machines(g) as machines:
+        asyncio.run(drive(*machines))

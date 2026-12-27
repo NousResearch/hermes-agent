@@ -1,6 +1,7 @@
 """The packaged desktop app's update pause for the gateways that run from its MSIX package."""
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -288,13 +289,40 @@ def start(tmp_path, monkeypatch):
     def _start(exe: str, seconds: float) -> subprocess.Popen:
         if not (folder / exe).exists():
             shutil.copy(shutil.which("sleep") or "/bin/sleep", folder / exe)
-        procs.append(subprocess.Popen([str(folder / exe), str(seconds)], stdin=subprocess.DEVNULL))
+        # Exec the copy by path but keep argv[0] as "sleep". A multicall binary
+        # (coreutils ships one on the CI images) dispatches on argv[0] and exits
+        # with "unknown program" once its own name changes, so the copy would die
+        # before the test can observe it.
+        procs.append(
+            subprocess.Popen(
+                ["sleep", str(seconds)], executable=str(folder / exe), stdin=subprocess.DEVNULL
+            )
+        )
         return procs[-1]
 
     yield _start
     for proc in procs:
         proc.kill()
         proc.wait()
+
+
+@pytest.mark.platforms("posix")
+def test_the_spawned_package_process_runs_the_copy_under_its_own_program_name(start):
+    """The fixture's process must run the copied image while still being *that* program.
+
+    The copy is renamed to sit in the package folder, and the host's ``sleep`` may be a
+    multicall binary that dispatches on ``argv[0]``: run under the new name it refuses
+    to start ("unknown program"), so the process is gone before the update-wait can see
+    it. Spawning the copy by path with ``argv[0]`` left as the program name keeps the
+    dispatch working, and the copy is still the process the tests look for.
+    """
+    import psutil
+
+    app = start("Hermes", 600)
+
+    assert app.poll() is None, "the spawned package process died immediately"
+    assert os.path.basename(psutil.Process(app.pid).cmdline()[0]) == "sleep"
+    assert psutil.Process(app.pid).exe().endswith(f"/{OLD}/Hermes")
 
 
 @pytest.mark.platforms("posix")

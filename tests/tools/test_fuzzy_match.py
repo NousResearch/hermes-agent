@@ -677,6 +677,27 @@ class TestEscapeNormalizedNewString:
         assert "\tprint(\"after\")" in new
         assert "\\t" not in new
 
+    def test_exact_match_preserves_replacement_escapes_verbatim(self):
+        """An exact match uses str.replace semantics for literal ``\\t``/``\\r``."""
+        cases = (
+            (
+                'def folder():\n\treturn r"C:\\old"\n',
+                '\treturn r"C:\\old"',
+                '\treturn r"C:\\temp"',
+            ),
+            (
+                'name = r"C:\\old"\r\nactive = True',
+                'name = r"C:\\old"\r\nactive = True',
+                'name = r"C:\\results"\r\nactive = False',
+            ),
+        )
+        for content, old_string, new_string in cases:
+            new, count, strategy, err = fuzzy_find_and_replace(content, old_string, new_string)
+            assert err is None, f"Unexpected error: {err}"
+            assert count == 1
+            assert strategy == "exact"
+            assert new == content.replace(old_string, new_string)
+
     def test_tab_in_new_string_unescaped_under_exact(self):
         """File has real tab, old_string has real tab too (matches via
         ``exact``), but new_string still arrives with literal ``\\t``.

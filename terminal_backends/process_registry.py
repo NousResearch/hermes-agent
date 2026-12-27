@@ -34,7 +34,7 @@ from gateway.systemd_scope import (
 
 from agent.completion_notices.rendering import (
     format_process_notification, heartbeat_output_tail, is_child_process_notification, should_surface_notification)
-from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
+from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin, session_checkpoint
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
@@ -50,9 +50,7 @@ from tools.process_registry_stdin import send_pty_eof, write_pty
 logger = logging.getLogger(__name__)
 
 def _checkpoint_path() -> Path:
-    """Active profile's crash-recovery checkpoint file, resolved per call: the multiplexed gateway
-    serves every profile from one process, so an import-time path would pin every profile's
-    process checkpoint to the launch home."""
+    """Resolve at spawn or recovery, as one gateway serves many profiles."""
     return get_hermes_home() / "processes.json"
 
 MAX_OUTPUT_CHARS = 200_000      # rolling output buffer
@@ -201,10 +199,11 @@ class ProcessSession:
     _pty: Any = field(default=None, repr=False)  # ptyprocess handle (use_pty=True)
     _owned_pgid: Optional[int] = field(default=None, repr=False)  # see ProcessOwnershipMixin
     _retained_result: bool = field(default=False, repr=False)
+    _checkpoint: Optional[Path] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
-        # A session built without an explicit owner is owned by its own task, so ownership checks compare
-        # ``owner_task_id`` alone instead of repeating an ``or task_id`` fallback at every call site.
+        if self._checkpoint is None and not self.sandbox_key:
+            self._checkpoint = session_checkpoint(_checkpoint_path(), self.session_key)
         if not self.owner_task_id:
             self.owner_task_id = self.task_id
 
@@ -282,10 +281,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         self._running: dict[str, ProcessSession] = {}
         self._finished: dict[str, ProcessSession] = {}
         self._lock = threading.Lock()
-        # Side-channel for check_interval watchers (gateway reads after agent run)
+        self._checkpoint_lock = threading.Lock()
+        self._checkpoint_scopes: dict[Path, list[dict[str, Any]]] = {}
         self.pending_watchers: list[dict[str, Any]] = []
-        # Unified queue for all background events (distinguished by "type"); the CLI
-        # process_loop and the gateway drain it after each agent turn to trigger new turns.
+        # CLI and gateway drain background events after each turn.
         import queue as _queue_mod
         self.completion_queue: _queue_mod.Queue = _queue_mod.Queue()
         # Durable delegation completions are NOT rehydrated here: this constructor runs at

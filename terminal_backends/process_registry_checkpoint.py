@@ -1,18 +1,53 @@
 """Running-process checkpoint persistence and PID-safe recovery."""
 
+from contextlib import nullcontext
 import json
 import logging
 import os
+from pathlib import Path
+import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 from agent.redact import redact_sensitive_text
+from agent.runtime_scope import bind_profile_scope
+from agent.runtime_session_store import is_worker_process
 from gateway.systemd_scope import _stop_systemd_unit
+from hermes_cli.active_sessions import _FileLock
+from hermes_cli.profiles import get_profile_dir
+from hermes_constants import get_hermes_home_override
+from session_keys import profile_from_session_key
+from terminal_backends.hosted_scope import hosted_scope
+import utils
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
 
+def session_checkpoint(current: Path, session_key: str) -> Path:
+    """Capture the bound home, including for cron and CLI jobs without a gateway key.
+    Outside a turn, only an existing gateway profile can supply a more specific home.
+    """
+    if get_hermes_home_override() is None and (profile := profile_from_session_key(session_key)):
+        try:
+            home = get_profile_dir(profile)
+        except ValueError:
+            return current
+        if home.is_dir():
+            return home / current.name
+    return current
+
+
 class ProcessCheckpointMixin:
+    _lock: threading.Lock
+    _running: dict
+    _finished: dict
+    _checkpoint_lock: threading.Lock
+    _checkpoint_scopes: dict[Path, list[dict[str, Any]]]
+
+    @staticmethod
+    def _safe_host_start_time(pid: Optional[int]) -> Optional[int]:
+        raise NotImplementedError
+
     def _detached_host_fate(self, pid: Optional[int], expected_start: Optional[int]) -> str:
         """Subclass supplies the live PID decision. See ProcessRegistry."""
         raise NotImplementedError
@@ -20,59 +55,59 @@ class ProcessCheckpointMixin:
     # ----- Checkpoint (crash recovery) -----
 
     def _write_checkpoint(self, extra_entries: Optional[list[dict[str, Any]]] = None):
-        """Write running process metadata to the checkpoint file atomically."""
+        """Serialize snapshots through publication without holding the registry lock over I/O."""
         from terminal_backends.process_registry import _checkpoint_path, _CHECKPOINT_FIELDS
-        from terminal_backends.hosted_scope import hosted_scope
 
-        # A hosted caller only changes its own agent's records, which are never persisted here, so
-        # it has no host change to write: it neither takes the lock nor rewrites this host's file.
         if hosted_scope() is not None:
             return
-        from agent.runtime_session_store import is_worker_process
-        # Every interpreter on the home writes this file; ``hermes update --force`` sweeps only what
-        # the gateway it killed owns (update_cmd_force_stop): a managed worker's jobs are its owner's.
+        with self._checkpoint_lock:
+            self._write_profile_checkpoints(_checkpoint_path(), _CHECKPOINT_FIELDS, extra_entries)
+
+    def _write_profile_checkpoints(self, current, fields, extra_entries):
+        # A managed worker's jobs belong to the gateway for ``hermes update --force``.
         owner_pid = os.getppid() if is_worker_process() else os.getpid()  # windows-footgun: ok — getppid exists on Windows
-        try:
-            with self._lock:
-                entries = []
-                for s in self._running.values():
-                    # A hosted agent's process is not this host's to persist: its record (command,
-                    # cwd, owner) stays in memory, whoever triggers the write (scoped or not).
-                    if s.exited or s.sandbox_key:
-                        continue
-                    # Backfill the start time so recovery can detect PID recycling
-                    # even for sessions spawned before this field existed.
-                    if s.host_start_time is None and s.pid_scope == "host" and s.pid:
-                        s.host_start_time = self._safe_host_start_time(s.pid)
-                    entry = {"session_id": s.id, **{f: getattr(s, f) for f in _CHECKPOINT_FIELDS}}
-                    # Redact inline credentials before persisting (~/.hermes/processes.json).
-                    # Recovery uses command only for display (adoption re-validates the
-                    # PID, never re-runs it), so masking is lossless.
-                    # See #77484.
-                    entry["command"] = redact_sensitive_text(s.command, code_file=True)
-                    entry["owner_task_id"] = s.owner_task_id or s.task_id
-                    entry["owner_pid"] = owner_pid
-                    entries.append(entry)
-                if extra_entries:
-                    tracked_ids = {item.get("session_id") for item in entries}
-                    entries.extend(item for item in extra_entries if item.get("session_id") not in tracked_ids)
-                known = {*self._running, *self._finished}
-            from hermes_cli.active_sessions import _FileLock
-            from utils import atomic_json_write
-            path = _checkpoint_path()
-            # Every interpreter of the profile (owner, each managed worker) rewrites this file from
-            # its own table; a worker's output-log handoff is its only path to the next one, so a
-            # writer keeps the handoffs it does not track (read-merge-write under one file lock).
-            with _FileLock(path.with_name(path.name + ".lock")):
-                entries.extend(self._foreign_handoffs(path, known))
-                atomic_json_write(path, entries)
-        except Exception as e:
-            logger.debug("Failed to write checkpoint file: %s", e, exc_info=True)
+        # An owner stays in this map until its last job exits and its empty snapshot succeeds.
+        # Only recovery of that file can replace scopes whose stop failed on the last attempt.
+        if extra_entries is not None:
+            self._checkpoint_scopes[current] = extra_entries
+        groups: dict[Path, list[dict[str, Any]]] = {path: [] for path in self._checkpoint_scopes}
+        with self._lock:
+            for s in self._running.values():
+                if s.exited or s.sandbox_key:
+                    continue
+                if s.host_start_time is None and s.pid_scope == "host" and s.pid:
+                    s.host_start_time = self._safe_host_start_time(s.pid)
+                entry = {"session_id": s.id, **{f: getattr(s, f) for f in fields}}
+                entry["owner_task_id"] = s.owner_task_id or s.task_id
+                entry["owner_pid"] = owner_pid
+                groups.setdefault(s._checkpoint, []).append(entry)
+            known = {*self._running, *self._finished}
+        for path, entries in (groups or {current: []}).items():
+            pending = [item for item in self._checkpoint_scopes.get(path, ()) if item.get("session_id") not in known]
+            try:
+                # Both command redaction and worker log validation consult the bound profile.
+                with nullcontext() if path == current else bind_profile_scope(
+                        path.parent, hydrate_secrets=False, defer_terminal=True):
+                    self._save_checkpoint(path, entries, pending, known)
+            except Exception as e:
+                logger.debug("Failed to write checkpoint %s: %s", path, e, exc_info=True)
+                continue
+            if entries or pending:
+                self._checkpoint_scopes[path] = pending
+            else:
+                self._checkpoint_scopes.pop(path, None)
+
+    def _save_checkpoint(self, path, entries, pending, known):
+        for entry in entries:
+            # Recovery never re-runs the command. Mask inline credentials before persisting (#77484).
+            entry["command"] = redact_sensitive_text(entry["command"], code_file=True)
+        # A worker's output-log handoff is its only path to the next interpreter.
+        with _FileLock(path.with_name(path.name + ".lock")):
+            utils.atomic_json_write(path, entries + pending + self._foreign_handoffs(path, known))
 
     def _foreign_handoffs(self, path, known) -> list[dict[str, Any]]:
         """On-disk worker handoffs this registry never tracked whose log still decides an outcome:
         the process is alive (same start time) or its recorded exit is waiting to be read."""
-        from pathlib import Path
         from terminal_backends.process_registry_output_log import _exit_path, adoptable_log
         try:
             on_disk = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -108,8 +143,7 @@ class ProcessCheckpointMixin:
             pid, pid_scope = entry.get("pid"), entry.get("pid_scope", "host")
             if not pid:
                 continue
-            # The registry is process-global, so every profile's checkpoint carries every live
-            # process; a multiplexer recovering several homes must adopt each session once.
+            # Older gateways could duplicate the same job across several profiles.
             with self._lock:
                 already_tracked = entry.get("session_id") in self._running
             if already_tracked:
@@ -154,7 +188,7 @@ class ProcessCheckpointMixin:
             # detached: no Popen handle, but can report status + kill; a worker spawn's output log
             # (and recorded exit) outlives its spawner, so tail it from the start.
             fields["output_log"] = log
-            session = ProcessSession(id=entry["session_id"], detached=True, **fields)
+            session = ProcessSession(id=entry["session_id"], detached=True, _checkpoint=checkpoint_path, **fields)
             if session.output_log:
                 self._track_started(session, self._log_reader_loop, f"proc-log-reader-{session.id}")
             else:

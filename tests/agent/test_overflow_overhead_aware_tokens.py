@@ -22,6 +22,7 @@ def _no_sleep(monkeypatch):
     """Short-circuit all time.sleep and jittered_backoff calls."""
     import time as _time
     monkeypatch.setattr(_time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr("agent.turn_interrupt_exit.COMPRESSION_RETRY_PAUSE_S", 0)
     from agent import retry_utils as _retry_utils
     monkeypatch.setattr(_retry_utils, "jittered_backoff", lambda *a, **k: 0.0)
 
@@ -56,8 +57,8 @@ def _mock_response(content="Hello", finish_reason="stop", tool_calls=None, usage
 @pytest.fixture()
 def agent():
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(

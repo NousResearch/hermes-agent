@@ -31,8 +31,16 @@ import {
   formatFreshThreadRoomContext,
   GROUP_PROMPT_HEADER_PREFIX
 } from './group-round-prompt'
+import { retainRouteSocket } from './route-lease'
 import { botConnectionRoute, requestForBot } from './routing'
-import type { Attachment, GroupMember, GroupPrompt, GroupPromptQuestion, ProfileRoute } from './types'
+import type {
+  Attachment,
+  GroupApprovalJob,
+  GroupMember,
+  GroupPrompt,
+  GroupPromptQuestion,
+  ProfileRoute
+} from './types'
 
 /** "(pass)" (loosely: pass / (pass) / pass.) or empty = the member stayed silent. */
 export function isGroupPassText(text: unknown) {
@@ -169,7 +177,19 @@ interface GroupPendingApproval {
   choices?: string[]
   command?: unknown
   description?: unknown
+  jobs?: unknown
   request_id?: string
+}
+
+/** A batched schedule card's job rows, as the member's snapshot lists them; none for a command card. */
+function approvalJobs(approval: GroupPendingApproval): GroupApprovalJob[] | undefined {
+  const jobs = Array.isArray(approval.jobs)
+    ? approval.jobs.filter(
+        (job): job is GroupApprovalJob => !!job && typeof job === 'object' && Number.isInteger(job.index)
+      )
+    : []
+
+  return jobs.length ? jobs : undefined
 }
 
 /** The `session.resume` fields the room engine reads off a member's hidden
@@ -561,26 +581,31 @@ export function isSessionGoneError(error: GatewayErrorLike | null | undefined): 
  *  closes mid-turn) get a no-op release. A failed acquire must not kill the
  *  turn — the catch-retry on submit still covers the race. */
 async function retainGroupTurnRoute(member: GroupMember): Promise<() => void> {
-  const noop = () => undefined
   let route: ProfileRoute | null = null
 
   try {
     route = botConnectionRoute(member)
   } catch {
-    return noop
+    return () => undefined
   }
 
-  if (!route || typeof host.retainProfile !== 'function') {
-    return noop
-  }
+  return (route ? await retainRouteSocket(route, { spawnPriority: 'foreground' }) : null) ?? (() => undefined)
+}
 
-  try {
-    const release = await host.retainProfile(route, { spawnPriority: 'foreground' })
+// Matches gateway/session_ingress_media.py::_ATTACHMENT_LIMIT — canonical
+// `prompt.submit` rejects `attachments` with more than 10 items (invalid_params).
+const MAX_GROUP_IMAGE_ATTACHMENTS = 10
 
-    return typeof release === 'function' ? release : noop
-  } catch {
-    return noop
-  }
+interface StagedImageAttachment {
+  mime: string
+  path: string
+}
+
+interface ImageAttachBytesResult {
+  attached?: boolean
+  message?: string
+  mime?: string
+  path?: string
 }
 
 /** prompt.submit with one belt-and-braces retry: when the runtime session was
@@ -592,13 +617,17 @@ async function submitGroupTurnPrompt(
   member: GroupMember,
   runtime: string,
   stored: null | string | true | undefined,
-  text: string
+  text: string,
+  attachments: StagedImageAttachment[] = []
 ): Promise<string> {
+  const submitParams = (sessionId: string) => ({
+    session_id: sessionId,
+    text,
+    ...(attachments.length ? { attachments } : {})
+  })
+
   try {
-    await requestForBot(member, 'prompt.submit', {
-      session_id: runtime,
-      text
-    })
+    await requestForBot(member, 'prompt.submit', submitParams(runtime))
 
     return runtime
   } catch (error: any) {
@@ -618,10 +647,7 @@ async function submitGroupTurnPrompt(
       throw error
     }
 
-    await requestForBot(member, 'prompt.submit', {
-      session_id: fresh,
-      text
-    })
+    await requestForBot(member, 'prompt.submit', submitParams(fresh))
 
     return fresh
   }
@@ -727,7 +753,14 @@ export function syncGroupClarify(
       : {
           ...base,
           kind: 'approval',
-          question: typeof approval.description === 'string' ? approval.description : '',
+          // The room card has no ticks: it lists every job, and an allow keeps every one it listed.
+          jobs: approvalJobs(approval),
+          question: [
+            typeof approval.description === 'string' ? approval.description : '',
+            ...(approvalJobs(approval) ?? []).map(job => `${job.index}. ${job.summary || job.name || ''}`)
+          ]
+            .filter(Boolean)
+            .join('\n'),
           command: typeof approval.command === 'string' ? approval.command : '',
           // The server precomputes the choice set from allow_permanent
           // (once/session/always/deny); fall back to the minimal pair.
@@ -808,6 +841,19 @@ export function renameGroupClarify(oldName: string, newName: string) {
   }
 }
 
+/** `approval.respond` for a room card: a batched schedule card's allow names every job it listed (the
+ *  gateway refuses an allow of a job list without `include`). */
+export function approvalRespondParams(entry: Extract<GroupPrompt, { kind: 'approval' }>, choice: string) {
+  const include = choice !== 'deny' ? entry.jobs?.map(job => job.index) : undefined
+
+  return {
+    session_id: entry.sessionId || undefined,
+    request_id: entry.requestId,
+    choice,
+    ...(include?.length ? { include } : {})
+  }
+}
+
 /** Answer a member's pending prompt from the room. The prompt was mirrored
  *  from the member's resume snapshot (`open_requests` / `pending_approval`), so
  *  this window never held the live server request: answer through RPCs routed
@@ -835,11 +881,7 @@ export async function answerGroupClarify(
       await requestForBot(
         member,
         'approval.respond',
-        {
-          session_id: entry.sessionId || undefined,
-          request_id: entry.requestId,
-          choice: typeof answers === 'string' && answers ? answers : 'deny'
-        },
+        approvalRespondParams(entry, typeof answers === 'string' && answers ? answers : 'deny'),
         { timeoutMs: APPROVAL_RESPOND_TIMEOUT_MS }
       )
     } else {
@@ -926,12 +968,17 @@ async function stageGroupTurnAttachments(member: GroupMember, runtime: string, i
   // Stage this delta's attachments into the member's session so the model
   // receives the actual payload with the prompt — the same attach RPCs the
   // 1:1 chat uses (they also work cross-connection, where the member's
-  // gateway can't see this machine's files). Images queue as vision tiles.
-  // PDFs and other files materialize in the session workspace via file.attach
-  // so file tools can read them; pdf.attach only rasterizes pages and needs
-  // pdftoppm, so a swallowed miss left the member with a filename and no file.
+  // gateway can't see this machine's files). On canonical gateways (including
+  // relayed `hermes serve`), `image.attach_bytes` only writes bytes to the
+  // profile image cache and returns `{ attached: true, path, mime }` for
+  // `prompt.submit`'s `attachments` field; legacy `hermes serve` queues onto
+  // the session directly and omits `mime`. PDFs and other files materialize in
+  // the session workspace via file.attach so file tools can read them;
+  // pdf.attach only rasterizes pages and needs pdftoppm, so a swallowed miss
+  // left the member with a filename and no file.
   const fileRefs: string[] = []
   const failed: string[] = []
+  const imageAttachments: StagedImageAttachment[] = []
 
   for (const img of Array.isArray(images) ? images : []) {
     if (!img || typeof img.data !== 'string' || !img.data) {
@@ -955,11 +1002,23 @@ async function stageGroupTurnAttachments(member: GroupMember, runtime: string, i
           failed.push(label)
         }
       } else {
-        await requestForBot(member, 'image.attach_bytes', {
+        if (imageAttachments.length >= MAX_GROUP_IMAGE_ATTACHMENTS) {
+          failed.push(label)
+
+          continue
+        }
+
+        const res = (await requestForBot(member, 'image.attach_bytes', {
           session_id: runtime,
           content_base64: img.data,
           filename: label
-        })
+        })) as ImageAttachBytesResult | null | undefined
+
+        if (!res?.attached) {
+          failed.push(label)
+        } else if (typeof res.path === 'string' && res.path && typeof res.mime === 'string' && res.mime) {
+          imageAttachments.push({ mime: res.mime, path: res.path })
+        }
       }
     } catch (error) {
       failed.push(label)
@@ -967,7 +1026,7 @@ async function stageGroupTurnAttachments(member: GroupMember, runtime: string, i
     }
   }
 
-  return { failed, fileRefs }
+  return { failed, fileRefs, imageAttachments }
 }
 
 interface GroupTurnPollContext {
@@ -1240,7 +1299,7 @@ async function runGroupChatMemberTurnLeased(
     // prompt lands after them.
     mirrorExternalGroupWrites(group, member, thread, snapshot?.messages)
 
-    const { failed, fileRefs } = await stageGroupTurnAttachments(member, runtime, images)
+    const { failed, fileRefs, imageAttachments } = await stageGroupTurnAttachments(member, runtime, images)
 
     if (!binding.isLive()) {
       return null
@@ -1258,7 +1317,7 @@ async function runGroupChatMemberTurnLeased(
     // #93602: one-shot recovery when the runtime session was reaped between
     // minting and submitting. Tracks the runtime id the submit landed on so
     // the poll fallback below targets a live session.
-    const liveRuntime = await submitGroupTurnPrompt(member, runtime, stored, turnText)
+    const liveRuntime = await submitGroupTurnPrompt(member, runtime, stored, turnText, imageAttachments)
 
     if (!binding.isLive()) {
       return null

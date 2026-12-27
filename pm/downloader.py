@@ -9,6 +9,7 @@ Transport is https, plus plain http on loopback (test servers) and on the
 user's own npm registry when it is http (``Source.http_mirror``, #150032).
 Bytes from that registry are pinned by sha256 and bounded in size before the
 hash check; anything it refuses or cannot serve falls back to the next source.
+``security.require_https_downloads`` in config.yaml opts out of that registry exception.
 
 Partial state is the downloader's own. Files land in a managed
 partials area keyed by sha256(url). One process owns each key while it
@@ -52,7 +53,7 @@ from pm.network import edge_block, is_transient, retry_network
 # their docs require a real User-Agent. A browser-shaped one is the
 # least-privileged string every asset CDN accepts.
 _UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) hermes-pm/1.0", "Accept-Encoding": "identity"}
-_LOOPBACK = ("http://127.0.0.1:", "http://localhost:", "http://[::1]:")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _CHUNK = 1 << 20  # read/write block, also the minimum range size
 _CHECKPOINT_SECONDS = 5.0
 # The largest npm-hosted artifact in pm/lock.json is ~25 MB (a pnpm executable).
@@ -62,12 +63,39 @@ _HTTP_MIRROR_MAX_BYTES = 256 << 20
 _PINNED = re.compile(r"[a-f0-9]{64}")
 
 
-def _pinned(sha256: str) -> bool:
-    return _PINNED.fullmatch(sha256) is not None
+def _https_required() -> bool:
+    """``security.require_https_downloads`` in config.yaml: refuse even the user's plain-http npm mirror.
+
+    Off without hermes_cli (bootstrap). A config that cannot be read counts as on: a broken
+    security policy must not widen transport (as ``pm.install.lazy_installs_allowed``)."""
+    try:
+        from hermes_cli.config import cfg_get, load_config_readonly, require_readable_config_before_write
+    except ImportError:
+        return False
+    try:
+        require_readable_config_before_write()
+        return cfg_get(load_config_readonly(), "security", "require_https_downloads", default=False) is True
+    except Exception:  # health: allow BLE001 -- an unreadable security policy fails closed (strict)
+        return True
+
+
+def _pinned(sha256: str | None) -> bool:
+    return bool(sha256) and _PINNED.fullmatch(sha256) is not None
 
 
 def _host(url: str) -> str | None:
     return urllib.parse.urlsplit(url).hostname
+
+
+def _loopback(url: str) -> bool:
+    """Plain http to a local test server. Parsed, not prefix-matched:
+    ``http://127.0.0.1:@evil.com/`` names evil.com as its host."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+    except ValueError:  # malformed bracketed host
+        return False
+    return parts.scheme == "http" and "@" not in parts.netloc and host in _LOOPBACK_HOSTS
 
 
 class _HttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -83,7 +111,7 @@ class _HttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         # An https origin bouncing to a local listener would hand an unpinned
         # model file to whatever is bound there.
-        loopback = req.full_url.startswith(_LOOPBACK) and newurl.startswith(_LOOPBACK)
+        loopback = _loopback(req.full_url) and _loopback(newurl)
         same_host_http = (req.full_url.startswith("http://") and newurl.startswith("http://")
                           and _host(req.full_url) == _host(newurl))
         if not (newurl.startswith("https://") or loopback or same_host_http):
@@ -102,8 +130,49 @@ def _https_context() -> ssl.SSLContext:
     return context
 
 
+# A host that drops SYNs must fail in seconds, so the bounded retries and then the pinned mirror
+# get their turn: under the read timeout one dead connect cost a minute or more per attempt
+# (macOS's own connect limit is 75 s), about 5 min per artifact before the mirror was tried.
+_CONNECT_TIMEOUT = 20.0
+
+
+def _connect_bounded(connection: http.client.HTTPConnection, connect: Callable[[], None]) -> None:
+    """TCP, proxy tunnel and TLS setup get the short bound; body reads keep the request's timeout."""
+    read_timeout = connection.timeout
+    connection.timeout = _CONNECT_TIMEOUT if read_timeout is None else min(read_timeout, _CONNECT_TIMEOUT)
+    try:
+        connect()
+    finally:
+        connection.timeout = read_timeout
+    connection.sock.settimeout(read_timeout)
+
+
+class _HTTPConnection(http.client.HTTPConnection):
+    def connect(self) -> None:
+        _connect_bounded(self, super().connect)
+
+
+class _HTTPSConnection(http.client.HTTPSConnection):
+    def connect(self) -> None:
+        _connect_bounded(self, super().connect)
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_HTTPConnection, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, context: ssl.SSLContext):
+        super().__init__(context=context)
+        self._tls = context
+
+    def https_open(self, req):
+        return self.do_open(_HTTPSConnection, req, context=self._tls)
+
+
 _OPENER = urllib.request.build_opener(
-    _HttpsRedirectHandler(), urllib.request.HTTPSHandler(context=_https_context())
+    _HttpsRedirectHandler(), _HTTPHandler(), _HTTPSHandler(context=_https_context())
 )
 
 
@@ -335,15 +404,22 @@ class Download:
             self._paused.clear()
         self._check_pause()
         self.partials_dir.mkdir(parents=True, exist_ok=True)
+        # Read once, and only when a source could use the http mirror.
+        strict = any(source.http_mirror for source in self.sources) and _https_required()
+        # Pinned bytes already on disk and verified need no transport, so the URL rules below skip them.
+        cached = {source.dest for source in self.sources if _pinned(source.sha256) and _existing_dest_ok(source)}
         for source in self.sources:
             if source.fallbacks and not _pinned(source.sha256):
                 raise ValueError("mirror fallback requires a full lowercase SHA256")
+            if source.dest in cached:
+                continue
             # A pinned SHA256 is verified before anything is published, so the user's
             # http npm registry (Verdaccio, Nexus) cannot change what installs (#150032).
             for url in (source.url, *source.fallbacks):
-                plain = url == source.url and source.plain_http()
-                if not (url.startswith(("https://", *_LOOPBACK)) or plain):
-                    raise ValueError(f"refusing non-https url: {url}")
+                plain = url == source.url and source.plain_http() and not strict
+                if not (url.startswith("https://") or _loopback(url) or plain):
+                    reason = " (security.require_https_downloads is on)" if strict else ""
+                    raise ValueError(f"refusing non-https url: {url}{reason}")
 
         # Probe the whole plan before reporting a denominator. A missing
         # Content-Length keeps the bar indeterminate until that file ends.
@@ -358,7 +434,7 @@ class Download:
             self._check_pause()
             key = str(source.dest)
             failures[key] = []
-            if _existing_dest_ok(source):
+            if source.dest in cached or (not _pinned(source.sha256) and _existing_dest_ok(source)):
                 remote = _Remote(source.dest.stat().st_size, False)
                 covered = [(0, remote.total)]
             else:

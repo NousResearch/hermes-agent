@@ -1,0 +1,22 @@
+name: antigravity-acp-provider
+title: Hermes Antigravity ACP
+repo: https://github.com/rhgo1749/hermes-antigravity-acp
+sha: 841d788e33f648bdee6e085b09d33a9694cf53a2
+subdir: hermes-plugin/antigravity-acp
+version: "0.13.8"
+description: "Independent Hermes provider for Google's official Antigravity ACP runtime. Disclosure — runs Google's official unified Antigravity CLI 1.5.32 (`antigravity acp --process-per-session`, default since 0.13.0; pinned standalone ACP server 1.5.2 remains available via `--runtime standalone` / `ACP_MUX_RUNTIME=standalone`), installed separately by the project's installer from Google's distribution, as a child process holding its own Google sign-in in a per-profile isolated home under the plugin's data folder (upgrading from 0.12.x standalone to the unified CLI requires a one-time CLI login; existing credentials are never copied or rewritten), and sends prompts, conversation context and files it reads to Google; when the unified CLI runtime is active, on-demand `/usage` queries spawn `<resolved managed antigravity CLI> usage --json`, scoped to the active profile only (no ambient launch-env fallback; zero subprocesses on standalone); managed spawns force `AGY_CLI_DISABLE_AUTO_UPDATE=true` so the pinned unified CLI cannot self-update in place; native shell and file-edit tools are refused so shell and file work goes through Hermes' own approval-gated tools; with the default `collapse_effort_models` setting on, changing reasoning effort switches the server to a sibling model variant, which can invalidate the provider prompt cache; Google restricts third-party use of personal Antigravity OAuth, so check your account's terms; not affiliated with or endorsed by Google."
+maintainer: rhgo1749
+tier: community
+category: models
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/rhgo1749/hermes-antigravity-acp/blob/841d788e33f648bdee6e085b09d33a9694cf53a2/docs/hermes-compatibility.md
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+readme: true
+platforms:
+  - linux
+  - macos
+  - windows

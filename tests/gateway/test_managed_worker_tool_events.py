@@ -6,9 +6,10 @@ and the owner builds the event with the ordinary turn's payload builder (real au
 from types import SimpleNamespace
 
 from agent.managed_worker import encode_frame, read_frame, tool_frame
-from gateway.session_authority import LiveSession, SessionAuthority
-from hermes_state import SessionDB
-from hermes_state_runtime import admit_session_input, begin_runtime_epoch, claim_session_input
+from gateway.session_authority import LiveSession, SessionAuthority, admission_row
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 def _wire(frame):
@@ -18,21 +19,23 @@ def _wire(frame):
 
 def test_worker_tool_frames_publish_the_in_process_payload(tmp_path):
     from gateway.run_turn_progress import _tool_complete_payload, _tool_lifecycle_payload, publish_worker_tool_event
-    db = SessionDB(db_path=tmp_path / 'state.db')
+    db = open_persistence(profile_scope(home=tmp_path))
     try:
-        db.create_session('s', source='cli')
-        epoch = begin_runtime_epoch(db, instance_id='owner')
+        seed_session(db, 's', 'cli')
+        epoch = db.runtime.begin_epoch(instance_id='owner')
         runner = SimpleNamespace(_draining=False, config=SimpleNamespace(multiplex_profiles=False))
-        authority = SessionAuthority(runner, profile_id='owned', instance_id='owner', db=db, epoch=epoch)
+        authority = SessionAuthority(runner, profile_id='owned', instance_id='owner', epoch=epoch,
+                                     persistence=storage_handle(tmp_path))
         live = authority.sessions['s'] = LiveSession(SimpleNamespace(platform=None, user_id='human'), 'route')
-        admit_session_input(db, epoch=epoch, principal_id='human', session_id='s', request_id='r', payload={'text': 'go'})
-        row = claim_session_input(db, epoch=epoch, session_id='s')
+        db.admissions.admit(epoch=epoch, principal_id='human', session_id='s', request_id='r', payload={'text': 'go'})
+        row = admission_row(db.admissions.claim(epoch=epoch, session_id='s'))
         authority._stamp_claim(SimpleNamespace(session_id='s'), live, row)  # the drain's claim stamp
-        frames, observed = [], []
+        frames, observed, progress = [], [], []
         live.event_stream.observers.add(frames.append)
         authority.api_observers = {row['admission_id']: [{
             'tool_start_callback': lambda *a: observed.append(('start', a)),
-            'tool_complete_callback': lambda *a: observed.append(('complete', a))}]}
+            'tool_complete_callback': lambda *a: observed.append(('complete', a)),
+            'tool_progress_callback': lambda event, *_a, **kw: progress.append((event, kw.get('tool_call_id')))}]}
 
         args = {'command': 'echo OUT; exit 3', 'timeout': 10}
         result = '{"output": "OUT", "exit_code": 3, "error": null}'
@@ -49,6 +52,8 @@ def test_worker_tool_frames_publish_the_in_process_payload(tmp_path):
         assert complete['tool_id'] == 'call-1' and complete['context'] and complete['is_error'] is True
         assert complete['result'] == result and complete['args'] == args
         assert observed == [('start', ('call-1', 'terminal', args)), ('complete', ('call-1', 'terminal', args, result))]
+        # Progress-only observers (the session chat stream) can pair parallel same-name calls by id.
+        assert progress == [('tool.started', 'call-1'), ('tool.completed', 'call-1')]
         # Anything else (the retired id/name-only shape included) is not a tool frame.
         assert not publish_worker_tool_event(authority, 's', row['generation'],
                                              {'type': 'tool.start', 'tool_call_id': 'x', 'name': 'terminal'})

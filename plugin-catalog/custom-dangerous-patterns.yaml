@@ -1,17 +1,13 @@
 name: custom-dangerous-patterns
 repo: https://github.com/scross01/hermes-custom-dangerous-patterns-plugin
-sha: 256ff08d0be04baf1916f5e7d841b1c2718aa1e4
-description: >-
-  Add custom dangerous command patterns to Hermes's built-in approval
-  system. Users define regex patterns in YAML; a pre_tool_call hook sends
-  block patterns to Hermes's human approval gate and blocks deny patterns
-  immediately. Modifies no Hermes internals.
+sha: 41e3c92f7416ed895270694f2ad1a2ded326772c
+description: "Add custom dangerous command patterns to Hermes's built-in approval system. Users define regex patterns in YAML; a pre_tool_call hook sends block patterns to Hermes's human approval gate and blocks deny patterns immediately. Modifies no Hermes internals. Disclosure — every command that matches a block or deny pattern is appended in full, unredacted, to `logs/custom-dangerous-patterns.log` in the Hermes home, so treat that file as sensitive (new files are owner-only on Linux and macOS); each Hermes process that loads the plugin with a config present writes a small record to `activation/` in the config directory with its process id, profile name, start time and hashed rule ids, and may run the system `ps` command to read its start time; on first load an existing `custom-dangerous-patterns.yaml` is moved into the new config directory and the original is kept as a `.migrated` backup. No network calls or credentials."
 maintainer: scross01
 tier: community
 category: tools
 requires_hermes: ">=0.21.4"
-version: "0.5.1"
-image: https://raw.githubusercontent.com/scross01/hermes-custom-dangerous-patterns-plugin/256ff08d0be04baf1916f5e7d841b1c2718aa1e4/assets/card.png
+version: "0.6.0"
+image: https://raw.githubusercontent.com/scross01/hermes-custom-dangerous-patterns-plugin/41e3c92f7416ed895270694f2ad1a2ded326772c/assets/card.png
 platforms: []
 capabilities:
   provides_tools: []

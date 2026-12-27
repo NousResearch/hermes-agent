@@ -13,6 +13,8 @@ from outliving a teardown.
 """
 
 import asyncio
+import importlib
+import inspect
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -26,8 +28,12 @@ import pytest
 
 def _ensure_slack_mock():
     """Install mock slack modules so SlackAdapter can be imported."""
-    if "slack_bolt" in sys.modules and hasattr(sys.modules["slack_bolt"], "__file__"):
+    try:
+        importlib.import_module("slack_bolt")
+        importlib.import_module("slack_sdk")
         return  # Real library installed
+    except ImportError:
+        pass
 
     slack_bolt = MagicMock()
     slack_bolt.async_app.AsyncApp = MagicMock
@@ -51,7 +57,6 @@ def _ensure_slack_mock():
     ]:
         sys.modules.setdefault(name, mod)
 
-    sys.modules.setdefault("aiohttp", MagicMock())
 
 
 _ensure_slack_mock()
@@ -271,6 +276,53 @@ class TestSocketModeTeardown:
         )
 
 
+    @pytest.mark.asyncio
+    async def test_drain_stop_inbound_closes_socket_and_cannot_be_reconnected(self, adapter):
+        """The gateway drain's stop_inbound closes Socket Mode (Bolt acks before the listener runs,
+        so a post-withdrawal envelope would be lost) and nothing may reconnect it afterwards."""
+        handler = _FakeHandler()
+        task = _attach(adapter, handler)
+        adapter._socket_watchdog_interval_s = 0.01
+        adapter._ensure_socket_watchdog()
+        await asyncio.sleep(0)
+
+        await adapter.stop_inbound()
+        await adapter._restart_socket_mode("socket task stopped")
+
+        assert task.done() and handler.client.closed
+        assert adapter._handler is None and adapter._socket_mode_task is None
+        assert adapter._socket_watchdog_task is None
+
+    @pytest.mark.asyncio
+    async def test_drain_stop_inbound_waits_out_an_in_flight_reconnect(self, adapter):
+        """A reconnect already past its ``_running`` check (mid-close of the old socket) must not
+        leave its replacement socket live after the drain's stop_inbound returns."""
+        replacements = []
+        closing, release = asyncio.Event(), asyncio.Event()
+
+        class _SlowCloseHandler(_FakeHandler):
+            async def close_async(self):
+                closing.set()
+                await release.wait()
+                await super().close_async()
+
+        def _start():
+            handler = _FakeHandler()
+            replacements.append((handler, _attach(adapter, handler)))
+
+        adapter._start_socket_mode_handler = _start
+        _attach(adapter, _SlowCloseHandler())
+        restart = asyncio.create_task(adapter._restart_socket_mode("socket task exited"))
+        await asyncio.wait_for(closing.wait(), timeout=5)  # inside the old socket's close, lock held
+        stop = asyncio.create_task(adapter.stop_inbound())
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.wait_for(asyncio.gather(restart, stop), timeout=5)
+
+        assert adapter._handler is None and adapter._socket_mode_task is None
+        assert all(task.done() and handler.client.closed for handler, task in replacements)
+
+
 class TestSocketModeRestart:
 
 
@@ -295,3 +347,57 @@ class TestSocketModeRestart:
         await adapter._socket_watchdog_loop()
 
         assert reasons == ["transport disconnected"]
+
+    @pytest.mark.asyncio
+    async def test_connect_passes_explicit_app_name_and_skips_inspect_stack(self, monkeypatch):
+        """Regression for #166388: connect() passes an explicit ``name`` to ``AsyncApp`` so
+        slack-bolt never calls ``inspect.stack()`` (walking ``sys.modules`` via ``realpath()``)
+        on the gateway event loop."""
+        from slack_bolt.async_app import AsyncApp as BoltAsyncApp
+        from slack_sdk.web.async_client import AsyncWebClient as BoltAsyncWebClient
+
+        adapter = SlackAdapter(PlatformConfig(enabled=True, token="xoxb-fake"))
+        real_sdk = isinstance(BoltAsyncApp, type) and not issubclass(BoltAsyncApp, MagicMock)
+        seen_kwargs: dict = {}
+
+        def _make_app(*args, **kwargs):
+            seen_kwargs.update(kwargs)
+            if real_sdk:
+                return BoltAsyncApp(*args, **kwargs)
+            app = MagicMock(client=kwargs.get("client") or AsyncMock())
+            app.event = app.command = app.action = app.view = lambda _arg: (lambda fn: fn)
+            return app
+
+        def _make_client(token, **_kwargs):
+            client = BoltAsyncWebClient(token=token) if real_sdk else AsyncMock()
+            auth = {"team_id": "T1", "user_id": "U1", "bot_id": "B1", "user": "bot", "team": "T"}
+            client.auth_test = AsyncMock(return_value=auth)  # type: ignore[method-assign]
+            return client
+
+        fake_handler = MagicMock(
+            start_async=AsyncMock(return_value=None), close_async=AsyncMock(return_value=None),
+            client=MagicMock(proxy=None),
+        )
+
+        def _drop_task(coro, **_kwargs):
+            coro.close()
+            return MagicMock(done=MagicMock(return_value=True))
+
+        monkeypatch.setenv("SLACK_APP_TOKEN", "xapp-fake")
+        with (
+            patch.object(_slack_mod, "AsyncApp", side_effect=_make_app),
+            patch.object(_slack_mod, "AsyncWebClient", side_effect=_make_client),
+            patch.object(_slack_mod, "AsyncSocketModeHandler", return_value=fake_handler),
+            patch("gateway.status.acquire_scoped_lock", return_value=(True, None)),
+            patch("gateway.status_scoped_locks.release_scoped_lock"),
+            patch("asyncio.create_task", side_effect=_drop_task),
+            patch.object(inspect, "stack", side_effect=AssertionError("inspect.stack() called")) as mock_stack,
+        ):
+            ok = await adapter.connect()
+
+        assert ok is True
+        assert seen_kwargs.get("name") == "hermes-slack"
+        mock_stack.assert_not_called()
+        if real_sdk:
+            assert adapter._app.name == "hermes-slack"
+            assert adapter._app.logger.name == "slack_bolt.AsyncApp"

@@ -1,5 +1,5 @@
-import { compactNumber } from '@hermes/shared'
-import { useState } from 'react'
+import { compactNumber, promptCacheLive, promptCacheNextChangeMs, promptCacheTimeLeft } from '@hermes/shared'
+import { useEffect, useState } from 'react'
 
 import { StableText } from '@/components/chat/stable-text'
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
@@ -41,22 +41,36 @@ export function contextBar(percent: number | undefined, width = 10): string {
   return `${'█'.repeat(filled)}${'░'.repeat(width - filled)}`
 }
 
-export function usageContextLabel(usage: UsageStats): string {
-  if (usage.context_max) {
-    return `${usage.context_estimated ? '~' : ''}${compactNumber(usage.context_used ?? 0)}/${compactNumber(usage.context_max)}`
-  }
-
-  return usage.total > 0 ? `${compactNumber(usage.total)} tok` : ''
-}
-
-export function contextBarLabel(usage: UsageStats): string {
-  if (!usage.context_max) {
+// `total` accumulates over every call; it never measures the current prompt.
+export function usageContextLabel(
+  usage: UsageStats,
+  tokenSummary: (used: string, max: string) => string = (used, max) => `${used}/${max}`
+): string {
+  if (usage.context_used == null) {
     return ''
   }
 
-  const pct = Math.max(0, Math.min(100, Math.round(usage.context_percent ?? 0)))
+  const used = `${usage.context_estimated ? '~' : ''}${compactNumber(usage.context_used)}`
 
-  return `[${contextBar(usage.context_percent)}] ${usage.context_estimated ? '~' : ''}${pct}%`
+  if (usage.context_max) {
+    return tokenSummary(used, compactNumber(usage.context_max))
+  }
+
+  return usage.context_used > 0 ? `${used} tok` : ''
+}
+
+export function contextUsagePercent(usage: UsageStats): number | null {
+  if (!usage.context_max || usage.context_used == null || usage.context_percent == null) {
+    return null
+  }
+
+  return Math.max(0, Math.min(100, Math.round(usage.context_percent)))
+}
+
+export function contextBarLabel(usage: UsageStats): string {
+  const pct = contextUsagePercent(usage)
+
+  return pct === null ? '' : `[${contextBar(usage.context_percent)}] ${usage.context_estimated ? '~' : ''}${pct}%`
 }
 
 /** `87%` for a reported hit rate; '' when the backend omitted it (no cache
@@ -85,4 +99,40 @@ export function LiveDuration({ since }: { since: number | null | undefined }) {
   }
 
   return <StableText>{formatDuration(now - since)}</StableText>
+}
+
+/** The prompt cache's state now: live with its time left (`4m`), cold, or undefined while its window is
+ *  unknown. Re-renders when the time left next changes and at the deadline, so the bar counts down and flips
+ *  to cold on time; a keep-alive's `session.usage` frame moves the deadline. */
+export function usePromptCacheState(warmUntil: number | undefined): { live?: boolean; timeLeft?: string } {
+  const [clock, setClock] = useState(() => ({ now: Date.now(), warmUntil }))
+
+  // A new deadline is judged against the time now, never a clock that stood still while the cache was unknown
+  // (React re-renders before committing, so the render that saw the old clock never paints).
+  if (clock.warmUntil !== warmUntil) {
+    setClock({ now: Date.now(), warmUntil })
+  }
+
+  const now = clock.now
+  const live = promptCacheLive(warmUntil, now)
+
+  useEffect(() => {
+    if (!live || warmUntil === undefined) {
+      return
+    }
+
+    const id = setTimeout(
+      () => setClock({ now: Date.now(), warmUntil }),
+      Math.max(0, promptCacheNextChangeMs(warmUntil, Date.now()) - Date.now()) + 50
+    )
+
+    return () => clearTimeout(id)
+  }, [live, now, warmUntil])
+
+  return { live, timeLeft: live && warmUntil !== undefined ? promptCacheTimeLeft(warmUntil, now) : undefined }
+}
+
+/** `14:32`: when a live prompt cache goes cold, in the viewer's own clock. */
+export function promptCacheUntilLabel(warmUntil: number): string {
+  return new Date(warmUntil * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }

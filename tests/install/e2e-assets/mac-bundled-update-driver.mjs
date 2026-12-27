@@ -28,9 +28,9 @@ import { updateWindowEnvironment } from './smoke-env.mjs';
 const require = createRequire(import.meta.url);
 // The checkout's tests-js declares the driver's Playwright.
 const { _electron } = createRequire(new URL('../../../tests-js/package.json', import.meta.url))('@playwright/test');
-const { observeProcessClose } = require('./process-close.cjs');
+const { observeProcessClose, recordProcessOutput } = require('./process-close.cjs');
 const { prepareWindowForInput } = require('./window-input.cjs');
-const { pickAppWindow, openAbout, waitForUpdate } = require('./update-ui.cjs');
+const { clickUpdate, pickAppWindow, openAbout, waitForUpdate } = require('./update-ui.cjs');
 
 const { values } = parseArgs({
   options: {
@@ -72,6 +72,7 @@ const app = await _electron.launch({
   timeout: 120_000,
 });
 const child = app.process();
+recordProcessOutput(child, path.join(values['chat-out'], 'old-app-output.log'));
 const waitForProcessClose = observeProcessClose(child);
 const oldPid = await app.evaluate(() => process.pid);
 log(`launched Electron pid=${oldPid}`);
@@ -94,7 +95,7 @@ await openAbout(page, { log, shot, prepare: () => prepareWindowForInput(app, pag
 const updateNow = await waitForUpdate(page, { log, shot });
 
 // ── The click under test ────────────────────────────────────────────────
-await updateNow.click();
+await clickUpdate(page, updateNow, { log, shot });
 log('clicked: Update now');
 await new Promise(resolve => setTimeout(resolve, 1_200));
 await shot(page, '05-updating-overlay');

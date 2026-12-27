@@ -3,18 +3,21 @@ import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import type { useI18n } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import {
+  type AgentPluginInspection,
   type AgentPluginInstallResult,
   type AgentPluginLiveNow,
   type DesktopHalfInstallResult,
   type GatewayRequest,
   installAgentPlugin,
   installDesktopPluginHalf,
-  loadAgentPlugins
+  loadAgentPlugins,
+  type PluginCapabilityConsent
 } from '@/store/agent-plugins'
 import { notify } from '@/store/notifications'
 import type { PluginInstallRequest } from '@/store/plugin-install-request'
 
-export type ProbeResult = Awaited<ReturnType<NonNullable<NonNullable<Window['hermesDesktop']>['probePluginRepo']>>>
+export type ProbeResult = Awaited<ReturnType<NonNullable<NonNullable<Window['hermesDesktop']>['probePluginRepo']>>> &
+  Pick<AgentPluginInspection, 'capabilities'>
 
 export type InstallModalCopy = ReturnType<typeof useI18n>['t']['settings']['plugins']['installModal']
 
@@ -72,12 +75,62 @@ export interface InstallPlan {
   remote: boolean
   /** The user chose "Install anyway" on a backend that cannot hold the agent half to the reviewed commit. */
   withoutReviewedCommit?: boolean
+  capabilityConsent?: PluginCapabilityConsent
+}
+
+export function capabilityPinMismatch(probe: ProbeResult | null, pin: string): boolean {
+  return Boolean(probe?.ok && pin && pin !== probe.sha)
+}
+
+export function pinInspectionFailure(
+  probe: ProbeResult | null,
+  pin: string,
+  reason: string | null,
+  copy: { pinInspectionFailed: (pin: string, reason: string) => string; pinInspectionMismatch: (pin: string) => string }
+): string | null {
+  if (reason) {
+    return pin ? copy.pinInspectionFailed(pin, reason) : reason
+  }
+
+  return capabilityPinMismatch(probe, pin) ? copy.pinInspectionMismatch(pin) : null
+}
+
+export function capabilityReviewMatches(detected: ProbeResult, shown: ProbeResult | null): boolean {
+  return (
+    !detected.capabilities || (shown?.capabilities?.hash === detected.capabilities.hash && shown.sha === detected.sha)
+  )
+}
+
+export function reviewedCapabilityConsent(probe: ProbeResult): PluginCapabilityConsent | undefined {
+  if (!probe.capabilities || !probe.sha) {
+    return undefined
+  }
+
+  return { sha: probe.sha, hash: probe.capabilities.hash }
 }
 
 export interface InstallDeps {
   copy: InstallModalCopy
   navigate: (to: string) => void
+  /** Whether the machine the user clicked Install on is still the connected one: once they switch, no later
+   *  step (the desktop half, the inventory refresh) reaches the new machine. */
+  onMachine: () => boolean
   requestGateway: GatewayRequest
+}
+
+/** `deps` whose requester refuses every call once the user switched machines mid-install. */
+function onMachineOnly(deps: InstallDeps): InstallDeps {
+  const { copy, onMachine, requestGateway } = deps
+
+  const guarded = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T> =>
+    onMachine() ? requestGateway<T>(method, params, timeoutMs) : Promise.reject(new Error(copy.desktopFailed))
+
+  return { ...deps, requestGateway: Object.assign(guarded, { ownerKey: requestGateway.ownerKey }) }
+}
+
+/** Refresh the inventory of the machine the install ran on; another machine's inventory is not this install's. */
+function refreshInventory(plan: InstallPlan, deps: InstallDeps): Promise<boolean | undefined> {
+  return deps.onMachine() ? loadAgentPlugins(deps.requestGateway, plan.profile) : Promise.resolve(undefined)
 }
 
 /** `stale`: a half was refused because the source left the commit the dialog showed. Retrying would resend
@@ -136,8 +189,8 @@ function notifyAgentFollowUps(result: AgentPluginInstallResult, name: string, de
 /** The commit the dialog showed, which both halves are held to: a branch that moved, or a catalog entry
  *  re-pinned, since must not install a tree nobody reviewed. A catalog pick shows its reviewed pin
  *  (`request.sha`), unless the backend read the entry at that pin (`probe.catalogPin`: the browser-hosted
- *  app), whose commit a re-inspection re-reads. Electron's probe reads the branch tip, which a catalog
- *  install never checks out. */
+ *  app), whose commit a re-inspection re-reads. Electron's probe reads the pin's peeled commit, while the
+ *  pin itself may name a tag object. */
 export function reviewedCommit({ probe, request }: Pick<InstallPlan, 'probe' | 'request'>): string | undefined {
   return !request.catalogName || probe.catalogPin ? probe.sha : request.sha
 }
@@ -152,7 +205,8 @@ async function installAgentHalf(plan: InstallPlan, deps: InstallDeps, report: Re
     catalogName: request.catalogName,
     ref: plan.ref,
     inspectedSha: plan.withoutReviewedCommit ? undefined : reviewedCommit(plan),
-    profile: plan.profile
+    profile: plan.profile,
+    capabilityConsent: plan.capabilityConsent
   })
 
   if (!result.ok) {
@@ -305,7 +359,7 @@ function agentStopsInstall(
   report: Report
 ): InstallOutcome | null {
   if (result.timedOut) {
-    void loadAgentPlugins(deps.requestGateway, plan.profile)
+    void refreshInventory(plan, deps)
 
     return { status: 'uncertain' }
   }
@@ -337,7 +391,8 @@ function failedOutcome(plan: InstallPlan, deps: InstallDeps, report: Report, age
 
 /** Install every half `installComponents` picks, then refresh the inventory. A client timeout on the agent
  *  half is `uncertain`: the backend may still be installing, so nothing else starts. */
-export async function runPluginInstall(plan: InstallPlan, deps: InstallDeps): Promise<InstallOutcome> {
+export async function runPluginInstall(plan: InstallPlan, unguarded: InstallDeps): Promise<InstallOutcome> {
+  const deps = onMachineOnly(unguarded)
   const components = installComponents(plan.request, plan.probe)
 
   if (!components.agent && !components.desktop) {
@@ -356,7 +411,7 @@ export async function runPluginInstall(plan: InstallPlan, deps: InstallDeps): Pr
     await installDesktopHalf(plan, components, deps, report, agentResult)
   }
 
-  await loadAgentPlugins(deps.requestGateway, plan.profile)
+  await refreshInventory(plan, deps)
 
   for (const message of report.successes) {
     notify({ kind: 'success', message })

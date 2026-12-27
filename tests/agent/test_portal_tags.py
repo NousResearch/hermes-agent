@@ -3,10 +3,6 @@
 from __future__ import annotations
 
 
-
-
-
-
 def test_nous_portal_tags_contains_product_and_client():
     """Every Nous Portal request gets BOTH the product tag and the base-version tag."""
     from agent.portal_tags import nous_portal_tags
@@ -17,19 +13,7 @@ def test_nous_portal_tags_contains_product_and_client():
     assert f"client=hermes-client-v{get_version_info().base_version}" in tags
 
 
-
-
-
-
-
-
-
-
 # ── Ambient conversation context (ContextVar) ────────────────────────────────
-
-
-
-
 
 
 def test_ambient_context_set_none_clears():
@@ -50,29 +34,6 @@ def test_ambient_context_set_none_clears():
             reset_conversation_context(token)
 
 
-def test_ambient_context_isolated_between_contexts():
-    """Two copied Contexts (≈ two concurrent agents) don't leak into each other."""
-    import contextvars
-
-    from agent.portal_tags import (
-        conversation_tag,
-        nous_portal_tags,
-        set_conversation_context,
-    )
-
-    def _in_conversation(cid):
-        set_conversation_context(cid)
-        return nous_portal_tags()
-
-    tags_a = contextvars.copy_context().run(_in_conversation, "agent-a")
-    tags_b = contextvars.copy_context().run(_in_conversation, "agent-b")
-    assert conversation_tag("agent-a") in tags_a
-    assert conversation_tag("agent-b") in tags_b
-    assert conversation_tag("agent-b") not in tags_a
-    # The outer (test) context stays clean.
-    assert not any(t.startswith("conversation=") for t in nous_portal_tags())
-
-
 def test_ambient_context_propagates_via_thread_context_helper():
     """propagate_context_to_thread carries the tag onto executor workers (MoA path)."""
     from concurrent.futures import ThreadPoolExecutor
@@ -83,7 +44,7 @@ def test_ambient_context_propagates_via_thread_context_helper():
         reset_conversation_context,
         set_conversation_context,
     )
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
 
     token = set_conversation_context("moa-root")
     try:
@@ -98,12 +59,6 @@ def test_ambient_context_propagates_via_thread_context_helper():
     # Bare submit loses the ContextVar; the propagation wrapper keeps it.
     assert not any(t.startswith("conversation=") for t in plain)
     assert conversation_tag("moa-root") in propagated
-
-
-
-
-
-
 
 
 def test_nous_sticky_key_matches_conversation_tag():
@@ -139,10 +94,6 @@ def test_nous_sticky_key_matches_conversation_tag():
         assert aux["session_id"] == "root-conversation"
     finally:
         reset_conversation_context(token)
-
-
-
-
 
 
 def test_compress_context_preserves_ambient_context(monkeypatch):

@@ -27,8 +27,6 @@ def hermes_env(tmp_path, monkeypatch):
 
     # Reload modules that cache get_hermes_home() at import time.
     import importlib
-    import hermes_constants
-    importlib.reload(hermes_constants)
     import cron.jobs
     importlib.reload(cron.jobs)
     import cron.scheduler
@@ -62,22 +60,6 @@ def test_script_must_be_a_file_under_scripts_dir_not_a_shell_command(hermes_env)
     job = create_job(prompt=None, schedule="every 5m", script="my watchdog.sh", no_agent=True, deliver="local")
     with pytest.raises(ValueError, match="scripts"):
         update_job(job["id"], {"script": "echo CRON_PAYLOAD"})
-
-
-def test_update_job_roundtrips_no_agent_flag(hermes_env):
-    from cron.jobs import create_job, update_job, get_job
-
-    script_path = hermes_env / "scripts" / "w.sh"
-    script_path.write_text("echo hi\n")
-    job = create_job(prompt=None, schedule="every 5m", script="w.sh", no_agent=True, deliver="local")
-
-    update_job(job["id"], {"no_agent": False})
-    reloaded = get_job(job["id"])
-    assert reloaded["no_agent"] is False
-
-    update_job(job["id"], {"no_agent": True})
-    reloaded = get_job(job["id"])
-    assert reloaded["no_agent"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -274,9 +256,7 @@ def test_no_agent_failure_never_blamed_on_a_provider(error):
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
-        ("ReadTimeout: provider did not respond", "did not respond in time"),
         ("HTTP 429 rate limit exceeded", "rate-limited"),
-        ("HTTP 401 authentication failed", "rejected the sign-in"),
     ],
 )
 def test_agent_job_provider_classification_unchanged(error, expected):

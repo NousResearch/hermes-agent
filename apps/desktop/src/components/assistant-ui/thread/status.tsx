@@ -3,16 +3,25 @@ import { useStore } from '@nanostores/react'
 import { type FC, type ReactNode, useEffect, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
-import { activitySignature, toolNarratesWait, TURN_QUIET_S } from '@/components/assistant-ui/thread/turn-activity'
+import {
+  activitySignature,
+  lastPartIsSettledTool,
+  resolveWaitStatus,
+  toolNarratesWait,
+  TURN_QUIET_S,
+  type WaitPhaseKind
+} from '@/components/assistant-ui/thread/turn-activity'
 import { toolPresentVerb } from '@/components/assistant-ui/tool/run-summary'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
 import { Codicon } from '@/components/ui/codicon'
-import { Loader } from '@/components/ui/loader'
+import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
+import { Skeleton } from '@/components/ui/skeleton'
 import { StatusPulse } from '@/components/ui/status-pulse'
 import { getLocalModelsStatus } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { displayModelName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
 import { sessionBackgroundResume } from '@/store/background-delegation'
 import { sessionCompacting } from '@/store/compaction'
@@ -21,6 +30,7 @@ import { sessionAwaitingInput } from '@/store/prompts'
 import { parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $currentModel, $currentProvider } from '@/store/session'
+import { usePortalShell } from '@/store/shell-variant'
 import { type DraftingTool, sessionDraftingTool } from '@/store/tool-drafting'
 import type { LocalModelLoadProgress } from '@/types/hermes'
 
@@ -53,8 +63,28 @@ const StatusRow: FC<{ children: ReactNode; label: string } & React.ComponentProp
 const COMPACTION_LABEL = 'Summarizing thread'
 
 const HintText: FC<{ children: ReactNode }> = ({ children }) => (
-  <span className={cn(SCAFFOLD_LABEL_CLASS, 'shimmer min-w-0 flex-1 truncate')}>{children}</span>
+  <span className={cn(SCAFFOLD_LABEL_CLASS, 'aui-wait-label min-w-0 truncate')}>{children}</span>
 )
+
+const WaitGlyph: FC<{ portal: boolean; prolonged: boolean }> = ({ portal, prolonged }) =>
+  portal ? (
+    <span aria-hidden="true" className="aui-wait-glyph-cell" data-slot="aui_wait-glyph">
+      <PortalStatusGlyph className="aui-wait-glyph" state={prolonged ? 'delegating' : 'working'} />
+    </span>
+  ) : (
+    <StatusPulse
+      aria-hidden="true"
+      className="dither inline-block size-3 rounded-[2px] text-midground/80"
+      kind="opacity"
+    />
+  )
+
+function useSessionModelName(): string {
+  const view = useSessionView()
+  const model = useStore(view.$model)
+
+  return useMemo(() => (model.trim() ? displayModelName(model) : ''), [model])
+}
 
 // Provider slug of the managed local server (inventory.py's _local_runtime_row).
 const LOCAL_PROVIDER_SLUG = 'llamacpp'
@@ -140,7 +170,7 @@ const WaitHint: FC<{ hint: string }> = ({ hint }) => {
 
 const ProgressHint: FC<{ label: string; percent: null | number }> = ({ label, percent }) => (
   <span className="flex min-w-0 flex-1 items-center gap-2">
-    <span className={cn(SCAFFOLD_LABEL_CLASS, 'shimmer min-w-0 shrink truncate')}>{label}</span>
+    <span className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 shrink truncate')}>{label}</span>
     {percent !== null && (
       <>
         <span className="h-1 w-24 shrink-0 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
@@ -225,49 +255,98 @@ function useStatusHint(compacting: boolean, drafting: DraftingTool | null, provi
   return revealed && name ? toolPresentVerb(name) : ''
 }
 
-export const CenteredThreadSpinner: FC = () => {
+// A prompt and its answer, twice: the shape of the tail about to land.
+const PLACEHOLDER_TURNS = [
+  ['w-11/12', 'w-4/5', 'w-2/5'],
+  ['w-full', 'w-10/12', 'w-11/12', 'w-1/2']
+]
+
+/**
+ * The routed chat's transcript is on its way. It stands where the newest messages will: same column, resting on the
+ * composer. Painted from the first frame of a switch, so the pane goes old chat → placeholder → chat and never blank.
+ */
+export const TranscriptPlaceholder: FC<{ clampToComposer: boolean }> = ({ clampToComposer }) => {
   const { t } = useI18n()
 
   return (
     <div
       aria-label={t.assistant.thread.loadingSession}
-      className="pointer-events-none absolute inset-0 z-1 grid place-items-center"
+      className="pointer-events-none absolute inset-x-0 top-0 z-1 flex flex-col justify-end overflow-hidden"
+      data-slot="transcript-placeholder"
       role="status"
+      style={{
+        height: clampToComposer ? 'var(--thread-viewport-height)' : '100%',
+        paddingBottom: clampToComposer ? 'var(--thread-last-message-clearance)' : '2rem'
+      }}
     >
-      <Loader
+      <div
         aria-hidden="true"
-        className="size-12 text-midground/70"
-        pathSteps={220}
-        role="presentation"
-        strokeScale={0.72}
-        type="rose-curve"
-      />
+        className="mx-auto flex w-full max-w-(--composer-width) flex-col gap-3 px-6"
+        data-slot="transcript-placeholder-column"
+      >
+        {PLACEHOLDER_TURNS.map((lines, turn) => (
+          <div className="flex flex-col gap-3 pt-4" key={turn}>
+            <Skeleton className="mb-3 h-8 w-2/5 self-end opacity-60" />
+            {lines.map((width, line) => (
+              <Skeleton className={cn('h-3 opacity-60', width)} key={line} />
+            ))}
+          </div>
+        ))}
+      </div>
     </div>
   )
 }
 
-export const ResponseLoadingIndicator: FC = () => {
+export const ResponseLoadingIndicator: FC<{ thinking?: boolean }> = ({ thinking = false }) => {
   const { t } = useI18n()
+  const portal = usePortalShell()
+  const modelName = useSessionModelName()
   const { compacting, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
   const elapsed = useElapsedSeconds(true, undefined, turnStartedAt)
+  // Track when hidden reasoning started separately from turnStartedAt so a long
+  // pre-first-token wait does not immediately label fresh reasoning "Still thinking".
+  const [thinkingState, setThinkingState] = useState<{ active: boolean; since: number | undefined }>(() => ({
+    active: thinking,
+    since: thinking ? Date.now() : undefined
+  }))
+
+  if (thinkingState.active !== thinking) {
+    setThinkingState({ active: thinking, since: thinking ? Date.now() : undefined })
+  }
+
+  const thinkingElapsed = useElapsedSeconds(thinking, undefined, thinkingState.since)
   const hint = useStatusHint(compacting, drafting, providerWait)
   // Renderer-synthesized load bar: covers loads the backend's wait loop
   // can't narrate (gateway still initializing, or an auxiliary call — not
   // the main request — triggered the autoload). A real wait frame wins.
   const localLoad = useLocalModelLoad(!hint)
+  const waitStatus = resolveWaitStatus({
+    copy: t.assistant.thread,
+    elapsed: thinking ? thinkingElapsed : elapsed,
+    kind: thinking ? 'hidden-thinking' : 'ttft',
+    modelName
+  })
 
   return (
-    <StatusRow data-slot="aui_response-loading" label={hint || t.assistant.thread.loadingResponse}>
-      <StatusPulse
-        aria-hidden="true"
-        className="dither inline-block size-3 rounded-[2px] text-midground/80"
-        kind="opacity"
-      />
+    <StatusRow
+      data-prolonged={waitStatus.prolonged ? 'true' : undefined}
+      data-slot="aui_response-loading"
+      label={hint || waitStatus.label}
+    >
+      <WaitGlyph portal={portal} prolonged={!hint && !localLoad && waitStatus.prolonged} />
       {hint ? (
         <WaitHint hint={hint} />
       ) : localLoad ? (
         <ProgressHint label={t.assistant.thread.loadingLocalModel(localLoad.model)} percent={localLoad.percent} />
-      ) : null}
+      ) : (
+        <span
+          className={cn(SCAFFOLD_LABEL_CLASS, 'aui-wait-label min-w-0 truncate')}
+          data-slot="aui_wait-label"
+          key={waitStatus.label}
+        >
+          {waitStatus.label}
+        </span>
+      )}
       <ActivityTimerText aria-hidden={true} seconds={elapsed} />
     </StatusRow>
   )
@@ -320,30 +399,44 @@ interface TurnActivityRowProps {
   elapsed: number
   hint: string
   localLoad: ReturnType<typeof useLocalModelLoad>
+  modelName: string
+  waitKind: WaitPhaseKind
 }
 
-const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint, localLoad }) => {
+const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint, localLoad, modelName, waitKind }) => {
   const { t } = useI18n()
+  const portal = usePortalShell()
+  const waitStatus = resolveWaitStatus({
+    copy: t.assistant.thread,
+    elapsed,
+    kind: waitKind,
+    modelName
+  })
 
   return (
     <StatusRow
       className={cn(!active && 'sr-only')}
+      data-prolonged={active && !hint && !localLoad && waitStatus.prolonged ? 'true' : undefined}
       data-slot="aui_turn-activity"
       data-state={active ? 'active' : 'idle'}
-      label={active ? hint || 'Hermes is working' : ''}
+      label={active ? hint || waitStatus.label : ''}
     >
       {active && (
         <>
-          <StatusPulse
-            aria-hidden="true"
-            className="dither inline-block size-3 rounded-[2px] text-midground/80"
-            kind="opacity"
-          />
+          <WaitGlyph portal={portal} prolonged={!hint && !localLoad && waitStatus.prolonged} />
           {hint ? (
             <WaitHint hint={hint} />
           ) : localLoad ? (
             <ProgressHint label={t.assistant.thread.loadingLocalModel(localLoad.model)} percent={localLoad.percent} />
-          ) : null}
+          ) : (
+            <span
+              className={cn(SCAFFOLD_LABEL_CLASS, 'aui-wait-label min-w-0 truncate')}
+              data-slot="aui_wait-label"
+              key={waitStatus.label}
+            >
+              {waitStatus.label}
+            </span>
+          )}
           <ActivityTimerText aria-hidden={true} seconds={elapsed} />
         </>
       )}
@@ -369,8 +462,9 @@ const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint, loca
 export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = false }) => {
   // Same rule the reasoning disclosure renders by (message-parts.tsx).
   const showReasoning = useStore($showReasoning)
+  const modelName = useSessionModelName()
   const activity = useAuiState(s => activitySignature(s.message.content, showReasoning))
-
+  const afterTool = useAuiState(s => lastPartIsSettledTool(s.message.content))
   // Timestamp of the last visible progress, held from the moment the quiet
   // spell qualifies. Holding the timestamp (not a boolean) is what lets the
   // timer read "quiet for 12s" rather than the age of this component, which is
@@ -444,12 +538,21 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   // A reply that has only thought so far, with the thinking not drawn, has
   // still put nothing on screen: it keeps the pre-first-token row.
   if (thinking && !showReasoning) {
-    return <ResponseLoadingIndicator />
+    return <ResponseLoadingIndicator thinking />
   }
 
   if (!active && !everActive) {
     return null
   }
 
-  return <TurnActivityRow active={active} elapsed={elapsed} hint={hint} localLoad={localLoad} />
+  return (
+    <TurnActivityRow
+      active={active}
+      elapsed={elapsed}
+      hint={hint}
+      localLoad={localLoad}
+      modelName={modelName}
+      waitKind={afterTool ? 'after-tool' : 'gap'}
+    />
+  )
 }

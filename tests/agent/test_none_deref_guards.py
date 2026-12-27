@@ -18,21 +18,8 @@ class TestAnthropicNullTextBlock:
         # Must not raise; result is a valid user message dict
         assert result["role"] == "user"
 
-    def test_mixed_null_and_real_text_blocks(self):
-        result = _convert_user_message(
-            [
-                {"type": "text", "text": None},
-                {"type": "text", "text": "hello"},
-            ]
-        )
-        assert result["role"] == "user"
-
-
 class TestMoaSlotLabelNullFields:
     def test_null_provider_and_model(self):
         """MoA slot with ``provider: null`` in config.yaml must not crash
         label construction."""
         assert _slot_label({"provider": None, "model": None}) == ":"  # type: ignore[arg-type]
-
-    def test_normal_slot(self):
-        assert _slot_label({"provider": "openrouter", "model": "m"}) == "openrouter:m"

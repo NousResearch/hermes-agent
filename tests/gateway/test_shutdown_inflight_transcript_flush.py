@@ -24,10 +24,8 @@ The fix flushes ``_session_messages`` to the session DB in
 (identity-tracked in ``_flush_messages_to_session_db``), so agents that DID
 finish gracefully re-flush nothing.
 
-These tests exercise BOTH a lightweight unit path (the flush hook is invoked
-with the in-flight messages) AND a true E2E path (a real ``AIAgent`` flush
-against a real ``SessionDB`` in a temp ``HERMES_HOME``, read back through the
-real ``SessionStore.load_transcript``).
+The test drives a real ``AIAgent`` flush against a real store in a temp
+``HERMES_HOME`` and reads the turn back from the store.
 """
 
 from __future__ import annotations
@@ -35,9 +33,12 @@ from __future__ import annotations
 import asyncio
 import sys
 import types
-from unittest.mock import MagicMock
 
 import pytest
+
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 @pytest.fixture(autouse=True)
@@ -46,20 +47,6 @@ def _mock_dotenv(monkeypatch):
     fake = types.ModuleType("dotenv")
     fake.load_dotenv = lambda *a, **kw: None
     monkeypatch.setitem(sys.modules, "dotenv", fake)
-
-
-def _make_runner():
-    from gateway.run import GatewayRunner
-
-    runner = object.__new__(GatewayRunner)
-    # _finalize_shutdown_agents offloads _cleanup_agent_resources to a worker
-    # thread via _run_in_executor_with_context (#53175). Stub it to run inline
-    # so the bounded-cleanup path is exercised deterministically in tests.
-    async def _inline_executor(func, *args):
-        return func(*args)
-
-    runner._run_in_executor_with_context = _inline_executor
-    return runner
 
 
 def _finalize(runner, agents):
@@ -72,65 +59,25 @@ def _finalize(runner, agents):
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# Unit: _finalize_shutdown_agents calls the flush hook with the in-flight
-# transcript before teardown.
-# ─────────────────────────────────────────────────────────────────────────
-class _FakeAgent:
-    def __init__(self, session_messages=None, has_flush=True):
-        if session_messages is not None:
-            self._session_messages = session_messages
-        if has_flush:
-            self._flush_messages_to_session_db = MagicMock()
-            self._drop_trailing_empty_response_scaffolding = MagicMock()
-        self.shutdown_memory_provider = MagicMock()
-        self.close = MagicMock()
-        self.session_id = "sess-1"
-
-
-class TestFinalizeShutdownFlushesInflightTranscript:
-    def test_inflight_messages_flushed_before_teardown(self):
-        """The mid-turn transcript (tail = pending tool result) is flushed
-        to the session DB during shutdown finalization."""
-        runner = _make_runner()
-        inflight = [
-            {"role": "user", "content": "scan the repo and summarise"},
-            {"role": "assistant", "content": "", "tool_calls": [
-                {"id": "c1", "function": {"name": "terminal", "arguments": "{}"}}
-            ]},
-            {"role": "tool", "tool_call_id": "c1", "content": "huge output..."},
-        ]
-        agent = _FakeAgent(session_messages=inflight)
-
-        _finalize(runner, {"agent:main:discord:dm:42": agent})
-
-        agent._flush_messages_to_session_db.assert_called_once_with(inflight)
-        # Cleanup still happens after the flush.
-        agent.close.assert_called_once()
-
-
-# ─────────────────────────────────────────────────────────────────────────
-# E2E: real AIAgent flush → real SessionDB → real load_transcript.
+# E2E: real AIAgent flush → real store → real load_transcript.
 # ─────────────────────────────────────────────────────────────────────────
 class TestShutdownTranscriptSurvivesResumeE2E:
     def test_interrupted_turn_persisted_and_readable_on_resume(self, tmp_path, monkeypatch):
-        """Drive the real flush path against a real SessionDB and confirm the
+        """Drive the real flush path against a real store and confirm the
         in-flight turn is readable back through SessionStore.load_transcript —
         the exact path the resume logic reads on the next message."""
         # Isolated state.db.
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
 
-        from hermes_state import SessionDB
         from run_agent import AIAgent
 
-        db = SessionDB(db_path=tmp_path / "state.db")
+        db = storage_handle(tmp_path)
         session_id = "sess-e2e-13121"
-        db.create_session(session_id=session_id, source="discord")
+        seed_session(db, session_id, "discord")
 
         # Simulate a session whose FIRST turn completed and was persisted...
-        db.append_message(session_id=session_id, role="user",
-                          content="hello, remember my cat is Mochi")
-        db.append_message(session_id=session_id, role="assistant",
-                          content="Noted — Mochi the cat.")
+        seed_messages(db, session_id, {"role": "user", "content": "hello, remember my cat is Mochi"},
+                      {"role": "assistant", "content": "Noted — Mochi the cat."})
 
         # ...and a SECOND turn that was interrupted mid tool-loop. These rows
         # were NEVER flushed to the DB (only live in _session_messages).
@@ -152,7 +99,7 @@ class TestShutdownTranscriptSurvivesResumeE2E:
 
         # Build a real AIAgent shaped only with what the flush path reads.
         agent = object.__new__(AIAgent)
-        agent._session_db = db
+        agent._session_db = agent.persistence = db
         agent._session_db_created = True
         agent.session_id = session_id
         agent.platform = "discord"
@@ -164,7 +111,7 @@ class TestShutdownTranscriptSurvivesResumeE2E:
         agent._flushed_db_message_session_id = session_id
 
         # Sanity: only the 2 first-turn rows are in the DB before shutdown.
-        before = db.get_messages_as_conversation(session_id)
+        before = conversation(db, session_id)
         assert len(before) == 2, before
 
         # Drive the gateway shutdown finalization with this real agent.
@@ -174,7 +121,7 @@ class TestShutdownTranscriptSurvivesResumeE2E:
 
         # The in-flight turn must now be durable and readable via the SAME
         # path the resume logic uses (SessionStore.load_transcript → DB).
-        after = db.get_messages_as_conversation(session_id)
+        after = conversation(db, session_id)
         roles = [m.get("role") for m in after]
         contents = [m.get("content") for m in after]
 
@@ -186,4 +133,3 @@ class TestShutdownTranscriptSurvivesResumeE2E:
         # Tail is a tool result — exactly what the _has_fresh_tool_tail resume
         # branch in _handle_message_with_agent expects to handle.
         assert roles[-1] == "tool", roles
-

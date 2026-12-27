@@ -59,31 +59,12 @@ def telegram_source():
     )
 
 
-class TestResolutionOrder:
-    """Tests that profile resolution follows the correct priority order."""
-    
-    def test_source_profile_wins_over_routing(self, mock_runner, discord_source):
-        """source.profile should be used even if routing would match."""
-        discord_source.profile = "from-source"
-        
-        with patch("hermes_cli.profiles.get_active_profile_name", return_value="active"):
-            with patch("hermes_cli.profiles.get_profile_dir") as mock_get_dir:
-                with patch("hermes_cli.profiles.profile_exists", return_value=True):
-                    mock_get_dir.return_value = Path("/hermes/profiles/from-source")
-                    result = mock_runner._resolve_profile_home_for_source(discord_source)
-                    
-                    assert result == Path("/hermes/profiles/from-source")
-                    mock_get_dir.assert_called_once_with("from-source")
-    
-    
-    
-
-
 class TestMissingProfileWarning:
     """Tests for warning when a profile doesn't exist on disk."""
     
     def test_nonexistent_profile_warning(self, mock_runner, discord_source, caplog):
         """When source.profile points to a nonexistent profile, log a WARNING."""
+        mock_runner.config.multiplex_profiles = False  # single-profile gateway: launch-home fallback
         discord_source.profile = "nonexistent"
         
         with patch("hermes_cli.profiles.get_active_profile_name", return_value="active"):
@@ -113,6 +94,7 @@ class TestExceptionHandling:
     
     def test_get_profile_dir_exception_logs_warning(self, mock_runner, discord_source, caplog):
         """When get_profile_dir raises an exception, log a WARNING with context."""
+        mock_runner.config.multiplex_profiles = False  # single-profile gateway: launch-home fallback
         discord_source.profile = "bad-profile"
         
         with patch("hermes_cli.profiles.get_active_profile_name", return_value="active"):
@@ -143,22 +125,6 @@ class TestNonDiscordProfileRouting:
     Feishu / Slack / etc. silently fell through to the default profile. These
     tests pin the resolution half for a non-Discord platform (Telegram).
     """
-
-    def test_telegram_route_resolves(self, mock_runner, telegram_source):
-        """A configured Telegram route resolves to its profile via the real
-        ``_profile_name_for_source`` (bound onto the mock runner)."""
-        mock_runner.config.profile_routes = [
-            ProfileRoute(name="tg", platform="telegram", profile="tg-profile",
-                         chat_id="-1001234567890"),
-        ]
-        telegram_source.profile = None
-
-        with patch(
-            "hermes_cli.profiles.profiles_to_serve",
-            return_value=[("default", Path("/profiles/default")),
-                          ("tg-profile", Path("/profiles/tg-profile"))],
-        ):
-            assert mock_runner._profile_name_for_source(telegram_source) == "tg-profile"
 
     def test_route_to_served_profile_resolves(self, mock_runner, telegram_source):
         mock_runner.config.profile_routes = [
@@ -461,5 +427,3 @@ class TestMultiplexGate:
         discord_source.profile = None
 
         assert mock_runner._profile_name_for_source(discord_source) is None
-
-

@@ -47,6 +47,10 @@ optional_env:
     description: "Webhook listener path (default /bluebubbles-webhook)"
     prompt: "Webhook path"
     password: false
+  - name: BLUEBUBBLES_WEBHOOK_URL
+    description: "Callback URL BlueBubbles should call, e.g. https via a TLS proxy or tunnel (default built from host/port/path)"
+    prompt: "Webhook callback URL"
+    password: false
   - name: BLUEBUBBLES_SEND_READ_RECEIPTS
     description: "Auto-mark inbound messages read (default true; needs the Private API helper)"
     prompt: "Send read receipts? (true/false)"

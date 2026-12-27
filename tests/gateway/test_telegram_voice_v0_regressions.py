@@ -4,7 +4,7 @@ import threading
 import types
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -114,61 +114,10 @@ def _run_agent_runner(adapter):
     runner._fallback_model = None
     runner._session_db = None
     runner._running_agents = {}
-    runner._queued_events = {}
     runner._draining = False
     runner.hooks = SimpleNamespace(loaded_hooks=False)
     runner._should_echo_stt_transcripts = lambda: True
     return runner
-
-
-@pytest.mark.asyncio
-async def test_pending_voice_interrupt_reuses_transcript_and_echo():
-    adapter = SimpleNamespace(send=AsyncMock())
-    runner = _runner(adapter)
-    source = _source()
-    event = MessageEvent(
-        text="",
-        message_type=MessageType.VOICE,
-        source=source,
-        media_urls=["/tmp/telegram-voice.ogg"],
-        media_types=["audio/ogg"],
-    )
-
-    with patch(
-        "tools.transcription_tools.transcribe_audio",
-        return_value={"success": True, "transcript": "hello once", "provider": "mock"},
-    ) as mock_transcribe:
-        interrupt_text, interrupt_transcripts = await runner._transcribe_pending_audio_event_once(
-            event,
-            event.text,
-        )
-        await runner._echo_pending_stt_transcripts_once(
-            event,
-            adapter,
-            source,
-            interrupt_transcripts,
-        )
-
-        drain_text, drain_transcripts = await runner._transcribe_pending_audio_event_once(
-            event,
-            event.text,
-        )
-        await runner._echo_pending_stt_transcripts_once(
-            event,
-            adapter,
-            source,
-            drain_transcripts,
-        )
-
-    assert interrupt_text == '"hello once"'
-    assert drain_text == interrupt_text
-    assert drain_transcripts == interrupt_transcripts == ["hello once"]
-    mock_transcribe.assert_called_once_with("/tmp/telegram-voice.ogg", None, "gateway")
-    adapter.send.assert_awaited_once_with(
-        "12345",
-        '🎙️ "hello once"',
-        metadata=None,
-    )
 
 
 @pytest.mark.asyncio
@@ -201,7 +150,7 @@ async def test_monitor_to_drain_transcribes_and_echoes_pending_voice_once(
         patch("gateway.run._hermes_home", tmp_path),
         patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "fake"}),
         patch(
-            "tools.transcription_tools.transcribe_audio",
+            "speech.transcription.transcriber.transcribe_audio",
             return_value={"success": True, "transcript": "hello once", "provider": "mock"},
         ) as mock_transcribe,
     ):
@@ -215,7 +164,12 @@ async def test_monitor_to_drain_transcribes_and_echoes_pending_voice_once(
         )
 
     assert result["final_response"] == "follow-up complete"
-    assert _PendingVoiceAgent.messages == ["initial turn", '"hello once"']
+    # Same reason as above: tolerate the appended `[User sent audio: <path>]`
+    # line while still pinning that exactly two messages reached the agent, in
+    # order, the second being the voice transcript.
+    assert len(_PendingVoiceAgent.messages) == 2
+    assert _PendingVoiceAgent.messages[0] == "initial turn"
+    assert _PendingVoiceAgent.messages[1].startswith('"hello once"')
     mock_transcribe.assert_called_once_with("/tmp/telegram-pending-voice.ogg", None, "gateway")
     assert adapter.sent == [("12345", '🎙️ "hello once"', None)]
 

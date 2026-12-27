@@ -115,6 +115,56 @@ class TestModelSwitchHeader:
         a._capture_nous_model_switch(None)   # fail-open
 
 
+# ── Free-message countdown ────────────────────────────────────────────────────────────────────────
+
+class TestFreeMessagesCountdown:
+    @pytest.fixture(autouse=True)
+    def _fresh(self, monkeypatch):
+        monkeypatch.setattr(anon_auth, "_countdown_shown", {})
+
+    @staticmethod
+    def _agent(session_id="s1", provider="nous"):
+        from agent.rate_limit_credits import RateLimitCreditsMixin
+        a = RateLimitCreditsMixin()
+        a.provider, a.session_id, a.model, a.events = provider, session_id, "nous/welcome", []
+        a._emit_notice = lambda n: a.events.append(("show", n.text, n.level))
+        a._emit_notice_clear = lambda key, scope=None: a.events.append(("clear", key, scope))
+        return a
+
+    @staticmethod
+    def _reply(agent, remaining=None):
+        headers = {"x-request-id": "r"} if remaining is None else {"x-nous-free-messages-remaining": str(remaining)}
+        agent._capture_nous_model_switch(SimpleNamespace(headers=headers))
+
+    def test_silent_above_ten_then_one_notice_counts_down_in_place(self):
+        a = self._agent()
+        for left in (40, 10, 10, 3, 1, 0):   # a tool follow-up repeats its count: no churn
+            self._reply(a, left)
+        assert [e[1][:20] for e in a.events] == [
+            "10 free messages lef", "3 free messages left", "1 free message left ", "That was your last f"]
+        assert {e[0] for e in a.events} == {"show"} and {e[2] for e in a.events} == {"info"}
+        assert not any(w in e[1].lower() for e in a.events for w in ("guest", "anonymous", "claim"))
+
+    def test_a_rebuilt_agent_clears_it_once_signed_in_and_a_fallback_never_does(self):
+        self._reply(self._agent(), 2)
+        fallback = self._agent(provider="openrouter")
+        self._reply(fallback)
+        rebuilt = self._agent()   # signing in replaces the session's agent
+        self._reply(rebuilt)
+        self._reply(rebuilt)
+        assert fallback.events == []
+        assert rebuilt.events == [("clear", anon_auth.FREE_MESSAGES_NOTICE_KEY, "session")]
+        switched = self._agent(session_id="s3")   # an explicit /model off Nous clears it
+        self._reply(switched, 5)
+        switched.provider, switched.events = "openrouter", []
+        switched._reconcile_credits_after_switch()
+        assert switched.events == [("clear", anon_auth.FREE_MESSAGES_NOTICE_KEY, "session")]
+        other = self._agent(session_id="s2")   # never showed it; malformed counts are ignored
+        for remaining in (None, "x", "-1"):
+            self._reply(other, remaining)
+        assert other.events == []
+
+
 # ── Refusal copy ──────────────────────────────────────────────────────────────────────────────────
 
 class TestRefusalCopy:
@@ -135,6 +185,11 @@ class TestRefusalCopy:
         assert chat == f"{card} {anon_auth._SIGNIN_CHAT}"   # door=False drops exactly the tail
         terminal = anon_auth.welcome_refusal_copy(refusal, model="gpt-5", in_chat=False)
         assert "`hermes auth upgrade`" in terminal and "/login" not in terminal
+
+    def test_a_spent_trial_says_so_without_promising_a_wait(self):
+        chat = anon_auth.welcome_refusal_copy({"reason": "free_trial_used", "retry_after": 604800})
+        assert chat.startswith(anon_auth.FREE_TRIAL_USED_COPY) and chat.endswith(anon_auth._SIGNIN_CHAT)
+        assert "hermes model" in chat and "days" not in chat and "try again" not in chat.lower()
 
 
     @pytest.mark.parametrize("copy_fn, args", [

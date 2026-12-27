@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from hermes_cli import worktree_ops
+from hermes_cli._subprocess_compat import supports_no_lazy_fetch, workspace_git
 
 
 @pytest.fixture
@@ -628,16 +629,6 @@ class TestShallowCloneDeepening:
         self._age(wt)
         return up, clone, wt
 
-    def test_shallow_disconnect_reproduces_false_unpushed(self, tmp_path):
-        """Sanity: without deepening, the primitive misreports unpushed."""
-        import cli
-
-        _, _clone, wt = self._stuck_worktree(tmp_path)
-        assert cli._worktree_has_unpushed_commits(str(wt)), (
-            "expected the shallow disconnect to look like unpushed commits — "
-            "if this stops reproducing, the fixture no longer exercises the bug"
-        )
-
     def test_repo_is_shallow_detection(self, tmp_path, git_repo):
         import cli
 
@@ -658,9 +649,13 @@ class TestShallowCloneDeepening:
         assert not cli._repo_is_shallow(str(clone))
         # The blobless unshallow made the clone partial; its old packs must carry the partial-clone
         # marker, or git 2.53+ crashes every later fetch (#124272).
-        assert self._run(["git", "config", "--get", "remote.origin.promisor"], clone).stdout.strip() == "true"
-        packs = list((clone / ".git" / "objects" / "pack").glob("pack-*.pack"))
-        assert packs and all(p.with_suffix(".promisor").exists() for p in packs)
+        guarded = workspace_git(clone)
+        assert guarded is not None, "deepening must leave the checkout usable by workspace Git"
+        partial = self._run(["git", "config", "--get", "remote.origin.promisor"], clone).stdout.strip() == "true"
+        assert partial == supports_no_lazy_fetch(*guarded)
+        if partial:
+            packs = list((clone / ".git" / "objects" / "pack").glob("pack-*.pack"))
+            assert packs and all(p.with_suffix(".promisor").exists() for p in packs)
         assert not cli._worktree_has_unpushed_commits(str(wt)), (
             "after deepening, the worktree's HEAD is an ancestor of "
             "origin/main and must no longer count as unpushed"

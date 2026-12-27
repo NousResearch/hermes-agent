@@ -1,0 +1,23 @@
+name: blitzgraph
+title: BlitzGraph
+repo: https://github.com/Blitzapps/agent-plugins
+sha: "7ca00c9801099422c5c242cbaff2214438c0a8a6"
+subdir: plugins/blitzgraph
+version: "1.0.1"
+description: >-
+  Build and host apps from Hermes. Query linked records, edit screens, set permissions and run workflows in a BlitzGraph Space.
+  This portable plugin includes a skill and a remote MCP connection. Sign in with OAuth using hermes mcp login blitzgraph.
+  The server at https://blitzgraph.com/mcp receives tool arguments and can change data within your grant.
+  The plugin requests confirmation for tool calls. The remote tool list can change independently of the pinned package.
+maintainer: Blitz
+tier: community
+category: tools
+docs_url: https://github.com/Blitzapps/agent-plugins/tree/7ca00c9801099422c5c242cbaff2214438c0a8a6/plugins/blitzgraph
+requires_hermes: ">=1.0.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

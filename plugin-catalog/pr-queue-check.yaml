@@ -1,0 +1,19 @@
+name: pr-queue-check
+title: PR queue check
+repo: https://github.com/tonydzi/agent-plugins
+sha: 304d928c08b594b9e74643f68c859081b2076713
+subdir: plugins/pr-queue-check
+version: "0.1.0"
+description: "Before opening a pull request in a repository you do not maintain, measure whether a stranger's PR gets read there: contribution locks, open-PR queue, merge pattern, outsider merges and live matching issues, ending in one verdict. Instructions only, no scripts. Agent Plugins v1 package (plugin.json + skills/), no code. Disclosure — the skill tells the agent to run read-only GitHub CLI queries (gh api, gh pr list, gh search) against the repository being checked; no network calls of its own, no credentials read, no telemetry, no background processes, nothing is written or posted."
+maintainer: tonydzi
+tier: community
+category: tools
+docs_url: https://github.com/tonydzi/agent-plugins/tree/main/plugins/pr-queue-check
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

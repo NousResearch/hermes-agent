@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $connectionWires, recordConnectionWire } from '@/store/connection-wire'
+import type * as Gateway from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $sessions } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
@@ -67,6 +69,7 @@ beforeEach(() => {
   $sessions.set([])
   $sessionStates.set({})
   $connection.set(null)
+  $connectionWires.set({})
   $activeGatewayProfile.set('default')
   wire.request.mockReset()
   wire.request.mockImplementation(async (_connection, _profile, _method, params) => ({
@@ -80,6 +83,70 @@ afterEach(() => {
 })
 
 describe('submission intent destinations', () => {
+  it('refuses an older queued draft with too many images before staging or submitting it', async () => {
+    const { deps, requestGateway } = setup()
+    $connection.set({ connectionId: 'local', wsUrl: 'ws://localhost/ws?native_dial=1' } as never)
+
+    const attachments = Array.from({ length: 11 }, (_, index) => ({
+      id: String(index),
+      kind: 'image' as const,
+      label: 'photo.png',
+      path: '/cache/photo.png'
+    }))
+
+    const { result } = renderHook(() => useSubmitPrompt(deps))
+
+    await act(async () => {
+      expect(await result.current('queued images', { attachments, fromQueue: true })).toBe(false)
+    })
+    expect(deps.syncAttachmentsForSubmit).not.toHaveBeenCalled()
+    expect(requestGateway.mock.calls.some(call => call[0] === 'prompt.submit')).toBe(false)
+    expect(storedJournal()).toEqual({})
+  })
+
+  it('wakes a sleeping tile owner for attachment staging before prompt.submit', async () => {
+    const { $connectionsRegistry } = await import('@/store/connection-registry-state')
+    const gateway = await vi.importActual<typeof Gateway>('@/store/gateway')
+    const { deps } = setup()
+    const owner = { connectionId: 'owl', profile: 'research' }
+    const original = window.hermesDesktop
+    const { HermesGateway } = await import('@/hermes')
+    const getConnectionFor = vi.fn(async () => ({ port: 6161, profile: owner.profile, token: 'fixture' }))
+    window.hermesDesktop = { ...original, getConnectionFor, getGatewayWsUrlFor: async () => 'ws://localhost:6161/ws' } as never
+    let connected = false
+    vi.spyOn(HermesGateway.prototype, 'connect').mockImplementation(async () => { connected = true })
+    vi.spyOn(HermesGateway.prototype, 'connectionState', 'get').mockImplementation(() => connected ? 'open' : 'closed')
+    const request = vi.spyOn(HermesGateway.prototype, 'request').mockImplementation(async (method: string, params?: Record<string, unknown>) =>
+      (method === 'prompt.submit' ? { admission_id: params?.submission_id, status: 'started' } : { status: 'complete' }) as never
+    )
+    $sessions.set([{ id: 'stored-a', connection_id: owner.connectionId, profile: owner.profile }] as never)
+    $connectionsRegistry.set({
+      connections: [{ id: 'owl', kind: 'cloud', label: 'Owl', cloudAccountId: 'acct', cloudMachineId: 'm1' }],
+      primary: 'local', secureTokenStorage: true, version: 2
+    } as never)
+    wire.request.mockImplementation(gateway.requestGatewayForAgent)
+    const send = renderHook(() => useSubmitPrompt({
+      ...deps,
+      syncAttachmentsForSubmit: async (sessionId, attachments, options) => {
+        await options!.requestGateway!('file.attach', { session_id: sessionId })
+        return { sessionId, attachments }
+      }
+    }))
+    try {
+      await expect(gateway.requestGatewayForAgent('owl', 'research', 'session.usage')).rejects.toThrow(/asleep/)
+      expect(getConnectionFor).not.toHaveBeenCalled()
+      await act(async () => {
+        expect(await send.result.current('read', { attachments: [{ id: 'a', kind: 'file', label: 'a.txt', path: '/a.txt' }] })).toBe(true)
+      })
+      expect(getConnectionFor).toHaveBeenCalledWith({ ...owner, wake: true })
+      expect(request.mock.calls.map(([method]) => method)).toEqual(['file.attach', 'prompt.submit'])
+    } finally {
+      gateway.closeSecondaryGateways()
+      $connectionsRegistry.set(null)
+      window.hermesDesktop = original
+    }
+  })
+
   // N7 (ported from #135061): two panes in one window are enough. The owner replays a known
   // submission id as `terminal`, so a new message adopting the uncertain send's id would vanish.
   it('separate mounted composers submit identical text as distinct intents while an explicit retry retains its payload', async () => {
@@ -119,6 +186,108 @@ describe('submission intent destinations', () => {
       const staged = await pending
       expect(staged).toMatchObject({ path: '/owner/cache/images/exact.png', mime: 'image/png', attachedSessionId: 'runtime-a' })
       expect(api).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', path: '/api/chat/image-upload', connectionId: 'local', profile: 'alice', body: { data_url: 'data:image/png;base64,aGVsbG8=', filename: 'exact.png' } }))
+      expect(request).not.toHaveBeenCalled()
+    } finally { window.hermesDesktop = original }
+  })
+
+  it('does not pin an unnamed remote primary canonical image upload to the local registry route', async () => {
+    const { uploadComposerAttachment } = await import('.')
+    const original = window.hermesDesktop
+    const api = vi.fn(async () => ({ path: '/remote/cache/images/exact.png', mime_type: 'image/png' }))
+    window.hermesDesktop = { ...original, readFileDataUrl: async () => 'data:image/png;base64,aGVsbG8=', api } as never
+    $connection.set({ baseUrl: 'http://127.0.0.1:9999', mode: 'remote', wsUrl: 'ws://127.0.0.1:9999/api/ws' } as never)
+    recordConnectionWire({ mode: 'remote' }, 'canonical')
+    $activeGatewayProfile.set('default')
+    const request = vi.fn() as GatewayRequest
+
+    try {
+      const staged = await uploadComposerAttachment(
+        { id: 'img', kind: 'image', label: 'exact.png', path: '/client/exact.png' },
+        { remote: true, sessionId: 'runtime-remote', requestGateway: request }
+      )
+
+      expect(staged).toMatchObject({ path: '/remote/cache/images/exact.png', mime: 'image/png' })
+      expect(api).toHaveBeenCalledWith(expect.objectContaining({
+        method: 'POST',
+        path: '/api/chat/image-upload',
+        profile: 'default',
+        body: { data_url: 'data:image/png;base64,aGVsbG8=', filename: 'exact.png' }
+      }))
+      const call = (api.mock.calls[0] as unknown as [{ connectionId?: string }])[0]
+      expect(call.connectionId).toBeUndefined()
+      expect(request).not.toHaveBeenCalled()
+    } finally { window.hermesDesktop = original }
+  })
+
+  it('aborts an unnamed remote primary upload without posting if the primary switches during readFileDataUrl', async () => {
+    const { uploadComposerAttachment } = await import('.')
+    const original = window.hermesDesktop
+    let resolveRead!: (value: string) => void
+    const deferredRead = new Promise<string>(resolve => {
+      resolveRead = resolve
+    })
+    const api = vi.fn(async () => ({ path: '/other-remote/cache/images/exact.png', mime_type: 'image/png' }))
+    window.hermesDesktop = { ...original, readFileDataUrl: () => deferredRead, api } as never
+    $connection.set({ baseUrl: 'http://127.0.0.1:9999', mode: 'remote', wsUrl: 'ws://127.0.0.1:9999/api/ws' } as never)
+    recordConnectionWire({ mode: 'remote' }, 'canonical')
+    $activeGatewayProfile.set('default')
+    const request = vi.fn() as GatewayRequest
+
+    try {
+      const uploadPromise = uploadComposerAttachment(
+        { id: 'img', kind: 'image', label: 'exact.png', path: '/client/exact.png' },
+        { remote: true, sessionId: 'runtime-remote', requestGateway: request }
+      )
+      await Promise.resolve()
+
+      // Primary switches to a different remote host while bytes are still being read locally.
+      $connection.set({ baseUrl: 'http://127.0.0.1:8888', mode: 'remote', wsUrl: 'ws://127.0.0.1:8888/api/ws' } as never)
+      resolveRead('data:image/png;base64,aGVsbG8=')
+
+      await expect(uploadPromise).rejects.toThrow('Submission destination changed')
+      expect(api).not.toHaveBeenCalled()
+      expect(request).not.toHaveBeenCalled()
+    } finally { window.hermesDesktop = original }
+  })
+
+  it('aborts a second unnamed remote primary image upload when the primary switches while the first POST is pending', async () => {
+    const { uploadComposerAttachment } = await import('.')
+    const original = window.hermesDesktop
+    let resolveFirstPost!: (value: { path: string; mime_type: string }) => void
+    const firstPost = new Promise<{ path: string; mime_type: string }>(resolve => {
+      resolveFirstPost = resolve
+    })
+    const api = vi.fn(() => firstPost)
+    const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,aGVsbG8=')
+    window.hermesDesktop = { ...original, readFileDataUrl, api } as never
+    $connection.set({ baseUrl: 'http://127.0.0.1:9999', mode: 'remote', wsUrl: 'ws://127.0.0.1:9999/api/ws' } as never)
+    recordConnectionWire({ mode: 'remote' }, 'canonical')
+    $activeGatewayProfile.set('default')
+    const request = vi.fn() as GatewayRequest
+    // Same single captureSubmissionDestination call that submitPrompt uses before its sequential upload loop.
+    const destination = captureSubmissionDestination('runtime-remote', request)
+
+    try {
+      const firstUpload = uploadComposerAttachment(
+        { id: 'img-1', kind: 'image', label: 'first.png', path: '/client/first.png' },
+        { remote: true, sessionId: 'runtime-remote', requestGateway: destination.requestGateway }
+      )
+      await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(1))
+
+      // Primary switches from host A to host B while the first POST is in flight.
+      $connection.set({ baseUrl: 'http://127.0.0.1:8888', mode: 'remote', wsUrl: 'ws://127.0.0.1:8888/api/ws' } as never)
+      resolveFirstPost({ path: '/remote-a/cache/images/first.png', mime_type: 'image/png' })
+      await firstUpload
+
+      await expect(
+        uploadComposerAttachment(
+          { id: 'img-2', kind: 'image', label: 'second.png', path: '/client/second.png' },
+          { remote: true, sessionId: 'runtime-remote', requestGateway: destination.requestGateway }
+        )
+      ).rejects.toThrow('Submission destination changed')
+
+      expect(api).toHaveBeenCalledTimes(1)
+      expect(readFileDataUrl).toHaveBeenCalledTimes(1)
       expect(request).not.toHaveBeenCalled()
     } finally { window.hermesDesktop = original }
   })
@@ -225,7 +394,8 @@ describe('submission intent destinations', () => {
 
     expect(calls).toHaveLength(2)
     expect(calls[1][1]).toEqual(calls[0][1])
-    expect(deps.syncAttachmentsForSubmit).toHaveBeenCalledTimes(2)
+    // Text-only sends have nothing to upload, and the retained retry reuses its staged entry.
+    expect(deps.syncAttachmentsForSubmit).not.toHaveBeenCalled()
     await act(async () => {
       expect(await result.current('retry me')).toBe(true)
     })
@@ -314,7 +484,8 @@ describe('submission intent destinations', () => {
     })
     expect(accepted.size).toBe(1)
     expect(deps.createBackendSessionForSend).toHaveBeenCalledTimes(1)
-    expect(deps.syncAttachmentsForSubmit).toHaveBeenCalledTimes(1)
+    // Nothing to upload on either attempt; the retry reuses the journaled entry.
+    expect(deps.syncAttachmentsForSubmit).not.toHaveBeenCalled()
     expect(expansions).toBe(slash ? 1 : 0)
   })
 
@@ -426,10 +597,12 @@ describe('submission intent destinations', () => {
     $sessions.set([{ id: 'stored-a', connection_id: 'owner-a', profile: 'alice' }] as never)
     const gate = deferred<{ sessionId: string; attachments: [] }>()
     deps.syncAttachmentsForSubmit.mockImplementation(() => gate.promise)
+    // Something to upload, so preprocessing awaits (a text-only send never waits there).
+    const file = { id: 'file-a', kind: 'file' as const, label: 'notes.txt', path: '/work/notes.txt' }
     const { result } = renderHook(() => useSubmitPrompt(deps))
     let pending!: Promise<boolean>
     act(() => {
-      pending = result.current('private text')
+      pending = result.current('private text', { attachments: [file] as never })
     })
     $sessions.set([{ id: 'stored-a', connection_id: 'owner-b', profile: 'bob' }] as never)
     $activeGatewayProfile.set('bob')
@@ -439,7 +612,7 @@ describe('submission intent destinations', () => {
     })
     expect(deps.syncAttachmentsForSubmit).toHaveBeenCalledWith(
       'runtime-a',
-      [],
+      [file],
       expect.objectContaining({
         storedSessionId: 'stored-a',
         requestGateway: expect.any(Function)

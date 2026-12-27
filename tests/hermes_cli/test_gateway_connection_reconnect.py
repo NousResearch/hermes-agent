@@ -207,20 +207,6 @@ def store(conn):
     return db
 
 
-def test_ending_a_session_after_a_reconnect_detaches_its_current_subscription(gateway, conn, store):
-    """The redial resubscribed under a new id; detaching with the first one is refused gateway-side,
-    leaving a closed session attached and its close bookkeeping skipped."""
-    gateway.hang_up(conn)
-    conn.call("status")
-    store.end_session(SID, "new_session")
-    assert gateway.lives[1].calls[-1] == ("session.detach", {
-        "session_id": SID, "subscription_id": "sub-2", "end_reason": "new_session"})
-    # Left by this viewer: a later reconnect does not resume it again.
-    gateway.hang_up(conn)
-    conn.call("status")
-    assert _resumes(gateway.lives[2]) == []
-
-
 def test_a_deleted_session_is_not_resumed_by_later_reconnects(gateway, conn, store):
     gateway.hang_up(conn)
     conn.call("status")

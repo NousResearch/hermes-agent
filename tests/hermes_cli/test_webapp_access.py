@@ -110,6 +110,25 @@ def test_web_access_keeps_its_url_in_the_webapp_block_and_leaves_the_dashboard_a
     assert restarts == ["turning on Web Access", "turning off Web Access", "turning on Web Access"]
 
 
+@pytest.mark.parametrize(("host", "shown"), [("192.168.7.9", "192.168.7.9"),
+                                             ("fd7a:115c:a1e0::5", "[fd7a:115c:a1e0::5]")])
+def test_lan_start_after_stop_keeps_a_specific_address_and_shows_it(client, restarts, nous, host, shown):
+    """A Webapp bound to one address of this machine never widens to every interface through the
+    pane: Stop then LAN Start keeps that host and registers its callback, and the pane shows that
+    address, not the machine's primary LAN address (192.168.1.50 here)."""
+    from hermes_cli.config import save_config
+
+    save_config({**_config(), "webapp": {"enabled": True, "host": host}})
+    assert client.post("/api/webapp-access/stop").status_code == 200
+    stopped = client.get("/api/webapp-access/status").json()["lan_address"]
+
+    response = client.post("/api/webapp-access/start", json={"mode": "lan"})
+    assert response.status_code == 200, response.text
+    assert _config()["webapp"]["host"] == host
+    assert nous == [f"http://{shown}:9120/auth/callback"]
+    assert stopped == client.get("/api/webapp-access/status").json()["lan_address"] == shown
+
+
 def test_start_without_a_nous_account_writes_and_restarts_nothing(client, restarts, nous, monkeypatch):
     from hermes_cli import webapp_access
 
@@ -410,6 +429,8 @@ def portal(monkeypatch):
         return {"client_id": client_id, "name": name or "kept"}
 
     monkeypatch.delenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", raising=False)
+    # Registration saves the dashboard's public URL into the process env; undone at teardown.
+    monkeypatch.delenv("HERMES_DASHBOARD_PUBLIC_URL", raising=False)
     monkeypatch.setenv("HERMES_DASHBOARD_PORTAL_URL", "https://portal.example.test")
     monkeypatch.setattr(dashboard_register, "_register_self_hosted_client", register)
     monkeypatch.setattr(auth, "resolve_nous_access_token", lambda: "throwaway-access-token")
@@ -454,39 +475,6 @@ def test_start_registers_a_portal_client_of_its_own_and_never_the_dashboards(cli
     assert (portal.requests[-1]["callback"], portal.requests[-1]["client_id"]) == (moved, own)
     assert portal.clients == {DASHBOARD_CLIENT: DASHBOARD_CALLBACK, own: moved}
     assert _env_bytes() == env
-
-
-def test_web_access_keeps_its_client_id_under_the_gateway_home_not_in_env(portal):
-    """The id of Web Access's client lives in ``webapp/sign-in-registration.json`` under the gateway
-    home, beside the Portal it was registered on and the callback it carries; ``.env`` gets no
-    ``HERMES_DASHBOARD_OAUTH_CLIENT_ID``, so a standalone dashboard on this home finds no client it
-    did not register itself."""
-    import json
-
-    from hermes_cli import webapp_access
-    from hermes_cli.config import load_env
-    from hermes_constants import get_hermes_home
-
-    webapp_access.register(LAN_CALLBACK)
-
-    record = json.loads((get_hermes_home() / "webapp" / "sign-in-registration.json").read_text(encoding="utf-8"))
-    assert {key: record.get(key) for key in ("portal", "client_id", "callback")} == {
-        "portal": "https://portal.example.test", "client_id": "agent:client-1", "callback": LAN_CALLBACK}
-    assert "HERMES_DASHBOARD_OAUTH_CLIENT_ID" not in load_env()
-    assert webapp_access.sign_in_client(get_hermes_home()) == ("agent:client-1", "https://portal.example.test")
-
-
-@pytest.mark.platforms("posix")  # POSIX mode bits; a Windows home keeps its own ACL
-def test_web_access_keeps_its_client_record_user_only(portal):
-    import stat
-
-    from hermes_cli import webapp_access
-    from hermes_constants import get_hermes_home
-
-    webapp_access.register(LAN_CALLBACK)
-    record = get_hermes_home() / "webapp" / "sign-in-registration.json"
-    assert stat.S_IMODE(record.stat().st_mode) == 0o600
-    assert stat.S_IMODE(record.parent.stat().st_mode) == 0o700
 
 
 def test_a_home_registered_on_the_dashboards_client_gets_its_own_at_the_next_start(portal):
@@ -727,9 +715,8 @@ def test_the_gateway_restart_and_status_run_outside_the_config_lock(client, nous
     takes, then restart the gateway and read its status outside that lock: the restart spawn and the
     status query (a control-socket round trip of up to 5 seconds) hold no other request up."""
     import hermes_cli.web_server_gateway as gw
-    from hermes_cli import web_server, webapp_access
-
-    lock = web_server._CONFIG_MUTATION_LOCK
+    from hermes_cli import webapp_access
+    from hermes_cli.config_backend import CONFIG_MUTATION_LOCK as lock
     free_during: dict[str, bool] = {}
 
     def restart(_profile, *, what, label):
@@ -838,3 +825,242 @@ def test_a_gateway_older_than_the_webapp_reads_as_serving_none_until_it_restarts
     state = webapp_access._gateway_state(Path(tmp_path))
     assert state["state"] == "off", state
     assert webapp_launcher.RESTART_COMMAND in state["reason"]
+
+
+@pytest.mark.parametrize("stamp", ["nous_cloud", " Nous_Cloud "])
+def test_cloud_suppresses_stale_registration_and_warns_once(tmp_path, monkeypatch, caplog, stamp):
+    """On Hermes Cloud, a stale self-hosted ``sign-in-registration.json`` is ignored (never deleted
+    or rewritten), and its warning is emitted once per resolved home without leaking secret fields."""
+    import json
+    import logging
+
+    from hermes_cli import webapp_access
+
+    home = tmp_path / "cloud-home"
+    reg = home / "webapp" / "sign-in-registration.json"
+    reg.parent.mkdir(mode=0o700, parents=True)
+    reg.write_text(json.dumps({
+        "own_client": True,
+        "portal": "https://portal.example.test",
+        "client_id": "agent:stale-self",
+        "callback": "http://192.168.1.50:9120/auth/callback",
+        "access_token": "tok-must-not-be-logged",
+    }) + "\n", encoding="utf-8")
+    raw_before = reg.read_bytes()
+
+    legacy_home = tmp_path / "cloud-legacy"
+    legacy_reg = legacy_home / "webapp" / "sign-in-registration.json"
+    legacy_reg.parent.mkdir(mode=0o700, parents=True)
+    legacy_reg.write_text(json.dumps({
+        "portal": "https://portal.example.test",
+        "client_id": "agent:legacy-dash",
+        "callback": "http://192.168.1.50:9120/auth/callback",
+    }) + "\n", encoding="utf-8")
+
+    monkeypatch.setenv("HERMES_HOSTING", stamp)
+    monkeypatch.setattr(webapp_access, "_WARNED_CLOUD_REGISTRATIONS", set())
+    monkeypatch.setattr(webapp_access, "lan_address", lambda: "192.168.1.50")
+
+    alias = tmp_path / "cloud-home-alias"
+    try:
+        alias.symlink_to(home, target_is_directory=True)
+    except (OSError, NotImplementedError):  # Windows without symlink privilege
+        alias = home / ".." / home.name
+    assert str(alias) != str(home)
+    assert alias.resolve() == home.resolve()
+
+    with caplog.at_level(logging.WARNING, logger=webapp_access.logger.name):
+        assert webapp_access._registration(home) == {}
+        assert webapp_access.sign_in_client(home) is None
+        assert webapp_access.sign_in_client(alias) is None
+        assert webapp_access.registered_lan_origin(home, 9120) is None
+        assert webapp_access.sign_in_address(home, "0.0.0.0", 9120, "") == (None, None)
+        assert webapp_access.sign_in_address(home, "192.168.1.99", 9120, "") == ("http://192.168.1.99:9120", None)
+        assert webapp_access._registration(legacy_home) == {}
+
+    assert reg.read_bytes() == raw_before
+    warnings = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert len(warnings) == 1, warnings
+    assert "agent:stale-self" in warnings[0]
+    assert str(reg) in warnings[0]
+    assert "tok-must-not-be-logged" not in warnings[0]
+
+
+def test_cloud_use_own_sign_in_keeps_platform_client_across_reload(portal, gateway_listeners, tmp_path, monkeypatch):
+    """Even when a stale ``own_client: true`` registration sits on disk, a Hermes Cloud gateway
+    listener never swaps ``NousDashboardAuthProvider`` off ``HERMES_DASHBOARD_OAUTH_CLIENT_ID``,
+    including after a plugin reload."""
+    import asyncio
+
+    import plugins.dashboard_auth.nous as nous_plugin
+    from gateway.webapp_listener import WebappMount, use_own_sign_in
+    from hermes_cli import webapp_access
+    from hermes_cli.dashboard_auth import get_provider, listener_client
+    from hermes_constants import get_hermes_home
+
+    monkeypatch.delenv("HERMES_HOSTING", raising=False)
+    webapp_access.register(LAN_CALLBACK)
+    monkeypatch.setattr(webapp_access, "_WARNED_CLOUD_REGISTRATIONS", set())
+    monkeypatch.setenv("HERMES_HOSTING", "nous_cloud")
+    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:cloud-platform")
+    gateway_listeners.discover()
+
+    assert use_own_sign_in(WebappMount(tmp_path, get_hermes_home())) is None
+    assert listener_client.current() is None
+
+    async def scenario():
+        webapp = gateway_listeners.listener(webapp=True)
+        await webapp.ensure()
+        try:
+            assert listener_client.current() is None
+            assert get_provider("nous")._client_id == "agent:cloud-platform"
+            assert nous_plugin._settings()["client_id"] == "agent:cloud-platform"
+            assert await _login_client_id(webapp, "http://192.168.1.50:9120") == "agent:cloud-platform"
+            gateway_listeners.discover()
+            assert listener_client.current() is None
+            assert get_provider("nous")._client_id == "agent:cloud-platform"
+            assert nous_plugin._settings()["client_id"] == "agent:cloud-platform"
+            assert await _login_client_id(webapp, "http://192.168.1.50:9120") == "agent:cloud-platform"
+        finally:
+            await webapp.close()
+
+    asyncio.run(scenario())
+
+
+def test_cloud_refuses_webapp_access_mutations_without_side_effects(tmp_path, monkeypatch, portal):
+    """On Hermes Cloud, ``plan``, ``register``/``_register_nous_sign_in``, ``serve``, ``turn_off``
+    and ``_write_config`` refuse with ``WebappAccessError`` before checking sign-in, claiming a
+    standalone port, contacting Portal or writing files, while ``access_status`` stays readable."""
+    from hermes_cli import webapp_access
+    from hermes_cli.webapp_access import WebappAccessError
+
+    root = tmp_path / ".hermes"
+    solo = root / "profiles" / "solo"
+    solo.mkdir(parents=True)
+    cfg = solo / "config.yaml"
+    cfg.write_text("gateway:\n  standalone: true\n", encoding="utf-8")
+    cfg_before = cfg.read_bytes()
+
+    monkeypatch.setenv("HERMES_HOME", str(solo))
+    monkeypatch.setenv("HERMES_HOSTING", "nous_cloud")
+
+    signed_in_calls: list[bool] = []
+    monkeypatch.setattr(webapp_access, "nous_signed_in", lambda: (signed_in_calls.append(True), True)[1])
+
+    for call in (
+        lambda: webapp_access.plan("lan"),
+        lambda: webapp_access.plan("public", "https://hermes.example.test"),
+    ):
+        with pytest.raises(WebappAccessError, match="Hermes Cloud"):
+            call()
+    assert signed_in_calls == []
+    assert not (root / "webapp" / "port-claim.lock").exists()
+
+    for call in (
+        lambda: webapp_access.register(LAN_CALLBACK),
+        lambda: webapp_access._register_nous_sign_in(LAN_CALLBACK, target_home=solo),
+        lambda: webapp_access.serve("0.0.0.0", ""),
+        lambda: webapp_access.turn_off(),
+        lambda: webapp_access._write_config(enabled=True, host="0.0.0.0"),
+    ):
+        with pytest.raises(WebappAccessError, match="Hermes Cloud"):
+            call()
+
+    assert portal.requests == []
+    assert not (solo / "webapp" / "sign-in-registration.json").exists()
+    assert cfg.read_bytes() == cfg_before
+    status = webapp_access.access_status()
+    assert status["enabled"] is False
+    assert isinstance(status["port"], int)
+
+
+def test_cloud_routes_refuse_start_and_stop_and_clear_starts(client, restarts, portal, builds, monkeypatch):
+    """Web Access start/stop routes return HTTP 400 on Hermes Cloud, make no mutations or restarts,
+    and remove the transient entry from ``_STARTS``."""
+    from hermes_cli.config import get_config_path, save_config
+    from hermes_cli.web_routers import webapp_access as routes
+    from hermes_constants import get_hermes_home
+
+    save_config({**_config(), "webapp": {"enabled": True, "host": "0.0.0.0"}})
+    cfg_before = get_config_path().read_bytes()
+    monkeypatch.setenv("HERMES_HOSTING", "nous_cloud")
+    monkeypatch.setattr(routes, "_STARTS", {})
+
+    for payload in ({"mode": "lan"}, {"mode": "public", "public_url": "https://hermes.example.test"}):
+        resp = client.post("/api/webapp-access/start", json=payload)
+        assert resp.status_code == 400, resp.text
+        assert "Hermes Cloud" in resp.json()["detail"]
+        assert routes._STARTS == {}
+
+    status = client.get("/api/webapp-access/status")
+    assert status.status_code == 200, status.text
+    assert status.json()["start_progress"] is None
+
+    stop = client.post("/api/webapp-access/stop")
+    assert stop.status_code == 400, stop.text
+    assert "Hermes Cloud" in stop.json()["detail"]
+    assert builds == []
+    assert portal.requests == []
+    assert restarts == []
+    assert not (get_hermes_home() / "webapp" / "sign-in-registration.json").exists()
+    assert get_config_path().read_bytes() == cfg_before
+
+    restart = client.post("/api/webapp-access/restart")
+    assert restart.status_code == 200, restart.text
+    assert restarts == ["applying Web Access"]
+    assert get_config_path().read_bytes() == cfg_before
+
+
+@pytest.mark.parametrize("hosting_value", [None, "self_hosted"])
+def test_self_hosted_with_agent_client_id_keeps_mutations(client, restarts, portal, monkeypatch, hosting_value):
+    """A self-hosted install carrying ``HERMES_DASHBOARD_OAUTH_CLIENT_ID=agent:...`` (where
+    ``on_hermes_cloud_machine()`` is True) can still register, start, and stop Web Access."""
+    from hermes_cli import hosting, webapp_access
+    from hermes_constants import get_hermes_home
+
+    if hosting_value is None:
+        monkeypatch.delenv("HERMES_HOSTING", raising=False)
+    else:
+        monkeypatch.setenv("HERMES_HOSTING", hosting_value)
+    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:self-hosted-dash")
+    assert hosting.on_hermes_cloud_machine() is True
+    assert hosting.hosted_by_nous_cloud() is False
+
+    start = client.post("/api/webapp-access/start", json={"mode": "lan"})
+    assert start.status_code == 200, start.text
+    assert webapp_access.sign_in_client(get_hermes_home()) == ("agent:client-1", "https://portal.example.test")
+
+    stop = client.post("/api/webapp-access/stop")
+    assert stop.status_code == 200, stop.text
+    assert restarts == ["turning on Web Access", "turning off Web Access"]
+
+
+@pytest.mark.parametrize("hosting_value", [None, "self_hosted"])
+def test_self_hosted_with_agent_client_id_uses_own_registration(portal, gateway_listeners, monkeypatch, hosting_value):
+    """A self-hosted install with ``HERMES_DASHBOARD_OAUTH_CLIENT_ID=agent:...`` (where
+    ``on_hermes_cloud_machine()`` is True) still swaps the Webapp listener to
+    ``webapp/sign-in-registration.json``."""
+    import asyncio
+
+    from hermes_cli import hosting, webapp_access
+
+    if hosting_value is None:
+        monkeypatch.delenv("HERMES_HOSTING", raising=False)
+    else:
+        monkeypatch.setenv("HERMES_HOSTING", hosting_value)
+    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:self-hosted-dash")
+    assert hosting.on_hermes_cloud_machine() is True
+    assert hosting.hosted_by_nous_cloud() is False
+
+    webapp_access.register(LAN_CALLBACK)
+    gateway_listeners.discover()
+
+    async def scenario():
+        webapp = gateway_listeners.listener(webapp=True)
+        await webapp.ensure()
+        try:
+            assert await _login_client_id(webapp, "http://192.168.1.50:9120") == "agent:client-1"
+        finally:
+            await webapp.close()
+
+    asyncio.run(scenario())

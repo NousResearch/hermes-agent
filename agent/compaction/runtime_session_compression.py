@@ -13,8 +13,8 @@ logger = logging.getLogger(__name__)
 def _handoff_rows(messages):
     """Project live compaction dicts onto the owner's closed handoff fields.
 
-    Micro-compaction and proactive prune hand over the live list, whose dicts carry worker-local
-    bookkeeping (``_db_persisted``, ``_micro_compact_marker``, a tool row's wire ``name``, risk tags)
+    Proactive prune hands over the live list, whose dicts carry worker-local
+    bookkeeping (``_db_persisted``, a tool row's wire ``name``, risk tags)
     that SessionDB's insert simply never reads. The owner's boundary stays closed; sending those keys
     would fail the receipt and leave the journal stuck pending, refusing every later write.
     """
@@ -148,7 +148,7 @@ class RuntimeSessionCompressionMixin:
         with post_commit_annotations():
             apply_row_annotations(compacted_messages, result['annotations'])
         # The worker's local context version (the prompt-cache clock's compaction witness): every
-        # in-place rewrite archives through here, a prune or micro-compaction included.
+        # in-place rewrite archives through here, a prune included.
         self.context_rewrites = getattr(self, 'context_rewrites', 0) + 1
         return result['value']
 

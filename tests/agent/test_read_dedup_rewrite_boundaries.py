@@ -1,9 +1,8 @@
 """Repeat-read dedup across transcript rewrites that are not a compaction boundary.
 
 skill_view and read_file answer a repeat of unchanged content with an "unchanged" stub that points at the
-earlier result. Post-turn micro-compaction summarizes older exchanges away, and a native Responses compaction
-checkpoint takes every earlier item off the wire. After either, the result a stub would point at may be gone,
-so the next repeat must serve content again, as after compaction (#32106).
+earlier result. A native Responses compaction checkpoint takes every earlier item off the wire. After it,
+the result a stub would point at may be gone, so the next repeat must serve content again, as after compaction (#32106).
 """
 
 from __future__ import annotations
@@ -76,46 +75,6 @@ def _run(agent, history, monkeypatch):
         result = agent.run_conversation("go on", conversation_history=history, task_id=TASK)
     assert result["completed"] is True
     return result
-
-
-@pytest.mark.parametrize("splice", [True, False], ids=["spliced", "no_op"])
-def test_micro_compaction_splice_rearms_read_dedup(served, splice, monkeypatch):
-    with patch("agent.process_bootstrap.OpenAI"):
-        from run_agent import AIAgent
-        agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", quiet_mode=True,
-                        skip_context_files=True, skip_memory=True, max_iterations=4)
-    agent.client = MagicMock()
-    agent._cached_system_prompt = "You are helpful."
-    agent._use_prompt_caching = False
-    agent._disable_streaming = True
-    compressor = MagicMock()  # never asks for full compaction; only the post-turn micro pass runs
-    compressor.protect_first_n, compressor.protect_last_n = 3, 20
-    compressor.threshold_tokens, compressor.context_length = 500_000, 1_000_000
-    compressor.last_prompt_tokens = 1_000
-    compressor.awaiting_real_usage_after_compression = False
-    compressor.should_compress.return_value = False
-    compressor.should_compress_info.return_value = (False, None)
-    compressor.should_defer_preflight_to_real_usage.return_value = True
-    compressor.get_active_compression_failure_cooldown.return_value = None
-    compressor._micro_compact_enabled = True
-    compressor._flush_scan_cursor_invalidated = False
-    # A splice returns a new list with the oldest exchange folded into the rolling summary;
-    # a no-op (nothing to absorb, or a defrag) returns the input list.
-    compressor._micro_compact = (
-        (lambda messages, **_kw: [{"role": "user", "content": "[MICRO] loaded demo-skill"}, *messages[4:]])
-        if splice else (lambda messages, **_kw: messages))
-    agent.context_compressor = compressor
-    agent.client.chat.completions.create.return_value = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(
-            content="done", reasoning_content=None, reasoning=None, tool_calls=None), finish_reason="stop")],
-        model="test/model", usage=None)
-
-    result = _run(agent, served, monkeypatch)
-
-    assert any(m.get("content") == "[MICRO] loaded demo-skill" for m in result["messages"]) is splice
-    # A splice took the skill body and may have taken the file body: both repeats serve content again.
-    # A no-op pass removed nothing, so both stubs stay.
-    assert _dedup_state() == ((False, False) if splice else (True, True))
 
 
 def test_native_checkpoint_rearms_read_dedup(served, monkeypatch):

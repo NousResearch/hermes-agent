@@ -328,9 +328,7 @@ and each refusal names `compression.checkpoint_required` as the key to disable.
 
 The gate binds to every compaction authority the host runs, not just the
 Hermes summarizer: server-side native compaction (`compression.codex_responses_native`)
-is suppressed while the gate is armed, post-turn micro-compaction
-(`compression.micro_compact`) is forced off at agent init (it absorbs old
-exchanges into a rolling summary with no checkpoint hook in its path), the
+is suppressed while the gate is armed, the
 proactive tool-result prune (`compression.proactive_prune_tokens`) is
 suppressed at its call site (off by default, so a default install has nothing
 to suppress there), and the `codex_app_server` API mode is refused at agent

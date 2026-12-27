@@ -594,14 +594,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # A prune only commits when it reclaims at least this many tokens, then waits for a
         # trigger-sized runway to regrow before rearming. 0 = no minimum-savings gate.
         "proactive_prune_min_reclaim_tokens": 4096,
-        # Deprecated: keep these three settings for existing profiles. Leave micro_compact
-        # off to use normal compression without an extra post-turn history rewrite.
-        "micro_compact": False,
-        # Cadence: run a pass every Nth completed turn (1 = one cache break per turn, 5 = a fifth of
-        # the breaks). Clamped >= 1; ignored unless micro_compact is true.
-        "micro_compact_every_n_turns": 1,
-        # Once the rolling summary exceeds this many tokens, the next pass re-summarizes it.
-        "micro_compact_defrag_threshold_tokens": 2000,
         # Gateway session-hygiene force-compress threshold, by message count.
         "hygiene_hard_message_limit": 5000,
         # Max seconds the gateway waits for pre-agent hygiene compression WITHOUT forward progress.

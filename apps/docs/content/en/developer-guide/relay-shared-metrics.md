@@ -144,7 +144,6 @@ sources:
 
 - each `compress_context` attempt that returns, including blocked,
   Codex-routed and aborted ones;
-- each micro-compaction pass;
 - each committed proactive tool-result prune;
 - each Codex app-server thread compaction that Codex ran on its own and Hermes
   observed.
@@ -180,7 +179,7 @@ except the two summarizer identifiers:
 
 | Field | v1 values |
 |---|---|
-| `kind` | `summarize`, `micro_summarize`, `prune_tool_results`, `provider_native` |
+| `kind` | `summarize`, `prune_tool_results`, `provider_native` |
 | `scope` | `history`, `provider` |
 | `official` | `true` only for `compress_context` attempts |
 | `method` | `llm_summary`, `aux_fallback_main`, `deterministic_fallback`, `deterministic_prune`, `provider`, `none` |
@@ -190,14 +189,14 @@ except the two summarizer identifiers:
 | `split_status` | `not_applicable`, `in_place_committed`, `rotated_committed` (retired: no longer emitted), `failed_not_indexed`, `aborted`, or `null` |
 | `token_count_method` | `estimate_rough`, or `null` |
 | `overflow_reason` | `context_overflow`, `payload_too_large`, `long_context_tier` (the error classifier's reason for the provider rejection a `trigger: overflow` attempt recovers from), or `null` for every other trigger |
-| `summarizer_provider`, `summarizer_model` | Free-form, not a closed set: the provider and model identifiers Hermes resolved for the summary call, or `null` when the attempt recorded none. A micro-compaction mark carries only `summarizer_model`, the configured summary model |
+| `summarizer_provider`, `summarizer_model` | Free-form, not a closed set: the provider and model identifiers Hermes resolved for the summary call, or `null` when the attempt recorded none. |
 
 A value outside a closed set reads `other`. `failure_class` uses the
 `hermes.compression.count` classes plus the attempt-only classes (guard exits
 such as `blocked:cooldown`, Codex route exits such as `codex_auto_native`, the
 lease exits `session_ownership_lost`, `session_ownership_unreadable` and
 `cooldown_state_unreadable`, `empty_transcript` (a context engine returned no
-messages), `summary_model_benched`, and the micro-compaction outcomes), `none` when there is no class, and `other` for anything else. An
+messages), and `summary_model_benched`), `none` when there is no class, and `other` for anything else. An
 automatic caller that passes no trigger label reads `trigger: unknown` with
 `trigger_class: auto`; a record with no trigger at all reads `unknown` for
 both. `in_place` and `session_rotated` are set only when `split_status` is

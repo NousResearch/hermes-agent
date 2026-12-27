@@ -41,7 +41,7 @@ from agent.turn_identity_projection import compress_keeping_turn, publish_select
 from agent.compaction.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
-from agent.compaction.conversation_compression_attempt import (
+from agent.compaction.attempt import (
     _COMPRESSOR_ATTEMPT_STATE_FIELDS, _COMPRESSOR_COOLDOWN_STATE_FIELDS, _snapshot_compressor_attempt_state, _COMPRESSOR_ATTEMPT_LOCK, _COMPRESSOR_ATTEMPT_GENERATION, _compressor_attempt_serial_lock, _claim_compressor_attempt, _compressor_attempt_is_current, _mark_compressor_working_attempt, _raise_if_stale_attempt, _caller_attempt_is_current, _working_attempt_is_current, _install_compression_cancelled_check, _clear_compression_cancelled_check_if_owner, _restore_compressor_attempt_state,
 )
 from agent.compaction.conversation_compression_feasibility import (

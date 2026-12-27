@@ -73,12 +73,14 @@ def start_recovery(starting: bool = True) -> Iterator[None]:
 
 
 def _may_have_plugins(home: Path) -> bool:
-    """Whether anything but a bundled plugin could load in *home*. Deliberately no guess at what the loaders
+    """Whether anything but a bundled plugin could load in *home*, or serve it a dashboard page (a profile's
+    dashboard lists the root's plugins too). Deliberately no guess at what the loaders
     would pick up, or at what is turned off: a wrong guess runs a recalled plugin, a needless yes waits once
     for a download every home shares."""
     from hermes_cli.plugins import _env_enabled
     from hermes_cli.plugins_discovery import discover_entrypoint_manifests
-    roots = [home / "plugins"]
+    from hermes_constants import get_default_hermes_root
+    roots = [home / "plugins", get_default_hermes_root() / "plugins"]
     if _env_enabled("HERMES_ENABLE_PROJECT_PLUGINS"):
         roots.append(Path.cwd() / ".hermes" / "plugins")
     found = (child for root in roots if root.is_dir() for child in root.iterdir())

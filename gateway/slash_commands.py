@@ -854,6 +854,10 @@ class GatewaySlashCommandsMixin(
             clear_local_auto_prune_notice(self, event.source)
         return reply
 
+    async def _handle_mission_command(self, event: MessageEvent) -> str:
+        """Handle /mission — bootstrap, status or sleep a persistent mission (shared executor)."""
+        return _execute("mission", args=event.get_command_args()).text
+
     async def _handle_version_command(self, event: MessageEvent) -> str:
         """Handle /version — show the running Hermes Agent version."""
         return _execute("version").text

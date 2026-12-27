@@ -527,7 +527,7 @@ class Supervisor:
             sessions = archive.open_profile_sessions(self.state.get("profile"))
             if sessions.set_title(executor_session, title):
                 self._log("title-refresh", f"cycle {cycle}: {title}")
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- best-effort archive hook: a failure is recorded and must never break the supervision loop
             self._log("title-refresh-error", f"cycle {cycle}: {type(exc).__name__}: {exc}")
             with contextlib.suppress(Exception):
                 self.store.append_log("supervisor", f"title refresh failed: {exc}")
@@ -664,7 +664,7 @@ class Supervisor:
             for sid, why in result["errors"]:
                 self._log("archive-error", f"{sid}: {why}")
                 self.store.append_log("supervisor", f"archive failed for {sid}: {why}")
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- best-effort archive hook: a failure is recorded and must never break the supervision loop
             self._log("archive-error", f"cycle-end archive failed: {type(exc).__name__}: {exc}")
             with contextlib.suppress(Exception):
                 self.store.append_log("supervisor", f"archive failed: {exc}")
@@ -691,7 +691,7 @@ class Supervisor:
                 for sid, why in result["errors"]:
                     self._log("archive-error", f"{sid}: {why}")
                     self.store.append_log("supervisor", f"archive failed for {sid}: {why}")
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- best-effort archive hook: a failure is recorded and must never break the supervision loop
             self._log("archive-error", f"mission-set archive failed: {type(exc).__name__}: {exc}")
             with contextlib.suppress(Exception):
                 self.store.append_log("supervisor", f"archive failed: {exc}")
@@ -713,7 +713,7 @@ class Supervisor:
                 for sid, why in result["errors"]:
                     self._log("archive-error", f"{sid}: {why}")
                     self.store.append_log("supervisor", f"archive failed for {sid}: {why}")
-            except Exception as exc:
+            except Exception as exc:  # health: allow BLE001 -- best-effort archive hook: a failure is recorded and must never break the supervision loop
                 self._log("archive-error", f"evaluator archive failed: {type(exc).__name__}: {exc}")
                 with contextlib.suppress(Exception):
                     self.store.append_log("supervisor", f"archive failed: {exc}")

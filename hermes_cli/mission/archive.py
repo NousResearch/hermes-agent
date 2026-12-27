@@ -86,7 +86,7 @@ def archive_ids(sessions: Any, session_ids: Iterable[str]) -> dict[str, list]:
                 archived.append(sid)
             else:
                 skipped.append(sid)
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- best-effort archive sweep: failures are recorded per session and never abort the sweep
             errors.append((sid, f"{type(exc).__name__}: {exc}"))
             log.warning("mission archive: failed to archive session %s: %s", sid, exc)
     return {"archived": archived, "skipped": skipped, "errors": errors}

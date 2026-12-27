@@ -1,6 +1,10 @@
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+
 import { expect, test } from 'vitest'
 
-import { createStaleGatewayRestarter, ensureLocalGateway, gatewayRestartDiagnostic, runGatewayOwnerRestart } from './local-gateway'
+import { createStaleGatewayRestarter, ensureLocalGateway, gatewayRestartDiagnostic, ownerInstallMissing, runGatewayOwnerRestart } from './local-gateway'
 
 // Desktop's restart client has no TTY (`stdio` pipes). `refuse_while_sessions_live` therefore
 // exits 1 whenever a session, cron job, kanban worker or delegation is live, unless `--yes`
@@ -25,43 +29,58 @@ const refused = {
 }
 
 test('restart diagnostics keep the live-session refusal instead of a later stderr hint', () => {
-  expect(gatewayRestartDiagnostic(refused)).toBe('Refusing to restart the gateway: 1 live session(s) would be interrupted.')
+  expect(gatewayRestartDiagnostic({
+    stdout: '✗ Refusing to restart the gateway: 1 live session(s) would be interrupted.',
+    stderr: '  Run `hermes update` or `hermes gateway restart`.\n'
+  })).toBe('✗ Refusing to restart the gateway: 1 live session(s) would be interrupted')
 })
 
-test('a Desktop owner restart passes --yes so a live-session refusal cannot block replacing a stale gateway', async () => {
+test('a healthy stale owner schedules an idle restart instead of interrupting live work', async () => {
+  const calls: string[][] = []
+  const result = await runGatewayOwnerRestart(async args => {
+    calls.push(args)
+
+    return { code: 0, stdout: '✓ scheduled', stderr: '' }
+  }, 'default')
+
+  expect(result.code).toBe(0)
+  expect(calls).toEqual([['--profile', 'default', 'gateway', 'restart', '--when-idle', '--detach']])
+})
+
+test('a broken owner whose install paths are gone forces the restart with --yes', async () => {
   const calls: string[][] = []
   const result = await runGatewayOwnerRestart(async args => {
     calls.push(args)
 
     return { code: 0, stdout: '✓ restarted', stderr: '' }
-  }, 'default')
+  }, 'default', { force: true })
 
   expect(result.code).toBe(0)
   expect(calls).toEqual([['--profile', 'default', 'gateway', 'restart', '--yes', '--detach']])
 })
 
-test('an older runtime that rejects --detach still restarts with --yes', async () => {
+test('an older runtime that rejects --detach still schedules the idle restart', async () => {
   const calls: string[][] = []
   const result = await runGatewayOwnerRestart(async args => {
     calls.push(args)
 
     return args.includes('--detach')
       ? { code: 2, stdout: '', stderr: 'hermes: error: unrecognized arguments: --detach' }
-      : { code: 0, stdout: '✓ restarted', stderr: '' }
+      : { code: 0, stdout: '✓ scheduled', stderr: '' }
   }, 'work')
 
   expect(result.code).toBe(0)
   expect(calls).toEqual([
-    ['--profile', 'work', 'gateway', 'restart', '--yes', '--detach'],
-    ['--profile', 'work', 'gateway', 'restart', '--yes']
+    ['--profile', 'work', 'gateway', 'restart', '--when-idle', '--detach'],
+    ['--profile', 'work', 'gateway', 'restart', '--when-idle']
   ])
 })
 
-test('an older runtime that rejects --yes and --detach still restarts without those flags', async () => {
+test('an older runtime that rejects --when-idle and --detach still restarts without those flags', async () => {
   const calls: string[][] = []
   const result = await runGatewayOwnerRestart(async args => {
     calls.push(args)
-    const unknown = ['--yes', '--detach'].filter(flag => args.includes(flag))
+    const unknown = ['--when-idle', '--detach'].filter(flag => args.includes(flag))
 
     return unknown.length
       ? { code: 2, stdout: '', stderr: `hermes: error: unrecognized arguments: ${unknown.join(' ')}` }
@@ -70,16 +89,16 @@ test('an older runtime that rejects --yes and --detach still restarts without th
 
   expect(result.code).toBe(0)
   expect(calls).toEqual([
-    ['--profile', 'default', 'gateway', 'restart', '--yes', '--detach'],
+    ['--profile', 'default', 'gateway', 'restart', '--when-idle', '--detach'],
     ['--profile', 'default', 'gateway', 'restart']
   ])
 })
 
-test('a refused stale-owner restart does not attach to the still-stale gateway or report it ready', async () => {
+test('a failed idle restart of a healthy stale owner still attaches while the owner can keep working', async () => {
   const restartStale = createStaleGatewayRestarter(async () => refused, () => undefined)
 
   await expect(ensureLocalGateway(async () => ready(endpoint), undefined, restartStale))
-    .rejects.toThrow(/restart failed \(exit 1\).*still runs old.*--yes/s)
+    .resolves.toMatchObject({ gatewayEndpoint: { instance_id: 'old' } })
 })
 
 test('a later ensure retries a refused stale-owner restart instead of attaching as-is', async () => {
@@ -97,7 +116,7 @@ test('a later ensure retries a refused stale-owner restart instead of attaching 
   let owner = endpoint
   const ensure = () => ensureLocalGateway(async () => ready(owner), undefined, restartStale)
 
-  await expect(ensure()).rejects.toThrow(/restart failed \(exit 1\)/)
+  expect((await ensure()).gatewayEndpoint.instance_id).toBe('old')
   expect((await ensure()).gatewayEndpoint.instance_id).toBe('new')
   expect(restarted).toEqual(['default', 'default'])
 })
@@ -151,18 +170,18 @@ test('a rejected restart promise refuses the stale owner and a later ensure retr
   }, () => undefined)
   const ensure = () => ensureLocalGateway(async () => ready(owner), undefined, restartStale)
 
-  await expect(ensure()).rejects.toThrow(/restart failed \(exit 1\).*restart client crashed/)
+  expect((await ensure()).gatewayEndpoint.instance_id).toBe('old')
   expect((await ensure()).gatewayEndpoint.instance_id).toBe('new')
   expect(attempts).toBe(2)
 })
 
-test('a restart timeout that leaves the stale owner in place is a boot failure', async () => {
+test('a restart timeout that leaves a healthy stale owner in place still attaches', async () => {
   const restartStale = createStaleGatewayRestarter(async () => ({
     code: 7, stdout: '', stderr: 'hermes gateway restart timed out'
   }), () => undefined)
 
   await expect(ensureLocalGateway(async () => ready(endpoint), undefined, restartStale))
-    .rejects.toThrow(/restart failed \(exit 7\).*timed out.*still runs old/s)
+    .resolves.toMatchObject({ gatewayEndpoint: { instance_id: 'old' } })
 })
 
 test('a restart that cannot move a pinned owner still attaches as-is on the next dial', async () => {
@@ -177,4 +196,34 @@ test('a restart that cannot move a pinned owner still attaches as-is on the next
   expect((await ensure()).gatewayEndpoint.instance_id).toBe('old')
   expect((await ensure()).gatewayEndpoint.instance_id).toBe('old')
   expect(restarted).toEqual(['default'])
+})
+
+test('a missing recorded install path is treated as a broken owner', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'gw-broken-'))
+  const missing = path.join(home, 'gone', 'python')
+
+  await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [missing, '-m', 'hermes_cli.main'] }))
+  expect(await ownerInstallMissing(home)).toBe(true)
+  await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [process.execPath, '-m', 'hermes_cli.main'] }))
+  expect(await ownerInstallMissing(home)).toBe(false)
+})
+
+test('a failed forced restart of a broken owner refuses attach and surfaces the diagnostic', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'gw-broken-'))
+  const broken = { ...endpoint, profile_id: home }
+
+  await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [path.join(home, 'deleted-python')] }))
+  const restartStale = createStaleGatewayRestarter(async () => refused, () => undefined)
+
+  await expect(ensureLocalGateway(async () => ready(broken), undefined, restartStale))
+    .rejects.toThrow(/restart failed \(exit 1\).*still runs old.*--yes/s)
+})
+
+test('a successful idle schedule attaches to the still-stale healthy owner', async () => {
+  const restartStale = createStaleGatewayRestarter(async () => ({
+    code: 0, stdout: 'Restart scheduled for when the gateway is idle', stderr: ''
+  }), () => undefined)
+
+  await expect(ensureLocalGateway(async () => ready(endpoint), undefined, restartStale))
+    .resolves.toMatchObject({ gatewayEndpoint: { instance_id: 'old', code_sha: 'old' } })
 })

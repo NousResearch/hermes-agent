@@ -16,7 +16,7 @@ async function fakeHermes(kind: 'new' | 'detach' | 'legacy') {
   const reject = kind === 'detach'
     ? 'case " $* " in *" --detach "*) echo "hermes: error: unrecognized arguments: --detach" >&2; exit 2;; esac\n'
     : kind === 'legacy'
-      ? 'unknown=""\ncase " $* " in *" --yes "*) unknown="$unknown --yes";; esac\ncase " $* " in *" --detach "*) unknown="$unknown --detach";; esac\nif [ -n "$unknown" ]; then echo "hermes: error: unrecognized arguments:$unknown" >&2; exit 2; fi\n'
+      ? 'unknown=""\ncase " $* " in *" --when-idle "*) unknown="$unknown --when-idle";; esac\ncase " $* " in *" --detach "*) unknown="$unknown --detach";; esac\nif [ -n "$unknown" ]; then echo "hermes: error: unrecognized arguments:$unknown" >&2; exit 2; fi\n'
       : ''
 
   const bin = path.join(dir, 'hermes')
@@ -31,7 +31,7 @@ test.skipIf(process.platform === 'win32')('a stale-owner restart asks for a deta
   const result = await runGatewayOwnerRestart(hermes.run, 'work')
 
   expect(result.code).toBe(0)
-  expect(await hermes.calls()).toEqual(['--profile work gateway restart --yes --detach'])
+  expect(await hermes.calls()).toEqual(['--profile work gateway restart --when-idle --detach'])
 })
 
 // apps/desktop/AGENTS.md "Compatibility": a runtime older than `--detach` still restarts (its old
@@ -41,7 +41,7 @@ test.skipIf(process.platform === 'win32')('a runtime that predates --detach stil
   const result = await runGatewayOwnerRestart(hermes.run, 'default')
 
   expect(result.code).toBe(0)
-  expect(await hermes.calls()).toEqual(['--profile default gateway restart --yes --detach', '--profile default gateway restart --yes'])
+  expect(await hermes.calls()).toEqual(['--profile default gateway restart --when-idle --detach', '--profile default gateway restart --when-idle'])
 })
 
 // `--yes` landed one day before `--detach`. A runtime older than both rejects the pair; retrying
@@ -52,7 +52,7 @@ test.skipIf(process.platform === 'win32')('a runtime that predates --yes and --d
 
   expect(result.code).toBe(0)
   expect(await hermes.calls()).toEqual([
-    '--profile default gateway restart --yes --detach',
+    '--profile default gateway restart --when-idle --detach',
     '--profile default gateway restart'
   ])
 })

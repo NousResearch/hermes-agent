@@ -5258,8 +5258,8 @@ def _cmd_restart(args):
     # unreachable for `-p X gateway restart --all` (it printed a bare `gateway restart` instead).
     if not restart_all:
         _guard_named_profile_under_multiplexer(force=force)
-    from hermes_cli.gateway_lifecycle_guards import refuse_while_sessions_live
-    refuse_while_sessions_live("restart", args)
+    from hermes_cli.gateway_restart_idle_cmd import apply_restart_live_session_policy
+    apply_restart_live_session_policy(args)
     if restart_all and _dispatch_all_via_service_manager_if_s6("restart"):
         return
     if not restart_all and _dispatch_via_service_manager_if_s6("restart"):

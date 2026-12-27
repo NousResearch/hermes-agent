@@ -483,9 +483,12 @@ async def _start_gateway_start_control_socket(runner):
                 result = {"pending": True, "served_profiles": runner.served_profile_names()}
             return {"multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), **result}
 
+        from gateway.restart_when_idle import restart_when_idle_handler
+
         _control_server = GatewayControlServer(
             verb_handlers={"pause-for-update": _pause_for_update_handler,
                            "cancel-update-pause": _cancel_update_pause_handler,
+                           "restart-when-idle": restart_when_idle_handler(runner, _main_loop),
                            "identify": _identify_runtime,
                            "rescan-profiles": _rescan_profiles_handler,
                            "migrate-profile-identity": migrate_profile_identity_verb(runner),

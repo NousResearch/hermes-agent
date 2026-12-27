@@ -226,6 +226,10 @@ def build_gateway_parser(
         help="Kill ALL gateway processes across all profiles before restarting")
     _flag(gateway_restart, "--force", help=_FORCE_SERVED_PROFILE_HELP)
     _flag(gateway_restart, "-y", "--yes", "--interrupt", dest="interrupt", help=_INTERRUPT_HELP.format(verb="restart"))
+    _flag(gateway_restart, "--when-idle", dest="when_idle", help=(
+        "Ask the running gateway to restart once it is idle (gateway/restart_when_idle.py) instead of "
+        "refusing or interrupting live work. Desktop uses this for a stale owner that can still finish "
+        "its current turns."))
     _flag(gateway_restart, "--detach", help=(
         "Without an installed service, start the replacement in the background (as `gateway ensure` "
         "does) instead of in this terminal; used by apps that run the restart as a short-lived client"))

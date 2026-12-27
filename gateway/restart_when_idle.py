@@ -399,6 +399,43 @@ def force_restart(runner, *, detached: bool = False, via_service: bool = True) -
     return True
 
 
+def restart_when_idle_handler(runner, loop):
+    """Control-socket verb ``restart-when-idle``: schedule the idle restart and return immediately."""
+    import threading
+
+    def handle(_params: dict) -> dict:
+        box: list = []
+        done = threading.Event()
+
+        def _request() -> None:
+            try:
+                from gateway.restart import is_container_restart_context, is_gateway_supervisor_process
+
+                via_service = is_gateway_supervisor_process() or is_container_restart_context()
+                accepted = request_restart(runner, detached=not via_service, via_service=via_service)
+                box.append(bool(accepted) or bool(getattr(runner, "_restart_requested", False)))
+                box.append(runner._describe_active_work())
+            except Exception as exc:
+                logger.exception("restart-when-idle request failed")
+                box.append(False)
+                box.append([])
+                box.append(str(exc))
+            finally:
+                done.set()
+
+        loop.call_soon_threadsafe(_request)
+        done.wait(timeout=5.0)
+        scheduled = bool(box and box[0])
+        payload = {"scheduled": scheduled, "waiting_on": box[1] if len(box) > 1 else []}
+        if len(box) > 2:
+            payload["detail"] = box[2]
+        elif not scheduled:
+            payload["detail"] = "restart already stopping or the gateway refused the request"
+        return payload
+
+    return handle
+
+
 def cancel_update_pause(runner) -> dict[str, bool]:
     """Cancel a pending update-pause wait or restore an adopted user ``/restart`` plan.
 

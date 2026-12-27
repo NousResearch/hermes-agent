@@ -108,16 +108,17 @@ export const GATEWAY_RESTART_CLIENT_TIMEOUT_MS = 120_000
  *  to log only the last combined line, which hid that refusal behind a later stderr hint (#168592). */
 export function gatewayRestartDiagnostic(result: { stdout?: string; stderr?: string }): string {
   const lines = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-  const refusal = lines.find(line => /^Refusing to (?:restart|stop) the gateway:/i.test(line) || /live session\(s\) would be interrupted/i.test(line))
+  const refusal = lines.find(line => /live session\(s\) would be interrupted/i.test(line))
 
-  return refusal || lines.slice(-3).join(' ')
+  return (refusal || lines.slice(-3).join(' ')).replace(/\.+$/, '')
 }
 
 function ownerRestartFailed(outcome: GatewayOwnerRestartResult | void): outcome is GatewayOwnerRestartResult {
   return Boolean(outcome && outcome.code !== 0)
 }
 
-const OWNER_RESTART_FLAGS = ['--yes', '--detach'] as const
+const OWNER_RESTART_FLAGS = ['--when-idle', '--detach'] as const
+const FORCED_RESTART_FLAGS = ['--yes', '--detach'] as const
 
 /** Flags argparse named on an exit-2 `unrecognized arguments:` line. */
 function unrecognizedRestartFlags(stderr: string): Set<string> {
@@ -126,18 +127,36 @@ function unrecognizedRestartFlags(stderr: string): Set<string> {
   return new Set((match?.[1] ?? '').trim().split(/\s+/).filter(Boolean))
 }
 
-/** `hermes --profile P gateway restart --yes --detach`: Desktop has no TTY, so without `--yes` the
- *  live-session guard refuses and exits 1 whenever any session, cron job or worker is live. Without
- *  a service, the CLI would otherwise run the replacement as this bounded client, a child its
- *  timeout kills. A runtime older than `--yes` (20 Oct 2026) or `--detach` (21 Oct 2026) names the
- *  flags argparse rejects (exit 2); those flags are dropped and the restart is retried, so an older
- *  runtime still restarts instead of failing boot. */
+/** True when a recorded absolute launch path of the live owner is gone: the MSIX/package folder was
+ *  deleted, or the install was moved out from under the process (#168592, #171355). A code-sha
+ *  mismatch alone is a stale but still-working owner and returns false. */
+export async function ownerInstallMissing(home: string): Promise<boolean> {
+  try {
+    const record = JSON.parse(await fs.readFile(path.join(home, 'gateway_state.json'), 'utf8'))
+    const paths = (Array.isArray(record?.argv) ? record.argv : []).filter((item: unknown) => typeof item === 'string' && path.isAbsolute(item))
+
+    if (!paths.length) {return false}
+
+    for (const item of paths) {
+      try { await fs.access(item) } catch { return true }
+    }
+
+    return false
+  } catch {
+    return false
+  }
+}
+
+/** Healthy stale owner: `gateway restart --when-idle --detach` (no interrupt). Broken owner whose
+ *  install paths are gone: `--yes --detach`. Without a service, `--detach` keeps the replacement
+ *  out of this bounded client. Flags an older runtime rejects are dropped and the restart retried. */
 export async function runGatewayOwnerRestart(
   run: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>,
-  ownerProfile: string
+  ownerProfile: string,
+  opts: { force?: boolean } = {}
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const base = ['--profile', ownerProfile, 'gateway', 'restart']
-  let flags = [...OWNER_RESTART_FLAGS]
+  let flags = [...(opts.force ? FORCED_RESTART_FLAGS : OWNER_RESTART_FLAGS)]
 
   for (;;) {
     const result = await run([...base, ...flags])
@@ -314,6 +333,20 @@ async function refuseFailedStaleRestart(
   throw new Error(`Gateway restart failed (exit ${outcome.code})${detail ? `: ${detail}` : ''}. Owner still runs ${stillStale.gateway} but this Hermes is ${stillStale.client}. Use hermes gateway restart --yes for recovery.`)
 }
 
+/** A healthy stale owner may keep serving while an idle restart is pending. A failed schedule is
+ *  retried on the next ensure; it is not a boot failure. A broken owner still refuses attach. */
+async function refuseBrokenStaleRestart(
+  done: Promise<GatewayOwnerRestartResult | void>,
+  result: { code: number },
+  payload: Record<string, any>
+): Promise<void> {
+  const home = payload?.endpoint?.control_home || payload?.endpoint?.profile_id
+  const broken = typeof home === 'string' && home ? await ownerInstallMissing(home) : false
+
+  if (!broken) {return}
+  await refuseFailedStaleRestart(done, result, payload)
+}
+
 export function primaryGatewayLaunch(restartStale: StaleGatewayRestart, mode?: 'store-rollback') {
   const args = ['gateway', 'ensure', '--json']
 
@@ -341,7 +374,7 @@ export async function ensureLocalGateway(
 
   if (restart) {
     ({ result, payload } = await reensureDuringRestart(run, restart.done.then(() => undefined), payload.endpoint.instance_id))
-    await refuseFailedStaleRestart(restart.done, result, payload)
+    await refuseBrokenStaleRestart(restart.done, result, payload)
   }
 
   // A graceful restart's after-turn wait still owns its turns (#139041): attach to it so a turn parked

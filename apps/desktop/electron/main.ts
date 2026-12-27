@@ -5,7 +5,7 @@ import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc }
 import { cloudSelectionChanges, cloudSelectionFailure, prepareCloudSelection } from './light-cloud-selection'
 import { lightToolsDir } from './light-tools'
 import type { GatewayEndpoint } from './local-gateway'
-import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, GATEWAY_RESTART_CLIENT_TIMEOUT_MS, gatewayOwnerProfile, gatewayRestartDiagnostic, localGatewayDial, nativeGatewayHttpHeaders, primaryGatewayLaunch, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
+import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, GATEWAY_RESTART_CLIENT_TIMEOUT_MS, gatewayOwnerProfile, gatewayRestartDiagnostic, localGatewayDial, nativeGatewayHttpHeaders, ownerInstallMissing, primaryGatewayLaunch, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { attachRunningLocalGateway, profileBeforeConnect } from './local-gateway-attach'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { looksBinary } from './looks-binary'
@@ -10426,16 +10426,15 @@ async function dialPoolBackend(profile, entry, opts: { forceLocal?: boolean; poo
 }
 
 // Supervised restart of the per-host gateway Desktop attaches to (it never owns that process): the
-// `gateway ensure` resolver, spawn helper and quoting, against the profile owning the process, with
-// `--yes --detach` (runGatewayOwnerRestart). The result is returned so a stale-owner ensure can
-// refuse to attach when the restart failed and the old owner is still ready (#168592).
+// `gateway ensure` resolver, spawn helper and quoting, against the profile owning the process.
 async function restartLocalGatewayOwner(ownerProfile: string): Promise<{ code: number; stdout: string; stderr: string }> {
   const preflightOnce = { ran: false }
+  const force = await ownerInstallMissing(ownerProfile === 'default' ? HERMES_HOME : path.join(HERMES_HOME, 'profiles', ownerProfile))
   const result = await runGatewayOwnerRestart(async args => {
     const backend = await ensureRuntime(await resolveHermesBackend(args), () => undefined)
 
     return preflightGateway.run(backend, ownerProfile, { once: preflightOnce, recheck: true, ensureOptions: { timeoutMs: GATEWAY_RESTART_CLIENT_TIMEOUT_MS, label: 'hermes gateway restart' } })
-  }, ownerProfile)
+  }, ownerProfile, { force })
   const reason = gatewayRestartDiagnostic(result)
   rememberLog(`[gateway] hermes --profile ${ownerProfile} gateway restart exited ${result.code}${reason ? `: ${reason}` : ''}`)
   return result

@@ -115,6 +115,10 @@ def validate_options(args):
     unsupported = [name for name in _UNSUPPORTED if getattr(args, name, None)]
     if getattr(args, "create_if_missing", False) and not continue_title(args):
         unsupported.append("create-if-missing without -c <name>")
+    if getattr(args, "title", None) and (getattr(args, "resume", None) or getattr(args, "continue_last", None)):
+        raise GatewayClientError(
+            "--title applies to a new session only; to retitle an existing session use "
+            "`hermes sessions rename <id> <title>`.")
     if unsupported:
         # A one-letter alias (``cli.main(w=True)``) is spelled ``-w``, never the nonexistent ``--w``.
         spell = {name: ("-" if len(name) == 1 else "--") + name.replace("_", "-") for name in unsupported}
@@ -232,6 +236,8 @@ async def run_gateway_chat(args, emitter=None):
             policy.pop("source", None)
             if create_if_missing:
                 policy["title"] = title
+            elif getattr(args, "title", None):
+                policy["title"] = args.title
             policy.update(env_launch_flags())
             policy.update(client_env_policy(parameters))
             cwd = await asyncio.to_thread(_caller_cwd, args)

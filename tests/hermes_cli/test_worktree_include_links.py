@@ -39,3 +39,32 @@ def test_included_directory_link_is_not_staged(tmp_path: Path, rules_in: str) ->
         _git(repo, "worktree", "remove", "--force", str(tree))
     assert (repo / ".git/info/exclude").read_text(encoding="utf-8").count("/node_modules\n") == 1
     assert _git(repo, "status", "--porcelain") == "?? shared/\n"  # real directories read as before
+
+
+@pytest.mark.platforms("posix")
+def test_users_own_exclude_rules_still_win(tmp_path: Path) -> None:
+    repo, tree, other = tmp_path / "repo", tmp_path / "tree", tmp_path / "other"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    for key, value in (("user.email", "t@example.com"), ("user.name", "Test"),
+                       ("core.excludesFile", str(tmp_path / "global"))):
+        _git(repo, "config", key, value)
+    (tmp_path / "global").write_text("node_modules/\ndata/\n", encoding="utf-8")
+    (repo / ".git/info/exclude").write_text("!data/\n", encoding="utf-8")  # the user wants to see this one
+    (repo / ".worktreeinclude").write_text("node_modules\ndata\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "init")
+    _git(repo, "worktree", "add", "-q", "--detach", str(other))
+    (repo / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    for root in (repo, other):
+        for name in ("node_modules", "data"):
+            (root / name).mkdir()
+            (root / name / "file.txt").write_text("x\n", encoding="utf-8")
+    before = [_git(root, "status", "--porcelain") for root in (repo, other)]
+
+    _git(repo, "worktree", "add", "-q", "--detach", str(tree))
+    _copy_worktree_includes(str(repo), tree)
+
+    assert [_git(root, "status", "--porcelain") for root in (repo, other)] == before
+    assert "?? data/" in before[1] and "node_modules" not in before[1]
+    assert _git(tree, "status", "--porcelain") == "?? data\n"

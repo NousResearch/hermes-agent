@@ -310,24 +310,24 @@ def _exclude_include_link(repo_root: str, wt_path: Path, link: str) -> None:
     agent's commit carried a link to an absolute path on this machine. Only a directory the main
     checkout ignores gets a rule, in the ``info/exclude`` all its worktrees share.
     """
-    if _git(["check-ignore", "-q", "--", link], str(wt_path)).returncode != 1:
-        return  # already ignored as a link (0), or git could not tell
-    # -v names the deciding rule as ``<source>:<line>:<pattern>\t<path>``.
-    ignored = _git_out(["-c", "core.quotePath=false", "check-ignore", "-v", "--", link], repo_root)
+    if (_git(["check-ignore", "-q", "--", link], str(wt_path)).returncode != 1
+            or _git(["check-ignore", "-q", "--", link], repo_root).returncode != 0):
+        return
     exclude = _git_out(["rev-parse", "--git-path", "info/exclude"], repo_root)
-    if not ignored or not exclude:
+    if not exclude:
         return
     rule = "/" + re.sub(r"([\\*?\[\] ])", r"\\\1", link)
     rules = [rule]
-    source = Path(ignored.split(":", 1)[0])
-    if source.name == ".gitignore" and not source.is_absolute():  # not a global ~/.gitignore
-        # Another branch may keep a real directory there: only the link stays hidden.
-        rules.append(f"!{rule}/")
     path = Path(repo_root) / exclude
     text = path.read_text(encoding="utf-8", errors="surrogateescape") if path.exists() else ""
     if rule in text.splitlines():
         return
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Seen from info/ no .gitignore counts: 0 means the user's own excludes hide the directory in every
+    # checkout. Otherwise a branch may keep a real directory there, so only the link stays hidden.
+    if _git(["--git-dir=..", "--work-tree=.", "check-ignore", "-q", "--no-index", "--", f"{link}/"],
+            str(path.parent)).returncode != 0:
+        rules.append(f"!{rule}/")
     with open(path, "a", encoding="utf-8") as fh:
         fh.write(("\n" if text and not text.endswith("\n") else "") + "\n".join(rules) + "\n")
 

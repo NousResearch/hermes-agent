@@ -22,10 +22,18 @@ import {
   dropReceiptTurnsThePageHolds,
   swapPageRowsCutByTheBoundaryForLiveCopy
 } from '@/app/chat/transcript-receipt-turns'
+import { replyAfterLastTool } from '@/app/session/hooks/use-session-actions/committed-reply'
 import { optimisticSend } from '@/app/session/hooks/use-session-actions/optimistic-user-dedup'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
 import { getOlderSessionMessages, getSessionMessages, type ProfileScope } from '@/hermes'
-import { type ChatMessage, chatMessageText, heldSubmissionIds, toChatMessages } from '@/lib/chat-messages'
+import {
+  type ChatMessage,
+  chatMessageText,
+  concatPartsByToolCall,
+  heldSubmissionIds,
+  isLocalSystemNotice,
+  toChatMessages
+} from '@/lib/chat-messages'
 import {
   recordTranscriptBackfillPage,
   tailStateFromPage,
@@ -599,7 +607,183 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   return [...stored, ...refreshedTrailing, ...previousTrailing, ...unplaced]
 }
 
+// On reload the prompt can lose its row id until the resubmission is stored.
+// Only fall back to text at the same turn boundary, never to answer text alone.
+function refreshedPromptIndex(messages: ChatMessage[], previous: ChatMessage[], user: number) {
+  const prompt = previous[user]
+  // Local notices between turns have no counterpart on the stored page.
+  let before = user - 1
+  while (before >= 0 && isLocalSystemNotice(previous[before])) {
+    before--
+  }
+  const boundary = previous[before]?.rowId
+  const ids = heldSubmissionIds(prompt)
+
+  return messages.findIndex((row, i) => {
+    if (row.role !== 'user') {
+      return false
+    }
+    if (ids.length) {
+      const stored = heldSubmissionIds(row)
+      if (stored.length) {
+        return stored.some(id => ids.includes(id))
+      }
+    }
+    if (prompt.rowId !== undefined) {
+      return row.rowId === prompt.rowId
+    }
+    const anchored = before < 0 ? i === 0 : boundary !== undefined && messages[i - 1]?.rowId === boundary
+    return anchored && chatMessageText(row) === chatMessageText(prompt)
+  })
+}
+
+// A stored tool round can include narration before the call. Only prose
+// after the call is an answer that supersedes the settled local stream.
+function completeToolRound(stored: ChatMessage, live: ChatMessage): ChatMessage | undefined {
+  const call = stored.parts.findLast(part => part.type === 'tool-call')
+
+  if (!call || replyAfterLastTool(stored).trim()) {
+    return
+  }
+
+  if (live.parts.some(part => part.type === 'tool-call')) {
+    const sameCall = live.parts.some(part => part.type === 'tool-call' && part.toolCallId === call.toolCallId)
+
+    if (!call.toolCallId || !sameCall) {
+      return
+    }
+
+    // Do not prepend narration the stream already contains.
+    if (chatMessageText(live).trim().startsWith(chatMessageText(stored).trim())) {
+      return live
+    }
+  }
+
+  return { ...live, parts: concatPartsByToolCall(stored.parts, live.parts) }
+}
+
+// Rewinding a later turn rebinds survivor rowIds, not their old receipts.
+// Within an unchanged folded turn the receipt still names its final row.
+function branchReplyRowId(reply: ChatMessage) {
+  const { persistedTurn, rowId } = reply
+
+  if (rowId !== undefined && persistedTurn && !persistedTurn.row_ids.includes(rowId)) {
+    return rowId
+  }
+
+  return persistedTurn?.final_assistant_row_id ?? rowId
+}
+
+function refreshedBranch(
+  messages: ChatMessage[],
+  previous: ChatMessage[],
+  user: number,
+  latest: ChatMessage
+): { anchor: ChatMessage; answer: ChatMessage } | undefined {
+  const finalId = branchReplyRowId(latest)
+  const stored = messages.find(
+    row =>
+      row === latest || (finalId !== undefined && row.role === 'assistant' && transcriptRowIds(row).includes(finalId))
+  )
+
+  if (stored) {
+    return { anchor: stored, answer: stored }
+  }
+
+  // A missing durable answer may have been rewound. Only a settled stream
+  // without a receipt can be ahead of the stored page.
+  if (finalId !== undefined || user < 0 || latest.pending || latest.interim || latest.error) {
+    return
+  }
+
+  const text = chatMessageText(latest).trim()
+  const index = refreshedPromptIndex(messages, previous, user)
+
+  if (!text || index < 0) {
+    return
+  }
+
+  const reply = messages[index + 1]
+
+  if (reply?.role === 'assistant' && chatMessageText(reply).trim() === text) {
+    return { anchor: reply, answer: reply }
+  }
+
+  if (latest.durableComplete || latest !== previous.findLast(row => !isLocalSystemNotice(row))) {
+    return
+  }
+
+  if (!reply) {
+    return { anchor: messages[index], answer: latest }
+  }
+
+  if (reply === messages.at(-1) && reply.role === 'assistant' && !reply.error) {
+    const answer = completeToolRound(reply, latest)
+
+    if (answer) {
+      return { anchor: reply, answer }
+    }
+  }
+}
+
+/** Storage keeps only the latest answer. Its alternatives and the reader's selection live in this window. */
 export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  if (!refreshedTail.length || !previous.some(message => message.branchGroupId)) {
+    return graftTail(refreshedTail, previous)
+  }
+
+  const groups = new Map<string, { user: number; replies: ChatMessage[] }>()
+  let user = -1
+
+  for (const [index, message] of previous.entries()) {
+    if (message.role === 'user') {
+      user = index
+    } else if (message.role === 'assistant' && message.branchGroupId) {
+      const group = groups.get(message.branchGroupId) ?? { user, replies: [] }
+
+      group.replies.push(message)
+      groups.set(message.branchGroupId, group)
+    }
+  }
+
+  // Older alternatives must not anchor the page or lend tools to the new answer.
+  const current = previous.filter(
+    row => row.role !== 'assistant' || !row.branchGroupId || groups.get(row.branchGroupId)?.replies.at(-1) === row
+  )
+  const messages = graftTail(refreshedTail, current)
+  const present = new Set(messages.map(row => row.id))
+  const restore = new Map<ChatMessage, ChatMessage[]>()
+
+  for (const [branchGroupId, { user, replies }] of groups) {
+    if (replies.length < 2) {
+      continue
+    }
+
+    const latest = replies.at(-1)!
+    const match = refreshedBranch(messages, previous, user, latest)
+
+    if (!match) {
+      continue
+    }
+
+    const { anchor, answer } = match
+    // The stream can emit narration as a separate interim row. Hydration
+    // folds it into the tool turn; it isn't another answer to switch to.
+    const siblings = replies.filter(reply => reply !== latest && !reply.interim && !present.has(reply.id))
+
+    // A prompt-only page ends before the answer, so keep the prompt too.
+    if (anchor.role === 'user') {
+      siblings.unshift(anchor)
+    }
+
+    siblings.push(answer === latest ? latest : { ...answer, branchGroupId, hidden: latest.hidden })
+    restore.set(anchor, siblings)
+  }
+
+  return restore.size ? messages.flatMap(row => restore.get(row) ?? row) : messages
+}
+
+function graftTail(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   if (refreshedTail.length === 0 || previous.length === 0) {
     return refreshedTail
   }

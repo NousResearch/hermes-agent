@@ -857,6 +857,26 @@ async def _held_on(authority, session_id):
 
 
 @pytest.mark.asyncio
+async def test_malformed_wake_identity_does_not_strand_the_next_tick_on_rotation(tmp_path, monkeypatch):
+    from gateway.session_automation import move_route_wakes
+    from tests.fixtures.storage_seed import seed_session
+    db, authority = _authority(tmp_path, monkeypatch)
+    seed_session(authority.persistence, 's2', 'test')
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    tick = '["loop-tick", "job-1"]'
+    with db:
+        for request_id in ('[nope', tick):
+            db.admissions.admit(epoch=authority.epoch, principal_id='automation:route', session_id='s',
+                                request_id=request_id, payload={'text': 'tick', 'native_text_v1': {
+                                    'automation': {'owner': 's'}, 'provenance': []}})
+        await move_route_wakes(_route_runner(authority), 'route', 's')
+        assert [r.request_id for r in db.admissions.list(session_id='s') if r.status == 'queued'] == ['[nope']
+        moved, = db.admissions.list(session_id='s2')
+        assert (moved.request_id, moved.status) == (tick, 'queued')
+        assert moved.payload['native_text_v1']['automation']['owner'] == 's2'
+
+
+@pytest.mark.asyncio
 async def test_a_route_wake_an_unstored_stop_held_stays_held_where_it_moves(tmp_path, monkeypatch):
     """The Stop's write failed (``hold_stored`` false), so only the old view holds the tick: the session
     the route rotated to holds it too, until a Resume or new input, though the store moved no hold."""

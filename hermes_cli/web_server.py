@@ -44,7 +44,7 @@ from hermes_cli.version_info import get_version_info, prefetch_version_info
 try:
     from fastapi import FastAPI, HTTPException, Request
     from fastapi.middleware.cors import CORSMiddleware
-    from fastapi.responses import JSONResponse
+    from fastapi.responses import JSONResponse, PlainTextResponse
 except ImportError:
     # First try lazy-installing the dashboard extras. Only the user actually
     # running `hermes dashboard` needs fastapi+uvicorn; lazy install keeps
@@ -56,7 +56,7 @@ except ImportError:
             FastAPI, HTTPException, Request,
         )
         from fastapi.middleware.cors import CORSMiddleware
-        from fastapi.responses import JSONResponse
+        from fastapi.responses import JSONResponse, PlainTextResponse
     except Exception:
         raise SystemExit(
             "Web UI requires fastapi and uvicorn.\n"
@@ -225,6 +225,15 @@ class _HermesApp(FastAPI):
 # while the routers below import; only the OpenAPI document needs the version on the app itself.
 prefetch_version_info()
 app = _HermesApp(title="Hermes Agent", version="unknown", lifespan=app_lifespan)
+
+
+@app.exception_handler(Exception)
+async def _unhandled_error(_request: Request, _exc: Exception) -> PlainTextResponse:
+    """Starlette's own 500 plus ``Connection: close``. The exception is re-raised after this answer and
+    uvicorn then drops the socket. Unless the answer says so, a pooled client (Desktop's main process, a
+    reverse proxy) puts its next request on that dying socket, and a POST is not safe to retry."""
+    return PlainTextResponse("Internal Server Error", status_code=500, headers={"Connection": "close"})
+
 
 from hermes_cli.dashboard_auth.body_limit import AuthBodyLimitMiddleware
 

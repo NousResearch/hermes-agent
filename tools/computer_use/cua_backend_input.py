@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence,
 
 from tools.computer_use.backend import ActionResult, UIElement
 from tools.computer_use.cua_backend_capture import _BTF_UNSUPPORTED_MSG, _window_elements
-from tools.computer_use.cua_backend_parse import _parse_key_combo
+from tools.computer_use.cua_backend_parse import _KEY_ALIASES, _parse_key_combo
 
 _NO_TARGET_MSG = "No active window — call capture() first."
 _FOREGROUND_UNSUPPORTED_MSG = ("The connected cua-driver action schema does not accept delivery_mode, so foreground "
@@ -214,7 +214,7 @@ class _InputMixin:
             ("coordinate click", {"x": x, "y": y} if x is not None and y is not None else None),
         ), "click requires element= or x/y.")
         if modifiers:
-            args["modifier"] = modifiers
+            args["modifier"] = [_KEY_ALIASES.get(m, m) for m in modifiers]
         return refusal if refusal is not None else self._run_input_action(tool, args, delivery_mode, bring_to_front)
 
     def _gesture_supported(self, name: str, *fields: str) -> bool:

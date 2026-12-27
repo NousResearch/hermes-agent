@@ -46,6 +46,7 @@ import { PaneEmptyState, RightSidebarSectionHeader } from '../index'
 import { ReviewFileTree } from './file-tree'
 import { ReviewScopeRow } from './scope-row'
 import { ReviewShipBar } from './ship-bar'
+import { ReviewTurnRoots } from './turn-roots'
 
 // Compact header/diff action buttons — micro hit targets packed tight, matching
 // the rest of the app's icon-action rows.
@@ -161,6 +162,7 @@ export function ReviewPane() {
         <>
           <ReviewPinnedChat />
           <ReviewScopeRow />
+          <ReviewTurnRoots />
         </>
       )}
 
@@ -181,10 +183,7 @@ export function ReviewPane() {
 
       {/* Selected file's diff — reuses the shiki-highlighted FileDiffPanel. */}
       {selectedFile && (
-        <div
-          className={cn('flex flex-col border-t border-(--ui-stroke-secondary)', diffSize)}
-          data-slot="review-diff"
-        >
+        <div className={cn('flex flex-col border-t border-(--ui-stroke-secondary)', diffSize)} data-slot="review-diff">
           <div className="flex items-center gap-1 px-2.5 py-1.5" data-suppress-pane-reveal-side="">
             <span
               className="min-w-0 flex-1 truncate font-mono text-[0.66rem] text-(--ui-text-secondary)"

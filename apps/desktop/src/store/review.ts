@@ -12,6 +12,7 @@ import { modeBound } from '@/store/interface-mode'
 import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
 import { stampSessionPrBranch } from './pull-requests'
+import { attachedTurnRoots, clearReviewTurnRoots, refreshReviewTurnRoots } from './review-turn-roots'
 import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $focusedStoredSessionId } from './session-focus'
 import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, storedSessionCwd } from './session-states'
@@ -93,9 +94,10 @@ export const $reviewScope = persistentAtom<HermesReviewScope>(SCOPE_KEY, 'uncomm
 // start on a git probe.
 export const $reviewTurnBase = atom<Record<string, string>>({})
 
-// Cap on tracked baselines. Bounded by repos-worked-in in practice, but a
-// long-lived session shouldn't hoard stale entries for abandoned worktrees:
-// beyond the cap, the least-recently-captured cwd is evicted.
+// Cap on tracked baselines. Bounded by repos-worked-in in practice (a turn in a
+// multi-folder project captures one per attached folder), but a long-lived
+// session shouldn't hoard stale entries for abandoned worktrees: beyond the
+// cap, the least-recently-captured cwd is evicted.
 const MAX_TURN_BASES = 8
 
 function recordTurnBase(cwd: string, sha: string): void {
@@ -223,6 +225,7 @@ export async function refreshReview(): Promise<boolean> {
 
   if (!$reviewOpen.get() || !ctx) {
     if (ownsList()) {
+      clearReviewTurnRoots()
       $reviewFiles.set([])
       $reviewIsRepo.set(Boolean(ctx))
 
@@ -242,6 +245,15 @@ export async function refreshReview(): Promise<boolean> {
 
   try {
     const { scope, baseRef } = reviewReadParams()
+
+    // Last turn in a multi-folder project: read every attached folder on its own
+    // so one unreachable folder never blanks the others (read-only, per root).
+    if (scope === 'lastTurn') {
+      void refreshReviewTurnRoots(cwd, $reviewTurnBase.get(), (root, base) => review.list(root, 'lastTurn', base))
+    } else {
+      clearReviewTurnRoots()
+    }
+
     const result = await review.list(cwd, scope, baseRef)
 
     // Ignore a result that resolved after the cwd moved on.
@@ -395,6 +407,7 @@ export function openReview(scopeCwd: null | string = null, scopeTarget = 'main')
 
 export function closeReview(): void {
   noteAreaClosed('review_pane')
+  clearReviewTurnRoots()
   $reviewOpen.set(false)
   $reviewScopeCwd.set(null)
   $reviewScopeTarget.set('main')
@@ -807,14 +820,17 @@ $sessionStates.subscribe(states => {
     if (state.busy && !wasBusy) {
       const cwd = state.cwd?.trim()
 
-      if (cwd) {
+      // The turn's own folder plus every other folder attached to its project,
+      // so Last turn can show the turn's edits in each of them.
+      for (const root of cwd ? new Set([cwd, ...attachedTurnRoots(cwd)]) : []) {
         void desktopGit()
-          ?.review?.revParse(cwd, 'HEAD')
+          ?.review?.revParse(root, 'HEAD')
           .then(sha => {
             if (sha) {
-              recordTurnBase(cwd, sha)
+              recordTurnBase(root, sha)
             }
           })
+          .catch(() => undefined)
       }
     }
   }

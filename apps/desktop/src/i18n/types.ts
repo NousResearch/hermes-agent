@@ -428,6 +428,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     revealFinder: string
     revealExplorer: string
     revealFileManager: string
+    openInChrome: string
     revealInSidebar: string
     copyPath: string
     copyRelativePath: string

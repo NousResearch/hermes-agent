@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
 import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
-import { Download, FolderOpen, MonitorPlay } from '@/lib/icons'
+import { ArrowUpRight, Download, FolderOpen, MonitorPlay } from '@/lib/icons'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { deferNetworkPreview, downloadGatewayMediaFile } from '@/lib/media'
 import { previewName } from '@/lib/preview-targets'
@@ -15,6 +15,10 @@ import { $previewTabSources, closePreviewForSource, openPreview } from '@/store/
  * state (#101683). `null` keeps the stock card — remote-backend targets keep
  * Download, and a bridge-less dev server can't classify. */
 type LocalTargetState = { path: string; type: 'directory' | 'file' } | { type: 'missing' } | null
+
+/** Files a browser renders natively — the ones where "Open in Chrome" is a
+ * real action. A .zip/.xlsx would only trigger a download there. */
+const BROWSER_VIEWABLE = /\.(?:html?|xhtml|pdf|svg|xml)$/i
 
 async function classifyLocalTarget(rawTarget: string, cwd?: string | null): Promise<LocalTargetState> {
   const bridge = window.hermesDesktop
@@ -64,6 +68,7 @@ export function PreviewAttachment({ target }: { target: string }) {
   const sessionId = storedId || runtimeId || ''
   const openSources = useStore($previewTabSources)
   const [opening, setOpening] = useState(false)
+  const [openingInBrowser, setOpeningInBrowser] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [downloaded, setDownloaded] = useState(false)
   const [localTarget, setLocalTarget] = useState<LocalTargetState>(null)
@@ -138,6 +143,34 @@ export function PreviewAttachment({ target }: { target: string }) {
     } finally {
       if (mountedRef.current) {
         setOpening(false)
+      }
+    }
+  }
+
+  // Third card action: hand the file to Chrome instead of the in-app preview
+  // or the OS default association (a report wants a real browser: printing,
+  // devtools, extensions). Main falls back to the OS browser when no Chromium
+  // is installed, so a missing Chrome never dead-ends the click.
+  async function openWithChrome(path: string) {
+    if (openingInBrowser) {
+      return
+    }
+
+    setOpeningInBrowser(true)
+
+    try {
+      const result = await window.hermesDesktop?.openInChrome?.(path)
+
+      if (!result?.ok) {
+        throw new Error(result?.error || `Could not open in Chrome: ${path}`)
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        notifyError(error, t.preview.unavailable)
+      }
+    } finally {
+      if (mountedRef.current) {
+        setOpeningInBrowser(false)
       }
     }
   }
@@ -311,6 +344,20 @@ export function PreviewAttachment({ target }: { target: string }) {
               ? t.preview.hide
               : t.preview.openPreview}
       </button>
+      {localTarget?.type === 'file' && BROWSER_VIEWABLE.test(localTarget.path) ? (
+        // The third action: a real browser (Chrome, else the OS default) —
+        // reports need printing, devtools and extensions the pane lacks.
+        <button
+          className="flex shrink-0 items-center gap-1 rounded-md border border-(--ui-stroke-tertiary) bg-background/40 px-2 py-1 text-[0.7rem] font-medium text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground disabled:opacity-50"
+          disabled={openingInBrowser}
+          onClick={() => void openWithChrome(localTarget.path)}
+          title={t.fileMenu.openInChrome}
+          type="button"
+        >
+          <ArrowUpRight className="size-3" />
+          {t.fileMenu.openInChrome}
+        </button>
+      ) : null}
     </div>
   )
 }

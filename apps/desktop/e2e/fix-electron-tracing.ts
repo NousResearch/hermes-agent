@@ -20,7 +20,7 @@
  *  3. Wraps tracing.start to become startChunk after the first call,
  *     so the test runner's willStartTest doesn't throw "already started".
  *
- * Imported from playwright.config.ts so it runs before any test.
+ * Imported from the core and update playwright.config.ts so it runs before any test.
  *
  * Pinned dependency: this file reaches into Playwright internals (_playwright,
  * _allContexts, _context) that have no public contract. @playwright/test is
@@ -29,8 +29,9 @@
  * the Electron / PlaywrightInternal classes and that tracing still merges.
  */
 
-import { _electron as electron, type BrowserContext } from '@playwright/test'
 import * as crypto from 'node:crypto'
+
+import { type BrowserContext, _electron as electron } from '@playwright/test'
 
 const electronContexts = new Set<BrowserContext>()
 const originalLaunch = electron.launch.bind(electron)

@@ -153,12 +153,14 @@ def record_extension_install(
     # ---- iuf c1 ----
     failure_class: str | None = None, registry: str | None = None, error: BaseException | None = None,
     # ---- end iuf c1 ----
+    origin: str | None = None,
 ) -> None:
     """``failure_class`` names why a failed install stopped (the kind's closed set); a raised
     ``error`` is classified by its tagged class or type instead, inside the metrics guard.
-    ``registry`` is the skills-hub adapter id that resolved/served a skill."""
+    ``registry`` is the skills-hub adapter id that resolved/served a skill. ``origin`` names who
+    asked (``user``/``agent``/``default``/...); unset, the enclosing ``install_origin`` block's."""
     _emit(
         contract.EXTENSION_INSTALL_MARK, fields_.extension_install_fields,
         kind=kind, source=source, name=name, outcome=outcome,
-        failure_class=failure_class, registry=registry, error=error,
+        failure_class=failure_class, registry=registry, error=error, origin=origin,
     )

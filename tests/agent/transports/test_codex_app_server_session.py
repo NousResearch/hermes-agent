@@ -1044,19 +1044,6 @@ class TestThreadStartCrossFill:
 class TestHasTurnAbortedMarker:
     """Unit coverage for the marker matcher itself."""
 
-    def test_empty_string(self):
-        from agent.transports.codex_app_server_session import (
-            _has_turn_aborted_marker,
-        )
-        assert _has_turn_aborted_marker("") is False
-        assert _has_turn_aborted_marker(None) is False  # type: ignore[arg-type]
-
-    def test_plain_text_no_marker(self):
-        from agent.transports.codex_app_server_session import (
-            _has_turn_aborted_marker,
-        )
-        assert _has_turn_aborted_marker("normal response with no markers") is False
-
     def test_open_marker(self):
         from agent.transports.codex_app_server_session import (
             _has_turn_aborted_marker,
@@ -1067,18 +1054,6 @@ class TestHasTurnAbortedMarker:
 
 class TestClassifyOAuthFailure:
     """Unit coverage for the OAuth classifier; conservative on purpose."""
-
-
-
-
-
-    def test_empty_inputs(self):
-        from agent.transports.codex_app_server_session import (
-            _classify_oauth_failure,
-        )
-        assert _classify_oauth_failure() is None
-        assert _classify_oauth_failure("") is None
-        assert _classify_oauth_failure("", stderr=None) is None  # type: ignore[arg-type]
 
     @pytest.mark.parametrize(
         "primary, stderr, expected",

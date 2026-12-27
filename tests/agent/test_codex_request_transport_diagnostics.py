@@ -47,7 +47,7 @@ def test_transport_failure_logs_exact_request_bytes_and_class_chain(caplog):
         _interrupt_requested=False,
         _current_api_request_id="request-id",
         _fallback_index=0,
-        is_subagent=False,
+        _delegate_depth=0,
         model="gpt-5.6-sol",
         provider="openai-codex",
         session_id="",
@@ -102,7 +102,7 @@ def test_zero_event_retry_prunes_oversized_tool_output_and_logs_size_delta(monke
     """#95429 criterion 3: a reconnect after a zero-event attempt must not resend the same oversized
     payload unchanged -- the inline tool output is spilled and the size delta is logged."""
     from tests.agent.test_run_agent_codex_responses import _build_agent
-    from tools.tool_result_storage import PERSISTED_OUTPUT_TAG
+    from tools.results import PERSISTED_OUTPUT_TAG
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path, raising=False)
@@ -141,3 +141,26 @@ def test_zero_event_retry_without_prunable_output_logs_unchanged_resend(monkeypa
     assert response.status == "completed" and seen[0] == seen[1]
     (log,) = [r.message for r in caplog.records if "zero-event" in r.message]
     assert "unchanged" in log and "attempt 1/2" in log and re.search(r"serialized_input_bytes=\d+", log)
+
+
+def test_zero_event_retry_keeps_a_skill_whole_and_spills_the_oversized_sibling(monkeypatch, tmp_path):
+    """A skill_view output loads whole like ``hermes -s``, on a zero-event retry too; the ordinary
+    oversized output beside it is still spilled."""
+    from tests.agent.test_run_agent_codex_responses import _build_agent
+    from tools.results import PERSISTED_OUTPUT_TAG
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path, raising=False)
+    agent = _build_agent(monkeypatch)
+    seen: list = []
+    agent.client = _zero_event_then_completed_client(seen)
+    kwargs = _oversized_codex_kwargs(300_000)
+    skill = "s" * 208_000
+    kwargs["input"][3:3] = [{"type": "function_call", "call_id": "call_skill", "name": "skill_view", "arguments": "{}"},
+                            {"type": "function_call_output", "call_id": "call_skill", "output": skill}]
+
+    response = agent._run_codex_stream(kwargs)
+
+    assert response.status == "completed" and len(seen) == 2
+    assert PERSISTED_OUTPUT_TAG in seen[1][2]["output"]
+    assert seen[1][4]["output"] == skill

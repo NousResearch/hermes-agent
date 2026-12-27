@@ -48,15 +48,16 @@ def test_tools_configure_uses_live_session_profile(tmp_path, monkeypatch, explic
 @pytest.mark.parametrize("has_agent_db", [True, False])
 def test_rebuild_preparation_failure_keeps_reachable_owner(tmp_path, monkeypatch, path, has_agent_db):
     from tui_gateway import server
-    from hermes_state import SessionDB
     from hermes_constants import get_hermes_home
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
 
     home = tmp_path / ".hermes"
     profile = home / "profiles" / "worker"
     profile.mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
-    db = SessionDB(db_path=profile / "state.db")
+    db = open_persistence(profile_scope(home=profile))
     old = SimpleNamespace(_session_db=db if has_agent_db else None,
                           _owns_session_db=has_agent_db, _session_title_hint="Bot Chat")
     session = {"agent": old, "profile_home": str(profile), "session_key": "profile-key",
@@ -71,7 +72,7 @@ def test_rebuild_preparation_failure_keeps_reachable_owner(tmp_path, monkeypatch
         raise RuntimeError("preparation failed")
     monkeypatch.setattr(server, "_make_agent", make_agent)
     monkeypatch.setattr(server, "_config_model_target", fail_config)
-    monkeypatch.setattr("tools.bot_mode_probe.capability_fingerprint", lambda _: "after")
+    monkeypatch.setattr("bots.roster_probe.capability_fingerprint", lambda _: "after")
     try:
         if path == "reset":
             with pytest.raises(RuntimeError, match="preparation failed"):
@@ -82,7 +83,7 @@ def test_rebuild_preparation_failure_keeps_reachable_owner(tmp_path, monkeypatch
         assert old._owns_session_db is has_agent_db
         assert not built, "prepare config before allocating a replacement"
         assert get_hermes_home() == home
-        db.create_session("still-owned", "tui")
+        seed_session(db, "still-owned", "tui")
     finally:
         db.close()
         for agent in built:
@@ -138,3 +139,33 @@ def test_rebuild_finishing_after_close_closes_the_replacement_and_its_handle(tmp
         server._rebuild_session_agent("sid", session, session_id="k")
     assert session["agent"] is None
     assert closed == ["agent", "db"]
+
+
+def test_bot_capability_refresh_preserves_bound_turn_session_route(monkeypatch):
+    """A first-turn capability refresh must not erase its async delivery route."""
+    from gateway.session_context import get_session_env, reset_session_vars, set_session_vars
+    from tui_gateway import server
+
+    old = SimpleNamespace(_session_title_hint="Bot Chat", _session_db=None)
+    replacement = SimpleNamespace(_session_title_hint="")
+    session = {
+        "agent": old,
+        "session_key": "durable-bot-session",
+        "bot_caps_seen": "before",
+        "source": "desktop",
+    }
+    monkeypatch.setattr("bots.roster_probe.capability_fingerprint", lambda _home: "after")
+    monkeypatch.setattr(server, "_rebuild_session_agent", lambda *_a, **_kw: replacement)
+    monkeypatch.setattr(server, "_emit", lambda *_a, **_kw: None)
+
+    set_session_vars(
+        session_key="durable-bot-session", session_id="agent-session",
+        source="desktop", ui_session_id="ui-tab")
+    try:
+        server._sync_bot_capabilities("ui-tab", session)
+
+        assert get_session_env("HERMES_SESSION_KEY") == "durable-bot-session"
+        assert get_session_env("HERMES_UI_SESSION_ID") == "ui-tab"
+        assert replacement._session_title_hint == "Bot Chat"
+    finally:
+        reset_session_vars()

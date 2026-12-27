@@ -18,6 +18,15 @@ def test_installed_lookup_prefers_current_pin_then_recorded_fallback(pm_env, tmp
     original = pm.installed_package("faketool")
     assert original is not None and original.binary.is_file()
 
+    # A valid primary must not depend on the contents of an unused writable store.
+    expected = pm.env_for("faketool")
+    fallback = tmp_path / "fallback"
+    fallback.mkdir()
+    (fallback / "facts.json").write_bytes(b"\xff")
+    with monkeypatch.context() as mp:
+        mp.setattr(paths, "writable_store_root", lambda: fallback)
+        assert pm.env_for("faketool") == expected
+
     lock = Lockfile(pm_env["lockfile_path"])
     lock.set_pin("faketool", "2.0", {"any": {
         "url": pm_env["base_url"] + "/faketool-2.0.tar.gz", "sha256": "b" * 64,
@@ -55,7 +64,7 @@ def test_state_fact_in_shared_facts_file_is_not_a_store_install(pm_env):
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX exec bit")
 def test_entry_staged_without_exec_bit_is_usable_again(pm_env):
-    """agent-browser entries staged before stage() set the exec bit raised PermissionError on every launch."""
+    """Entries staged from archives that drop the exec bit raised PermissionError on every launch."""
     ensure("faketool", explicit=True)
     binary = pm.installed_package("faketool").binary
     binary.chmod(0o644)

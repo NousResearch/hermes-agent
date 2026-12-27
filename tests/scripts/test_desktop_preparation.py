@@ -15,13 +15,14 @@ def _project(tmp_path: Path) -> tuple[Path, str]:
     source = tmp_path / "source with spaces"
     source.mkdir()
     (source / "pyproject.toml").write_text('[project]\nname="fixture"\nversion="1.2.3"\n', encoding="utf-8")
-    (source / "package.json").write_text('{"workspaces": ["apps/desktop"]}', encoding="utf-8")
-    (source / "package-lock.json").write_text('{"packages": {}}', encoding="utf-8")
+    (source / "package.json").write_text('{}', encoding="utf-8")
+    (source / "pnpm-workspace.yaml").write_text("packages:\n  - apps/desktop\n", encoding="utf-8")
+    (source / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
     (source / ".gitignore").write_text(".build/\n", encoding="utf-8")
     (source / "pm").mkdir()
     (source / "pm/lock.json").write_text(json.dumps({"schema": 1, "packages": {
         name: {"version": "1.0.0", "artifacts": {current_target(): {"url": "https://example.test/tool", "sha256": "a" * 64}}}
-        for name in ("python", "node", "npm")
+        for name in ("python", "node", "pnpm")
     }}), encoding="utf-8")
     subprocess.run(["git", "init", str(source)], check=True, capture_output=True)
     subprocess.run(["git", "add", "."], cwd=source, check=True)
@@ -106,7 +107,7 @@ def test_prepared_input_roundtrip_rejects_mutation_and_foreign_source(tmp_path):
     from pm.registry import get_package
     store = cache / "tools"
     binaries = {}
-    for name in ("python", "node", "npm"):
+    for name in ("python", "node", "pnpm"):
         package = get_package(name)
         entry = store / package.store_entry("1.0.0", request.target)
         binary = package.binary(entry, request.target)
@@ -163,6 +164,27 @@ def test_prepared_paths_cannot_escape_their_owned_roots(tmp_path):
                                native=external, packager=external, payload=None, native_toolchain="fixture-toolchain")
 
 
+def test_windows_light_carries_the_pinned_git_package_untouched(tmp_path):
+    import hashlib
+
+    from pm.store import Store, fetch_entry_name
+    from scripts.bundles.desktop_prepare import stage_light_git
+
+    package = b"portable git"
+    digest = hashlib.sha256(package).hexdigest()
+    source, tools = tmp_path / "source", tmp_path / "tools"
+    (source / "pm").mkdir(parents=True)
+    (source / "pm/lock.json").write_text(json.dumps({"schema": 1, "packages": {"git": {
+        "version": "2.0.0", "artifacts": {"win32-x64": {"url": "https://example.test/git.7z.exe", "sha256": digest}}}}}),
+        encoding="utf-8")
+    cached = Store(tools).entry(fetch_entry_name(digest)) / "git.7z.exe"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(package)
+
+    stage_light_git(source, tools, "win32-x64")
+    assert (source / "apps/desktop/build/portable-git.sfx").read_bytes() == package
+
+
 def test_prepared_cli_rejects_missing_result_without_provisioning(tmp_path):
     source = Path(__file__).resolve().parents[2]
     absent = tmp_path / "absent" / "prepared.json"
@@ -180,9 +202,10 @@ def test_source_admission_rejects_dirty_checkout_and_invalid_store_before_writes
     source, commit = _project(tmp_path)
     work = tmp_path / "work"
     cache = tmp_path / "cache"
-    for tag, selected in [(None, commit), ("v1.2.0+canary.20260911T120000Z", None)]:
-        with pytest.raises(ValueError, match="Store.*stable"):
-            BuildRequest.create(source, tag=tag, commit=selected, variant="store", work=work, cache=cache, bundle_env={})
+    # A commit build never packages the Store identity. A canary does (it runs every stable lane),
+    # and only stable ever submits one.
+    with pytest.raises(ValueError, match="Store.*stable"):
+        BuildRequest.create(source, tag=None, commit=commit, variant="store", work=work, cache=cache, bundle_env={})
     (source / "package.json").write_text("{}", encoding="utf-8")
     (source / "pyproject.toml").write_text('staged fixture contents', encoding="utf-8")
     subprocess.run(["git", "add", "pyproject.toml"], cwd=source, check=True)

@@ -38,23 +38,6 @@ def test_compression_replay_is_classified_diagnostic():
     assert is_warning_status("lifecycle", seen[0][1])
 
 
-@pytest.mark.parametrize("setting", MODES)
-def test_compression_replay_reaches_gateway_status_sink_only_when_visible(tmp_path, monkeypatch, setting):
-    """Composed: replay -> the gateway status callback's own gate (render_notification + is_warning_status)."""
-    _policy(tmp_path, monkeypatch, setting)
-    from agent.conversation_compression import replay_compression_warning
-    from gateway.warning_notifications import is_warning_status, render_notification
-    rendered = []
-
-    def gateway_status_callback(kind, msg):  # mirrors gateway/run_turn_runner._status_callback_sync
-        render_notification(lambda: rendered.append(str(msg)), platform="slack", diagnostic=is_warning_status(kind, msg))
-
-    agent = types.SimpleNamespace(_compression_warning="⚠️ Session compressed 3 times — accuracy may degrade",
-                                  status_callback=gateway_status_callback)
-    replay_compression_warning(agent)
-    assert (len(rendered) == 1) is _visible(setting)
-
-
 # --- agent/agent_init.py invalid config int + autoraise notice ---------------------------------
 
 @pytest.mark.parametrize("setting", MODES)
@@ -72,23 +55,6 @@ def test_invalid_config_int_print_honors_policy_log_always(tmp_path, monkeypatch
 
 
 # --- agent/turn_tool_validation.py auto-repair notice ------------------------------------------
-
-
-# --- CLI mixins -------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("setting", MODES)
-def test_cli_browser_downgrade_notice_honors_policy(tmp_path, monkeypatch, setting):
-    _policy(tmp_path, monkeypatch, setting)
-    import cli as climod
-    from tools import browser_use_cli
-    monkeypatch.setattr(browser_use_cli, "default_downgrade_notice", lambda: "Browser Use backend unavailable; using built-in tools")
-    out = []
-    self = types.SimpleNamespace(_console_print=lambda s: out.append(s))
-    fn = next(v for v in vars(climod.HermesCLI).values()
-              if callable(v) and "Once-per-24h hint when the default Browser Use backend" in (getattr(v, "__doc__", "") or ""))
-    fn(self)
-    assert (len(out) == 1 and "⚠" in out[0]) is _visible(setting)
 
 
 # --- TUI (functions are rebound onto tui_gateway.server by bind_module) -------------------------

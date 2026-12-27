@@ -1,7 +1,7 @@
 // Shared usePromptActions test harness (index.test.tsx and the topical siblings).
 import { act, render } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 
 import type { SubmitTextOptions } from './utils'
 
@@ -29,10 +29,13 @@ export interface HarnessHandle {
   reloadFromMessage: (parentId: null | string) => Promise<void>
   restoreToMessage: (messageId: string, target?: { text?: string; userOrdinal?: number | null }) => Promise<void>
   redirectPrompt: (text: string) => Promise<boolean>
+  /** What a real resume does to the session slice: replace its transcript (the hook reads it back). */
+  replaceSessionMessages: (messages: unknown[]) => void
   /** @deprecated Use `redirectPrompt`. */
   steerPrompt: (text: string) => Promise<boolean>
   submitTextRaw: (text: string, options?: SubmitTextOptions) => Promise<boolean>
   submitText: (text: string, options?: SubmitTextOptions) => Promise<boolean>
+  transcribeVoiceAudio: ReturnType<typeof usePromptActions>['transcribeVoiceAudio']
 }
 
 export function Harness({
@@ -143,6 +146,10 @@ export function Harness({
     }
   })
 
+  const replaceSessionMessages = useCallback((messages: unknown[]) => {
+    stateRef.current = { ...(stateRef.current as object), messages } as never
+  }, [])
+
   useEffect(() => {
     onReady({
       activeSessionIdRef,
@@ -156,11 +163,13 @@ export function Harness({
         act(async () => actions.restoreToMessage(...args)) as Promise<void>,
       redirectPrompt: (...args: Parameters<typeof actions.redirectPrompt>) =>
         act(async () => actions.redirectPrompt(...args)) as Promise<boolean>,
+      replaceSessionMessages,
       steerPrompt: (...args: Parameters<typeof actions.steerPrompt>) =>
         act(async () => actions.steerPrompt(...args)) as Promise<boolean>,
       submitTextRaw: actions.submitText,
       submitText: (...args: Parameters<typeof actions.submitText>) =>
-        act(async () => actions.submitText(...args)) as Promise<boolean>
+        act(async () => actions.submitText(...args)) as Promise<boolean>,
+      transcribeVoiceAudio: actions.transcribeVoiceAudio
     })
   }, [
     actions.cancelRun,
@@ -170,8 +179,10 @@ export function Harness({
     actions.redirectPrompt,
     actions.steerPrompt,
     actions.submitText,
+    actions.transcribeVoiceAudio,
     activeSessionIdRef,
-    onReady
+    onReady,
+    replaceSessionMessages
   ])
 
   return null

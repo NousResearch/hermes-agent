@@ -32,7 +32,8 @@ def _spy(module, name):
 
 
 for _name in ('discover_plugins', 'start_background_plugin_discovery', 'fire_pre_command_hook', 'invoke_hook',
-              'get_plugin_manager', 'get_plugin_toolset_keys_nowait', 'get_portable_mcp_server_names_nowait',
+              'get_plugin_manager', 'get_plugin_toolset_keys_nowait', 'get_plugin_toolset_view_nowait',
+              'get_portable_mcp_server_names_nowait',
               'get_plugin_toolsets', 'get_plugin_commands'):
     _spy(plugins, _name)
 _spy(skill_commands, 'get_plugin_skill_commands')
@@ -44,7 +45,7 @@ def _add_skill(name):
     (path / 'SKILL.md').write_text(f'---\nname: {name}\ndescription: Added mid-run\n---\nSay {name.upper()}_BODY.\n')
 
 
-def _added_here(_cli):  # installed in the profile, then /reload-skills here
+def _added_here(_cli):  # installed in the profile, then /reload skills here
     _add_skill('fresh-skill')
 
 
@@ -58,7 +59,7 @@ def _added_elsewhere(cli):  # installed, then another client of this gateway res
 # the trusted repo's own skill in this process's cwd, which the gateway does not run from. A callable
 # step changes the profile's skills between commands; a repeated command's output is keyed ``<cmd> #2``.
 COMMANDS = ('/plugins', '/history', '/busy queue', '/help', '/help skills', '/probe-hook:probe check it',
-            '/repo-skill from the repo', _added_here, '/reload-skills', '/help skills', _added_elsewhere,
+            '/repo-skill from the repo', _added_here, '/reload skills', '/help skills', _added_elsewhere,
             '/other-skill go now', '/tools', '/tools disable probe_tools')
 COMPLETE = ('/probe', '/tools enable ', '/tools disable ')
 
@@ -102,7 +103,7 @@ def main():
         queued.append(str(c._pending_input.get()))
     print(json.dumps({'calls': calls, 'agent': agent, 'session_id': c.session_id, 'output': out.getvalue(),
                       'outputs': outputs, 'errors': errors, 'completions': completions, 'queued': queued,
-                      'model_tools': 'model_tools' in sys.modules,
+                      'tools_loaded': 'tools.schemas' in sys.modules,
                       'plugin_modules': sorted(m for m in sys.modules if m.startswith('hermes_plugins'))}),
           file=sys.__stdout__, flush=True)
     os._exit(0)

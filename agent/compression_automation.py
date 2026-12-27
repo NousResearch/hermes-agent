@@ -1,7 +1,17 @@
 """Carry automation at a compression boundary without opening worker storage."""
 
+from agent.prompt_cache_lifecycle.miss import follow_session_rotation
+
 
 def carry_compression_automation(agent, old_session_id):
+    # In-process state, not a sidecar: the bot-to-bot chain moves on every store (#137027).
+    from agent.bot_chain import carry_chain
+    carry_chain(old_session_id, agent.session_id)
+    from agent.prompt_cache_lifecycle import carry_missed_route
+    carry_missed_route(old_session_id, agent.session_id)  # a keep-alive miss ends warming for the conversation
+    from agent.prompt_cache_lifecycle.tier import carry_cache_tier
+    carry_cache_tier(old_session_id, agent.session_id)  # and a 5m -> 1h upgrade stays
+    follow_session_rotation(agent, old_session_id)  # and the chat's miss history, for an agent rebuilt at once
     from agent.runtime_session_store import RuntimeSessionStore
     if isinstance(agent._session_db, RuntimeSessionStore):
         # The owner moved these exact sidecars atomically with child publication.

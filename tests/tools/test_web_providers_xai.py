@@ -6,7 +6,7 @@ Covers:
 - search() error paths — HTTP error, request error, missing creds, mutually-exclusive domain filters,
   200-OK error envelope
 - Request payload shape — model, tools list, allowed_domains/excluded_domains filters
-- OAuth credential resolution end-to-end through tools.xai_http
+- OAuth credential resolution end-to-end through hermes_cli.auth_xai
 - _is_backend_available("xai") integration with tools.web_tools
 - _get_backend() accepts "xai" as a configured backend
 """
@@ -396,7 +396,7 @@ class TestXAIBackendWiring:
 
         monkeypatch.setenv("XAI_API_KEY", "sk-xai-test")
         with patch(
-            "tools.xai_http.resolve_xai_http_credentials",
+            "hermes_cli.auth_xai.resolve_xai_http_credentials",
             side_effect=AssertionError("must not call resolver"),
         ):
             assert web_tools._is_backend_available("xai") is True
@@ -430,14 +430,14 @@ class TestXAIBackendWiring:
 
 
 # ---------------------------------------------------------------------------
-# OAuth credential resolution (end-to-end through tools.xai_http)
+# OAuth credential resolution (end-to-end through hermes_cli.auth_xai)
 # ---------------------------------------------------------------------------
 
 
 class TestXAIProviderOAuthPath:
     """Verifies the provider works when credentials come from the OAuth
     credential pool (``hermes auth`` sign-in) rather than an env-var key.
-    The full ``tools.xai_http.resolve_xai_http_credentials`` chain is exercised
+    The full ``hermes_cli.auth_xai.resolve_xai_http_credentials`` chain is exercised
     against a temporary auth store.
     """
 
@@ -484,7 +484,7 @@ class TestXAIProviderOAuthPath:
         breaks the next main-runtime load.
         """
         from hermes_cli.runtime_provider import resolve_runtime_provider
-        from tools.xai_http import resolve_xai_http_credentials
+        from hermes_cli.auth_xai import resolve_xai_http_credentials
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.delenv("XAI_API_KEY", raising=False)

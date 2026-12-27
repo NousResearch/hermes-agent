@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { appVersionInfo, assertSourceUpdateChannel, nativeAboutVersion } from './app-version'
+import { appVersionInfo, assertSourceUpdateChannel, desktopVersionInfo, nativeAboutVersion } from './app-version'
 import type { InstallStamp } from './install-stamp'
 
 describe('artifact version identity', (): void => {
   it.each([
     ['v1.2.3', 'stable'],
-    ['v1.2.4+canary.20260911T010101Z', 'canary'],
+    ['canary.20260911T010101Z-v1.2.4', 'canary'],
     [null, null]
   ] as const)(
     'reports the client version and fixed channel for %s, not a remote runtime',
@@ -81,6 +81,32 @@ describe('artifact version identity', (): void => {
   it('keeps source installs on their runtime version without a fixed package channel', (): void => {
     expect(appVersionInfo(null, '9.9.9-runtime', '1.2.3')).toMatchObject({ appVersion: '9.9.9-runtime' })
     expect((): void => assertSourceUpdateChannel(null)).not.toThrow()
+  })
+
+  it('uses the local bootstrap runtime version supplied by the desktop shell', (): void => {
+    const stamp: InstallStamp = {
+      payload: 'bootstrap',
+      displayVersion: null,
+      baseVersion: null,
+      source: 'local',
+      updateMechanism: 'self'
+    } as InstallStamp
+
+    expect(appVersionInfo(stamp, '0.21.5+6644.gb412ee9', '0.0.0').appVersion).toBe('0.21.5+6644.gb412ee9')
+  })
+
+  // A v1.0.3 app connected to a v1.0.2 remote is still v1.0.3: the app's own label
+  // (status bar client item, About, version details) never takes the backend's version.
+  it.each([
+    ['a source install', null],
+    ['a bootstrap payload', { payload: 'bootstrap', displayVersion: '1.0.3', source: 'local', updateMechanism: 'self' }],
+    ['a bundled payload', { payload: 'bundled', tag: 'v1.0.3', displayVersion: '1.0.3', source: 'ci', updateMechanism: 'external' }]
+  ])('labels %s with its own client version while on an older remote backend', (_shape, stamp): void => {
+    expect(desktopVersionInfo(stamp as InstallStamp | null, { backend: '1.0.2', client: '1.0.3' }, '0.0.0')).toMatchObject({
+      appVersion: '1.0.3',
+      backendVersion: '1.0.2',
+      clientVersion: '1.0.3'
+    })
   })
 
   // #124581: the desktop package.json carries a 0.0.0 placeholder, so the

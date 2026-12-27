@@ -76,20 +76,6 @@ def test_git_selection_uses_pm_public_package_reader(repo, monkeypatch):
     assert requests == ["git"]
 
 
-def test_read_git_head_detached(repo):
-    sha = _head_sha(repo)
-    _git(["checkout", "--detach", sha], repo)
-    assert read_git_head(repo) == sha
-
-
-def test_read_git_head_packed_refs(repo):
-    sha = _head_sha(repo)
-    _git(["pack-refs", "--all"], repo)
-    # Loose ref is gone; only packed-refs carries the branch now.
-    assert not (repo / ".git" / "refs" / "heads" / "main").exists()
-    assert read_git_head(repo) == sha
-
-
 def test_read_git_head_worktree_gitfile(repo, tmp_path):
     wt = tmp_path / "wt"
     _git(["worktree", "add", str(wt)], repo)

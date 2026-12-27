@@ -70,6 +70,13 @@ reconnect); a runtime `HERMES_HOME` change is a HARD re-home (reload); a live pr
 lists while background profiles keep streaming. After any swap the active socket, profile and
 connection atoms must agree.
 
+## Plugin scoping
+
+A plugin's desktop half is app-level (one loaded copy); its agent half is per agent. "The current
+agent" a plugin sees (`host.state.profile`, its `ctx.rest`/`ctx.socket` scope) is the focused chat's
+owner from `store/focused-agent.ts`, never the socket's home. A version mismatch between the two is
+shown, and only an explicit "Use vX in the app" switches copies. Long form: `ENGINEERING.md`.
+
 ## Cross everything as an observable ladder
 
 Every seam (versions, profiles, local/remote/cloud, older backends) resolves through ONE ordered
@@ -148,6 +155,7 @@ at a seam — resolver precedence and its failure rungs, identity and scope
 boundaries, optimistic rollback and stale-response ordering, and both sides of a
 local/remote adapter with its profile routing intact. Match how the suite is
 actually run rather than inventing a command; when in doubt, read the scripts.
+New `src/**/*.test.ts` files default to the Node `ui-node` Vitest project and require `// @vitest-environment jsdom` when touching DOM APIs.
 
 ## The taste test before you hand off
 

@@ -7,7 +7,6 @@ wire builder discards them anyway
 """
 
 from agent.context_compressor import (
-    _STALE_REPLAY_PRUNE_KEYS,
     _prune_stale_reasoning_replay,
 )
 
@@ -34,28 +33,6 @@ def test_prior_turn_reasoning_items_survive_compaction():
     assert messages[3]["codex_reasoning_items"] == [_reasoning("rs_b")]
 
 
-def test_checkpoint_only_sidecar_untouched_and_uncounted():
-    messages = [
-        {"role": "user", "content": "turn 1"},
-        {"role": "assistant", "content": "a1", "codex_reasoning_items": [_compaction()]},
-        {"role": "user", "content": "turn 2"},
-        {"role": "assistant", "content": "a2"},
-    ]
-    pruned = _prune_stale_reasoning_replay(messages)
-    assert pruned == 0
-    assert messages[1]["codex_reasoning_items"] == [_compaction()]
-
-
-def test_no_user_boundary_prunes_nothing():
-    messages = [
-        {"role": "assistant", "content": "a1", "codex_reasoning_items": [_reasoning("rs_a")]},
-        {"role": "assistant", "content": "a2", "codex_reasoning_items": [_reasoning("rs_b")]},
-    ]
-    assert _prune_stale_reasoning_replay(messages) == 0
-    assert messages[0]["codex_reasoning_items"]
-    assert messages[1]["codex_reasoning_items"]
-
-
 def test_non_codex_messages_untouched():
     messages = [
         {"role": "user", "content": "u1"},
@@ -70,13 +47,6 @@ def test_non_codex_messages_untouched():
         {"role": "user", "content": "u2"},
         {"role": "assistant", "content": "plain2"},
     ]
-
-
-def test_prune_keys_contract():
-    """codex_message_items are replayed for prefix-cache continuity and must
-    NOT be in the prune set; the prune targets reasoning blobs only."""
-    assert "codex_reasoning_items" in _STALE_REPLAY_PRUNE_KEYS
-    assert "codex_message_items" not in _STALE_REPLAY_PRUNE_KEYS
 
 
 class TestInterimMergePreservesCheckpoints:

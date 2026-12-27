@@ -1,0 +1,18 @@
+name: tolstoy
+title: Tolstoy
+repo: https://github.com/GoTolstoy/mcp
+sha: 03c9fa87d5c84d7c81fb44c0045258f82948417b
+subdir: plugins/hermes
+version: "1.0.0"
+description: "Tolstoy, the agentic platform for AI-native ecommerce brands, through its official hosted MCP server (Streamable HTTP at https://apilb.gotolstoy.com/mcp/v1/mcp, OAuth 2.1 sign-in, no keys in config): search the store's products and brand profile, search and upload to the media library, ask the Tolstoy Agent to create images and videos from products, and read saved models, templates, projects, credit usage and store analytics. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Sign-in is OAuth, and the package's mcp.json cannot set it, so add mcp_servers.tolstoy with url https://apilb.gotolstoy.com/mcp/v1/mcp, auth oauth and trust untrusted to config.yaml. Disclosure — hosted-only connector with no local code: every tool call goes to apilb.gotolstoy.com and acts on the signed-in Tolstoy workspace; uploads, saving a model, Tolstoy Agent requests, generations and media analysis change the workspace or spend its credits; the package marks the server untrusted so Hermes asks before every tool the server does not mark read-only, and the tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Tolstoy
+tier: community
+category: tools
+docs_url: https://github.com/GoTolstoy/mcp/tree/main/plugins/hermes
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

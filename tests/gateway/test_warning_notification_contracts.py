@@ -1,6 +1,7 @@
 """Diagnostic suppression preserves real producer outcomes and control paths."""
 
 import asyncio
+import time
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -8,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from agent import empty_response_guard
+from agent.nous_rate_guard import NousCooldown
 from agent.status_output import StatusOutputMixin
 from agent.turn_api_call import nous_rate_limit_guard
 from agent.turn_empty_response import _terminal_empty
@@ -57,7 +59,7 @@ def test_real_retry_producers_keep_final_failure_and_persistence(tmp_path, monke
     source = SessionSource(platform=Platform.SLACK, chat_id="D1", user_id="U1")
     gateway = object.__new__(GatewayRunner)
     ctx = TurnContext(source=source, user_config=_load_gateway_config(), _run_still_current=lambda: True,
-                      _status_adapter=adapter, _status_chat_id="D1", _status_thread_metadata={})
+                      _status_adapter_pinned=adapter, _status_chat_id="D1", _status_thread_metadata={})
     agent = Agent()
     agent.status_callback = TurnRunner(gateway, ctx)._status_callback_sync
     monkeypatch.setattr(run, "safe_schedule_threadsafe", lambda coro, *a, **k: asyncio.run(coro))
@@ -72,7 +74,7 @@ def test_real_retry_producers_keep_final_failure_and_persistence(tmp_path, monke
         result, source, [], SimpleNamespace(session_id="session"), None, None, None, "session", "slack", 0))
     assert response and response != "(empty)" and not silent
     sent.clear()
-    with patch("agent.nous_rate_guard.nous_rate_limit_remaining", return_value=60), \
+    with patch("agent.nous_rate_guard.active_nous_cooldown", return_value=NousCooldown(time.time() + 60)), \
          patch("hermes_cli.anon_auth.apply_model_switch"), \
          patch("hermes_cli.anon_auth.route_is_welcome_host", return_value=False):
         verdict = nous_rate_limit_guard(agent, _retry=SimpleNamespace(), api_messages=[], messages=[],

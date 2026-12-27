@@ -1,6 +1,6 @@
 """Lane-private harness for the compaction property / liveness suites (class C4).
 
-Everything real except the LLM: a real ``AIAgent`` with a real ``SessionDB`` on disk, real tools
+Everything real except the LLM: a real ``AIAgent`` with a real store on disk, real tools
 (``read_file`` on seeded files), real compaction, all talking to the recording loopback provider in
 ``tests/fakes/fake_llm_provider.py``. The provider is shared per module; each scenario installs its own
 main-turn and summarizer responders on the ``Dispatch`` object.
@@ -9,12 +9,12 @@ The invariants live here so every test file asserts the SAME properties:
 
 * ``assert_wire_request_ok``      — every request the model sees: system first, first user (job/task
   anchor) present, tool_call/tool_result pairs matched, no user->user.
-* ``assert_persisted_prefix``     — what state.db holds at request time is exactly the history prefix
+* ``assert_persisted_prefix``     — state.db in replay order at request time is exactly the history prefix
   the request carries; the rest is only the in-flight turn (persisted == sent).
 * ``assert_db_recoverable``       — no user message is lost: each is live (``active=1``) or archived
   as summarized history (``compacted=1``); a superseded duplicate (``active=0, compacted=0``) always
   has an identical live/archived copy.
-* ``assert_db_matches_history``   — the live rows equal the in-memory history the host keeps.
+* ``assert_db_matches_history``   — the live rows in replay order equal the in-memory history the host keeps.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ import re
 import sqlite3
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -345,7 +346,48 @@ def active_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [r for r in rows if r["active"]]
 
 
-def assert_tool_pairs(msgs: list[dict[str, Any]], where: str, *, allow_trailing_pending: bool = False) -> None:
+def norm_db_history(rows: list[dict[str, Any]]) -> list[tuple]:
+    """SQLite saves parallel results as they finish. Reorder only complete, contiguous active tool
+    runs and retain any system row interrupting pending tool calls so split batches stay a mismatch."""
+    msgs = [_row_msg(r) for r in active_rows(rows)]
+    reordered: list[tuple] = []
+    pending: set[Any] = set()
+    i = 0
+    while i < len(msgs):
+        msg = msgs[i]
+        role = msg.get("role")
+        i += 1
+        if role == "system":
+            if pending:
+                reordered.append(norm(msg))
+            continue
+        reordered.append(norm(msg))
+        if role == "tool":
+            pending.discard(msg.get("tool_call_id"))
+            continue
+        pending.clear()
+        if role != "assistant":
+            continue
+        call_ids = [cid for cid, _name, _args in _calls(msg.get("tool_calls"))]
+        if not call_ids:
+            continue
+        end = i
+        while end < len(msgs) and msgs[end].get("role") == "tool":
+            end += 1
+        run = msgs[i:end]
+        if (len(call_ids) >= 2 and len(run) == len(call_ids)
+                and Counter(m.get("tool_call_id") for m in run) == Counter(call_ids)):
+            by_id = {m.get("tool_call_id"): m for m in run}
+            if len(by_id) == len(call_ids):
+                reordered.extend(norm(by_id[cid]) for cid in call_ids)
+                i = end
+                continue
+        pending = set(call_ids)
+    return merge_users(reordered)
+
+
+def assert_tool_pairs(msgs: list[dict[str, Any]], where: str, *, allow_trailing_pending: bool = False,
+                      in_call_order: bool = False) -> None:
     pending: dict[str, int] = {}
     seen_calls: set[str] = set()
     seen_results: set[str] = set()
@@ -361,10 +403,13 @@ def assert_tool_pairs(msgs: list[dict[str, Any]], where: str, *, allow_trailing_
             cid = m.get("tool_call_id")
             assert cid in pending, f"{where}: orphan tool result {cid!r} at #{i} (no open assistant tool_call)"
             assert cid not in seen_results, f"{where}: tool result {cid} duplicated (#{i})"
+            if in_call_order:
+                expected = next(iter(pending))
+                assert cid == expected, f"{where}: expected tool result {expected} at #{i}, got {cid}"
             seen_results.add(cid)
             del pending[cid]
-        elif role == "user":
-            assert not pending, f"{where}: tool call(s) {sorted(pending)} unanswered before user #{i}"
+        else:
+            assert not pending, f"{where}: tool call(s) {sorted(pending)} unanswered before {role} #{i}"
     if not allow_trailing_pending:
         assert not pending, f"{where}: tool call(s) {sorted(pending)} never answered"
 
@@ -385,7 +430,7 @@ def assert_wire_request_ok(body: dict[str, Any], turn_marker: str, base_system: 
     if GOOD_SUMMARY_TOKEN in text:
         assert text.rfind(turn_marker) > text.rfind(GOOD_SUMMARY_TOKEN), (
             f"{where}: the in-flight user message {turn_marker} only survives inside/before the summary")
-    assert_tool_pairs(msgs, where)
+    assert_tool_pairs(msgs, where, in_call_order=True)
     for a, b in itertools.pairwise(msgs):
         assert not (a["role"] == "user" and b["role"] == "user"), f"{where}: two consecutive user messages"
     assert msgs[-1]["role"] in ("user", "tool"), f"{where}: request ends with {msgs[-1]['role']}"
@@ -440,7 +485,7 @@ def assert_db_recoverable(rows: list[dict[str, Any]], sent_markers: Iterable[str
 
 
 def assert_db_matches_history(rows: list[dict[str, Any]], history: list[dict[str, Any]], where: str) -> None:
-    live = norm_list(_row_msg(r) for r in active_rows(rows))
+    live = norm_db_history(rows)
     mem = norm_list(history)
     assert live == mem, (
         f"{where}: live state.db rows differ from the host's in-memory history at #{_first_mismatch(live, mem)}\n"
@@ -532,7 +577,7 @@ class Scenario:
 
     def _main(self, rec: dict[str, Any]) -> Any:
         body = rec["body"]
-        snap = norm_list(_row_msg(r) for r in active_rows(db_rows(self.db_path, self.session_id))) if self.db_path.exists() else []
+        snap = norm_db_history(db_rows(self.db_path, self.session_id)) if self.db_path.exists() else []
         self._snapshots.append((body, snap))
         if self.window is not None and estimate_prompt_tokens(body) > self.window:
             self.overflow_rejections += 1
@@ -545,14 +590,14 @@ class Scenario:
 
     # agent side ---------------------------------------------------------------------------------
     def build_agent(self) -> Any:
-        from hermes_state import SessionDB
+        from persistence_assembly import open_persistence, profile_scope
         from run_agent import AIAgent
 
         if self.db is None:
-            self.db = SessionDB(db_path=self.db_path)
+            self.db = open_persistence(profile_scope(home=self.home))
         self.agent = AIAgent(
             provider="custom", base_url=self.server.base_url, api_key="sk-fake-e2e", model=MODEL_ID,
-            session_db=self.db, session_id=self.session_id, quiet_mode=True, platform=self.platform,
+            persistence=self.db, session_id=self.session_id, quiet_mode=True, platform=self.platform,
             enabled_toolsets=["file"], skip_context_files=True, skip_memory=True,
             status_callback=lambda *a, **_k: self.statuses.append(tuple(a)),
         )
@@ -562,7 +607,9 @@ class Scenario:
         """Gateway/Desktop shape: a fresh agent whose history is whatever state.db hands back."""
         self.close_agent()
         self.build_agent()
-        self.history = self.db.get_messages_as_conversation(self.session_id)
+        from tests.fixtures.storage_read import conversation
+
+        self.history = conversation(self.db, self.session_id)
 
     def close_agent(self) -> None:
         if self.agent is not None:

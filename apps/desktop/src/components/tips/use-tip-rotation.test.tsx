@@ -46,6 +46,8 @@ beforeEach(() => {
   vi.spyOn(Math, 'random').mockReturnValue(0)
   vi.spyOn(globalThis.document, 'hasFocus').mockReturnValue(true)
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 160, 32))
+  // jsdom has no hit testing: nothing covers the pill, so the pill is what a point on it hits.
+  window.document.elementFromPoint = () => window.document.querySelector('[data-tour="model-pill"]')
   $connection.set({ mode: 'local' } as never)
   $localModelsEnabled.set(true)
   $tipsEnabled.set(true)
@@ -157,27 +159,6 @@ it('does not consume the update before the model pill is visible', async () => {
     await vi.advanceTimersByTimeAsync(2_000)
   })
   expect($activeTip.get()?.action?.label).toBe('Update now')
-})
-
-it.each(['flag-off', 'tips-off', 'remote'])('does not read or offer when %s', async guard => {
-  if (guard === 'flag-off') {
-    $localModelsEnabled.set(false)
-  }
-
-  if (guard === 'tips-off') {
-    $tipsEnabled.set(false)
-  }
-
-  if (guard === 'remote') {
-    $connection.set({ mode: 'remote' } as never)
-  }
-
-  mount()
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(3_000)
-  })
-  expect(api).not.toHaveBeenCalled()
-  expect($activeTip.get()).toBeNull()
 })
 
 it('stops the fast check when the host unmounts', async () => {

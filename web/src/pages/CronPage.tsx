@@ -709,7 +709,7 @@ export default function CronPage() {
       api.getModelOptions(resourceProfile).catch(() => null),
     ]).then(([skills, toolsets, options]) => {
       if (cancelled) return;
-      setAvailableSkills([...skills].sort((a, b) => a.name.localeCompare(b.name)));
+      setAvailableSkills(skills.filter((s) => !s.revoked).sort((a, b) => a.name.localeCompare(b.name)));
       setAvailableToolsets([...toolsets].sort((a, b) => a.name.localeCompare(b.name)));
       setModelOptions(options);
     });

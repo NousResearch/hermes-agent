@@ -58,6 +58,10 @@ export function localBootFailureCopy(
     return { headline: causes[cause], rawDetail: raw || null }
   }
 
+  return plainBootFailureCopy(raw)
+}
+
+export function plainBootFailureCopy(raw: string): LocalBootFailureCopy {
   const firstLine = raw.split('\n')[0]?.trim() ?? ''
 
   return { headline: firstLine, rawDetail: firstLine === raw ? null : raw }

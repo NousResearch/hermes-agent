@@ -126,7 +126,7 @@ const advancedState: {
   dirtySoul: false,
   dirtyToolsets: false,
   loaded: true,
-  mcp: [{ enabled: false, fromCatalog: true, installed: false, name: 'remote-mcp', requires: ['TOKEN'] }],
+  mcp: [{ enabled: false, name: 'remote-mcp' }],
   model: '',
   provider: '',
   skills: [],
@@ -194,7 +194,6 @@ describe('a build whose CapabilitiesView cannot route connections', () => {
     expect(sdk.seen.CapabilitiesView).toHaveLength(0)
     expect(sdk.seen.ConnectorsTab).toHaveLength(0)
     expect(sdk.seen.ToolsetConfigPanel).toHaveLength(0)
-    expect(screen.queryByText('Skills Hub')).toBeNull()
     expect(screen.queryByRole('button', { name: /Set up/ })).toBeNull()
     // Model + SOUL still edit, and stay staged until the user saves.
     expect(container.querySelector('textarea')).toBeTruthy()
@@ -213,9 +212,8 @@ describe('a build whose CapabilitiesView cannot route connections', () => {
       toolsets: [{ enabled: true, name: 'local-tools' }]
     })
 
-    // The staged checklist and the hub search section both survive here.
+    // The staged checklist survives here.
     expect(screen.getByText('staged-skill')).toBeTruthy()
-    expect(screen.getByText(translateBots('tools.skillsHub'))).toBeTruthy()
     expect(sdk.seen.ToolsetConfigPanel[0]).toEqual({
       profile: { connectionId: 'local', profile: 'default' },
       toolset: 'local-tools'
@@ -261,10 +259,9 @@ describe('a connection-aware CapabilitiesView', () => {
 describe('a build with no Capabilities exports at all', () => {
   const bareBuild = { ConnectorsTab: undefined, CapabilitiesView: undefined, ToolsetConfigPanel: undefined }
 
-  it('keeps the checkbox MCP list with its inline setup button', async () => {
+  it('keeps the checkbox MCP list', async () => {
     await renderEditor(bareBuild, localBot)
 
-    expect(screen.getByText('remote-mcp')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Set up/ })).toBeTruthy()
+    expect(screen.getByRole('checkbox', { name: 'remote-mcp' })).toBeTruthy()
   })
 })

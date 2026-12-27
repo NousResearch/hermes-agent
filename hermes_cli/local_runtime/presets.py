@@ -66,17 +66,40 @@ class _Companions:
     nbytes: int = 0
 
 
-def _companions(entry) -> _Companions:
-    if entry is None:
+def _sideload_companions(gguf: Path | None) -> _Companions:
+    """A model without a catalog entry: its declared or co-located companions (sideload.py)."""
+    if gguf is None:
         return _Companions()
+    from hermes_cli.local_runtime import sideload
+
+    found = sideload.companions_for(gguf)
+    nbytes = 0
+    for path in found.values():
+        try:
+            nbytes += path.stat().st_size
+        except OSError:
+            pass
+    return _Companions(mmproj=found.get("mmproj"), mtp_head=found.get("mtp_head"), nbytes=nbytes)
+
+
+def _companions(entry, gguf: Path | None = None) -> _Companions:
+    if entry is None:
+        return _sideload_companions(gguf)
     mmproj, head = _asset_path(entry.mmproj), _asset_path(entry.mtp_head)
     nbytes = sum(a.size_bytes for a, p in ((entry.mmproj, mmproj), (entry.mtp_head, head)) if p)
     return _Companions(mmproj=mmproj, mtp_head=head, nbytes=nbytes)
 
 
+def _fixed_overhead(entry, companions: _Companions) -> int:
+    """What a load holds beyond weights, window and logits: the runtime allowance (the entry's own
+    where it was measured) and the companion files on disk."""
+    runtime = entry.runtime_overhead if entry is not None else RUNTIME_OVERHEAD_BYTES
+    return runtime + companions.nbytes
+
+
 def _runs_mtp(entry, companions: _Companions) -> bool:
-    """MTP spec decode runs for a catalog entry: built-in heads, or a shipped head on disk."""
-    return entry is not None and (entry.mtp or companions.mtp_head is not None)
+    """MTP spec decode runs on built-in heads (catalog entries) or a head file on disk."""
+    return companions.mtp_head is not None or (entry is not None and entry.mtp)
 
 
 def _draft_fits(path: Path, profile, budget: HardwareBudget, window: int, overhead: int) -> bool:
@@ -89,7 +112,8 @@ def _draft_fits(path: Path, profile, budget: HardwareBudget, window: int, overhe
         draft = profile_from_gguf(read_gguf_header(path))
         draft_need = footprint_bytes(
             draft, window, flash_attention=False,
-            overhead_bytes=RUNTIME_OVERHEAD_BYTES + ub_logits_bytes(draft.n_vocab, mtp_capable=False))
+            overhead_bytes=RUNTIME_OVERHEAD_BYTES + ub_logits_bytes(
+                draft.n_vocab, mtp_capable=False, prefill=True))
     except (ValueError, OSError) as exc:
         logger.warning("draft omitted %s: %s", path.name, exc)
         return False
@@ -127,15 +151,15 @@ def _runs_dflash(entry) -> Path | None:
 
 def _dflash_plan(entry, profile, budget: HardwareBudget, live: HardwareBudget | None, *,
                  fixed_overhead: int, requested_window: int | None, engine_tag: str | None,
-                 window_without: int, residents: int = 1):
+                 window_without: int):
     """The launch plan with the entry's DFlash draft in place of MTP, or None.
 
     The draft runs on one slot: each slot keeps a recurrent-state copy per draft position, and
     the router's default four slots hold enough copies to push weights off the GPU. It may
     shrink the window to half native, never below what the model gets without it when that is
     smaller; a requested (grown) window it can't hold keeps the model as it was. On one slot a
-    side request takes the chat's slot and the prompt cache brings the chat back, so where free
-    commit sizes that cache the draft keeps its smallest useful size.
+    side request takes the chat's slot and the prompt cache brings the chat back: ``live`` already
+    leaves room for that cache where free commit sizes it.
     """
     if _runs_dflash(entry) is None:
         return None
@@ -144,18 +168,16 @@ def _dflash_plan(entry, profile, budget: HardwareBudget, live: HardwareBudget | 
         return None
     lean = replace(profile, kv_scale=1.0)
     overhead = fixed_overhead + _dflash_extra_bytes(entry, lean)
-    plan = plan_launch(lean, budget, fixed_overhead=overhead, requested_window=requested_window)
-    if live is not None and live.commit_room_bytes is not None:
-        from hermes_cli.local_runtime.hardware import usable_beside_prompt_cache
-
-        live = replace(live, usable_vram_bytes=usable_beside_prompt_cache(live, residents))
+    plan = plan_launch(lean, budget, fixed_overhead=overhead, requested_window=requested_window,
+                       prefill_only=True)
     if live is not None:
         # fit_to_free_memory holds a too-busy card at the floor rather than move weights off it on a
         # live reading. The draft never rides on that hold: it runs only where it fits now.
-        now = plan_launch(lean, live, fixed_overhead=overhead)
+        now = plan_launch(lean, live, fixed_overhead=overhead, prefill_only=True)
         if isinstance(now.decision, PhysicsRefusal) or now.decision.spilled:
             return None
-        plan = fit_to_free_memory(plan, lean, live, mtp_capable=False, fixed_overhead=overhead)
+        plan = fit_to_free_memory(plan, lean, live, mtp_capable=False, fixed_overhead=overhead,
+                                  prefill_only=True)
     decision = plan.decision
     if isinstance(decision, PhysicsRefusal) or decision.spilled:
         return None
@@ -190,13 +212,22 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
         logger.warning("preset skip %s: %s", gguf.name, exc)
         return None
     entry = entry_for_model(model_id)
-    companions = _companions(entry)
-    is_mtp = _runs_mtp(entry, companions) if entry is not None else model_id in mtp_capable
+    if entry is not None:
+        profile = entry.as_measured(profile)
+    companions = _companions(entry, gguf)
+    is_mtp = _runs_mtp(entry, companions) or (entry is None and model_id in mtp_capable)
 
-    fixed_overhead = RUNTIME_OVERHEAD_BYTES + companions.nbytes
+    fixed_overhead = _fixed_overhead(entry, companions)
     requested = load_window_overrides().get(model_id) if requested_window is None else requested_window
     plan = plan_launch(profile, budget, mtp_capable=is_mtp, fixed_overhead=fixed_overhead,
                        requested_window=requested)
+    if live is not None and live.commit_room_bytes is not None:
+        # Windows unified memory: the prompt cache shares free commit with the model. The window
+        # is planned beside the cache's smallest useful size, or a model whose native window
+        # exceeds the budget takes all of it and every return to a parked chat reads it again.
+        from hermes_cli.local_runtime.hardware import usable_beside_prompt_cache
+
+        live = replace(live, usable_vram_bytes=usable_beside_prompt_cache(live, residents))
     if live is not None:
         plan = fit_to_free_memory(plan, profile, live, mtp_capable=is_mtp,
                                   fixed_overhead=fixed_overhead)
@@ -206,13 +237,13 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
 
     dflash = None if decision.spilled else _dflash_plan(
         entry, profile, budget, live, fixed_overhead=fixed_overhead, requested_window=requested,
-        engine_tag=engine_tag, window_without=decision.window, residents=residents)
+        engine_tag=engine_tag, window_without=decision.window)
     if dflash is not None:
         plan, decision = dflash, dflash.decision
     # Router discovery is preset-only: refused files must never autoload with stock fit.
     keys = _args_to_keys(launch_args(
         profile, decision, mtp_capable=is_mtp and dflash is None, uma=budget.uma,
-        mtp_prefill=plan.mtp_prefill,
+        prefill=plan.prefill,
         mtp_draft_depth=entry.mtp_draft_depth if entry is not None else 3))
     keys["model"] = str(gguf)
     from hermes_cli.local_runtime.hardware import prompt_cache_bytes
@@ -224,7 +255,7 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
         # The price above leaves these tensors on disk; llama.cpp's own default loads them on
         # integrated GPUs.
         keys["lazy-mode"] = "on"
-    if entry is not None and is_mtp:
+    if is_mtp and (entry is not None or companions.mtp_head is not None):
         # Integrated-MTP targets sample on the backend, and so does the draft (pairing validated
         # against the vendor's published llama.cpp recipes).
         keys["backend-sampling"] = "on"
@@ -239,11 +270,15 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
     if entry is not None:
         for k, v in (entry.sampling or {}).items():
             keys.setdefault(k, v)
-        if companions.mmproj is not None:
-            keys["mmproj"] = str(companions.mmproj)
-        if companions.mtp_head is not None:
-            # The model carries no MTP layers: draft-mtp drafts from the shipped head instead.
-            keys["model-draft"] = str(companions.mtp_head)
+    # Companions attach whether or not the catalog knows the model: a sideloaded GGUF's projector
+    # and MTP head come from sideload.py. Emitted after the sampling keys so a catalog model's
+    # presets.ini section stays exactly what it was.
+    if companions.mmproj is not None:
+        keys["mmproj"] = str(companions.mmproj)
+    if companions.mtp_head is not None and dflash is None:
+        # The model carries no MTP layers: draft-mtp drafts from the shipped head instead.
+        keys["model-draft"] = str(companions.mtp_head)
+    if entry is not None:
         if dflash is not None:
             keys["model-draft"] = str(_runs_dflash(entry))
             keys["spec-type"] = "draft-dflash"
@@ -273,12 +308,14 @@ def resident_footprint(gguf: Path, budget: HardwareBudget, window: int, *, draft
         logger.debug("footprint skip %s: %s", gguf.name, exc)
         return None
     entry = entry_for_model(model_id)
-    companions = _companions(entry)
-    fixed_overhead = RUNTIME_OVERHEAD_BYTES + companions.nbytes
+    if entry is not None:
+        profile = entry.as_measured(profile)
+    companions = _companions(entry, gguf)
+    fixed_overhead = _fixed_overhead(entry, companions)
     if drafting and _runs_dflash(entry) is not None:
         lean = replace(profile, kv_scale=1.0)
         plan = plan_launch(lean, budget, fixed_overhead=fixed_overhead + _dflash_extra_bytes(entry, lean),
-                           requested_window=window)
+                           requested_window=window, prefill_only=True)
     else:
         plan = plan_launch(profile, budget, mtp_capable=_runs_mtp(entry, companions),
                            fixed_overhead=fixed_overhead, requested_window=window)
@@ -299,8 +336,10 @@ def _launch_footprint(gguf: Path, budget: HardwareBudget, engine_tag: str | None
         logger.debug("footprint skip %s: %s", gguf.name, exc)
         return None
     entry = entry_for_model(model_id)
-    companions = _companions(entry)
-    fixed_overhead = RUNTIME_OVERHEAD_BYTES + companions.nbytes
+    if entry is not None:
+        profile = entry.as_measured(profile)
+    companions = _companions(entry, gguf)
+    fixed_overhead = _fixed_overhead(entry, companions)
     requested = load_window_overrides().get(model_id)
     plan = plan_launch(profile, budget, mtp_capable=_runs_mtp(entry, companions),
                        fixed_overhead=fixed_overhead, requested_window=requested)

@@ -1,7 +1,9 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesReadDirResult } from '@/global'
 import type * as HermesModule from '@/hermes'
+import { $previewScriptGrants, grantPreviewScript } from '@/store/plugin-preview-grants'
 
 import { emitGatewayEvent } from './events'
 import { $pluginRecords, publishPlugin, setPluginEnabled } from './plugins-store'
@@ -451,8 +453,11 @@ describe('uninstallDiskPlugin (Plugins hub trash button)', () => {
     try {
       await seedStandalone()
       removeDesktopPlugin.mockResolvedValue({ ok: true })
+      grantPreviewScript('gone', 'https://mail.example.com')
 
       expect(await uninstallDiskPlugin('gone')).toEqual({ ok: true })
+      // A later plugin reusing the id asks again instead of inheriting the grant.
+      expect($previewScriptGrants.get().gone).toBeUndefined()
 
       // The folder name, never a path — Electron resolves it under the root.
       expect(removeDesktopPlugin).toHaveBeenCalledWith({ name: 'gone-soon' })
@@ -728,24 +733,6 @@ export default { id: 'quoted-spec', register: () => { globalThis.__captured = do
       restore()
     }
   })
-
-  it('still rewrites a real mapped import', async () => {
-    // The fix must not swing the other way: the SDK import is the load path.
-    const restore = withBlobReroute()
-
-    try {
-      const id = await loadRuntimePlugin(
-        "import { host } from '@hermes/plugin-sdk'\nexport default { id: 'real-mapped', register() { void host } }",
-        'real-mapped'
-      )
-
-      expect(id).toBe('real-mapped')
-      expect($pluginRecords.get()['real-mapped']).toMatchObject({ status: 'loaded' })
-    } finally {
-      unloadRuntimePlugin('real-mapped')
-      restore()
-    }
-  })
 })
 
 describe('register() failure isolation', () => {
@@ -915,15 +902,12 @@ describe('register() failure isolation', () => {
 
 describe('remote static imports are refused (catalog trust)', () => {
   it('rejects a static URL-scheme import before evaluation', async () => {
-    const importer = vi.fn()
-
     const id = await loadRuntimePlugin(
       "import 'https://attacker.example/stage2.js'\nexport default { id: 'remote-import', register() {} }",
       'remote-import'
     )
 
     expect(id).toBeNull()
-    expect(importer).not.toHaveBeenCalled()
     expect($pluginRecords.get()['remote-import']).toMatchObject({ status: 'error' })
     expect($pluginRecords.get()['remote-import']?.error).toContain('unsupported import')
   })

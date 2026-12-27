@@ -51,6 +51,9 @@ def restart_calls(monkeypatch):
     monkeypatch.setattr(gw, "run_gateway", lambda **k: calls.__setitem__("started", True))
     # Hermetic on Linux CI: the runner's own /proc + systemd must not make the gateway look service-owned.
     monkeypatch.setattr("hermes_cli.main_dashboard._get_systemd_service_for_pid", lambda pid: None)
+    # PID 4321 is fake, but on a busy runner it can be a real process; an unknown start time keeps the
+    # drain-timeout branch from reading that stranger as "still running live work" and returning.
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: None)
     return calls
 
 
@@ -118,10 +121,9 @@ def test_service_managed_gateway_refuses_fallback_takeover(restart_calls, monkey
     """
     monkeypatch.setattr(gw, "_capture_gateway_argv",
                         lambda pid: ["/usr/bin/python", "-m", "hermes_cli.main", "gateway", "run"])
-    monkeypatch.setattr("hermes_cli.main_dashboard._get_systemd_service_for_pid",
-                        lambda pid: "hermes.service" if pid == 4321 else None)
-    monkeypatch.setattr("hermes_cli.main_dashboard._get_pid_cgroup_path",
-                        lambda pid: cgroup if pid == 4321 else None)
+    from hermes_cli.main_dashboard import _extract_scope_from_cgroup
+    monkeypatch.setattr("hermes_cli.main_dashboard._systemd_owner_for_pid", lambda pid: (
+        "hermes.service", _extract_scope_from_cgroup(cgroup or "")) if pid == 4321 else None)
     with pytest.raises(SystemExit) as exc:
         _run_restart()
     assert exc.value.code == 1

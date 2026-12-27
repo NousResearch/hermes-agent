@@ -1,0 +1,27 @@
+name: oneiros
+title: Oneiros Dream Cycle
+repo: https://github.com/noblebrown-69/hermes-oneiros
+sha: 1d909e5280030ad0130638326ce557a88dfd8a1f
+description: "Your agent sleeps on it. Nightly proposal-only memory consolidation with morning review, receipts, and one-step rollback. No model calls. Distinct from hermes-dreaming. Disclosure — Oneiros reads the profile's memory files, session history (state.db, read-only) and memory-hygiene report files to propose memory edits; when the user enables apply it rewrites MEMORY.md/USER.md inside the active profile under Hermes' memory file lock, keeping snapshots, receipts and rollback; the optional backfill command also reads the local process list and, if you set backfill.llama_url, polls that loopback inference server so it can pause while the machine is busy; no model calls and no network beyond that loopback check."
+maintainer: noblebrown-69
+tier: community
+category: memory
+version: "0.8.11"
+image: "https://raw.githubusercontent.com/noblebrown-69/hermes-oneiros/1d909e5280030ad0130638326ce557a88dfd8a1f/assets/banner.png"
+docs_url: "https://github.com/noblebrown-69/hermes-oneiros/blob/1d909e5280030ad0130638326ce557a88dfd8a1f/README.md"
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - dream_cycle_propose
+    - dream_cycle_status
+    - dream_cycle_apply
+    - dream_cycle_rollback
+    - dream_cycle_receipts
+    - dream_cycle_review_status
+    - dream_cycle_snooze
+  provides_hooks:
+    - pre_llm_call
+    - on_session_open
+  provides_middleware: []
+  requires_env: []

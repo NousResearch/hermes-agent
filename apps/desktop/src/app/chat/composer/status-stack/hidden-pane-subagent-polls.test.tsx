@@ -110,4 +110,44 @@ describe('hidden-pane subagent polls', () => {
     await vi.advanceTimersByTimeAsync(15_000)
     expect(listCalls()).toBe(1)
   })
+
+  it('stale read settling during a newer generation does not unlock overlapping reads', async () => {
+    let resolveStale!: (value: { subagents: never[] }) => void
+    let resolveCurrent!: (value: { subagents: never[] }) => void
+    request
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveStale = resolve as typeof resolveStale
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveCurrent = resolve as typeof resolveCurrent
+          })
+      )
+
+    const view = render(snapshotTree(true))
+    expect(listCalls()).toBe(1)
+
+    // Hide + reveal starts a new generation's hydrate while the first read is still in flight.
+    view.rerender(snapshotTree(false))
+    view.rerender(snapshotTree(true))
+    expect(listCalls()).toBe(2)
+
+    // Stale read from generation A finishes while generation B's read is still pending.
+    resolveStale({ subagents: [] })
+    await vi.advanceTimersByTimeAsync(0)
+
+    // Poll tick while generation B is still in flight must NOT fire a 3rd overlapping RPC.
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(listCalls()).toBe(2)
+
+    // Once generation B settles, normal polling resumes.
+    resolveCurrent({ subagents: [] })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(listCalls()).toBe(3)
+  })
 })

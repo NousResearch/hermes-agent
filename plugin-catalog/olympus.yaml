@@ -1,0 +1,30 @@
+name: olympus
+repo: https://github.com/AIEngineerX/Olympus
+sha: b186e9ff4546b32b2eb5609c4515d2af264882fd
+title: Olympus
+description: "See which Hermes agents need attention across profiles. Pin agents, follow live subagents and inspect seven days of routine attempts, including retries and delivery outcomes when Hermes records them. Compare run times, failures and costs. Scheduled jobs are read-only in Olympus. Open Cron or Routines in Hermes to change them. The dashboard can answer, retry, reclaim, assign or reassign Kanban work through Hermes after confirmation. Set dashboard.olympus.controls to false to disable those actions. Local labels are hidden by default. Olympus reads local session and message stores, cron jobs, execution ledgers, run output, usage, Kanban, gateway state, configuration, skill metadata, log tails and delegation transcripts across profiles. It writes history, fixes, action logs and alert state under plugin-data/olympus/. Optional alert setup copies scripts/olympus_alerts.py for a user-scheduled Hermes no-agent job. No third-party network calls, shell commands, background services, stored credentials or self-updater. Desktop uses the Hermes plugin SDK. Disclosure — Reads sessions and messages, scheduled jobs, execution history, run output, usage, Kanban, gateway state, configuration, skill metadata, logs and delegation transcripts across local profiles. Writes history, fixes, action logs and alert state under plugin-data/olympus/. Confirmed Kanban changes are enabled by default; set dashboard.olympus.controls to false to disable them. Cron is read-only. Optional alert setup copies a script to $HERMES_HOME/scripts for you to schedule. Local labels are hidden by default."
+maintainer: AIEngineerX
+tier: community
+category: desktop
+version: "2.2.0"
+requires_hermes: ">=0.21.7"
+docs_url: https://github.com/AIEngineerX/Olympus/tree/b186e9ff4546b32b2eb5609c4515d2af264882fd
+screenshots:
+  - https://raw.githubusercontent.com/AIEngineerX/Olympus/b186e9ff4546b32b2eb5609c4515d2af264882fd/screenshots/agents.png
+  - https://raw.githubusercontent.com/AIEngineerX/Olympus/b186e9ff4546b32b2eb5609c4515d2af264882fd/screenshots/desktop.png
+  - https://raw.githubusercontent.com/AIEngineerX/Olympus/b186e9ff4546b32b2eb5609c4515d2af264882fd/screenshots/history.png
+  - https://raw.githubusercontent.com/AIEngineerX/Olympus/b186e9ff4546b32b2eb5609c4515d2af264882fd/screenshots/floor.png
+  - https://raw.githubusercontent.com/AIEngineerX/Olympus/b186e9ff4546b32b2eb5609c4515d2af264882fd/screenshots/inspector.png
+  - https://raw.githubusercontent.com/AIEngineerX/Olympus/b186e9ff4546b32b2eb5609c4515d2af264882fd/screenshots/performance.png
+readme: true
+platforms: []
+known_issues:
+  - "Upgrading from 2.1.1? Disable controls and close old Olympus tabs first. Reload the gateway and dashboard and verify 2.2.0 before enabling controls."
+  - "A finished Kanban worker can appear active for up to ten minutes while its session stays open. Its current tool may be unavailable."
+  - "History depends on the records Hermes retains. Missing records do not establish a missed run."
+  - "Hermes warns about a private helper for configured platform names. Without it, environment-only names may be absent. Gateway status and outage alerts still work."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

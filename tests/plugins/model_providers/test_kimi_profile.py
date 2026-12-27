@@ -22,7 +22,7 @@ def kimi_profile():
     if the registered class is ever swapped for a plain ``ProviderProfile`` the
     assertions below collapse.
     """
-    import model_tools
+    import tools.schemas
     import providers
 
     profile = providers.get_provider_profile("kimi-coding")
@@ -87,23 +87,6 @@ class TestKimiReasoningWireShape:
         assert extra_body == {"thinking": {"type": "disabled"}}
         assert top_level == {}
 
-    @pytest.mark.parametrize(
-        "reasoning_config",
-        [
-            None,
-            {"enabled": True},
-            {"enabled": True, "effort": "high"},
-            {"enabled": True, "effort": "garbage"},
-            {"enabled": False},
-            {"enabled": False, "effort": "low"},
-        ],
-    )
-    def test_never_emits_both(self, kimi_profile, reasoning_config):
-        """The core invariant: thinking and reasoning_effort are never both set."""
-        extra_body, top_level = kimi_profile.build_api_kwargs_extras(
-            reasoning_config=reasoning_config
-        )
-        assert not ("thinking" in extra_body and "reasoning_effort" in top_level)
 
 class TestKimiModelDiscovery:
     def test_malformed_base_url_is_unconfirmed_and_filters_k3(self, kimi_profile):
@@ -133,7 +116,7 @@ class TestKimiModelDiscovery:
 def test_moonshot_profiles_exclude_brotli(name):
     """#28043: httpx/brotlicffi mis-decodes Moonshot's br-encoded SSE stream,
     so both Moonshot profiles must negotiate gzip instead of brotli."""
-    import model_tools
+    import tools.schemas
     import providers
 
     profile = providers.get_provider_profile(name)

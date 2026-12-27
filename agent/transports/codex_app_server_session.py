@@ -24,6 +24,7 @@ from agent.transports.codex_app_server import (
 )
 from agent.transports.codex_event_projector import CodexEventProjector, ProjectionResult
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
+from session_rules.turns import _IMAGE_PART_TYPES
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +104,6 @@ def _notification_belongs_to_turn(note: dict, *, thread_id: Optional[str], turn_
 
 
 _TEXT_PART_TYPES = frozenset({"text", "input_text"})
-_IMAGE_PART_TYPES = frozenset({"image", "image_url", "input_image"})
 _IMAGE_URL_SCHEMES = ("data:", "http://", "https://")
 
 
@@ -169,7 +169,7 @@ _PRIMARY_ONLY_OAUTH_HINTS = ("401 unauthorized", "unauthorized", "oauth", "auth 
 
 _OAUTH_REAUTH_HINT = (
     "Codex authentication failed — your ChatGPT/Codex login looks expired or invalid. Run `codex login` to refresh, "
-    "then retry. (Fall back to default runtime with `/codex-runtime auto` if the issue persists.)"
+    "then retry. (Fall back to default runtime with `/model --runtime auto` if the issue persists.)"
 )
 
 
@@ -343,9 +343,18 @@ class CodexAppServerSession:
                 "turn/steer",
                 {"threadId": thread_id, "input": [{"type": "text", "text": cleaned}], "expectedTurnId": turn_id}, timeout=10,
             )
-        except (CodexAppServerError, TimeoutError):
+        except CodexAppServerTransportError as exc:
+            if exc.post_dispatch:
+                logger.debug("turn/steer transport lost after dispatch for active Codex turn", exc_info=True)
+                raise
+            logger.debug("turn/steer transport unavailable for active Codex turn", exc_info=True)
+            return False
+        except CodexAppServerError:
             logger.debug("turn/steer rejected for active Codex turn", exc_info=True)
             return False
+        except TimeoutError:
+            logger.debug("turn/steer acknowledgement timed out for active Codex turn", exc_info=True)
+            raise
         accepted_turn_id = response.get("turnId") if isinstance(response, dict) else None
         return accepted_turn_id in {None, turn_id}
 

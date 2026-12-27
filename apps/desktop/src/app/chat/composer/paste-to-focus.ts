@@ -1,7 +1,7 @@
 /**
  * Paste-to-focus: the paste twin of type-to-focus. A ⌘V/Ctrl+V landing on
  * non-editable chrome (the transcript, empty chat, the window body) routes the
- * clipboard into the active composer instead of dying on the body — images
+ * clipboard into the active composer instead of dying on the body — files
  * attach, text inserts (links/paths chipping exactly like a focused paste),
  * and the composer takes focus so the user keeps typing.
  *
@@ -16,7 +16,9 @@ import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { isEditableTarget } from '@/lib/keybinds/combo'
 import { composerFocusBlockedBySurface } from '@/lib/keybinds/composer-focus-keys'
 
-import { requestComposerAttachImages, requestComposerFocus, requestComposerInsert } from './focus'
+import { clipboardFileDrops } from '../hooks/use-composer-actions'
+
+import { requestComposerAttachImages, requestComposerFilePaste, requestComposerFocus, requestComposerInsert } from './focus'
 import { pathifyRefs } from './path-refs'
 import { extractClipboardImageBlobs } from './text-utils'
 import { linkifyUrls } from './url-refs'
@@ -24,6 +26,12 @@ import { linkifyUrls } from './url-refs'
 /** Route clipboard contents to the active composer. True when it carried
  *  something a composer can take (the caller should swallow the event). */
 export function routeClipboardToComposer(clipboard: DataTransfer): boolean {
+  const files = clipboardFileDrops(clipboard)
+
+  if (files) {
+    return requestComposerFilePaste(files)
+  }
+
   const blobs = extractClipboardImageBlobs(clipboard)
   const text = sanitizeComposerInput(clipboard.getData('text').trim())
 

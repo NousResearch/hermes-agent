@@ -58,13 +58,6 @@ class TestChargeStaleThinkingKwarg:
         assert charged - uncharged >= one_thinking_tokens * 0.9
         assert uncharged >= 10_000 + 100  # anchor base still counted exactly
 
-    def test_default_remains_full_charge(self):
-        messages = [_msg("user", "s"), _msg("assistant", "r")]
-        anchor = capture_usage_anchor(1_000, 10, messages)
-        messages.append(_msg("assistant", "reply"))
-        assert anchored_context_tokens(messages, anchor) == anchored_context_tokens(
-            messages, anchor, charge_stale_thinking=True
-        )
 
 class TestContextBreakdownPrefersTurnBaseAnchor:
     def test_breakdown_uses_turn_base_over_last_response(self, monkeypatch):

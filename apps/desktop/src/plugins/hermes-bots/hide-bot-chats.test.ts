@@ -282,5 +282,58 @@ describe('the title half: each roster bot’s own profile listing', () => {
     await runSweep()
 
     expect(hiddenCalls().map(([, options]) => options.sessionId)).toEqual(['room-core-a'])
+    expect(hiddenCalls()[0]?.[0]).toMatchObject({ connectionId: 'local', mode: 'local', profile: 'alpha' })
+  })
+
+  it('keeps a remote connectionId even when sourceScoped/remoteSource flags are absent and skips unreachable or ownerless remote rows', async () => {
+    lastRoster.value = [
+      { connectionId: 'remote-b', name: 'agent-a' },
+      { connectionId: '', name: 'ghost-remote', remoteSource: true },
+      { connectionId: 'remote-c', name: 'offline-agent', remoteSource: true, sourceReachable: false },
+      { connectionId: 'ssh-box', name: 'cold-ssh', remoteSource: true, sourceError: 'connect-on-demand' },
+      { connectionId: 'removed-box', name: 'missing-agent', remoteSource: true, sourceMissing: true }
+    ]
+
+    hostMock.listPersistedSessions.mockResolvedValue({ sessions: [] })
+
+    await runSweep()
+
+    const lists = hostMock.listPersistedSessions.mock.calls as Array<
+      [null | ProfileRoute, { profile: string }]
+    >
+
+    expect(lists).toHaveLength(1)
+    expect(lists[0]?.[0]?.connectionId).toBe('remote-b')
+    expect(lists[0]?.[1]?.profile).toBe('agent-a')
+  })
+
+  it('pins the owning connectionId from profiles.list fallback even if the window switches to local before listing sessions', async () => {
+    let activeConn = 'remote-b'
+    ;(hostMock.state as { connectionId?: { get: () => string } }).connectionId = { get: () => activeConn }
+    lastRoster.value = []
+
+    requestForBotMock.mockImplementationOnce(async () => {
+      // Simulate the window switching back to local while profiles.list was in flight.
+      activeConn = 'local'
+
+      return { profiles: [{ name: 'agent-a' }, { name: 'agent-b' }] }
+    })
+
+    hostMock.listPersistedSessions.mockResolvedValue({ sessions: [] })
+
+    try {
+      await runSweep()
+
+      const lists = hostMock.listPersistedSessions.mock.calls as Array<
+        [null | ProfileRoute, { profile: string }]
+      >
+
+      expect(lists.map(([route, options]) => `${route?.connectionId ?? 'ambient'}:${options.profile}`).sort()).toEqual([
+        'remote-b:agent-a',
+        'remote-b:agent-b'
+      ])
+    } finally {
+      delete (hostMock.state as { connectionId?: { get: () => string } }).connectionId
+    }
   })
 })

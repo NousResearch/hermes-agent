@@ -18,6 +18,7 @@ import {
   ContextMenuTrigger,
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -31,7 +32,7 @@ import {
   useI18n,
   useValue
 } from '@hermes/plugin-sdk'
-import { type DragEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type DragEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 
 import { useBots } from './i18n'
 import { RosterSectionHeader } from './roster-sections'
@@ -39,7 +40,17 @@ import { $draggingBot, BOT_DRAG_MIME } from './user-sections'
 
 // ── name dialog ──────────────────────────────────────────────────────────────
 
+/** Agents-directory wording for the create flow; the plugin's own panes omit it. */
+export interface SectionNameDialogCreateCopy {
+  create: string
+  helper: string
+  name: string
+  title: string
+}
+
 interface SectionNameDialogProps {
+  /** Agents-directory wording; omitted by the Bots pane, which keeps `b.sections`. */
+  copy?: SectionNameDialogCreateCopy
   /** Blank for New section, the current name for Rename. */
   initialName: string
   mode: 'create' | 'rename'
@@ -51,9 +62,18 @@ interface SectionNameDialogProps {
 /** One small dialog for both creating and renaming a section — the app renames
  *  sessions through the same Dialog + Input + Cancel/Save shape, so a section
  *  rename feels like every other rename. */
-export function SectionNameDialog({ initialName, mode, onOpenChange, onSubmit, open }: SectionNameDialogProps) {
+export function SectionNameDialog({
+  copy,
+  initialName,
+  mode,
+  onOpenChange,
+  onSubmit,
+  open
+}: SectionNameDialogProps) {
   const { t } = useI18n()
   const b = useBots()
+  const createCopy = mode === 'create' ? copy : undefined
+  const inputId = useId()
   const [value, setValue] = useState(initialName)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -78,33 +98,53 @@ export function SectionNameDialog({ initialName, mode, onOpenChange, onSubmit, o
     }
   }
 
+  const nameInput = (
+    <Input
+      aria-label={createCopy ? undefined : b.sections.nameLabel}
+      autoFocus
+      id={inputId}
+      maxLength={40}
+      onChange={event => setValue(event.target.value)}
+      onKeyDown={event => {
+        if (isSubmitEnter(event)) {
+          event.preventDefault()
+          submit()
+        }
+      }}
+      placeholder={b.sections.namePlaceholder}
+      ref={inputRef}
+      value={value}
+    />
+  )
+
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent className="max-w-sm">
         <DialogHeader>
-          <DialogTitle>{mode === 'create' ? b.sections.newTitle : b.sections.renameTitle}</DialogTitle>
+          <DialogTitle>
+            {createCopy?.title ?? (mode === 'create' ? b.sections.newTitle : b.sections.renameTitle)}
+          </DialogTitle>
         </DialogHeader>
-        <Input
-          aria-label={b.sections.nameLabel}
-          autoFocus
-          maxLength={40}
-          onChange={event => setValue(event.target.value)}
-          onKeyDown={event => {
-            if (isSubmitEnter(event)) {
-              event.preventDefault()
-              submit()
-            }
-          }}
-          placeholder={b.sections.namePlaceholder}
-          ref={inputRef}
-          value={value}
-        />
+        {createCopy && <DialogDescription>{createCopy.helper}</DialogDescription>}
+        {createCopy ? (
+          <div className="grid gap-2">
+            <label
+              className="text-[length:var(--portal-type-ui-size)] font-[var(--portal-weight-medium)] text-(--portal-text-primary)"
+              htmlFor={inputId}
+            >
+              {createCopy.name}
+            </label>
+            {nameInput}
+          </div>
+        ) : (
+          nameInput
+        )}
         <DialogFooter>
           <Button onClick={() => onOpenChange(false)} type="button" variant="ghost">
             {t.common.cancel}
           </Button>
           <Button disabled={!value.trim()} onClick={submit} type="button">
-            {mode === 'create' ? b.sections.create : t.common.save}
+            {createCopy?.create ?? (mode === 'create' ? b.sections.create : t.common.save)}
           </Button>
         </DialogFooter>
       </DialogContent>

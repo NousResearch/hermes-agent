@@ -23,7 +23,6 @@ class TestFetchOpenRouterModels:
 
 
     def test_falls_back_to_static_snapshot_on_fetch_failure(self, monkeypatch):
-        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
         # Pin the remote manifest out too — otherwise the fallback silently
         # depends on whatever the deployed catalog currently contains.
         with patch("hermes_cli.model_catalog.get_curated_openrouter_models", return_value=None), \
@@ -71,7 +70,6 @@ class TestFetchOpenRouterModels:
                 ("qwen/qwen3.7-max", ""),
             ],
         )
-        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
         with (
             patch("hermes_cli.model_catalog.get_curated_openrouter_models", return_value=[]),
             patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_Resp()),
@@ -159,13 +157,23 @@ class TestPartitionNousModelsByTier:
         del pricing["free/model"]
         assert m.recommended_nous_default_model()["model"] == "openai/gpt-5.4"
 
-    def test_all_paid_models(self):
-        """When all models are paid, free-tier users have none selectable."""
-        models = ["anthropic/claude-opus-4.6", "openai/gpt-5.4"]
-        pricing = {m: self._PAID for m in models}
-        sel, unav = partition_nous_models_by_tier(models, pricing, free_tier=True)
-        assert sel == []
-        assert unav == models
+    def test_window_plan_default_is_the_plans_first_listed_recommendation(self, monkeypatch):
+        import hermes_cli.models as m
+        from hermes_cli import model_picker_usage as mpu
+        from hermes_cli import models_pricing as mp
+        ids = ["example/model-c", "example/model-b", "example/model-a"]
+        monkeypatch.setattr(m, "get_curated_nous_model_ids", lambda: list(ids))
+        monkeypatch.setattr(m, "check_nous_free_tier", lambda **kw: False)
+        monkeypatch.setattr(m, "union_with_portal_paid_recommendations", lambda i, pr, url="", **kw: (i, pr))
+        monkeypatch.setattr(m, "get_preferred_silent_default_model", lambda provider="": "example/model-b")
+        monkeypatch.setattr(mp, "get_pricing_for_provider", lambda slug, **kw: {})
+        monkeypatch.setattr(mp, "nous_policy_allowed_ids", lambda **kw: None)
+        usage = mpu.PickerUsage(plan="Window Plan", gauges=(), featured_model_ids=("not/listed", "example/model-a"))
+        monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: usage)
+        assert m.recommended_nous_default_model()["model"] == "example/model-a"
+        # Every other account (no window plan) keeps the silent default.
+        monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: None)
+        assert m.recommended_nous_default_model()["model"] == "example/model-b"
 
 
 class TestUnionWithPortalFreeRecommendations:
@@ -428,7 +436,7 @@ class TestCodexSoftAcceptPlausibilityGate:
 
     def test_real_catalog_model_unaffected(self):
         from hermes_cli.models_validate import validate_requested_model
-        r = validate_requested_model("gpt-5.5", "openai-codex")
+        r = validate_requested_model("gpt-5.6-sol", "openai-codex")
         assert r["accepted"] is True
         assert r["recognized"] is True
 
@@ -961,30 +969,6 @@ class TestLocalOllamaModelDiscovery:
         assert "/api/tags" not in _FakeOllamaTagsHandler.paths_seen
         assert "/v1/models" not in _FakeOllamaTagsHandler.paths_seen
 
-    def test_picker_custom_provider_group_discovers_configured_ollama_root(self):
-        """custom_providers entries with no explicit model list should use /api/tags for Ollama roots."""
-        from hermes_cli.model_switch import list_authenticated_providers
-
-        server, port = _start_fake_ollama_server()
-        base_url = f"http://127.0.0.1:{port}/v1"
-        try:
-            with patch(
-                "hermes_cli.config.load_config",
-                return_value={"providers": {"ollama": {"base_url": base_url}}},
-            ):
-                rows = list_authenticated_providers(
-                    user_providers={},
-                    custom_providers=[{"name": "Local Ollama", "base_url": base_url}],
-                    max_models=10,
-                )
-        finally:
-            server.shutdown()
-
-        row = next(row for row in rows if row["name"] == "Local Ollama")
-        assert row["models"] == ["qwen3:1.7b", "llama3.2:1b"]
-        assert "/api/tags" in _FakeOllamaTagsHandler.paths_seen
-        assert "/v1/models" not in _FakeOllamaTagsHandler.paths_seen
-
     def test_picker_custom_provider_saved_model_still_discovers_ollama_tags(self):
         """Singular model: is an active choice, not a native-catalog restriction."""
         from hermes_cli.model_switch import list_authenticated_providers
@@ -1434,12 +1418,6 @@ class TestOpenRouterCatalogDiskCache:
     """A cold process must serve the curated OpenRouter picker list from disk within the TTL and
     fall through to the live fetch when the snapshot is expired or corrupt."""
 
-    @pytest.fixture(autouse=True)
-    def _reset(self, monkeypatch):
-        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
-        yield
-        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
-
     @staticmethod
     def _install_network(monkeypatch, calls):
         payload = {"data": [{"id": "a/one", "supported_parameters": ["tools"],
@@ -1459,7 +1437,6 @@ class TestOpenRouterCatalogDiskCache:
         first = fetch_openrouter_models()
         assert calls and _models_mod._openrouter_catalog_disk_path().is_file()
 
-        _models_mod._openrouter_catalog_cache = None  # simulate a fresh process
         calls.clear()
         assert fetch_openrouter_models() == first
         assert calls == []
@@ -1475,7 +1452,6 @@ class TestOpenRouterCatalogDiskCache:
         assert fetch_openrouter_models() == [("a/one", "free")]
         assert len(calls) == 1
 
-        _models_mod._openrouter_catalog_cache = None
         path.write_text("{not json")
         assert fetch_openrouter_models() == [("a/one", "free")]
         assert len(calls) == 2

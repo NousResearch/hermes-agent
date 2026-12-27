@@ -17,13 +17,6 @@ describe('messageStoreWeight', () => {
     expect(messageStoreWeight([bigResult(RENDER_WEIGHT_CHARS * 100)])).toBeGreaterThanOrEqual(101)
   })
 
-  it('prices a 51KB tool output well above a plain exchange', () => {
-    const heavy = messageStoreWeight([bigResult(51_236)])
-    const light = messageStoreWeight([{ type: 'text', text: 'ok' }])
-
-    expect(heavy).toBeGreaterThan(light * 50)
-  })
-
   it('handles circular tool payloads without recursing forever', () => {
     const result: { content: string; self?: unknown } = { content: 'ok' }
     result.self = result

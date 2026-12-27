@@ -15,15 +15,25 @@ import os
 import re
 import sys
 import threading
+import time
 import uuid
 from collections import namedtuple
 from functools import partial
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 from hermes_dir_acl import make_user_dir
+from hermes_constants import get_hermes_home_override
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
+from approval import preapproved
+from tools.computer_use import observation, program
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
+from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
+from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
+from tools.computer_use.notebook import Dialog, Notebook, binding, lookup
+
+if TYPE_CHECKING:
+    from tools.computer_use.backend import InputTarget
 
 logger = logging.getLogger(__name__)
 
@@ -68,24 +78,157 @@ def _reject_unsafe(action: str, args: dict[str, Any]) -> Optional[str]:
     if args.get("bring_to_front") and args.get("delivery_mode") != "foreground":
         return json.dumps({"error": "bring_to_front requires delivery_mode='foreground'",
                            "code": "bring_to_front_requires_foreground"})
+    if action == "run_steps":
+        steps = _batch_steps(args)
+        if isinstance(steps, str):
+            return steps
+        return next((err for step in steps if (err := _reject_unsafe(step["action"], step)) is not None), None)
     return None
+
+# run_steps: an ordered batch of the existing input actions on the ONE captured target. Each step is a normal
+# single-action call (same args, hard blocks, approval scope, target guards); only these per-step keys are accepted,
+# so delivery mode and targeting come from the batch alone and nothing new reaches the driver.
+_MAX_BATCH_STEPS = 16
+_INDEX_KEYS = frozenset({"element", "from_element", "to_element"})
+_STEP_KEYS = frozenset({"action", "element", "coordinate", "button", "modifiers", "from_element", "to_element",
+                        "from_coordinate", "to_coordinate", "direction", "amount", "text", "keys", "value"})
+_BATCH_SHARED_KEYS = ("delivery_mode", "app", "pid", "window_id")
+
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+def _is_point(v: Any, partial: bool = False) -> bool:
+    return (isinstance(v, list) and len(v) == 2
+            and all(_is_int(c) or (partial and c is None) for c in v) and (not partial or v != [None, None]))
+
+# Per-key shape checks for a step, so a malformed step is refused before any approval or input (the single-action
+# handlers would coerce or crash mid-batch). Scroll alone keeps its independent-axis coordinate form.
+_STEP_KEY_CHECKS: dict[str, Callable[[Any, str], bool]] = {
+    "element": lambda v, a: _is_int(v), "from_element": lambda v, a: _is_int(v), "to_element": lambda v, a: _is_int(v),
+    "coordinate": lambda v, a: _is_point(v, partial=a == "scroll"),
+    "from_coordinate": lambda v, a: _is_point(v), "to_coordinate": lambda v, a: _is_point(v),
+    "button": lambda v, a: v in ("left", "right", "middle"),
+    "modifiers": lambda v, a: isinstance(v, list) and all(isinstance(m, str) and m for m in v),
+    "direction": lambda v, a: v in ("up", "down", "left", "right"),
+    "amount": lambda v, a: _is_int(v) and 1 <= v <= 50,
+    "text": lambda v, a: isinstance(v, str), "keys": lambda v, a: isinstance(v, str) and bool(_parse_key_combo(v)[0]),
+    "value": lambda v, a: isinstance(v, (str, int, float)) and not isinstance(v, bool),
+}
+_STEP_REQUIRED = {"type": ("text",), "key": ("keys",), "set_value": ("element", "value"), "scroll": ("direction",)}
+
+def _step_shape_error(step: dict[str, Any]) -> Optional[str]:
+    action = step["action"]
+    if missing := [k for k in _STEP_REQUIRED.get(action, ()) if k not in step]:
+        return f"missing {missing}"
+    if bad := sorted(k for k, v in step.items() if k != "action" and not _STEP_KEY_CHECKS[k](v, action)):
+        return f"malformed {bad}"
+    if any(step[k] < 0 for k in _INDEX_KEYS & step.keys()):
+        return "indices cannot be negative"
+    if action in {"click", "right_click", "double_click", "middle_click"} and not (step.keys() & {"element", "coordinate"}):
+        return "needs element or coordinate"
+    if action == "drag" and not ({"from_element", "to_element"} <= step.keys()
+                                 or {"from_coordinate", "to_coordinate"} <= step.keys()):
+        return "needs from/to_element or from/to_coordinate"
+    return None
+
+def _gesture_error(step, foreground):
+    if step["action"] == "wait":
+        delay = step.get("seconds")
+        if set(step) == {"action", "seconds"} and type(delay) in (int, float) and 0 <= delay <= 1.5:
+            return None
+        return "wait expects 0–1.5 seconds"
+    if not foreground:
+        return "pointer gestures require explicit foreground delivery"
+    if step["action"] == "move":
+        if set(step) == {"action", "coordinate"} and _is_point(step["coordinate"]):
+            return None
+        return "move needs a coordinate"
+    path = step.get("path")
+    if (step["action"] == "drag" and set(step) == {"action", "path"} and isinstance(path, list)
+            and 2 <= len(path) <= 2048 and all(_is_point(p) for p in path)):
+        return None
+    return "drag path needs 2–2048 points"
+
+
+def _batch_step_error(step, foreground):
+    if not isinstance(step, dict) or not isinstance(step.get("action"), str):
+        return "expected an input object with an action"
+    if step["action"] in ("move", "wait") or "path" in step:
+        return _gesture_error(step, foreground)
+    if step["action"] not in _INPUT_ACTIONS:
+        return f"expected an input action, not {step['action']!r}"
+    if extra := sorted(set(step) - _STEP_KEYS):
+        return f"unsupported keys {extra}; delivery_mode and targeting belong to the whole batch"
+    return _step_shape_error(step)
+
+
+def _batch_steps(args: dict[str, Any]) -> list[dict[str, Any]] | str:
+    """Validated steps merged with the batch's delivery/target keys, or a JSON refusal."""
+    def refuse(msg: str) -> str:
+        return json.dumps({"ok": False, "action": "run_steps", "code": "run_steps_invalid", "error": msg})
+    steps = args.get("steps")
+    if args.get("bring_to_front"):
+        return refuse("bring_to_front is not supported in run_steps; call focus_app first.")
+    if not isinstance(steps, list) or not 1 <= len(steps) <= _MAX_BATCH_STEPS:
+        return refuse(f"run_steps needs `steps`: a list of 1-{_MAX_BATCH_STEPS} input actions.")
+    merged = []
+    for i, step in enumerate(steps, 1):
+        if bad := _batch_step_error(step, args.get("delivery_mode") == "foreground"):
+            return refuse(f"step {i}: {bad}")
+        merged.append({**step, **{k: args[k] for k in _BATCH_SHARED_KEYS if args.get(k) is not None}})
+    return merged
+
+def _input_target(backend: ComputerUseBackend) -> InputTarget:
+    if isinstance(backend, ComputerUseBackend):
+        return backend.input_target()
+    return ComputerUseBackend.input_target(backend)
+
 
 def _input_target_mismatch(backend, requested_app: str) -> Optional[str]:
     """Current sticky-target app when it provably differs from *requested_app*: both known and neither a substring
     of the other ('Google-chrome' vs 'chrome'). Unknown target -> None (fail open; the verify ladder catches it)."""
-    last_app = getattr(backend, "_last_app", None)
+    last_app = _input_target(backend).get("app")
     current, wanted = (last_app or "").strip().lower(), requested_app.strip().lower()
     return None if not current or not wanted or wanted in current or current in wanted else last_app
+
+def _input_target_id_refusal(backend, action: str, args: dict[str, Any]) -> Optional[str]:
+    """``input_target_mismatch`` JSON when the call's ``pid``/``window_id`` provably name another window than the
+    sticky target. ``window_id`` identifies the window on its own, so it decides whenever both sides have one (an
+    equal one clears the call whatever the pid: a pid from another listing may differ for the same window); ``pid``
+    decides only otherwise. An id counts when it is a positive integer (int or numeric string): a zero-filled
+    placeholder, a malformed id or an unknown sticky id proves nothing -> None (fail open like app=; a backend
+    with no target refuses the input itself)."""
+    current = _input_target(backend)
+    wanted = {k: v for k in ("pid", "window_id") if (v := _positive_int(args.get(k))) is not None}
+    known = {k: v for k in wanted if (v := _positive_int(current.get(k))) is not None}
+    decider = "window_id" if "window_id" in known else "pid"
+    if decider not in known or known[decider] == wanted[decider]:
+        return None
+    named = ", ".join(f"{k}={v}" for k, v in wanted.items())
+    fix = (f"Call capture({named}) first" if len(wanted) == 2
+           else "Capture the intended window first (capture takes its pid and window_id together, or app=)")
+    return json.dumps({"ok": False, "action": action, "code": "input_target_mismatch", "error": (
+        f"{action} would go to the current target (pid={current.get('pid')}, window_id={current.get('window_id')}), "
+        f"not the requested {named} — input actions always hit the sticky target from the last capture/focus_app "
+        f"and are never retargeted by pid/window_id. {fix}, then retry.")})
 
 # ── Backend selection — env-swappable for tests ─────────────────────────────
 # Per-Hermes-session cached backends (own cua-driver session, native target, refs, grant namespace).
 _backend_lock = threading.Lock()
-_backend: Optional[ComputerUseBackend] = None  # backward-compatible empty-session injection hook (older tests)
 _backends: dict[str, ComputerUseBackend] = {}
 _backend_call_locks: dict[str, threading.RLock] = {}
 _backend_permission_modes: dict[str, str] = {}
 _backend_displays: dict[str, str] = {}  # DISPLAY the cached backend was spawned against (Bot Desktop rebind)
-# Approval grants live in the shared store (``tools.approval``: session set + permanent allowlist), keyed by the
+# Idle release. A cached backend holds a live cua-driver for as long as its session lives, and the session
+# outlives agent-cache eviction on purpose. On a screen inside the terminal backend that driver is a remote
+# exec stream, and an open stream keeps a pausable sandbox (Sprites, Modal...) awake and billed. A backend
+# unused for its profile's Bot Desktop idle window is released; the next call starts a fresh one.
+_backend_last_used: dict[str, float] = {}     # time.monotonic() of the last admission or finished call
+_backend_idle_limits: dict[str, float] = {}   # seconds, read in the owning profile's scope at install; 0 = never
+_backend_homes: dict[str, Optional[str]] = {}  # the installing call's profile override: teardown runs in it
+_IDLE_SWEEP_S = 60.0
+_idle_sweeper_started = threading.Event()
+# Approval grants live in the shared store (``approval.gate``: session set + permanent allowlist), keyed by the
 # gate's session key, so a computer_use "always" is one allowlist entry like any terminal pattern. Only the
 # once-per-session escalation warning is tracked here.
 _approval_lock = threading.Lock()
@@ -96,24 +239,33 @@ _escalation_warned: set = set()               # sids already warned that a bypas
 # (app, window) in the SAME session is byte-identical, the tool returns the normal text metadata (element index
 # included) plus an explicit "screen unchanged" note and omits the image block. Append-only — no prior transcript
 # message is rewritten, so prompt-cache prefixes stay intact. Staleness is bounded by a consecutive-omission streak
-# cap: full pixels are re-delivered before compaction (which keeps only the newest image-bearing tool results)
-# could evict the image the note refers to. State is per session; sessionless calls never dedup.
+# cap, but compaction can still evict the previous image. State is per session; sessionless calls never dedup.
+# A frame counts as seen only after its image or analysis is delivered: a call the runner abandoned (Stop, timeout)
+# may still finish and record its frame, so each record carries that call's abandoned event and is void once it is set.
 _screenshot_dedup_lock = threading.Lock()
-_last_screenshot_state: dict[str, dict[str, Any]] = {}  # session_id -> {"digest", "target": (app, window), "streak"}
+_last_screenshot_state: dict[str, dict[str, Any]] = {}  # session_id -> {"digest", "target": (app, window), "streak", "abandoned"}
 _SCREENSHOT_DEDUP_MAX_STREAK = 2
 
 def _screenshot_dedup_check(session_id: str, digest: str, target: tuple[str, str]) -> bool:
     """True when this capture should be delivered WITHOUT its image: the previous frame for this session had identical
     bytes for the same target and the omission streak is below _SCREENSHOT_DEDUP_MAX_STREAK. Any miss (new pixels,
-    new target, streak exhausted, first capture) resets the stored state to this digest so the image goes out."""
+    new target, streak exhausted, first capture) drops the stored state until delivery is confirmed."""
     with _screenshot_dedup_lock:
         state = _last_screenshot_state.get(session_id)
-        if (state is not None and state.get("digest") == digest and state.get("target") == target
+        if (state is not None and not ((gone := state.get("abandoned")) and gone.is_set())
+                and state.get("digest") == digest and state.get("target") == target
                 and int(state.get("streak", 0)) < _SCREENSHOT_DEDUP_MAX_STREAK):
             state["streak"] = int(state.get("streak", 0)) + 1
             return True
-        _last_screenshot_state[session_id] = {"digest": digest, "target": target, "streak": 0}
+        _last_screenshot_state.pop(session_id, None)
         return False
+
+def _screenshot_dedup_record(session_id: str, digest: str, target: tuple[str, str]) -> None:
+    from tools.context import call_abandoned  # health: allow PLC0415 -- as in _route_capture_through_aux_vision
+    gone = call_abandoned.get()
+    with _screenshot_dedup_lock:
+        if gone is None or not gone.is_set():  # a late worker must not replace the record of a newer, delivered capture
+            _last_screenshot_state[session_id] = {"digest": digest, "target": target, "streak": 0, "abandoned": gone}
 
 def _reset_screenshot_dedup(session_id: Optional[str] = None) -> None:
     """Forget dedup state (all sessions, or one scoped key)."""
@@ -140,10 +292,14 @@ def _cua_permission_mode(session_id: str) -> str:
         from tools.computer_use.cua_backend import _cua_configured_permission_mode
         configured = _cua_configured_permission_mode()
     with contextlib.suppress(Exception):
-        from tools.approval import is_approval_bypass_active_for_session
-        from tools.approval_context import get_current_session_key
-        if is_approval_bypass_active_for_session(session_id) or (
-                bool(key := get_current_session_key(default="")) and is_approval_bypass_active_for_session(key)):
+        from approval.gate import is_approval_bypass_active_for_session
+        from approval.context import get_current_session_key
+        keys = [k for k in (str(session_id or ""), get_current_session_key(default="")) if k] or [""]
+        # A preapproved-only chat outranks every bypass under ANY of its identities: checking the keys one by one
+        # would let a profile-wide ``approvals.mode: off`` escalate through whichever key did not opt in.
+        if any(preapproved.is_active(k) for k in keys):
+            return configured
+        if any(is_approval_bypass_active_for_session(k) for k in keys):
             with _approval_lock:
                 warn = (key := str(session_id or "")) not in _escalation_warned
                 _escalation_warned.add(key)
@@ -160,26 +316,30 @@ def _new_backend(permission_mode: str) -> ComputerUseBackend:
     from plugins.computer_use import get_active_provider
     return get_active_provider().create_backend(permission_mode=permission_mode)
 
-def _install_backend(sid: str, backend: ComputerUseBackend, permission_mode: str) -> ComputerUseBackend:
-    """Record a backend in the session caches (the empty session also mirrors it onto the ``_backend`` hook).
-    Caller holds ``_backend_lock``."""
-    global _backend
+def _install_backend(sid: str, backend: ComputerUseBackend, permission_mode: str, *,
+                     on_user_device: bool) -> ComputerUseBackend:
+    """Record a backend in the session caches. Caller holds ``_backend_lock``."""
     from tools.computer_use.cua_backend import desktop_identity
     _backends[sid], _backend_permission_modes[sid] = backend, permission_mode
     _backend_displays[sid] = desktop_identity()
     _backend_call_locks[sid] = threading.RLock()
-    _backend = backend if sid == "" else _backend
+    from bots.desktop.runtime import idle_stop_seconds  # health: allow PLC0415 -- like handle_computer_use's Bot Desktop imports: the screen runtime loads on first use, not with computer_use
+    # A device="user" backend (``<sid>#<task>``) drives the user's computer, not this Bot Desktop: its
+    # daemon's own watchdog ends it, so this machine's screen window never applies to it.
+    _backend_idle_limits[sid] = 0.0 if on_user_device else idle_stop_seconds()
+    _backend_last_used[sid] = time.monotonic()
+    _backend_homes[sid] = get_hermes_home_override()  # the profile only: a whole context would pin the call's objects
+    if _backend_idle_limits[sid] > 0 and not _idle_sweeper_started.is_set():
+        _idle_sweeper_started.set()
+        # health: allow HX012 -- one process-wide sweep; each backend carries its own profile's limit
+        threading.Thread(target=_idle_sweep_loop, name="computer-use-idle-release", daemon=True).start()
     return backend
 
 def _detach_locked(sid: str) -> tuple[Optional[ComputerUseBackend], Optional[threading.RLock]]:
-    """Remove one session's cache entries, plus the ``_backend`` injection hook when it aliases the empty session
-    (older callers/tests may populate only the hook). Caller holds ``_backend_lock``."""
-    global _backend
+    """Remove one session's cache entries. Caller holds ``_backend_lock``."""
     _backend_permission_modes.pop(sid, None), _backend_displays.pop(sid, None)
+    _backend_last_used.pop(sid, None), _backend_idle_limits.pop(sid, None), _backend_homes.pop(sid, None)
     backend, call_lock = _backends.pop(sid, None), _backend_call_locks.pop(sid, None)
-    if sid == "":
-        backend = _backend if backend is None else backend
-        _backend = None if _backend is backend else _backend
     return backend, call_lock
 
 def _stop_backend(backend: ComputerUseBackend, call_lock: Optional[threading.RLock], on_error: Callable[[Exception], None]) -> None:
@@ -191,27 +351,98 @@ def _stop_backend(backend: ComputerUseBackend, call_lock: Optional[threading.RLo
     except Exception as e:
         on_error(e)
 
-def _scoped_sid(session_id: str) -> str:
+def _idle_due_locked(sid: str, now: float) -> bool:
+    limit = _backend_idle_limits.get(sid, 0.0)
+    return limit > 0 and now - _backend_last_used.get(sid, now) >= limit
+
+def _stop_in_profile(sid: str, backend: ComputerUseBackend, home: Optional[str]) -> None:
+    """Stop a detached backend under its owning profile. It is already out of the cache, so nothing else
+    will ever stop it: a profile bind that fails must not skip the stop (it then runs unbound)."""
+    from agent.runtime_scope import bind_profile_scope  # health: allow PLC0415 -- only an idle teardown binds a profile; computer_use import stays off the profile-scope chain
+
+    def on_error(e: Exception) -> None:
+        logger.debug("computer_use idle release failed for session %s", sid, exc_info=e)
+
+    stopped = False
+    try:
+        # No secret hydration: stopping a driver reads no secrets, and hydration can run external sources.
+        with bind_profile_scope(home, hydrate_secrets=False) if home is not None else contextlib.nullcontext():
+            _stop_backend(backend, None, on_error)
+            stopped = True
+    except Exception:
+        logger.warning("computer_use: profile %s scope failed while releasing session %s's backend", home, sid,
+                       exc_info=True)
+    if not stopped:
+        _stop_backend(backend, None, on_error)
+
+def release_idle_backends(now: Optional[float] = None) -> list[str]:
+    """Release every cached backend unused for longer than its idle limit; the scoped keys released.
+
+    A backend whose call lock is held is in use (a call holds it from admission to return), however long
+    ago that call started, and is skipped: detaching it would let the next call start a second driver for
+    the same session while the first action still runs. The decision is taken again once the lock is held.
+    Teardown runs under the profile the backend was installed from (the sweep itself runs in none)."""
+    now = time.monotonic() if now is None else now
+    with _backend_lock:
+        candidates = [(sid, _backend_call_locks.get(sid)) for sid in list(_backend_idle_limits)
+                      if _idle_due_locked(sid, now)]
+    released = []
+    for sid, call_lock in candidates:
+        if call_lock is None or not call_lock.acquire(blocking=False):
+            continue
+        try:
+            with _backend_lock:
+                if _backend_call_locks.get(sid) is not call_lock or not _idle_due_locked(sid, now):
+                    continue
+                home = _backend_homes.get(sid)
+                backend, _ = _detach_locked(sid)
+            _reset_screenshot_dedup(sid)
+            if backend is None:
+                continue
+            logger.info("computer_use backend for session %s idle; released", sid)
+            _stop_in_profile(sid, backend, home)
+            released.append(sid)
+        finally:
+            call_lock.release()
+    return released
+
+def _idle_sweep_loop() -> None:
+    while True:
+        time.sleep(_IDLE_SWEEP_S)
+        try:
+            release_idle_backends()
+        except Exception:
+            logger.debug("computer_use idle sweep failed", exc_info=True)
+
+def _scoped_sid(session_id: str, device_task: Optional[str] = None) -> str:
     """Cache key for one Hermes session's backend. Outside a served-profile scope it is the bare id
     (legacy keys byte-identical); under a multiplexed turn the routed profile's home key is appended
     so two profiles that share a session id (or a DISPLAY) never share one cua-driver (#110032).
     Every cache path — lookup, install, release — goes through this, so release finds what lookup made."""
     from hermes_constants import get_hermes_home_override, hermes_home_key
-    sid = str(session_id or "")
+    sid = str(session_id or "") + (f"#{device_task}" if device_task else "")
     return sid if get_hermes_home_override() is None else f"{sid}@{hermes_home_key()}"
 
-def _get_backend(session_id: str = "") -> ComputerUseBackend:
-    bare_sid, sid = str(session_id or ""), _scoped_sid(session_id)
+def _get_backend(session_id: str = "", device_task: Optional[str] = None) -> ComputerUseBackend:
+    bare_sid, sid = str(session_id or ""), _scoped_sid(session_id, device_task)
     while True:
         with _backend_lock:
             # Mode resolved under the cache lock; YOLO mutation never holds the approval lock while releasing it.
             permission_mode = _cua_permission_mode(bare_sid)  # approval state is keyed by the Hermes session id
-            if sid == "" and _backend is not None and sid not in _backends:
-                _install_backend(sid, _backend, permission_mode)  # fold the injection hook into the cache
             if (cached := _backends.get(sid)) is None:
-                backend = _new_backend(permission_mode)
+                # device="user": the user's computer's driver, through its device environment
+                if device_task:
+                    # health: allow PLC0415 -- like _new_backend: the cua_backend chain (POSIX-only imports) loads at call time
+                    from tools.computer_use.cua_backend_device import device_backend
+                    backend = device_backend(device_task, permission_mode)
+                else:
+                    backend = _new_backend(permission_mode)
+                    # Pick timing at launch, independent of first action or other tools in the chat.
+                    prepare = getattr(backend, "prepare_notebook", None)
+                    if bare_sid and callable(prepare) and program.available():
+                        prepare()
                 backend.start()  # under the cache lock: one backend per session; a concurrent toggle releases it
-                return _install_backend(sid, backend, permission_mode)
+                return _install_backend(sid, backend, permission_mode, on_user_device=bool(device_task))
             from tools.computer_use.cua_backend import backend_display_stale, desktop_identity
             if (_backend_permission_modes.get(sid, "standard") == permission_mode
                     and not backend_display_stale(_backend_displays.get(sid, ""), desktop_identity())):
@@ -222,7 +453,7 @@ def _get_backend(session_id: str = "") -> ComputerUseBackend:
         _stop_backend(cached, stale_lock, lambda e: None)
 
 @contextlib.contextmanager
-def _backend_for_call(session_id: str = "") -> Iterator[ComputerUseBackend]:
+def _backend_for_call(session_id: str = "", device_task: Optional[str] = None) -> Generator[ComputerUseBackend, None, None]:
     """Hold a live backend through dispatch, retrying admission but never an action.
 
     A display/mode change or release can retire a backend before lock lookup or
@@ -231,9 +462,9 @@ def _backend_for_call(session_id: str = "") -> Iterator[ComputerUseBackend]:
     """
     from tools.computer_use.cua_backend import backend_display_stale, desktop_identity
 
-    sid = _scoped_sid(session_id)
+    sid = _scoped_sid(session_id, device_task)
     while True:
-        backend = _get_backend(session_id=session_id)
+        backend = _get_backend(session_id=session_id, **({"device_task": device_task} if device_task else {}))
         with _backend_lock:
             if _backends.get(sid) is not backend:
                 continue
@@ -248,23 +479,34 @@ def _backend_for_call(session_id: str = "") -> Iterator[ComputerUseBackend]:
                 if (_backend_permission_modes.get(sid) != _cua_permission_mode(str(session_id or ""))
                         or backend_display_stale(_backend_displays.get(sid, ""), desktop_identity())):
                     continue
-            yield backend
+                _backend_last_used[sid] = time.monotonic()
+            try:
+                yield backend
+            finally:
+                with _backend_lock:
+                    if _backends.get(sid) is backend:
+                        _backend_last_used[sid] = time.monotonic()
             return
 
 
 def release_computer_use_session(session_id: str) -> bool:
     """Release one session-owned backend (lifecycle seam for hosts/plugins); idempotent, True iff one was released.
     Cache entries are removed BEFORE stopping so new lookups cannot retain the stale target/ref namespace. Approval
-    grants are not touched here: they live in the shared store and die with ``tools.approval.clear_session``."""
+    grants are not touched here: they live in the shared store and die with ``approval.gate.clear_session``."""
     sid = _scoped_sid(session_id)
     _reset_screenshot_dedup(sid)  # the next capture of a re-created session must deliver pixels
+    # The session's backends on the user's computer (``#<device task>`` keys) go with it.
+    head, _, scope = sid.partition("@")
     with _backend_lock:
-        backend, call_lock = _detach_locked(sid)
-    if backend is None:
-        return False
-    _stop_backend(backend, call_lock,
-                  lambda e: logger.debug("computer_use backend release failed for session %s", sid, exc_info=True))
-    return True
+        keys = [key for key in _backends if key == sid or (
+            key.partition("@")[0].startswith(f"{head}#") and key.partition("@")[2] == scope)]
+        detached = list(map(_detach_locked, keys))
+    for backend, call_lock in detached:
+        if backend is None:
+            continue
+        _stop_backend(backend, call_lock,
+                      lambda e: logger.debug("computer_use backend release failed for session %s", sid, exc_info=e))
+    return any(backend is not None for backend, _ in detached)
 
 @atexit.register
 def _shutdown_backend_atexit() -> None:
@@ -276,43 +518,14 @@ def _shutdown_backend_atexit() -> None:
     the Hermes process that spawned it (#28152 item 3). #69903 kept the orphan from burning a core by
     disabling the cursor overlay; the process itself still lingered.
     """
-    global _backend
     with _backend_lock:
         unique = {id(b): (b, _backend_call_locks.get(sid)) for sid, b in _backends.items()}
-        if _backend is not None:
-            unique.setdefault(id(_backend), (_backend, _backend_call_locks.get("")))
-        _backend = None
         _backends.clear(), _backend_call_locks.clear(), _backend_permission_modes.clear(), _backend_displays.clear()
+        _backend_last_used.clear(), _backend_idle_limits.clear(), _backend_homes.clear()
     with _approval_lock:
         _escalation_warned.clear()
     for backend, call_lock in unique.values():
         _stop_backend(backend, call_lock, lambda e: logger.debug("cua-driver atexit teardown failed: %s", e))
-
-def reset_backend_for_tests() -> None:  # pragma: no cover — tear down the cached backend and per-session state
-    _shutdown_backend_atexit()
-    _reset_screenshot_dedup()
-
-def _noop_stub(name: str, *params: str, result: Any = None):
-    # Recording stub: positional args are folded in under *params* (declared params default to None). ``result`` may
-    # be a factory of the recorded kwargs; None -> a trivial ok ActionResult.
-    def method(self, *pos, **kw):
-        self.calls.append((name, call := {**dict.fromkeys(params), **dict(zip(params, pos)), **kw}))
-        return result(call) if callable(result) else ActionResult(ok=True, action=name) if result is None else result
-    return method
-
-class _NoopBackend(ComputerUseBackend):  # pragma: no cover
-    """Test stub (tests patch ``_new_backend`` to return it). Records ``(name, kwargs)`` calls; returns trivial results."""
-
-    def __init__(self) -> None: self.calls: list[tuple[str, dict[str, Any]]] = []
-    start = stop = lambda self: None
-    def is_available(self) -> bool: return True
-
-    capture = _noop_stub("capture", "mode", "app", "pid", "window_id", result=lambda kw: CaptureResult(
-        mode=kw["mode"] or "som", width=1024, height=768, png_b64=None, elements=[], app=kw["app"] or "", window_title=""))
-    click, drag, scroll = _noop_stub("click"), _noop_stub("drag"), _noop_stub("scroll")
-    type_text, key, set_value = _noop_stub("type", "text"), _noop_stub("key", "keys"), _noop_stub("set_value", "value", "element")
-    list_apps, list_windows = _noop_stub("list_apps", result=[]), _noop_stub("list_windows", result=[])
-    focus_app = _noop_stub("focus_app", "app", "raise_window")
 
 # ── Dispatch ────────────────────────────────────────────────────────────────
 def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
@@ -324,27 +537,38 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         return json.dumps({"error": "missing `action`"})
     session_id = str(kwargs.get("session_id") or "")  # approval-state / daemon-mode isolation key
     # Bot Desktop lease: while a human drives the screen every action, capture included, is refused.
-    from tools.bot_desktop import lease as _bd_lease
-    from tools.bot_desktop.runtime import ensure_started_for_tool as _bd_ensure_started
+    from bots.desktop import lease as _bd_lease
+    from bots.desktop.runtime import ensure_started_for_tool as _bd_ensure_started
     def _refused(e: Exception) -> str:
-        return json.dumps({"ok": False, "action": action, "code": "human_has_control", "error": str(e)})
+        warning = (" Some inputs may already have landed. Re-capture after handback; do not replay the sequence."
+                   if action in ("program", "run_steps") else "")
+        return json.dumps({"ok": False, "action": action, "code": "human_has_control", "error": warning.strip() + " " + str(e) if warning else str(e)})
+    # health: allow PLC0415 -- the device binding reaches terminal_tool's POSIX-only chain; computer_use import stays light
+    from tools.user_device.binding import device_task_for
+    # device="user" drives the user's own screen: this machine's Bot Desktop lease and screen say nothing about it.
+    device_task = device_task_for(kwargs.get("task_id"))
     try:
-        admitted = _bd_lease.assert_agent_may_act()
+        admitted = None if device_task else _bd_lease.assert_agent_may_act()
     except _bd_lease.HumanHasControl as e:
         return _refused(e)
-    _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
-    if (err := _reject_unsafe(action, args)) is not None:
+    if admitted is not None:
+        _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
+    epoch = admitted.epoch if admitted is not None else None
+    # Resolve before admission: the approval scope and actual delivery must agree.
+    if action == "program" and args.get("delivery_mode") is None:
+        args = {**args, "delivery_mode": "foreground"}
+    snapshot = None
+    if action == "run_steps" or (action == "program" and not _initial_observation(args)):
+        snapshot = _admit_sequence(session_id, device_task, epoch, action, args)
+        if isinstance(snapshot, str):
+            return snapshot
+    if (err := _preflight(action, args)) is not None:
         return err
-    scopes = ([action] if action in _ACTIONS and _ACTIONS[action].destructive else []) + (
-        ["bring_to_front"] if args.get("bring_to_front") or (action == "focus_app" and args.get("raise_window")) else [])
-    for scope in scopes:
-        if (err := _request_approval(scope, args)) is not None:
-            return err
     # Acquire separately so startup errors retain the install hint; the stack
     # releases the admitted call lock on every dispatch return or exception.
     call = contextlib.ExitStack()
     try:
-        backend = call.enter_context(_backend_for_call(session_id))
+        backend = call.enter_context(_backend_for_call(session_id, device_task))
     except Exception as e:
         from plugins.computer_use import DEFAULT_BACKEND, configured_backend_name
         hint = ({"hint": "If the cua-driver binary is missing, run `hermes computer-use install`. If a Python "
@@ -357,7 +581,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
             # seconds, and a human may have taken over meanwhile. A result produced after such a flip is
             # discarded too — it may picture what they typed.
             try:
-                _bd_lease.assert_agent_may_act()
+                if admitted is not None:
+                    _bd_lease.assert_agent_may_act()
             except _bd_lease.HumanHasControl as e:
                 return _refused(e)
 
@@ -365,27 +590,71 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                 # Any lease transition since admission voids the frame — including a full take-over /
                 # hand-back cycle that already finished: it still belongs to the human's turn. Capture
                 # paths call this BEFORE the frame is persisted, spilled or sent to auxiliary vision.
-                if _bd_lease.get().epoch != admitted.epoch:
+                if admitted is not None and _bd_lease.get().epoch != admitted.epoch:
                     raise _bd_lease.HumanHasControl(
                         "A human took over this desktop while the action ran; its result was discarded. "
                         "Tell the user what you need and re-capture once they hand back.")
             _fence()  # input actions never receive fence=; refuse before the device op starts
+            if isinstance(book := getattr(backend, "notebook", None), Notebook):
+                clear = getattr(backend, "_clear_active_target", None)
+                if book.owner is not None and book.owner != (session_id, epoch) and callable(clear):
+                    clear()
+                book.scope(session_id, epoch)
+            if snapshot is not None and not _still_bound(backend, snapshot):
+                return json.dumps({"error": "Window capture changed during approval. Capture again.", "completed": 0})
             result = _dispatch(backend, action, args, fence=_fence, session_id=session_id or None)
             _fence()
             return result
     except _bd_lease.HumanHasControl as e:
+        if session_id:
+            _reset_screenshot_dedup(_scoped_sid(session_id))
         return _refused(e)
     except Exception as e:
         logger.exception("computer_use %s failed", action)
         return json.dumps({"error": f"{action} failed: {e}"})
 
+def _still_bound(backend, target) -> bool:
+    book = getattr(backend, "notebook", None)
+    return isinstance(book, Notebook) and book.target is target and target == getattr(backend, "_last_target", None)
+
+
+def _admit_sequence(session_id, device_task, epoch, action, args):
+    """Pin the exact capture before prompting. A new capture of even the same window replaces its indices."""
+    sid = _scoped_sid(session_id, device_task)
+    with _backend_lock:
+        backend = _backends.get(sid)
+        book = getattr(backend, "notebook", None)
+    if not isinstance(book, Notebook):
+        return json.dumps({"error": "Sequences need a captured window on the built-in driver. Use single actions."})
+    target = book.target
+    if not session_id or not target or book.owner != (session_id, epoch) or not _still_bound(backend, target):
+        return json.dumps({"error": "Capture the intended window again before a sequence.", "completed": 0})
+    if action == "run_steps":
+        return _sequence_error(backend, args, target) or target
+    return target
+
+
+def _preflight(action: str, args: dict[str, Any]) -> Optional[str]:
+    """Use one hard-block and consent path for single, explicit and generated inputs."""
+    if (err := _reject_unsafe(action, args)) is not None:
+        return err
+    scopes = ([(action, args)] if action in _ACTIONS and _ACTIONS[action].destructive else []) + (
+        [("bring_to_front", args)] if args.get("bring_to_front") or (action == "focus_app" and args.get("raise_window")) else [])
+    if action == "run_steps" and isinstance(steps := _batch_steps(args), list):
+        scopes = [(step["action"], step) for step in steps if step["action"] != "wait"]  # each step's own scope, all before the first runs
+    for scope, scope_args in scopes:
+        if (err := _request_approval(scope, scope_args)) is not None:
+            return err
+    return None
+
+
 def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     """None if approved, else a JSON error string. The decision (yolo bypass, session/permanent grants, CLI prompt,
-    gateway pending, cron/unattended policy, fail-closed with nobody to ask) is ``tools.approval``'s shared gate,
+    gateway pending, cron/unattended policy, fail-closed with nobody to ask) is ``approval.gate``'s shared gate,
     so a computer_use grant is one store entry like any terminal pattern. Scope key ``cua:<action>:<mode>``:
     foreground delivery is a visible focus change, so a background ``session`` grant must NOT cover it (#67052).
     """
-    from tools.approval import _run_approval_gate
+    from approval.gate import _run_approval_gate
 
     mode = "foreground" if args.get("delivery_mode") == "foreground" else "background"
     description = f"Allow computer_use to perform `{action}`?"
@@ -405,6 +674,11 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
 
 def _summarize_action(action: str, args: dict[str, Any]) -> str:
     fg = " [FOREGROUND — briefly raises the window / changes focus]" if args.get("delivery_mode") == "foreground" else ""
+    if action == "drag" and args.get("path"):
+        path = args["path"]
+        return f"drag along {len(path)} points: {path[0]} → {path[-1]}{fg}"
+    if action == "move":
+        return f"move pointer to {args.get('coordinate')}{fg}"
     return _ACTIONS.get(action, _ActionSpec(None)).summarize(action, args, fg)
 
 # --- handlers: (backend, action, args, **delivery) -> ActionResult (_dispatch applies the follow-up capture) or a
@@ -437,23 +711,521 @@ def _do_scroll(backend, action, args, **delivery):
                           element=args.get("element"), **_scroll_xy(args), modifiers=args.get("modifiers"), **delivery)
 
 def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_):
+    app = args.get("app")
+    if isinstance(getattr(backend, "notebook", None), Notebook):
+        previous = backend._last_target
+        # An exact refresh bypasses app discovery. Preserve identity only for the same pair.
+        if previous and all(_positive_int(args.get(k)) == previous[k] for k in ("pid", "window_id")):
+            app = backend._last_app or app
+        backend._clear_active_target()
     if (mode := str(args.get("mode", "som"))) not in {"som", "vision", "ax"}:
         return json.dumps({"error": f"bad mode {mode!r}; use som|vision|ax"})
     # pid/window_id forwarded only when given so older backends keep their defaults.
-    cap = backend.capture(mode=mode, app=args.get("app"), **{k: args[k] for k in ("pid", "window_id") if args.get(k) is not None})
+    cap = backend.capture(mode=mode, app=app, **{k: args[k] for k in ("pid", "window_id") if args.get(k) is not None})
     fence()
+    _remember_capture(backend, cap)
     return _capture_response(cap, session_id=session_id)
+
+def _program_element(e: UIElement) -> dict[str, Any]:
+    row = _element_to_dict(e)
+    for key in ("parent_index", "depth"):
+        if type(e.attributes.get(key)) is int:
+            row[key] = e.attributes[key]
+    frame = e.attributes.get("screenshot_frame")
+    if not isinstance(frame, dict):
+        return row
+    with contextlib.suppress(KeyError, TypeError, ValueError, OverflowError):
+        # click(x,y) uses screenshot coordinates, unlike native bounds on HiDPI or absolute X11 frames.
+        row["center"] = [round(frame["x"] + frame["w"] / 2), round(frame["y"] + frame["h"] / 2)]
+    return row
+
+
+_NOTEBOOK_ROWS = 2000
+
+
+def _remember_capture(backend, cap: CaptureResult) -> None:
+    """Keep the same redacted, bounded control descriptions and indices the model saw, never image bytes."""
+    book = getattr(backend, "notebook", None)
+    target = getattr(backend, "_last_target", None)
+    if not isinstance(book, Notebook) or not target or not (cap.elements or cap.png_b64):
+        return
+    book.elements = [_program_element(e) for e in cap.elements[:_NOTEBOOK_ROWS]]
+    book.target = dict(target)
+
+
+def _sequence_target_error(backend, args, target):
+    if args.get("delivery_mode") not in (None, "background", "foreground"):
+        return json.dumps({"error": "invalid delivery_mode"})
+    if any(_positive_int(target.get(k)) is None or (
+            args.get(k) is not None and _positive_int(args[k]) != target[k]) for k in ("pid", "window_id")):
+        return json.dumps({"error": "Capture the intended window by pid and window_id first."})
+    if args.get("app") and (not isinstance(args["app"], str) or _input_target_mismatch(backend, args["app"])):
+        return json.dumps({"error": "Capture the requested app before running a sequence."})
+    return None
+
+
+def _sequence_error(backend, args, target):
+    if error := _sequence_target_error(backend, args, target):
+        return error
+    steps = _batch_steps(args)
+    if isinstance(steps, str):
+        return steps
+    if any(step.keys() & _INDEX_KEYS for step in steps[1:]):
+        return json.dumps({"error": "Only the first input may use a snapshot index. Capture again after changes."})
+    indices = {e["index"] for e in backend.notebook.elements}
+    if any(steps[0][k] not in indices for k in steps[0].keys() & _INDEX_KEYS):
+        return json.dumps({"error": "Control not present in the latest capture. Inspect it again or use pixels."})
+    return None
+
+
+def _program_batch(backend, args, target, steps):
+    if args.get("steps") is not None or args.get("bring_to_front") or args.get("raise_window"):
+        return json.dumps({"error": "program takes code, not steps or focus changes"})
+    batch = {**args, "action": "run_steps", "steps": steps}
+    if steps and (error := _sequence_error(backend, batch, target) or _preflight("run_steps", batch)):
+        return error
+    return {**batch, **target}
+
+
+def _initial_observation(args):
+    # Only these literal, no-input calls may bootstrap a notebook without a previous capture.
+    code = args.get("code")
+    return isinstance(code, str) and code.strip().rstrip(";") in ("shot()", "refresh()") and not any(
+        args.get(k) is not None for k in ("app", "pid", "window_id", "steps"))
+
+
+def _observation_failure(backend, report, reason):
+    backend._clear_active_target()
+    # A completed cell already committed its state. Losing the frame invalidates
+    # the input target, not its JS variables. A failed bind never committed.
+    if not report.get("ok", False):
+        backend.notebook.reset_worker()
+        report = {**report, "runtime_reset": True}
+    error = "Window observation failed. Capture again; do not repeat delivered input."
+    if not report.get("completed"):
+        return json.dumps({**report, "ok": False, "error": report.get("error", error), "observation_error": reason})
+    return json.dumps({**report, "observation_error": reason, "hint": error})
+
+
+def _observation_target(backend, windows, target, prior):
+    """Resolve a direct dialog transition for observation only, never for delivery."""
+    if prior and target == prior.child and not lookup(windows, target):
+        parent = {k: prior.parent[k] for k in ("pid", "window_id")}
+        if prior.dismissed(target, windows) and backend.dialog_returned(target, parent):
+            return parent, None
+        return None, None  # never fall back to the active window
+    probe = getattr(backend, "focused_dialog", None)
+    child = probe(target) if target and callable(probe) else None
+    if child and (anchor := lookup(windows, target)) and lookup(windows, child):
+        return child, Dialog(child, anchor)
+    if prior and prior.child == target and lookup(windows, prior.parent) == prior.parent:
+        return target, prior
+    return target, None
+
+
+def _observe(backend, args, target, fence, session_id, report, verify_pattern=None, *, bind_state=None, prior_dialog=None,
+             windows=None):
+    """Take one fresh frame, preserving the input receipt if the window has closed. ``windows`` is an inventory the
+    caller read after its last approval and input; any other observation reads its own."""
+    book = backend.notebook
+    if target and args.get("capture_after") is False and not verify_pattern:
+        return json.dumps(report)
+    fence()
+    try:
+        if windows is None:
+            windows = observation.inventory(backend)
+            fence()
+        # Only a fresh observation can switch windows. Explicit bind always stays exact.
+        original, dialog = target, None
+        prior = prior_dialog or book.dialog
+        if bind_state is None and target:
+            target, dialog = _observation_target(backend, windows, original, prior)
+            if not target:
+                return _observation_failure(backend, report, "Dialog closed without returning focus to its parent")
+        window = lookup(windows, target)
+        options = {**(target or {}), "mode": _capture_after_mode()}
+        if window:
+            options["app"] = window.get("app")
+        response = _do_capture(backend, "capture", options, fence, session_id)
+        fence()
+        if not book.target or (target and target != book.target):
+            return _observation_failure(backend, report, "No matching window capture" + (
+                f": {MAC_EMPTY_CAPTURE_HINT}" if MAC_EMPTY_CAPTURE_HINT in str(response) else ""))
+        if target != original:
+            windows = observation.inventory(backend)
+            fence()
+            if _observation_target(backend, windows, original, prior) != (target, dialog):
+                return _observation_failure(backend, report, "Dialog or parent changed during capture")
+            event = "dialog_followed" if dialog else "dialog_returned"
+            report = {**report, event: {"from": original, "to": target}}
+        book.dialog = dialog
+        book.windows = windows
+        receipt = report if bind_state is None else {**report, "completed": 1, "bound": target}
+        if bind_state is not None and not receipt["raised"]:
+            receipt["hint"] = "Bound only, not raised. To leave visible use bind with foreground permission."
+        result = observation.format_response(response, windows=windows, target=binding(backend), report=receipt,
+                                             elements=book.elements, verify_pattern=verify_pattern)
+        fence()
+        if bind_state is not None:
+            book.state = bind_state
+        return result
+    except Exception as exc:  # health: allow BLE001 -- never mask already dispatched input on a lost follow-up
+        fence()  # a takeover must discard both the observation and receipt
+        return _observation_failure(backend, report, type(exc).__name__)
+
+
+def _bind_window(backend, args, step, fence, session_id, state, output):
+    """Bind by a previously observed native pair, never by a fuzzy application match."""
+    book = backend.notebook
+    if set(step) != {"action", "pid", "window_id"} or not all(
+            _is_int(step[k]) and step[k] > 0 for k in ("pid", "window_id")):
+        return json.dumps({"error": "bind requires one listed pid and window_id"})
+    window = lookup(book.windows, step)
+    if not window:
+        return json.dumps({"error": "Unknown window. Use shot() to refresh windows first."})
+    old = book.target
+    target = {k: step[k] for k in ("pid", "window_id")}
+    raise_window = args.get("delivery_mode") == "foreground"
+    focus = {**target, "app": window.get("app") or window.get("title") or str(target),
+             "raise_window": raise_window, "delivery_mode": args.get("delivery_mode")}
+    if refusal := _preflight("focus_app", focus):
+        return refusal
+    fence()
+    windows = observation.inventory(backend)
+    fresh = lookup(windows, target)
+    fence()
+    if not _still_bound(backend, old) or fresh != window:
+        return json.dumps({"error": "Window changed during bind. Use shot() first.", "completed": 0})
+    if raise_window:
+        res = backend.bring_to_front(**target)
+        fence()
+        if not res.ok:
+            return _text_response(res)
+    report = {"action": "program", "completed": 0, "output": output, "raised": raise_window}
+    # Nothing ran since the check above unless the window was raised, so reuse that inventory.
+    return _observe(backend, {**args, "capture_after": True}, target, fence, session_id, report, bind_state=state,
+                    windows=None if raise_window else windows)
+
+
+_WINDOW_IDENTITY = ("pid", "window_id", "app")
+
+
+def _run_bound_press(backend, args, target, step, fence, session_id):
+    """Resolve only after approval. Never redirect a saved binding to another window."""
+    anchor = lookup(backend.notebook.windows, target)
+    label, role = step.get("label"), step.get("role")
+    result = {"ok": False, "completed": 0, "binding": "live_ax"}
+    # bindApp() froze its observed window. Titles drift (unsaved markers, page titles), so compare only the
+    # verified identity; the fresh title is still checked against the capture and again before dispatch.
+    saved = step.get("window")
+    if (not anchor or not isinstance(saved, dict) or any(saved.get(k) != anchor[k] for k in _WINDOW_IDENTITY)
+            or not isinstance(label, str) or not label.strip()
+            or (role is not None and (not isinstance(role, str) or not role.strip()))):
+        return {**result, "error": "Expected the current bound window, exact label and optional role."}
+    click = {**target, "delivery_mode": args.get("delivery_mode")}
+    if refusal := _preflight("click", {**click, "bound_label": label}):
+        return {**result, **json.loads(refusal)}
+    fence()
+    if not _still_bound(backend, target):
+        return {**result, "error": "Bound window changed before press."}
+    try:
+        cap = backend.capture_for_press(app=anchor["app"], label=label, **target)
+    except Exception as exc:  # health: allow BLE001 -- no input was sent; do not leak screen data
+        fence()
+        if isinstance(exc, ValueError):
+            return {**result, "error": "Could not verify a complete control list for this window. "
+                    "No click sent. Inspect a fresh screenshot before choosing a target."}
+        return {**result, "error": f"Fresh AX capture failed: {type(exc).__name__}"}
+    fence()
+    # A valid zero-row query leaves the backend disarmed; it is not evidence of a window change.
+    if not cap.elements:
+        return {**result, "matches": 0, "error": "No matching control returned. Inspect the window before retrying."}
+    # _do_run_steps checks the original inventory entry again just before dispatch.
+    if (backend._last_target != target or len(cap.elements) >= cap.ax_max_elements > 0
+            or (cap.window_title and anchor["title"] and cap.window_title[:160] != anchor["title"])):
+        return {**result, "error": "Window changed or AX capture capped; cannot confirm a unique control."}
+    index, matches = observation.resolve_press(cap, label, role)
+    if index is None:
+        return {**result, "matches": matches, "error": "Need one exact control with a fresh AX token."}
+    batch = {**click, "steps": [{"action": "click", "element": index}]}
+    receipt = _do_run_steps(backend, batch, fence, session_id, expected_target=target, anchor=anchor)
+    return {**json.loads(receipt), "binding": "live_ax", "resolved_index": index}
+
+
+def _execute_plan(backend, args, target, steps, state, output, fence, session_id):
+    book = backend.notebook
+    if len(steps) == 1 and steps[0].get("action") == "bind":
+        return _bind_window(backend, args, steps[0], fence, session_id, state, output)
+    bound_press = len(steps) == 1 and steps[0].get("action") == "bound_press"
+    batch = _program_batch(backend, args, target, [] if bound_press else steps)
+    if isinstance(batch, str):
+        book.reset_worker()
+        return batch
+    fence()
+    if not _still_bound(backend, target):
+        book.reset_worker()
+        return json.dumps({"error": "Capture changed during planning. Capture again.", "completed": 0})
+    prior_dialog = book.dialog  # input disarms the snapshot before the post-action observation
+    verify = book.runtime.verify_pattern
+    report: dict[str, Any] = {"ok": True, "completed": 0}
+    if bound_press:
+        report = _run_bound_press(backend, args, target, steps[0], fence, session_id)
+    elif steps:
+        batch["capture_after"] = False  # one observation below, including after partial delivery
+        report = json.loads(_do_run_steps(backend, batch, fence, session_id, expected_target=target,
+                                          anchor=lookup(book.windows, target)))
+    fence()
+    if report.get("completed") == len(steps) and report.get("ok", True):
+        book.state = state
+        report["output"] = output
+    else:
+        book.reset_worker()
+        report["runtime_reset"] = True
+    report["action"] = "program"
+    return _observe(backend, args, target, fence, session_id, report, verify, prior_dialog=prior_dialog)
+
+
+def _unique_wait_label(rows: list[UIElement], label: str) -> bool:
+    # This check sees the complete native rows, before notebook clipping or label shortening.
+    if len(rows) > _NOTEBOOK_ROWS:
+        return False
+    matches = [row.label for row in rows if row.label[:_MAX_ELEMENT_LABEL_CHARS] == label]
+    return matches == [label]
+
+
+def _wait_projection(backend, target, anchor, label, fence):
+    # The native predicate is a substring wakeup. A transient "Loading Ready" isn't "Ready".
+    deadline = time.monotonic() + 1.5
+    backend.wait_for_label(**target, label=label)
+    while True:
+        fence()
+        windows = observation.inventory(backend)
+        fence()
+        if backend._last_target != target or lookup(windows, target) != anchor:
+            backend._clear_active_target()
+            raise ValueError("Window changed during control wait")
+        # Require a complete, token-validated walk and keep pixel grounding for the next input.
+        cap = backend.read_ax(**target, include_screenshot=True).capture
+        fence()
+        if not cap or not cap.elements or backend._last_target != target:
+            break
+        if _unique_wait_label(cap.elements, label):
+            return windows, cap
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or any(row.label == label for row in cap.elements):
+            break
+        time.sleep(min(0.05, remaining))
+    backend._clear_active_target()
+    raise ValueError("Expected one exact label in a complete set of fresh controls")
+
+
+def _live_ax(backend, target, anchor, fence):
+    """Read only this window. No screenshot, renderer or model crosses into JS."""
+    book = backend.notebook
+    fence()
+    windows = observation.inventory(backend)
+    fence()
+    if not anchor or lookup(windows, target) != anchor or backend._last_target != target:
+        raise ValueError("Window changed before live refresh")
+    label = book.runtime.wait_label
+    if label is not None:
+        windows, cap = _wait_projection(backend, target, anchor, label, fence)
+    else:
+        app = backend._last_app
+        backend._clear_active_target()
+        cap = backend.capture(mode="ax", app=app, **target)
+        fence()
+        if backend._last_target != target or not cap.elements:
+            backend._clear_active_target()
+            raise ValueError("No fresh AX rows on the original window")
+    _remember_capture(backend, cap)
+    book.windows = windows
+    return book.target
+
+
+def _execute_live(backend, args, target, plan, fence, session_id):
+    """Only the suspended generator resumes. Each segment needs fresh admission."""
+    book = backend.notebook
+    anchor = lookup(book.windows, target)
+    runtime = book.runtime
+    prior_dialog = book.dialog
+    receipts = []
+    report = {"action": "program", "ok": False, "completed": 0, "live_ax_reads": 0, "segments": receipts}
+    try:
+        while True:
+            steps, state, output = plan
+            if report["completed"] + len(steps) > _MAX_BATCH_STEPS:
+                raise ValueError("At most 16 inputs across live segments")
+            if runtime.wait_label is not None and not backend.can_wait_for_label(**target, label=runtime.wait_label):
+                raise ValueError("Driver lacks control waits; use yield refresh()")
+            if book.runtime.pending and report["live_ax_reads"] >= 4:
+                raise ValueError("At most four live refreshes per program")
+            if not anchor:
+                raise ValueError("Use shot() to establish a window before live refresh")
+            fence()
+            batch = _program_batch(backend, args, target, steps)
+            if isinstance(batch, str):
+                receipts.append(json.loads(batch))
+                raise ValueError(receipts[-1].get("error", "Segment refused"))
+            fence()
+            if not _still_bound(backend, target):
+                raise ValueError("Capture changed during planning")
+            if steps:
+                batch["capture_after"] = False
+                receipt = json.loads(_do_run_steps(backend, batch, fence, session_id,
+                                                   expected_target=target, anchor=anchor))
+                receipts.append({key: value for key, value in receipt.items() if key != "meta"})
+                report["completed"] += receipt.get("completed", 0)
+                if not receipt.get("ok", True) or receipt.get("completed") != len(steps):
+                    raise ValueError(receipt.get("error", "Segment stopped; inspect the receipt"))
+            fence()
+            if book.runtime is not runtime:
+                raise ValueError("Notebook reset during input")
+            if not runtime.pending:
+                book.state = state
+                report.update(ok=True, output=output)
+                break
+            target = _live_ax(backend, target, anchor, fence)
+            report["live_ax_reads"] += 1
+            plan = runtime.resume(book.elements, state, windows=book.windows, target=binding(backend))
+    except Exception as exc:  # health: allow BLE001 -- preserve delivered prefix, fence takeover below
+        fence()
+        report.update(error=str(exc), runtime_reset=True, hint="Inspect the result; do not replay input.")
+    finally:
+        if not report["ok"]:
+            book.reset_worker()
+    verify = book.runtime.verify_pattern if report["ok"] else None
+    return _observe(backend, args, target, fence, session_id, report, verify, prior_dialog=prior_dialog)
+
+
+def _do_program(backend, action, args, fence, session_id):
+    """Run persistent, session-local planning while the backend call lock is held."""
+    book = getattr(backend, "notebook", None)
+    if not isinstance(book, Notebook) or not program.available():
+        return json.dumps({"error": "program unavailable here; use run_steps or individual actions"})
+    if not isinstance(args.get("code"), str) or not args["code"].strip():
+        return json.dumps({"error": "program needs non-empty JavaScript code"})
+    if args.get("steps") is not None or args.get("bring_to_front") or args.get("raise_window"):
+        return json.dumps({"error": "program takes code, not steps or focus flags"})
+    if session_id and _initial_observation(args):
+        return _observe(backend, {**args, "capture_after": True}, book.target, fence, session_id,
+                        {"ok": True, "action": "program", "completed": 0})
+    if not session_id or not book.target or not _still_bound(backend, book.target):
+        return json.dumps({"error": "program needs a fresh window capture; call shot()"})
+    target = book.target
+    if error := _sequence_target_error(backend, args, target):
+        return error
+    try:
+        steps, state, output = book.runtime.evaluate(args["code"], book.elements, book.state,
+                                                     windows=book.windows, target=binding(backend))
+    except ValueError as exc:
+        book.reset_worker()
+        return _observe(backend, args, target, fence, session_id,
+                        {"ok": False, "action": action, "error": str(exc), "completed": 0, "runtime_reset": True})
+    if book.runtime.pending:
+        return _execute_live(backend, args, target, (steps, state, output), fence, session_id)
+    fence()
+    return _execute_plan(backend, args, target, steps, state, output, fence, session_id)
+
 
 def _do_listing(backend, action, args, key, **_):
     return json.dumps({key: (items := getattr(backend, action)()), "count": len(items)})
 
+def _step_stops(payload: dict[str, Any]) -> bool:
+    """A step that did not land, or whose verdict asks to escalate (suspected no-op), ends the batch: the single
+    action would have handed that verdict to the model before any further input."""
+    verdict = payload.get("verdict")
+    verdict = verdict if isinstance(verdict, dict) else {}
+    return (payload.get("ok") is not True or "error" in payload or payload.get("effect") == "suspected_noop"
+            or verdict.get("decision") == "escalate"
+            or (verdict.get("decision") == "verify_fresh_state"
+                and payload.get("code") in ("timeout_outcome_unknown", "transport_outcome_unknown")))
+
+def _send_step(backend, step, fence, session_id, capture_after):
+    if step["action"] == "move" or "path" in step:
+        target = backend._last_target
+        bound = _input_target(backend) if capture_after else None
+
+        def gesture_fence():
+            fence()
+            if not target or not backend.gesture_focused(target):
+                raise RuntimeError("Cannot confirm focus on this window; stop the gesture and inspect it.")
+
+        gesture_fence()
+        backend.notebook.invalidate()
+        res = (backend.move_cursor(*step["coordinate"]) if step["action"] == "move"
+               else backend.drag_path(step["path"], gesture_fence))
+        return _maybe_follow_capture(backend, res, capture_after, fence, session_id=session_id, bound=bound)
+    return _dispatch(backend, step["action"], {**step, "capture_after": capture_after},
+                     fence=fence, session_id=session_id)
+
+
+def _step_receipt(payload):
+    # Retain partial delivery counts on failure without repeating successful input metadata.
+    keys = ("ok", "action", "effect", "code", "error", "message")
+    if _step_stops(payload):
+        keys += ("meta",)
+    return {key: payload[key] for key in keys if key in payload}
+
+
+def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor=None):
+    """Run the batch's steps in order through the single-action dispatch; stop at the first step that does not
+    land. ``fence`` runs before EVERY step, so a Bot Desktop takeover between inputs raises ``HumanHasControl``
+    (handled by the caller) and no later step is sent. Only the last step may take the batch's ``capture_after``."""
+    # health: allow PLC0415 -- same lazy lease import as handle_computer_use (keeps computer_use import light)
+    from bots.desktop.lease import HumanHasControl as _HumanHasControl
+    steps, done = _batch_steps(args), []
+    if isinstance(steps, str):
+        return steps
+    def stopped_at(i: int, **fields: Any) -> str:
+        return json.dumps({"ok": False, "action": "run_steps", "completed": i, "of": len(steps), "failed_step": i + 1,
+                           "steps": done, **fields})
+    for i, step in enumerate(steps):
+        last = i == len(steps) - 1
+        fence()
+        if expected_target is not None and expected_target != getattr(backend, "_last_target", None):
+            return stopped_at(i, error="Target changed. Capture again before continuing.")
+        try:
+            if anchor and step["action"] != "wait":
+                current = lookup(observation.inventory(backend), expected_target)
+                fence()
+                if current != anchor:
+                    return stopped_at(i, error="Window changed; inspect the new capture before continuing.")
+            blocked = getattr(backend, "sequence_blocked", None)
+            if expected_target and step["action"] != "wait" and callable(blocked):
+                stop = blocked(expected_target, foreground=step.get("delivery_mode") == "foreground")
+                fence()
+                if stop:
+                    return stopped_at(i, error="Window focus changed or uncertain; inspect before sending new input.")
+            res = _send_step(backend, step, fence, session_id, last and bool(args.get("capture_after")))
+        except _HumanHasControl:
+            raise
+        except Exception as e:  # health: allow BLE001 -- retain progress across backend errors without logging screen data
+            logger.warning("computer_use run_steps step %d (%s) failed: %s", i + 1, step["action"], type(e).__name__)
+            return stopped_at(i, error=f"step {i + 1} raised {type(e).__name__}; re-capture before continuing")
+        text = res.get("text_summary", "") if isinstance(res, dict) else res
+        payload = json.loads(text.split("\n\n", 1)[0]) if text.lstrip().startswith("{") else {"ok": False, "error": text}
+        if _step_stops(payload):
+            done.append(_step_receipt(payload))
+            return stopped_at(i, verdict=payload.get("verdict"))
+        if last:
+            batch = {"action": "run_steps", "completed": len(steps), "of": len(steps), "earlier_steps": done}
+            if isinstance(res, dict):
+                res["content"][0]["text"] = res["text_summary"] = json.dumps(batch, separators=(",", ":")) + "\n\n" + res["text_summary"]
+                return res
+            return json.dumps({**json.loads(res), **batch, "last_step": step["action"]})
+        done.append(_step_receipt(payload))
+    return json.dumps({"ok": True, "action": "run_steps", "completed": len(steps), "steps": done})
+
 def _summarize_click(action: str, args: dict[str, Any], fg: str) -> str:
     where = (f" element #{args['element']}" if args.get("element") is not None
              else f" at {tuple(args['coordinate'])}" if args.get("coordinate") else "")
+    if not where and args.get("bound_label"):
+        where = f" named control {args['bound_label']!r} in window {args.get('window_id')}"
     return f"{action}{where}{fg}"
 
-# One `action`. ``input``: native input to the backend's sticky target (gets delivery kwargs + the `app=` mismatch
-# guard). ``destructive``: mutates user-visible state -> approval prompt (the rest only read).
+# One `action`. ``input``: native input to the backend's sticky target (gets delivery kwargs + the target mismatch
+# guards). ``destructive``: mutates user-visible state -> approval prompt (the rest only read).
 # ``summarize(action, args, fg_suffix)`` renders the one-line approval prompt.
 _ActionSpec = namedtuple("_ActionSpec", "handler input destructive summarize",
                          defaults=(False, False, lambda a, args, fg: a + fg))
@@ -464,8 +1236,11 @@ _ACTIONS: dict[str, _ActionSpec] = {
     "double_click": _input(partial(_do_click, count=2), summarize=_summarize_click),
     "right_click": _input(partial(_do_click, button="right"), summarize=_summarize_click),
     "middle_click": _input(partial(_do_click, button="middle"), summarize=_summarize_click),
-    "drag": _input(_do_drag, summarize=lambda a, args, fg: (f"drag {args.get('from_element') or args.get('from_coordinate')} → "
-                                                             f"{args.get('to_element') or args.get('to_coordinate')}{fg}")),
+    "drag": _input(_do_drag, summarize=lambda a, args, fg: "drag {} → {}{}".format(*(
+        # CuaDriverBackend.drag's precedence: both elements (index 0 included), else the coordinate pair.
+        (args["from_element"], args["to_element"])
+        if args.get("from_element") is not None and args.get("to_element") is not None
+        else (args.get("from_coordinate"), args.get("to_coordinate"))), fg)),
     "scroll": _input(_do_scroll, summarize=lambda a, args, fg: f"scroll {args.get('direction', '?')} x{args.get('amount', 3)}{fg}"),
     "type": _input(lambda backend, action, args, **delivery: backend.type_text(args.get("text", ""), **delivery),
                    summarize=lambda a, args, fg: f"type {args.get('text', '')[:60]!r}" + ("..." if len(args.get("text", "")) > 60 else "") + fg),
@@ -478,12 +1253,16 @@ _ACTIONS: dict[str, _ActionSpec] = {
         json.dumps({"error": "focus_app requires `app`"}) if not args.get("app")
         else backend.focus_app(args["app"], raise_window=bool(args.get("raise_window")))), destructive=True,
         summarize=lambda a, args, fg: f"focus {args.get('app', '')!r}" + (" (raise)" if args.get("raise_window") else "")),
+    "run_steps": _ActionSpec(lambda backend, action, args, fence=lambda: None, session_id=None: _do_run_steps(
+        backend, args, fence, session_id, expected_target=getattr(getattr(backend, "notebook", None), "target", None))),
+    "program": _ActionSpec(_do_program),
     "capture": _ActionSpec(_do_capture),
     "wait": _ActionSpec(lambda backend, action, args, **_: _text_response(backend.wait(float(args.get("seconds", 1.0))))),
     "list_apps": _ActionSpec(partial(_do_listing, key="apps")),
     "list_windows": _ActionSpec(partial(_do_listing, key="windows")),
 }
-# Native input actions deliver to the backend's sticky target; `app=` is NOT a targeting parameter (guard in _dispatch).
+# Native input actions deliver to the backend's sticky target; `app=`, `pid=` and `window_id=` are NOT targeting
+# parameters (guards in _dispatch).
 _INPUT_ACTIONS = frozenset(a for a, s in _ACTIONS.items() if s.input)
 
 # Unknown actions are never aliased (no repairing bad model output), but the nearest real action is named as guidance.
@@ -509,13 +1288,26 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
             f"{action} would go to the current target {mismatch!r}, not {requested_app.strip()!r} "
             "— input actions always hit the sticky target from the last capture/focus_app. "
             f"Call capture(app={requested_app.strip()!r}) or focus_app first, then retry.")})
+    # pid= / window_id= are dropped by the backend the same way: refuse ids that name another window.
+    if spec.input and (refusal := _input_target_id_refusal(backend, action, args)) is not None:
+        return refusal
+    if spec.input and isinstance(book := getattr(backend, "notebook", None), Notebook):
+        book.invalidate()
     # delivery_mode / bring_to_front thread through every input action (background → foreground ladder); input
     # handlers forward their kwargs to the backend verbatim, so the lease fence and the dedup session key ride
-    # only on read handlers (delivery kwargs would leak into backend input calls, and vice versa).
-    res = spec.handler(backend, action, args, **(dict(delivery_mode=args.get("delivery_mode"), bring_to_front=bool(args.get("bring_to_front")))
-                                                 if spec.input else dict(fence=fence, session_id=session_id)))
+    # only on read handlers (delivery kwargs would leak into backend input calls, and vice versa). Input reaches
+    # the fence through ``backend.input_fence`` for this call only: its pre-input reads can outlast the lease.
+    bound = _input_target(backend) if spec.input and args.get("capture_after") else None
+    if spec.input:
+        backend.input_fence = fence
+    try:
+        res = spec.handler(backend, action, args, **(dict(delivery_mode=args.get("delivery_mode"), bring_to_front=bool(args.get("bring_to_front")))
+                                                     if spec.input else dict(fence=fence, session_id=session_id)))
+    finally:
+        if spec.input:
+            backend.input_fence = None
     return res if isinstance(res, (str, dict)) else _maybe_follow_capture(backend, res, bool(args.get("capture_after")), fence,
-                                                                         session_id=session_id)
+                                                                         session_id=session_id, bound=bound)
 
 # ── Response shaping ────────────────────────────────────────────────────────
 def _classify_action_result(res: ActionResult) -> dict[str, Any]:
@@ -523,9 +1315,16 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
     a confirmed effect nor licenses repeating input."""
     if res.effect == "confirmed" or res.verified is True:
         return {"decision": "done"}
+    if res.code in ("timeout_outcome_unknown", "transport_outcome_unknown"):
+        return {"decision": "verify_fresh_state", "hint": ("The reply was lost. The input may have taken effect. "
+                "Check fresh state before retrying. If the outcome is still unclear, do not repeat the input.")}
     if res.effect == "unverifiable":
         return {"decision": "verify_fresh_state", "hint": ("Input was delivered but not confirmed. Re-capture and check the "
                 "result BEFORE any retry — do not repeat the input on an escalation recommendation alone.")}
+    if res.code == "stale_element":  # refused before any input: the capture no longer describes the window
+        return {"decision": "verify_fresh_state", "hint": (
+            "No input was sent: the element changed since the capture. Capture again and act on the new index; "
+            "do not retry at the old coordinates or with another delivery mode.")}
     if res.effect == "suspected_noop" or not res.ok or res.code is not None:
         meta = res.meta if isinstance(res.meta, dict) else {}
         delivered, requested = meta.get("delivered_chars"), meta.get("requested_chars")
@@ -632,8 +1431,6 @@ def _bounds_hints(elements: list[UIElement], image_width: int, image_height: int
             "space — derive click points from element bounds, or scale screenshot positions up accordingly")
     return round(max(max_x / image_width, max_y / image_height), 2), note
 
-_bounds_scale = lambda elements, image_width, image_height: _bounds_hints(elements, image_width, image_height)[0]
-_bounds_space_note = lambda elements, image_width, image_height: _bounds_hints(elements, image_width, image_height)[1]
 
 def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
     """One capture's derived facts, computed once for every response branch: ``visible`` is the capped element list,
@@ -657,7 +1454,7 @@ def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
                            screenshot_path=_persist_capture_image(cap) if has_image else None,
                            dims_omitted=dims if too_small else None, has_image=has_image)
 
-def _capture_summary_lines(v: SimpleNamespace) -> list[str]:
+def _capture_summary_lines(v: SimpleNamespace, *, has_elements_field: bool = False) -> list[str]:
     """Human-readable capture summary; line ORDER is contract. Lists only what `elements` surfaces, otherwise the
     summary names indices the model can't find."""
     notes = (
@@ -670,12 +1467,18 @@ def _capture_summary_lines(v: SimpleNamespace) -> list[str]:
                              "text or elements beyond the cap"),
         v.ax_capped and (f"accessibility walk capped at {v.ax_capped} elements; pass app= to narrow"),
     )
+    # A single control doubles as a useful inline preview for summary-only clients.
+    if has_elements_field and len(v.visible) > 1:
+        unknown = any(_bounds_unknown(e.bounds) for e in v.visible)
+        controls = ["  (listed in `elements`" + ("; null bounds = unknown, click by element index)" if unknown else ")")]
+    else:
+        controls = _format_elements(v.visible)
     return [
         f"capture mode={v.cap.mode} {v.width}x{v.height}"
         + (f" app={v.cap.app}" if v.cap.app else "") + (f" window={v.cap.window_title!r}" if v.cap.window_title else ""),
         f"{v.total} interactable element(s):",
         *(f"  ({note})" for note in notes if note),
-        *_format_elements(v.visible),
+        *controls,
         *([f"  (screenshot omitted: {v.dims_omitted[0]}x{v.dims_omitted[1]} is below the "
            f"{_MIN_PROVIDER_IMAGE_DIMENSION}x{_MIN_PROVIDER_IMAGE_DIMENSION} provider minimum)"] if v.dims_omitted else []),
     ]
@@ -698,20 +1501,26 @@ def _capture_digest(cap: CaptureResult) -> str:
 def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEMENTS,
                       session_id: Optional[str] = None) -> Any:
     v = _capture_view(cap, max_elements)
-    lines = _capture_summary_lines(v)
-    summary, extra = "\n".join(lines), None  # multimodal/aux paths use this; text paths append notes and rebuild
-    if v.has_image and session_id and _screenshot_dedup_check(
-            _scoped_sid(session_id), _capture_digest(cap), (str(cap.app or ""), str(cap.window_title or ""))):
-        # Unchanged frame: same pixels for the same target in this session — no image (and no aux-vision call);
-        # the text metadata is fresh and the note says which earlier result still applies.
-        lines.append("  (screen unchanged since the previous capture — image omitted to save context; the previous "
-                     "capture's screenshot/analysis still shows the current state. Element indices below are fresh "
-                     "and remain the preferred way to act.)")
+    lines = _capture_summary_lines(v, has_elements_field=True)
+    extra = None
+    dedup = (_scoped_sid(session_id), _capture_digest(cap), (str(cap.app or ""), str(cap.window_title or ""))) \
+        if v.has_image and session_id else None
+    if dedup and _screenshot_dedup_check(*dedup):
+        # Unchanged frame: same pixels for the same target in this session — no image (and no aux-vision call).
+        # The earlier frame can leave the request after this is written (compaction, resume, a text-only model),
+        # so the note never promises it is visible; it points at what this result carries.
+        lines.append("  (screen unchanged since the previous capture — image omitted to save context. That earlier "
+                     "screenshot/analysis may no longer be in context"
+                     + ("; the file saved above has the same pixels" if v.screenshot_path else "")
+                     + ". The element indices in this result are fresh and remain the preferred way to act.)")
         extra = {"screen_unchanged": True}
     elif v.has_image:
+        summary = "\n".join(_capture_summary_lines(v))
         # Hand the screenshot to auxiliary.vision (text-only result) when the main model may not consume images
         # natively; returning the multimodal envelope unconditionally tripped HTTP 404/400 at the provider.
         if not _should_route_through_aux_vision():  # envelope carrying the screenshot (not the elements array, so no truncation note)
+            if dedup:
+                _screenshot_dedup_record(*dedup)
             return {
                 "_multimodal": True,
                 "content": [{"type": "text", "text": summary},
@@ -725,9 +1534,11 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
         # multimodal envelope was returned unconditionally, so non-vision main models tripped HTTP 404 / 400
         # at the provider boundary even when auxiliary.vision was explicitly configured to handle this.
         routed = _route_capture_through_aux_vision(
-            cap, summary, visible_elements=v.visible, truncated_elements=v.truncated,
+            cap, summary, text_summary="\n".join(lines), visible_elements=v.visible, truncated_elements=v.truncated,
             elements_file=v.elements_file, screenshot_path=v.screenshot_path)
         if routed is not None:
+            if dedup:
+                _screenshot_dedup_record(*dedup)
             return routed
         # Aux routing requested but failed (vision node down, empty analysis...): the multimodal envelope could
         # now break with a provider error, so degrade to text.
@@ -735,25 +1546,34 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
                      "omitted. Element-index actions still work — drive via the element list above.)")
         extra = {"vision_unavailable": True}
     if v.truncated:  # text paths carry the `elements` array, so the truncation note applies
-        lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements; the full tree is in "
-                     "elements_file — read_file/search_files it, or pass app= to narrow scope)")
+        hint = ("the full tree is in elements_file — read_file/search_files it, or " if v.elements_file
+                else "element file unavailable; ")
+        lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements; {hint}pass app= to narrow scope)")
     return _text_capture_payload(v, "\n".join(lines), extra)
 
 def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_capture: bool,
-                          fence: Callable[[], None] = lambda: None, session_id: Optional[str] = None) -> Any:
+                          fence: Callable[[], None] = lambda: None, session_id: Optional[str] = None,
+                          bound: Optional[InputTarget] = None) -> Any:
     # No follow-up capture after a failed action: a normal-looking screenshot would suggest success.
     if not do_capture or not res.ok:
         return _text_response(res)
     try:
         # Recapture the exact window when known: on Linux several unrelated windows may share an app name, so
         # app-only recapture can switch targets.
-        exact = {k: (getattr(backend, "_last_target", None) or {}).get(k) for k in ("pid", "window_id")}
-        cap = backend.capture(mode=_capture_after_mode(), **(exact if None not in exact.values()
-                                                            else {"app": getattr(backend, "_last_app", None)}))
+        # ``bound`` is that window as it was BEFORE the input: a driver reconnect clears the live target, and
+        # falling back to the frontmost window would show, and arm, one that never received the input.
+        current = _input_target(backend)
+        target = bound if bound and current["pid"] is None else current
+        if target["pid"] is not None and target["window_id"] is not None:
+            lost = {"app": target["app"]} if current["pid"] is None else {}
+            cap = backend.capture(mode=_capture_after_mode(), pid=target["pid"], window_id=target["window_id"], **lost)
+        else:
+            cap = backend.capture(mode=_capture_after_mode(), app=target["app"])
     except Exception as e:
         logger.warning("follow-up capture failed: %s", e)
         return _text_response(res)
     fence()  # a frame taken after a takeover never reaches the dedup cache nor the model
+    _remember_capture(backend, cap)
     resp, payload = _capture_response(cap, session_id=session_id), _action_payload(res)
     if isinstance(resp, dict) and resp.get("_multimodal"):
         # Keep the evidence/verdict contract visible alongside the image — it governs whether input may repeat.
@@ -847,20 +1667,25 @@ def _write_cache_file(what: str, subdir: str, legacy: str, name: str, pattern: s
 
 def _persist_capture_image(cap: CaptureResult) -> Optional[str]:
     """Copy of the capture in Hermes' media cache so attachment surfaces can deliver it (None without an image)."""
+    png_b64 = cap.png_b64
+    if not png_b64:
+        return None
     return _write_cache_file(
         "screenshot persistence", "cache/images", "image_cache", f"computer_use_{uuid.uuid4().hex}{_capture_image_format(cap)[1]}",
         "computer_use_*.*", _MAX_CAPTURE_FILES,
-        lambda p: _write_private_bytes(p, base64.b64decode(cap.png_b64, validate=False)),
-    ) if cap.png_b64 else None
+        lambda p: _write_private_bytes(p, base64.b64decode(png_b64, validate=False)),
+    )
 
 def _spill_elements_to_file(cap: CaptureResult) -> Optional[str]:
     """FULL element tree (untruncated labels) in a cache file — the read_file/search_files escape hatch for capped text."""
     payload = {"app": cap.app, "window_title": cap.window_title, "total_elements": len(cap.elements),
                "elements": [{"index": e.index, "role": e.role, "label": e.label, "bounds": list(e.bounds), "app": e.app}
                             for e in cap.elements]}
-    return _write_cache_file("element spill", "cache/computer_use", "computer_use_cache", f"elements_{uuid.uuid4().hex}.json",
+    path = _write_cache_file("element spill", "cache/computer_use", "computer_use_cache", f"elements_{uuid.uuid4().hex}.json",
                              "elements_*.json", _MAX_SPILL_FILES,
                              lambda p: p.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8"))
+    from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- desktop leases import without fcntl
+    return to_agent_visible_cache_path(path, host_spill=True) if path else None
 
 # ── auxiliary.vision routing for captured screenshots ───────────────────────
 _MAX_VISION_DIM = 1456  # longest image side handed to the aux vision model: full-resolution desktop captures tokenize heavily
@@ -922,14 +1747,14 @@ _VISION_PROMPT = ("Describe what is visible in this desktop application screensh
 
 def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visible_elements: Optional[list[UIElement]] = None,
                                       truncated_elements: int = 0, elements_file: Optional[str] = None,
-                                      screenshot_path: Optional[str] = None) -> Optional[str]:
+                                      screenshot_path: Optional[str] = None, text_summary: Optional[str] = None) -> Optional[str]:
     """Pre-analyse the capture via ``vision_analyze_tool`` (temp file under ``$HERMES_HOME/cache/vision/``) and merge
     the description with the AX/SOM summary into one text payload. JSON, or None on any failure."""
     if not cap.png_b64:
         return None
     problem, temp_image_path = "aux-vision import failed", None
     try:
-        from model_tools import _run_async
+        from tools.context import run_async  # health: allow PLC0415 -- this module must import on a host without fcntl, and tools.context imports utils
         from tools.vision_tools import vision_analyze_tool
         problem = "failed to decode capture base64"
         raw = base64.b64decode(cap.png_b64, validate=False)
@@ -939,7 +1764,7 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
         raw, scale_note = _shrink_capture_for_vision(raw, ext)
         _write_private_bytes(temp_image_path, raw)
         prompt = _VISION_PROMPT + summary + (f"\n\nNote: {scale_note}" if scale_note else "")
-        result_json = _run_async(vision_analyze_tool(str(temp_image_path), prompt))
+        result_json = run_async(vision_analyze_tool(str(temp_image_path), prompt))
     except Exception as exc:
         if problem:
             logger.debug("computer_use: %s: %s", problem, exc)
@@ -952,10 +1777,12 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
             with contextlib.suppress(Exception):
                 os.unlink(str(temp_image_path))
     # The ``analysis`` field of vision_analyze_tool's JSON result; raw text when it isn't JSON; empty -> no merge.
+    # On ``success: false`` that field explains the error, not the screen, so it is not merged either.
     analysis_text = result_json.strip() if isinstance(result_json, str) else ""
     with contextlib.suppress(TypeError, json.JSONDecodeError):
         parsed = json.loads(analysis_text)
-        analysis_text = str(parsed.get("analysis") or "").strip() if isinstance(parsed, dict) else ""
+        described = isinstance(parsed, dict) and parsed.get("success") is not False
+        analysis_text = str(parsed.get("analysis") or "").strip() if described else ""
     if not analysis_text:
         return None
     # Same element cap as every other capture branch; dumping cap.elements in full would bypass max_elements
@@ -963,7 +1790,7 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
     view = SimpleNamespace(cap=cap, visible=cap.elements if visible_elements is None else visible_elements,
                            total=len(cap.elements), width=cap.width, height=cap.height, truncated=truncated_elements,
                            elements_file=elements_file, screenshot_path=screenshot_path, bounds_scale=None)
-    return _text_capture_payload(view, summary, {"vision_analysis": analysis_text,
+    return _text_capture_payload(view, text_summary or summary, {"vision_analysis": analysis_text,
                                                  "vision_analysis_routed_via": "auxiliary.vision"})
 
 # ── Availability check (used by the tool registry check_fn) ─────────────────
@@ -975,7 +1802,3 @@ def check_computer_use_requirements() -> bool:
         return get_active_provider().is_available()
     except LookupError:
         return True
-
-def get_computer_use_schema() -> dict[str, Any]:
-    from tools.computer_use.schema import COMPUTER_USE_SCHEMA
-    return COMPUTER_USE_SCHEMA

@@ -8,6 +8,7 @@ conservative: originals are kept whenever a repair is not unambiguous.
 
 import json
 import logging
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict
 
 from tools.registry import registry
@@ -37,12 +38,24 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     except Exception:  # pragma: no cover — never break dispatch
         pass
 
+    entry = registry.get_entry(tool_name)
+    strict = entry is not None and entry.strict_args
+
     for key, value in list(args.items()):
         prop_schema = properties.get(key)
         if not prop_schema:
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
-        expected = prop_schema.get("type")
+        expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
+        if strict and isinstance(expected, list) and "null" in expected:
+            non_null = [kind for kind in expected if kind != "null"]
+            if len(non_null) == 1:
+                expected = non_null[0]
+        if strict and isinstance(value, (list, dict)):
+            args[key] = _normalize_json_strings_for_schema(value, prop_schema, parameters, keep_strings=True)
+            continue
+        if strict and (not isinstance(value, str) or expected not in ("integer", "array")):
+            continue
         is_container = isinstance(value, (list, tuple))
 
         # Bare non-list value for an array schema. Strings go through
@@ -53,7 +66,9 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             if isinstance(value, str):
                 coerced = _coerce_value(value, expected, schema=prop_schema)
                 if coerced is not value:
-                    args[key] = coerced
+                    args[key] = _normalize_json_strings_for_schema(
+                        coerced, prop_schema, parameters, keep_strings=strict
+                    )
                     continue
                 if value.strip().startswith("["):
                     logger.warning("coerce_tool_args: %s.%s looks like a JSON array string "
@@ -87,6 +102,32 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     return args
 
 
+def _union_branch_types(schema: dict, root_schema: Any) -> str | list | None:
+    """Branch types of a type-less ``anyOf``/``oneOf`` property as the equivalent ``type`` list.
+
+    A union with no top-level ``type`` (terminal ``notify: anyOf[boolean, array]``, a
+    non-nullable MCP ``Union[bool, list[str]]``) otherwise yields ``expected=None`` and
+    its string-typed values reach the handler uncoerced (#123345). Desugaring to a type
+    list reuses the type-list machinery unchanged, so ``anyOf[X, Y]`` coerces exactly
+    like ``type: [X, Y]``. Returns ``None`` (leave the value alone) when a branch has
+    no plain scalar type (nested union, dangling/cyclic ``$ref``) or any branch accepts
+    ``string``: the string is then already valid and must not be reinterpreted.
+    """
+    for union_key in ("anyOf", "oneOf"):
+        branches = schema.get(union_key)
+        if not isinstance(branches, list) or not branches:
+            continue
+        types: list[str] = []
+        for branch in branches:
+            branch_type = resolve_local_schema_ref(branch, root_schema).get("type") if isinstance(branch, dict) else None
+            if not isinstance(branch_type, str) or branch_type == "string":
+                return None
+            types.append(branch_type)
+        unique = list(dict.fromkeys(types))
+        return unique[0] if len(unique) == 1 else unique
+    return None
+
+
 def _schema_accepts_kind(
     schema: Any,
     kind: str,
@@ -114,11 +155,14 @@ def _normalize_json_strings_for_schema(
     value: Any,
     schema: Any,
     root_schema: Any = None,
+    *,
+    keep_strings: bool = False,
 ) -> Any:
     """Recursively parse JSON-encoded strings where the schema expects array/object.
 
     Schema-guided: a string is only parsed when its schema position expects a
     container, so legitimate JSON-looking ``type: string`` fields survive.
+    ``keep_strings`` (strict tools) also leaves a string alone when a union accepts both.
     Returns the same object when nothing changed (identity = cheap no-op check).
 
     Ported from cline/cline#11803, adapted to hermes-agent's coercion layer.
@@ -130,6 +174,8 @@ def _normalize_json_strings_for_schema(
     schema = resolve_local_schema_ref(schema, root_schema)
 
     if isinstance(value, str):
+        if keep_strings and _schema_accepts_kind(schema, "string", root_schema):
+            return value
         trimmed = value.strip()
         expects_array = _schema_accepts_kind(schema, "array", root_schema)
         expects_object = _schema_accepts_kind(schema, "object", root_schema)
@@ -149,7 +195,7 @@ def _normalize_json_strings_for_schema(
             return value
         out = [
             _normalize_json_strings_for_schema(
-                item, items_schema, root_schema=root_schema
+                item, items_schema, root_schema=root_schema, keep_strings=keep_strings
             )
             for item in value
         ]
@@ -163,7 +209,7 @@ def _normalize_json_strings_for_schema(
         for k, prop_schema in props.items():
             if k in value and isinstance(prop_schema, dict):
                 out[k] = _normalize_json_strings_for_schema(
-                    value[k], prop_schema, root_schema=root_schema
+                    value[k], prop_schema, root_schema=root_schema, keep_strings=keep_strings
                 )
         return out if any(out[k] is not v for k, v in value.items()) else value
 
@@ -215,14 +261,42 @@ def _coerce_json(value: str, expected_python_type: type):
 
 
 def _coerce_number(value: str, integer_only: bool = False):
-    """Parse *value* as a number; original string on failure, inf/nan, or decimals when integer_only."""
+    """Parse *value* as a number; original string on failure, inf/nan, or decimals when integer_only.
+
+    Integer literals are parsed with ``int`` directly so large integers (Discord
+    snowflakes, Telegram ids) keep full precision: a ``float`` round-trip silently
+    corrupts values beyond 2**53. This guards integer branches newly coerced through
+    type-less unions (#123345) and also fixes the pre-existing precision loss for a
+    plain ``type: integer`` (which already corrupted large ids on main). The set of
+    accepted strings is unchanged — ``float`` already accepted underscores and
+    unicode digits.
+    """
+    try:
+        return int(value.strip())
+    except (ValueError, OverflowError):
+        pass
     try:
         f = float(value)
     except (ValueError, OverflowError):
         return value
     if f != f or f in (float("inf"), float("-inf")):
         return value  # not JSON-serializable
-    return int(f) if f == int(f) else value if integer_only else f
+    if f == int(f):
+        # The float may have rounded ("9007199254740993e0") or underflowed ("1e-500") onto an
+        # integer: return an int only when the literal itself is that exact integer.
+        exact = _exact_integer(value)
+        if exact is not None:
+            return exact
+    return value if integer_only else f
+
+
+def _exact_integer(value: str) -> int | None:
+    """The integer *value* spells exactly (``"1e3"``, ``"2.0"``), or ``None`` when it is not one."""
+    try:
+        d = Decimal(value.strip())
+    except InvalidOperation:
+        return None
+    return int(d) if d.is_finite() and d == d.to_integral_value() else None
 
 
 def _coerce_boolean(value: str):

@@ -59,6 +59,19 @@ afterEach(() => {
 })
 
 describe('session.reclaimed', () => {
+  it('keeps the painted tile rows while unbinding the reclaimed runtime', () => {
+    mountStream()
+    const state = createClientSessionState('stored-1')
+    state.messages = [{ id: 'user-1', role: 'user', rowId: 1, parts: [{ type: 'text', text: 'q' }] }]
+    publishSessionState('live-gone', state)
+    $sessionTiles.set([{ runtimeId: 'live-gone', storedSessionId: 'stored-1' }])
+
+    reclaim('live-gone')
+
+    expect($sessionTiles.get()[0]?.runtimeId).toBeUndefined()
+    expect($sessionStates.get()['live-gone']?.messages).toEqual(state.messages)
+  })
+
   it('leaves every other live session alone', () => {
     mountStream()
     publishSessionState('live-gone', createClientSessionState())

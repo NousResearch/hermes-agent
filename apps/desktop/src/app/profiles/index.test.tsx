@@ -1,11 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type * as Nanostores from 'nanostores'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { deleteProfile, getProfileSoul, updateProfileSoul } from '@/hermes'
+import { en } from '@/i18n/en'
 import { retireLocalProfileGateways } from '@/store/gateway'
 import { refreshProfiles, selectProfile, setActiveProfile } from '@/store/profile'
-import type { ProfileInfo } from '@/types/hermes'
+import { $shellChoice } from '@/store/shell-variant'
+import type { ProfileInfo, UnfinishedProfileDelete } from '@/types/hermes'
 
 import { ProfilesView } from './index'
 
@@ -16,7 +18,12 @@ import { ProfilesView } from './index'
 // stranding it on a dead backend. The drift that motivated the fix got in
 // precisely because nothing rendered this view.
 
-afterEach(cleanup)
+// The classic shell's Profiles page; the redesign's Agents destination is agent-settings/directory.
+beforeEach(() => $shellChoice.set(false))
+afterEach(() => {
+  cleanup()
+  $shellChoice.set(null)
+})
 
 // Real i18n (useI18n falls back to English with no provider), so labels are the
 // actual strings — no brittle key snapshot to maintain here.
@@ -42,20 +49,23 @@ vi.mock('@/store/notifications', () => ({
 }))
 
 vi.mock('@/store/gateway', () => ({
+  activeGatewayConnectionId: () => 'local',
   retireLocalProfileGateways: vi.fn()
 }))
 
 const {
   $activeGatewayProfile: activeGateway,
   $profileColors,
-  $showAllProfiles
+  $showAllProfiles,
+  $unfinishedProfileDeletes
 } = vi.hoisted(() => {
   const { atom } = require('nanostores') as typeof Nanostores
 
   return {
     $activeGatewayProfile: atom<string>('default'),
     $profileColors: atom<Record<string, string>>({}),
-    $showAllProfiles: atom<boolean>(false)
+    $showAllProfiles: atom<boolean>(false),
+    $unfinishedProfileDeletes: atom<UnfinishedProfileDelete[]>([])
   }
 })
 
@@ -65,6 +75,7 @@ vi.mock('@/store/profile', () => ({
   // `session-states` -> `preview` -> `layout` reaches this mock now that the
   // right rail is scoped per profile; layout.ts derives its grouping from it.
   $showAllProfiles,
+  $unfinishedProfileDeletes,
   normalizeProfileKey: (name: null | string | undefined) => (name ?? '').trim() || 'default',
   profileLabel: (profile: { display_name?: string; name: string }) =>
     (profile.display_name ?? '').trim() || profile.name,
@@ -135,7 +146,7 @@ describe('ProfilesView', () => {
 
     await renderProfilesView()
 
-    const missing = /No SOUL\.md file exists for this profile/
+    const missing = en.profiles.soulMissing
     expect(screen.getByText(missing)).toBeTruthy()
     fireEvent.change(screen.getByLabelText('SOUL.md'), { target: { value: '# My instructions' } })
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save SOUL.md' })))
@@ -161,12 +172,50 @@ describe('ProfilesView', () => {
     expect(screen.queryByText(missing)).toBeNull()
   })
 
+  it('names a profile whose delete did not finish, with the commands that finish or keep it', async () => {
+    const message =
+      "Deletion of profile 'gone' did not finish: /home/user/.hermes/profiles/gone still holds its files. " +
+      'Finish it with `hermes profile delete gone`, or keep it with `hermes profile rename gone <new-name>`.'
+
+    vi.mocked(refreshProfiles).mockResolvedValue([makeProfile('default', true)])
+    $unfinishedProfileDeletes.set([{ message, name: 'gone', path: '/home/user/.hermes/profiles/gone' }])
+
+    try {
+      await renderProfilesView()
+
+      expect(screen.getByText(`gone · ${en.profiles.unfinishedDelete}`)).toBeTruthy()
+      expect(screen.getByText(message)).toBeTruthy()
+      // A notice, not a row: nothing offers to select, rename or delete the tombstoned name.
+      expect(screen.queryByRole('button', { name: 'gone' })).toBeNull()
+    } finally {
+      $unfinishedProfileDeletes.set([])
+    }
+  })
+
+  it('keeps the unfinished-delete notice on an empty profile list', async () => {
+    const message = "Deletion of profile 'worker' did not finish. Finish it with `hermes profile delete worker`."
+
+    // An isolated `-p worker serve` backend lists no profiles but still reports the tombstone.
+    vi.mocked(refreshProfiles).mockResolvedValue([])
+    $unfinishedProfileDeletes.set([{ message, name: 'worker', path: '/home/user/.hermes/profiles/worker' }])
+
+    try {
+      await renderProfilesView()
+
+      expect(screen.getByText(en.profiles.noProfiles)).toBeTruthy()
+      expect(screen.getByText(`worker · ${en.profiles.unfinishedDelete}`)).toBeTruthy()
+      expect(screen.getByText(message)).toBeTruthy()
+    } finally {
+      $unfinishedProfileDeletes.set([])
+    }
+  })
+
   it('opens the shared create dialog with the SOUL.md field (parity with the rail)', async () => {
     vi.mocked(refreshProfiles).mockResolvedValue([])
 
     await renderProfilesView()
 
-    realClick(await screen.findByRole('button', { name: 'New profile' }))
+    realClick(await screen.findByRole('button', { name: en.profiles.newProfile }))
 
     const soul = await screen.findByLabelText(/SOUL\.md/i)
 

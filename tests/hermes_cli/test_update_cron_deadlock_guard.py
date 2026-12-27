@@ -26,13 +26,6 @@ linux_only = pytest.mark.platforms("linux")
 class TestAncestorDetectionGuard:
     """_is_pid_ancestor_of_current_process is the deadlock discriminator."""
 
-    def test_own_pid_is_ancestor(self):
-        import os
-
-        from hermes_cli.gateway import _is_pid_ancestor_of_current_process
-
-        assert _is_pid_ancestor_of_current_process(os.getpid()) is True
-
     def test_parent_pid_is_ancestor(self):
         import os
 

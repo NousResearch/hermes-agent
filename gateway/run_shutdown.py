@@ -199,12 +199,11 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             return 0
 
     def _api_server_hook(self, name: str, *args: Any) -> int:
-        """Call the primary API-server adapter's ``name`` hook, clamped >= 0 (0 when the hook is absent).
-
-        Only the primary API server owns the HTTP listener, so only it is a source of this work.
-        """
-        helper = getattr(getattr(self, "adapters", {}).get(Platform.API_SERVER), name, None)
-        return max(0, int(helper(*args))) if callable(helper) else 0
+        """Sum the ``name`` hook over the adapters owning API work (the api_server platform and the
+        internal RoomLink listener), clamped >= 0 (0 when the hook is absent)."""
+        from gateway.room_link_listener import api_adapters
+        helpers = [getattr(adapter, name, None) for adapter in api_adapters(self)]
+        return sum(max(0, int(helper(*args))) for helper in helpers if callable(helper))
 
     def _active_api_run_count(self) -> int:
         """API-server work that is outside ``_running_agents``."""
@@ -1750,6 +1749,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             await cancel_completion_batches()
         for platform, adapter in list(self.adapters.items()):
             await self._bounded_adapter_teardown(adapter, platform)
+        if (_room_link := getattr(self, "room_link_adapter", None)) is not None:
+            await self._bounded_adapter_teardown(_room_link, Platform.API_SERVER)
         # Disconnect secondary-profile adapters (multiplex mode).
         _profile_adapters = getattr(self, "_profile_adapters", {})
         for _prof, _amap in list(_profile_adapters.items()):

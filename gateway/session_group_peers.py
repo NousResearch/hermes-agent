@@ -15,9 +15,8 @@ _GRANT_ERRORS = frozenset({'invalid_room_grant', 'room_reauthorization_required'
 
 
 def _api_server(authority):
-    from gateway.config import Platform
-    adapters = getattr(getattr(authority, 'runner', None), 'adapters', None) or {}
-    return adapters.get(Platform.API_SERVER)
+    from gateway.room_link_listener import api_adapters
+    return next(iter(api_adapters(getattr(authority, 'runner', None))), None)
 
 
 def room_link(authority):
@@ -26,7 +25,7 @@ def room_link(authority):
     from gateway.hosted_room_peer import gateway_room_grant_secret_available
     from gateway.platforms.api_server_room_grants import _local_room_catalog
     from gateway.session_authorities import served_profile_name
-    # One api_server listener serves every profile; a named profile is lent through its /p/<name> mirror.
+    # One listener (the api_server, or the gateway's internal one) serves every profile; a named profile is lent through its /p/<name> mirror.
     profile = served_profile_name(Path(authority.profile_id))
     adapter = _api_server(authority)
     if adapter is None:
@@ -38,10 +37,8 @@ def room_link(authority):
     try:
         _, catalog = _local_room_catalog(adapter, profile, hosted_rooms.local_authority_gateway_id())
     except (OSError, RuntimeError, sqlite3.Error, TypeError, ValueError):
-        # For example approvals off: a remote turn must never run without approval prompts.
+        # For example HERMES_YOLO_MODE: a remote turn must never run without approval prompts.
         return {'enabled': False, 'reason': 'execution_policy_unsupported'}
-    if not catalog['endpoint'].get('available'):
-        return {'enabled': False, 'reason': 'endpoint_required'}
     return {'enabled': True, 'profile': profile, 'catalog': catalog, 'endpoint': catalog['endpoint']}
 
 

@@ -1209,8 +1209,10 @@ def _by_status(c: _Ctx) -> Optional[Verdict]:
 
 
 def _unparseable_model_output(c: _Ctx) -> Optional[Verdict]:
-    """Bounded retries for output the server could not parse, whatever the status. Runs before every message rule:
-    Groq echoes the rejected text in ``failed_generation``. Not ``server_error``: that adds the minutes-long outage wait."""
+    """Bounded retries for output the server could not parse. Runs before every message rule, because Groq echoes
+    the rejected text in ``failed_generation``. A 5xx keeps ``server_error``: auxiliary calls retry only that."""
+    if c.status_code is not None and c.status_code >= 500:
+        return None
     return _V_UNKNOWN if c.code == "tool_use_failed" or _UNPARSEABLE_OUTPUT.search(c.msg) else None
 
 

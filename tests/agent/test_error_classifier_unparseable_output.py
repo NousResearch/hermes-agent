@@ -1,4 +1,4 @@
-"""An error about output the model just generated is retried; a 400 about our request is not."""
+"""A 400 about output the model just generated is retried; a 400 about our request is not."""
 
 import pytest
 
@@ -27,9 +27,5 @@ def test_only_unparseable_model_output_is_resampled(message, code, retried):
     error = _ApiError(message, code)
     verdict = classify_api_error(error, provider="custom", model="m")
     assert verdict.retryable is retried
-    if retried:
-        error.status_code = 500  # llama.cpp may send it as a server error
-        verdict = classify_api_error(error, provider="custom", model="m")
-        assert verdict.retryable
     # Never an outage: that would keep a model that always fails waiting for minutes.
     assert verdict.reason not in TRANSIENT_REASONS

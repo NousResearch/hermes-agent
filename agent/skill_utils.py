@@ -450,7 +450,11 @@ def get_external_skills_dirs() -> list[Path]:
     local_skills = get_skills_dir().resolve()
     result: list[Path] = []
     for entry in entries:
-        p = entry.resolve()
+        try:
+            p = entry.resolve()
+        except OSError:  # e.g. WinError 448: a link this process may not follow
+            logger.debug("Skipping unreadable external skills dir %s", entry, exc_info=True)
+            continue
         if p == local_skills or p in result:
             continue
         if p.is_dir():

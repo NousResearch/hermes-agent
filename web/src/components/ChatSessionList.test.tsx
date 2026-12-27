@@ -138,8 +138,8 @@ describe('ChatSessionList', () => {
     expect(container.textContent).toContain('First session')
 
     await act(async () => { finish(response('second', 'Slow session')) })
-    expect(container.textContent).toContain('Slow session')
-    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    // The slow answer predates the return, so the list is read again at once.
+    expect(getSessions).toHaveBeenCalledTimes(3)
     expect(container.textContent).toContain('Next session')
   })
 

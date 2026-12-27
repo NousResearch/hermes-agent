@@ -11,7 +11,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   Database,
   ListFilter,
@@ -58,6 +57,7 @@ import {
 } from "./SessionsPage_sources";
 import { StructuredReasoning } from "@/components/StructuredReasoning";
 import { PlatformsCard } from "@/components/PlatformsCard";
+import { PAGE_SIZE, SessionsPagination } from "@/components/SessionsPagination";
 import { shouldRenderStructuredReasoning } from "@/lib/reasoning-markup";
 import { Toast } from "@nous-research/ui/ui/components/toast";
 import { Button } from "@nous-research/ui/ui/components/button";
@@ -85,7 +85,6 @@ import { usePageHeader } from "@/contexts/usePageHeader";
 import { PluginSlot } from "@/plugins";
 import { isDashboardEmbeddedChatEnabled } from "@/lib/dashboard-flags";
 import { apiErrorFromResponse, errorMessage } from "@/lib/api-error";
-
 
 /** Render an FTS5 snippet with highlighted matches.
  *  The backend wraps matches in >>> and <<< delimiters. */
@@ -210,7 +209,6 @@ function splitCompactionContent(content: string): CompactionSplit | null {
       .replace(/^\s+/, ""),
   };
 }
-
 
 function MessageBubble({
   msg,
@@ -688,56 +686,6 @@ function SessionRow({
 
 type SessionsView = "list" | "overview";
 
-const PAGE_SIZE = 20;
-
-function SessionsPagination({
-  className,
-  compact = false,
-  onPageChange,
-  page,
-  total,
-}: SessionsPaginationProps) {
-  const { t } = useI18n();
-  const pageCount = Math.ceil(total / PAGE_SIZE);
-
-  return (
-    <div
-      className={`flex items-center ${compact ? "gap-1" : "justify-between pt-2"}${className ? ` ${className}` : ""}`}
-    >
-      {!compact && (
-        <span className="text-xs text-muted-foreground">
-          {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, total)}{" "}
-          {t.common.of} {total}
-        </span>
-      )}
-
-      <div className="flex items-center gap-1">
-        <Button
-          outlined
-          size="icon"
-          disabled={page === 0}
-          onClick={() => onPageChange(page - 1)}
-          aria-label={t.sessions.previousPage}
-        >
-          <ChevronLeft />
-        </Button>
-        <span className="px-2 text-xs text-muted-foreground">
-          {t.common.page} {page + 1} {t.common.of} {pageCount}
-        </span>
-        <Button
-          outlined
-          size="icon"
-          disabled={(page + 1) * PAGE_SIZE >= total}
-          onClick={() => onPageChange(page + 1)}
-          aria-label={t.sessions.nextPage}
-        >
-          <ChevronRight />
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 export default function SessionsPage() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [total, setTotal] = useState(0);
@@ -830,7 +778,7 @@ export default function SessionsPage() {
     [allSourceOptions],
   );
 
-  const sessionQueryOptions = useMemo(() => {
+  const queryOptions = useMemo(() => {
     if (selectedSources !== null) {
       if (selectedSources.length === 0) {
         return allSourceNames.length > 0
@@ -859,6 +807,9 @@ export default function SessionsPage() {
     }
     return {};
   }, [selectedSources, sessionCategory, allSourceNames]);
+  // Same filter, same object: refreshed counts must not reload the list and its spinner.
+  const queryKey = JSON.stringify(queryOptions);
+  const sessionQueryOptions = useMemo<typeof queryOptions>(() => JSON.parse(queryKey), [queryKey]);
 
   const categoryDefaultSources = useMemo(() => {
     return allSourceNames.filter((source) =>
@@ -969,22 +920,25 @@ export default function SessionsPage() {
     // (triggered when the overview poll detects a new session from
     // another process) don't flicker the whole page or drop the user's
     // scroll position.
-    const requestId = silent
-      ? sessionsRequestRef.current
-      : sessionsRequestRef.current + 1;
-    if (!silent) sessionsRequestRef.current = requestId;
+    // Only the newest request may show its rows. Resolves false when it failed.
+    const requestId = ++sessionsRequestRef.current;
     if (!silent) setLoading(true);
-    api
+    return api
       .getSessions(PAGE_SIZE, p * PAGE_SIZE, sessionQueryOptions)
       .then((resp) => {
-        if (requestId !== sessionsRequestRef.current) return;
+        if (requestId !== sessionsRequestRef.current) return true;
+        if (p > 0 && !resp.sessions.length) {
+          // The page no longer exists: chats were deleted elsewhere.
+          setPage(Math.max(0, Math.ceil(resp.total / PAGE_SIZE) - 1));
+          return true;
+        }
         setSessions(resp.sessions);
         setTotal(resp.total);
+        return true;
       })
-      .catch(() => {})
+      .catch(() => false)
       .finally(() => {
-        if (requestId !== sessionsRequestRef.current) return;
-        if (!silent) setLoading(false);
+        if (requestId === sessionsRequestRef.current) setLoading(false);
       });
   }, [sessionQueryOptions]);
 
@@ -1006,7 +960,7 @@ export default function SessionsPage() {
         const result = await api.importSessions(importedSessions);
         showToast(`Import complete: ${importSummary(result)}`, "success");
         clearSelection();
-        loadSessions(page, true);
+        void loadSessions(page, true);
         loadStats();
         refreshEmptyCount();
       } catch (error) {
@@ -1030,23 +984,21 @@ export default function SessionsPage() {
     loadStats();
   }, [loadStats]);
 
-  // Refs for the overview poll's new-session detection. The poll effect
-  // below is mounted once with stable deps, so it reads the current page
-  // and the last-seen newest session id through refs instead of capturing
-  // stale values. ``newestSeenRef`` starts null so the first poll sets a
-  // baseline without triggering a redundant reload (mount already loads).
-  const newestSeenRef = useRef<string | null>(null);
+  // The poll effect below is mounted once with stable deps, so it reads the
+  // current page and search through refs instead of capturing stale values.
   const pageRef = useRef(page);
+  const searchRef = useRef("");
 
   useEffect(() => {
     pageRef.current = page;
-  }, [page]);
+    searchRef.current = search.trim();
+  }, [page, search]);
 
   useEffect(() => {
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
-      loadSessions(page);
+      void loadSessions(page);
       refreshEmptyCount();
     });
     return () => {
@@ -1057,6 +1009,9 @@ export default function SessionsPage() {
   useEffect(() => {
     let lastStatus: string | undefined;
     let lastRecent: string | undefined;
+    // No baseline before the first answer: mount already loads the list.
+    let newestSeen: string | null | undefined;
+    let listStale = false;
     return pollWhileVisible(5000, [
       (signal) => api.getStatus().then((next) => {
         if (signal.aborted) return;
@@ -1072,25 +1027,41 @@ export default function SessionsPage() {
         lastStatus = key;
         setStatus(next);
       }).catch(() => {}),
-      (signal) => api.getSessions(50, 0, sessionQueryOptions).then(({ sessions }) => {
-        if (signal.aborted) return;
-        // A new active session can move the list head without changing any recent card.
-        const newest = sessions[0]?.id ?? null;
-        if (shouldRefreshSessions(newestSeenRef.current, newest)) {
-          loadSessions(pageRef.current, true);
+      (signal, shown) => {
+        if (shown) {
+          listStale = true;
+          loadStats();
+          refreshEmptyCount();
+          const query = searchRef.current;
+          if (query) {
+            void api.searchSessions(query, sessionQueryOptions).then(({ results }) => {
+              if (!signal.aborted && searchRef.current === query) setSearchResults(results);
+            }).catch(() => {});
+          }
         }
-        newestSeenRef.current = newest;
+        return api.getSessions(50, 0, sessionQueryOptions).then(({ sessions }) => {
+          if (signal.aborted) return;
+          // A new active session can move the list head without changing any recent card.
+          const newest = sessions[0]?.id ?? null;
+          if (shouldRefreshSessions(newestSeen, newest)) listStale = true;
+          newestSeen = newest;
+          if (listStale) {
+            listStale = false;
+            // A failed read stays due, or the list would keep its old rows until the next new session.
+            void loadSessions(pageRef.current, true).then((ok) => { listStale ||= !ok; });
+          }
 
-        const recent = sessions.filter((s) => !s.is_active).slice(0, 5);
-        const key = JSON.stringify(recent.map((s) => [
-          s.id, s.title, s.preview, s.model, s.message_count, s.source, timeAgo(s.last_active),
-        ]));
-        if (key === lastRecent) return;
-        lastRecent = key;
-        setRecentSessions(recent);
-      }).catch(() => {}),
+          const recent = sessions.filter((s) => !s.is_active).slice(0, 5);
+          const key = JSON.stringify(recent.map((s) => [
+            s.id, s.title, s.preview, s.model, s.message_count, s.source, timeAgo(s.last_active),
+          ]));
+          if (key === lastRecent) return;
+          lastRecent = key;
+          setRecentSessions(recent);
+        }).catch(() => {});
+      },
     ]);
-  }, [loadSessions, sessionQueryOptions]);
+  }, [loadSessions, loadStats, refreshEmptyCount, sessionQueryOptions]);
 
   useEffect(() => {
     const el = logScrollRef.current;
@@ -1349,7 +1320,7 @@ export default function SessionsPage() {
       setTotal((prev) => Math.max(0, prev - resp.deleted));
       if (expandedId && deletedSet.has(expandedId)) setExpandedId(null);
       clearSelection();
-      loadSessions(page);
+      void loadSessions(page);
       refreshEmptyCount();
     } catch {
       showToast(t.sessions.failedToDeleteSelected, "error");
@@ -1389,7 +1360,7 @@ export default function SessionsPage() {
       // Reload the current page so any newly-vanished empty sessions
       // drop out of the visible list, and re-fetch the empty count so
       // the button hides itself.
-      loadSessions(page);
+      void loadSessions(page);
       refreshEmptyCount();
     } catch {
       showToast(t.sessions.failedToDeleteEmpty, "error");
@@ -1464,7 +1435,7 @@ export default function SessionsPage() {
       const resp = await api.pruneSessions(days);
       showToast(formatSessionPruneResult(resp), "success");
       setPruneOpen(false);
-      loadSessions(0);
+      void loadSessions(0);
       setPage(0);
       loadStats();
     } catch {
@@ -2147,10 +2118,3 @@ interface SessionRowProps {
   snippet?: string;
 }
 
-interface SessionsPaginationProps {
-  className?: string;
-  compact?: boolean;
-  onPageChange: (page: number) => void;
-  page: number;
-  total: number;
-}

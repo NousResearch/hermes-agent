@@ -39,6 +39,23 @@ it("asks nothing while hidden, asks at once when shown, and does not need focus"
   expect(poll).toHaveBeenCalledTimes(14);
 });
 
+it("reads again after a slow read that was still pending when the tab was shown", async () => {
+  let finish!: () => void;
+  const shown: boolean[] = [];
+  const poll = vi.fn((_: AbortSignal, onShow: boolean) => {
+    shown.push(onShow);
+    return new Promise<void>((resolve) => { finish = resolve; });
+  });
+  const stop = pollWhileVisible(5_000, [poll]);
+  show("hidden");
+  show("visible");
+  expect(shown).toEqual([false]);
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(shown).toEqual([false, true]);
+  stop();
+});
+
 it("reads once in a tab opened in the background, so it is filled in when first shown", async () => {
   visibility.mockReturnValue("hidden");
   const poll = vi.fn(async () => undefined);

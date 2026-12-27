@@ -25,7 +25,8 @@ interface AppImageRecord {
   id: string | null
   /** The build that set the `replaced` files aside, and may delete them once it connects. */
   replacedBy: string | null
-  replaced: Array<{ file: string; id: string | null }>
+  /** `by` is the build that set that one aside; `replacedBy` can be a later one. */
+  replaced: Array<{ file: string; id: string | null; by?: string | null }>
   /** Whether each file that started since has connected. */
   connected: Record<string, boolean>
 }
@@ -143,8 +144,8 @@ export function copyAppImageStatus(userDataDir: string, from: string, to: string
 }
 
 /** Whether `build` has to leave the version it replaces to go back to. */
-function mustKeep({ wayBack, id, replacedBy, connected }: AppImageRecord, oldId: string, build: string | null): boolean {
-  if (!wayBack || id === oldId) {
+function mustKeep({ wayBack, id, replaced, connected }: AppImageRecord, oldId: string, build: string | null): boolean {
+  if (!wayBack || !id || id === oldId) {
     return true
   }
 
@@ -155,7 +156,7 @@ function mustKeep({ wayBack, id, replacedBy, connected }: AppImageRecord, oldId:
 
   // So can one that may work, when this update set aside another that did connect: the in-app updater replaces
   // its own file first, then the installed one.
-  return !(connected[id ?? ''] === true && replacedBy !== null && replacedBy === build)
+  return !(connected[id] && build && replaced.some(kept => kept.id === id && kept.by === build))
 }
 
 /** Let `swap` put the running version in place of `old`, telling it whether to keep `old`. */
@@ -184,7 +185,7 @@ export function replaceAppImage(
     // There was nothing to replace, so whoever set the earlier ones aside still cleans them up.
     writeRecord(userDataDir, { ...record, connected: next })
   } else if (result.previous) {
-    const replaced = [...(replacedBy === build ? record.replaced : []), { file: result.previous, id: previousId }]
+    const replaced = [...(replacedBy === build ? record.replaced : []), { file: result.previous, id: previousId, by: build }]
     writeRecord(userDataDir, { wayBack: result.previous, id: previousId, replacedBy: build, replaced, connected: next })
   } else if (wayBack && id === runningId) {
     // The way back is the running file itself, installed again: follow it to where it is now.

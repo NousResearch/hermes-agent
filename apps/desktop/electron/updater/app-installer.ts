@@ -53,6 +53,8 @@ export interface AppInstallerStrategyDeps {
     descriptorUrl: string,
     onProgress: (progress: StageMsixProgress) => void
   ) => Promise<StagedMsixResult | null>
+  /** What the gateways running from this package are doing; Windows waits for them to exit. */
+  activeWork?: () => Promise<readonly unknown[]>
   /** Graceful backend teardown before the package swap. */
   teardownBundledBackend: () => void | Promise<void>
   restoreBundledBackend: () => Promise<void>
@@ -127,6 +129,10 @@ export class AppInstallerStrategy {
 
   preparedVersion(): string | undefined {
     return this.prepared?.version
+  }
+
+  async activeWork(): Promise<readonly unknown[]> {
+    return (await this.deps.activeWork?.()) ?? []
   }
 
   private async resolveAppInstallerUrl(): Promise<string | null> {

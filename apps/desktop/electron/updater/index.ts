@@ -103,4 +103,6 @@ export interface UpdaterStrategy {
   prepare?(): Promise<{ version: string } | null>
   /** Version currently staged in memory/cache and ready for immediate restart, if any. */
   preparedVersion?(): string | undefined
+  /** What will keep Hermes closed until it finishes, when this update installs only after that. */
+  activeWork?(): Promise<readonly unknown[]>
 }

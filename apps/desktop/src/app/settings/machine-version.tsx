@@ -25,7 +25,7 @@ import {
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
-import { $updateStatus, openUpdateOverlayFor, startActiveUpdate } from '@/store/updates'
+import { $updateStatus, confirmRunningWork, openUpdateOverlayFor, startActiveUpdate } from '@/store/updates'
 
 import { connectionTargetKey } from '../../../electron/connection-target'
 
@@ -122,8 +122,7 @@ export function notifyMachineUpdateResults(
     } else if (row.skipped && row.reason === 'cloud-managed') {
       notify({ title: row.label, message: s.updateSkippedCloud })
     } else if (row.skipped && row.reason === 'active-work') {
-      // The updates dialog names the work and asks.
-      startActiveUpdate('client')
+      confirmRunningWork(row.activeWork ?? [])
     } else if (row.skipped && row.reason === 'target-changed') {
       notify({ kind: 'warning', title: row.label, message: s.updateSkippedTargetChanged })
     } else if (

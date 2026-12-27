@@ -1618,6 +1618,8 @@ export interface DesktopConnectionUpdateResult {
   reason?: string
   detail?: string
   error?: string
+  /** With reason `active-work`: what this device is running. */
+  activeWork?: UpdateActiveWorkUnit[]
 }
 
 /** Why Desktop will not update a machine itself (an SSH host gateway it attached to, or a macOS

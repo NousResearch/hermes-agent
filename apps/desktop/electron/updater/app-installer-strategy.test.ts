@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 
 import { AppInstallerStrategy, parseCheckOutput } from './app-installer'
 import type { AppInstallerStrategyDeps } from './app-installer'
+import { createAppInstallerStrategy } from './app-installer-client'
 
 interface StrategyFixture {
   deps: AppInstallerStrategyDeps
@@ -535,5 +536,18 @@ it('falls back to the already-staged MSIX when offline during apply and serializ
   expect(registeredHandoff).toEqual({
     stagedPackageFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj',
     fallbackInstallerFile: 'C:\\temp\\canary-26.1201.2.4413.appinstaller'
+  })
+})
+
+describe('AppInstallerStrategy.activeWork', () => {
+  const client = (activeWork?: AppInstallerStrategyDeps['activeWork']) =>
+    createAppInstallerStrategy({
+      ...makeDeps().deps, activeWork, app: { getPath: () => '', quit: () => {} }, openPath: async () => '',
+      identityName: 'Hermes', resourcesPath: '', log: () => {}
+    })
+
+  it('names what the package gateways are doing, and nothing for Light, which runs none', async () => {
+    await expect(client(async () => [{ kind: 'chat' }]).activeWork()).resolves.toEqual([{ kind: 'chat' }])
+    await expect(client().activeWork()).resolves.toEqual([])
   })
 })

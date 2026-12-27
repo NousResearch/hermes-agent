@@ -60,6 +60,29 @@ def test_pause_asks_only_this_packages_gateways_to_drain_and_records_them_for_th
     }
 
 
+def test_active_work_names_only_what_the_pause_would_wait_for_and_pauses_nothing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_exe", {41: PAYLOAD_PYTHON, 42: r"C:\hermes\venv\Scripts\python.exe"}.get)
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda: [
+        _gateway(41, "default", tmp_path / "default"),
+        _gateway(42, "work", tmp_path / "work"),
+    ])
+    asked = []
+
+    def control(home, verb, **_):
+        asked.append((Path(home).name, verb))
+        return {"pid": 41, "active_work": [{"kind": "chat", "session": "local-1", "elapsed_s": 5, "pid": 41}]}
+
+    monkeypatch.setattr(gateway.control_socket, "query_gateway_control", control)
+
+    assert release.main(["active-work"]) == 0
+
+    work = json.loads(capsys.readouterr().out)["active_work"]
+    assert [(unit["kind"], unit["session_id"]) for unit in work] == [("chat", "local-1")]
+    assert asked == [("default", "active-work")]
+
+
 def test_first_pause_survives_interruption_during_next_profile(tmp_path, monkeypatch):
     record = tmp_path / "pause.json"
     monkeypatch.setenv("ProgramFiles", r"C:\Program Files")

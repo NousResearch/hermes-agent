@@ -105,6 +105,17 @@ describe('a Windows app update while Hermes is working', () => {
     expect(apply.mock.calls).toEqual([[{}], [{}]])
   })
 
+  it('still offers the install when a later check failed', async () => {
+    startActiveUpdate('client')
+    await screen.findByText('1 active task is running')
+
+    act(() => $updateStatus.set({ error: 'check-failed', fetchedAt: Date.now(), mechanism: 'app-installer', supported: true }))
+
+    expect(screen.getByText('Long report')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Update now' }))
+    await waitFor(() => expect(apply).toHaveBeenLastCalledWith({ confirmActiveWork: true }))
+  })
+
   it.each([
     ['answers', () => undefined],
     ['fails', () => check.mockResolvedValue({ error: 'check-failed', fetchedAt: Date.now(), supported: true })]
@@ -113,7 +124,7 @@ describe('a Windows app update while Hermes is working', () => {
     void applyEverythingUpdate()
 
     expect(await screen.findByText('1 active task is running')).toBeTruthy()
-    fireEvent.click(restart())
+    fireEvent.click(screen.getByRole('button', { name: /^(Restart to update|Update now)$/ }))
     await waitFor(() => expect(apply).toHaveBeenLastCalledWith({ confirmActiveWork: true }))
   })
 })

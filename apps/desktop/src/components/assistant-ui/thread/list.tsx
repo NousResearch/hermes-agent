@@ -474,10 +474,8 @@ interface TurnRowProps {
 // The live tail (newest turns) is exempt: virtualizing a turn whose final
 // size hasn't been remembered yet snaps it to a stale height when it scrolls
 // off, drifting stick-to-bottom up over old turns. See liveTailStart.
-//
-// WebKit never skips: a remembered height goes stale once late content settles
-// or the width changes, and only Chromium moves scrollTop to make up for the
-// difference. In Safari a small scroll up threw the reader hundreds of pixels.
+// WebKit never skips: only Chromium moves scrollTop to make up for a remembered
+// height that went stale, so a small scroll up threw a Safari reader far away.
 const TurnRow = memo(function TurnRow({ beforeFork, components, estimatedHeightPx, group, resetKey, virtualized }: TurnRowProps) {
   const singleId = group.kind === 'turn' ? null : group.id
   const standaloneIds = useMemo(() => (singleId === null ? null : [singleId]), [singleId])

@@ -54,6 +54,13 @@ export interface KanbanBoard {
   now: number
   /** Additive: links whose both ends are on this board. Absent on older backends. */
   edges?: KanbanEdge[]
+  /** Set when the gateway answered with drawn fields only (`body` is then a preview). */
+  cards?: 'compact'
+}
+
+/** `GET /stats`: the counts the status bar reads (archived cards excluded). */
+export interface KanbanStats {
+  by_status: Record<string, number>
 }
 
 /** A structured recovery action attached to a diagnostic. */

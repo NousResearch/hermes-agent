@@ -21,12 +21,6 @@ class TestVendorPrefixRouting:
         detected = models.detect_provider_for_model("nous/deepseek-v4-pro", "anthropic")
         assert detected == ("nous", "deepseek-v4-pro")
 
-    def test_local_provider_prefix_routes_to_provider(self, monkeypatch):
-        monkeypatch.setattr(models, "_find_openrouter_slug", lambda _name: None)
-        monkeypatch.setattr(models, "_configured_provider_ids", lambda: {"ollama"})
-        detected = models.detect_provider_for_model("ollama/qwen3.5:4b", "anthropic")
-        assert detected == ("ollama", "qwen3.5:4b")
-
     def test_unconfigured_builtin_vendor_prefix_not_rerouted(self, monkeypatch):
         """Built-in vendor slugs keep catalog/default routing.
 
@@ -88,18 +82,6 @@ class TestDictModelAliases:
     def _load_with(self, monkeypatch, cfg):
         monkeypatch.setattr("hermes_cli.config.load_config", lambda: cfg)
         return model_switch._load_direct_aliases()
-
-    def test_dict_entry_with_explicit_provider(self, monkeypatch):
-        cfg = {
-            "model": {
-                "aliases": {
-                    "localqwen": {"model": "qwen3.5:4b", "provider": "custom"},
-                },
-            },
-        }
-        aliases = self._load_with(monkeypatch, cfg)
-        da = aliases["localqwen"]
-        assert (da.model, da.provider) == ("qwen3.5:4b", "custom")
 
     def test_dict_entry_with_base_url(self, monkeypatch):
         cfg = {

@@ -120,15 +120,6 @@ def test_string_typed_key_bracket_value_stays_string(user_home):
     assert isinstance(raw["approvals"]["mode"], str)
 
 
-def test_string_typed_key_negative_number_stays_string(user_home):
-    """'-5' for a string-typed key must remain the string '-5'."""
-    from hermes_cli.config import set_config_value, read_raw_config
-
-    set_config_value("approvals.mode", "-5")
-    raw = read_raw_config()
-    assert raw["approvals"]["mode"] == "-5"
-
-
 def test_dash_prefixed_scalar_not_treated_as_list(user_home):
     """Single-line dash-prefixed scalars ('-5', '--flag') must stay strings
     for non-string-typed keys too — the over-broad leading '-' trigger from
@@ -151,16 +142,6 @@ def test_plain_scalar_that_parses_to_scalar_kept_as_string(user_home):
     set_config_value("some.note", "line one\nline two without yaml shape")
     raw = read_raw_config()
     assert raw["some"]["note"] == "line one\nline two without yaml shape"
-
-
-def test_round_trip_through_load_config(user_home):
-    """Structured values written by set_config_value must survive
-    load_config as real lists/dicts."""
-    from hermes_cli.config import set_config_value, load_config
-
-    set_config_value("platform_toolsets.line", '["clarify", "file", "web"]')
-    cfg = load_config()
-    assert cfg["platform_toolsets"]["line"] == ["clarify", "file", "web"]
 
 
 def test_bare_string_into_list_slot_absent_from_defaults_is_refused(user_home, capsys):

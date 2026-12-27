@@ -650,12 +650,14 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
     import uvicorn
     from hermes_cli.config import load_config
     from hermes_cli.web_server_boundary import _DESKTOP_ATTACHMENT_WS_MAX_BYTES, _LOOPBACK_HOST_VALUES
-    from hermes_cli.web_server_keepalive import listener_ws_ping, strike_keepalive_protocol
+    from hermes_cli.web_server_keepalive import listener_ws_ping, listener_ws_protocol
 
     try:
         dash_cfg = load_config().get("dashboard") or {}
     except Exception:  # health: allow BLE001 -- same fail-open read as web_server._build_uvicorn_server: a broken config.yaml must not stop the listener
         dash_cfg = {}
+    from tui_gateway import event_replay
+    event_replay.configure(coalesce_deltas=dash_cfg.get("replay_coalesce_deltas") is not False)
 
     # permessage-deflate runs zlib on the event loop for every outbound frame, and the gateway sends
     # one frame per streamed token of every running session: under load it was the largest single
@@ -675,9 +677,10 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
         # spoofed X-Forwarded-* from arbitrary callers is never honoured.
         forwarded_allow_ips=_dashboard_forwarded_allow_ips(dash_cfg),
         # Two-strike policy (web_server_keepalive): extends the transport's own failure path when
-        # the cadence fits the tunnel idle cap; otherwise "auto" (pings off / one cycle already
-        # owns the budget / no sansio keepalive) and the auto-resolved transport stays untouched.
-        ws=strike_keepalive_protocol(ws_ping),
+        # the cadence fits the tunnel idle cap; otherwise the auto-resolved transport (pings off /
+        # one cycle already owns the budget / no sansio keepalive). Either way the drain guard
+        # aborts a peer that stopped reading (a frozen client sends no FIN).
+        ws=listener_ws_protocol(ws_ping),
         ws_ping_interval=ws_ping[0],
         ws_ping_timeout=ws_ping[1],
         ws_per_message_deflate=per_message_deflate,
@@ -689,4 +692,5 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
         timeout_graceful_shutdown=timeout_graceful_shutdown,
         lifespan=lifespan,
     )
-    return config, uvicorn.Server(config)
+    from hermes_cli.web_server_idle_loop import quiet_when_idle
+    return config, quiet_when_idle(uvicorn.Server(config))

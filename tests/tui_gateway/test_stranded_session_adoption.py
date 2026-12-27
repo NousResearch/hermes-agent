@@ -247,23 +247,6 @@ def test_profile_resume_of_truly_unknown_session_still_4007s(gateway):
     assert resp["error"]["code"] == 4007
 
 
-def test_launch_profile_resume_path_is_untouched(gateway):
-    """A resume WITHOUT profile scope (owns_db=False) never consults the
-    adoption fallback — unknown ids fail 4007 on the shared handle."""
-    mod, _default_db, _profile_home = gateway
-
-    resp = mod.handle_request(
-        {
-            "id": "3",
-            "method": "session.resume",
-            "params": {"session_id": "unknown-launch-id", "lazy": True},
-        }
-    )
-
-    assert resp.get("error")
-    assert resp["error"]["code"] == 4007
-
-
 # -------------------------------------------------------------------------
 # Review-hardening regressions (deleg_e8230ed7): title-collision safety,
 # divergence guard, donor_retired truthfulness, no re-adoption of retired

@@ -1,11 +1,14 @@
 import { useMemo } from 'react'
 
+import { sessionDotLabel } from '@/app/chat/session-status-dot'
 import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
+import { useI18n } from '@/i18n'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import {
   $sessionDotStateById,
   type CollapsedLiveSummary,
+  hasLiveTurn,
   type SessionDotState,
   summarizeLiveDotStates
 } from '@/store/session-dot-state'
@@ -92,4 +95,31 @@ export function PortalRowMark({ state, slot, color, className }: PortalRowMarkPr
       <PortalStatusGlyph state={state} />
     </span>
   )
+}
+
+function usePortalTabDotState(storedSessionId: null | string): SessionDotState {
+  return useStoreSelector($sessionDotStateById, states =>
+    storedSessionId ? (states[storedSessionId] ?? 'idle') : 'idle'
+  )
+}
+
+/** A Portal chat tab's leading mark: the same glyph a sidebar row draws while
+ *  the conversation is live — running (incl. stalled, background, delegated)
+ *  or waiting on the user — or finished unread. Idle and draft tabs render
+ *  nothing, so the strip stays quiet (Figma 00 · Global). A canonical Bot
+ *  Chat's face is its lead instead (see `BotChatTabLead`). */
+export function PortalChatTabMark({ storedSessionId }: { storedSessionId: null | string }) {
+  const state = usePortalTabDotState(storedSessionId)
+
+  return hasLiveTurn(state) || state === 'unread' ? <PortalRowMark slot="session-status" state={state} /> : null
+}
+
+/** The spoken twin of `PortalChatTabMark`: what the tab draws as a decorative
+ *  glyph, it announces via `aria-describedby` (the strip supplies the node and
+ *  its id — see `PaneChrome.tabDescription`). Empty while the tab is quiet. */
+export function PortalChatTabStatus({ storedSessionId }: { storedSessionId: null | string }) {
+  const { t } = useI18n()
+  const state = usePortalTabDotState(storedSessionId)
+
+  return hasLiveTurn(state) || state === 'unread' ? sessionDotLabel(state, t.sidebar.row) : null
 }

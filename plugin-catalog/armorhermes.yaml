@@ -9,7 +9,7 @@ tier: community
 category: tools
 requires_hermes: ">=0.23.5"
 version: "0.1.4"
-docs_url: https://github.com/armoriq/armorHermes#readme
+docs_url: https://docs.armoriq.ai/armorhermes
 readme: true
 platforms: [linux, macos]
 known_issues:

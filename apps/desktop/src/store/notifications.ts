@@ -1,14 +1,18 @@
+import { type GatewayFailureKind, gatewayFailureKind } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
+import { sshAttachMessage } from '@/lib/boot-copy'
 import { offerCloudSignInRefusal } from '@/lib/browser-transport'
 import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { errorPageText } from '@/lib/error-page-text'
+import { isErrorTextTooLarge } from '@/lib/error-size'
 import { gatewayRefusalDetail, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { type ErrorToastCategory, recordFriction } from '@/store/desktop-metrics'
 import { requestBackendRestart, requestRoute } from '@/store/recovery-requests'
+import { $connection } from '@/store/session'
 
 import {
   decodeSshGatewayAttachIpcMessage,
@@ -36,6 +40,8 @@ export interface AppNotification {
   title?: string
   message: string
   detail?: string
+  /** Render `detail` already expanded. */
+  detailOpen?: boolean
   action?: NotificationAction
   /** Second, quieter button beside `action` (e.g. "Disable" next to "Sign in"). */
   secondaryAction?: NotificationAction
@@ -55,6 +61,7 @@ export interface NotificationInput {
   title?: string
   message: string
   detail?: string
+  detailOpen?: boolean
   action?: NotificationAction
   secondaryAction?: NotificationAction
   onDismiss?: () => void
@@ -64,7 +71,7 @@ export interface NotificationInput {
 }
 
 let notificationCounter = 0
-const timers = new Map<string, number>()
+const timers = new Map<string, ReturnType<typeof setTimeout>>()
 
 export const $notifications = atom<AppNotification[]>([])
 
@@ -124,17 +131,33 @@ function objectDetailMessage(text: string): string | undefined {
   return typeof message === 'string' && message.trim() ? message.trim() : undefined
 }
 
-/** True when an error string is a disk-full / ENOSPC / SQLITE_FULL failure. */
+/** True when an error string is a disk-full / ENOSPC / SQLITE_FULL / quota failure. */
 export function isDiskFullErrorMessage(message: string): boolean {
   return (
     /no space left on device/i.test(message) ||
     /not enough space/i.test(message) ||
     /database or disk is full/i.test(message) ||
     /\bENOSPC\b/i.test(message) ||
+    /\bSQLITE_FULL\b/i.test(message) ||
+    /\bEDQUOT\b/i.test(message) ||
+    /disk quota exceeded/i.test(message) ||
     /disk full/i.test(message) ||
     /full disk/i.test(message)
   )
 }
+
+/**
+ * One backend's disk-full signal. Every failing session and subagent on the same
+ * (connection, profile) shares one disk, so they collapse into one toast and one
+ * OS notification instead of N identical copies.
+ */
+export function diskFullNotificationKey(connectionId?: null | string, profile?: null | string): string {
+  return `disk-full:${connectionId ?? 'local'}:${profile ?? 'default'}`
+}
+
+/** Disk-full repeats arrive together and outlast the tick-sized dedupe window: one
+ *  OS notification per half-minute is enough to say the disk is still full. */
+export const DISK_FULL_NOTIFICATION_TTL_MS = 30_000
 
 /** Settings deep links the summariser can attach to a toast. */
 const KEYS_ROUTE = (envKey: string) => `/settings?tab=keys&key=${encodeURIComponent(envKey)}`
@@ -176,7 +199,41 @@ export const RECOVERY_ACTIONS = {
 
 /** Structured storage failure codes the backend puts in RPC/HTTP error data
  *  (`storage_errors.classify_persistence_error`). */
-const STORAGE_CODE_RE = /['"]code['"]\s*:\s*['"](storage_[a-z_]+|disk_full)['"]/i
+const STORAGE_CODE_RE = /['"]code['"]\s*:\s*['"](storage_[a-z_]+|sqlite_[a-z_]+|disk_full)['"]/i
+
+/** The backend an untagged notification is about: this window's active connection, whose
+ *  descriptor carries the profile it is on ('default' when it names none). */
+function activeDiskFullNotificationKey(): string {
+  const connection = $connection.get()
+
+  return diskFullNotificationKey(connection?.connectionId, connection?.profile)
+}
+
+const errorText = (error: unknown, fallback: string): string =>
+  error instanceof Error ? error.message : typeof error === 'string' ? error : fallback
+
+/** Whether *error* is the storage-full failure: the disk-full summary sentence, an ENOSPC /
+ *  SQLITE_FULL / quota phrasing, or a structured storage code in the RPC error data that the
+ *  plain-text rules cannot read. They all describe the one database behind the backend, so
+ *  their repeats share one toast. */
+function isDiskFullFailure(error: unknown, readable: { category: ErrorToastCategory; detail?: string }): boolean {
+  if (readable.category === 'disk_full') {
+    return true
+  }
+
+  const text = errorText(error, '')
+
+  if (isErrorTextTooLarge(text)) {
+    return false
+  }
+
+  return STORAGE_CODE_RE.test(text) || STORAGE_CODE_RE.test(readable.detail ?? '')
+}
+
+/** True when notifyError would show *error* as the disk-full alert (and so name its toast). */
+export function isDiskFullError(error: unknown, fallback = ''): boolean {
+  return isDiskFullFailure(error, readableError(error, fallback))
+}
 
 interface ErrorSummaryRule {
   /** The toast's error category for friction telemetry (a closed code-defined set, never the text). */
@@ -270,6 +327,15 @@ const ERROR_SUMMARIES: ErrorSummaryRule[] = [
     action: () => RECOVERY_ACTIONS.restartHermes()
   }
 ]
+
+const GATEWAY_FAILURE_COPY = {
+  connection_changed: 'gatewayConnectionChanged',
+  disconnected: 'gatewayDisconnected',
+  no_reply: 'gatewayNoReply',
+  not_connected: 'gatewayNotConnected',
+  restarting: 'gatewayRestarting',
+  unreachable: 'gatewayUnreachable'
+} as const satisfies Record<GatewayFailureKind, string>
 
 function summarizeErrorMessage(message: string, fallback: string) {
   const rule = ERROR_SUMMARIES.find(r => r.test(message))
@@ -384,6 +450,12 @@ export function readableError(
     }
   }
 
+  const raw = errorText(error, fallback)
+
+  if (isErrorTextTooLarge(raw)) {
+    return { message: translateNow('notifications.errors.tooLarge'), category: 'unclassified' }
+  }
+
   // The page's markup is no detail a person can read; the sentence names its status.
   const errorPage = errorPageText(error)
 
@@ -391,7 +463,6 @@ export function readableError(
     return { message: errorPage, category: 'unclassified' }
   }
 
-  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : fallback
   // An SSH gateway attach failure is the host gateway's own reason plus the way out: shown whole,
   // never summarized, shortened or replaced by a generic SSH sentence.
   if (sshGatewayAttachErrorKind(error)) {
@@ -400,11 +471,21 @@ export function readableError(
       raw.match(/Error invoking remote method '[^']+': Error: (.+)$/s)?.[1] ??
       raw
 
-    return { message, category: 'other' }
+    return { message: sshAttachMessage(message), category: 'other' }
   }
 
   const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
   const cleaned = cleanErrorText(unwrapped)
+  const transport = gatewayFailureKind(error)
+
+  if (transport) {
+    return {
+      message: translateNow(`notifications.errors.${GATEWAY_FAILURE_COPY[transport]}`),
+      detail: cleaned,
+      category: transport === 'no_reply' ? 'timeout' : 'other'
+    }
+  }
+
   const keyRejection = apiKeyRejection(cleaned)
 
   if (keyRejection) {
@@ -436,7 +517,7 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
   const kind = input.kind ?? 'info'
 
   if (errorCategory) {
-    recordFriction('error_toast', errorCategory)
+    void recordFriction('error_toast', errorCategory)
   }
 
   const id = input.id ?? `${Date.now()}-${notificationCounter++}`
@@ -450,6 +531,7 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
     title: input.title,
     message: input.message,
     detail: input.detail,
+    detailOpen: input.detailOpen,
     action: input.action,
     secondaryAction: input.secondaryAction,
     onDismiss: input.onDismiss,
@@ -458,7 +540,7 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
     persistent: input.persistent
   }
 
-  window.clearTimeout(timers.get(id))
+  globalThis.clearTimeout(timers.get(id))
   timers.delete(id)
   // Visual depth is capped by CardStack, not by discarding queued notifications.
   $notifications.set([notification, ...$notifications.get().filter(item => item.id !== id)])
@@ -468,7 +550,7 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
   if (duration > 0) {
     timers.set(
       id,
-      window.setTimeout(() => dismissNotification(id), duration)
+      globalThis.setTimeout(() => dismissNotification(id), duration)
     )
   }
 
@@ -512,9 +594,12 @@ export function notifyError(
     {
       action: options.action ?? readable.action,
       // A caller that can fire again for the same cause names its toast, so the repeat replaces it.
-      id: options.id,
+      // A disk-full failure names itself per backend even when the caller forgot: a refused
+      // prompt.submit retried N times is still one full disk.
+      id: options.id ?? (isDiskFullFailure(error, readable) ? activeDiskFullNotificationKey() : undefined),
       kind: 'error',
-      title: fallback,
+      // Some summaries (disk-full) ARE the caller's label: render that sentence once.
+      title: readable.message === fallback.trim() ? undefined : fallback,
       message: readable.message,
       detail: readable.detail
     },
@@ -523,7 +608,7 @@ export function notifyError(
 }
 
 export function dismissNotification(id: string) {
-  window.clearTimeout(timers.get(id))
+  globalThis.clearTimeout(timers.get(id))
   timers.delete(id)
   const dismissed = $notifications.get().find(item => item.id === id)
   $notifications.set($notifications.get().filter(item => item.id !== id))
@@ -536,7 +621,7 @@ export function clearNotifications() {
   $notifications.set(all.filter(item => item.persistent))
 
   for (const item of cleared) {
-    window.clearTimeout(timers.get(item.id))
+    globalThis.clearTimeout(timers.get(item.id))
     timers.delete(item.id)
     item.onDismiss?.()
   }

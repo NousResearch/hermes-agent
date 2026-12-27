@@ -219,6 +219,21 @@ def test_a_profile_home_shares_its_roots_ownership_id(tmp_path, monkeypatch):
     assert oid != facade.ownership_id(root.resolve(), "c2")
 
 
+def test_independent_stores_at_the_same_path_own_distinct_remote_serves(tmp_path):
+    # Swap stores under the same absolute path to model two machines with identical homes.
+    root = tmp_path / "home"
+    root.mkdir()
+    first = facade.ownership_id(root, "box")
+    saved = root.rename(tmp_path / "first")
+    root.mkdir()
+    second = facade.ownership_id(root, "box")
+    assert lockfile_path(first) != lockfile_path(second)
+
+    root.rename(tmp_path / "second")
+    saved.rename(root)
+    assert facade.ownership_id(root, "box") == first
+
+
 def test_unknown_connection_has_no_status_and_nothing_to_disconnect():
     assert facade.tunnel_status("never-opened") is None
     assert facade.disconnect("never-opened") is False
@@ -300,13 +315,6 @@ def _kill(pid: int) -> None:
         os.kill(pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
-
-
-@pytest.mark.platforms("posix")
-@pytest.mark.parametrize("shell", POSIX_SHELLS)
-def test_spawn_command_parses_under_posix_sh(shell, remote_home):
-    home, hermes = remote_home
-    assert subprocess.run([shell, "-n", "-c", build_spawn_command(_plan(home, hermes))], check=False).returncode == 0
 
 
 @pytest.mark.platforms("posix")

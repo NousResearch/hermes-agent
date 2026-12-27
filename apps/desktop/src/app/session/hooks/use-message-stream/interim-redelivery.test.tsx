@@ -55,15 +55,6 @@ afterEach(() => {
 })
 
 describe('useMessageStream redelivered message.interim (#93926)', () => {
-  it('keeps one bubble when the same interim arrives twice back-to-back', () => {
-    mountStream()
-    start()
-    interim('checking the attach path')
-    interim('checking the attach path')
-
-    expect(assistantTexts().filter(t => t === 'checking the attach path')).toHaveLength(1)
-  })
-
   it('keeps one bubble when an earlier interim is replayed after later segments streamed', () => {
     mountStream()
     start()

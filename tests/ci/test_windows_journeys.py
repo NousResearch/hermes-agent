@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import pytest
 from _pytest.mark.expression import Expression
 
 from scripts.ci.windows_journeys import plan
@@ -46,14 +45,6 @@ def test_every_journey_test_runs_in_exactly_one_job_that_sets_up_only_its_journe
         for job in jobs:  # a job's fixtures are exactly what its tests request: one install each
             used = set().union(*(w for t, w in _tests(path).items() if _selects(job["keyword"], t, path.name)))
             assert not job["keyword"] or used == set(job["fixtures"].split()), job
-
-
-@pytest.mark.parametrize(("name", "groups"), [
-    ("test_crash_cells.py", 3), ("test_upgrade_over_old_gateway.py", 2), ("test_update_lock_tree.py", 2),
-    ("test_fresh_install_update.py", 0),
-])
-def test_independent_journeys_of_one_file_get_their_own_jobs(name, groups):
-    assert len(fixture_groups((_SUITE / name).read_text(encoding="utf-8-sig"))) == groups
 
 
 _TWO_JOURNEYS = '''

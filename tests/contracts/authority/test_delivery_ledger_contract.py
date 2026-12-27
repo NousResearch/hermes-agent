@@ -76,6 +76,19 @@ def test_crash_left_reply_is_unowned_attempting_and_idempotent(backend, scope_a,
     assert [(c.obligation_id, c.thread_id, c.content, c.needs_marker) for c in claimed] == [("o-crash-2", "7", "hello", True)]
 
 
+def test_an_abandoned_row_is_owed_to_nobody(backend, scope_a, clock):
+    # CONTRACT: ``abandoned`` is terminal: no owner, session, retry or sweep read returns the row, whoever owns it.
+    coord = backend.open(scope_a).coordination
+    for oid, owner in (("o-mine", ME), ("o-dead", OLD)):
+        record(coord, oid, owner=owner)
+        coord.mark_obligation_failed(obligation_id=oid, error="boom")
+        coord.mark_obligation_abandoned(obligation_id=oid, error="blocked")
+    assert coord.list_obligation_owners() == frozenset() and coord.list_pending_obligation_sessions() == frozenset()
+    assert coord.list_owned_failed_obligations(owner=ME) == ()
+    assert coord.list_runtime_retry_candidates("telegram", owner=ME) == ()
+    assert coord.sweep_recoverable_obligations(owner=ME, dead_owners=DEAD) == ()
+
+
 def test_release_runtime_claim_refunds_only_this_owners_attempting_row(backend, scope_a, clock):
     coord = backend.open(scope_a).coordination
     record(coord, "o-run", owner=ME)

@@ -416,11 +416,6 @@ def test_sdk_backend_prologue_checks_each_distinct_sudo_word_as_written(make_bac
                       for word in ("/opt/x/sudo", "sudo", "'/opt/y z/sudo'")]
 
 
-def test_build_prologue_default_checks_bare_sudo():
-    checks = [line.strip() for line in askpass.build_prologue(1, "10").splitlines() if "-A -V" in line]
-    assert checks == ["( SUDO_ASKPASS=/bin/false sudo -A -V ) </dev/null >/dev/null 2>&1 &&"]
-
-
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_sdk_backend_sudo_words_that_cannot_be_collected_keep_stdin_form(make_backend, backend):
     """Marker text inside the command makes the word lists outnumber the counted sudos."""

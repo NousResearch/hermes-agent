@@ -15,7 +15,7 @@ export function resolveWindowsFrameworkCompiler() {
   const compiler = ['Framework64', 'Framework']
     .map(dir => resolve(framework, dir, 'v4.0.30319', 'csc.exe'))
     .find(existsSync)
-  if (!compiler) throw new Error('The Windows HUD helper needs the .NET Framework included with Windows.')
+  if (!compiler) throw new Error('Windows helpers need the .NET Framework included with Windows.')
   return compiler
 }
 

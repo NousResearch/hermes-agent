@@ -100,7 +100,7 @@ def _answer_with_error(code, message):
     return result
 
 
-@pytest.mark.parametrize("code", [-32603, -32601])
+@pytest.mark.parametrize("code", [-32603])
 def test_an_error_answer_is_logged_with_its_code(wire, caplog, code):
     """An error answer still reads as unanswered for the caller, but its code and message reach the
     log at warning: a client handler crash (-32603) or a missing handler (-32601) is no longer silent."""

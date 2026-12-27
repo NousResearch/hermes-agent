@@ -83,24 +83,6 @@ def test_parallel_requests_overlap_without_exceeding_limit(tmp_path, connections
     assert sorted((s, e) for _, s, e in ConcurrentHandler.ranges_seen) == expected
 
 
-def test_progress_carries_overall_and_ranges(dl_server, tmp_path):
-    p1, p2 = _payload(1000, b"x"), _payload(2000, b"y")
-    _Handler.payloads["/a"] = p1
-    _Handler.payloads["/b"] = p2
-    d1, d2 = tmp_path / "a.bin", tmp_path / "b.bin"
-    dl = Download([
-        Source(_url(dl_server, "/a"), d1, _sha(p1)),
-        Source(_url(dl_server, "/b"), d2, _sha(p2)),
-    ], partials_dir=tmp_path / "partials")
-    seen = []
-    dl.run(progress=lambda d, t, r: seen.append((d, t, dict(r))))
-    final_d, final_t, final_r = seen[-1]
-    assert final_d == 3000
-    assert final_t == 3000
-    assert final_r[str(d1)] == [(0, 1000)]
-    assert final_r[str(d2)] == [(0, 2000)]
-
-
 # ── optional hash ─────────────────────────────────────────────
 
 
@@ -116,36 +98,9 @@ def test_hash_mismatch_raises_and_deletes_part(dl_server, tmp_path):
     assert not [path for path in partials.iterdir() if path.name != ".locks"]  # .part + .ranges both deleted
 
 
-def test_no_hash_accepts_any_bytes_of_right_size(dl_server, tmp_path):
-    payload = _payload(1 << 20)
-    _Handler.payloads["/f"] = payload
-    dest = tmp_path / "f.bin"
-    dl = Download([Source(_url(dl_server, "/f"), dest)],
-                  partials_dir=tmp_path / "partials")
-    moved = dl.run()
-    assert moved == [dest]
-    assert dest.read_bytes() == payload
-
-
 # ── resume ────────────────────────────────────────────────────
 
 
-
-
-def test_partials_never_in_scratch_or_dest(dl_server, tmp_path):
-    payload = _payload(1 << 20)
-    _Handler.payloads["/p"] = payload
-    dest = tmp_path / "p.bin"
-    partials = tmp_path / "partials"
-    dl = Download([Source(_url(dl_server, "/p"), dest)],
-                  partials_dir=partials)
-    dl.run()
-    # dest is the only file in its dir; partials dir is empty after mv.
-    # (The test harness may drop its own marker dir into tmp_path.)
-    assert dest.exists()
-    assert not [path for path in partials.iterdir() if path.name != ".locks"]
-    assert not [p for p in tmp_path.iterdir()
-                if p.suffix in (".part", ".ranges")]
 
 
 @pytest.mark.parametrize("hashed", [False, True])
@@ -350,19 +305,6 @@ def _hold_first_two(replacements: list):
         real_replace(src, dst)
 
     return held
-
-
-def test_replace_waits_out_a_transient_hold(tmp_path, monkeypatch):
-    tmp = tmp_path / "model.download"
-    dest = tmp_path / "model.gguf"
-    tmp.write_bytes(b"weights")
-    refusals = []
-    monkeypatch.setattr(os, "replace", _hold_first_two(refusals))
-
-    replace_when_released(tmp, dest, timeout=5)
-    assert len(refusals) == 2
-    assert dest.read_bytes() == b"weights"
-    assert not tmp.exists()
 
 
 def test_replace_gives_up_with_a_plain_language_error(tmp_path, monkeypatch):

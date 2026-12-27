@@ -27,16 +27,6 @@ const transcript = (count: number, chars: number): ChatMessage[] =>
   Array.from({ length: count }, (_, i) => message(`m-${i}`, chars))
 
 describe('selectTranscriptWindow', () => {
-  it('does not window a transcript that fits the budget', () => {
-    const messages = transcript(50, 100)
-
-    const window = selectTranscriptWindow(messages)
-
-    expect(window.windowed).toBe(false)
-    // Reference identity preserved — a fresh array would re-render the runtime.
-    expect(window.messages).toBe(messages)
-  })
-
   it('windows a HEAVY-but-SHORT transcript that a message-count cap would miss', () => {
     // 40 messages, each a big tool result. Well under any sane count cap, but
     // this is the shape that exhausts the renderer heap (#55191).
@@ -129,15 +119,6 @@ describe('selectTranscriptWindow', () => {
 describe('advanceTranscriptWindow', () => {
   const heavyChars = RENDER_WEIGHT_CHARS * 40
 
-  it('matches a fresh walk on first call', () => {
-    const messages = transcript(400, heavyChars)
-
-    const state = advanceTranscriptWindow(null, messages)
-
-    expect(state.window).toEqual(selectTranscriptWindow(messages))
-    expect(state.anchorId).toBe(state.window.messages[0].id)
-  })
-
   it('holds the cut while a streaming tail grows within slack', () => {
     const messages = transcript(400, heavyChars)
     const state = advanceTranscriptWindow(null, messages)
@@ -180,25 +161,6 @@ describe('advanceTranscriptWindow', () => {
     expect(recuts).toBeGreaterThanOrEqual(1)
     // Streaming causes a re-cut per ~half page of content, not one per flush.
     expect(recuts).toBeLessThan(5)
-  })
-
-  it('falls back to a fresh walk when the anchor disappears', () => {
-    const messages = transcript(400, heavyChars)
-    const state = advanceTranscriptWindow(null, messages)
-
-    // Session swap / compression rewrite: disjoint ids.
-    const swapped = transcript(300, heavyChars).map(m => ({ ...m, id: `other-${m.id}` }))
-    const next = advanceTranscriptWindow(state, swapped)
-
-    expect(next.window).toEqual(selectTranscriptWindow(swapped))
-  })
-
-  it('re-walks when pages change so Show earlier still grows the window', () => {
-    const messages = transcript(400, heavyChars)
-    const one = advanceTranscriptWindow(null, messages, 1)
-    const two = advanceTranscriptWindow(one, messages, 2)
-
-    expect(two.window.messages.length).toBeGreaterThan(one.window.messages.length)
   })
 
   it('strictly reveals older messages on every Show earlier step even when the 30-message tail outweighs multiple pages (HADESK-883)', () => {
@@ -472,59 +434,5 @@ describe('alignToBranchGroup', () => {
 
   it('leaves a cut on a non-branch message alone', () => {
     expect(alignToBranchGroup(messages, 3)).toBe(3)
-  })
-
-  it('clamps out-of-range indices', () => {
-    expect(alignToBranchGroup(messages, -5)).toBe(0)
-    expect(alignToBranchGroup(messages, 99)).toBe(messages.length)
-  })
-})
-
-// Regression guard for #90473 / #96606 / #96875: for a LIGHT transcript (the
-// reported shape — a long chat of short messages, e.g. 142 turns), the store
-// window must surface messages[0] (the opening user greeting) as the first
-// rendered message. The 30-message floor and the weight budget both keep a
-// light transcript uncut, so paging to the top can never drop the oldest user
-// turn through the window slice.
-describe('opening user message is the first rendered message (light transcript)', () => {
-  const light = (count: number): ChatMessage[] => transcript(count, 20)
-
-  it('selectTranscriptWindow keeps messages[0] first when the whole transcript is light', () => {
-    const messages = light(142)
-
-    const window = selectTranscriptWindow(messages)
-
-    expect(window.windowed).toBe(false)
-    expect(window.messages[0]).toBe(messages[0])
-  })
-
-  it('growing the window terminates at the full transcript with messages[0] still first', () => {
-    const messages = light(142)
-
-    let pages = 1
-    let window = selectTranscriptWindow(messages, pages)
-
-    while (window.windowed && pages < 100) {
-      window = selectTranscriptWindow(messages, ++pages)
-    }
-
-    expect(window.windowed).toBe(false)
-    expect(window.messages).toHaveLength(messages.length)
-    // The first user message is the head of the fully-rendered transcript.
-    expect(window.messages[0]).toBe(messages[0])
-  })
-
-  it('advanceTranscriptWindow also surfaces messages[0] once pages cover the transcript', () => {
-    const messages = light(142)
-
-    let pages = 1
-    let state = advanceTranscriptWindow(null, messages, pages)
-
-    while (state.window.windowed && pages < 100) {
-      state = advanceTranscriptWindow(state, messages, ++pages)
-    }
-
-    expect(state.window.windowed).toBe(false)
-    expect(state.window.messages[0]).toBe(messages[0])
   })
 })

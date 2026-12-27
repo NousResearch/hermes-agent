@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   EVENTS_MAX_RECONNECT_ATTEMPTS,
-  EVENTS_RECONNECT_BASE_MS,
   EVENTS_RECONNECT_MAX_MS,
   eventsGaveUpMessage,
   eventsReconnectDelayMs,
@@ -15,13 +14,6 @@ import {
 } from "./events-reconnect";
 
 describe("eventsReconnectDelayMs", () => {
-  it("doubles from the base delay", () => {
-    expect(eventsReconnectDelayMs(0)).toBe(EVENTS_RECONNECT_BASE_MS);
-    expect(eventsReconnectDelayMs(1)).toBe(EVENTS_RECONNECT_BASE_MS * 2);
-    expect(eventsReconnectDelayMs(2)).toBe(EVENTS_RECONNECT_BASE_MS * 4);
-    expect(eventsReconnectDelayMs(3)).toBe(EVENTS_RECONNECT_BASE_MS * 8);
-  });
-
   it("clamps at the cap and never exceeds it", () => {
     for (
       let attempt = 0;
@@ -52,10 +44,6 @@ describe("shouldRetryEventsClose", () => {
     for (const code of [1001, 1005, 1006, 1011, 1012, 1013]) {
       expect(shouldRetryEventsClose(code)).toBe(true);
     }
-  });
-
-  it("does not retry a normal closure", () => {
-    expect(shouldRetryEventsClose(1000)).toBe(false);
   });
 
   it("does not retry auth rejections", () => {

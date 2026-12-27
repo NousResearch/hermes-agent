@@ -9,7 +9,8 @@ API_SERVER_KEY the listener checks, which never leaves the machine, and with the
 in ``X-Hermes-Peer-Principal`` so jobs they create stay attributable. Every turn is credited to the
 pass holder. A messaging pass reaches only the agent's canonical Bot Chat, the one session every
 peer message lands in; a control pass has key-holder parity. Control actions are written to the
-dashboard-auth audit log. ``/api/peer/p/<profile>/...`` reaches one profile.
+dashboard-auth audit log. ``/api/peer/p/<profile>/...`` reaches one profile. ``/api/peer/files`` is
+served here instead of forwarded (``peer_files``).
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from gateway.platforms.api_server_profile_prefix import DEFAULT_PROFILE_HANDLE, 
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.peer_pass import PEER_PREFIX
 from hermes_cli.dashboard_auth.request_utils import client_ip
+from hermes_cli.web_routers import peer_files
 
 _log = logging.getLogger(__name__)
 router = APIRouter()
@@ -38,6 +40,8 @@ router = APIRouter()
 MESSAGE = "agents:message"
 #: Control: what a user controls through the agent's API, in any session. Includes messaging.
 CONTROL = "agents:control"
+#: The agent's workspace files. Control does not include it: the API server serves no files.
+FILES = "agents:files"
 
 # (method, path with ``*`` for one id segment) -> permission.
 _ROUTES: dict[tuple[str, str], str] = {
@@ -99,6 +103,8 @@ _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 def _route(method: str, segments: list[str]) -> Optional[tuple[str, str]]:
     """``(route template, permission)`` for *method* and *segments*, or None when not in the table."""
+    if segments[0] == "files" and method in ("GET", "POST"):
+        return "files", FILES
     for (route_method, template), permission in _ROUTES.items():
         parts = template.split("/")
         if route_method == method and len(parts) == len(segments) and all(
@@ -287,11 +293,15 @@ async def peer_forward(request: Request, path: str):
     profile, segments = parsed
     template, needed = matched
     control = CONTROL in principal.scopes
-    if needed not in principal.scopes and not control:
+    if needed not in principal.scopes and (needed == FILES or not control):
         audit_log(AuditEvent.TOKEN_AUTH_FAILURE, reason="insufficient_scope", principal=principal.principal,
                   method=request.method, path=request.url.path, ip=client_ip(request))
         return _refusal("insufficient_scope", f"This pass does not grant {needed}.", 403)
     method = request.method
+    if needed == FILES:
+        audit_log(AuditEvent.PEER_FILE, principal=principal.principal, provider=principal.provider,
+                  method=method, path=request.url.path, ip=client_ip(request))
+        return await peer_files.serve(request, profile, segments[1:])
     body: Optional[dict] = None
     if (method, template) in _MESSAGING_FIELDS:
         body, invalid = await _json_object(request)

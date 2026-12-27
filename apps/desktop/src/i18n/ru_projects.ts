@@ -90,5 +90,18 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   reorder: label => `Изменить порядок ${label}`,
   toggle: (label, open) => `${open ? 'Показать' : 'Скрыть'} сеансы ${label}`,
   showAllCount: count => `Показать все сессии (${count})`,
-  back: 'Все проекты'
+  back: 'Все проекты',
+  shareAgents: 'Поделиться с агентами…',
+  shareAgentsTitle: name => `Поделиться «${name}»`,
+  shareAgentsHint: 'Выберите, какие агенты на этой машине увидят этот проект.',
+  shareAgentsRequired: 'Оставьте хотя бы одного агента.',
+  shareAgentsSave: 'Сохранить',
+  sharedWith: agents => `Доступно агентам: ${agents}`,
+  deleteSharedTitle: name => `Удалить «${name}»?`,
+  deleteSharedBody:
+    'Этот проект доступен нескольким агентам. Отсоедините его только от этого агента или удалите для всех агентов.',
+  removeFromAgent: agent => `Отсоединить от ${agent}`,
+  deleteForAllAgents: 'Удалить для всех агентов',
+  createShareAgents: 'Поделиться с агентами',
+  createShareHint: 'Необязательно — отмеченные агенты тоже увидят этот проект.'
 }

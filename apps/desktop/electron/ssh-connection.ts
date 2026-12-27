@@ -466,6 +466,24 @@ function classifySshError(stderr) {
     return SSH_ERROR.INTERACTIVE_AUTH
   }
 
+  // An explicit OpenSSH credential rejection. Match the auth shape
+  // ("Permission denied (publickey)"), not a bare "Permission denied":
+  // connect(2) also fails with EACCES, and Windows Filtering Platform / a VPN
+  // kill-switch renders it as "connect to host <host> port <port>: Permission
+  // denied" — connectivity, not credentials (#171516). Checked before the
+  // connect branch so a genuine rejection later in ssh's output (multi-address
+  // / ProxyJump stderr can carry both) still wins.
+  if (/Permission denied\s*[(,]|Too many authentication failures/i.test(text)) {
+    return SSH_ERROR.AUTH_FAILED
+  }
+
+  // A connect(2) failure is never authentication, whatever errno renders as.
+  // "Permission denied" (EACCES) and "Operation not permitted" (EPERM) join
+  // the ordinary transport errors here (#171516).
+  if (/connect to host \S+ port \d+: (?:Permission denied|Operation not permitted)/i.test(text)) {
+    return SSH_ERROR.UNREACHABLE
+  }
+
   if (
     /Permission denied|Too many authentication failures|no matching host key|publickey|password|keyboard-interactive/i.test(
       text
@@ -708,6 +726,7 @@ class SshConnection {
   port: number
   keyPath: string
   controlPath: string
+  readonly connectionKey: string
   /** ssh client binary every spawn uses (resolveSshBinary; bare `ssh` by default). */
   sshBinary: string
   _spawnFn: any
@@ -748,14 +767,14 @@ class SshConnection {
     // persistent `ssh -N -L` child per tunnel. Empty controlPath routes the
     // pure builders onto their no-mux form.
     this._mux = opts.mux ?? process.platform !== 'win32'
-    this.controlPath = this._mux
-      ? controlSocketPath(this.user, this.host, this.port, opts.controlDir, {
-          keyPath: this.keyPath,
-          ownershipId: opts.ownershipId,
-          scope: opts.scope,
-          effectiveConfigFingerprint: opts.effectiveConfigFingerprint
-        })
-      : ''
+    // The control socket identity still distinguishes targets on non-mux transports.
+    this.connectionKey = controlSocketPath(this.user, this.host, this.port, opts.controlDir, {
+      keyPath: this.keyPath,
+      ownershipId: opts.ownershipId,
+      scope: opts.scope,
+      effectiveConfigFingerprint: opts.effectiveConfigFingerprint
+    })
+    this.controlPath = this._mux ? this.connectionKey : ''
     this._tunnels = new Map()
     this._controlMasters = opts.controlMasterHolders || sharedControlMasterHolders
     this._forwardedSpecs = new Set()

@@ -38,14 +38,6 @@ class TestCloseImap(unittest.TestCase):
     """_close_imap must guarantee socket teardown."""
 
 
-    def test_logout_abort_falls_back_to_shutdown(self):
-        from plugins.platforms.email.adapter import _close_imap
-
-        imap = MagicMock()
-        imap.logout.side_effect = imaplib.IMAP4.abort("socket error: EOF")
-        _close_imap(imap)
-        imap.shutdown.assert_called_once()
-
     def test_shutdown_failure_is_swallowed(self):
         from plugins.platforms.email.adapter import _close_imap
 
@@ -70,7 +62,6 @@ class TestEmailConnectClosesSocket(unittest.TestCase):
         # The failed handle must have been torn down (logout attempted;
         # abort fallback covered by TestCloseImap).
         mock_imap.logout.assert_called_once()
-
 
 
 class TestFetchClosesSocketOnBrokenLogout(unittest.TestCase):

@@ -1,0 +1,19 @@
+name: polarrank
+title: Polar Rank
+repo: https://github.com/PolarRank/agent
+sha: 5914311371a36fecbcd2e5c11464608490f51480
+subdir: plugins/polarrank
+version: "1.0.0"
+description: "Polar Rank through its official MCP server (Streamable HTTP at https://polarrank.ai/api/mcp, OAuth sign-in on first use, or an rp_live_ API key as a Bearer token): see which buyer questions ChatGPT, Gemini and Perplexity answer with a competitor and which pages they cite, compare visibility week over week, plan keywords, and have Polar Rank write, approve and publish articles to the user's site (WordPress, Shopify, Webflow, Framer, Next.js, GitHub). Bundles one workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — Tool arguments go to polarrank.ai. Generating articles consumes your monthly quota; approving, drafting outreach or publishing can change your account or live site. The hosted tool list can change independently of this pin."
+maintainer: Polar Rank
+tier: community
+category: tools
+docs_url: https://github.com/PolarRank/agent/tree/master/plugins/polarrank
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

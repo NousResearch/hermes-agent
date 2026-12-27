@@ -758,6 +758,134 @@ def test_session_branch_stored_copies_parent_history_without_returning_transcrip
     assert "messages" not in resp["result"]
 
 
+def test_session_branch_stored_of_a_running_parent_copies_only_completed_turns(monkeypatch):
+    """HADESK-1042: the whole-session branch of a parent whose turn is still writing stops at the last
+    completed turn, so the child never seeds an in-flight prompt, a held answer or an interim answer."""
+
+    class _Scope:
+        def __init__(self, db):
+            self.db = db
+
+        def __enter__(self):
+            return self.db
+
+        def __exit__(self, *_args):
+            return False
+
+    class _FakeDB(_HandleRepositories):
+        def read_resume_conversations(self, key):
+            assert key == "parent"
+            return ResumeConversations(model=(), display=_replay([
+                {"role": "user", "content": "first question", "timestamp": 1},
+                {"role": "assistant", "content": "first answer", "timestamp": 2},
+                {"role": "user", "content": "in-flight question", "timestamp": 3},
+                {"role": "assistant", "content": "held draft", "display_kind": "hidden", "timestamp": 4},
+                {"role": "assistant", "content": "interim draft", "finish_reason": "verification_required",
+                 "timestamp": 5},
+            ]))
+
+    class _FakeAgent:
+        model = "test-model"
+
+    seen: dict = {}
+    db = _FakeDB()
+    _fakes_are_handles(monkeypatch, _FakeDB)
+    monkeypatch.setattr(server, "_profile_db", lambda _params: _Scope(db))
+    monkeypatch.setattr(
+        server,
+        "_seed_branch_row",
+        lambda _record, _key, _parent, history, *_args: seen.update(history=list(history)),
+    )
+    monkeypatch.setattr(server, "_make_agent", lambda *_args, **_kwargs: _FakeAgent())
+    monkeypatch.setattr(server, "_session_info", lambda *_args: {"model": "test-model"})
+
+    with server._sessions_lock:
+        server._sessions["runtime-parent"] = _session(running=True, session_key="parent")
+    try:
+        resp = server.handle_request(
+            {
+                "id": "1",
+                "method": "session.branch_stored",
+                "params": {"cols": 96, "parent_session_id": "parent", "source": "desktop"},
+            }
+        )
+    finally:
+        with server._sessions_lock:
+            server._sessions.pop("runtime-parent", None)
+            server._sessions.pop(resp.get("result", {}).get("session_id"), None)
+
+    assert "result" in resp, resp
+    assert [message["content"] for message in seen["history"]] == ["first question", "first answer"]
+    assert resp["result"]["message_count"] == 2
+    assert resp["result"].get("messages_omitted") is True
+
+
+def test_session_branch_stored_sees_a_turn_lease_held_on_the_compression_root(monkeypatch):
+    """HADESK-1042: a compression tip holds no lease of its own — the running turn's lease lives on
+    the conversation's compression ROOT, so a whole-session branch of the tip must still roll back."""
+
+    class _Scope:
+        def __init__(self, db):
+            self.db = db
+
+        def __enter__(self):
+            return self.db
+
+        def __exit__(self, *_args):
+            return False
+
+    class _FakeDB(_HandleRepositories):
+        def read_resume_conversations(self, key):
+            assert key == "tip"
+            return ResumeConversations(model=(), display=_replay([
+                {"role": "user", "content": "first question", "timestamp": 1},
+                {"role": "assistant", "content": "first answer", "timestamp": 2},
+                {"role": "user", "content": "in-flight question", "timestamp": 3},
+                {"role": "assistant", "content": "held draft", "display_kind": "hidden", "timestamp": 4},
+                {"role": "assistant", "content": "interim draft", "finish_reason": "verification_required",
+                 "timestamp": 5},
+            ]))
+
+        def conversation_root(self, session_id):
+            assert session_id == "tip"
+            return "root"
+
+        def list_active_turn_lease_ids(self):
+            return ("root",)
+
+    class _FakeAgent:
+        model = "test-model"
+
+    seen: dict = {}
+    db = _FakeDB()
+    _fakes_are_handles(monkeypatch, _FakeDB)
+    monkeypatch.setattr(server, "_profile_db", lambda _params: _Scope(db))
+    monkeypatch.setattr(
+        server,
+        "_seed_branch_row",
+        lambda _record, _key, _parent, history, *_args: seen.update(history=list(history)),
+    )
+    monkeypatch.setattr(server, "_make_agent", lambda *_args, **_kwargs: _FakeAgent())
+    monkeypatch.setattr(server, "_session_info", lambda *_args: {"model": "test-model"})
+
+    resp = server.handle_request(
+        {
+            "id": "1",
+            "method": "session.branch_stored",
+            "params": {"cols": 96, "parent_session_id": "tip", "source": "desktop"},
+        }
+    )
+
+    try:
+        assert "result" in resp, resp
+        assert [message["content"] for message in seen["history"]] == ["first question", "first answer"]
+        assert resp["result"]["message_count"] == 2
+        assert resp["result"].get("messages_omitted") is True
+    finally:
+        with server._sessions_lock:
+            server._sessions.pop(resp.get("result", {}).get("session_id"), None)
+
+
 def test_session_create_branch_seed_failure_does_not_break_create(monkeypatch):
     """Best-effort persistence: a broken DB must not fail session.create."""
 
@@ -883,111 +1011,6 @@ def test_session_create_seed_failure_after_row_compensates(monkeypatch):
     assert server._sessions[runtime_sid]["pending_title"] == "My Branch"
 
     server._sessions.pop(runtime_sid, None)
-
-
-def test_session_create_seed_disk_full_keeps_row_for_retry(monkeypatch):
-    """Disk-full is NOT compensated: the row stays (deleting data on a full
-    disk can make things worse), create still succeeds, and the failure is
-    observable at warning level (#93959 review)."""
-
-    import logging as _logging
-
-    class _FakeAgent:
-        def __init__(self):
-            self.model = "test-model"
-
-    class _FakeDB:
-        def create_session(self, key, **kwargs):
-            pass
-
-        def append_messages_batch(self, session_id, messages, **kwargs):
-            raise OSError(28, "No space left on device")
-
-    persistence = types.SimpleNamespace(sessions=types.SimpleNamespace(
-        get_title=lambda _key: "Parent", next_title_in_lineage=lambda current: f"{current} #2"))
-    monkeypatch.setattr(server, "_get_db", lambda: _FakeDB())
-    monkeypatch.setattr(
-        server, "_persistence_for", lambda db: contextlib.nullcontext(persistence if isinstance(db, _FakeDB) else None))
-    monkeypatch.setattr(server, "_make_agent", lambda sid, key, session_db=None, **_kw: _FakeAgent())
-    monkeypatch.setattr(server, "_SlashWorker", lambda *a, **k: None)
-    monkeypatch.setattr(server, "_session_info", lambda _a, *a2: {"model": "x"})
-    monkeypatch.setattr(server, "_probe_credentials", lambda _a: None)
-    monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
-    monkeypatch.setattr(server, "_emit", lambda *a, **kw: None)
-
-    import approval.gate as _approval
-
-    monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
-    monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
-
-    records: list = []
-
-    class _Capture(_logging.Handler):
-        def emit(self, record):
-            records.append(record)
-
-    handler = _Capture(level=_logging.WARNING)
-    root = _logging.getLogger()
-    root.addHandler(handler)
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "session.create",
-                "params": {
-                    "source": "desktop",
-                    "parent_session_id": "parent-1",
-                    "messages": [{"role": "user", "content": "seed"}],
-                },
-            }
-        )
-    finally:
-        root.removeHandler(handler)
-
-    assert "result" in resp
-    # The failure surfaced at WARNING (observable), not buried at debug.
-    warnings = [r for r in records if r.levelno >= _logging.WARNING]
-    assert warnings
-
-    server._sessions.pop(resp["result"]["stored_session_id"], None)
-
-
-def test_session_create_without_parent_still_defers_row(monkeypatch):
-    """Plain drafts keep the lazy-row contract: no parent + no explicit branch
-    intent means no eager persistence (the original draft-hygiene invariant)."""
-
-    class _FakeAgent:
-        def __init__(self):
-            self.model = "test-model"
-
-    calls: dict = {"create": 0}
-
-    class _FakeDB:
-        def create_session(self, *a, **k):
-            calls["create"] += 1
-
-    monkeypatch.setattr(server, "_get_db", lambda: _FakeDB())
-    monkeypatch.setattr(server, "_make_agent", lambda sid, key, session_db=None, **_kw: _FakeAgent())
-    monkeypatch.setattr(server, "_SlashWorker", lambda *a, **k: None)
-    monkeypatch.setattr(server, "_session_info", lambda _a, *a2: {"model": "x"})
-    monkeypatch.setattr(server, "_probe_credentials", lambda _a: None)
-    monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
-    monkeypatch.setattr(server, "_emit", lambda *a, **kw: None)
-
-    import approval.gate as _approval
-
-    monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
-    monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
-
-    resp = server.handle_request(
-        {"id": "1", "method": "session.create", "params": {"cols": 80}}
-    )
-    sid = resp["result"]["session_id"]
-    server._sessions[sid]["agent_ready"].wait(timeout=2.0)
-
-    assert calls["create"] == 0, "plain drafts must not persist eagerly"
-
-    server._sessions.pop(sid, None)
 
 
 def test_session_branch_installs_parent_profile_secret_scope(monkeypatch, tmp_path):

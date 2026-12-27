@@ -6,11 +6,24 @@ for the device and a stored prompt can be checked against the current device by 
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 
-from tools.user_device.descriptor import agent_host_summary, agent_user_device, device_tool_names
+from tools.user_device.descriptor import (
+    DEVICE_TOOL_NAMES, agent_host_summary, agent_user_device, device_summary, device_tool_names)
+from hermes_cli.machine_facts import hardware_summary
+from tools.user_device.machines import agent_machines, machine_target
 
 USER_DEVICE_HEADER = "## User's computer"
+CONNECTED_MACHINES_HEADER = "## Connected machines"
+
+# What a section says ABOUT a machine, beside which machine it is: measured hardware and the user's note.
+_ABOUT = (
+    re.compile(r"^(- User's computer: [^,;]*).*?(?=; hostname )", re.MULTILINE),
+    re.compile(r"^(- Your machine: [^,]*).*$", re.MULTILINE),
+    re.compile(r"^(.* separate from your default machine \([^,)]*).*$", re.MULTILINE),
+    re.compile(r"^(- `[^`]*` \(.*?\): \S+ \(SSH\)).*(?:\n  User's note: .*)?$", re.MULTILINE),
+)
 
 
 def user_device_block(device: Mapping[str, Any]) -> str:
@@ -26,10 +39,11 @@ def user_device_block(device: Mapping[str, Any]) -> str:
     return "\n".join([
         USER_DEVICE_HEADER,
         "The user is chatting from the Hermes Desktop app on their own computer, which is connected and lets you "
-        f"act on it. You run on {agent_host_summary()}. Tools with a `device` parameter ({tools}) act on your "
+        f"act on it. Tools with a `device` parameter ({tools}) act on your "
         "machine by default; pass device=\"user\" to act on the user's computer:",
-        f"- OS: {device.get('os_version')} ({device.get('arch')}); hostname {device.get('hostname')}; "
+        f"- User's computer: {device_summary(device)}; hostname {device.get('hostname')}; "
         f"user {device.get('username')}; home {device.get('home')}",
+        f"- Your machine: {agent_host_summary()}",
         shell_line,
         f"- Starting directory: {device.get('cwd')}",
         "Use device=\"user\" when the user asks about or wants something done on their own computer, files or "
@@ -38,14 +52,70 @@ def user_device_block(device: Mapping[str, Any]) -> str:
     ])
 
 
+def _machine_lines(machine: Mapping[str, Any]) -> list[str]:
+    facts = machine.get("facts") or {}
+    details = [hardware_summary(facts), *(f"{name} {facts[key]}" for name, key in
+                                          (("hostname", "hostname"), ("user", "username"), ("home", "home")) if key in facts)]
+    known = "; ".join(detail for detail in details if detail)
+    line = f"- `{machine['id']}` ({machine.get('label') or machine['id']}): {machine_target(machine)} (SSH)"
+    note = machine.get("description")
+    return [f"{line}; {known}" if known else line, *([f"  User's note: {note}"] if note else [])]
+
+
+def connected_machines_block(machines: tuple[Mapping[str, Any], ...]) -> str:
+    tools = ", ".join(DEVICE_TOOL_NAMES)
+    lines = [
+        CONNECTED_MACHINES_HEADER,
+        f"You can also run tools with a `device` parameter ({tools}) on these saved SSH machines by passing "
+        "`device=\"<id>\"`. Each machine keeps its own files, shell state and working directory, separate from "
+        f"your default machine ({agent_host_summary()}):",
+    ]
+    for machine in machines:
+        lines.extend(_machine_lines(machine))
+    return "\n".join(lines)
+
+
 def agent_user_device_block(agent: Any) -> str:
-    """The block for *agent*'s device; ``""`` when it was built without one."""
+    """The prompt block(s) for *agent*'s user device and enabled SSH machines; ``""`` when neither exists."""
     device = agent_user_device(agent)
-    return user_device_block(device) if device else ""
+    machines = agent_machines(agent)
+    blocks = []
+    if device:
+        blocks.append(user_device_block(device))
+    if machines:
+        blocks.append(connected_machines_block(machines))
+    return "\n\n".join(blocks)
+
+
+def _prompt_section(prompt: str, header: str) -> str | None:
+    """Extract the last paragraph starting with *header* (at line start) up to the next blank line.
+    Searching from the end avoids matching a quoted heading inside workspace AGENTS.md before the
+    real generated block."""
+    idx = prompt.rfind(f"\n{header}\n")
+    if idx != -1:
+        start = idx + 1
+    elif prompt.startswith(f"{header}\n"):
+        start = 0
+    else:
+        return None
+    end = prompt.find("\n\n", start)
+    return prompt[start:] if end == -1 else prompt[start:end]
+
+
+def _identity(section: str | None) -> str | None:
+    for about in _ABOUT:
+        section = about.sub(r"\1", section) if section else section
+    return section
 
 
 def stored_prompt_matches_device(agent: Any, prompt: str) -> bool:
-    """A stored prompt is reusable only when it describes the device this agent was built for
-    (or none, for an agent without one): the user toggled the setting, or another computer attached."""
-    block = agent_user_device_block(agent)
-    return block in prompt if block else USER_DEVICE_HEADER not in prompt
+    """A stored prompt is reusable only when it describes the user device and enabled SSH machines
+    this agent was built for (or none, when absent). New hardware facts or an edited note are for new
+    chats: they never rebuild this one's cached prompt."""
+    device = agent_user_device(agent)
+    machines = agent_machines(agent)
+    u_block = user_device_block(device) if device else None
+    m_block = connected_machines_block(machines) if machines else None
+    user_ok = _identity(_prompt_section(prompt, USER_DEVICE_HEADER)) == _identity(u_block)
+    machines_ok = _identity(_prompt_section(prompt, CONNECTED_MACHINES_HEADER)) == _identity(m_block)
+    return user_ok and machines_ok

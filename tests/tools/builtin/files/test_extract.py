@@ -113,6 +113,31 @@ def test_docx_xlsx_extraction_xxe_refusal_and_phonetic_exclusion(tmp_path, monke
         extract_document_text(str(evil_wb))
 
 
+def _one_sheet_xlsx(path: Path, rows: list[str]) -> str:
+    workbook = f'<workbook xmlns="{_NS_S}" xmlns:r="{_R_NS}"><sheets><sheet name="S1" r:id="rId1"/></sheets></workbook>'
+    rels = f'<Relationships xmlns="{_RELS_NS}"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>'
+    sheet = f'<worksheet xmlns="{_NS_S}"><sheetData>{"".join(rows)}</sheetData></worksheet>'
+    _write_xlsx(path, workbook, rels, {"xl/worksheets/sheet1.xml": sheet})
+    return str(path)
+
+
+def test_long_and_wide_xlsx_sheets_are_read_whole_or_say_what_is_missing(tmp_path, monkeypatch):
+    pytest.importorskip("defusedxml")
+    # XFD is Excel's last column: a cell there in a normal-sized sheet, and rows past the 5,000th, are read.
+    rows = [f'<row r="{n}"><c r="A{n}"><v>{n}</v></c></row>' for n in range(1, 6001)]
+    text = extract_document_text(_one_sheet_xlsx(tmp_path / "long.xlsx", [*rows, '<row><c r="B6001"><v>last</v></c></row>']))
+    assert text.splitlines()[1:] == [*map(str, range(1, 6001)), "\tlast"]
+    text = extract_document_text(_one_sheet_xlsx(tmp_path / "wide.xlsx", ['<row><c r="A1"><v>1</v></c><c r="XFD1"><v>far</v></c></row>']))
+    assert text.splitlines()[1].split("\t")[16_383] == "far" and "missing" not in text
+
+    # A sheet whose padding would explode keeps its first columns and names the gap before the rows.
+    monkeypatch.setattr(read_extract, "_MAX_XLSX_GRID_CELLS", 1000)
+    text = extract_document_text(_one_sheet_xlsx(tmp_path / "sparse.xlsx", ['<row><c r="A1"><v>1</v></c><c r="XFD1"><v>far</v></c></row>'] * 10))
+    lines = text.splitlines()
+    assert "first 256 of this sheet's 16,384 columns" in lines[1] and "16,128 are missing" in lines[1]
+    assert lines[2:] == ["1"] * 10
+
+
 def test_notebook_extraction_outputs_truncation_and_recovery_path(tmp_path, monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))

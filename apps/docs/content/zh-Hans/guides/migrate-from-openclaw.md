@@ -80,7 +80,7 @@ Skill 冲突由 `--skill-conflict` 处理：`skip` 保留现有 Hermes skill，`
 | 详细模式 | `agents.defaults.verboseDefault` | `agent.verbose` | "off" / "on" / "full" |
 | 推理强度 | `agents.defaults.thinkingDefault` | `agent.reasoning_effort` | "always"/"high"/"xhigh" → "high"，"auto"/"medium"/"adaptive" → "medium"，"off"/"low"/"none"/"minimal" → "low" |
 | 压缩 | `agents.defaults.compaction.mode` | `compression.enabled` | "off" → false，其他 → true |
-| 压缩模型 | `agents.defaults.compaction.model` | `compression.summary_model` | 直接字符串复制 |
+| 压缩模型 | `agents.defaults.compaction.model` | `auxiliary.compression.model` | 直接字符串复制 |
 | 人工延迟 | `agents.defaults.humanDelay.mode` | `human_delay.mode` | "natural" / "custom" / "off" |
 | 人工延迟时间 | `agents.defaults.humanDelay.minMs` / `.maxMs` | `human_delay.min_ms` / `.max_ms` | 直接复制 |
 | 时区 | `agents.defaults.userTimezone` | `timezone` | 直接字符串复制 |
@@ -149,8 +149,8 @@ TTS 设置从 OpenClaw 配置的**两个**位置读取，优先级如下：
 | 浏览器 CDP URL | `browser.cdpUrl` | `config.yaml` → `browser.cdp_url` | |
 | 浏览器无头模式 | `browser.headless` | `config.yaml` → `browser.headless` | |
 | Brave 搜索密钥 | `tools.web.search.brave.apiKey` | `.env` → `BRAVE_API_KEY` | 需要 `--migrate-secrets` |
-| Gateway 认证 token | `gateway.auth.token` | `.env` → `HERMES_GATEWAY_TOKEN` | 需要 `--migrate-secrets` |
-| 工作目录 | `agents.defaults.workspace` | `.env` → `MESSAGING_CWD` | |
+| Gateway 认证 token | `gateway.auth.token` | `.env` → `HERMES_GATEWAY_TOKEN` | 需要 `--migrate-secrets`。仅作留存：Hermes 不读取该变量。完整的 gateway 配置段也会归档到 `archive/gateway-config.json` |
+| 工作目录 | `agents.defaults.workspace` | `config.yaml` → `terminal.cwd` | 如果工作区位于 OpenClaw 目录内则跳过。已有的 `terminal.cwd` 会保留，除非传入 `--overwrite` |
 
 ### 已归档（无对应 Hermes 等效项）
 

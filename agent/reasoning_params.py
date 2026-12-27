@@ -247,17 +247,15 @@ class ReasoningParamsMixin:
     _reapply_reasoning_echo_for_provider = _forward("agent.agent_runtime_helpers", "reapply_reasoning_echo_for_provider")
 
     @staticmethod
-    def _sanitize_tool_calls_for_strict_api(api_msg: dict, model: str | None = None, *, base_url: str | None = None,
-                                            provider: str | None = None) -> dict:
+    def _sanitize_tool_calls_for_strict_api(api_msg: dict, *, keep_signature: bool) -> dict:
         """Strip Codex Responses fields from tool_calls for strict Chat Completions APIs (Mistral, Fireworks
-        400/422 on unknown fields). ``extra_content`` (Gemini thought_signature) is kept only on Gemini routes
-        (model family, Gemini host or provider). Builds new dicts so the internal history keeps the Codex
-        fields for a later fallback."""
+        400/422 on unknown fields). ``extra_content`` (Gemini thought_signature) is kept only with
+        ``keep_signature`` (``_model_consumes_thought_signature``: Gemini routes). Builds new dicts so the
+        internal history keeps the Codex fields for a later fallback."""
         tool_calls = api_msg.get("tool_calls")
         if not isinstance(tool_calls, list):
             return api_msg
-        from agent.transports.chat_completions import _model_consumes_thought_signature, RESPONSES_TOOL_CALL_FIELDS
-        keep_signature = _model_consumes_thought_signature(model, base_url, provider)
+        from agent.transports.chat_completions import RESPONSES_TOOL_CALL_FIELDS
         strip = RESPONSES_TOOL_CALL_FIELDS if keep_signature else RESPONSES_TOOL_CALL_FIELDS | {"extra_content"}
         api_msg["tool_calls"] = [{k: v for k, v in tc.items() if k not in strip} if isinstance(tc, dict) else tc
                                  for tc in tool_calls]

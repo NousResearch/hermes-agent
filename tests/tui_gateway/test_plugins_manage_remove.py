@@ -136,8 +136,36 @@ def test_remove_drops_only_the_removed_plugins_tools_from_new_chats(tmp_path, mo
 
 
 @pytest.mark.parametrize("category_link", [False, True], ids=["directory", "symlink"])
-def test_remove_category_unloads_a_missing_child_only_with_its_own_category(tmp_path, monkeypatch, category_link):
-    _check_missing_child_removal(tmp_path, monkeypatch, category_link)
+@pytest.mark.parametrize("rescan", [False, True])
+def test_remove_category_unloads_a_missing_child_only_with_its_own_category(
+    tmp_path, monkeypatch, category_link, rescan,
+):
+    _check_missing_child_removal(tmp_path, monkeypatch, category_link, rescan=rescan)
+
+
+def test_remove_category_forgets_only_unowned_child_keys(tmp_path, monkeypatch):
+    from hermes_cli.config import load_config, save_config
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    home = tmp_path / "home"
+    _write_tool_plugin(tmp_path / ".hermes/plugins/group/keep-probe", "keep-probe", "kept_probe_tool")
+    _write_tool_plugin(home / "plugins/group/second-probe", "second-probe", "second_probe_tool")
+    kept = ["group/keep-probe", "group2/other"]
+    chat = _start_gateway(home, monkeypatch, [*kept, "group/missing", "group/second-probe"])
+    assert {"kept_probe_tool", "second_probe_tool"} <= chat()
+    config = load_config()
+    grant = {"allow_tool_override": True}
+    config["plugins"]["entries"] = {key: grant for key in [*kept, "group/grant-only"]}
+    save_config(config)
+
+    assert _remove("group")["result"]["ok"]
+
+    saved = load_config()["plugins"]
+    assert sorted(saved["enabled"]) == kept
+    assert saved["entries"] == {key: grant for key in kept}
+    assert "kept_probe_tool" in chat()
+    assert "second_probe_tool" not in chat()
 
 
 @pytest.mark.platforms("posix")
@@ -148,7 +176,7 @@ def test_remove_unloads_a_missing_child_through_a_double_root(tmp_path, monkeypa
     _check_missing_child_removal(tmp_path, monkeypatch, category_link=False)
 
 
-def _check_missing_child_removal(tmp_path, monkeypatch, category_link):
+def _check_missing_child_removal(tmp_path, monkeypatch, category_link, *, rescan=False):
     from hermes_cli.config import load_config
     from hermes_cli.plugins import discover_plugins
     from tools.registry import registry
@@ -169,6 +197,10 @@ def _check_missing_child_removal(tmp_path, monkeypatch, category_link):
     child.rename(tmp_path / "moved")
     assert _remove("keep-probe")["result"]["ok"]
     assert tools <= new_chat_tools()
+    if rescan:
+        discover_plugins(force=True)
+        assert "removed_probe_tool" not in new_chat_tools()
+        assert "second_probe_tool" in new_chat_tools()
     assert _remove("group")["result"]["ok"]
     assert not group.exists()
     assert all(registry.get_entry(name) is None for name in tools)

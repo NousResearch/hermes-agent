@@ -8,6 +8,7 @@ import type { ArtifactRecord as IndexedItem } from '@/app/artifacts/artifact-uti
 import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { ArtifactPreview } from '@/app/chat/right-rail/preview-artifact'
 import { formatItemTime, ItemThumb, itemTypeTag } from '@/app/library/library-collections'
+import { ShowItemInFolder } from '@/app/library/show-item-in-folder'
 import { Button } from '@/components/ui/button'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import type { CronJob } from '@/hermes'
@@ -90,19 +91,22 @@ function ArtifactRow({ artifact, onOpen }: { artifact: ArtifactRecord; onOpen: (
 
 function FileRow({ chat, item }: { chat: IndexedChat | undefined; item: IndexedItem }) {
   return (
-    <ItemRow
-      icon={
-        item.kind === 'image' ? (
-          <ItemThumb chat={chat} className="chat-items-thumb" item={item} />
-        ) : (
-          <PixelIcon name="file" />
-        )
-      }
-      meta={`${itemTypeTag(item).toUpperCase()} · ${formatItemTime(item.timestamp)}`}
-      onOpen={() => void openItemPreview(item)}
-      title={item.label}
-      trailing={<PixelIcon name="chevron-right" />}
-    />
+    <div className="flex items-center [&>.chat-items-row]:min-w-0 [&>.chat-items-row]:flex-1">
+      <ItemRow
+        icon={
+          item.kind === 'image' ? (
+            <ItemThumb chat={chat} className="chat-items-thumb" item={item} />
+          ) : (
+            <PixelIcon name="file" />
+          )
+        }
+        meta={`${itemTypeTag(item).toUpperCase()} · ${formatItemTime(item.timestamp)}`}
+        onOpen={() => void openItemPreview(item)}
+        title={item.label}
+        trailing={<PixelIcon name="chevron-right" />}
+      />
+      <ShowItemInFolder chat={chat} item={item} />
+    </div>
   )
 }
 

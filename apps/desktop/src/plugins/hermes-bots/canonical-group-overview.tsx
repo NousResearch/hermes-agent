@@ -182,13 +182,19 @@ export function resolveGroupOverviewStatus(
     return { dot: 'needs-you', text: `${canonicalMemberName(rejoin.member)} ${labels.peerRejoinBadge}` }
   }
 
+  const attention = peerStates.find(entry => entry.status === 'needs_attention')
+
+  if (attention) {
+    return { dot: 'needs-you', text: `${canonicalMemberName(attention.member)} ${labels.peerAttentionBadge}` }
+  }
+
   const missing = peerStates.find(entry => entry.status === 'missing')
 
   if (missing) {
     return { dot: 'needs-you', text: `${canonicalMemberName(missing.member)} ${labels.peerNotJoinedBadge}` }
   }
 
-  const offlinePeer = peerStates.find(entry => entry.status === 'unavailable')
+  const offlinePeer = peerStates.find(entry => entry.status === 'unavailable' || entry.status === 'offline')
 
   if (offlinePeer) {
     return { dot: 'offline', text: `${canonicalMemberName(offlinePeer.member)} ${labels.peerOfflineBadge}` }
@@ -219,11 +225,15 @@ function resolveMemberRowMeta(
     return { label: capitalize(labels.peerRejoinBadge), tone: 'attention' }
   }
 
+  if (peerStatus === 'needs_attention') {
+    return { label: capitalize(labels.peerAttentionBadge), tone: 'attention' }
+  }
+
   if (peerStatus === 'missing') {
     return { label: capitalize(labels.peerNotJoinedBadge), tone: 'attention' }
   }
 
-  if (peerStatus === 'unavailable' || status.kind === 'unavailable') {
+  if (peerStatus === 'unavailable' || peerStatus === 'offline' || status.kind === 'unavailable') {
     return { label: capitalize(labels.peerOfflineBadge), tone: 'offline' }
   }
 

@@ -81,6 +81,14 @@ def _steer_evidence(store, row, saved):
     return 'unknown' if shared else None
 
 
+def _lost_room_turn(row, saved):
+    """A room's turn that was running when this gateway died, settled at startup without a result
+    (``session_unattended_unknown``): it may have acted and never runs again."""
+    from gateway.session_unattended_unknown import is_room_member_turn
+    return ((row['status'], row['outcome']) == ('terminal', 'interrupted') and not saved
+            and row['generation'] is not None and is_room_member_turn(row))
+
+
 def run_projection(adapter, run_id):
     owned = run_admission(adapter, run_id)
     if owned is None:
@@ -116,6 +124,9 @@ def run_projection(adapter, run_id):
     evidence = _steer_evidence(authority_store(authority), row, saved)
     if evidence is not None:
         progress = {**progress, 'steer_evidence': evidence}
+    if _lost_room_turn(row, saved):
+        # Not a Stop: the room shows why its turn ended. Every room home reads ``interrupted`` as failed.
+        status, progress = 'interrupted', {**progress, 'error': 'member gateway restarted'}
     return {**progress, 'pending_controls': pending, 'run_id': run_id, 'status': status, 'session_id': row['target_session_id'],
             'admission_id': row['admission_id'], 'execution_generation': row['generation'],
             'output': result.get('final_response', ''), 'usage': saved.get('usage', {}) if saved else {}}

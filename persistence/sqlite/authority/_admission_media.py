@@ -8,6 +8,7 @@ import json
 import re
 from pathlib import Path
 
+from persistence.core.errors import PermanentStoreError
 from persistence.sqlite._state.keys import prefix_range
 from session_rules.media import hosted_document_references
 
@@ -19,6 +20,28 @@ __all__ = [
     "settled_media",
     "unheld_media",
 ]
+
+
+def _projected_media(encoded, count):
+    try:
+        groups = json.loads(encoded)
+    except (TypeError, ValueError) as exc:
+        raise PermanentStoreError("admission media projection is corrupt") from exc
+    if not isinstance(groups, list) or len(groups) != count:
+        raise PermanentStoreError("admission media projection is corrupt")
+    return groups
+
+
+def _references(group):
+    if group is None:
+        return []
+    if not isinstance(group, list):
+        raise PermanentStoreError("admission media list is corrupt")
+    for reference in group:
+        path = reference.get('path') if isinstance(reference, dict) else None
+        if not isinstance(path, str) or not path or '\0' in path:
+            raise PermanentStoreError("admission media reference is corrupt")
+    return group
 
 
 # The paths still held: each live admission's media and hosted documents, and every API turn's images.
@@ -35,13 +58,13 @@ def _held_media_paths(conn, media_root):
             OR json_type(payload_json, '$.api_turn_v1.media') IS NOT NULL""").fetchall()
     held = set()
     for status, request_id, encoded, prompt in rows:
-        attachments, native, api = json.loads(encoded)
+        attachments, native, api = _projected_media(encoded, 3)
         text = None if prompt is None else bytes(prompt).decode('utf-8', 'surrogatepass')
         # API images remain canonical history context after the turn completes.
-        references = list(api or ())
+        references = _references(api)
         if status != 'terminal':
-            references.extend(attachments or ())
-            references.extend(native or ())
+            references.extend(_references(attachments))
+            references.extend(_references(native))
             references.extend(hosted_document_references(request_id, {'text': text}, media_root))
         held.update(reference['path'] for reference in references)
     return held
@@ -102,8 +125,12 @@ def settled_media(holder):
             IS NOT NULL OR json_type(payload_json, '$.native_text_v1.media') IS NOT NULL)""").fetchall()
     media = []
     for (encoded,) in rows:
-        attachments, native = json.loads(encoded)
-        media.append((attachments or []) + (native or []))
+        try:
+            attachments, native = _projected_media(encoded, 2)
+            media.append(_references(attachments) + _references(native))
+        except PermanentStoreError:
+            # A bad retirement candidate can wait. A bad hold above must stop release.
+            continue
     return media
 
 

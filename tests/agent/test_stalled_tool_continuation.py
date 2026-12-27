@@ -210,6 +210,9 @@ class TestStalledToolContinuationStitching:
 
         assert result["final_response"] == "Recovered cleanly."
         assert "Stream stalled mid tool-call" not in result["final_response"]
+        for msg in result["messages"]:
+            assert "_length_continuation_fragment" not in msg
+            assert "_length_continuation_nudge" not in msg
 
     def test_stalled_tool_call_ceiling_exit_preserves_partial_text_and_warning(self, agent):
         _setup_agent(agent)

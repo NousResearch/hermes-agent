@@ -163,17 +163,19 @@ def _handoff_echo_action(agent: Any, final_response: Any) -> Literal["keep", "re
     return "retry"
 
 
-def _absorb_continuation_fragments(final_response: Any, parts: Any, messages: Any) -> tuple[Any, bool]:
-    """Stitch length-continuation fragments in front of the closing piece; True when there were
-    any. The continuation recovered, so the fragment rows stay in the transcript, unflagged."""
-    if not parts:
+def _absorb_continuation_fragments(final_response: Any, parts: Any, messages: Any, retries: int = 0) -> tuple[Any, bool]:
+    """Stitch length-continuation fragments in front of the closing piece and clear continuation
+    flags once the turn recovers (including warning-only stalls where ``parts`` is empty)."""
+    if not parts and not retries:
         return final_response, False
-    from agent.conversation_loop import _join_truncated_parts
-
     for frag in messages:
         if isinstance(frag, dict):
             frag.pop("_length_continuation_fragment", None)
             frag.pop("_length_continuation_nudge", None)
+    if not parts:
+        return final_response, True
+    from agent.conversation_loop import _join_truncated_parts
+
     return _join_truncated_parts([*parts, (final_response, False)]), True
 
 
@@ -341,7 +343,9 @@ def finish_text_response(
 
     codex_ack_continuations = 0
 
-    final_response, _joined = _absorb_continuation_fragments(final_response, truncated_response_parts, messages)
+    final_response, _joined = _absorb_continuation_fragments(
+        final_response, truncated_response_parts, messages, retries=length_continue_retries,
+    )
     if _joined:
         truncated_response_parts, length_continue_retries = [], 0
 

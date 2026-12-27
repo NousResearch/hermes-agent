@@ -16,8 +16,6 @@ from typing import Any, Optional
 
 logger = logging.getLogger("agent.conversation_compression")
 
-_ROUTE_KEYS = ("provider", "model", "base_url", "context_length")
-
 
 def _probe(agent: Any) -> None:
     from agent.conversation_compression import check_compression_model_feasibility
@@ -32,9 +30,9 @@ def _mark_checked(agent: Any, route: tuple) -> None:
 
 
 def compression_route_identity() -> tuple:
-    """The configured compression route a probe measures: the task's provider, model, URL and context
-    length, its ``fallback_chain``, the URL of a ``providers:`` / ``custom_providers:`` entry the task names,
-    and the context pin a provider entry sets for the compression model at the route's URL. A config this
+    """The configured compression routes a probe can measure, the task's own and each ``fallback_chain``
+    entry's: provider, model, URL and context length, the URL of a ``providers:`` / ``custom_providers:`` entry
+    the route names, and the context pin a provider entry sets for its model at that URL. A config this
     cannot read yields ``("unreadable",)``: the main request carries on and the probe reports the problem."""
     try:
         return _route_identity()
@@ -48,13 +46,13 @@ def _route_identity() -> tuple:
     cfg = _get_auxiliary_task_config("compression")
     chain = cfg.get("fallback_chain")
     # The probe measures the first of these that builds a client when the task's own provider cannot.
-    fallbacks = tuple(tuple(str(entry.get(k) or "") for k in _ROUTE_KEYS)
+    fallbacks = tuple(_configured_route(entry)
                       for entry in (chain if isinstance(chain, list) else ()) if isinstance(entry, dict))
     return _configured_route(cfg) + (fallbacks,)
 
 
 def _configured_route(cfg: dict[str, Any]) -> tuple:
-    route = tuple(str(cfg.get(k) or "") for k in _ROUTE_KEYS)
+    route = tuple(str(cfg.get(k) or "") for k in ("provider", "model", "base_url", "context_length"))
     provider = route[0].strip()
     from hermes_cli.config import get_custom_provider_context_length
     if route[2]:

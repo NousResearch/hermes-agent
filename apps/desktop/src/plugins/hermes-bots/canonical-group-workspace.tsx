@@ -2,7 +2,7 @@ import * as sdk from '@hermes/plugin-sdk'
 import { atom, Button, host, LruCache, randomUuid, useValue } from '@hermes/plugin-sdk'
 import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue } from './canonical-group-activity'
+import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue, withoutOfflineWaits } from './canonical-group-activity'
 import { CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
 import { type GroupMethods, offersGroupMethod, offersGroupSafetyMethod, useGroupMethods } from './canonical-group-capabilities'
 import { CanonicalPendingCard, holdCanonicalRoomLive, publishCanonicalRoomLive, useStickToBottom } from './canonical-group-details'
@@ -782,7 +782,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const composerLocked = !restored || busy || !!pending
   const driver = state?.driver_status
   const members = useSameValue(state?.room.members ?? NO_MEMBERS)
-  const { cycle, statuses, working } = useCanonicalRoomLive(events, driver, members, reply?.thread)
+  const live = useMemo(() => withoutOfflineWaits(driver), [driver])
+  const { cycle, statuses, working } = useCanonicalRoomLive(events, live, members, reply?.thread)
   const mentionMembers = members.map(member => ({ name: member.handle, handle: member.handle, display_name: member.display_name }))
   const memberById = new Map(members.map(member => [member.member_id, member]))
 
@@ -925,7 +926,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
         onPaste={event => attachTransfer(event, event.clipboardData)}
         onSubmit={send}
         sendLabel={pending ? labels.retry : labels.send}
-        status={<CanonicalGroupCycle cycle={cycle} driver={driver} labels={labels} members={members} statuses={statuses} />}>
+        status={<CanonicalGroupCycle cycle={cycle} driver={live} labels={labels} members={members} statuses={statuses} />}>
         <GroupMentionInput aria-label={labels.groupMessage} className={ROOM_COMPOSER_INPUT_CLASS} disabled={composerLocked} handleFor={member => member.handle}
           members={mentionMembers} onChange={setDraft} onSubmitDraft={send} placeholder={labels.composerPlaceholder} ref={composerInput} value={draft} />
       </RoomComposer>

@@ -710,20 +710,16 @@ def _do_scroll(backend, action, args, **delivery):
     return backend.scroll(direction=args.get("direction", "down"), amount=int(args.get("amount", 3)),
                           element=args.get("element"), **_scroll_xy(args), modifiers=args.get("modifiers"), **delivery)
 
-def _windows_before_frame(backend, args: dict[str, Any]) -> list[dict]:
-    """The window list a frame's title check rests on. Read first: a tab changed before the frame then stops the next
-    program, while a later read would vouch for a page the model never saw."""
+def _windows_before_frame(backend, target) -> Optional[list[dict]]:
+    """The window list a frame's title check rests on. Read first: a later read could vouch for a page the model never
+    saw. None when unreadable."""
     if not isinstance(getattr(backend, "notebook", None), Notebook):
-        return []
-    # health: allow PLC0415 -- a Notebook backend has loaded this module already; computer_use import stays light
-    from tools.computer_use.cua_backend_capture import _FULL_SCREEN_SENTINELS
-    if not args.get("window_id") and str(args.get("app") or "").strip().lower() in _FULL_SCREEN_SENTINELS:
-        return []  # that lane works where listing hangs, and gives no input target
+        return None
     try:
-        return observation.inventory(backend)
+        return observation.inventory(backend, target)
     except Exception as exc:  # health: allow BLE001 -- an exact capture must still work where listing does not
         logger.warning("window list before capture failed: %s", type(exc).__name__)
-        return []
+        return None
 
 
 def _do_capture(backend, action, args, fence=lambda: None, session_id=None, windows=None, **_):
@@ -736,8 +732,9 @@ def _do_capture(backend, action, args, fence=lambda: None, session_id=None, wind
         backend._clear_active_target()
     if (mode := str(args.get("mode", "som"))) not in {"som", "vision", "ax"}:
         return json.dumps({"error": f"bad mode {mode!r}; use som|vision|ax"})
-    if windows is None:
-        windows = _windows_before_frame(backend, args)
+    exact = {k: _positive_int(args.get(k)) for k in ("pid", "window_id")}
+    if windows is None and all(exact.values()):  # any other capture lists the windows itself
+        windows = _windows_before_frame(backend, exact)
         fence()
     # pid/window_id forwarded only when given so older backends keep their defaults.
     cap = backend.capture(mode=mode, app=app, **{k: args[k] for k in ("pid", "window_id") if args.get(k) is not None})
@@ -767,16 +764,33 @@ def _program_element(e: UIElement, width: int = 0, height: int = 0) -> dict[str,
 _NOTEBOOK_ROWS = 2000
 
 
+def _match_frame_title(backend, target, cap: CaptureResult, windows: list[dict]) -> Optional[dict]:
+    """Give the bound window's row the title its frame shows, since a page can load between the list and the frame.
+    Returns the row of a window the list lacks. Drivers may format the two titles differently, so the frame's
+    title counts only once a list carries it too."""
+    row, title = lookup(windows, target), (cap.window_title or "")[:160]
+    if row and title in ("", row["title"]):
+        return None
+    now = lookup(observation.inventory(backend, target, backend.list_all_windows()), target)
+    if row and now and now["title"] == title:
+        row["title"] = title
+    return None if row else now
+
+
 def _remember_capture(backend, cap: CaptureResult, windows: Optional[list[dict]] = None) -> None:
     """Keep the same redacted, bounded control descriptions and indices the model saw, never image bytes. ``windows``
-    was read before the frame; without it the next program has no title to compare and skips its stale check."""
+    was read before the frame, by default by the capture itself. The next sequence compares the window's title with it."""
     book = getattr(backend, "notebook", None)
     target = getattr(backend, "_last_target", None)
     if not isinstance(book, Notebook) or not target or not (cap.elements or cap.png_b64):
         return
     book.elements = [_program_element(e, cap.width, cap.height) for e in cap.elements[:_NOTEBOOK_ROWS]]
     book.target = dict(target)
-    if windows is not None:
+    listed = getattr(backend, "capture_listing", None)
+    if windows is None and isinstance(listed, list) and listed:
+        windows = observation.inventory(backend, target, listed)
+    if windows is not None:  # after an unreadable list, asking again could hang: leave nothing to compare
+        book.hidden = _match_frame_title(backend, target, cap, windows)
         book.windows = windows
 
 
@@ -860,7 +874,7 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
     fence()
     try:
         if windows is None:
-            windows = observation.inventory(backend)
+            windows = observation.inventory(backend, target)
             fence()
         # Only a fresh observation can switch windows. Explicit bind always stays exact.
         original, dialog = target, None
@@ -879,7 +893,7 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
             return _observation_failure(backend, report, "No matching window capture" + (
                 f": {MAC_EMPTY_CAPTURE_HINT}" if MAC_EMPTY_CAPTURE_HINT in str(response) else ""))
         if target != original:
-            windows = observation.inventory(backend)
+            windows = observation.inventory(backend, target)
             fence()
             if _observation_target(backend, windows, original, prior) != (target, dialog):
                 return _observation_failure(backend, report, "Dialog or parent changed during capture")
@@ -918,7 +932,7 @@ def _bind_window(backend, args, step, fence, session_id, state, output):
     if refusal := _preflight("focus_app", focus):
         return refusal
     fence()
-    windows = observation.inventory(backend)
+    windows = observation.inventory(backend, target)
     fresh = lookup(windows, target)
     fence()
     if not _still_bound(backend, old) or fresh != window:
@@ -1041,7 +1055,7 @@ def _wait_projection(backend, target, anchor, label, fence):
     backend.wait_for_label(**target, label=label)
     while True:
         fence()
-        windows = observation.inventory(backend)
+        windows = observation.inventory(backend, target)
         fence()
         current = lookup(windows, target)
         if backend._last_target != target or current != anchor:
@@ -1067,7 +1081,7 @@ def _live_ax(backend, target, anchor, fence):
     """Read only this window. No screenshot, renderer or model crosses into JS."""
     book = backend.notebook
     fence()
-    windows = observation.inventory(backend)
+    windows = observation.inventory(backend, target)
     fence()
     current = lookup(windows, target)
     if not anchor or current != anchor or backend._last_target != target:
@@ -1222,10 +1236,22 @@ def _step_receipt(payload):
     return {key: payload[key] for key in keys if key in payload}
 
 
-def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor=None):
+def _retitled(backend, target, anchor, hidden, first_only: bool) -> tuple[bool, Optional[dict]]:
+    """``(stop, current row)``: the window no longer carries its title from the capture. Equal titles do not prove the
+    page is the same. ``hidden`` is the row of a window the capture's list lacked."""
+    current = lookup(observation.inventory(backend, target), target)
+    if current is None and first_only:  # minimized since: still a valid background target, so read its title too
+        current = lookup(observation.inventory(backend, target, backend.list_all_windows()), target)
+    if current is None:  # no title to compare; a batch leaves a closed window to the driver
+        return bool(anchor) and not first_only, None
+    return current != (anchor or hidden), current
+
+
+def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor=None, first_only=False):
     """Run the batch's steps in order through the single-action dispatch; stop at the first step that does not
     land. ``fence`` runs before EVERY step, so a Bot Desktop takeover between inputs raises ``HumanHasControl``
-    (handled by the caller) and no later step is sent. Only the last step may take the batch's ``capture_after``."""
+    (handled by the caller) and no later step is sent. Only the last step may take the batch's ``capture_after``.
+    ``first_only`` compares the title before the first input alone: a batch may switch tabs or save on purpose."""
     # health: allow PLC0415 -- same lazy lease import as handle_computer_use (keeps computer_use import light)
     from bots.desktop.lease import HumanHasControl as _HumanHasControl
     steps, done = _batch_steps(args), []
@@ -1234,19 +1260,23 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
     def stopped_at(i: int, **fields: Any) -> str:
         return json.dumps({"ok": False, "action": "run_steps", "completed": i, "of": len(steps), "failed_step": i + 1,
                            "steps": done, **fields})
+    hidden = getattr(getattr(backend, "notebook", None), "hidden", None)  # the first input clears it
+    compare = bool(expected_target and (anchor or hidden))
     for i, step in enumerate(steps):
         last = i == len(steps) - 1
         fence()
         if expected_target is not None and expected_target != getattr(backend, "_last_target", None):
             return stopped_at(i, error="Target changed. Capture again before continuing.")
         try:
-            if anchor and step["action"] != "wait":
-                current = lookup(observation.inventory(backend), expected_target)
+            if compare and step["action"] != "wait":
+                compare = bool(anchor) and not first_only
+                stop, current = _retitled(backend, expected_target, anchor, hidden, first_only)
                 fence()
                 if expected_target != backend._last_target:
                     return stopped_at(i, error="Target changed. Capture again before continuing.")
-                if current != anchor:
-                    return stopped_at(i, error="Window changed; inspect the new capture before continuing.",
+                if stop:
+                    return stopped_at(i, error="Window title changed since the capture. No input was sent. Capture again."
+                                      if first_only else "Window changed; inspect the new capture before continuing.",
                                       **({"title_changed": True} if _title_only_change(anchor, current) else {}))
             blocked = getattr(backend, "sequence_blocked", None)
             if expected_target and step["action"] != "wait" and callable(blocked):
@@ -1274,6 +1304,13 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
             return json.dumps({**json.loads(res), **batch, "last_step": step["action"]})
         done.append(_step_receipt(payload))
     return json.dumps({"ok": True, "action": "run_steps", "completed": len(steps), "steps": done})
+
+def _do_batch(backend, action, args, fence=lambda: None, session_id=None):
+    book = getattr(backend, "notebook", None)
+    target = getattr(book, "target", None)
+    return _do_run_steps(backend, args, fence, session_id, expected_target=target, first_only=True,
+                         anchor=lookup(book.windows, target) if isinstance(book, Notebook) else None)
+
 
 def _summarize_click(action: str, args: dict[str, Any], fg: str) -> str:
     where = (f" element #{args['element']}" if args.get("element") is not None
@@ -1311,8 +1348,7 @@ _ACTIONS: dict[str, _ActionSpec] = {
         json.dumps({"error": "focus_app requires `app`"}) if not args.get("app")
         else backend.focus_app(args["app"], raise_window=bool(args.get("raise_window")))), destructive=True,
         summarize=lambda a, args, fg: f"focus {args.get('app', '')!r}" + (" (raise)" if args.get("raise_window") else "")),
-    "run_steps": _ActionSpec(lambda backend, action, args, fence=lambda: None, session_id=None: _do_run_steps(
-        backend, args, fence, session_id, expected_target=getattr(getattr(backend, "notebook", None), "target", None))),
+    "run_steps": _ActionSpec(_do_batch),
     "program": _ActionSpec(_do_program),
     "capture": _ActionSpec(_do_capture),
     "wait": _ActionSpec(lambda backend, action, args, **_: backend.wait(float(args.get("seconds", 1.0)))),
@@ -1649,7 +1685,8 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
     if not do_capture or not res.ok:
         return _text_response(res)
     bound = bound or _input_target(backend)  # a failed listing clears the live target too
-    windows = _windows_before_frame(backend, {})
+    exact = bound["pid"] is not None and bound["window_id"] is not None
+    windows = _windows_before_frame(backend, bound) if exact else None
     fence()
     try:
         # Recapture the exact window when known: on Linux several unrelated windows may share an app name, so

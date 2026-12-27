@@ -23,6 +23,7 @@ class Notebook:
     target: dict[str, int] | None = None
     elements: list[dict[str, Any]] = field(default_factory=list)
     windows: list[dict[str, Any]] = field(default_factory=list)
+    hidden: dict[str, Any] | None = None  # the bound window's row when ``windows`` lacks it (minimized, say)
     dialog: Dialog | None = None
     _runtime: program.Runtime | None = None
 
@@ -42,6 +43,7 @@ class Notebook:
         self.target = None
         self.elements = []
         self.windows = []
+        self.hidden = None
 
     def close(self) -> None:
         self.reset_worker()

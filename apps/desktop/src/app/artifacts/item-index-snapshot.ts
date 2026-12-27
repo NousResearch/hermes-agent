@@ -10,8 +10,9 @@
 import { artifactIdentity, type ArtifactKind, type ArtifactRecord } from './artifact-utils'
 
 /** v2: only what the agent made is indexed (#164214); a v1 snapshot holds read paths, so it is
- *  discarded once and rebuilt. */
-export const ITEM_INDEX_VERSION = 2
+ *  discarded once and rebuilt.
+ *  v3: an item records whether it is on the user's computer (`d`); a v2 snapshot never looked. */
+export const ITEM_INDEX_VERSION = 3
 
 /** Most chats one owner's snapshot keeps: the Library's 30-chat window plus chats the items panel
  *  indexed on demand or that streamed in this window. */

@@ -94,3 +94,24 @@ def test_bare_text_deltas_still_work_without_item_or_terminal_frames():
     events = [NS(type="response.output_text.delta", delta="Hello")]
     answer = _consume_codex_event_stream(iter(events), model="m")
     assert answer.output[0].content[0].text == "Hello"
+
+
+def test_done_reasoning_does_not_finish_a_partial_answer():
+    events = [
+        NS(type="response.created", response=NS(id="resp_1")),
+        NS(type="response.output_item.added", output_index=0,
+           item=NS(id="rs_1", type="reasoning", status="in_progress", summary=[])),
+        NS(type="response.output_item.done", output_index=0,
+           item=NS(id="rs_1", type="reasoning", status="completed", summary=[])),
+        NS(type="response.output_item.added", output_index=1,
+           item=NS(id="msg_1", type="message", role="assistant", phase="final_answer", status="in_progress", content=[])),
+        NS(type="response.output_text.delta", item_id="msg_1", output_index=1, delta="Hel"),
+    ]
+    with pytest.raises(RuntimeError, match="did not emit a terminal response"):
+        _consume_codex_event_stream(iter(events), model="m")
+
+    events.append(NS(type="response.output_item.done", output_index=1,
+                     item=NS(id="msg_1", type="message", role="assistant", phase="final_answer", status="completed",
+                             content=[NS(type="output_text", text="Hello")])))
+    message, finish = _normalize_codex_response(_consume_codex_event_stream(iter(events), model="m"))
+    assert (message.content, finish) == ("Hello", "stop")

@@ -1280,7 +1280,7 @@ def _build_gateway_agent_history(
                             replay_timestamp = embedded_timestamp
                 if not content:
                     continue
-            # Keep user timestamps for the stale-dangerous-confirmation stripper in agent/compaction/replay_cleanup.py.
+            # Keep user timestamps for the stale-dangerous-confirmation stripper in agent/compaction/assembly.py.
             entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
             if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
                 rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
@@ -1368,9 +1368,9 @@ def _last_transcript_timestamp(history: Optional[list[dict[str, Any]]]) -> Any:
     return None
 
 
-# Replay-history canonicalization lives in agent/compaction/replay_cleanup.py so every resume
+# Replay-history canonicalization lives in agent/compaction/assembly.py so every resume
 # surface and the send path share one implementation.
-from agent.compaction.replay_cleanup import canonicalize_replay_history
+from agent.compaction.assembly import canonicalize_replay_history
 
 
 _AUTO_CONTINUE_NOTE_PREFIX = "[System note: Your previous turn"
@@ -3730,9 +3730,7 @@ class GatewayRunner(
         ("compression", "codex_gpt55_autoraise"), ("compression", "codex_app_server_auto"),
         ("compression", "codex_responses_native"),
         ("compression", "codex_responses_compact_threshold"),
-        ("compression", "checkpoint_required"), ("compression", "micro_compact"),
-        ("compression", "micro_compact_every_n_turns"),
-        ("compression", "micro_compact_defrag_threshold_tokens"), ("compression", "target_ratio"),
+        ("compression", "checkpoint_required"), ("compression", "target_ratio"),
         ("compression", "tail_mode"), ("compression", "protect_last_n"),
         ("compression", "proactive_prune_tokens"),
         ("compression", "proactive_prune_min_result_chars"),

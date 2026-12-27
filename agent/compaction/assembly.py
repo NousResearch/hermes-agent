@@ -1,25 +1,36 @@
-"""Summary handoff, tool-pair sanitization, tail-cut, and in-flight task replay mixin for ``agent/compaction/``."""
+"""Compaction assembly: summary handoff, tail cut, in-flight task replay, and replay-history cleanup.
+
+One owner for how a compacted transcript is put back together and how a stored transcript is made safe to
+replay. Three sections:
+
+* Handoff assembly (``HandoffAndInflightMixin``): summary prefixes and provenance, tool-pair sanitization,
+  token-budget tail cut with its user/assistant anchors, and restating an unfinished user task after the
+  handoff.
+* Handoff drive: whether a reference-only handoff would drive the next model call (#80622).
+* Replay cleanup, shared by EVERY resume surface (messaging gateway, TUI/WebUI gateway): a turn that died
+  mid-tool-loop (restart command, stale timeout, interrupt before the result was written) persists a
+  dangling ``assistant(tool_calls)`` or interrupted ``assistant->tool`` tail; on resume the model re-issues
+  the unanswered call, an endless "thinking"/reboot loop. The pure helpers below strip those tails and
+  expire stale dangerous confirmations.
+
+Old module names (``agent.replay_cleanup`` and the handoff-drive names) forward here, and a process
+updated in place imports them while it still holds its pre-update modules. So module-level imports stay
+on names every supported release already has: the token-budget helpers (which pull in media, audio and
+model metadata) are imported inside the methods that price rows.
+"""
 
 from __future__ import annotations
 
 import logging
+import math
 import re
+import time
 from dataclasses import dataclass
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.compaction.stubs import elide
-from agent.compaction.context_compressor_budget import (
-    _append_text_to_content,
-    _authored_request_text,
-    _estimate_msg_budget_tokens,
-    _is_text_only_content,
-    _redact_compaction_text,
-    _request_text_as_typed,
-    _restated_request_text,
-    _tc_get,
-)
-from agent.compaction.context_compressor_tail import lean_trigger_limit, tail_cut_pricer, tail_cut_progress_floor
+from agent.compaction.attempt import lean_trigger_limit, tail_cut_pricer, tail_cut_progress_floor
 from agent.compaction.cut_plan import (
     align_boundary_backward as _cut_align_boundary_backward,
     align_boundary_forward as _cut_align_boundary_forward,
@@ -45,8 +56,15 @@ from session_rules.turns import (
     _content_text_for_contains,
     carry_summary_into_replay_sidecars,
     drop_stale_api_content,
+    drop_typed_ask,
+    is_compaction_summary_message,
 )
-from tools.results import strip_archive_list
+from agent.tool_dispatch_helpers import make_tool_result_message
+from hermes_cli.timefmt import coerce_epoch
+from session_rules.recovery import DANGLING_NOTICES
+from session_rules.tool_outcomes import is_interrupted_tool_result
+from session_rules.voice_transcripts import without_voice_transcript
+from tools.results import strip_archive_list, tool_may_have_side_effect
 
 logger = logging.getLogger(__name__)
 
@@ -252,6 +270,8 @@ class HandoffAndInflightMixin:
     @classmethod
     def _derive_auto_focus_topic(cls, messages: list[dict[str, Any]]) -> Optional[str]:
         """Infer a compact focus hint from the most recent real user turns."""
+        from agent.compaction.attempt import _redact_compaction_text
+
         candidates: list[str] = []
         for msg in reversed(messages):
             # display_kind notices are operational traffic, not user intent.
@@ -280,6 +300,7 @@ class HandoffAndInflightMixin:
         The summarizer must not invent the active-task anchor from a prompt example or a stale prior
         summary; this grounds it in the exact compacted turns."""
         # Reuse the runtime's real-user predicate so scaffolding rows can never anchor.
+        from agent.compaction.attempt import _authored_request_text, _redact_compaction_text
         from agent.conversation_compression import _is_real_user_message
         for msg in reversed(messages):
             if msg.get("role") != "user" or not _is_real_user_message(msg):
@@ -361,6 +382,8 @@ class HandoffAndInflightMixin:
     @staticmethod
     def _get_tool_call_id(tc) -> str:
         """Canonical call ID for logging only; matching must use _tool_call_id_variants."""
+        from agent.compaction.attempt import _tc_get
+
         return (_tc_get(tc, "call_id") or _tc_get(tc, "id") or "").strip()
 
     @staticmethod
@@ -579,6 +602,10 @@ class HandoffAndInflightMixin:
             # carrier itself, after the marker. Already actionable.
             return compressed
 
+        from agent.compaction.attempt import (
+            _append_text_to_content, _request_text_as_typed, _restated_request_text,
+        )
+
         # Keep any reply pointer: the restated task still needs its disambiguation.
         if not _restated_request_text(inflight.get("content")):
             return compressed
@@ -717,8 +744,8 @@ class HandoffAndInflightMixin:
             return False
 
     def _native_anthropic_budget(self):
-        """Tail prices on a preserved-thinking native Anthropic route, else None (``context_compressor_tail``)."""
-        from agent.compaction.context_compressor_tail import native_anthropic_tail_prices
+        """Tail prices on a preserved-thinking native Anthropic route, else None (``agent.compaction.attempt``)."""
+        from agent.compaction.attempt import native_anthropic_tail_prices
         return native_anthropic_tail_prices(self)
 
     def _find_tail_cut_by_tokens(
@@ -728,8 +755,10 @@ class HandoffAndInflightMixin:
         """Walk backward accumulating tokens until the budget; return the tail start index.
         Optional rows are bounded by a 1.5x soft ceiling. Required last-user/last-assistant (and
         multi-user) anchors and their atomic tool groups may exceed it; tool groups are never split.
-        ``allow_split_turn`` is disabled by rolling micro-compaction, which consumes complete
-        exchanges only; batch/manual compaction enables it so an oversized active turn can progress."""
+        ``allow_split_turn`` lets batch/manual compaction cut inside an oversized active turn so it can
+        progress; pass False to consume complete exchanges only."""
+        from agent.compaction.attempt import _estimate_msg_budget_tokens, _is_text_only_content
+
         use_lean_share = token_budget is None and getattr(self, "tail_mode", "lean") == "lean"
         if token_budget is None:
             token_budget = self.tail_token_budget
@@ -887,3 +916,244 @@ class HandoffAndInflightMixin:
         scan.tail_start = max(compress_end, summary_idx if keeps_calls else summary_idx + 1)
         return scan
 
+
+# ─── Handoff drive ───────────────────────────────────────────────────────────────────────────────────────
+
+
+def _handoff_carries_live_user_content(message: Any) -> bool:
+    """True when a summary-bearing row still carries a live user ask (pre-filter with ``is_compaction_summary_message``)."""
+    return isinstance(message, dict) and HandoffAndInflightMixin._strip_context_summary_handoff_message(message) is not None
+
+
+def reference_handoff_would_drive_next_model_call(messages: Optional[list[dict[str, Any]]]) -> bool:
+    """True when the next model call would be driven only by a handoff; trailing tool rows mean an in-flight exchange."""
+    if not messages:
+        return False
+
+    last_driving_handoff = -1
+    for index, message in enumerate(messages):
+        if not is_compaction_summary_message(message):
+            continue
+        merged_completed_assistant = (
+            isinstance(message, dict) and message.get("role") == "assistant"
+            and HandoffAndInflightMixin.classify_summary_content(message.get("content"), paraphrased=True) == "merged"
+            and message.get("finish_reason") == "stop" and not message.get("tool_calls")
+        )
+        # Embedded live ask or pending tool_calls -> not a sole-handoff driver.
+        if not (_handoff_carries_live_user_content(message) and not merged_completed_assistant):
+            last_driving_handoff = index
+    if last_driving_handoff < 0:
+        return False
+    for message in messages[last_driving_handoff + 1 :]:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if (
+            role == "tool" or (role == "assistant" and message.get("tool_calls"))
+            or HandoffAndInflightMixin._is_real_user_turn(message)
+            or (is_compaction_summary_message(message) and _handoff_carries_live_user_content(message))
+        ):
+            return False
+    return True
+
+
+# ─── Replay cleanup ──────────────────────────────────────────────────────────────────────────────────────
+
+# Orphan-recovery notices: (side-effecting, read-only) for an interrupted block vs a dangling tail.
+_INTERRUPTED_NOTICES = (
+    "[Orphan recovery: interrupted side-effecting tool may have executed; its effect is UNKNOWN. Inspect state before retrying.]",
+    "[Orphan recovery: interrupted read-only tool did not complete.]",
+)
+
+
+def _call_name(call: dict[str, Any]) -> str:
+    return str((call.get("function") or {}).get("name") or "")
+
+
+def _call_id(call: dict[str, Any]) -> str:
+    return str(call.get("id") or call.get("call_id") or "")
+
+
+def _any_side_effecting(calls: list[dict[str, Any]]) -> bool:
+    return any(tool_may_have_side_effect(_call_name(call)) for call in calls)
+
+
+def _orphan_recovery(name: str, notices: tuple) -> tuple:
+    """(effect_disposition, content) for an interrupted/dangling call named ``name``."""
+    if tool_may_have_side_effect(name):
+        return "unknown", notices[0]
+    return "none", notices[1]
+
+
+def strip_interrupted_tool_tails(agent_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip interrupted assistant→tool blocks anywhere in history (a queued user message may follow one).
+    Read-only blocks are dropped; blocks with a side-effecting call are KEPT with the interrupted results
+    rewritten as orphan-recovery notices, since the effect may have happened. A read-only block whose call
+    turn carries the compaction summary is kept the same way, so the handoff survives resume."""
+    if not agent_history:
+        return agent_history
+    cleaned: list[dict[str, Any]] = []
+    i, n = 0, len(agent_history)
+    while i < n:
+        msg = agent_history[i]
+        if msg.get("role") == "assistant" and "tool_calls" in msg:
+            j = i + 1
+            while j < n and agent_history[j].get("role") == "tool":
+                j += 1
+            tool_results = agent_history[i + 1:j]
+            if any(is_interrupted_tool_result(m.get("content", "")) for m in tool_results):
+                calls = msg.get("tool_calls") or []
+                # A compaction summary merged onto the call turn is the only copy of the handoff: dropping
+                # the block would drop it too, so keep the block and rewrite the interrupted results.
+                if _any_side_effecting(calls) or _turns._is_context_summary_message(msg):
+                    call_names = {_call_id(call): _call_name(call) for call in calls}
+                    cleaned.append(msg)
+                    for tool_result in tool_results:
+                        if is_interrupted_tool_result(tool_result.get("content", "")):
+                            name = call_names.get(str(tool_result.get("tool_call_id") or ""), "")
+                            disposition, content = _orphan_recovery(name, _INTERRUPTED_NOTICES)
+                            tool_result = {**tool_result, "effect_disposition": disposition, "content": content}
+                        cleaned.append(tool_result)
+                else:
+                    logger.debug("Stripping interrupted read-only assistant→tool replay block (indices %d–%d, tool_results=%d)",
+                                 i, j - 1, len(tool_results))
+                i = j
+                continue
+        if msg.get("role") == "tool" and is_interrupted_tool_result(msg.get("content", "")):
+            logger.debug("Stripping orphan interrupted tool result from replay history")
+        else:
+            cleaned.append(msg)
+        i += 1
+    return cleaned
+
+
+def strip_dangling_tool_call_tail(agent_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip a trailing ``assistant(tool_calls)`` with NO answers — a call that killed the gateway itself
+    (``docker restart``) left zero ``tool`` rows, invisible to ``strip_interrupted_tool_tails``. A partially
+    answered block still resumes. Read-only tails are dropped; side-effecting ones get UNKNOWN-effect results.
+    A read-only tail that carries the compaction summary gets did-not-complete results instead of being dropped.
+
+    On resume the model sees an unanswered tool call at the tail and naturally re-issues it — which restarts
+    the gateway again, producing the infinite reboot loop in #49201. ``strip_interrupted_tool_tails`` does
+    not catch this because there is no tool result to inspect for an interrupt marker.
+    """
+    if not agent_history:
+        return agent_history
+    last = agent_history[-1]
+    if not (isinstance(last, dict) and last.get("role") == "assistant" and last.get("tool_calls")):
+        return agent_history
+    tool_calls = last.get("tool_calls") or []
+    if _any_side_effecting(tool_calls) or _turns._is_context_summary_message(last):
+        recovered = list(agent_history)
+        for call in tool_calls:
+            name = _call_name(call) or "unknown"
+            disposition, content = _orphan_recovery(name, DANGLING_NOTICES)
+            notice = make_tool_result_message(name, content, _call_id(call), effect_disposition=disposition)
+            notice["_projected_orphan"] = True
+            recovered.append(notice)
+        logger.warning("Recovered dangling tool call(s) as orphan-recovery results instead of erasing them")
+        return recovered
+    logger.debug("Stripping dangling unanswered read-only assistant(tool_calls) tail (%d call(s))", len(tool_calls))
+    return agent_history[:-1]
+
+
+def sanitize_replay_history(agent_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Both strippers in canonical order (interrupted blocks, then dangling tail); same list object when nothing strips."""
+    if not agent_history:
+        return agent_history
+    return strip_dangling_tool_call_tail(strip_interrupted_tool_tails(agent_history))
+
+
+def canonicalize_replay_history(
+    agent_history: list[dict[str, Any]], *, now: Optional[float] = None
+) -> list[dict[str, Any]]:
+    """Apply every destructive replay transform in the shared, fixed order.
+
+    Resume surfaces and the send path must serialize the same history bytes, or a
+    resumed request diverges in the middle of the cached prefix.
+
+    The input is never modified. ``now`` is the expiry clock; the send path passes the
+    turn's admission time so every request in one turn sees the same bytes.
+    """
+    if not agent_history:
+        return agent_history
+    if now is None:
+        now = time.time()
+    cleaned = strip_interrupted_tool_tails(agent_history)
+    cleaned = strip_dangling_tool_call_tail(cleaned)
+    return strip_stale_dangerous_confirmations(cleaned, now=now)
+
+
+# --- Stale dangerous-confirmation text expiry ---
+
+# Short on purpose: a dangerous confirmation must not survive any restart or resume gap.
+# ────────────────────────────────────────────────────────────────────── Stale dangerous-confirmation text
+# expiry (#59607) ──────────────────────────────────────────────────────────────────────
+_DANGEROUS_CONFIRMATION_EXPIRY_SECONDS = 60.0
+
+# Phrases that unlock destructive host actions; case-insensitive substring match so trailing punctuation /
+# extra context still matches. Includes i18n variants from the original incident.
+_DANGEROUS_CONFIRMATION_PATTERNS: tuple = (
+    "confirm forced restart", "confirm forced reboot", "confirm shutdown", "confirm reboot", "confirm power off",
+    "yes, delete everything", "confirm wipe", "confirm factory reset",
+    "確認強制重開機", "確認強制重開", "確認重啟",
+)
+
+# Redacting in place (not deleting the message) preserves strict user/assistant alternation in the replay.
+_EXPIRED_CONFIRMATION_SENTINEL = (
+    "[A high-risk confirmation previously given here has EXPIRED and must "
+    "not be acted on. Ask the user to re-confirm explicitly before "
+    "performing any destructive action.]"
+)
+
+
+def is_dangerous_confirmation(content: Any) -> bool:
+    """True if user-message text contains a known dangerous confirmation phrase."""
+    if not isinstance(content, str):
+        return False
+    lowered = content.strip().lower()
+    return any(pattern in lowered for pattern in _DANGEROUS_CONFIRMATION_PATTERNS)
+
+
+def strip_stale_dangerous_confirmations(
+    agent_history: list[dict[str, Any]],
+    *,
+    now: float,
+    expiry_seconds: float = _DANGEROUS_CONFIRMATION_EXPIRY_SECONDS,
+) -> list[dict[str, Any]]:
+    """Redact IN PLACE dangerous-confirmation text older than ``expiry_seconds`` in user messages: a confirmation
+    surviving a restart reads as a fresh re-confirmation minutes later. Untimestamped messages (legacy
+    transcripts, test scaffolding) are left untouched.
+
+    See #59607.
+    On the next inbound message — possibly a casual "are you there?" from the user minutes later — the LLM
+    sees the stale confirmation and may interpret the new turn as a fresh re-confirmation, re-executing the
+    destructive action. This is the failure mode reported in #59607.
+    """
+    if not agent_history:
+        return agent_history
+    cleaned: list[dict[str, Any]] = []
+    for msg in agent_history:
+        ts = msg.get("timestamp") if isinstance(msg, dict) and msg.get("role") == "user" else None
+        if ts is None or not is_dangerous_confirmation(msg.get("content", "")):
+            cleaned.append(msg)
+            continue
+        # A present-but-untrustworthy stamp (corrupt, or issued in the future relative to
+        # the admission clock) is treated as expired: its age is unknowable, and keeping the
+        # text (plus its api_content sidecar) would replay a live confirmation.
+        ts_f = coerce_epoch(ts, field="message timestamp")
+        age = math.inf if ts_f is None else now - ts_f
+        if 0 <= age <= expiry_seconds:
+            cleaned.append(msg)
+            continue
+        logger.debug(
+            "Redacting stale dangerous-confirmation text in user message (age=%.1fs, expiry=%.1fs): %r",
+            age, expiry_seconds, (msg.get("content") or "")[:80],
+        )
+        redacted = dict(without_voice_transcript(msg))  # the spoken words may hold the confirmation too
+        redacted["content"] = _EXPIRED_CONFIRMATION_SENTINEL
+        # The api_content sidecar carries the exact bytes sent — the confirmation itself; replaying it would undo the redaction.
+        drop_stale_api_content(redacted)
+        drop_typed_ask(redacted)  # the stamp holds the same confirmation text
+        cleaned.append(redacted)
+    return cleaned

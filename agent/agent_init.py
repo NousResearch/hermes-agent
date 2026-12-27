@@ -1301,6 +1301,24 @@ def _codex_app_server_auto(cfg: dict[str, Any]) -> str:
     return app_server_auto
 
 
+_micro_compact_retired_warned = False
+
+
+def _warn_retired_micro_compact(cfg: dict[str, Any]) -> None:
+    """Warn once per process when a config still enables the removed micro-compaction mode.
+
+    The ``micro_compact*`` keys are ignored, never an error, so existing config.yaml files keep loading.
+    """
+    global _micro_compact_retired_warned
+    if _micro_compact_retired_warned or not is_truthy_value(cfg.get("micro_compact"), default=False):
+        return
+    _micro_compact_retired_warned = True
+    _ra().logger.warning(
+        "compression.micro_compact is deprecated and removed; background prepared compaction is "
+        "enabled by default. The setting is ignored and can be deleted from config.yaml."
+    )
+
+
 def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     """Parse the ``compression`` section. Defaults here MUST match DEFAULT_CONFIG."""
     cfg = _cfg_dict(_agent_cfg, "compression")
@@ -1328,6 +1346,7 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     # Opt-in idle compaction: compact up front when a session resumes after this many
     # seconds idle (0 = disabled). Consumed by build_turn_context().
     idle_compact_after_seconds = max(0, int(cfg.get("idle_compact_after_seconds", 0)))
+    _warn_retired_micro_compact(cfg)
     return CompressionSettings(
         threshold=threshold,
         autoraise_notice_enabled=autoraise_notice_enabled,
@@ -1359,16 +1378,6 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         threshold_tokens=threshold_tokens,
         checkpoint_required=checkpoint_required,
         in_place=in_place_compaction(cfg),  # always True; a legacy ``false`` warns once
-        # Opt-in: micro-compaction rewrites sent history per turn (breaks the cache prefix).
-        micro_compact=is_truthy_value(cfg.get("micro_compact"), default=False),
-        # Pass cadence in completed turns; each pass costs one prompt-cache break (>= 1).
-        micro_compact_every_n_turns=max(
-            1, _parse_config_int(cfg.get("micro_compact_every_n_turns", 1), 1)
-        ),
-        # Rolling-summary defrag threshold, in tokens.
-        micro_compact_defrag_tokens=max(
-            1, _parse_config_int(cfg.get("micro_compact_defrag_threshold_tokens", 2000), 2000)
-        ),
         codex_app_server_auto=_codex_app_server_auto(cfg),
         codex_responses_native=responses_native,
         codex_responses_compact_threshold=compact_threshold,
@@ -1791,22 +1800,6 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     agent.compression_enabled = cs.enabled
     agent.compression_in_place = cs.in_place
     _cc = agent.context_compressor
-    # Micro-compaction has no pre-compress checkpoint hook; suppress it while the gate is
-    # armed (mirrors native_compaction.py).
-    if cs.checkpoint_required and cs.micro_compact:
-        logger.warning(
-            "compression.checkpoint_required is enabled: post-turn "
-            "micro-compaction is disabled for this agent so every lossy "
-            "rewrite passes through the checkpoint-gated compressor."
-        )
-        cs.micro_compact = False
-    for _attr, _value in (
-        ("_micro_compact_enabled", cs.micro_compact),
-        ("_micro_compact_every_n_turns", cs.micro_compact_every_n_turns),
-        ("_micro_compact_defrag_threshold_tokens", cs.micro_compact_defrag_tokens),
-    ):
-        if hasattr(_cc, _attr):
-            setattr(_cc, _attr, _value)
     if cs.prepare_ahead and isinstance(_cc, ContextCompressor):
         from agent.compaction.prepared_compaction import PreparedCompaction
         _cc.prepared_compaction = PreparedCompaction()

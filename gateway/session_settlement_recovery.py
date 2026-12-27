@@ -530,4 +530,6 @@ async def run_claimed_admission(authority, ref, live, row, *, resume=None):
         except Exception:  # health: allow BLE001 -- preserve the caller's cancellation
             logger.exception('Delivery of admission %s failed after its drain was cancelled', row['admission_id'])
         raise
+    from gateway.platforms.webhook_ingress import close_resumed_webhook
+    await close_resumed_webhook(authority, ref, row)
     return advance

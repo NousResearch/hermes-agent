@@ -5,7 +5,10 @@ secret (REQUIRED; "INSECURE_NO_AUTH" skips validation, loopback only), prompt te
 deliver/deliver_extra, deliver_only (rendered prompt IS the message), cron_job (fire an existing cron
 job per event; the rendered prompt is transient per-run context; exclusive with deliver_only), mirror_to_session
 (opt-in: a delivered response is also written into the target chat's transcript so follow-ups there have
-context). Per-route rate limiting,
+context), resume_session
+(opt-in: an internal turn or an operator's follow-up that reaches a delivery's closed session, such as a
+delegation or process completion, a wake or a message from the app, runs in that session with its history
+and closes it again). Per-route rate limiting,
 idempotency cache, body-size caps checked before reading. Generic HMAC V2 binds a timestamp for
 replay protection; body-only V1 is rejected because its signature never expires."""
 
@@ -505,20 +508,28 @@ class WebhookAdapter(BasePlatformAdapter):
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": chat_id, "type": "webhook"}
 
-    def toolsets_for_source(self, source) -> Optional[list[str]]:
-        """Per-route ``toolsets`` override (config.yaml or a manual key in webhook_subscriptions.json —
-        deliberately NOT settable via `hermes webhook subscribe`, so an agent-created subscription
-        cannot self-grant tools). Keyed on ``user_id`` (exactly ``webhook:{route}`` as authenticated), not
-        ``chat_id``, whose caller-supplied delivery id and ``:``-bearing route names make any split ambiguous
-        (GHSA-2fmg-cjqm-hhrj)."""
+    def _route_for_source(self, source) -> Optional[dict]:
+        """The route config behind *source*, keyed on ``user_id`` (exactly ``webhook:{route}`` as
+        authenticated), not ``chat_id``, whose caller-supplied delivery id and ``:``-bearing route names make
+        any split ambiguous (GHSA-2fmg-cjqm-hhrj)."""
         user_id = str(getattr(source, "user_id", "") or "")
         if not user_id.startswith("webhook:"):
             return None
         route_config = self._routes.get(user_id[len("webhook:"):])
-        toolsets = route_config.get("toolsets") if isinstance(route_config, dict) else None
+        return route_config if isinstance(route_config, dict) else None
+
+    def toolsets_for_source(self, source) -> Optional[list[str]]:
+        """Per-route ``toolsets`` override (config.yaml or a manual key in webhook_subscriptions.json —
+        deliberately NOT settable via `hermes webhook subscribe`, so an agent-created subscription
+        cannot self-grant tools)."""
+        toolsets = (self._route_for_source(source) or {}).get("toolsets")
         if not isinstance(toolsets, list):
             return None
         return [str(t).strip() for t in toolsets if str(t).strip()]
+
+    def resumes_session(self, source) -> bool:
+        """Per-route ``resume_session`` opt-in: internal turns continue the delivery's closed session."""
+        return (self._route_for_source(source) or {}).get("resume_session") is True
 
     # --- HTTP handlers ---
 

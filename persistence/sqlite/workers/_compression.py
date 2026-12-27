@@ -408,7 +408,7 @@ def worker_publish(holder, conn, sid, payload):
     # The FIFO/retry key is immutable; only physical lineage follows rotation.
     conn.execute("UPDATE session_admissions SET lineage_json=json_insert(lineage_json,'$[#]',?) "
                  "WHERE json_extract(lineage_json,'$[#-1]')=? AND generation=? AND owner_epoch=? "
-                 "AND status IN ('started','unknown')",
+                 "AND status IN ('started','unknown') AND status!='terminal'",  # as the open-rows index states it
                  (child, sid, worker['generation'], worker['owner_epoch']))
     return {'value': None, 'worker_assignment': {'parent': sid, 'session_id': child},
             'annotations': row_annotations(payload['messages'])}

@@ -1343,9 +1343,6 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     from agent.compaction.conversation_compression_checkpoint import _refuse_checkpoint_required_on_codex_app_server
     _refuse_checkpoint_required_on_codex_app_server(checkpoint_required, getattr(agent, "api_mode", None))
     responses_native, compact_threshold = native_compaction_settings(cfg)
-    # Opt-in idle compaction: compact up front when a session resumes after this many
-    # seconds idle (0 = disabled). Consumed by build_turn_context().
-    idle_compact_after_seconds = max(0, int(cfg.get("idle_compact_after_seconds", 0)))
     _warn_retired_micro_compact(cfg)
     return CompressionSettings(
         threshold=threshold,
@@ -1381,8 +1378,9 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         codex_app_server_auto=_codex_app_server_auto(cfg),
         codex_responses_native=responses_native,
         codex_responses_compact_threshold=compact_threshold,
-        idle_compact_after_seconds=idle_compact_after_seconds,
+        idle_compact_after_seconds=max(0, int(cfg.get("idle_compact_after_seconds", 0))),  # 0 disables idle compaction
         prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=True),
+        post_tool_latency_first=cfg.get("post_tool_compaction") == "latency-first",
     )
 
 
@@ -1799,6 +1797,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
                                 **context_engine_persistence(_bind_session_state, persistence))
     agent.compression_enabled = cs.enabled
     agent.compression_in_place = cs.in_place
+    agent.post_tool_latency_first = cs.post_tool_latency_first
     _cc = agent.context_compressor
     if cs.prepare_ahead and isinstance(_cc, ContextCompressor):
         from agent.compaction.prepared_compaction import PreparedCompaction

@@ -1,0 +1,26 @@
+name: side-chat
+title: Side Chat
+repo: https://github.com/Bevisy/hermes-sidechat
+sha: 9be1508ed0ed46859cad915e1a7ad4e4a6a30a29
+version: "0.1.0"
+maintainer: Bevisy
+tier: community
+category: desktop
+requires_hermes: ">=1.1.1"
+description: >-
+  Discuss live progress in a separate panel and steer the running task with an agreed change.
+  Disclosure — sends bounded chat excerpts and questions to the configured Hermes model,
+  saves side messages, drafts and receipts in local plugin storage, and can automatically
+  steer the main session or start a requested new turn with its existing permissions.
+  No side tools, telemetry or direct network requests.
+docs_url: https://github.com/Bevisy/hermes-sidechat/blob/9be1508ed0ed46859cad915e1a7ad4e4a6a30a29/docs/INSTALLATION.md
+image: https://raw.githubusercontent.com/Bevisy/hermes-sidechat/9be1508ed0ed46859cad915e1a7ad4e4a6a30a29/assets/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/Bevisy/hermes-sidechat/9be1508ed0ed46859cad915e1a7ad4e4a6a30a29/assets/side-chat.png
+known_issues:
+  - Intent recognition and adoption depend on the model. An accepted steer may arrive too late to affect an action.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

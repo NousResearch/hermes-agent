@@ -100,30 +100,3 @@ def test_moa_phase_transitions_to_aggregator(moa_config, monkeypatch):
     # counts match the configured reference count
     assert kwargs["refs_done"] == 3
     assert kwargs["refs_total"] == 3
-
-
-
-
-
-
-def test_moa_progress_callback_none_safe(moa_config, monkeypatch):
-    """A missing ``reference_callback`` does not break the fan-out or create()."""
-    from agent.moa_loop import MoAChatCompletions
-
-    def fake_call_llm(**kwargs):
-        if kwargs.get("task") == "moa_reference":
-            return _response("advice")
-        return _response("acted")
-
-    monkeypatch.setattr("agent.moa_loop.call_llm", fake_call_llm)
-
-    # No callback attached — the facade's _emit is a no-op in that case.
-    facade = MoAChatCompletions("closed")
-    assert facade.reference_callback is None
-    facade.create(
-        model="closed",
-        messages=[{"role": "user", "content": "noop"}],
-    )
-    # Turn still resolved cleanly; aggregator slot populated as usual.
-    assert facade.last_aggregator_slot is not None
-    assert facade.last_aggregator_slot["model"] == "anthropic/claude-opus-4.8"

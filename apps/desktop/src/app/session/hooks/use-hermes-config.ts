@@ -24,7 +24,7 @@ import {
   setIntroPersonality
 } from '@/store/session'
 import { setShowToolActivityFromConfig } from '@/store/tool-activity'
-import { refreshVoiceLiveStatus } from '@/store/voice-live'
+import { refreshVoiceLiveStatuses } from '@/store/voice-live'
 import {
   applyAutoSpeakFromConfig,
   applyBargeInEnabledFromConfig,
@@ -178,7 +178,7 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         applyVoiceEndpointFromConfig(config)
         noteLiveGrantConfig(JSON.stringify(config.voice ?? {}))
         // Resolved server-side (mode + whether a key resolves); non-critical.
-        void refreshVoiceLiveStatus().catch(() => undefined)
+        void refreshVoiceLiveStatuses().catch(() => undefined)
       } catch {
         // Config is nice-to-have; chat still works without it.
       }

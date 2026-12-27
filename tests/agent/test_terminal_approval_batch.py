@@ -22,6 +22,42 @@ def _call(call_id, command):
         name="terminal", arguments=json.dumps({"command": command})))
 
 
+def test_mixed_batch_prepares_the_requested_backend(monkeypatch):
+    from agent.terminal_approval_batch import _TerminalSlot
+    from tools import terminal_tool
+
+    batch = SimpleNamespace(cancelled=threading.Event(), task_id="mixed", agent=SimpleNamespace(
+        _interrupt_requested=False, session_id="mixed"))
+    monkeypatch.setattr(terminal_tool, "_get_env_config", lambda: {"env_type": "ssh"})
+    requests = []
+    monkeypatch.setattr(terminal_tool, "_check_all_guards", lambda *key: requests.append(key))
+    for index, target in enumerate(("agent", "user")):
+        slot = _TerminalSlot(batch, None, index)
+        slot.release.set()
+        slot.prepare(SimpleNamespace(call_id=str(index), args={"command": "pwd", "device": target}))
+    assert requests == [("pwd", "ssh", False), ("pwd", "device", False)]
+
+
+def test_batch_card_says_a_disconnected_device_is_unavailable(monkeypatch):
+    """Consent is prepared before device_dispatch checks the route: the card must not show the
+    user's computer as reachable (or fall back to the agent's machine) when it is not connected."""
+    from agent.terminal_approval_batch import _TerminalSlot
+    from approval.boundary import boundary_facts
+    from tools import terminal_tool
+
+    batch = SimpleNamespace(cancelled=threading.Event(), task_id="gone", agent=SimpleNamespace(
+        _interrupt_requested=False, session_id="gone"))
+    monkeypatch.setattr(terminal_tool, "_get_env_config", lambda: {"env_type": "local"})
+    seen = []
+    monkeypatch.setattr(terminal_tool, "_check_all_guards", lambda cmd, env, host: seen.append(
+        (env, boundary_facts(env)["availability"])))
+    for index, target in enumerate(("agent", "user")):
+        slot = _TerminalSlot(batch, None, index)
+        slot.release.set()
+        slot.prepare(SimpleNamespace(call_id=str(index), args={"command": "pwd", "device": target}))
+    assert seen == [("local", "verified"), ("device", "unavailable")]
+
+
 def _agent():
     from tools.terminal_tool import TERMINAL_SCHEMA
     from tools.builtin.files.tool import READ_FILE_SCHEMA
@@ -54,7 +90,8 @@ def test_desktop_publishes_final_commands_before_wait_and_runs_in_order(tmp_path
     key = "desktop-terminal-batch"
     agent = _agent()
     published = queue.Queue()
-    approval.register_gateway_notify(key, published.put)
+    from approval.context import _approval_tool_name
+    approval.register_gateway_notify(key, lambda request: published.put((_approval_tool_name.get(), request)))
     from tui_gateway import server
     monkeypatch.setattr(server, "_sessions", {key: {
         "session_key": key, "source": "desktop", "agent": agent, "cwd": str(tmp_path),
@@ -119,8 +156,9 @@ def test_desktop_publishes_final_commands_before_wait_and_runs_in_order(tmp_path
         worker = threading.Thread(target=propagate_context_to_thread(run), daemon=True)
         worker.start()
         try:
-            first = published.get(timeout=10)
-            second = published.get(timeout=5)
+            first_tool, first = published.get(timeout=10)
+            second_tool, second = published.get(timeout=5)
+            assert first_tool == second_tool == "terminal"
             assert [first["command"], second["command"]] == list(commands.values())
             assert policy == list(commands)
             assert executed == []

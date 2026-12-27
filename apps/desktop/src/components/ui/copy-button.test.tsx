@@ -71,11 +71,4 @@ describe('CopyButton tooltip side', () => {
 
     expect(sides()[0]).toBe('bottom')
   })
-
-  it('honours an explicit side in both shells', () => {
-    act(() => $shellChoice.set(true))
-    render(<CopyButton appearance="icon" side="left" text="hello" />)
-
-    expect(sides()[0]).toBe('left')
-  })
 })

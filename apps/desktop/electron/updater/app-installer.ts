@@ -3,12 +3,12 @@
 // The OS App Installer owns the apply. The package was installed from an
 // .appinstaller, which registered the feed URI as the package's update source;
 // the OS checks it and swaps the package wholesale. The app's only jobs:
-//   check()  ask the OS whether an update is available (via the bundled
-//            payload python's winrt), surfacing UNKNOWN honestly;
+//   check()  ask the OS whether an update is available, surfacing UNKNOWN
+//            honestly;
 //   apply()  stage the descriptor, tear down, open it, and quit with
 //            a pending-relaunch marker so Hermes comes back by itself.
 //
-// Pure-injectable: the impure pieces (python runner, shell, quit, relaunch
+// Pure-injectable: the impure pieces (package check, shell, quit, relaunch
 // marker) are injected, so vitest covers the arm without a payload.
 
 import {
@@ -32,11 +32,8 @@ export interface StagedMsixHandoff {
 }
 
 export interface AppInstallerStrategyDeps {
-  /** Absolute path to the bundled payload python (tools/<entry>/python.exe). */
-  python: string
-  /** The checker's module name, run with the payload python. */
-  module: string
-  run: PayloadPythonRunner['run']
+  /** Whether the installed package has an update, and the feed Windows registered for it. */
+  checkPackage: () => Promise<AppInstallerCheck>
   /** Channel + variant from the baked install stamp. */
   channel: string
   /** Verification must bind descriptor, artifact digest, native identity and signer. */
@@ -147,8 +144,7 @@ export class AppInstallerStrategy {
     }
 
     if (!feedBaseUrl && !sourceUri) {
-      const { code, stdout } = await this.deps.run(this.deps.python, this.deps.module)
-      sourceUri = parseCheckOutput(code, stdout).sourceUri
+      sourceUri = (await this.deps.checkPackage()).sourceUri
 
       if (sourceUri) {
         channelPublicBase(sourceUri)
@@ -199,8 +195,7 @@ export class AppInstallerStrategy {
       }
     }
 
-    const { code, stdout } = await this.deps.run(this.deps.python, this.deps.module)
-    const check = parseCheckOutput(code, stdout)
+    const check = await this.deps.checkPackage()
 
     if (check.available === false) {
       this.prepared = null
@@ -414,7 +409,7 @@ export class AppInstallerStrategy {
   }
 }
 
-function newerWindowsVersion(target: string, current: string): boolean {
+export function newerWindowsVersion(target: string, current: string): boolean {
   const parse = (version: string): number[] => {
     if (!/^\d+\.\d+\.\d+\.\d+$/.test(version)) {
       throw new Error('Windows channel updates require native numeric versions')

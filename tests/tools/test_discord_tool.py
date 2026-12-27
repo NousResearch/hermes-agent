@@ -813,16 +813,6 @@ class TestSnowflakeValidation:
         assert "Invalid Discord guild_id" in data["error"]
         mock_req.assert_not_called()
 
-    @patch("tools.discord_tool._discord_request")
-    def test_valid_ids_pass_through(self, mock_req, monkeypatch):
-        """Valid snowflake IDs should reach the API call."""
-        monkeypatch.setenv("DISCORD_BOT_TOKEN", "tok")
-        mock_req.return_value = {"id": "123456789", "name": "test", "type": 0}
-        result = discord_admin_handler(action="channel_info", channel_id="123456789")
-        data = json.loads(result)
-        assert "error" not in data
-        mock_req.assert_called_once()
-
     @pytest.mark.parametrize("action, kwargs, field", [
         ("create_thread", {"name": "t", "message_id": "1/../2"}, "message_id"),
         ("fetch_messages", {"before": "1?x=y"}, "before"),

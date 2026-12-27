@@ -7,6 +7,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import replace
 
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
+from gateway.run_turn_setup_guard import TURN_MARKER_ATTRS
 from gateway.session_envelope import restore_native
 from gateway.session_identity import replace_source
 from gateway.session_producer_lifecycle import (
@@ -25,6 +26,8 @@ admission_author = ContextVar('admission_author', default=None)
 executing_admission = ContextVar('executing_admission', default=False)
 # The live session while the executing turn is one its viewer submitted (``is_viewer_input``), else None.
 viewer_turn: ContextVar = ContextVar('viewer_turn', default=None)
+# The live session of the executing admission, whoever submitted it (a viewer, a teammate bot, a relay).
+admitted_live: ContextVar = ContextVar('admitted_live', default=None)
 # Set by a busy-path caller that must be released once its input is durably queued.
 busy_acceptance = ContextVar('busy_acceptance', default=None)
 # Set beside it by a caller that must also know when the row is durably committed (a busy burst's
@@ -132,9 +135,6 @@ def _marker_adopters(authority):
     return adopters
 
 
-_MARKER_FIELDS = ('_gateway_active_turn_session_key', '_gateway_active_turn_token')
-
-
 async def _hand_over_turn_marker(authority, admission_id, event):
     """The executed turn's durable active-turn marker outlives the handler, as the in-process
     turn's does on main, and is released only once its reply is in the delivery ledger (or nothing
@@ -168,7 +168,7 @@ def _hand_back_delivery_choice(event, adopter):
 
 
 def _move_marker(source, target):
-    for name in _MARKER_FIELDS:
+    for name in TURN_MARKER_ATTRS:
         if hasattr(source, name):
             setattr(target, name, getattr(source, name))
             delattr(source, name)
@@ -387,6 +387,7 @@ async def _execute_claimed(authority, ref, row):
     # a relay or restart-recovered row has none, so nothing may be parked there for it (#137565).
     event._adapter_drains_after = native
     event._admission_raw = raw  # its own owner (or none) for its turn and its no-waiter reply
+    event._admission_id = row['admission_id']
     if event.internal and 'gateway_session_id' in event.metadata:
         # Main's ownership proof (802fd5782f3): the session the pre-claim check just validated, so the
         # turn's resolver never re-reads (and on a transient failure drops) an admitted completion.
@@ -409,6 +410,7 @@ async def _execute_claimed(authority, ref, row):
     author_token = admission_author.set(author if author is not None else row_turn_author(local_policy, row))
     from gateway.session_operator import is_viewer_input
     viewer_token = viewer_turn.set(live if is_viewer_input(row) else None)
+    live_token = admitted_live.set(live)
     # Capture human text before the handler adds turn context. A mixed claim has a separate
     # human-only projection, even if its first receipt belonged to a process completion.
     payload = row['payload']
@@ -437,6 +439,9 @@ async def _execute_claimed(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
+                # Trusted execution, but the caller's own prompt: its row paints as the caller's words.
+                from session_rules.display_kinds import PRESENTATION_KEY, USER_PRESENTATION
+                event.metadata = {**(event.metadata or {}), PRESENTATION_KEY: USER_PRESENTATION}
             with _adapter_turn(authority.runner._adapter_for_source(event.source), event), \
                     _wait_evidence(authority, ref, row, live.source, event):
                 response = await authority.runner._handle_message(event)
@@ -458,6 +463,8 @@ async def _execute_claimed(authority, ref, row):
             authority.pending_results[row['admission_id']] = {
                 'result': result, 'usage': captured.get('usage', {}),
                 **({'session_usage': captured['session_usage']} if 'session_usage' in captured else {})}
+            from hermes_cli.provider_auth_monitor import notify_failed_turn_result
+            notify_failed_turn_result(result)
             if not is_api and response:
                 adapter = authority.runner._adapter_for_source(event.source)
                 if adapter is not None:
@@ -485,6 +492,7 @@ async def _execute_claimed(authority, ref, row):
         api_execution.reset(api_token)
         admission_author.reset(author_token)
         viewer_turn.reset(viewer_token)
+        admitted_live.reset(live_token)
 
 
 def _wait_evidence(authority, ref, row, source, event):

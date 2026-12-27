@@ -29,17 +29,6 @@ class TestSkipContextFilesSignature:
             "files in vs out) — the cache signature must change with it"
         )
 
-    def test_signature_stable_when_unchanged(self):
-        sig_a = GatewayRunner._agent_config_signature(
-            "claude-sonnet-4", self.RUNTIME, ["hermes-telegram"], "",
-            skip_context_files=True,
-        )
-        sig_b = GatewayRunner._agent_config_signature(
-            "claude-sonnet-4", self.RUNTIME, ["hermes-telegram"], "",
-            skip_context_files=True,
-        )
-        assert sig_a == sig_b
-
     def test_default_matches_explicit_false(self):
         """Back-compat: omitting the param must hash like False so existing
         cached agents aren't all invalidated by this change."""

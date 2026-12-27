@@ -8,8 +8,6 @@ import {
   downloadGatewayMediaFile,
   filePathFromMediaPath,
   gatewayImageProxyDataUrl,
-  gatewayMediaDataUrl,
-  isInlineMediaSrc,
   mediaExternalUrl,
   mediaGatewayStreamUrl,
   resolveMediaDisplaySrc,
@@ -184,12 +182,6 @@ describe('resolveMediaDisplaySrc', () => {
     $connection.set(null)
   })
 
-  it('recognizes inline image URLs', () => {
-    expect(isInlineMediaSrc('https://example.com/a.png')).toBe(true)
-    expect(isInlineMediaSrc('data:image/png;base64,ZHVtbXk=')).toBe(true)
-    expect(isInlineMediaSrc('/Users/me/a.png')).toBe(false)
-  })
-
   it('leaves web, data, and relative markdown image sources unchanged', async () => {
     vi.stubGlobal('window', { hermesDesktop: { api } })
     $connection.set({ mode: 'remote', profile: 'remote-work' } as never)
@@ -224,7 +216,7 @@ describe('resolveMediaDisplaySrc', () => {
     await expect(resolveMediaDisplaySrc('file:///Users/me/project/a%20b.png')).resolves.toBe(
       'data:image/png;base64,bG9jYWw='
     )
-    expect(readFileDataUrl).toHaveBeenCalledWith('/Users/me/project/a b.png')
+    expect(readFileDataUrl).toHaveBeenCalledWith('/Users/me/project/a b.png', 'automatic')
   })
 
   it('reads Windows file URLs from the local desktop shell by their native path', async () => {
@@ -234,8 +226,8 @@ describe('resolveMediaDisplaySrc', () => {
     $connection.set({ mode: 'local' } as never)
 
     await resolveMediaDisplaySrc('file:///C:/Users/me/a%20b.png')
-    await resolveMediaDisplaySrc('file://nas/share/a.png')
-    expect(readFileDataUrl.mock.calls).toEqual([['C:\\Users\\me\\a b.png'], ['\\\\nas\\share\\a.png']])
+    await expect(resolveMediaDisplaySrc('file://nas/share/a.png')).resolves.toBe('')
+    expect(readFileDataUrl.mock.calls).toEqual([['C:\\Users\\me\\a b.png', 'automatic']])
   })
 
   it('reads an owner-pinned Windows file URL through the gateway by its native path', async () => {
@@ -340,36 +332,6 @@ describe('resolveMediaPlaybackSrc', () => {
     ).resolves.toBe(ownerResolved)
   })
 
-})
-
-describe('gatewayMediaDataUrl', () => {
-  const api = vi.fn(async ({ path }: { path: string }) => {
-    if (path.startsWith('/api/fs/read-data-url?')) {
-      return { dataUrl: 'data:image/png;base64,ZHVtbXk=' }
-    }
-
-    throw new Error(`unexpected path ${path}`)
-  })
-
-  beforeEach(() => {
-    api.mockClear()
-    vi.stubGlobal('window', { hermesDesktop: { api } })
-    $connection.set({ mode: 'remote' } as never)
-  })
-
-  afterEach(() => {
-    vi.unstubAllGlobals()
-    $connection.set(null)
-  })
-
-  it('reads gateway media through the desktop fs bridge instead of /api/media roots', async () => {
-    const url = await gatewayMediaDataUrl('/home/u/.hermes/skills/demo/images/a b.png')
-
-    expect(url).toBe('data:image/png;base64,ZHVtbXk=')
-    expect(api).toHaveBeenCalledWith({
-      path: '/api/fs/read-data-url?path=%2Fhome%2Fu%2F.hermes%2Fskills%2Fdemo%2Fimages%2Fa%20b.png'
-    })
-  })
 })
 
 describe('gatewayImageProxyDataUrl (#74564)', () => {

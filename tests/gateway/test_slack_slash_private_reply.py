@@ -457,57 +457,6 @@ class TestSlashOwnerScope:
         assert wire.out == [("public", "goal reply")]
 
     @pytest.mark.asyncio
-    async def test_a_turn_the_session_drain_runs_never_uses_an_earlier_slashs_lane(self, adapter, monkeypatch):
-        """Two members' /queue turns in one shared session run in the session authority's one drain
-        task, which the first command's admission created: the second turn's in-turn text (an
-        interim or progress message) never goes to the first invocation's private lane. Its own
-        lane or the channel (as on main) are both fine here."""
-        from gateway.config import GatewayConfig, Platform
-        from gateway.run import GatewayRunner
-        from gateway.session_authority import initialize_session_authority
-        from gateway.session_ingress import executing_admission
-        from persistence_assembly import close_stores_under
-        from tests.waiting import async_wait_until
-
-        monkeypatch.setenv("SLACK_ALLOWED_USERS", "U1,U2")
-        wire = _SlashWire(adapter, monkeypatch)
-        config = GatewayConfig()
-        config.group_sessions_per_user = adapter.config.extra["group_sessions_per_user"] = False
-        runner = GatewayRunner(config)
-        runner.adapters = {Platform.SLACK: adapter}
-        handle, gates = runner._handle_message, {"A": asyncio.Event(), "B": asyncio.Event()}
-
-        async def turn(event):  # only the turn the drain executes is stood in for
-            if not executing_admission.get():
-                return await handle(event)
-            await adapter.send("C1", f"working on {event.text}", metadata={"slack_team_id": "T1"})
-            await gates[event.text].wait()
-            return f"answer {event.text}"
-        runner._handle_message = turn
-        authority = await initialize_session_authority(runner, profile_id="default", instance_id="drain")
-        runner._wire_adapter_handlers(adapter)
-
-        def status(text):
-            return next((row.status for sid in authority.sessions for row in authority.persistence.admissions.list(
-                session_id=sid, pending_only=False) if row.payload.get("text") == text), None)
-        try:
-            await wire.slash("/queue A", user="U1")
-            await async_wait_until(lambda: status("A") == "started", what="A runs")
-            second = asyncio.create_task(wire.slash("/queue B", user="U2"))  # Slack runs each slash in its own task
-            await async_wait_until(lambda: status("B") == "queued", what="B waits behind A")
-            gates["A"].set()
-            await async_wait_until(lambda: status("B") == "started", what="the same drain runs B")
-            gates["B"].set()
-            await second
-            await wire.settle()
-        finally:
-            for gate in gates.values():
-                gate.set()
-            close_stores_under(authority.persistence.scope.profile_dir)
-        assert [lane for lane in wire.out if lane[-1] == "working on B"] in (
-            [("url", "queue B", "working on B")], [("public", "working on B")])
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("row", ["two-members", "same-user", "plain-message", "cancelled"])
     async def test_each_row_the_session_drain_runs_uses_its_own_lane(self, adapter, monkeypatch, row):
         """The session authority's one drain runs every queued row of a shared session: each queued
@@ -1011,7 +960,7 @@ class TestSlashRestartRecovery:
         marks = []
         gateway, _ = make_restart_runner(adapter)
         gateway.adapters = {Platform.SLACK: adapter}
-        gateway.session_store.mark_turn_active = lambda _sk: marks.append("active") or "tok"
+        gateway.session_store.mark_turn_active = lambda _sk, **_kw: marks.append("active") or "tok"
         gateway.session_store.mark_resume_pending = lambda _sk, _why: marks.append("shutdown")
         monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
         monkeypatch.setattr(ledger, "record_obligation", lambda **_kw: marks.append("ledger"))
@@ -1040,7 +989,7 @@ class TestSlashRestartRecovery:
 
         authority, wire, find, gates, _failing = await _shared_session_drain(adapter, monkeypatch)
         runner, stand_in, marks = authority.runner, authority.runner._handle_message, []
-        runner.session_store.mark_turn_active = lambda _sk: marks.append("active") or "tok"
+        runner.session_store.mark_turn_active = lambda _sk, **_kw: marks.append("active") or "tok"
         runner.session_store.mark_resume_pending = lambda _sk, _why: marks.append("shutdown")
         monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
         monkeypatch.setattr(ledger, "record_obligation", lambda **_kw: marks.append("ledger"))

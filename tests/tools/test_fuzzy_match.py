@@ -137,6 +137,62 @@ class TestWrappedProse:
         assert err is None and count == 2
         assert out == prefix + "Updated." + middle + "Updated." + suffix
 
+    @pytest.mark.parametrize("nl", ["\n", "\r\n", "\r"])
+    @pytest.mark.parametrize("shape", ["replace", "v4a"])
+    def test_a_blank_line_the_edit_does_not_show_is_never_deleted(self, tmp_path, monkeypatch, nl, shape):
+        """A blank line is structure, not wrapping. An edit that left one out (V4A models strip the
+        blank context line's lone space) matched across it, deleted it and reported success."""
+        import json
+
+        from tools.builtin.files.tool import patch_tool
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+        target = tmp_path / "conf.ini"
+        original = nl.join(["[db]", "host = a", "", "port = 1", "user = u", ""]).encode()
+        target.write_bytes(original)
+        args = ({"path": str(target), "old_string": "[db]\nhost = a\nport = 1", "new_string": "[db]\nhost = a\nport = 2"}
+                if shape == "replace" else
+                {"patch": f"*** Begin Patch\n*** Update File: {target}\n@@\n [db]\n host = a\n\n-port = 1\n+port = 2\n*** End Patch"})
+        json.loads(patch_tool(**args))
+        updated = original.replace(b"port = 1", b"port = 2")
+        assert target.read_bytes() == updated if nl != "\r" else target.read_bytes() in (original, updated)
+
+    @pytest.mark.parametrize("shape", ["replace", "v4a"])
+    def test_a_refused_blank_line_edit_is_not_reported_as_already_applied(self, tmp_path, monkeypatch, shape):
+        """The new line could go above or below the blank line, so the edit is refused. Another section already
+        holding the replacement made that a success, and a multi-hunk patch then wrote only its other hunks."""
+        import json
+
+        from tools.builtin.files.tool import patch_tool
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+        target = tmp_path / "conf.ini"
+        original = ("[a]\nthreads = 4\n\ntimeout = 30\n\n[b]\nthreads = 4\nretries = 2\ntimeout = 30\n\n"
+                    "[c]\nenabled = false\n")
+        target.write_text(original, encoding="utf-8")
+        args = ({"path": str(target), "old_string": "threads = 4\ntimeout = 30",
+                 "new_string": "threads = 4\nretries = 2\ntimeout = 30"} if shape == "replace" else
+                {"patch": f"*** Begin Patch\n*** Update File: {target}\n@@\n threads = 4\n+retries = 2\n timeout = 30\n"
+                          "@@\n [c]\n-enabled = false\n+enabled = true\n*** End Patch"})
+        result = json.loads(patch_tool(mode="patch" if shape == "v4a" else "replace", **args))
+        assert not result.get("success") and "blank lines" in result["error"]
+        assert target.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("replace_all", [False, True])
+def test_missing_blank_line_cannot_redirect_edit_to_another_section(replace_all):
+    original = "[worker1]\nthreads = 4\n\ntimeout = 30\n\n[worker2]\nthreads = 4\ntimeout = 30\n"
+    old = "[worker1]\nthreads = 4\ntimeout = 30"
+    out, count, _, error = fuzzy_find_and_replace(original, old, old.replace("30", "60"), replace_all=replace_all)
+    assert error is None and count == 1 and out == original.replace("30", "60", 1)
+
+
+@pytest.mark.parametrize("gap", ["\n\u00a0\n", "\r\n\u2003\r\n"])
+def test_collapsing_unicode_whitespace_cannot_remove_a_blank_line(gap):
+    original = f"Keep this{gap}paragraph."
+    out, count, _, error = fuzzy_find_and_replace(original, "Keep this paragraph.", "Updated.")
+    assert error and count == 0 and out == original
+
 
 class TestIndentDifference:
     def test_different_indentation(self):
@@ -697,16 +753,6 @@ class TestEscapeNormalizedNewString:
         assert 'sep = "\\tab"' in new
         assert "\t" not in new
 
-    def test_no_escape_sequences_passthrough(self):
-        """When new_string has no \\t or \\r, the helper is a no-op."""
-        content = "def foo():\n    return 1\n"
-        old_string = "def foo():\n    return 1\n"
-        new_string = "def foo():\n    return 2\n"
-        new, count, _, err = fuzzy_find_and_replace(content, old_string, new_string)
-        assert err is None
-        assert count == 1
-        assert "return 2" in new
-
     @pytest.mark.parametrize("original, old_string", [
         (b"# Notes\r\n\r\nKeep the original\r\n  sentence intact.\r\nEnd.\r\n",
          "Keep the original sentence intact."),  # whitespace_collapsed absorbs the CRLF
@@ -882,3 +928,41 @@ class TestBackslashDoublingDrift:
         result, count, _strategy, err = self.replace(content, old, new)
         assert count == 1 and err is None
         assert result == "print('hello there')\nrest = 1\n"
+
+
+ROWS = "a = 1{0}b = 2{0}def f():{0}    a = 1{0}    b = 2{0}end{0}"
+
+
+@pytest.mark.parametrize("tail", ["", "\n"])
+def test_crlf_block_binds_like_lf_block(tail):
+    """An indented block does not also match its unindented twin just because the file is CRLF."""
+    for nl in ("\n", "\r\n"):
+        for every in (False, True):
+            got = fuzzy_find_and_replace(ROWS.format(nl), "    a = 1\n    b = 2" + tail, "    a = 9\n    b = 2" + tail,
+                                         every, keep_line_endings=True)
+            assert got == (ROWS.format(nl).replace("    a = 1", "    a = 9"), 1, "exact", None)
+
+
+def test_lf_copy_does_not_hide_crlf_copy():
+    content = "x = 1\ny\nx = 1\r\nz\n"
+    got, count, _, err = fuzzy_find_and_replace(content, "x = 1\n", "x = 2\n", keep_line_endings=True)
+    assert (got, count) == (content, 0) and "Found 2 matches" in err
+    got = fuzzy_find_and_replace(content, "x = 1\n", "x = 2\n", True, keep_line_endings=True)
+    assert got[:2] == ("x = 2\ny\nx = 2\r\nz\n", 2)
+    # an explicit CRLF still names the CRLF copy alone
+    got = fuzzy_find_and_replace(content, "x = 1\r\n", "x = 2\r\n", keep_line_endings=True)
+    assert got[:2] == ("x = 1\ny\nx = 2\r\nz\n", 1)
+
+
+@pytest.mark.parametrize(("content", "old", "new", "expected"), [
+    ("folder=C:\\reports\r\n", "folder=C:\\reports\n", "folder=D:\\reports\n", "folder=D:\\reports\r\n"),
+    ("first  \r\nfolder=C:\\reports\r\n", "first\nfolder=C:\\reports", "first\nfolder=D:\\reports",
+     "first\r\nfolder=D:\\reports\r\n"),
+    ("if ready:\r\n    send()\r\n\r\nfinish()\r\n", "send()\n", "prepare()\nsend()\n",
+     "if ready:\r\n    prepare()\r\n    send()\r\n\r\nfinish()\r\n"),
+    ("total = 1  \r\nshow()\r\nsubtotal = 1\r\nshow()\r\n", "total = 1\nshow()", "total = 2\nshow()",
+     "total = 2\r\nshow()\r\nsubtotal = 1\r\nshow()\r\n"),
+])
+def test_crlf_promotion_respects_paths_and_whole_lines(content, old, new, expected):
+    out, count, _, error = fuzzy_find_and_replace(content, old, new, keep_line_endings=True)
+    assert (out, count, error) == (expected, 1, None)

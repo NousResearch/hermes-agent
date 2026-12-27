@@ -15,20 +15,7 @@ from datetime import datetime, timezone, UTC
 from typing import Any, Optional, Tuple
 
 from hermes_time import safe_strftime
-
-
-# Leading timestamp prefix, either the current human format
-# ``[Tue 2026-04-28 13:40:53 CEST]`` or the older ISO one
-# ``[2026-04-13T17:02:06+0200]`` / ``[...+02:00]`` (human tried first).
-_TIMESTAMP_PREFIX_RE = re.compile(
-    r"^\[(?:"
-    r"(?P<dow>[A-Z][a-z]{2}) "
-    r"(?P<date>\d{4}-\d{2}-\d{2}) "
-    r"(?P<time>\d{2}:\d{2}:\d{2})"
-    r"(?: (?P<tz>[A-Za-z0-9_+\-/:]+))?"
-    r"|(?P<iso>\d{4}-\d{2}-\d{2}T[^\]]+)"
-    r")\]\s*"
-)
+from session_rules.timestamps import TIMESTAMP_PREFIX_RE as _TIMESTAMP_PREFIX_RE
 
 
 def _localize(dt: datetime, tz) -> Optional[float]:

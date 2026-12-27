@@ -179,13 +179,14 @@ def _bind_whole_profile(
 
 
 @contextmanager
-def bind_profile_scope(home: str | Path, *, hydrate_secrets: bool = True) -> Iterator[Scope]:
+def bind_profile_scope(home: str | Path, *, hydrate_secrets: bool = True,
+                       defer_terminal: bool = False) -> Iterator[Scope]:
     """Run a body for local profile *home*: home, secrets and terminal policy bound together.
 
     The replacement for calling the legacy setters directly. A turn inside it is marked with
-    :func:`bind_turn`. Refuses inside a hosted scope."""
+    :func:`bind_turn`. ``defer_terminal`` is :func:`bind_state`'s. Refuses inside a hosted scope."""
     scope = scope_for_profile(home)
-    with _bind_whole_profile(scope, hydrate_secrets=hydrate_secrets):
+    with _bind_whole_profile(scope, hydrate_secrets=hydrate_secrets, defer_terminal=defer_terminal):
         yield scope
 
 

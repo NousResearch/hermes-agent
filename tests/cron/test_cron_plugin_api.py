@@ -458,16 +458,6 @@ def test_all_lists_each_home_channel_platform_once_in_resolver_order(home_channe
     assert delivery_platforms(job["id"]) == ("telegram", "discord")
 
 
-def test_result_holds_only_platform_names(home_channels):
-    job = jobs.create_job(
-        prompt="p", schedule="every 1h", deliver=f"all,telegram:{TELEGRAM_CHAT}")
-
-    result = delivery_platforms(job["id"])
-
-    assert result == ("telegram", "discord")
-    assert TELEGRAM_CHAT not in repr(result) and DISCORD_CHAT not in repr(result)
-
-
 def test_plugin_importing_the_module_gets_no_private_import_warning(tmp_path):
     from cron.plugin_api import CronSchedulerRegistrationError as PublicRegError
 

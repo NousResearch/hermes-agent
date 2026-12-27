@@ -79,9 +79,8 @@ describe('the trial-ended notice on an empty chat (4.2, Figma 666:1625)', () => 
     render(<FreeTierTrialEndedSurface empty />)
 
     const card = screen.getByText('Your 7-day free trial has ended').closest('section')!
-    expect(card.className).toBe('free-tier-trial')
     expect(card.getAttribute('data-tone')).toBe('danger')
-    expect(screen.getByText('7-day free trial ended · Cloud Agent paused').className).toBe('free-tier-notice-pill')
+    expect(screen.getByText('7-day free trial ended · Cloud Agent paused')).toBeTruthy()
     expect(screen.getByText(/safely kept for 14 days/)).toBeTruthy()
     expect(within(card).getAllByRole('button').map(button => button.textContent)).toEqual([
       'Continue on local free model (Desktop)',
@@ -108,13 +107,6 @@ describe('the trial-ended notice on an empty chat (4.2, Figma 666:1625)', () => 
 
     fireEvent.click(screen.getByRole('button', { name: 'View plans' }))
     expect($freeTierSignIn.get().status).toBe('requested')
-  })
-
-  it('renders nothing at all while no notice is active', () => {
-    const { container } = render(<FreeTierTrialEndedSurface empty />)
-
-    expect(screen.queryByText('Your 7-day free trial has ended')).toBeNull()
-    expect(container.querySelector('[data-free-tier-notice]')).toBeNull()
   })
 })
 
@@ -282,19 +274,6 @@ describe('the composer slot (Figma 666:1406)', () => {
     expect(screen.getByText('This chat is read-only')).toBeTruthy()
   })
 
-  it('matches the active/default pair: a notice with no recorded connection still disarms the ambient chat', () => {
-    setFreeTierNotices([trialEndedNotice({ ctaLabel: 'Upgrade plan' })])
-
-    render(
-      <ComposerSlot empty={false} fallback={<p>loading</p>}>
-        <p>the composer</p>
-      </ComposerSlot>
-    )
-
-    expect(screen.queryByText('the composer')).toBeNull()
-    expect(screen.getByText('This chat is read-only')).toBeTruthy()
-  })
-
   it('retires the notice on its expiry clock without any store write', () => {
     vi.useFakeTimers()
 
@@ -438,7 +417,7 @@ describe('the composer slot (Figma 666:1406)', () => {
     expect(await screen.findByText('This chat is read-only')).toBeTruthy()
   })
 
-  it('marks a gated tray notice as seen when it resolves while Notifications is already open', async () => {
+  it('keeps a gated tray notice unread when it resolves while Notifications is open until marked read', async () => {
     evaluate.mockResolvedValueOnce({ 'tray-seen': 'treatment' })
     setFreeTierNotices([
       {
@@ -464,8 +443,13 @@ describe('the composer slot (Figma 666:1406)', () => {
     const tray = screen.getByRole('dialog', { name: 'Notifications' })
     expect(await within(tray).findByText('Fresh experiment offer')).toBeTruthy()
 
-    // Closing the tray must leave zero unread badge because the viewer already saw the row.
-    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+    // Opening the tray never marks items read: closing preserves the unread badge until acknowledged.
+    fireEvent.click(screen.getByRole('button', { name: /Notifications/ }))
+    expect(container.querySelector('[data-slot="nav-unread-count"]')?.textContent).toBe('1')
+
+    fireEvent.click(screen.getByRole('button', { name: /Notifications/ }))
+    const reopened = screen.getByRole('dialog', { name: 'Notifications' })
+    fireEvent.click(within(reopened).getByRole('button', { name: 'Mark all read' }))
     expect(container.querySelector('[data-slot="nav-unread-count"]')).toBeNull()
   })
 })

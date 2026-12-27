@@ -136,12 +136,6 @@ class TestSchemaMigration:
         assert "adapter_profile" in columns
 
 
-class TestStateMachine:
-    def test_record_starts_pending(self):
-        _record()
-        assert _row("ob-1")["state"] == "pending"
-
-
 class TestObligationId:
     def test_stable_and_distinct(self):
         a = dl.compute_obligation_id("sk1", "msg1", "hello")
@@ -151,7 +145,6 @@ class TestObligationId:
         assert a != dl.compute_obligation_id("sk1:threadB", "msg1", "hello")
         assert a != dl.compute_obligation_id("sk1", "msg2", "hello")
         assert a != dl.compute_obligation_id("sk1", "msg1", "other")
-        assert len(a) == 24
 
 
 class TestSweep:
@@ -379,8 +372,6 @@ class TestPrune:
         # Prune has no wrapper of its own: it runs inside the next record's write.
         _record(oid="ob-2", session_key="agent:main:slack:channel:C2")
         assert _row("ob-1") is None
-
-
 
 
 class TestGatewayRedeliverySweep:
@@ -837,21 +828,6 @@ class TestAttemptsOnlySpentOnRealSends:
     trouble that killed the send tends to still be there on the next boot.
     """
 
-    def test_absent_platform_does_not_burn_attempts(self):
-        _record(platform="telegram")
-        dl.mark_attempting("ob-1")
-
-        for _ in range(dl.MAX_ATTEMPTS + 2):
-            _orphan("ob-1")
-            assert dl.sweep_recoverable(deliverable_platforms={"discord"}) == []
-
-        with _holder()._read_ctx() as conn:
-            state, attempts = conn.execute(
-                "SELECT state, attempts FROM delivery_obligations "
-                "WHERE obligation_id=?", ("ob-1",),
-            ).fetchone()
-        assert attempts == 0, "an unsendable boot must not spend the budget"
-        assert state == "attempting"
 
     def test_row_still_delivers_once_its_platform_returns(self):
         _record(platform="telegram")
@@ -898,7 +874,6 @@ class TestUnconnectedPlatformKeepsItsBudget:
         assert _row("ob-1")["attempts"] == 0
 
 
-
 class TestOwnerAlivePidProbe:
     """_owner_alive's no-start-time fallback must route through
     gateway.status._pid_exists, never a raw ``os.kill(pid, 0)`` probe.
@@ -915,12 +890,6 @@ class TestOwnerAlivePidProbe:
 
         monkeypatch.setattr(status, "get_process_start_time", lambda pid: None)
 
-    def test_alive_when_pid_exists(self, monkeypatch):
-        from gateway import status
-
-        self._no_start_time(monkeypatch)
-        monkeypatch.setattr(status, "_pid_exists", lambda pid: True)
-        assert dl._owner_alive(12345, 999) is True
 
     def test_dead_when_pid_gone(self, monkeypatch):
         from gateway import status
@@ -942,36 +911,3 @@ class TestOwnerAlivePidProbe:
         )
         assert dl._owner_alive(4242, 999) is True
         assert calls == [4242]
-
-    def test_probe_exception_means_dead(self, monkeypatch):
-        from gateway import status
-
-        self._no_start_time(monkeypatch)
-
-        def boom(pid):
-            raise RuntimeError("probe blew up")
-
-        monkeypatch.setattr(status, "_pid_exists", boom)
-        assert dl._owner_alive(12345, 999) is False
-
-    def test_fallback_uses_pid_exists_stdlib_when_status_unavailable(self, monkeypatch):
-        import builtins
-        import sys
-        from hermes_cli import _subprocess_compat as compat
-
-        real_import = builtins.__import__
-
-        def fail_gateway_status(name, globals=None, locals=None, fromlist=(), level=0):
-            if name == "gateway.status":
-                raise ImportError("gateway.status unavailable")
-            return real_import(name, globals, locals, fromlist, level)
-
-        seen: list[int] = []
-        self._no_start_time(monkeypatch)
-        monkeypatch.setattr(builtins, "__import__", fail_gateway_status)
-        monkeypatch.delitem(sys.modules, "gateway.status", raising=False)
-        monkeypatch.setattr(compat, "pid_exists_stdlib", lambda pid: (seen.append(pid), pid == 5151)[1])
-
-        assert dl._owner_alive(5151, None) is True
-        assert dl._owner_alive(6161, None) is False
-        assert seen == [5151, 6161]

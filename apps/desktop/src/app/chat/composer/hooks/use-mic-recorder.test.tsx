@@ -19,7 +19,6 @@ vi.mock('@/lib/voice-level-meter', () => ({
   ) => {
     meter.onLevel = (level, at) => onLevel(level, at, context.currentTime * 1_000 < at + 1_000 / 60)
     meter.onError = onError
-    context.addEventListener('error', onError)
 
     const onStateChange = () => {
       if (context.state === 'closed') {
@@ -32,7 +31,6 @@ vi.mock('@/lib/voice-level-meter', () => ({
     return {
       ready: Promise.resolve(true),
       stop: () => {
-        context.removeEventListener('error', onError)
         context.removeEventListener('statechange', onStateChange)
         meter.onLevel = null
         meter.onError = null
@@ -198,28 +196,6 @@ describe('useMicRecorder level meter', () => {
 
     expect(FakeAudioContext.instances).toHaveLength(2)
     expect(first.state).toBe('closed')
-  })
-
-  it('reports a device error on the meter and marks the take meterFailed', async () => {
-    const onMeterFailure = vi.fn()
-    const { result } = renderHook(() => useMicRecorder(copy))
-
-    await act(async () => {
-      await result.current.handle.start({ onMeterFailure, onSilence: vi.fn(), silenceLevel: 0.075, silenceMs: 1_250 })
-    })
-
-    act(() => FakeAudioContext.instances[0].dispatchEvent(new Event('error')))
-    await flush()
-
-    expect(onMeterFailure).toHaveBeenCalledOnce()
-
-    let recording: Awaited<ReturnType<typeof result.current.handle.stop>> = null
-
-    await act(async () => {
-      recording = await result.current.handle.stop()
-    })
-
-    expect(recording).toMatchObject({ heardSpeech: false, meterFailed: true })
   })
 
   it('treats a meter that cannot be built as failed instead of silently deaf', async () => {

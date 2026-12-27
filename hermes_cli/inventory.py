@@ -28,10 +28,12 @@ class ConfigContext:
     custom_providers: list = field(repr=False)
     excluded_providers: Optional[list] = None
     session_route: Optional[SessionUsageRoute] = field(default=None, repr=False)
+    serving_fallback: tuple[str, str] | None = None
 
     def allow_nous_plan(self) -> bool:
         route = self.session_route
-        return route is None or route.provider not in ("", "nous") or route.proven()
+        return (route is None or route.proven()
+                or not _row_follows_session_route("nous", route, self.current_provider, 1))
 
     def with_overrides(
         self, *, current_provider: Optional[str] = None, current_model: Optional[str] = None,
@@ -69,6 +71,14 @@ def load_picker_context(*, config: dict | None = None) -> ConfigContext:
     )
 
 
+def _picker_provider(provider, base_url, model, requested, config_provider):
+    if str(provider or "").strip().lower() != "custom":
+        return provider
+    from hermes_cli.runtime_provider import canonical_custom_identity
+    return canonical_custom_identity(
+        base_url=base_url or None, config_provider=config_provider, model=model or None, requested=requested) or provider
+
+
 def session_picker_context(agent, *, policy=None, fallback_model=None, session_requested=False) -> ConfigContext:
     """Build a picker under the caller's profile scope. Only a retained agent proves a live login.
 
@@ -81,11 +91,8 @@ def session_picker_context(agent, *, policy=None, fallback_model=None, session_r
     provider = live_provider or getattr(policy, "provider", None)
     base_url = live_url or getattr(policy, "base_url", None)
     model = getattr(agent, "model", None) or getattr(policy, "model", None) or fallback_model
-    if str(provider or "").strip().lower() == "custom":
-        from hermes_cli.runtime_provider import canonical_custom_identity
-        provider = canonical_custom_identity(
-            base_url=base_url or None, config_provider=ctx.current_provider, model=model or None,
-            requested=getattr(agent, "requested_provider", None)) or provider
+    configured = ctx.current_provider
+    provider = _picker_provider(provider, base_url, model, getattr(agent, "requested_provider", None), configured)
     ctx = ctx.with_overrides(current_provider=provider, current_model=model, current_base_url=base_url)
     if agent is None and not session_requested:
         return ctx
@@ -93,6 +100,16 @@ def session_picker_context(agent, *, policy=None, fallback_model=None, session_r
     route = SessionUsageRoute.capture(
         provider if live_provider else "", live_url, getattr(agent, "api_key", None),
         default_query=client_kwargs.get("default_query") if isinstance(client_kwargs, dict) else True)
+    # A turn-scoped provider fallback served the last request, but the picker should
+    # still check the user's selection. Keep usage bound to the live route above.
+    if live_provider and getattr(agent, "_provider_fallback_active", False) is True:
+        primary = getattr(agent, "_primary_runtime", None)
+        if isinstance(primary, dict) and primary.get("model") and primary.get("provider"):
+            url = primary.get("base_url") or ""
+            picked = _picker_provider(primary["provider"], url, primary["model"],
+                                      primary.get("requested_provider"), configured)
+            return replace(ctx, current_model=primary["model"], current_provider=picked, current_base_url=url,
+                           session_route=route, serving_fallback=(ctx.current_model, ctx.current_provider))
     return replace(ctx, session_route=route)
 
 
@@ -267,7 +284,9 @@ def build_model_options_payload(
     providers only; it builds no catalog."""
     if picker_usage:
         from hermes_cli.model_picker_usage import on_demand_usage_payload
-        return on_demand_usage_payload(exclude=ctx.session_route.provider) if ctx.session_route else on_demand_usage_payload()
+        route = ctx.session_route
+        return on_demand_usage_payload(
+            skip=lambda slug: route is not None and _row_follows_session_route(slug, route, ctx.current_provider, 1))
     refresh = bool(refresh)
     payload = build_models_payload(
         ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
@@ -278,6 +297,9 @@ def build_model_options_payload(
     )
     _apply_limits(payload["providers"])
     _apply_usage(payload["providers"], context=ctx)
+    if ctx.serving_fallback:
+        model, provider = ctx.serving_fallback
+        payload["serving_fallback"] = {"model": model, "provider": provider}
     if not refresh:
         warm_rows = payload["providers"]
         if not ctx.allow_nous_plan():
@@ -342,6 +364,19 @@ def _session_usage(row: dict, route: SessionUsageRoute, requests: list[dict]) ->
         row["usage"] = {"windows": [], "last_known": known}
     elif snapshot and not snapshot_is_stale(snapshot):
         row["usage"] = {"windows": wire_usage_windows(snapshot)}
+    else:
+        row["usage_pending"] = True
+
+
+def _row_follows_session_route(slug: str, route: SessionUsageRoute, current_provider: str, pool_size: int) -> bool:
+    """Whether the chat's own route decides this row's usage, instead of the signed-in logins.
+
+    A pool reads each account under its own credential, so only a route that could be proven and
+    failed (a mirror, a revoked key) hides it. A cold chat has no live route: its own provider's
+    single login stays unclaimed, every other row is unaffected. Plugin routes are never provable."""
+    if not route.provider:
+        return pool_size < 2 and slug == str(current_provider or "").strip().lower()
+    return route.provider == slug and route.provable() and (pool_size < 2 or not route.proven())
 
 
 def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -> None:
@@ -393,7 +428,8 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
         if not slug or row.get("is_user_defined"):
             continue
         route = context.session_route if context else None
-        if route and route.provider in ("", slug) and (not route.proven() or pooled_sizes.get(slug, 0) < 2):
+        if context and route and _row_follows_session_route(
+                slug, route, context.current_provider, pooled_sizes.get(slug, 0)):
             _session_usage(row, route, entry_requests)
             continue
         if row.get("authenticated") is False:
@@ -429,6 +465,8 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
                     refresh_failed=account_usage_refresh_failed(slug))
                 if usage is not None:
                     row["usage"] = usage
+                else:
+                    row["usage_pending"] = True
                 continue
             # After a failed or throttled refresh the last good reading travels apart from the
             # live windows, dated and with its retry time, never as a live gauge.
@@ -437,7 +475,9 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
                 row["usage"] = {"windows": [], "last_known": last_known}
                 continue
             windows = _wire_windows(snapshot)
-            if windows and not snapshot_is_stale(snapshot):
+            if snapshot is None or snapshot_is_stale(snapshot):
+                row["usage_pending"] = True
+            elif windows:
                 row["usage"] = {"windows": windows}
             continue
         # Only the per-entry workers know which account they read. A second provider-wide
@@ -582,7 +622,7 @@ def _pool_entry_route_base_url(slug: str, entry) -> Optional[str]:
 
 
 def build_aux_picker_rows(
-    *, current_provider: str = "", current_model: str = "", current_base_url: str = "",
+    *, current_provider: str = "", current_model: str = "", current_base_url: str | None = "",
     max_models: int | None = None,
 ) -> list[dict]:
     """Provider rows for any auxiliary-task picker (vision, compression, …). Honours
@@ -596,10 +636,15 @@ def build_aux_picker_rows(
     with an exhausted credential pool were hidden). Both were per-site kwarg patches, so the next aux picker
     would have reintroduced the same gap. Routing through one function makes the correct behaviour the
     default that a new caller cannot forget:
+
+    An empty ``current_base_url`` keeps ``model.base_url``. None says ``current_provider`` is not the main
+    route and its URL is unknown, so the main provider's endpoint is not called with that provider's key.
     """
     ctx = load_picker_context().with_overrides(
         current_provider=current_provider, current_model=current_model, current_base_url=current_base_url,
     )
+    if current_base_url is None:
+        ctx = replace(ctx, current_base_url="")
     rows = build_models_payload(
         ctx, for_picker=True, probe_custom_providers=False, probe_current_custom_provider=True,
         max_models=max_models,

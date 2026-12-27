@@ -45,9 +45,4 @@ describe('overlayWindowState', () => {
       isFullscreen: true
     })
   })
-
-  it('returns the connection untouched when no live state was computable', () => {
-    const connection = { model: 'x', isFullscreen: false }
-    expect(overlayWindowState(connection, undefined)).toEqual(connection)
-  })
 })

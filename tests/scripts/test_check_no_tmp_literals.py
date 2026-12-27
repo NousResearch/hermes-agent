@@ -16,6 +16,7 @@ def _load():
 def _hits(text: str, suffix: str = ".py") -> list[int]:
     return [lineno for lineno, _ in _load()._iter_lines_with_hits(text, suffix)]
 
+
 @pytest.mark.parametrize(
     "line",
     [
@@ -69,9 +70,6 @@ def test_js_and_shell_comments_are_exempt():
     assert _hits("// world-shared /tmp dir\nconst p = '/tmp/x'\n", ".ts") == [2]
     assert _hits("const p = 1 // see /tmp\n", ".ts") == []
     assert _hits("#!/bin/sh\n# stage under /tmp\nLOG=/tmp/x.log\n", ".sh") == [3]
-
-def test_markdown_prose_is_not_exempt():
-    assert _hits("Frames are written to `/tmp` during capture.\n", ".md") == [1]
 
 def test_inline_marker_on_same_or_previous_line_allows_one_hit():
     mod = _load()

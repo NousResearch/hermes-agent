@@ -34,23 +34,13 @@ class TestWindowAndBookendShape:
         # Anchor mid-session
         anchor = ids[15]
         view = get_anchored_view(db, "s1", anchor, window=3, bookend=3)
-        assert len(view["window"]) == 7  # ±3 + anchor
+        assert [m["id"] for m in view["window"]] == ids[12:19]  # ±3 + anchor
         assert len(view["bookend_start"]) == 3
         assert len(view["bookend_end"]) == 3
         # bookend_start is the first 3 ids of the session
         assert [m["id"] for m in view["bookend_start"]] == ids[:3]
         # bookend_end is the last 3 ids of the session
         assert [m["id"] for m in view["bookend_end"]] == ids[-3:]
-
-    def test_window_anchor_marked_correctly(self, db):
-        ids = _seed_long_session(db, n=20)
-        anchor = ids[10]
-        view = get_anchored_view(db, "s1", anchor, window=2, bookend=3)
-        # Anchor message is present in the window
-        anchor_msgs = [m for m in view["window"] if m["id"] == anchor]
-        assert len(anchor_msgs) == 1
-
-
 
 
 class TestRoleFiltering:
@@ -75,11 +65,6 @@ class TestRoleFiltering:
         view = get_anchored_view(db, "s1", tool_id, window=5, bookend=0)
         ids_in_window = [m["id"] for m in view["window"]]
         assert tool_id in ids_in_window
-
-
-
-
-
 
 
 class TestSessionIsolation:

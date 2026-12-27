@@ -1,10 +1,13 @@
 """Negotiate Cua 0.35's structured window view (Refs #47072, Surface 2)."""
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
 from tools.computer_use import cua_backend, cua_backend_session
+from tools.computer_use.native_ax import parse_read
+from tools.computer_use.observation import resolve_press
 
 
 _FORMAT = {"type": "string", "enum": ["markdown", "elements", "both"]}
@@ -74,8 +77,13 @@ def test_elements_only_capture_keeps_title_frames_and_driver_tokens(monkeypatch,
 
 
 @pytest.mark.parametrize("mode", ["ax", "som", "vision"])
-def test_mcp_and_cli_refetch_choose_the_same_view(monkeypatch, mode):
+@pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("maximum", [None, 2000, 4000])
+def test_mcp_and_cli_refetch_choose_the_same_view(monkeypatch, mode, maximum):
     backend = _backend(monkeypatch)
+    if maximum is not None:
+        props = backend._session._tool_schemas["get_window_state"]["properties"]
+        props["timeout_ms"] = {"type": "integer", "maximum": maximum}
     backend._session._embedded_daemon = None
     requests, shot_files = [], []
     # An elements-mode reply may retain the driver's explanatory text even when the payload is lost.
@@ -99,12 +107,67 @@ def test_mcp_and_cli_refetch_choose_the_same_view(monkeypatch, mode):
     expected = dict(_LEGACY)
     if mode != "vision":
         expected["tree_format"] = "elements"
+        if sys.platform == "win32" and maximum == 4000:
+            expected["timeout_ms"] = 4000
         assert cap.elements[1].element_token == _BUTTON["element_token"]
     else:
         assert cap.elements == [] and backend._snapshot_tokens == {}
     assert requests == [expected, expected]
     assert cap.png_b64 == "cG5n"
     assert all(not shot.exists() for shot in shot_files)
+
+
+@pytest.mark.platforms("windows")
+def test_windows_sequence_checks_live_owner_and_foreground_before_dispatch():
+    import os
+
+    import win32gui
+
+    # A hidden, enabled window belongs to this process but cannot own foreground input.
+    hwnd = win32gui.CreateWindow("STATIC", "Hermes sequence test", 0, 0, 0, 100, 50, 0, 0, 0, None)
+    target = {"pid": os.getpid(), "window_id": hwnd}
+    backend = cua_backend.CuaDriverBackend()
+    try:
+        assert not backend.sequence_blocked(target, foreground=False)
+        assert backend.sequence_blocked(target, foreground=True)
+        assert backend.sequence_blocked({**target, "pid": os.getpid() + 1}, foreground=False)
+        win32gui.EnableWindow(hwnd, False)
+        assert backend.sequence_blocked(target, foreground=False)
+    finally:
+        win32gui.DestroyWindow(hwnd)
+    assert backend.sequence_blocked(target, foreground=False)
+
+
+@pytest.mark.platforms("posix", "windows")
+def test_only_mac_full_untruncated_snapshot_can_substitute_counts_for_completion():
+    target = {"pid": 101, "window_id": 202}
+    data = dict(_elements_result()["structuredContent"], **target, truncated=False, elements_complete=False,
+                element_count=2, total_element_count=2, returned_element_count=2)
+    if sys.platform == "darwin":
+        assert len(parse_read(data, target).capture.elements) == 2
+    else:
+        with pytest.raises(ValueError):
+            parse_read(data, target)
+    for delta in ({"truncated": True}, {"returned_element_count": 1}, {"total_element_count": 3},
+                  {"filtered_element_count": 2}, {"snapshot_id": "stale"}):
+        with pytest.raises(ValueError):
+            parse_read({**data, **delta}, target)
+    with pytest.raises(ValueError):
+        parse_read(data, {**target, "query": "Increment"})
+
+
+def test_press_requires_complete_projection_and_one_fresh_exact_match():
+    target = {"pid": 101, "window_id": 202}
+    data = dict(_elements_result()["structuredContent"], **target, truncated=False, elements_complete=True,
+                element_count=2, total_element_count=2, returned_element_count=2)
+    assert resolve_press(parse_read(data, target).capture, "Increment", None) == (7, 1)
+    for change in ({"truncated": True}, {"total_element_count": 307}, {"pid": 102}, {"snapshot_id": "other"}):
+        with pytest.raises(ValueError):
+            parse_read({**data, **change}, target)
+    second = dict(_BUTTON, element_index=301, element_token="s1234abcd:301")
+    query = dict(data, total_element_count=307, elements=[_BUTTON, second])
+    cap = parse_read(query, {**target, "query": "Increment"}).capture
+    assert resolve_press(cap, "Increment", None) == (None, 2)
 
 
 def test_vision_ignores_elements_without_cli_refetch(monkeypatch):
@@ -114,3 +177,41 @@ def test_vision_ignores_elements_without_cli_refetch(monkeypatch):
     cap = backend.capture("vision", pid=101, window_id=202)
     assert requests == [_LEGACY]
     assert cap.png_b64 == "cG5n" and cap.elements == [] and backend._snapshot_tokens == {}
+
+
+_WAIT_STEP = {"properties": {"steps": {"items": {"properties": {"wait_for": {"type": "object"}}}},
+                             **{k: {} for k in ("pid", "window_id", "session")}}}
+_STEP_OK = {"tool": "wait_for", "ok": True}
+
+
+def test_event_wait_checks_the_complete_step_and_negotiated_support():
+    session = cua_backend.CuaDriverBackend()._session
+    args = {"pid": 101, "window_id": 202, "session": "session",
+            "steps": [{"wait_for": {"name": "Ready", "timeout_ms": 1500}}]}
+    session._tool_schemas["run_steps"] = _WAIT_STEP
+    assert not session.supports_event_wait(args)
+    session.event_waits = True
+    assert session.supports_event_wait(args)
+    for props in (3, "wait_for", [], {}, {"wait_for": {"type": "string"}}):
+        session._tool_schemas["run_steps"] = {"properties": {
+            **_WAIT_STEP["properties"], "steps": {"items": {"properties": props}}}}
+        assert not session.supports_event_wait(args)
+
+
+def test_only_an_explicit_refusal_can_retry_and_all_success_flags_are_required():
+    from tools.computer_use.cua_backend_capture import _wait_receipt
+
+    for code in ("transport_outcome_unknown", "timeout_outcome_unknown"):
+        envelope = cua_backend_session._outcome_unknown("run_steps", TimeoutError(), code)
+        with pytest.raises(RuntimeError) as exc:
+            _wait_receipt(envelope)
+        assert str(exc.value) == envelope["data"]
+    assert _wait_receipt({"isError": True, "structuredContent": {"code": "not_allowed"}}) is None
+    success = {"ok": True, "steps": [_STEP_OK]}
+    assert _wait_receipt({"isError": False, "structuredContent": success}) is True
+    assert _wait_receipt({"isError": True, "structuredContent": success}) is False
+    for result in ({}, {**success, "ok": False}, {"ok": True, "steps": []},
+                   {"ok": True, "steps": [_STEP_OK, _STEP_OK]},
+                   {"ok": True, "steps": [{**_STEP_OK, "ok": False}]},
+                   {"ok": True, "steps": [{**_STEP_OK, "tool": "click"}]}):
+        assert _wait_receipt({"isError": False, "structuredContent": result}) is False

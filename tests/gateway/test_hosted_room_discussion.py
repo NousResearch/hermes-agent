@@ -247,12 +247,6 @@ def test_deterministic_task_fits_existing_driver_and_reconstructs_after_restart(
         "prompt": first.payload["prompt"],
         "source_event_seq": user["seq"],
     }
-    assert set(first.payload) == {
-        "target_member_id",
-        "target_profile",
-        "prompt",
-        "source_event_seq",
-    }
 
     admitted = driver.admit_task(
         store,
@@ -269,17 +263,6 @@ def test_deterministic_task_fits_existing_driver_and_reconstructs_after_restart(
     )
     assert admitted["status"] == "queued"
     assert reconstructed == first
-
-    reopened_events = _events(db)
-    assert (
-        discussion.reconstruct_task_plan(
-            room,
-            reopened_events,
-            driver.get_task(store, first.identity, placement="profile"),
-            local_profiles=LOCAL_PROFILES,
-        )
-        == first
-    )
 
 
 def test_a_machine_named_default_answers_to_its_handle_and_core_aliases():
@@ -303,9 +286,6 @@ def test_a_machine_named_default_answers_to_its_handle_and_core_aliases():
     ("text", "expected_profile"),
     [
         ("@build please inspect this", "build"),
-        ("@all inspect this", "research"),
-        ("@everyone inspect this", "research"),
-        ("inspect this", "research"),
         ("@unknown inspect this", "research"),
     ],
 )

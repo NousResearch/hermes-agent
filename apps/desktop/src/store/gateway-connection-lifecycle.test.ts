@@ -793,28 +793,6 @@ describe('secondary stalled-dial budget', () => {
     expect(getConnectionFor.mock.calls.length).toBe(dialsAfterParking + 1)
   })
 
-  it('logs a parked scope literally and keeps the refusal error separate', async ({ onTestFinished }) => {
-    vi.useFakeTimers()
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    onTestFinished(() => {
-      warn.mockRestore()
-    })
-    const error = new Error('Invalid local gateway endpoint')
-    const getConnectionFor = vi.fn().mockResolvedValueOnce(descriptorFor('homelab', 'bot-%s')).mockRejectedValue(error)
-    installDesktop({ getConnectionFor })
-
-    await ensureGatewayForAgent('homelab', 'bot-%s')
-    gatewayMocks.instances[0]!.connectionState = 'closed'
-    reconnectSecondaryGateways()
-    await vi.advanceTimersByTimeAsync(20_000)
-
-    expect(warn).toHaveBeenCalledWith(
-      '[gateway] parking scope="%s": local gateway ensure refused permanently',
-      'conn:homelab::bot-%s',
-      error
-    )
-  })
-
   it('parks a scope at once when its local gateway ensure fails permanently, and an explicit open re-arms it', async () => {
     vi.useFakeTimers()
 

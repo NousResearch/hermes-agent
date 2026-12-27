@@ -12,7 +12,9 @@ dir under ``$XDG_RUNTIME_DIR`` or the socket temp root.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import socket
 import stat
 import sys
 from pathlib import Path
@@ -27,6 +29,18 @@ _LINUX_SOCKET_DIR_BUDGET = 107 - len("/bu-.sock") - 64
 
 # The env keys that, with BU_NAME, identify one harness daemon (a profile's dirs are its own).
 HARNESS_DIR_KEYS = ("BH_RUNTIME_DIR", "BH_RUNTIME_DIR_SHARED", "BH_TMP_DIR", "BH_TMP_DIR_SHARED")
+
+
+def sidecar_daemon_name(name: str) -> str:
+    """BU_NAME of the harness daemon serving the hybrid local sidecar. The daemon reads BU_CDP_* once at
+    spawn and outlives the call, so sharing the cloud route's daemon would relay a private URL to the
+    cloud browser it is already attached to. User session names cannot start with ``_``."""
+    daemon = f"_local_{name or 'default'}"
+    if len(daemon) <= 64:
+        return daemon
+    # Truncation would share a daemon (and its protected tabs) across sessions. The extra
+    # underscore keeps this 64-character form disjoint from every short sidecar name.
+    return "_local__" + hashlib.sha224(name.encode()).hexdigest()
 
 
 def daemon_identity(env: dict) -> tuple[str, ...]:
@@ -73,14 +87,8 @@ def harness_owner(env: dict) -> str:
     return env.get("BH_OWNER") or env.get("CLAUDE_CODE_SESSION_ID") or env.get("CODEX_THREAD_ID") or "default"
 
 
-def harness_current_target(env: dict, timeout: float = 2.0) -> Optional[str]:
-    """Read the owner's existing target without creating one. Unlike ``current_tab``,
-    ``connection_status`` never opens a blank tab for an owner without a current page.
-    The daemon checks the target with CDP; a closed target gives an error, a blank one
-    still has a target_id even though its page summary is null."""
-    import json
-    import socket
-
+def _ask_daemon(env: dict, request: dict, timeout: float) -> Optional[dict]:
+    """One request to the live daemon a call with ``env`` drives; None when it does not answer."""
     token = None
     try:
         if sys.platform == "win32":  # loopback TCP + token from the port file
@@ -93,7 +101,7 @@ def harness_current_target(env: dict, timeout: float = 2.0) -> Optional[str]:
             conn.connect(str(harness_pid_file(env, ".sock").resolve()))
         with conn:
             conn.settimeout(timeout)
-            req = {"meta": "connection_status", "owner": harness_owner(env), **({"token": token} if token else {})}
+            req = {**request, **({"token": token} if token else {})}
             conn.sendall((json.dumps(req) + "\n").encode())
             data = b""
             while not data.endswith(b"\n") and len(data) < 1 << 16:
@@ -104,8 +112,24 @@ def harness_current_target(env: dict, timeout: float = 2.0) -> Optional[str]:
         reply = json.loads(data or b"{}")
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    target = reply.get("target_id") if isinstance(reply, dict) and not reply.get("error") else None
+    return reply if isinstance(reply, dict) and not reply.get("error") else None
+
+
+def harness_current_target(env: dict, timeout: float = 2.0) -> Optional[str]:
+    """Read the owner's existing target without creating one. Unlike ``current_tab``,
+    ``connection_status`` never opens a blank tab for an owner without a current page.
+    The daemon checks the target with CDP; a closed target gives an error, a blank one
+    still has a target_id even though its page summary is null."""
+    reply = _ask_daemon(env, {"meta": "connection_status", "owner": harness_owner(env)}, timeout)
+    target = reply.get("target_id") if reply else None
     return target if isinstance(target, str) and target else None
+
+
+def harness_endpoint(env: dict, timeout: float = 2.0) -> Optional[str]:
+    """``host:port`` of the browser the live daemon was started for; None without a daemon or an endpoint."""
+    reply = _ask_daemon(env, {"meta": "ping"}, timeout)
+    endpoint = reply.get("endpoint") if reply else None
+    return endpoint if isinstance(endpoint, str) and endpoint else None
 
 
 def namespace_harness_dirs(env: dict, tag: str, home_env: Optional[dict] = None) -> None:

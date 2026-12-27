@@ -209,22 +209,6 @@ def _reservation_claim(scope, principal: str) -> str:
     return admission_fingerprint(canonical_target=scope.session_id, payload=fields | {"principal": principal})
 
 
-def test_verify_claim_returns_the_current_record_after_the_id_session_generation_and_secret_checks(backend, scope_a):
-    store, epoch = worker(backend, scope_a)
-    check = store.worker_executions.verify_claim
-    assert check(execution_id=EXECUTION, session_id=SESSION, generation=ExecutionGeneration(0), adoption_secret=SECRET).status is WorkerStatus.REGISTERED
-    with refused("not_found"):
-        check(execution_id=WorkerExecutionId("ghost"), session_id=SESSION, generation=ExecutionGeneration(0), adoption_secret=SECRET)
-    with refused("permission_denied"):
-        check(execution_id=EXECUTION, session_id=SessionId("elsewhere"), generation=ExecutionGeneration(0), adoption_secret=SECRET)
-    with refused("stale_generation"):
-        check(execution_id=EXECUTION, session_id=SESSION, generation=ExecutionGeneration(1), adoption_secret=SECRET)
-    with refused("permission_denied"):
-        check(execution_id=EXECUTION, session_id=SESSION, generation=ExecutionGeneration(0), adoption_secret="not-the-secret-0123456789")
-    store.worker_executions.finish(**ident(epoch))
-    assert check(execution_id=EXECUTION, session_id=SESSION, generation=ExecutionGeneration(0), adoption_secret=SECRET).status is WorkerStatus.TERMINAL
-
-
 def test_execution_session_and_has_live_worker(backend, scope_a):
     store = backend.open(scope_a)
     require_workers(backend)

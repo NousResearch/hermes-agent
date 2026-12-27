@@ -19,7 +19,7 @@ import type { CronJob } from '@/types/cron'
 
 import { discoveryCopy } from './discovery-copy'
 import { NotificationBell } from './notification-tray'
-import { notificationTray } from './tray-items'
+import { EditorialTrayCard, notificationTray } from './tray-items'
 
 const copy = discoveryCopy('en')
 
@@ -115,7 +115,8 @@ describe('the routine result in the notifications tray', () => {
 
     fireEvent.click(bell())
     const entry = within(tray()).getByText('Daily brief').closest('article')!
-    expect(within(entry).getByText(copy.tray.newBadge)).toBeTruthy()
+    expect(entry.hasAttribute('data-unread')).toBe(true)
+    expect(within(entry).getByText(copy.tray.unread)).toBeTruthy()
 
     fireEvent.click(within(entry).getByRole('button', { name: copy.routineResult.action }))
 
@@ -130,7 +131,7 @@ describe('the routine result in the notifications tray', () => {
 
     fireEvent.click(
       within(within(tray()).getByText('Daily brief').closest('article')!).getByRole('button', {
-        name: copy.tray.dismiss
+        name: copy.tray.dismissNamed('Daily brief')
       })
     )
     expect(within(tray()).queryByText('Daily brief')).toBeNull()
@@ -157,7 +158,6 @@ describe('the routine result in the notifications tray', () => {
 
   it.each([
     ['a [SILENT] reply', { last_run_silent: true }],
-    ['a monitor no_change tick', { last_run_silent: true }],
     ['a run recorded before the flag existed', { last_run_silent: undefined }]
   ])('keeps a silent run (%s) out of the tray', (_, overrides) => {
     renderShell()
@@ -260,7 +260,7 @@ describe('the Hermes Mobile item in the notifications tray', () => {
 
     expect(await within(row()).findByRole('button', { name: copy.mobileApp.cloudAction })).toBeTruthy()
     expect(within(row()).getByText(copy.mobileApp.cloudDescription)).toBeTruthy()
-    fireEvent.click(within(row()).getByRole('button', { name: copy.mobileApp.action }))
+    fireEvent.click(within(row()).getByRole('button', { name: new RegExp(copy.mobileApp.action) }))
     expect(openExternal).toHaveBeenCalledWith('https://hermesagent.com/mobile')
 
     fireEvent.click(bell())
@@ -293,7 +293,7 @@ describe('the Hermes Mobile item in the notifications tray', () => {
     fireEvent.click(bell())
 
     await act(async () => {})
-    expect(within(row()).getByRole('button', { name: copy.mobileApp.action })).toBeTruthy()
+    expect(within(row()).getByRole('button', { name: new RegExp(copy.mobileApp.action) })).toBeTruthy()
     expect(within(row()).getByText(copy.mobileApp.description)).toBeTruthy()
     expect(cloudAction()).toBeNull()
 
@@ -422,44 +422,9 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
     fireEvent.click(bell())
 
     const row = noticeRow('Trial ends in 2 days')
-    expect(row.className).toBe('discovery-tray-notice')
-    expect(row.getAttribute('data-tone')).toBe('warning')
     expect(within(row).getByText('Upgrade to keep your Cloud Agent running.')).toBeTruthy()
-    // The design's heads-up row is the title alone; a notice may add its own pill when it sends one.
-    expect(row.querySelector('.free-tier-notice-pill')).toBeNull()
 
-    fireEvent.click(within(row).getByRole('button', { name: 'Upgrade plan' }))
-    expect(spy).toHaveBeenCalledWith('https://portal.nousresearch.com/pricing')
-  })
-
-  it('draws the trial-ended notice (4.2d) with its kept-for-14-days line', () => {
-    const spy = stubDesktop()
-    renderShell()
-
-    act(() =>
-      setFreeTierNotices([
-        {
-          id: 'trial-ended',
-          placement: 'tray',
-          tone: 'danger',
-          title: 'Cloud Agent paused',
-          body: 'Your trial ended. Your chats and connected apps are kept for 14 days.',
-          ctaLabel: 'Upgrade plan',
-          ctaUrl: 'https://portal.nousresearch.com/pricing'
-        }
-      ])
-    )
-
-    fireEvent.click(bell())
-
-    const row = noticeRow('Cloud Agent paused')
-    expect(row.getAttribute('data-tone')).toBe('danger')
-    expect(
-      within(row).getByText('Your trial ended. Your chats and connected apps are kept for 14 days.')
-    ).toBeTruthy()
-    expect(within(row).queryByText('Plus active')).toBeNull()
-
-    fireEvent.click(within(row).getByRole('button', { name: 'Upgrade plan' }))
+    fireEvent.click(within(row).getByRole('button', { name: /Upgrade plan/ }))
     expect(spy).toHaveBeenCalledWith('https://portal.nousresearch.com/pricing')
   })
 
@@ -486,10 +451,10 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
 
     const row = noticeRow('Plus plan active')
     expect(row.getAttribute('data-tone')).toBe('success')
-    expect(within(row).getByText('Plus active').className).toBe('free-tier-notice-pill')
+    expect(within(row).getByText('Plus active')).toBeTruthy()
     expect(within(row).getByText('Your Cloud Agent is awake and synced across devices.')).toBeTruthy()
 
-    fireEvent.click(within(row).getByRole('button', { name: 'Manage plan' }))
+    fireEvent.click(within(row).getByRole('button', { name: /Manage plan/ }))
     expect(spy).toHaveBeenCalledWith('https://portal.nousresearch.com/manage-subscription')
   })
 
@@ -504,7 +469,7 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
     )
 
     fireEvent.click(bell())
-    fireEvent.click(within(noticeRow('Cloud Agent paused')).getByRole('button', { name: 'Upgrade plan' }))
+    fireEvent.click(within(noticeRow('Cloud Agent paused')).getByRole('button', { name: /Upgrade plan/ }))
 
     expect($freeTierSignIn.get().status).toBe('requested')
   })
@@ -520,7 +485,11 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
     )
 
     fireEvent.click(bell())
-    fireEvent.click(within(noticeRow('Cloud Agent paused')).getByRole('button', { name: copy.tray.dismiss }))
+    fireEvent.click(
+      within(noticeRow('Cloud Agent paused')).getByRole('button', {
+        name: copy.tray.dismissNamed('Cloud Agent paused')
+      })
+    )
 
     expect(notificationTray.$listed.get().some(({ id }) => id === 'free-tier-notice')).toBe(false)
     expect($dismissedFreeTierNoticeIds.get()).toContain('tray:trial-ended')
@@ -539,6 +508,69 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
 
     fireEvent.click(bell())
     const row = noticeRow('Plus plan active')
-    expect(within(row).queryByRole('button', { name: copy.tray.dismiss })).toBeNull()
+    expect(within(row).queryByRole('button', { name: copy.tray.dismissNamed('Plus plan active') })).toBeNull()
+  })
+
+  it('restores the read state of a returning notice while the tray stays open', () => {
+    const saved = { id: 'saved', placement: 'tray' as const, title: 'Saved notice', dismissible: false }
+    const fresh = { id: 'fresh', placement: 'tray' as const, title: 'Fresh notice' }
+    setFreeTierNotices([saved])
+    renderShell()
+    fireEvent.click(bell())
+    const markAll = within(tray()).getByRole('button', { name: copy.tray.markAllRead })
+    fireEvent.click(markAll)
+    expect(noticeRow(saved.title).querySelector('[data-emphasis="primary"]')).toBeTruthy()
+
+    act(() => setFreeTierNotices([fresh, saved]))
+    expect(noticeRow(fresh.title).hasAttribute('data-unread')).toBe(true)
+    act(() => setFreeTierNotices([saved]))
+    expect(bell().getAttribute('aria-description')).toBeNull()
+    expect(noticeRow(saved.title).hasAttribute('data-unread')).toBe(false)
+    expect(markAll.hasAttribute('disabled')).toBe(true)
+  })
+
+  it('keeps a non-dismissible #167739 notice visible and loud after its action ran', () => {
+    const spy = stubDesktop()
+    renderShell()
+
+    act(() =>
+      setFreeTierNotices([
+        {
+          id: 'must-stay',
+          placement: 'tray',
+          title: 'Cloud Agent paused',
+          body: 'Your trial ended.',
+          ctaLabel: 'Upgrade plan',
+          ctaUrl: 'https://portal.nousresearch.com/pricing',
+          dismissible: false
+        }
+      ])
+    )
+
+    fireEvent.click(bell())
+    fireEvent.click(noticeRow('Cloud Agent paused').querySelector('button.discovery-tray-card-cta')!)
+    expect(spy).toHaveBeenCalledWith('https://portal.nousresearch.com/pricing')
+
+    // Reading is not resolution: the condition is still live, still loud, still without an ×.
+    fireEvent.click(bell())
+    const row = noticeRow('Cloud Agent paused')
+    expect(within(row).queryByRole('button', { name: copy.tray.dismissNamed('Cloud Agent paused') })).toBeNull()
+    expect(row.querySelector('button.discovery-tray-card-cta')?.getAttribute('data-emphasis')).toBe('primary')
+  })
+})
+
+describe('an editorial card with a broken sent date', () => {
+  it('drops the date instead of throwing on an unparseable timestamp', () => {
+    render(
+      <MemoryRouter>
+        <EditorialTrayCard
+          notice={{ category: 'article', headline: 'Undated note', id: 'undated', publishedAt: 'the other day' }}
+          unseen
+        />
+      </MemoryRouter>
+    )
+
+    const card = screen.getByText('Undated note').closest('article')!
+    expect(card.querySelector('time')).toBeNull()
   })
 })

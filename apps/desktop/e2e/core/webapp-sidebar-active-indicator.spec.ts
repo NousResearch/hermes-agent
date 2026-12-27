@@ -225,9 +225,8 @@ test('HADESK-308: keyboard PageDown/PageUp scrolls an overflowing subagent popov
       await sidebarRow(page, 'U1-long').click()
       await expect(viewport).toContainText('Transcript line 45', { timeout: 30_000 })
       await page.mouse.move(700, 220)
-      await viewport.evaluate(el => {
-        el.scrollTop = 0
-      })
+      await page.mouse.wheel(0, -10000)
+      await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBe(0)
 
       const transcriptOverflow = await viewport.evaluate(el => el.scrollHeight > el.clientHeight)
       expect(transcriptOverflow).toBe(true)

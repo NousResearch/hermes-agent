@@ -846,6 +846,8 @@ class WebhookAdapter(BasePlatformAdapter):
         # See #67277.
         with self._profile_scope(profile):
             script = route_config.get("script")
+            deliver_only = route_config.get("deliver_only")  # ty: ignore[missing-union-attribute]
+            reader = "chat" if deliver_only else "agent"
             if script:
                 # Shells out (up to its timeout) — worker thread so the loop isn't blocked; to_thread
                 # copies contextvars so the profile scope follows.
@@ -855,8 +857,13 @@ class WebhookAdapter(BasePlatformAdapter):
                     logger.info("[webhook] script ignored event=%s route=%s", event_type, route_name)
                     return web.json_response({"status": "ignored", "reason": "script", "route": route_name})
                 payload = transformed_payload or payload
-            prompt = (render_mcp_event_prompt(self, route_config, payload, event_type, route_name)
-                      or self._render_prompt(route_config.get("prompt", ""), payload, event_type, route_name))
+
+            def render(limit: Optional[int] = None) -> str:
+                return (render_mcp_event_prompt(self, route_config, payload, event_type, route_name, reader, limit)
+                        or self._render_prompt(route_config.get("prompt", ""), payload, event_type, route_name,
+                                               reader=reader, limit=limit))
+
+            prompt = render()
             # cron_job routes: the job's own skills apply; the rendered prompt is only per-run context.
             if (skills := route_config.get("skills", [])) and not route_config.get("cron_job"):
                 prompt = self._apply_skills(prompt, skills)
@@ -868,15 +875,16 @@ class WebhookAdapter(BasePlatformAdapter):
         # the ledger cannot dedupe a provider retry or a replayed signed delivery; the route-scoped
         # guard (in memory, plus a receipt persisted before the effect so a restart
         # cannot re-arm it) is their replay defence.
-        non_durable = bool(route_config.get("deliver_only") or route_config.get("cron_job")
+        non_durable = bool(deliver_only or route_config.get("cron_job")
                            or isinstance(coalesce, dict))
         if non_durable and (refused := await self._claim_non_durable_delivery(delivery_identity, receipt_home, now)):
             return refused
         if route_config is not None and route_config.get("cron_job"):
             if isinstance(route_config.get("batch"), dict):
-                return await queue_cron_event(self, route_config, route_name, event_type, delivery_id, profile, prompt)
+                return await queue_cron_event(self, route_config, route_name, event_type, delivery_id, profile, prompt,
+                                              render)
             return self._handle_cron_trigger(prompt, route_config, route_name, event_type, delivery_id, profile)
-        if route_config.get("deliver_only"):
+        if deliver_only:
             return await self._handle_deliver_only(prompt, payload, route_config, route_name, event_type, delivery_id,
                                                    profile)
         if isinstance(coalesce, dict) and self._coalescer.enqueue(
@@ -1088,17 +1096,27 @@ class WebhookAdapter(BasePlatformAdapter):
 
     # --- Prompt rendering ---
 
-    def _render_prompt(self, template: str, payload: dict, event_type: str, route_name: str) -> str:
+    def _render_prompt(self, template: str, payload: dict, event_type: str, route_name: str, *,
+                       reader: str = "value", values: Optional[dict[str, str]] = None,
+                       limit: Optional[int] = None) -> str:
         """Render a prompt template with dot-notation payload access (``{pull_request.title}``);
-        ``{__raw__}`` dumps the whole payload as indented JSON (truncated to 4000 chars)."""
-        if not template:
-            truncated = json.dumps(payload, indent=2)[:4000]
-            return f"Webhook event '{event_type}' on route '{route_name}':\n\n```json\n{truncated}\n```"
+        ``{__raw__}`` dumps the whole payload as indented JSON. *values* pre-fills placeholders.
 
-        def _resolve(match: re.Match) -> str:
-            key = match.group(1)
+        *reader* decides what happens to a large payload. ``agent``: whole up to *limit* (the tool-result
+        limit) for the prompt, beyond it the largest JSON dumps become a preview plus a saved file; a text
+        field stays whole, because the default webhook toolset cannot open files. ``chat``: posted
+        to people, so JSON dumps are cut with a visible marker and never name a file on this host.
+        ``value``: a delivery target or grouping key, cut without a marker."""
+        def _dump(key: str, value: Any, cap: int) -> str:
+            text = json.dumps(value, indent=2)
+            dumps.add(key)
+            if reader == "agent" or len(text) <= cap:
+                return text
+            return text[:cap] + (f"\n[cut: the first {cap:,} of {len(text):,} characters]" if reader == "chat" else "")
+
+        def _value(key: str) -> str:
             if key == "__raw__":
-                return json.dumps(payload, indent=2)[:4000]
+                return _dump(key, payload, 4000)
             if key == "event_type":
                 return event_type
             value: Any = payload
@@ -1106,9 +1124,37 @@ class WebhookAdapter(BasePlatformAdapter):
                 if not isinstance(value, dict):
                     return f"{{{key}}}"
                 value = value.get(part, f"{{{key}}}")
-            return json.dumps(value, indent=2)[:2000] if isinstance(value, (dict, list)) else str(value)
+            return _dump(key, value, 2000) if isinstance(value, (dict, list)) else str(value)
 
-        return _TEMPLATE_KEY_RE.sub(_resolve, template)
+        if not template:
+            # Not a template: event and route names are data, so only the payload is a placeholder.
+            before, after = f"Webhook event '{event_type}' on route '{route_name}':\n\n```json\n", "\n```"
+            return before + self._render_prompt("{__raw__}", payload, event_type, route_name, reader=reader,
+                                                limit=limit) + after
+        rendered = dict(values or {})
+        dumps = set(rendered)
+        for match in _TEMPLATE_KEY_RE.finditer(template):
+            if match.group(1) not in rendered:
+                rendered[match.group(1)] = _value(match.group(1))
+
+        def _fill() -> str:
+            return _TEMPLATE_KEY_RE.sub(lambda match: rendered[match.group(1)], template)
+
+        prompt = _fill()
+        if reader == "agent" and dumps:
+            from agent.hook_output_spill import DEFAULT_MAX_CHARS, INJECTED_PREVIEW_CHARS, spill_injected
+            limit = limit or DEFAULT_MAX_CHARS
+            share = min(8 * INJECTED_PREVIEW_CHARS, limit // (3 * len(dumps)))
+            # Per value, never the finished prompt: the route's own instructions stay in full.
+            for key in sorted(dumps, key=lambda k: len(rendered[k]), reverse=True):
+                if len(prompt) <= limit:
+                    break
+                head = max(share, 3200 if key == "__raw__" else 1600)  # both ends: at least the caps in _value
+                rendered[key] = spill_injected(rendered[key], source="webhook payload" if key == "__raw__"
+                                               else f"webhook payload field {key}",
+                                               limit=head + head // 4, head=head, tail=head // 4)
+                prompt = _fill()
+        return prompt
 
     def _render_delivery_extra(self, extra: dict, payload: dict) -> dict:
         """Render delivery_extra template values with payload data."""

@@ -12,7 +12,6 @@ from agent.skill_utils import (
     parse_config_string_list,
     parse_frontmatter,
     resolve_skill_config_values,
-    skill_matches_platform,
 )
 
 
@@ -234,12 +233,6 @@ class TestParseConfigStringList:
     quoted strings (e.g. '["a","b"]'). Treating such a string as a single name
     made curated disabled lists silently filter nothing."""
 
-    def test_json_array_string_parses(self):
-        assert parse_config_string_list('["skill-a","skill-b"]') == [
-            "skill-a",
-            "skill-b",
-        ]
-
     def test_python_literal_array_string_parses(self):
         # `hermes config set` can persist single-quoted Python-literal forms.
         assert parse_config_string_list("['skill-a']") == ["skill-a"]
@@ -347,6 +340,47 @@ def test_skill_config_home_vars_use_subprocess_home(tmp_path, monkeypatch):
     assert resolved["wiki.tilde_var"] == str(subprocess_home / "leaf")
 
 
+def test_speculative_skill_walk_is_bounded_and_stoppable(tmp_path):
+    for subdir in ("a", "b"):
+        (tmp_path / subdir).mkdir()
+        (tmp_path / subdir / "SKILL.md").touch()
+    assert len(list(iter_skill_index_files(tmp_path, "SKILL.md", limit=1))) == 1
+    assert not list(iter_skill_index_files(tmp_path, "SKILL.md", stopping=lambda: True))
+    assert len(list(iter_skill_index_files(tmp_path, "SKILL.md"))) == 2
+
+
+def test_speculative_skill_walk_limits_wide_directories(tmp_path, monkeypatch):
+    import os
+    from contextlib import contextmanager
+
+    for i in range(100):
+        (tmp_path / str(i)).touch()
+    scanned = []
+    scandir = os.scandir
+
+    @contextmanager
+    def counted(path):
+        with scandir(path) as entries:
+            yield (entry for entry in entries if not scanned.append(entry.name))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'scandir', counted)
+        assert not list(iter_skill_index_files(tmp_path, "SKILL.md", limit=1))
+        assert len(scanned) == 32
+        scanned.clear()
+        assert not list(iter_skill_index_files(tmp_path, "SKILL.md", limit=1, stopping=lambda: len(scanned) >= 3))
+        assert len(scanned) == 3
+
+
+def test_speculative_skill_walk_limits_sparse_descent(tmp_path):
+    deep = tmp_path.joinpath(*(['empty'] * 10))
+    deep.mkdir(parents=True)
+    skill = deep / "SKILL.md"
+    skill.touch()
+    assert not list(iter_skill_index_files(tmp_path, "SKILL.md", limit=1))
+    assert list(iter_skill_index_files(tmp_path, "SKILL.md")) == [skill]
+
+
 def test_iter_skill_index_files_prunes_skill_support_dirs(tmp_path):
     """Archived package SKILL.md files under support dirs are not active skills."""
     real = tmp_path / "umbrella"
@@ -447,12 +481,6 @@ def test_iter_skill_index_files_prunes_symlink_loops_and_keeps_siblings(tmp_path
     ])
 
 
-# ── skill_matches_platform on Termux ──────────────────────────────────────
-
-
-
-
-
 class TestNormalizeSkillLookupName:
     def test_relative_path_unchanged(self, tmp_path, monkeypatch):
         from agent.skill_utils import normalize_skill_lookup_name
@@ -516,26 +544,6 @@ class TestParseFrontmatterBOM:
         assert bom_fm["description"] == "Does a thing."
 
 
-
-
-    def test_bom_platform_gating_regression(self):
-        # The concrete harm: a macOS-only skill must be gated identically
-        # whether or not the file carries a BOM. Empty frontmatter (the bug)
-        # reads as "no platform restriction" and leaks the skill everywhere,
-        # i.e. it would answer True on every host. Compare against the real
-        # host's verdict instead of faking Windows — the fake only stood in
-        # for "some non-macOS host", which the CI host already is.
-        import sys
-
-        expected = sys.platform == "darwin"
-        plain_fm, _ = parse_frontmatter(self.SKILL)
-        bom_fm, _ = parse_frontmatter("\ufeff" + self.SKILL)
-        assert skill_matches_platform(plain_fm) is expected
-        assert skill_matches_platform(bom_fm) is expected
-
-
-
-
 class TestBOMToleranceSiblingSites:
     """The BOM fix must cover every independent frontmatter parser, not just
     the canonical ``parse_frontmatter`` — several modules reimplement the
@@ -560,4 +568,3 @@ class TestBOMToleranceSiblingSites:
         fm = _split_frontmatter("\ufeff---\nname: bp\n---\nbody")
         assert fm is not None
         assert fm.get("name") == "bp"
-

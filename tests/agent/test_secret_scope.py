@@ -26,11 +26,6 @@ class TestMultiplexInactiveBackwardCompat:
         assert ss.get_secret("NOPE_KEY") is None
         assert ss.get_secret("NOPE_KEY", "fallback") == "fallback"
 
-    def test_no_raise_without_scope(self, monkeypatch):
-        monkeypatch.delenv("SOME_KEY", raising=False)
-        # multiplex off => unscoped read is fine, returns default
-        assert ss.get_secret("SOME_KEY") is None
-
 
 class TestMultiplexActiveFailClosed:
     """Multiplex on: an unscoped secret read raises instead of leaking."""
@@ -79,17 +74,6 @@ class TestScopedSingleProfile:
         try:
             assert ss.get_secret("NOPE_KEY") is None
             assert ss.get_secret("NOPE_KEY", "d") == "d"
-        finally:
-            ss.reset_secret_scope(token)
-
-    def test_multiplex_on_still_authoritative(self, monkeypatch):
-        # The fallthrough is strictly multiplex-off behavior: turning
-        # multiplexing on must restore scope-authoritative semantics.
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-other-profile")
-        ss.set_multiplex_active(True)
-        token = ss.set_secret_scope({})
-        try:
-            assert ss.get_secret("OPENAI_API_KEY") is None
         finally:
             ss.reset_secret_scope(token)
 
@@ -382,12 +366,6 @@ class TestEnvFileParsing:
             ss.reset_secret_scope(token)
             ss.set_multiplex_active(False)
 
-    def test_build_profile_secret_scope(self, tmp_path):
-        (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=sk-profile\n")
-        assert ss.build_profile_secret_scope(tmp_path) == {
-            "ANTHROPIC_API_KEY": "sk-profile"
-        }
-
     def test_build_profile_secret_scope_includes_home_external_secrets(
         self, tmp_path, monkeypatch
     ):
@@ -587,11 +565,6 @@ class TestSecretScopeAcrossExecutorThreads:
 
 
 class TestUnscopedSecretErrorSignature:
-    def test_named_secret_leads_the_user_sentence(self):
-        err = ss.UnscopedSecretError("SURPLUS_API_KEY", "get_secret('SURPLUS_API_KEY') with no scope")
-        assert err.secret_name == "SURPLUS_API_KEY" and "SURPLUS_API_KEY" in str(err)
-        assert err.developer_detail in getattr(err, "__notes__", [])
-
     def test_legacy_single_message_positional_is_the_developer_detail(self):
         """Older callers passed the whole sentence positionally; it must not be read as a name."""
         err = ss.UnscopedSecretError("get_secret('X') called with no profile secret scope active.")

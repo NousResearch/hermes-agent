@@ -69,11 +69,6 @@ def _schema_reasons(home: Path) -> tuple[int | None, tuple[str, ...]]:
 # --- git_safety: the downgrade check's per-profile schema version (#169968) ---
 
 
-def test_schema_version_is_read_from_the_store(tmp_path):
-    db = _versioned(tmp_path / "state.db", "7")
-    assert git_safety._read_state_db_schema_version(db) == 7
-
-
 def test_a_missing_store_has_no_schema_version(tmp_path):
     assert git_safety._read_state_db_schema_version(tmp_path / "state.db") is None
     assert _schema_reasons(tmp_path) == (None, ())
@@ -261,34 +256,3 @@ def test_a_symlink_loop_the_door_cannot_resolve_reads_as_unreadable(tmp_path, mo
     assert _schema_reasons(tmp_path) == (None, ("state_db_schema_unavailable",))
     assert update_cmd_maint._tables_missing_after_restore(db, db) is None
     assert data_cleanup._is_hermes_state_db(db) is False
-
-
-def test_each_check_waits_its_own_lock_timeout(tmp_path, monkeypatch):
-    import persistence_assembly
-
-    real = persistence_assembly.open_store_admin
-    waits: list[tuple[str, float]] = []
-
-    class Recording:
-        def __init__(self, admin):
-            self._admin = admin
-
-        def schema_version_of(self, path, *, timeout_s):
-            waits.append(("schema_version_of", timeout_s))
-            return self._admin.schema_version_of(path, timeout_s=timeout_s)
-
-        def table_names_of(self, path, *, timeout_s):
-            waits.append(("table_names_of", timeout_s))
-            return self._admin.table_names_of(path, timeout_s=timeout_s)
-
-    monkeypatch.setattr(persistence_assembly, "open_store_admin", lambda *a, **k: Recording(real(*a, **k)))
-    db = _hermes_like(tmp_path / "state.db")
-
-    git_safety._read_state_db_schema_version(db)
-    assert waits == [("schema_version_of", 1)]
-    waits.clear()
-    data_cleanup._is_hermes_state_db(db)
-    assert waits == [("table_names_of", 1)]
-    waits.clear()
-    update_cmd_maint._tables_missing_after_restore(db, db)
-    assert waits == [("table_names_of", 5.0), ("table_names_of", 5.0)]

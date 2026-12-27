@@ -174,6 +174,9 @@ def test_auto_runs_gpt_live_on_the_users_own_credential_first_and_on_nous_alone_
 
     assert status["mode"] == expected_mode
     assert status["engines"]["gpt-live"]["source"] == source
+    # Status reports the model the next call sends on that credential.
+    assert status["engines"]["gpt-live"]["model"] == {
+        "ChatGPT subscription": "gpt-live-1.1-codex", "Nous subscription": "gpt-live-1.2"}.get(source, "gpt-live-1.1")
     assert NOUS_TOKEN not in json.dumps(status)
 
 
@@ -198,7 +201,8 @@ def test_a_nous_only_call_goes_to_the_gateway_with_the_nous_token(creds, gateway
     assert sent["url"] == f"{GATEWAY}/v1/live/sessions"
     assert sent["headers"]["authorization"] == f"Bearer {NOUS_TOKEN}"
     # The API's model and voice catalog (never the ChatGPT call's), client delegation, WebRTC.
-    assert sent["body"]["session"]["model"] == "gpt-live-1.1"
+    # Nous credits default to gpt-live-1.2 (an OpenAI key keeps gpt-live-1.1).
+    assert sent["body"]["session"]["model"] == "gpt-live-1.2"
     assert sent["body"]["session"]["audio"] == {"output": {"voice": "marin"}}
     assert sent["body"]["session"]["delegation"] == {"type": "client"}
     assert sent["body"]["session"]["input"] == history
@@ -295,6 +299,8 @@ def test_auto_moves_a_call_the_users_key_cannot_take_to_nous(creds, gateway, mon
     result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
 
     assert [r["url"] for r in gateway.seen] == ["https://api.openai.com/v1/live/sessions", f"{GATEWAY}/v1/live/sessions"]
+    # Each attempt sends its own credential's default model: the key's, then Nous's.
+    assert [r["body"]["session"]["model"] for r in gateway.seen] == ["gpt-live-1.1", "gpt-live-1.2"]
     fallback = result["auth_fallback"]
     assert (fallback["from"], fallback["to"], fallback["reason"], fallback["status"]) == (
         "api_key", "nous", reason, status or None)

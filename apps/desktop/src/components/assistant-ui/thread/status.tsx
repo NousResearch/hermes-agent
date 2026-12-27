@@ -16,8 +16,8 @@ import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
 import { Codicon } from '@/components/ui/codicon'
-import { Loader } from '@/components/ui/loader'
 import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
+import { Skeleton } from '@/components/ui/skeleton'
 import { StatusPulse } from '@/components/ui/status-pulse'
 import { getLocalModelsStatus } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -255,23 +255,44 @@ function useStatusHint(compacting: boolean, drafting: DraftingTool | null, provi
   return revealed && name ? toolPresentVerb(name) : ''
 }
 
-export const CenteredThreadSpinner: FC = () => {
+// A prompt and its answer, twice: the shape of the tail about to land.
+const PLACEHOLDER_TURNS = [
+  ['w-11/12', 'w-4/5', 'w-2/5'],
+  ['w-full', 'w-10/12', 'w-11/12', 'w-1/2']
+]
+
+/**
+ * The routed chat's transcript is on its way. It stands where the newest messages will: same column, resting on the
+ * composer. Painted from the first frame of a switch, so the pane goes old chat → placeholder → chat and never blank.
+ */
+export const TranscriptPlaceholder: FC<{ clampToComposer: boolean }> = ({ clampToComposer }) => {
   const { t } = useI18n()
 
   return (
     <div
       aria-label={t.assistant.thread.loadingSession}
-      className="pointer-events-none absolute inset-0 z-1 grid place-items-center"
+      className="pointer-events-none absolute inset-x-0 top-0 z-1 flex flex-col justify-end overflow-hidden"
+      data-slot="transcript-placeholder"
       role="status"
+      style={{
+        height: clampToComposer ? 'var(--thread-viewport-height)' : '100%',
+        paddingBottom: clampToComposer ? 'var(--thread-last-message-clearance)' : '2rem'
+      }}
     >
-      <Loader
+      <div
         aria-hidden="true"
-        className="size-12 text-midground/70"
-        pathSteps={220}
-        role="presentation"
-        strokeScale={0.72}
-        type="rose-curve"
-      />
+        className="mx-auto flex w-full max-w-(--composer-width) flex-col gap-3 px-6"
+        data-slot="transcript-placeholder-column"
+      >
+        {PLACEHOLDER_TURNS.map((lines, turn) => (
+          <div className="flex flex-col gap-3 pt-4" key={turn}>
+            <Skeleton className="mb-3 h-8 w-2/5 self-end opacity-60" />
+            {lines.map((width, line) => (
+              <Skeleton className={cn('h-3 opacity-60', width)} key={line} />
+            ))}
+          </div>
+        ))}
+      </div>
     </div>
   )
 }

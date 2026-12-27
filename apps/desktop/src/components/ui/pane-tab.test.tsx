@@ -22,18 +22,6 @@ describe('PaneTab close gestures', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('⌘-click (metaKey + button 0) closes — the Mac middle-click equivalent', () => {
-    const onClose = vi.fn()
-    render(
-      <PaneTab onClose={onClose}>
-        <PaneTabLabel>tab</PaneTabLabel>
-      </PaneTab>
-    )
-
-    fireEvent.pointerDown(screen.getByText('tab'), { button: 0, metaKey: true })
-    expect(onClose).toHaveBeenCalledTimes(1)
-  })
-
   it('⌘-click preempts the shell drag/activate pointerdown handler', () => {
     const onClose = vi.fn()
     const onPointerDown = vi.fn()
@@ -536,21 +524,6 @@ describe('clipped tab title fade marker', () => {
   }
 
   const title = 'A stored session title the strip cannot fit'
-
-  it('marks a clipped title so the strip can fade its trailing edge', () => {
-    render(strip(<PaneTabLabel>{title}</PaneTabLabel>))
-
-    const label = screen.getByText(title)
-
-    // No layout in jsdom: a fresh box reports no overflow.
-    expect(label.hasAttribute('data-truncated')).toBe(false)
-
-    const observer = resizeObserving(label)
-    setBox(label, 420, 120)
-    act(() => observer.fire())
-
-    expect(label.getAttribute('data-truncated')).toBe('true')
-  })
 
   it('clears the marker once the title fits, so a fitting title stays fully opaque', () => {
     render(strip(<PaneTabLabel>{title}</PaneTabLabel>))

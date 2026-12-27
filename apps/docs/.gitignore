@@ -19,6 +19,7 @@
 /public/api/plugin-catalog.json
 /public/api/plugin-stars.json
 /public/api/automation-blueprints-index.json
+/public/api/revoked-skills.json
 
 .DS_Store
 .env*.local

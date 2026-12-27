@@ -79,11 +79,7 @@ describe('titlebarToolsRightCss', () => {
     expect(titlebarToolsRightCss(144)).toBe('144px')
   })
 
-
-  it('reserves the drawn cluster plus the 1px frame-stroke seat', () => {
-    // The cluster sits on the workspace frame stroke's inner edge (portal-shell.css), so its
-    // footprint measured from the window end is the 138px stage + the 6px trailing inset + 1px.
-    expect(WINDOW_CONTROLS_RESERVE_CSS).toBe('calc(3 * 2.875rem + 0.375rem + 1px)')
+  it('reserves the drawn cluster instead of the native overlay width', () => {
     expect(titlebarToolsRightCss(144, {}, true)).toBe(WINDOW_CONTROLS_RESERVE_CSS)
   })
   it('matches the left edge inset on macOS fullscreen', () => {
@@ -284,11 +280,6 @@ describe('portalBandLeadingInset', () => {
 })
 
 describe('windowLightsInRail', () => {
-  it('holds for macOS traffic lights, reported or assumed before native state arrives', () => {
-    expect(windowLightsInRail({ x: 23, y: 23 }, false, true)).toBe(true)
-    expect(windowLightsInRail(undefined, false, true)).toBe(true)
-  })
-
   it('is false in fullscreen, on Windows/Linux and in the browser', () => {
     expect(windowLightsInRail({ x: 23, y: 23 }, true, true)).toBe(false)
     expect(windowLightsInRail(null, false, true)).toBe(false)

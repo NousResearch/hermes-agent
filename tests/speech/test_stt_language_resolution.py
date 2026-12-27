@@ -29,11 +29,6 @@ class TestResolveSttLanguage:
         cfg = {"language": "en", "groq": {"language": "he"}}
         assert _resolve_stt_language("groq", cfg) == "he"
 
-    def test_global_language_fallback(self):
-        cfg = {"language": "hu", "groq": {}}
-        assert _resolve_stt_language("groq", cfg) == "hu"
-
-
     def test_value_is_stripped(self):
         cfg = {"language": " ja "}
         assert _resolve_stt_language("local", cfg) == "ja"

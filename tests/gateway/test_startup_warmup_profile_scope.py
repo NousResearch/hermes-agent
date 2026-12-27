@@ -87,3 +87,20 @@ def test_single_profile_warmup_keeps_environ_semantics(tmp_path, monkeypatch):
     seen = _run_warmup(monkeypatch, multiplex=False)
     assert seen["scope_installed"] is False
     assert seen["portal_override"] == PORTAL
+
+
+def test_background_warmup_tail_reads_skills_inside_the_launch_profile_scope(multiplex_home, monkeypatch):
+    """The tail outlives the required warm-up's binding, so it needs its own on its executor thread."""
+    from agent import process_bootstrap, skill_commands
+    seen: dict = {}
+    monkeypatch.setattr(gateway_run, "_warm_turn_machinery_sync", lambda: 1)
+    monkeypatch.setattr(process_bootstrap, "warm_openai_sdk", lambda: None)
+    monkeypatch.setattr(skill_commands, "warm_auto_load_lookup", _probe(seen))
+
+    async def drive() -> None:
+        runner = _Runner(multiplex=True)
+        await runner._warm_turn_prerequisites()
+        await runner._sdk_warmup_task
+
+    asyncio.run(drive())
+    assert seen == {"scope_installed": True, "portal_override": PORTAL}

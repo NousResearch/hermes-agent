@@ -162,7 +162,11 @@ async def probe(mode, peer):
             assert len(peer.requests) == 1, peer.requests
             wire = json.dumps(peer.requests[0]['messages'])
             # False explicitly means a cached-file reference, not implicit text inlining.
-            assert str(retained) in wire, wire
+            from gateway.session_ingress_media import short_media_path
+            alias = short_media_path(retained)
+            assert alias is not None and alias.samefile(retained)
+            assert str(alias) in wire and str(retained) not in wire, wire
+            assert alias.read_bytes() == original_bytes and 'ORIGINAL_DOCUMENT_BYTES' not in wire
             for text in ('MEDIA_RECOVERY_INPUT', 'ORIGINAL_CHANNEL_CONTEXT',
                          'ORIGINAL_CHANNEL_PROMPT', 'ORIGINAL_QUOTE'):
                 assert text in wire, (text, wire)

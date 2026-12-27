@@ -62,9 +62,6 @@ def _first_binding() -> list[list[dict]]:
             for tail in ([], [_step(bind="20", album=album)])]
 
 
-CASES = _grid() + [_random(seed) for seed in range(8)] + _first_binding()
-
-
 def _photo(name: str, release: asyncio.Event, thread, album):
     file_obj = _make_file_obj(name.encode())
 

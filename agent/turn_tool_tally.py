@@ -55,6 +55,8 @@ def export(agent, result):
         if isinstance(result, dict) and tally is not None:
             result.update(tool_calls_attempted=tally["attempted"], tool_calls_refused=tally["refused"],
                           tool_calls_refused_names=list(tally["refused_names"]))
+            # Preserve an explicit persistence-failure verdict (unsaved_after_run) when already stamped.
+            result.setdefault("tools_may_have_run", _may_have_run(tally))
 
 
 def _guard_refused(name, result):

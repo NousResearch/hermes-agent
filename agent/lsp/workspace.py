@@ -137,11 +137,12 @@ def nearest_root(
 
 
 @lru_cache(maxsize=8)
-def _profile_paths(profiles: Path, signature: tuple[int, ...]) -> tuple[Path, ...]:
-    """Cache only directory entries, never their symlink targets or profile settings."""
+def _profile_paths(profiles: Path, names: tuple[str, ...]) -> tuple[Path, ...]:
+    """Reuse validated paths for an unchanged listing, never their symlink targets."""
     from hermes_constants import named_profile_home
 
-    return tuple(entry for entry in profiles.iterdir() if named_profile_home(entry) is not None)
+    entries = (profiles / name for name in names)
+    return tuple(entry for entry in entries if named_profile_home(entry) is not None)
 
 
 def _root_identity(path: Path) -> tuple[int, int] | Path | None:
@@ -170,8 +171,9 @@ def is_shared_root(root: str) -> bool:
     bases = {get_hermes_home(), default}
     profiles = default / "profiles"
     try:
-        info = profiles.stat()
-        bases.update(_profile_paths(profiles, (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)))
+        # A new profile can share the previous listing's mtime and ctime.
+        # Read names once; only rebuild Path objects when the listing changes.
+        bases.update(_profile_paths(profiles, tuple(os.listdir(profiles))))
     except OSError:
         # A confined backend may know the path but lack permission to list its parent.
         if (owner := named_profile_home(candidate)) is not None:

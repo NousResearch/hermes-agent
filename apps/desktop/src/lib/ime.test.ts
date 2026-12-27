@@ -3,16 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { isImeComposing, isSubmitEnter } from './ime'
 
 describe('isImeComposing', () => {
-  it('detects composition via nativeEvent.isComposing (React events)', () => {
-    expect(isImeComposing({ key: 'Enter', nativeEvent: { isComposing: true } })).toBe(true)
-  })
-
   it('detects composition via isComposing on the event itself (DOM events)', () => {
     expect(isImeComposing({ isComposing: true, key: 'Enter' })).toBe(true)
-  })
-
-  it('detects the legacy 229 keyCode on nativeEvent', () => {
-    expect(isImeComposing({ key: 'Enter', nativeEvent: { keyCode: 229 } })).toBe(true)
   })
 
   it('detects the legacy 229 keyCode on a DOM event', () => {

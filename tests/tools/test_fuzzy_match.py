@@ -5,6 +5,14 @@ import pytest
 from tools.builtin.files.fuzzy import IDENTICAL_STRINGS_ERROR, fuzzy_find_and_replace
 
 
+def test_closest_lines_keeps_first_exact_ties_and_original_line_numbers():
+    from tools.builtin.files.fuzzy import find_closest_lines
+
+    text = "almost\nanchor\nother\nanchor\nanchor"
+    assert find_closest_lines("anchor", text, context_lines=0, max_results=2) == (
+        "   2| anchor\n---\n   4| anchor")
+
+
 class TestExactMatch:
     def test_single_replacement(self):
         content = "hello world"

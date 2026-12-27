@@ -7,15 +7,17 @@ may grant them. A PR needs an approval from one of ``APPROVERS`` when it grants 
 an entry at a trusted tier, moves an entry onto one, changes the ``name``, ``repo`` or ``subdir`` of an
 entry at a trusted tier (also while moving it off that tier), sets or changes ``default`` (``true`` or a
 version spec like ``">=0.24.0"``), changes ``platforms``, ``requires_hermes`` or ``category`` on an entry
-with ``default`` on (they decide which homes install it, and when), or takes a plugin off
-``removed.yaml``. The same holds
+with ``default`` on (they decide which homes install it, and when), takes a plugin off ``removed.yaml``,
+or touches a catalog YAML file whose path is not all lower case (a checkout that ignores letter case writes
+``Plugin-Catalog/removed.yaml`` over the real list). The same holds
 for ``reviewed_scan_findings`` (scanner findings a maintainer read and let through at the pin): a PR
 that leaves an entry carrying the list and changes anything in it beyond display-only keys (the
 list itself, repo, sha, subdir, ...) is a maintainer's review statement about that content, so a
 named approver makes it. Pin bumps and other edits of an
 entry already at its tier, dropping a ``default`` and a move off a trusted tier that keeps the source do
-not. A rename counts as a new entry. An entry that cannot be read, before or after the change, or a PR
-file list GitHub truncated, is gated (fail closed).
+not, nor does adding a ``removed.yaml`` row or spelling a listed repo another way. A rename counts as a
+new entry. An entry or a ``removed.yaml`` that cannot be read, before or after the change, or a PR file
+list GitHub truncated, is gated (fail closed).
 
 The verdict is a commit status (``CONTEXT``) on the head commit, so it is shared by every open PR
 into the default branch with that head, and is judged across all of them (``verdict``). It is posted by
@@ -175,12 +177,34 @@ def _is_entry(path: str) -> bool:
             and lowered.endswith((".yaml", ".yml")) and path != _REMOVED_LIST)
 
 
+_SCP_URL_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(?!//)(.+)$")  # git@host:owner/repo
+
+
+def _normalize_repo(url: str) -> str:
+    """``hermes_cli.plugin_catalog._normalize_repo``: which spellings of a repo URL Hermes blocks as one.
+    Copied because this script runs on its own, without the rest of the checkout; a test compares the two."""
+    text = url.strip()
+    scp = _SCP_URL_RE.match(text)
+    if scp:
+        host, path = scp.group(1), scp.group(2)
+    else:
+        try:
+            parts = urllib.parse.urlsplit(text) if "://" in text else None
+        except ValueError:
+            parts = None
+        host, path = (parts.hostname or "", parts.path) if parts else ("", text)
+    host = host.lower().removeprefix("www.")
+    path = path.strip("/").removesuffix(".git").rstrip("/").lower()
+    return f"{host}/{path}" if host else path
+
+
 def _blocked(removed_list: dict | str | None) -> set[str]:
-    """The names and repos ``removed.yaml`` refuses, each on its own as Hermes matches them. A missing
+    """What ``removed.yaml`` refuses, as Hermes matches it: names exactly, repos in any spelling. A missing
     or broken list refuses nothing."""
-    rows = removed_list.get("removed") if isinstance(removed_list, dict) else None
-    return {str(row[key]) for row in (rows if isinstance(rows, list) else [])
-            if isinstance(row, dict) and row.get("name") for key in ("name", "repo") if row.get(key)}
+    listed = removed_list.get("removed") if isinstance(removed_list, dict) else None
+    rows = [row for row in (listed if isinstance(listed, list) else []) if isinstance(row, dict) and row.get("name")]
+    return ({f"name {row['name']}" for row in rows}
+            | {f"repo {_normalize_repo(str(row['repo']))}" for row in rows if row.get("repo")})
 
 
 MAX_ENTRIES_READ = 300
@@ -196,8 +220,15 @@ def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
     # read as ungated, so an incomplete list is gated as a whole (fail closed).
     gated = [] if len(files) >= pr["changed_files"] else [
         f"the PR file list stops at {len(files)} of {pr['changed_files']} files"]
-    if any(_REMOVED_LIST in (c["filename"], c.get("previous_filename")) for c in files):
-        lifted = _blocked(_entry(fetch, repo, _REMOVED_LIST, base)) - _blocked(_entry(fetch, repo, _REMOVED_LIST, head))
+    touched = {path for c in files for path in (c["filename"], c.get("previous_filename")) if path}
+    # A checkout that ignores letter case writes another spelling over the real file, whatever it says.
+    gated += [f"{path}: catalog file paths are lower case" for path in sorted(touched)
+              if _is_entry(path) and path != path.lower()]
+    if _REMOVED_LIST in touched:
+        listed = _entry(fetch, repo, _REMOVED_LIST, base)
+        if listed == _UNREADABLE:
+            gated.append(f"{_REMOVED_LIST}: {_UNREADABLE} before the change")
+        lifted = _blocked(listed) - _blocked(_entry(fetch, repo, _REMOVED_LIST, head))
         gated += [f"{_REMOVED_LIST}: no longer blocks {item}" for item in sorted(lifted)]
     entries = [c["filename"] for c in files if c["status"] != "removed" and _is_entry(c["filename"])]
     # Each entry costs two API reads from the repository's shared hourly budget; a PR changing
@@ -242,7 +273,7 @@ def verdict(fetch: Fetch, repo: str, prs: list[dict]) -> tuple[str, str]:
         # Paths are PR-controlled; printed plainly, never inside a workflow command.
         print(f"{judged[0]['head']['sha']} trusted tier: {line}")
     if not gated:
-        return "success", "No catalog entry moves onto a trusted tier, default: true or reviewed scan findings"
+        return "success", "No catalog change here needs a named approval"
     approvers = sorted({name for pr in judged for name in
                         approved_by(_pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/reviews"),
                                     pr["head"]["sha"])})

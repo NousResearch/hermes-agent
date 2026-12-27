@@ -436,9 +436,16 @@ def _check_plugin_structure(plugin_dir: Path) -> list[Finding]:
     for f, rel in _walk(plugin_dir):
         if f.is_symlink():
             file_count += 1
+            # A dangling or circular link is a finding, not an exception: f.exists() is False for
+            # both (stat reports ELOOP for a loop), and Path.resolve() raises RuntimeError on a
+            # loop under Python 3.11/3.12 while returning the loop path on 3.13+.
+            if not f.exists():
+                findings.append(_finding("broken_symlink", "medium", "traversal", rel,
+                                         "broken symlink", "broken or circular symlink"))
+                continue
             try:
                 resolved = f.resolve()
-            except OSError:
+            except (OSError, RuntimeError):
                 findings.append(_finding("broken_symlink", "medium", "traversal", rel,
                                          "broken symlink", "broken or circular symlink"))
                 continue

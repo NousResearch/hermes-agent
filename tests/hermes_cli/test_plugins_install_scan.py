@@ -225,6 +225,21 @@ class TestMaliciousPlugin:
         assert any(f.pattern_id == "symlink_escape" for f in result.findings)
         assert result.verdict == "dangerous"
 
+    @pytest.mark.require_symlinks
+    @pytest.mark.parametrize("kind", ["dangling", "circular"])
+    def test_a_broken_or_circular_symlink_is_reported_not_raised(self, tmp_path, kind):
+        """A dangling or self-referential symlink is a structural finding, never a scan crash:
+        Path.resolve() raises RuntimeError on a loop under Python 3.11/3.12 and returns the
+        loop path on 3.13+."""
+        plugin = _mk_plugin(tmp_path, BASE_FILES)
+        if kind == "dangling":
+            (plugin / "link.txt").symlink_to(plugin / "does-not-exist.txt")
+        else:
+            (plugin / "loop").symlink_to("loop")
+        result = scan_plugin(plugin)
+        assert any(f.pattern_id == "broken_symlink" for f in result.findings)
+        assert result.verdict != "dangerous"
+
 
 class TestLegitimatePluginPayload:
     @pytest.mark.parametrize("source,pattern", [

@@ -185,7 +185,10 @@ const routedScope = (): string => host.activeConnectionId() ?? LOCAL_SCOPE
  *  `bindApi`; sites with their own `enabled` compose it. */
 export const routedToScope = (query: { queryKey: readonly unknown[] }): boolean => query.queryKey[2] === routedScope()
 
-/** The views (board queries) the current socket is re-reading → whether another frame landed since. A new
+/** What to re-read after an events frame. */
+type Read = NonNullable<Parameters<typeof queryClient.isFetching>[0]>
+
+/** What the current socket is re-reading (board views, counts) → whether another frame landed since. A new
  *  socket starts a new map, so a refresh that outlived its own can neither hold back nor end a newer one. */
 let boardRefresh = new Map<string, boolean>()
 
@@ -238,8 +241,8 @@ export function undoEdit(view: readonly unknown[], previous: KanbanBoard | undef
 /** Any event can change a board's card count: keep the switcher badge and the status bar honest. Not waited
  *  for: a slow count must not hold back the board. */
 function refreshCounts(scope: string): void {
-  void queryClient.invalidateQueries({ queryKey: boardsKey(scope) })
-  void queryClient.invalidateQueries(countReads(scope))
+  void reread('boards', { queryKey: boardsKey(scope) })
+  void reread('counts', countReads(scope))
 }
 
 /** Re-read the boards on screen after an events frame; the rest are re-read when they are next shown, or by
@@ -255,25 +258,21 @@ function refreshBoard(scope: string): void {
 
   const views = queryClient.getQueryCache().findAll({ ...reads, type: 'active' })
 
-  if (views.length === 0) {
-    refreshCounts(scope)
-  }
+  refreshCounts(scope)
 
-  for (const view of views) {
-    void refreshView(scope, view.queryKey)
+  for (const { queryKey } of views) {
+    void reread(JSON.stringify(queryKey), { exact: true, queryKey }, () => pendingEdits(queryKey) > 0)
   }
 }
 
 /**
- * Re-read one view: one read at a time, and one more after it when frames landed meanwhile. Restarting the
+ * Re-read what `id` names, unless `held`: one read at a time, and one more after it when frames landed meanwhile. Restarting the
  * read on every frame meant that while agents wrote faster than a large board could be built, no read ever
  * finished and the page stood still until they paused. The pause between reads is as long as the last read
  * took, so a busy board never keeps the gateway building it full time.
  */
-async function refreshView(scope: string, view: readonly unknown[]): Promise<void> {
+async function reread(id: string, read: Read, held = () => false): Promise<void> {
   const mine = boardRefresh
-  const id = JSON.stringify(view)
-  const read = { exact: true, queryKey: view }
 
   if (mine.has(id)) {
     mine.set(id, true)
@@ -282,11 +281,9 @@ async function refreshView(scope: string, view: readonly unknown[]): Promise<voi
   }
 
   for (;;) {
-    refreshCounts(scope)
-
     // An optimistic edit re-reads its view itself once the gateway has it; reading now would paint the
     // board from before the edit.
-    if (pendingEdits(view) > 0) {
+    if (held()) {
       break
     }
 
@@ -297,14 +294,14 @@ async function refreshView(scope: string, view: readonly unknown[]): Promise<voi
     mine.set(id, queryClient.isFetching(read) > 0)
     await Promise.allSettled([queryClient.invalidateQueries(read)])
 
-    if (mine === boardRefresh && mine.get(id) && pendingEdits(view) === 0) {
+    if (mine === boardRefresh && mine.get(id) && !held()) {
       await new Promise(resolve => setTimeout(resolve, Math.min(performance.now() - startedAt, MAX_BOARD_PAUSE_MS)))
     }
 
     if (mine !== boardRefresh) {
-      // The socket is gone, and the next one resumes after the frames this one saw: leave the view marked
-      // (an edit still being saved re-reads it anyway).
-      if (mine.get(id) && pendingEdits(view) === 0) {
+      // The socket is gone, and the next one resumes after the frames this one saw: leave it marked
+      // (an edit still being saved re-reads its view anyway).
+      if (mine.get(id) && !held()) {
         void queryClient.invalidateQueries({ ...read, refetchType: 'none' })
       }
 

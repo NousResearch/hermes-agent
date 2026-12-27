@@ -196,7 +196,7 @@ async function openPage(isSlow: (view: string) => boolean, fails: () => boolean)
     drag: (title: string, column: string, refused: boolean) =>
       act(async () => {
         refuse = refused
-        fireEvent.drop(window.document.querySelector(`[data-kanban-scroller="${column}"]`)!, {
+        fireEvent.drop(lanes().find(lane => lane.name === column)!.element, {
           dataTransfer: { getData: () => title }
         })
       }),
@@ -218,13 +218,22 @@ async function openPage(isSlow: (view: string) => boolean, fails: () => boolean)
   }
 }
 
+/** The expanded columns as drawn, by the name in their header. */
+const lanes = () =>
+  screen.queryAllByLabelText(/^Collapse /).map(button => {
+    const header = button.closest('header')!
+
+    return { element: header.parentElement!, name: header.children[1]!.textContent!.toLowerCase() }
+  })
+
 /** card title → the column it is drawn in */
 const drawn = () =>
   new Map(
-    [...window.document.querySelectorAll<HTMLElement>('[data-kanban-card]')].map(card => [
-      card.dataset.kanbanCard!,
-      card.closest<HTMLElement>('[data-kanban-scroller]')!.dataset.kanbanScroller!
-    ])
+    lanes().flatMap(({ element, name }) =>
+      [...element.querySelectorAll('[draggable="true"]')].map(
+        card => [/\S+ card \d+/.exec(card.textContent!)![0], name] as const
+      )
+    )
   )
 
 it.each(Array.from({ length: 24 }, (_, seed) => seed))('keeps every view to itself (seed %i)', async seed => {

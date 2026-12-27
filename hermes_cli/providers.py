@@ -675,6 +675,12 @@ def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = 
         user_pdef = resolve_user_provider(raw, user_providers)
         if user_pdef is not None:
             return user_pdef
+    if raw in LLAMACPP_ALIASES and resolve_custom_provider(name, custom_providers) is None:
+        # "llamacpp" is lossily aliased to "custom" for legacy configs, but when the managed local runtime
+        # is available the alias must reach it rather than an unrelated ``providers.custom`` entry (#173185).
+        local_pdef = _llamacpp_pdef()
+        if local_pdef is not None:
+            return local_pdef
     if canonical != raw:
         pdef = _lossy_alias_registry_pdef(raw, canonical)
         if pdef is not None:

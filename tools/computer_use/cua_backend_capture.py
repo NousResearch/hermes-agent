@@ -163,6 +163,9 @@ def _wait_receipt(out: dict[str, Any]) -> Optional[bool]:
 class _CaptureMixin:
     """capture()/list_windows()/list_apps()/focus_app() and their window-discovery helpers."""
 
+    # What the last capture() read before its frame; empty for an exact target, which it never looks up.
+    capture_listing: list[dict[str, Any]] = []
+
     def _capture_active_window(self) -> Optional[int]:
         return None  # Only a backend with a verified local display can break a tie.
 
@@ -231,6 +234,16 @@ class _CaptureMixin:
         cli_out = self._cli_refetch(name, args, timeout, what, warning, *warning_args) if empty(out) else None
         return cli_out if cli_out is not None and not empty(cli_out) else out
 
+    def list_all_windows(self) -> list[dict[str, Any]]:
+        """Also the minimized and hidden windows, which can still take background input. A failure reads as empty and
+        keeps the input target: callers only look for a title to compare."""
+        try:
+            out = self._session.call_tool("list_windows", {"on_screen_only": False, "session": self._session_id})
+        except Exception as exc:
+            logger.warning("listing hidden windows failed: %s", type(exc).__name__, exc_info=True)
+            return []
+        return [] if out.get("isError") is True else _sorted_windows(out)
+
     def list_windows(self) -> list[dict[str, Any]]:
         """Visible windows frontmost-first, re-fetching over the CLI transport when MCP returns nothing."""
         return _sorted_windows(self._fetch_or_refetch(
@@ -285,7 +298,7 @@ class _CaptureMixin:
             return [{"app_name": app or "", "pid": target_pid, "window_id": target_window_id, "off_screen": False,
                      "title": "", "z_index": 0}]
         with self._disarming():
-            windows = self.list_windows()
+            windows = self.capture_listing = self.list_windows()
         if not windows:
             # Diagnose instead of a bare 0x0: the dominant real-world cause on Linux is a locked desktop session.
             from tools.computer_use import cua_backend as _cb
@@ -472,6 +485,7 @@ class _CaptureMixin:
         """Capture the frontmost on-screen window or an exact known target: `list_windows` +
         `get_window_state` (ax/som) or `screenshot` (vision). Only the structured
         ``structuredContent.windows`` shape is supported."""
+        self.capture_listing = []
         # Schema-filler ids (models zero-fill optional properties) must not read as a targeting request.
         pid, window_id = [None if _is_placeholder_id(v) else v for v in (pid, window_id)]
         exact_target = pid is not None or window_id is not None

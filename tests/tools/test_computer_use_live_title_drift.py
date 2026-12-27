@@ -3,6 +3,7 @@
 Runs through ``handle_computer_use`` with real QuickJS, approval gate and desktop lease. Only the window is synthetic.
 """
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -44,6 +45,9 @@ class Window(CuaDriverBackend):
     def list_windows(self):
         return [dict(self.row)] if self.row else []
 
+    def list_all_windows(self):
+        return [dict(self.row)] if self.row else []
+
     def focused_dialog(self, target):
         return None
 
@@ -52,6 +56,7 @@ class Window(CuaDriverBackend):
 
     def capture(self, mode="som", app=None, pid=None, window_id=None):
         self.captures += 1
+        self.capture_listing = [] if pid else self.list_windows()  # as the real capture: only a lookup lists, and first
         self.fire(f"capture {self.captures}")
         self._set_active_target({"pid": 41, "window_id": 12})
         self._last_app = "Records"
@@ -231,15 +236,87 @@ SINGLE = {
 }
 
 
-@pytest.mark.parametrize("drift", ["never", "after the frame", "while the frame is taken"])
+NEXT = {
+    "program": {"action": "program", "code": "click(1,1)"},
+    "run_steps": {"action": "run_steps", "steps": [{"action": "wait", "seconds": 0}, {"action": "click", "coordinate": [1, 1]}]},
+}
+
+
+def single(args):
+    return json.loads(tool.handle_computer_use(args, session_id=SESSION))
+
+
+@pytest.mark.parametrize("drift", ["never", "after the frame", "while the frame is taken", "during approval"])
+@pytest.mark.parametrize("then", NEXT.values(), ids=NEXT)
 @pytest.mark.parametrize("action", SINGLE.values(), ids=SINGLE)
-def test_program_checks_the_title_behind_any_frame(window, action, drift):
-    """The frame may come from outside ``program``. Its window must still be the one shown when the next program runs."""
+def test_sequence_checks_the_title_behind_any_frame(window, action, then, drift):
+    """The frame may come from outside ``program``. Its window must still carry that title when a sequence starts."""
     if drift == "while the frame is taken":
         window.on[f"capture {window.captures + 1}"] = rename(window)
-    assert "error" not in json.loads(tool.handle_computer_use(action, session_id=SESSION))
+    assert "error" not in single(action)
     if drift == "after the frame":
         rename(window)()
+    if drift == "during approval":
+        window.on[f"prompt {window.prompts + 1}"] = rename(window)
     before = window.clicks
-    result = call("click(1,1)")
+    result = single(then)
     assert (result["ok"], window.clicks - before) == ((True, 1) if drift == "never" else (False, 0))
+
+
+@pytest.mark.parametrize("then", NEXT.values(), ids=NEXT)
+@pytest.mark.parametrize("shown, passes", [("Records (edited)", True), ("Records", False), ("Records (edited) - App", False)],
+                         ids=["new page", "old page", "other format"])
+def test_title_changed_between_the_list_and_the_frame(window, monkeypatch, shown, passes, then):
+    """What the frame shows decides, if the lists can confirm its title."""
+    take = window.capture
+    monkeypatch.setattr(window, "capture", lambda **kw: replace(take(**kw), window_title=shown))
+    window.on[f"capture {window.captures + 1}"] = rename(window)
+    assert "error" not in single(SINGLE["exact capture"])
+    assert (single({**then, "capture_after": False})["ok"], window.clicks) == ((True, 1) if passes else (False, 0))
+
+
+@pytest.mark.parametrize("then", NEXT.values(), ids=NEXT)
+def test_a_differently_formatted_frame_title_stops_nothing(window, monkeypatch, then):
+    take = window.capture
+    monkeypatch.setattr(window, "capture", lambda **kw: replace(take(**kw), window_title="Records - App"))
+    assert "error" not in single(SINGLE["exact capture"])
+    assert single({**then, "capture_after": False})["ok"] and window.clicks == 1
+
+
+def test_batch_may_change_the_title_itself(window):
+    window.on["click 1"] = rename(window)
+    assert "error" not in single(SINGLE["exact capture"])
+    result = single({"action": "run_steps", "steps": [{"action": "click", "coordinate": [1, 1]}] * 3})
+    assert result["ok"] and window.clicks == 3
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_batch_reaches_a_window_minimized_since_the_capture(window, monkeypatch, drift):
+    assert "error" not in single(SINGLE["exact capture"])
+    monkeypatch.setattr(window, "list_windows", list)
+    if drift:
+        rename(window)()
+    assert (single(NEXT["run_steps"])["ok"], window.clicks) == ((False, 0) if drift else (True, 1))
+
+
+@pytest.mark.parametrize("then", NEXT.values(), ids=NEXT)
+@pytest.mark.parametrize("drift", [False, True])
+@pytest.mark.parametrize("listing", ["past the cap", "unlisted at capture", "never listed", "unreadable"])
+def test_window_the_list_does_not_show(window, monkeypatch, listing, drift, then):
+    """Compare whatever title is known, and keep driving a window that offers none."""
+    def rows():
+        if listing == "unreadable":
+            raise RuntimeError("listing failed")
+        others = [{"pid": 9, "window_id": n, "app_name": "Other", "title": "Other"} for n in range(100, 140)]
+        hidden = listing == "never listed" or listing == "unlisted at capture" and window.captures == seen
+        return others + ([] if hidden else [dict(window.row)])
+
+    seen = window.captures
+    monkeypatch.setattr(window, "list_windows", rows)
+    assert "error" not in single(SINGLE["exact capture"])
+    if drift:
+        rename(window)()
+    result = single({**then, "capture_after": False})
+    stops = drift and (listing in ("past the cap", "unlisted at capture")
+                       or listing == "never listed" and then["action"] == "run_steps")  # a batch also reads hidden windows
+    assert (result["ok"], window.clicks) == ((False, 0) if stops else (True, 1))

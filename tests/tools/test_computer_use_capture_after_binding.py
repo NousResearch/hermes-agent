@@ -56,3 +56,19 @@ def test_failed_window_listing_keeps_the_frame_on_the_bound_window(monkeypatch):
     assert out["ok"] and "observation_error" not in out
     assert captured == [11, 11]
     assert backend.input_target() == {"app": "Notes", "pid": 100, "window_id": 11}
+
+
+@pytest.mark.parametrize("target", [{"app": "Notes"}, {}, {"pid": 100, "window_id": 11}], ids=["app", "frontmost", "exact"])
+def test_a_capture_lists_windows_once_and_before_its_frame(target):
+    backend, calls = CuaDriverBackend(), []
+    backend._session = MagicMock()
+
+    def call_tool(name, args, timeout=30.0):
+        calls.append(name)
+        return {"data": "", "images": [], "isError": False, "structuredContent": {
+            "windows": [NOTES], "elements": [{"element_index": 1, "role": "AXButton", "label": "x"}]}}
+
+    backend._session.call_tool = call_tool
+    tool._dispatch(backend, "capture", {"mode": "ax", **target})
+    assert calls == ["list_windows", "get_window_state"]
+    assert tool.lookup(backend.notebook.windows, backend.notebook.target)["title"] == "Draft"

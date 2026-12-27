@@ -1,8 +1,7 @@
 """Migration 61→62: Google retires gemini-2.5-flash-preview-tts on 2027-01-30.
 
 Contract: the seeded old default is dropped so the config follows the 3.8 default; a model the user
-chose survives, and so does the old default when a persona_prompt_file is set (3.8 reads that file
-as style, so the user migrates it) — that config gets a warning instead. Driven through
+chose survives. Driven through
 ``run_migrations`` against a temp home.
 """
 
@@ -38,8 +37,3 @@ def test_seeded_default_follows_38_but_user_choices_survive(tmp_path):
 
     saved, _, warnings = _run(tmp_path / "pinned", {"model": "gemini-2.5-pro-preview-tts"})
     assert saved["model"] == "gemini-2.5-pro-preview-tts" and not warnings
-
-    saved, _, warnings = _run(tmp_path / "persona", {"model": LEGACY_GEMINI_TTS_MODEL,
-                                                    "persona_prompt_file": "~/.hermes/tts/host.md"})
-    assert saved["model"] == LEGACY_GEMINI_TTS_MODEL
-    assert len(warnings) == 1 and "2027-01-30" in warnings[0]

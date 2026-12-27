@@ -135,21 +135,20 @@ class TestGenerateGeminiTts:
                 _generate_gemini_tts("Hello  world", str(tmp_path / "out.wav"), config)
             assert post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"] == "Hello  world"
 
-    def test_38_style_precedence_and_legacy_placeholder(self, tmp_path, monkeypatch, mock_gemini_response):
+    def test_38_style_precedence_and_template_persona_file(self, tmp_path, monkeypatch, mock_gemini_response):
         from tools.tts_tool import _generate_gemini_tts
 
         monkeypatch.setenv("GEMINI_API_KEY", "test-key")
         persona = tmp_path / "persona.md"
-        persona.write_text("Say this: {{transcript}}")
+        persona.write_text("# DIRECTOR'S NOTES\nWarm and measured.\n\n#### TRANSCRIPT\n{{ transcript }}\n")
         config = {"gemini": {"model": "gemini-3.8-flash-tts", "persona_prompt_file": str(persona)}}
-        with pytest.raises(ValueError, match="migrate"):
-            _generate_gemini_tts("Hello", str(tmp_path / "out.wav"), config)
-        for style, call in [("configured", None), ("configured", "per-call"), ("", "per-call")]:
+        for style, call in [("", None), ("configured", None), ("configured", "per-call"), ("", "per-call")]:
             config["gemini"]["style"] = style
             with patch("requests.post", return_value=mock_gemini_response) as post:
                 _generate_gemini_tts("Hello", str(tmp_path / "out.wav"), config, instructions=call)
             part = post.call_args.kwargs["json"]["contents"][0]["parts"][0]
-            assert part == {"text": "Hello", "speech_metadata": {"style": call or style}}
+            expected = call or style or "# DIRECTOR'S NOTES\nWarm and measured."
+            assert part == {"text": "Hello", "speech_metadata": {"style": expected}}
 
     def test_38_l16_respects_mime_rate_and_rejects_unknown(self, tmp_path, monkeypatch, fake_pcm_bytes):
         from tools.tts_tool import _generate_gemini_tts

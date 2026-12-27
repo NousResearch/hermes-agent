@@ -930,7 +930,9 @@ def maybe_auto_title(
     # name is still a placeholder (instant slice, or the model's greeting title for a bare "hi") that
     # the first substantive turn should replace. Untitled sessions always get another shot; a
     # placeholder gets turns 2-3, so a failing title model costs at most three calls, not one per turn.
-    user_msg_count = sum(1 for m in (conversation_history or []) if _is_real_user_turn(m))
+    # The count only has to tell 1, 2-3 and more apart, so it stops at 4: reading a message for this costs time by
+    # its length, and the whole history was read again on every turn of a long chat.
+    user_msg_count = len(list(itertools.islice(filter(_is_real_user_turn, conversation_history or []), 4)))
     if user_msg_count > 1 and (
         _has_upgraded_title(session_db, session_id, persistence=persistence)
         or (user_msg_count > 3 and not _session_is_untitled(session_db, session_id, persistence=persistence))

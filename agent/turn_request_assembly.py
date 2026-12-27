@@ -13,8 +13,10 @@ from dataclasses import dataclass
 import logging
 from typing import Any
 
+from agent.delegation_context import is_delegated_child_context
+from agent.image_replay import shorten_attachment_notes
 from agent.message_sanitization import _sanitize_messages_surrogates
-from agent.usage_anchor import anchored_context_tokens
+from agent.compaction.context_accounting import anchored_context_tokens
 from agent.prompt_caching import build_prompt_cache_plan, effective_cache_ttl
 from agent.turn_context import build_api_messages
 from agent.turn_empty_response import add_empty_response_retry_hint
@@ -110,6 +112,12 @@ def assemble_api_request(
 
     # Ephemeral prefill messages go right after the system prompt, API-call-time only.
     if agent.prefill_messages:
+        # Responses replay must distinguish the real brief from user-role examples.
+        if agent.api_mode == "codex_responses" and is_delegated_child_context():
+            for row in api_messages:
+                if row.get("role") == "user":
+                    row["_delegated_brief"] = True
+                    break
         sys_offset = 1 if (api_messages and api_messages[0].get("role") == "system") else 0
         for idx, pfm in enumerate(agent.prefill_messages):
             # Structural clone: the in-place sanitizers below must not write
@@ -126,10 +134,12 @@ def assemble_api_request(
     )
 
     # Context selection may replace the request with a fresh clone of canonical history.
-    # Re-apply durable rejection suppression after that final replacement hook.
+    # Re-apply durable rejection suppression and cached image shrinks after that final replacement hook.
     from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
+    from agent.compaction.media import apply_cached_image_shrinks
 
     apply_rejected_thinking_suppression(agent, api_messages)
+    apply_cached_image_shrinks(agent, api_messages)
 
     # Runs unconditionally (not gated on context_compressor) so orphaned tool
     # results from session loading or manual message edits are always caught.
@@ -138,7 +148,7 @@ def assemble_api_request(
     # when prune fires, and the Anthropic adapter's keep-window never sees
     # OpenAI-style tool-result image_url parts. The per-call clone is rewritten in
     # place; persisted history is untouched.
-    from agent.context_compressor import evict_stale_outbound_tool_images
+    from agent.compaction.media import evict_stale_outbound_tool_images
     from agent.image_eviction_policy import outbound_retired_image_ids
 
     evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
@@ -153,6 +163,9 @@ def assemble_api_request(
             agent._emit_warning(_heal_notice)
     except Exception:
         logger.debug("sanitizer heal notice delivery failed", exc_info=True)
+
+    # Pair each turn's own hints and media before merging destroys its part boundaries.
+    shorten_attachment_notes(api_messages)
 
     # Drop thinking-only assistant turns + merge adjacent users, API copy only:
     # Anthropic-style backends 400 on a trailing `thinking` block; history keeps it.

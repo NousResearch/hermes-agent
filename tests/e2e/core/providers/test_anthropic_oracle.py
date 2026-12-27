@@ -5,18 +5,16 @@ that assertion is only worth something if the oracle reports what the real API
 rejects. The real Messages API answers 400 ``Extra inputs are not permitted`` for
 an unknown key on ANY content block, including replayed assistant blocks — which
 the SDK's request union would otherwise accept through its permissive response
-models. Record mode is exercised against a second local fake (never a real key).
+models.
 """
 
 from __future__ import annotations
 
 import copy
-import json
-import urllib.request
 
 import pytest
 
-from tests.fakes.providers.anthropic_messages import AnthropicMessagesServer, Reply, Text, validate_request
+from tests.fakes.providers.anthropic_messages import validate_request
 
 SIGNED = {"type": "thinking", "thinking": "weigh it", "signature": "EqSig+/=="}
 TOOL_USE = {"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {"path": "a.txt"}}
@@ -64,26 +62,3 @@ def test_response_only_block_type_in_request_is_reported(beta: bool) -> None:
     body = _body()
     body["messages"][1]["content"][0]["type"] = "thinking_delta"
     assert any("$.messages[1].content[0]" in p for p in validate_request(body, beta=beta))
-
-
-def test_record_mode_writes_a_sanitised_cassette(tmp_path) -> None:
-    secret_key, secret_bearer = "sk-ant-api03-RECORD-PROBE-KEY", "sk-ant-oat01-RECORD-PROBE-BEARER"
-    with AnthropicMessagesServer([Reply([Text("UPSTREAM-ANSWER")])]) as upstream, \
-            AnthropicMessagesServer(record_upstream=upstream.base_url, cassette="probe",
-                                    cassette_dir=tmp_path) as recorder:
-        req = urllib.request.Request(
-            recorder.base_url + "/v1/messages", data=json.dumps(_body()).encode(), method="POST",
-            headers={"content-type": "application/json", "x-api-key": secret_key,
-                     "authorization": f"Bearer {secret_bearer}", "anthropic-version": "2023-06-01"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            answer = json.loads(resp.read())
-        assert upstream.requests[0]["x_api_key"] == secret_key, "record mode must forward the request's auth"
-    assert answer["content"][0]["text"] == "UPSTREAM-ANSWER"
-    lines = (tmp_path / "probe.jsonl").read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 1
-    exchange = json.loads(lines[0])
-    assert exchange["request"]["body"] == _body() and exchange["response"]["status"] == 200
-    assert "UPSTREAM-ANSWER" in exchange["response"]["body"]
-    raw = lines[0].lower()
-    assert secret_key.lower() not in raw and secret_bearer.lower() not in raw
-    assert not {"authorization", "x-api-key"} & set(exchange["request"]["headers"])

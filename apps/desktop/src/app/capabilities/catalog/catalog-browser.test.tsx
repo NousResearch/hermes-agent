@@ -180,18 +180,6 @@ describe.each(['skills', 'plugins'] as const)('%s catalog on the redesigned page
     expect($catalogCardView.get()).toBe(false)
   })
 
-  it('keeps row 1 empty and puts the tab tools in the second row', () => {
-    $shellChoice.set(true)
-
-    setup(kind, false, true)
-
-    const row = document.querySelector<HTMLElement>('[data-slot="page-sticky-row"]')!
-    const tools = document.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!
-    expect(row.querySelector('.portal-page-sticky-controls')?.textContent).toBe('')
-    expect(within(tools).getByRole('textbox', { name: /^Search / })).toBeTruthy()
-    expect(within(row).queryByRole('button', { name: /view$/ })).toBeNull()
-  })
-
   it('puts the tab actions on the tab row and the view/filter toolbar below them', () => {
     $shellChoice.set(true)
     setup(

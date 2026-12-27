@@ -133,6 +133,10 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         endpoint = str(disco.get("revocation_endpoint") or "").strip()
         if not endpoint:
             return
+        try:
+            endpoint = _require_https_or_loopback(endpoint, field="revocation_endpoint")
+        except (ProviderError, ValueError):
+            return
         # Confidential clients must authenticate on revocation too (RFC 7009 §2.1).
         extra_data, extra_headers = self._token_endpoint_auth(disco)
         data = {"token": refresh_token, "token_type_hint": "refresh_token", "client_id": self._client_id, **extra_data}

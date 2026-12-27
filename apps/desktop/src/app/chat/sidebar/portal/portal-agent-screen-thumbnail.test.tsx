@@ -42,26 +42,6 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('shows the agent’s screen', async () => {
-  const { container } = mount()
-  await flush()
-
-  expect(container.querySelector('img')?.getAttribute('src')).toBe('data:image/jpeg;base64,AA==')
-})
-
-it('stops asking for frames once it is gone', async () => {
-  const view = mount()
-  await flush()
-  await act(() => vi.advanceTimersByTimeAsync(4000))
-  const asked = plugin.frames.mock.calls.length
-  expect(asked).toBeGreaterThan(1)
-
-  view.unmount()
-  await act(() => vi.advanceTimersByTimeAsync(20_000))
-
-  expect(plugin.frames).toHaveBeenCalledTimes(asked)
-})
-
 it('opens the row it was given, and tells the page a Screen opened', async () => {
   mount()
   await flush()

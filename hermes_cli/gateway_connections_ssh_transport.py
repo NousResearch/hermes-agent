@@ -504,10 +504,12 @@ def pick_local_port() -> int:
         return sock.getsockname()[1]
 
 
+WINDOWS_MUX_REQUIRED = "Gateway SSH connections need OpenSSH ControlMaster, which Windows does not support."
+
+
 def resolve_ssh_binary(*, require_mux: bool = True) -> str:
     if require_mux and sys.platform == "win32":
-        raise SshReachError("unsupported-platform",
-                            "Gateway SSH connections need OpenSSH ControlMaster, which Windows does not support.")
+        raise SshReachError("unsupported-platform", WINDOWS_MUX_REQUIRED)
     from hermes_platform.resolver import locate_command
 
     found = locate_command("ssh").command

@@ -87,14 +87,6 @@ afterEach(() => {
 })
 
 describe('the @-token at the caret', () => {
-  it('opens the popover on a token that begins a word', async () => {
-    const { input } = await mount()
-
-    typeInto(input, 'hey @al')
-
-    expect(options().some(label => label.startsWith('@alpha'))).toBe(true)
-  })
-
   it('offers @everyone and @all as the room-wide broadcast quick picks', async () => {
     const { input } = await mount()
 

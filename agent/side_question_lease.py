@@ -13,17 +13,14 @@ token: nobody is there to read an answer bought with the main model's tokens.
 
 from __future__ import annotations
 
-import contextvars
-import copy
 import logging
 import secrets
 import threading
 import time
-import weakref
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from agent.side_question_request import SideQuestionCapture, ask_text_only, runtime_key
+from agent.side_question_request import SideQuestionCapture, ask_text_only, capture_turn
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +76,32 @@ def is_unattended_turn(agent: Any) -> bool:
             or getattr(agent, "_delegate_depth", 0) > 0)
 
 
+# Sessions started by an event, not a person. ``api_server`` is not one: a person's chat client talks through it.
+_EVENT_PLATFORMS = frozenset({"cron", "subagent", "webhook", "msgraph_webhook"})
+
+
+def no_person_asked(agent: Any) -> bool:
+    """A session whose request no person typed: cron, a webhook, a delegated child, a Kanban card, ``hermes -z``, or a run a
+    Hermes turn launched. Unlike ``is_unattended_turn`` it leaves out persistence-detached forks: ``/btw`` is a person asking,
+    and a same-model fork replays its parent's prompt. Frozen on *agent* at the first prompt build, so a rebuild outside the
+    turn's scope answers the same (prompt cache)."""
+    cached = getattr(agent, "_no_person_asked", None)
+    if not isinstance(cached, bool):
+        from agent.delegation_context import owned_kanban_task
+        cached = (getattr(agent, "platform", None) in _EVENT_PLATFORMS or getattr(agent, "_delegate_depth", 0) > 0
+                  or bool(owned_kanban_task()) or _scripted_turn())
+        agent._no_person_asked = cached
+    return cached
+
+
+def _scripted_turn() -> bool:
+    try:
+        from gateway.session_finite import hermes_launched_turn, unattended_turn
+    except ImportError:  # install without the gateway package
+        return False
+    return unattended_turn() or hermes_launched_turn()
+
+
 def issue_command_token(agent: Any) -> Optional[str]:
     """Lease the live session ``agent``'s conversation as it stands now, for a plugin slash command
     (its handler's ``side_question_token`` keyword); None before the session's first turn, for an
@@ -105,17 +128,7 @@ def issue_side_question_token(
 
     if is_unattended_turn(agent) or not _consented_plugin_loaded():
         return None
-    capture = SideQuestionCapture(
-        parent_ref=weakref.ref(agent),
-        messages=copy.deepcopy(messages),
-        system_prompt=agent._cached_system_prompt,
-        system_prompt_static=getattr(agent, "_cached_system_prompt_static", None),
-        tools=copy.deepcopy(agent.tools or []),
-        session_id=agent.session_id,
-        turn_id=turn_id,
-        runtime=runtime_key(agent),
-        context=contextvars.copy_context(),
-    )
+    capture = capture_turn(agent, messages, turn_id)
     token = secrets.token_urlsafe(24)
     now = time.monotonic()
     with _lock:
@@ -141,6 +154,15 @@ def _redeemable(lease: Optional[_Lease], prompt: Any, max_prompt_chars: int = MA
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > max_prompt_chars:
         return "bad_prompt"
     return None
+
+
+def lease_capture(token: Any) -> Optional[SideQuestionCapture]:
+    """The frozen capture held by an active lease ``token``, or None (read-only; does not spend it)."""
+    if not isinstance(token, str) or not token:
+        return None
+    with _lock:
+        lease = _leases.get(token)
+        return lease.capture if lease is not None else None
 
 
 def lease_parent(token: Any, home: Any = None) -> Any:

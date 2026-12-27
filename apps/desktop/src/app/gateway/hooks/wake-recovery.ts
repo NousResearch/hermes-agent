@@ -41,7 +41,7 @@ export type ReconnectFinishAction = 'backoff' | 'none' | 'prompt'
 
 export interface WakeRecoveryOptions {
   canProbe: () => boolean
-  canReconnect: () => boolean
+  canReconnect: (source?: ReconnectAttemptSource) => boolean
   getWorkingSessionCount: () => number
   onReprobeForceClose: () => void
   probe: () => Promise<unknown>
@@ -371,7 +371,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
   }
 
   const beginReconnectAttempt = (source: ReconnectAttemptSource = 'backoff'): null | ReconnectAttemptToken => {
-    if (activeAttempt !== null || !options.canReconnect()) {
+    if (activeAttempt !== null || !options.canReconnect(source)) {
       return null
     }
 

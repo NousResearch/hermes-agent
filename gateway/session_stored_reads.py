@@ -73,8 +73,10 @@ def _readable_target(connection, ref, params):
     judged at its compression tip by the rule the stored feed lists it by and a resume adopts it by,
     and is never adopted."""
     authority = connection.authority
+    from gateway.session_local_migration import local_segment_owner
+    read_ref = local_segment_owner(authority, connection.actor, ref)
     try:
-        authorize(connection, ref, params, 'session:read')
+        authorize(connection, read_ref, params, 'session:read')
     except AuthorityRefusal as exc:
         from gateway.session_listing import legacy_readable
         if exc.reason != 'not_found':
@@ -84,7 +86,7 @@ def _readable_target(connection, ref, params):
             raise
         return tip
     from gateway.session_local_recovery import transcript_target
-    return transcript_target(authority, ref)
+    return transcript_target(authority, read_ref)
 
 
 def _uint(value):
@@ -301,27 +303,12 @@ def _bounded(message, budget):
         chars //= 2
 
 
-def _call_uids(calls, uids):
-    """Each call's own durable uid, in order: ``tool_call_uids`` maps a provider id to its uid, or to a list
-    of uids, one per occurrence, when folded turns repeat the id in one row (``index_tool_call_uids``)."""
-    from agent.message_sanitization import coalesce_tool_call_id
-    seen, out = {}, []
-    for call in calls:
-        call_id = coalesce_tool_call_id(call)
-        uid = uids.get(call_id) if isinstance(uids, dict) else None
-        if isinstance(uid, list):
-            nth = seen[call_id] = seen.get(call_id, -1) + 1
-            uid = uid[nth] if nth < len(uid) else None
-        out.append(uid if isinstance(uid, str) and uid else None)
-    return out
-
-
 def _paired_call(calls, uids, result_id, result_uid):
     """The call of *calls* (one stored row) that a result with *result_id* / *result_uid* answers: the one
     whose own uid it carries, else (a result without a uid) the row's last call naming its id."""
-    from session_rules.turns import tool_call_id_variants, tool_result_id_variants
+    from session_rules.turns import ordered_tool_call_uids, tool_call_id_variants, tool_result_id_variants
     variants = set(tool_result_id_variants(result_id))
-    matches = [(call, uid) for call, uid in zip(calls, _call_uids(calls, uids))
+    matches = [(call, uid) for call, uid in zip(calls, ordered_tool_call_uids(calls, uids))
                if variants & set(tool_call_id_variants(call))]
     if result_uid:
         return next((call for call, uid in matches if uid == result_uid), None)

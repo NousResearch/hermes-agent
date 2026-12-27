@@ -466,11 +466,11 @@ export function AliasEditor({
         </p>
       ) : null}
       <div className="conn-sheet-actions">
-        <Button disabled={busy} loading={busy} size="xs" type="submit">
-          {submitLabel}
-        </Button>
         <Button disabled={busy} onClick={onCancel} size="xs" type="button" variant="text">
           {t.common.cancel}
+        </Button>
+        <Button disabled={busy} loading={busy} size="xs" type="submit">
+          {submitLabel}
         </Button>
       </div>
     </form>
@@ -604,6 +604,9 @@ function RemoveAccountCard({
         {copy.disconnect.keeps(appName)}
       </p>
       <div className="conn-sheet-actions mt-3">
+        <Button autoFocus disabled={busy} onClick={onCancel} size="xs" variant="outline">
+          {t.common.cancel}
+        </Button>
         <Button
           className="bg-(--portal-surface-danger-solid) text-(--portal-text-on-danger) hover:opacity-90"
           disabled={busy}
@@ -612,9 +615,6 @@ function RemoveAccountCard({
           size="xs"
         >
           {t.connectorsPage.accounts.remove}
-        </Button>
-        <Button autoFocus disabled={busy} onClick={onCancel} size="xs" variant="outline">
-          {t.common.cancel}
         </Button>
       </div>
     </section>
@@ -897,14 +897,14 @@ export function WaitingCard({
         ) : null}
       </div>
       <div className="conn-sheet-actions">
-        <Button className={cn(PRIMARY_BUTTON, 'w-auto')} disabled>
-          {copy.sheet.waitingFor(appName)}
-        </Button>
         {operation !== null || onStopWaiting !== undefined ? (
           <Button onClick={cancel} size="inline" variant="text">
             {copy.sheet.cancelConnection}
           </Button>
         ) : null}
+        <Button className={cn(PRIMARY_BUTTON, 'w-auto')} disabled>
+          {copy.sheet.waitingFor(appName)}
+        </Button>
       </div>
     </section>
   )
@@ -943,14 +943,14 @@ export function SignInFailedCard({
         <p className={CARD_BODY}>{signInFailure(operation) ?? t.connectorsPage.dialog.connectEnded}</p>
       </div>
       <div className="conn-sheet-actions">
+        <Button onClick={onCancel} size="inline" variant="text">
+          {copy.sheet.cancelConnection}
+        </Button>
         {onRetry ? (
           <Button className={cn(PRIMARY_BUTTON, 'w-auto')} disabled={busy} loading={busy} onClick={onRetry}>
             {copy.errors.tryAgain}
           </Button>
         ) : null}
-        <Button onClick={onCancel} size="inline" variant="text">
-          {copy.sheet.cancelConnection}
-        </Button>
       </div>
     </section>
   )
@@ -1413,6 +1413,9 @@ export function DisconnectModal({
           </Button>
         ) : null}
         <div className="conn-sheet-actions mt-auto pt-6">
+          <Button autoFocus disabled={busy} onClick={onCancel} variant="outline">
+            {copy.disconnect.cancel}
+          </Button>
           <Button
             className="bg-(--portal-surface-danger-solid) text-(--portal-text-on-danger) hover:opacity-90"
             disabled={busy || blocked}
@@ -1420,9 +1423,6 @@ export function DisconnectModal({
             onClick={onConfirm}
           >
             {copy.disconnect.confirm}
-          </Button>
-          <Button autoFocus disabled={busy} onClick={onCancel} variant="outline">
-            {copy.disconnect.cancel}
           </Button>
         </div>
       </div>

@@ -1,0 +1,21 @@
+name: orkosi
+title: Orkosi
+repo: https://github.com/Orkosi/orkosi-plugin
+sha: f5493fb9fbe7f1a21acde9b108e6bb8265962db3
+version: "1.0.0"
+description: "Work on a website's search, social posts, blog, ads and e-mail, and build, host and run web apps on Orkosi, through Orkosi's hosted MCP server (Streamable HTTP at https://orkosi.com/api/v1/public/mcp, OAuth sign-in in the browser, no key in the package). Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only: one skill that tells the agent how to use the server, no local code. Disclosure — Calls go to orkosi.com with your workspace access; Hermes stores OAuth tokens. Results including inbox messages, source files, logs and billing data can reach your model provider. Products, tasks and drafts can be created immediately; tasks, grading, media and search can spend credits. The skill requests confirmation for publishing, sending, deployment and subscription changes. The package requests untrusted mode; hosted tools are not pinned."
+maintainer: Orkosi
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://orkosi.com/docs/ai-agents
+readme: true
+platforms: []
+known_issues:
+  - "On older Hermes versions keep trust: untrusted in mcp_servers.orkosi after manual OAuth setup to retain approval prompts."
+  - "Sign in once after installing: hermes mcp add orkosi --url https://orkosi.com/api/v1/public/mcp --auth oauth"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

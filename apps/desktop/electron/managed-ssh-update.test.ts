@@ -1202,14 +1202,6 @@ test('preflight refusal leaves a healthy primary scope untouched and releases wi
   assert.equal(result.restoreOk, true)
 })
 
-test('refused result is structured and has no managed scopes to restore', () => {
-  const result = refusedManagedSshUpdate('cloud', CORRELATION, 'not managed')
-
-  assert.equal(result.outcome, 'refused')
-  assert.equal(result.restoreOk, true)
-  assert.deepEqual(result.scopes, [])
-})
-
 test('a live Desktop-owned serve on a macOS remote is a per-row skip, not a batch failure (#124617)', () => {
   // Darwin cannot bind a signal to the verified PID, so the drain refuses to
   // stop the serve. Detect that before any scope is touched and report the

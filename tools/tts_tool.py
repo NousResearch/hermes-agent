@@ -409,7 +409,7 @@ def _tool_failure(prefix: str, provider: str, exc: BaseException) -> str:
 
     The log line is truncated and has no traceback: HTTP client exceptions
     embed the response body, and ``exc_info`` would write that body again.
-    The returned tool error keeps the full text.
+    The original message still goes through the usual tool_error limit.
     """
     error_msg = f"{prefix} ({provider}): {exc}"
     logger.error("%s", truncate_for_log(error_msg))

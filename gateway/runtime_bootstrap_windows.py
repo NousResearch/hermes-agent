@@ -5,6 +5,7 @@ operations to the gateway loop; the ticket store itself is thread-safe.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 import ctypes
 from ctypes import wintypes
 import logging
@@ -161,7 +162,7 @@ def _pipe_client_sid(handle) -> str:
             close(token)
 
 
-def _peer_subject(handle, *, server: bool) -> str:
+def _peer_subject(handle, *, server: bool, server_matches: Callable[[int], bool] | None = None) -> str:
     """``sid:<owner>`` for a same-user peer; PermissionError for another user or an unidentified one.
 
     The serving side (``server=False``) reads the identity from the pipe's client token first and
@@ -181,6 +182,8 @@ def _peer_subject(handle, *, server: bool) -> str:
         if not get_pid(handle, ctypes.byref(pid)):
             raise PermissionError('cannot identify named-pipe peer')
         if server:
+            if server_matches is not None and not server_matches(pid.value):
+                raise PermissionError('named-pipe server changed before dispatch')
             return _server_subject(handle, pid.value)
         sid = _process_sid(pid.value)
     if sid != _process_sid(os.getpid()):
@@ -269,7 +272,8 @@ def _write(handle, data, deadline):
 _PIPE_CLIENT_SQOS = 0x00100000 | 0x00010000
 
 
-def query_runtime_control(home: Path, request: bytes, timeout: float) -> bytes:
+def query_runtime_control(home: Path, request: bytes, timeout: float, *,
+                          server_matches: Callable[[int], bool] | None = None) -> bytes:
     from gateway.control_socket import windows_pipe_name
     win = _native()
     deadline = time.monotonic() + timeout
@@ -296,9 +300,14 @@ def query_runtime_control(home: Path, request: bytes, timeout: float) -> bytes:
                     raise TimeoutError('runtime control deadline exceeded') from None
                 raise
     try:
-        _peer_subject(handle, server=True)
-        _write(handle, request.rstrip(b'\n') + b'\n', deadline)
-        return _read_line(handle, deadline, 512 * 1024) + b'\n'
+        _peer_subject(handle, server=True, server_matches=server_matches)
+        try:
+            _write(handle, request.rstrip(b'\n') + b'\n', deadline)
+            return _read_line(handle, deadline, 512 * 1024) + b'\n'
+        except (FileNotFoundError, PermissionError) as exc:
+            # These mean non-delivery only during connect/peer checks. An oversized
+            # reply, for instance, says nothing about whether the request ran.
+            raise ConnectionError('runtime control exchange interrupted') from exc
     finally:
         win.CloseHandle(handle)
 

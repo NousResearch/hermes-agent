@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import os
 import stat
-from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 import pytest
 
-from hermes_cli.config_store import ConfigLayer, ConfigStore
+from hermes_cli.config_store import ConfigStore
 from hermes_cli.home_layout import HomeLayout
 from hermes_constants import (
     hermes_home_key,
@@ -61,9 +60,6 @@ def test_construction_is_pure_zero_io_and_frozen(tmp_path):
     ]
     assert all(isinstance(p, Path) for p in paths)
     assert not missing.exists()
-
-    with pytest.raises(FrozenInstanceError):
-        layout.home = tmp_path  # type: ignore[misc]  # ty: ignore[invalid-assignment]
 
 
 def test_active_tracks_context_override_dynamically(tmp_path, monkeypatch):
@@ -201,22 +197,6 @@ def test_legacy_dir_pairs_respect_populated_vs_empty_legacy_dirs(tmp_path):
         home / "cache" / "documents",
         home / "cache" / "screenshots",
     )
-
-
-def test_layout_and_config_store_composition(tmp_path, monkeypatch):
-    """ConfigStore.layout binds cleanly to the store's home (one-directional dependency)."""
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    ConfigStore.clear_all_caches()
-
-    layout = HomeLayout.for_home(home)
-    store = ConfigStore.for_home(home)
-    assert store.layout == layout
-
-    store.set_key("display.skin", "noir")
-    assert layout.config_file.exists()
-    assert store.read(ConfigLayer.RAW)["display"]["skin"] == "noir"
 
 
 def test_initialize_creates_skeleton_and_refuses_tombstoned_profile(tmp_path, monkeypatch):

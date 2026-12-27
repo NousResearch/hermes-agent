@@ -8,6 +8,7 @@ import { MarkdownTextContent } from '@/components/assistant-ui/markdown-text'
 import { messageContentText } from '@/components/assistant-ui/thread/content'
 import { PluginCardRow, useClaimedPluginCard } from '@/components/assistant-ui/thread/plugin-card'
 import { ReviewNote } from '@/components/assistant-ui/thread/review-note'
+import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-report'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { useTranscriptWindow } from '@/components/assistant-ui/thread/transcript-window'
 import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
@@ -18,6 +19,7 @@ import { LogView } from '@/components/ui/log-view'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { useI18n } from '@/i18n'
 import type { FailedTurnRetry } from '@/lib/chat-messages'
+import type { ScheduledReportContent } from '@/lib/chat-messages/scheduled-report'
 import { LinkifiedText } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
@@ -35,11 +37,25 @@ interface BackgroundResultProps {
   text: string
   report: string
   process?: boolean
+  /** Render the report verbatim (tool output) even without the process glyph. */
+  literal?: boolean
+  scheduled?: ScheduledReportContent
 }
 
-export const BackgroundResult: FC<BackgroundResultProps> = ({ text, report, process }) => {
+export const BackgroundResult: FC<BackgroundResultProps> = ({ text, report, process, literal, scheduled }) => {
   const [open, setOpen] = useState(false)
 
+  if (scheduled && !process) {
+    return (
+      <div className="flex w-full min-w-0 flex-col pb-(--conversation-turn-gap)">
+        <ScheduledReport {...scheduled} standalone={false} />
+        <details className="mt-1.5 min-w-0 pl-(--message-text-indent)">
+          <summary className={cn(SCAFFOLD_LABEL_CLASS, 'cursor-pointer select-none')}>{text}</summary>
+          <LogView className="mt-1.5">{scheduled.diagnostics}</LogView>
+        </details>
+      </div>
+    )
+  }
   return (
     <div
       className="flex w-full min-w-0 flex-col self-start py-1 pl-(--message-text-indent)"
@@ -65,7 +81,7 @@ export const BackgroundResult: FC<BackgroundResultProps> = ({ text, report, proc
         </ScaffoldRow>
       </div>
       {open &&
-        (process ? (
+        (process || literal ? (
           // A cron/background report is only on screen because the reader opened
           // it, so it renders at its natural height. A capped inner scroller here
           // trapped long job output in a box the reader could not expand
@@ -208,8 +224,12 @@ const SystemMessageBody: FC = () => {
   const { t } = useI18n()
   const text = useAuiState(s => messageContentText(s.message.content))
   const asyncResult = useAuiState(s => s.message.metadata.custom?.asyncResult)
-  const processResult = useAuiState(s => s.message.metadata.custom?.asyncResultKind === 'process')
+  const resultKind = useAuiState(s => s.message.metadata.custom?.asyncResultKind)
+  const processResult = resultKind === 'process'
   const pluginCard = useClaimedPluginCard()
+  const scheduledReport = useAuiState(s => s.message.metadata.custom?.scheduledReport) as
+    | ScheduledReportContent
+    | undefined
 
   const contentRefused = useAuiState(
     s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string }
@@ -239,8 +259,10 @@ const SystemMessageBody: FC = () => {
         data-slot="aui_system-message-root"
       >
         <BackgroundResult
+          literal={resultKind === 'log'}
           process={processResult}
           report={typeof asyncResult === 'string' ? asyncResult : ''}
+          scheduled={scheduledReport}
           text={text}
         />
       </MessagePrimitive.Root>

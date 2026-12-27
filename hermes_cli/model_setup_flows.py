@@ -362,6 +362,7 @@ def _model_flow_openai_codex(config, current_model=""):
     """OpenAI Codex provider: ensure logged in, then pick model."""
     from hermes_cli.auth import (
         get_codex_auth_status, _prompt_model_selection, _login_openai_codex, PROVIDER_REGISTRY, DEFAULT_CODEX_BASE_URL,
+        _codex_access_token_is_expiring,
     )
     from hermes_cli.codex_models import get_codex_model_ids
     if not _oauth_gate(
@@ -389,6 +390,9 @@ def _model_flow_openai_codex(config, current_model=""):
             from hermes_cli.auth_codex import resolve_codex_catalog_credentials
             _codex_token, _codex_base = resolve_codex_catalog_credentials()
 
+    # An expired catalog identity distinguishes cache states, but cannot list or confirm models.
+    if _codex_token and _codex_access_token_is_expiring(_codex_token, 0):
+        _codex_token = None
     codex_models = get_codex_model_ids(access_token=_codex_token, base_url=_codex_base)
     selected = _prompt_model_selection(
         codex_models, current_model=current_model, confirm_provider="openai-codex",

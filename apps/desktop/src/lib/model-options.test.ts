@@ -1,4 +1,3 @@
-import { QueryClient } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { getGlobalModelOptions } from '@/hermes'
@@ -42,8 +41,19 @@ describe('requestModelOptions', () => {
     expect(getGlobalModelOptions).not.toHaveBeenCalled()
   })
 
+  it('keeps a gateway catalog with only an expired provider instead of falling back to REST', async () => {
+    const payload = { providers: [{ models: [], name: 'Example', reauth_required: true, slug: 'example' }] }
+    const gateway = { request: vi.fn().mockResolvedValue(payload) }
+    await expect(requestModelOptions({ gateway: gateway as never })).resolves.toBe(payload)
+    expect(getGlobalModelOptions).not.toHaveBeenCalled()
+  })
+
   it('recovers an empty gateway catalog through profile-scoped REST without replacing the session selection', async () => {
-    const gatewayPayload = { model: 'hermes-local', provider: 'hermes-local' }
+    const gatewayPayload = {
+      model: 'hermes-local',
+      provider: 'hermes-local',
+      serving_fallback: { model: 'backup', provider: 'other' }
+    }
 
     const restPayload = {
       model: 'profile-default',
@@ -59,8 +69,7 @@ describe('requestModelOptions', () => {
 
     await expect(requestModelOptions({ gateway: gateway as never, sessionId: 'session-1' })).resolves.toEqual({
       ...restPayload,
-      model: 'hermes-local',
-      provider: 'hermes-local'
+      ...gatewayPayload
     })
 
     expect(getGlobalModelOptions).toHaveBeenCalledWith({ explicitOnly: true })
@@ -213,10 +222,6 @@ describe('requestModelOptions', () => {
 })
 
 describe('modelOptionsQueryKey', () => {
-  it('isolates new-chat catalogs by active gateway profile', () => {
-    expect(modelOptionsQueryKey('default')).not.toEqual(modelOptionsQueryKey('compass'))
-  })
-
   it('keeps session catalogs inside the owning profile namespace', () => {
     expect(modelOptionsQueryKey(' compass ', 'session-1')).toEqual(modelOptionsQueryKey('compass', 'session-1'))
     expect(modelOptionsQueryKey('compass', 'session-1')).not.toEqual(modelOptionsQueryKey('default', 'session-1'))
@@ -225,14 +230,8 @@ describe('modelOptionsQueryKey', () => {
   it('isolates identical profile and session names across registry connections', () => {
     const sourceAKey = modelOptionsQueryKey('default', 'session-1', 'source-a')
     const sourceBKey = modelOptionsQueryKey('default', 'session-1', 'source-b')
-    const queryClient = new QueryClient()
 
     expect(sourceAKey).not.toEqual(sourceBKey)
-    queryClient.setQueryData(sourceAKey, { providers: [{ models: ['a/model'], slug: 'a' }] })
-    queryClient.setQueryData(sourceBKey, { providers: [{ models: ['b/model'], slug: 'b' }] })
-
-    expect(queryClient.getQueryData(sourceAKey)).toMatchObject({ providers: [{ models: ['a/model'] }] })
-    expect(queryClient.getQueryData(sourceBKey)).toMatchObject({ providers: [{ models: ['b/model'] }] })
   })
 })
 

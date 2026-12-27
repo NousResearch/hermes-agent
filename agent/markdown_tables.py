@@ -77,8 +77,21 @@ def _crossing_span(row: str, opener: int, opener_end: int, closing_end: int) -> 
                 or (_is_space(row, closer - 1) and not _is_space(row, closing_end)))
 
 
+def _split_plain_row(row: str) -> list[str]:
+    """Every pipe separates cells. Remove only the optional outer borders."""
+    cells = [cell.strip() for cell in row.split("|")]
+    if len(cells) > 1 and not cells[-1]:
+        cells.pop()
+    if len(cells) > 1 and not cells[0]:
+        del cells[0]
+    return cells
+
+
 def split_table_row(row: str) -> list[str]:
     """Split a GFM row on unescaped pipes outside matched inline-code spans."""
+    if "`" not in row and "\\" not in row:
+        return _split_plain_row(row)
+
     # Pre-index runs by delimiter width: unmatched backticks must not rescan
     # the rest of a long, model-generated table row.
     next_run: dict[int, int] = {}

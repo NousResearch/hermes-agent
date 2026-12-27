@@ -85,14 +85,14 @@ def serialize_frame(obj: dict, peer: str, log: logging.Logger) -> str:
     the original id. Shared by every transport: without it the TypeError escaped from a pool
     worker (the executor swallows it), so the client waited forever with no log line (#92506)."""
     try:
-        return json.dumps(obj, ensure_ascii=False)
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
     except (TypeError, ValueError) as exc:
         rid = obj.get("id") if isinstance(obj, dict) else None
         log.error("frame serialization failed peer=%s id=%s error_type=%s error=%s",
                   peer, rid, type(exc).__name__, exc)
         fallback = {"jsonrpc": "2.0", "id": rid,
                     "error": {"code": -32603, "message": f"response serialization error: {exc}"}}
-        return json.dumps(fallback, ensure_ascii=False)
+        return json.dumps(fallback, ensure_ascii=False, separators=(",", ":"))
 
 
 def accepts_encoded(write):

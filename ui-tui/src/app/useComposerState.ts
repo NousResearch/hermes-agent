@@ -10,7 +10,7 @@ import type {
   InputDetectDropResponse
 } from '@hermes/shared/gateway-types'
 import { useStore } from '@nanostores/react'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { PasteEvent } from '../components/textInput.js'
 import { droppedTokens, imageToken, mediaToken, nextImageIndex } from '../domain/attachments.js'
@@ -24,9 +24,11 @@ import { resolveEditor } from '../lib/editor.js'
 import { stageClipboardImage, stageImagePath } from '../lib/imageAttachments.js'
 import { type AttachedMediaResult, mediaBasename, mediaKindOfDrop, stageMediaPath } from '../lib/mediaAttachments.js'
 import { readOsc52Clipboard } from '../lib/osc52.js'
+import { rpcErrorMessage } from '../lib/rpc.js'
 import { isRemoteShellSession } from '../lib/terminalSetup.js'
 import { pasteTokenLabel, stripTrailingPasteNewlines } from '../lib/text.js'
 
+import { $pendingRewind } from './backtrackStore.js'
 import { placeInputCursor } from './inputSelectionStore.js'
 import type {
   ComposerPasteResult,
@@ -37,7 +39,7 @@ import type {
   UseComposerStateOptions,
   UseComposerStateResult
 } from './interfaces.js'
-import { $isBlocked } from './overlayStore.js'
+import { $composing, $isBlocked } from './overlayStore.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { getUiState } from './uiStore.js'
 
@@ -199,15 +201,21 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     setPasteExpanded(Boolean(span))
   }, [])
 
-  const setInput = useCallback<StateSetter<string>>(next => {
+  const inputGeneration = useRef(0)
+  const setInput = useCallback((next: Parameters<StateSetter<string>>[0], fromBrowse = false) => {
     const prev = inputRef.current
     inputRef.current = typeof next === 'function' ? next(prev) : next
 
-    if (!inputRef.current.startsWith(prev) || !inputRef.current) {
+    // A continuation moves the line into inputBuf; the draft is still live.
+    if (inputRef.current ? !inputRef.current.startsWith(prev) : !inputBufRef.current.length) {
       draftLife.current++
     }
 
     if (inputRef.current !== landingValue.current) {
+      if (!fromBrowse) {
+        inputGeneration.current++
+      }
+
       bumpRevision()
     }
 
@@ -224,6 +232,10 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     tokensRef.current = typeof next === 'function' ? next(tokensRef.current) : next
     setTokens(tokensRef.current)
   }, [])
+
+  useEffect(() => {
+    $composing.set(Boolean(input || inputBuf.length))
+  }, [input, inputBuf])
 
   const isBlocked = useStore($isBlocked)
   const { querier } = useStdin() as { querier: Parameters<typeof readOsc52Clipboard>[0] }
@@ -557,7 +569,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
             })
         ).catch((error: Error) => {
           if (!quiet) {
-            sys(t('canonical.queue.clipboardImageFailed', error.message))
+            sys(t('canonical.queue.clipboardImageFailed', rpcErrorMessage(error)))
           }
 
           return null
@@ -769,7 +781,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
    * so when that leaves images behind in the same session.
    * Sequential because a second attach started before the first lands would see it as foreign.
    */
-  const attachImagePaths = useCallback(
+  const stagePaths = useCallback(
     async (paths: readonly string[], { followTyping = false } = {}) => {
       const destination = captureDestination()
       const life = draftLife.current
@@ -802,7 +814,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
                 : gw.request<AttachedMediaResult & { path?: string }>('media.attach', { path, session_id: destination.sid })
               ).catch((e: Error) => {
                   if (current()) {
-                    sys(`error: ${e.message}`)
+                    sys(`error: ${rpcErrorMessage(e)}`)
                   }
 
                   return null
@@ -824,7 +836,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
               })
           ).catch((e: Error) => {
             if (current()) {
-              sys(`error: ${e.message}`)
+              sys(`error: ${rpcErrorMessage(e)}`)
             }
 
             return null
@@ -848,9 +860,63 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
         setInput(landed.value)
         draft = captureDraft(inputRef.current)
       }
+
+      return true
     },
     [attachImageToken, attachMediaToken, captureDraft, gw, isFresh, resolveAttachment, setInput, sys]
   )
+
+  const captureEnter = useCallback(() => {
+    const generation = inputGeneration.current
+    const pending = $pendingRewind.get()
+    const destination = captureDestination()
+
+    return () => {
+      if (generation === inputGeneration.current && $pendingRewind.get() === pending && isCurrentDestination(destination)) {
+        submitRef.current(inputRef.current)
+      }
+    }
+  }, [submitRef])
+
+  // Hold Enter for a rewind restore, never for /image. A later edit invalidates
+  // the send, but the restore's own token landings preserve the revision.
+  const deferRestoreSubmit = useRef<null | ((value: string) => boolean)>(null)
+  const attachImagePaths = useCallback(async (paths: readonly string[], options?: { followTyping?: boolean }) => {
+    if (!options?.followTyping) {
+      return void await stagePaths(paths)
+    }
+
+    const life = draftLife.current
+    const destination = captureDestination()
+    let resume: (() => void) | undefined
+    const defer = (value: string) => {
+      if (life !== draftLife.current || !isCurrentDestination(destination)) {
+        return false
+      }
+
+      // Return can carry an IME commit not yet emitted by TextInput.
+      // Don't overwrite a chip that landed ahead of the input's render.
+      if (!inputRef.current.startsWith(value)) {
+        setInput(value)
+      }
+
+      resume = captureEnter()
+
+      return true
+    }
+
+    deferRestoreSubmit.current = defer
+    let restored
+
+    try {
+      restored = await stagePaths(paths, options)
+    } finally {
+      if (deferRestoreSubmit.current === defer) {
+        deferRestoreSubmit.current = null
+        if (restored) { resume?.() }
+      }
+    }
+  }, [captureEnter, setInput, stagePaths])
 
   // Text from outside the composer (backtrack browse) lands in arrival order: keys typed behind a
   // paste in the same terminal read wait for the paste to resolve.
@@ -866,23 +932,34 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     return () => isCurrentDestination(destination) && epoch === draftEpoch.current
   }, [])
 
-  /** A key typed outside the composer (backtrack browse), appended after any paste still resolving. */
-  const appendText = useCallback(
-    (text: string) => {
-      if (!pendingAppend.current) {
-        return setInput(prev => prev + text)
+  const afterPaste = useCallback((apply: () => void) => {
+    if (!pendingAppend.current) {
+      return apply()
+    }
+
+    const live = liveDraft()
+    const tail = pendingAppend.current.then(() => {
+      if (pendingAppend.current === tail) {
+        pendingAppend.current = null
       }
 
-      const live = liveDraft()
+      if (live()) {
+        apply()
+      }
+    })
 
-      pendingAppend.current = pendingAppend.current.then(() => {
-        if (live()) {
-          setInput(prev => prev + text)
-        }
-      })
+    pendingAppend.current = tail
+  }, [liveDraft])
+
+  const appendText = useCallback(
+    (text: string) => {
+      inputGeneration.current++
+      afterPaste(() => setInput(prev => prev + text, true))
     },
-    [liveDraft, setInput]
+    [afterPaste, setInput]
   )
+
+  const submitAfterPaste = useCallback(() => afterPaste(captureEnter()), [afterPaste, captureEnter])
 
   /** Text pasted outside the composer (backtrack browse), handled as a composer paste: collapse,
    * dropped-path and image detection included, at the end of the draft. If the user typed on in the
@@ -912,7 +989,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
 
         if (landed || text.trim()) {
           placeInputCursor(next, next.length)
-          setInput(next)
+          setInput(next, true)
         }
       }
 
@@ -1024,6 +1101,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       attachImagePath,
       appendPaste,
       appendText,
+      submitAfterPaste,
       attachImagePaths,
       clearIn,
       collapsePaste,
@@ -1052,6 +1130,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       attachImagePath,
       appendPaste,
       appendText,
+      submitAfterPaste,
       attachImagePaths,
       clearIn,
       stage,
@@ -1079,6 +1158,8 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
 
   const refs = useMemo(
     () => ({
+      inputGeneration,
+      deferRestoreSubmit,
       historyDraftRef,
       historyRef,
       queueEditRef,

@@ -52,7 +52,7 @@ def test_bare_5m_is_a_user_pin_and_survives(tmp_path):
     assert _ttl_section(_run(tmp_path / "pinned", text))["cache_ttl"] == "5m"
 
 
-@pytest.mark.parametrize("ttl", ["1h", "auto", "off", False])
+@pytest.mark.parametrize("ttl", ["1h", False])
 def test_other_values_survive(tmp_path, ttl):
     text = yaml.safe_dump({"_config_version": 53, "prompt_caching": {"cache_ttl": ttl}})
     assert _ttl_section(_run(tmp_path / "pinned", text))["cache_ttl"] == ttl

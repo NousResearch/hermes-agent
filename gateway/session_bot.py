@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 import time
 
+from agent.model_metadata import estimate_tokens_rough
 from agent.turn_author import parse_turn_author
 
 from gateway.session_contract import SessionActor, SessionRef
@@ -17,8 +18,9 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.core.errors import AuthorityRefusal
+from bots.dm_delivery import MESSAGE_MAX_CHARS
 from bots.failure_reasons import HELD_NOT_SENT, OWNER_STATE_REFUSALS, UNKNOWN
-from bots.live_delivery import _TERMINAL, _delivery_id, _read
+from bots.live_delivery import _TERMINAL, _delivery_id, _read, bot_chat_target
 logger = logging.getLogger(__name__)
 from gateway.session_bot_mailbox import (mailbox_lock, read_receipt, write_receipt,
     scan_receipts, remember_receipt, track_receipt_task, withdraw_pin, refuse_pin, requeue_pin)
@@ -27,7 +29,7 @@ from gateway.session_bot_mailbox import (mailbox_lock, read_receipt, write_recei
 _CANONICAL_RECEIPT_STATUSES = frozenset({
     'canonical', 'queued', 'claimed', 'ambiguous', 'settled', 'failed', 'cancelled',
 })
-_BOT_DM_MAX_CHARS = 16200
+_BOT_DM_MAX_CHARS = MESSAGE_MAX_CHARS + 200
 _PRODUCER_MAX_CHARS = 1024 * 1024
 
 
@@ -185,9 +187,9 @@ async def _target(authority, actor):
         if (ref := await _create_bot_chat(authority, actor)) is None:
             row = store.sessions.get_by_title('Bot Chat')
     if ref is None:
-        target = store.sessions.get(store.lineage.tip(row.session_id))
+        target = store.sessions.get(bot_chat_target(store, row.session_id).tip)
         if target is None:
-            raise AuthorityRefusal('not_found')
+            raise AuthorityRefusal('not_found', field='session_id', detail='session_missing')
         from gateway.session_local_migration import resolve_local_target
         from gateway.session_route_recovery import handed_off_ref
         # A Bot Chat handed off to a messaging lane stays the bot's chat there: delivery follows it.
@@ -214,7 +216,7 @@ def displaceable_bot_chat(authority, row, subject=None):
     if str(row.get('chat_id') or '').startswith('local-'):
         return None  # every delivery asks: a bound local chat answers from its own row, with no read
     store = authority_persistence(authority)
-    tip = store.sessions.get(store.lineage.tip(row['id']))
+    tip = store.sessions.get(bot_chat_target(store, row['id']).tip)
     tip = None if tip is None else _row_fields(tip)
     from gateway.session_route_recovery import handed_off_ref, superseded_hand_off
     if tip is not None and (lane := handed_off_ref(authority, tip['id'])) is not None:
@@ -275,7 +277,7 @@ def release_superseded_bot_chat(persistence, store, route, session_id):
 def release_superseded_bot_chat_at_boot(persistence, store):
     row = persistence.sessions.get_by_title('Bot Chat')
     if row is not None:
-        tip = persistence.sessions.get(persistence.lineage.tip(row.session_id)) or row
+        tip = persistence.sessions.get(bot_chat_target(persistence, row.session_id).tip) or row
         release_superseded_bot_chat(persistence, store, tip.session_key, row.session_id)
 
 
@@ -320,7 +322,7 @@ def _moved_aside_by_this_door(authority, holder, pinned):
     if holder is None:
         return False
     store = authority_persistence(authority)
-    if pinned not in (holder.session_id, store.lineage.tip(holder.session_id)):
+    if pinned not in (holder.session_id, bot_chat_target(store, holder.session_id).tip):
         return False
     current = store.sessions.get(holder.session_id)
     return str((current.title if current is not None else None) or '').startswith('Bot Chat (')
@@ -578,6 +580,11 @@ def _retry_eligible(authority, record):
     saved = admission_result(store, record['admission_id'])
     if saved is None:
         return False
+    # A message larger than the model's window fails on an empty chat too: its retry would only reset
+    # the fresh chat again, dropping whatever ran there in between.
+    window = saved['result'].get('context_length') or 0
+    if window and estimate_tokens_rough(record['message']) >= window:
+        return False
     from bots.failure_reasons import RETRY_NONE, result_retry_action
     return result_retry_action(saved['result']) != RETRY_NONE
 
@@ -687,14 +694,17 @@ def relay_operation(connection, operation, params):
     _home(authority, actor, name)
     if 'session:control' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
-    fields = {'roster': {'agents'}, 'outbox': set(), 'reply': {'id', 'reply', 'error', 'reason'}}
+    fields = {'roster': {'agents', 'desktop'}, 'outbox': {'desktop'}, 'reply': {'id', 'reply', 'error', 'reason'}}
     if set(params) - fields[operation]:
         raise AuthorityRefusal('invalid_params')
-    from bots.relay import write_remote_roster, claim_pending_envelopes, write_reply
-    if operation == 'roster':
-        return {'count': write_remote_roster(home, params.get('agents'))}
-    if operation == 'outbox':
-        return {'envelopes': claim_pending_envelopes(home)}
+    from bots.relay import MailboxBusyError, write_remote_roster, claim_pending_envelopes, write_reply
+    try:
+        if operation == 'roster':
+            return {'count': write_remote_roster(home, params.get('agents'), params.get('desktop'))}
+        if operation == 'outbox':
+            return {'envelopes': claim_pending_envelopes(home, params.get('desktop'))}
+    except MailboxBusyError as exc:  # the Desktop repeats both calls; the detail puts it in the log
+        raise AuthorityRefusal('relay_busy', detail=str(exc)) from exc
     try:
         write_reply(home, params.get('id'), reply=params.get('reply', ''),
                     error=params.get('error', ''), reason=params.get('reason', ''))
@@ -718,6 +728,8 @@ async def _migrate(authority, actor, home, root):
         owner = record['owner']
         if owner['profile_home'] != str(home):
             continue
+        # A legacy receipt already pins a specific admission. Compression can
+        # carry it forward; a reset must never retarget that old delivery.
         if authority_persistence(authority).lineage.tip(owner['session_id']) != entry.session_id:
             continue
         from gateway.session_local_migration import registry_unprovable, writer_held
@@ -766,7 +778,7 @@ async def recover_bot_deliveries(authority):
         row = store.sessions.get_by_title('Bot Chat')
         if row is None:
             return
-        target = store.sessions.get(store.lineage.tip(row.session_id))
+        target = store.sessions.get(bot_chat_target(store, row.session_id).tip)
         if target is None:
             return
         if not store.bindings.binding_marks(target.chat_id or target.session_id).policy:
@@ -816,7 +828,7 @@ def _delivery_params(authority, actor, params):
     """``(home, key, message, author, category)`` of one ``deliver``/``settle`` request: the
     delivery's full identity, validated the same way for both verbs."""
     home = _home(authority, actor, params.get('profile'))
-    if set(params) - {'id', 'profile', 'message', 'session_id', 'author', 'notification_category'}:
+    if set(params) - {'id', 'profile', 'message', 'session_id', 'author', 'notification_category', 'presentation'}:
         raise AuthorityRefusal('invalid_params')
     from gateway.session_automation import automation_notification_metadata
     notification = automation_notification_metadata(params)
@@ -834,6 +846,13 @@ def _delivery_params(authority, actor, params):
         raise AuthorityRefusal('invalid_params')
     author = parse_turn_author(params.get('author'))
     if params.get('author') is not None and (not isinstance(params['author'], dict) or author is None):
+        raise AuthorityRefusal('invalid_params')
+    # ``notice`` paints the row as Hermes's own background result, so only the trusted local producer
+    # may declare it: cron's Bot Chat report and its deferred drain, which dial the local control
+    # socket (its interactive grant is ``session:operator``) and name no author. A DM, peer or
+    # relayed, always paints as its sender's words.
+    if notification.get('presentation') == 'notice' and (
+            author is not None or 'session:operator' not in actor.capabilities):
         raise AuthorityRefusal('invalid_params')
     return home, key, message, author, category
 
@@ -856,6 +875,24 @@ async def _receipt_answer(authority, actor, home, record, identity, retry_path=N
     if retry_path is not None:
         await _maybe_retry(authority, home, retry_path, record)
     return await _publish_result(authority, home, record)
+
+
+def _pin_conflict(authority, ref, live, entry, pinned):
+    """A stale pin is inconclusive outside the authorized local Bot Chat's own binding."""
+    conflict = AuthorityRefusal('admission_conflict')
+    if not isinstance(pinned, str) or live.source.platform != Platform.LOCAL:
+        return conflict
+    store = authority_persistence(authority)
+    binding = store.bindings.receipt(ref.session_id)
+    if binding.session_id != ref.session_id or pinned not in binding.lineage:
+        return conflict
+    if store.bindings.validate_lineage(binding) != entry.session_id:
+        return conflict
+    previous = store.sessions.get(pinned)
+    if previous is None or previous.ended_at is None:
+        return conflict
+    detail = 'session_reset' if previous.end_reason == 'session_reset' else 'session_ended'
+    return AuthorityRefusal('admission_conflict', field='session_id', detail=detail)
 
 
 async def _deliver(connection, params):
@@ -881,9 +918,9 @@ async def _deliver(connection, params):
             ref, live, entry = await _target(authority, actor)
             pinned = params.get('session_id', entry.session_id)
             if pinned != entry.session_id and not _moved_aside_by_this_door(authority, holder, pinned):
-                raise AuthorityRefusal('admission_conflict')
+                raise _pin_conflict(authority, ref, live, entry, pinned)
             return await _admit(authority, actor, home, root, key, message, ref, live, entry, author=author,
-                                notification_category=category)
+                                notification_category=category, presentation=params.get('presentation'))
         except AuthorityRefusal as exc:
             raise await _held_by_another_writer(home, key, exc) or exc
 
@@ -937,7 +974,7 @@ def _not_sent_record(authority, actor, home, key, message, author, category):
     if admitted or row is None:
         raise AuthorityRefusal('unknown_execution')
     from gateway.session_automation import automation_notification_metadata
-    record = dict(delivery_id=key, profile_home=str(home), session_id=store.lineage.tip(row.session_id),
+    record = dict(delivery_id=key, profile_home=str(home), session_id=bot_chat_target(store, row.session_id).tip,
                   principal_id=actor.subject, message=message, status='failed', refused=True, reply='',
                   error='Settled as not sent after a session-writer refusal', reason=HELD_NOT_SENT)
     record.update(automation_notification_metadata({'notification_category': category}))
@@ -971,9 +1008,12 @@ async def _held_by_another_writer(home, key, exc):
 
 
 async def _admit(authority, actor, home, root, key, message, ref, live, entry, author=None, legacy=None,
-                 notification_category='result'):
+                 notification_category='result', presentation=None):
     from gateway.session_automation import automation_notification_metadata
-    notification = automation_notification_metadata({'notification_category': notification_category})
+    # ``presentation`` (cron's ``notice``) is display only: stored on the receipt for the retry, never
+    # part of the delivery's identity (``_require_same_delivery``).
+    notification = automation_notification_metadata({'notification_category': notification_category,
+                                                     **({'presentation': presentation} if presentation else {})})
     path = root / f'{key}.json'
     event = MessageEvent(text=message, source=live.source, internal=True,
         message_id='bot:' + key, metadata={'gateway_session_key': live.route,

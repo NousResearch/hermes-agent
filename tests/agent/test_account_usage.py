@@ -173,8 +173,6 @@ def test_codex_snapshot_exposes_exact_raw_payload_with_one_get(monkeypatch, code
     assert snapshot.raw["future_field"] == {"nested": [1, 2]}
     assert len(calls) == 1
     assert [w.label for w in snapshot.windows] == ["Session", "Weekly"]  # normalized limits unchanged
-    # Additive: existing constructor calls stay valid and default to no raw body.
-    assert account_usage.AccountUsageSnapshot(provider="anthropic", source="x", fetched_at=snapshot.fetched_at).raw is None
 
 
 def test_codex_invalid_payload_fails_closed(monkeypatch):

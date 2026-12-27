@@ -1,5 +1,5 @@
 import { GatewayReauthRequiredError } from '@hermes/shared'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   $cronJobs,
@@ -96,14 +96,8 @@ describe('cron jobs first-load outcome', () => {
     expect($cronJobsLoadFailure.get()).toBeNull()
   })
 
-  it('tracks the failing error and classifies 401/403 auth rejections without matching ports or 5xx', () => {
+  it('classifies 401/403 auth rejections without matching ports or 5xx', () => {
     const unauthorized = new Error('401: {"detail":"Unauthorized"}')
-
-    failCronJobsRequest(beginCronJobsRequest('\u0000all'), unauthorized)
-    expect($cronJobsLoadFailure.get()).toEqual({ error: unauthorized, scope: '\u0000all' })
-
-    commitCronJobsRequest(beginCronJobsRequest('\u0000all'), [])
-    expect($cronJobsLoadFailure.get()).toBeNull()
 
     expect(isCronAuthError(unauthorized)).toBe(true)
     expect(isCronAuthError(new Error("Error invoking remote method 'hermes:api': Error: 401: {\"detail\":\"Unauthorized\"}"))).toBe(true)
@@ -112,5 +106,66 @@ describe('cron jobs first-load outcome', () => {
     expect(isCronAuthError({ statusCode: 403 })).toBe(true)
     expect(isCronAuthError(new Error('ECONNREFUSED 127.0.0.1:40115'))).toBe(false)
     expect(isCronAuthError(new Error('500: Internal Server Error'))).toBe(false)
+  })
+})
+
+describe('cron jobs no-op polls', () => {
+  const job = {
+    enabled: true,
+    id: 'daily-digest',
+    name: 'Daily digest',
+    next_run_at: '2026-12-22T09:00:00Z',
+    schedule: { expr: '0 9 * * *', kind: 'cron' }
+  }
+
+  beforeEach(() => {
+    setCronJobs([])
+  })
+
+  it('keeps the list identity and stays silent when a poll answers the same jobs', () => {
+    commitCronJobsRequest(beginCronJobsRequest('all'), [job])
+    const published = $cronJobs.get()
+    const listener = vi.fn()
+    const stop = $cronJobs.listen(listener)
+
+    try {
+      // A fresh object graph with the same fields, as a JSON poll answer.
+      commitCronJobsRequest(beginCronJobsRequest('all'), [{ ...job, schedule: { ...job.schedule } }])
+    } finally {
+      stop()
+    }
+
+    expect(listener).not.toHaveBeenCalled()
+    expect($cronJobs.get()).toBe(published)
+  })
+
+  it('publishes when an undefined key is replaced by a different key with the same key count', () => {
+    commitCronJobsRequest(beginCronJobsRequest('all'), [{ ...job, profile: undefined }])
+    const listener = vi.fn()
+    const stop = $cronJobs.listen(listener)
+
+    try {
+      commitCronJobsRequest(beginCronJobsRequest('all'), [{ ...job, last_error: 'failed' }])
+    } finally {
+      stop()
+    }
+
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect($cronJobs.get()[0]).toMatchObject({ id: 'daily-digest', last_error: 'failed' })
+  })
+
+  it('publishes when a nested array field changes', () => {
+    commitCronJobsRequest(beginCronJobsRequest('all'), [{ ...job, skills: ['search'] }])
+    const listener = vi.fn()
+    const stop = $cronJobs.listen(listener)
+
+    try {
+      commitCronJobsRequest(beginCronJobsRequest('all'), [{ ...job, skills: ['search', 'fetch'] }])
+    } finally {
+      stop()
+    }
+
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect($cronJobs.get()[0]?.skills).toEqual(['search', 'fetch'])
   })
 })

@@ -50,6 +50,7 @@ def test_sessions_list_and_stats_use_isolated_session_store(_isolate_hermes_home
     with open_persistence(profile_scope()) as store:
         seed_session(store, "chat-session", "cli", model="test/model")
         seed_session(store, "tool-session", "tool", model="test/model")
+        seed_session(store, "hidden-session", "cli", hidden=True)
 
     engine = HermesConsoleEngine()
     listed = engine.execute("sessions list --limit 10")
@@ -58,7 +59,8 @@ def test_sessions_list_and_stats_use_isolated_session_store(_isolate_hermes_home
     assert listed.status == "ok"
     assert "chat-session" in listed.output
     assert "tool-session" not in listed.output
-    assert "Total sessions: 2" in stats.output
+    assert "hidden-session" not in listed.output
+    assert "Total sessions: 3" in stats.output
     assert "Listable sessions: 1" in stats.output
 
 

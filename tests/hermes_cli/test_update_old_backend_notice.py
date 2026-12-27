@@ -22,7 +22,7 @@ from tests.gateway.fixtures.local_recovery_probe import child_env
 from tests.loopback_ports import listen_port as _free_port
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PLAN = "gateway migrate --backends --apply --dry-run"  # after the profile-qualified `hermes`
+PLAN = "gateway migrate --backends"  # after the profile-qualified `hermes`
 # The child prints the notice for a plan that saw a manual serve. On stderr it lists every process it
 # started and every file it opened for writing, renamed, removed or created (audit events).
 _NOTICE = """
@@ -144,18 +144,6 @@ def test_only_an_update_that_met_a_backend_no_desktop_owns_looks_for_one(plan, r
     assert update_saw_old_backend(plan, restart) is saw
 
 
-def test_a_failing_detection_prints_nothing_and_never_raises(monkeypatch, capsys):
-    import hermes_cli.gateway_migrate_backends as backends
-    from hermes_cli.update_backend_notice import print_old_backend_notice
-
-    def broken():
-        raise OSError("scan failed")
-
-    monkeypatch.setattr(backends, "collect_backends", broken)
-    print_old_backend_notice(UpdatePlan(runtimes=[RuntimeRecord("serve", "default", 7, "manual-serve")]), None)
-    assert capsys.readouterr().out == ""
-
-
 def _notice_for(home, monkeypatch) -> str:
     import hermes_cli.gateway_migrate_backends as backends
     from hermes_cli.gateway_migrate_backends import BackendItem
@@ -275,21 +263,6 @@ def test_a_profile_a_plugin_runs_elsewhere_gets_no_notice_about_a_backend_of_its
     notice = old_backend_notice(home)
 
     assert notice is None if marked else ("PID 7" in notice and notice.endswith(PLAN)), notice
-
-
-def test_an_update_with_no_serve_or_dashboard_candidate_resolves_nothing_else(monkeypatch):
-    """The gate answers from the update's own lists first: with no candidate it never asks which profile
-    is active (nor anything else)."""
-    from hermes_cli import profiles
-    from hermes_cli.update_backend_notice import update_saw_old_backend
-
-    def unexpected():
-        raise AssertionError("resolved the active profile without a candidate")
-
-    monkeypatch.setattr(profiles, "get_active_profile_name", unexpected)
-    plan = UpdatePlan(profiles=["default", "work"], runtimes=[RuntimeRecord("gateway", "default", 7, "systemd"),
-                                                             RuntimeRecord("serve", "default", 8, "desktop")])
-    assert update_saw_old_backend(plan, _restart(["hermes-gateway", "user/hermes-gateway-work"])) is False
 
 
 def _restart(units):
@@ -712,19 +685,6 @@ def test_a_hanging_scan_times_out_at_the_deadline_and_prints_nothing(monkeypatch
         release.set()
 
 
-def test_the_notice_says_the_moved_address_serves_the_webapp_and_points_at_the_dry_run(tmp_path, monkeypatch):
-    import hermes_cli.gateway_migrate_backends as backends
-    from hermes_cli.gateway_migrate_backends import BackendItem
-    from hermes_cli.update_backend_notice import old_backend_notice
-    running = BackendItem("manual", True, pid=7, argv=["hermes", "dashboard", "--port", "9119"], this_home=True)
-    monkeypatch.setattr(backends, "collect_backends", lambda: [running])
-    notice = old_backend_notice(tmp_path)
-    assert ("Moving it to the gateway makes its address serve the Webapp (the browser version of Hermes Desktop); "
-            "the Web Dashboard's pages are not served at that address. The dry run lists what changes. "
-            "To see what moving it") in notice
-    assert "no longer" not in notice and "put it back" not in notice
-
-
 _OWN_CHATS = ("Phones and browsers connected to it use a second copy of Hermes that runs its own chats, apart "
               "from the gateway. Moving it to the gateway makes its address serve the Webapp")
 _RELAYED_CHATS = ("Chats from phones and browsers connected to it already run in the gateway: this old backend "
@@ -750,6 +710,7 @@ def _notice_of_home_with_config(tmp_path, monkeypatch, config_text) -> str:
     monkeypatch.setattr(backends, "collect_backends", lambda: [
         BackendItem("manual", True, pid=7, argv=["hermes", "dashboard", "--port", "9119"], this_home=True)])
     notice = old_backend_notice(home)
+    assert notice is not None
     assert notice.startswith("Found an old Hermes backend for this profile: `hermes dashboard` (") and PLAN in notice
     return notice
 

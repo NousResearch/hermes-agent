@@ -176,7 +176,8 @@ RULES: tuple[Rule, ...] = (
          " `# health: allow HX013 -- <why>`", "ast", include=TESTS, exclude=()),
     Rule("HX014", "private API-error predicate", "use `classify_api_error` (`agent.auxiliary_error_policy`"
          " on the aux path); add the phrasing to its pattern tables", "ast",
-         include=("agent/auxiliary*.py", "agent/context_compressor*.py", "agent/turn_*.py")),
+         include=("agent/auxiliary*.py", "agent/context_compressor*.py", "agent/turn_*.py",
+                  "agent/compaction/context_compressor*.py", "agent/compaction/turn_*.py")),
     # Logs reach `hermes debug share` and bug reports: user content and identities stay out of INFO+.
     Rule("HX017", "user content or identity logged at INFO+", "log the metadata, not the value:"
          " `len(text)`, an id or a short hash (`gateway.platforms.helpers.hash_for_log`), or a"

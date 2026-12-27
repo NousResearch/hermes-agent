@@ -37,7 +37,6 @@ export interface SessionActionsOptions {
 }
 
 export interface BranchLoadedSessionOptions {
-  busy: boolean
   contextDrift?: () => null | string
   cwd?: string
   /** Set when the clicked bubble is on a history page (a timeline-rail jump), so it

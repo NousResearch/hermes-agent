@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -51,36 +53,43 @@ def hud_tab_result(agent: Any, history: list[dict], kwargs: dict[str, Any]) -> d
     command = parse(text)
     if command is None or agent._interrupt_requested or not _may_use_computer(agent):
         return None
-    if not bound(agent.session_id, kwargs.get('task_id')):
+    target = bound(agent.session_id, kwargs.get('task_id'))
+    if not target:
         return None
     if agent._gateway_turn_context_notes != surface_turn_note(agent):
         return None  # the model has to be told something else on this turn
-    return _answer(agent, command, text, history, kwargs)
+    return _answer(agent, command, target, text, history, kwargs)
 
 
 def _may_use_computer(agent: Any) -> bool:
-    """Whether a computer_use call by this turn's agent would run, with no policy of the user's to consult first.
-    A window bound earlier proves nothing: it outlives the settings change that turned the tool off. Per-tool rules
-    and plugins judge a real call's arguments, so with any of those the agent makes the call."""
+    """Whether this turn's agent has computer_use at all. A window bound earlier proves nothing: it outlives the
+    settings change that turned the tool off."""
     from agent.tool_executor import _tool_search_scoped_names
-    from approval.tool_policy import tool_rules
-    from hermes_cli.plugins import has_hook, has_middleware
     from session_rules.tool_call_entries import TOOL_CALL_NAME
     from tools.context import hosted_tool_refusal
     direct = agent.valid_tool_names or ()
-    if 'computer_use' not in direct and not (
-            TOOL_CALL_NAME in direct and 'computer_use' in _tool_search_scoped_names(agent)):
-        return False
-    try:
-        ruled = any(rule.verb != 'allow' for rule in tool_rules('computer_use'))
-    except Exception:  # a policy that cannot be read blocks the tool; the agent's own call reports it
-        logger.warning('approvals.tools could not be read', exc_info=True)
-        return False
-    return not (ruled or hosted_tool_refusal('computer_use') or has_hook('pre_tool_call')
-                or has_middleware('tool_request') or has_middleware('tool_execution'))
+    offered = 'computer_use' in direct or (
+        TOOL_CALL_NAME in direct and 'computer_use' in _tool_search_scoped_names(agent))
+    return offered and not hosted_tool_refusal('computer_use')
 
 
-def _answer(agent: Any, command: Any, text: str, history: list[dict], kwargs: dict[str, Any]) -> dict[str, Any] | None:
+def _computer_use_call(agent: Any, task_id: str | None, args: dict[str, Any], execute: Any) -> Any:
+    """*execute* as one computer_use call of this agent, through the executor every model call takes: request and
+    execution middleware, ``pre_tool_call`` once, ``approvals.tools``, guardrails, then *execute* at most once with
+    the arguments they let through. A refusal is the returned text, and *execute* never ran."""
+    from agent.tool_executor import _run_agent_tool_execution_middleware, _ToolCallRef
+    ref, started = _ToolCallRef('computer_use', args, task_id or '', f'hud-tab-{uuid.uuid4().hex}', []), time.monotonic()
+    # ``begin_execution`` drops the tool card and checkpoint: the transcript has no such call to attach them to.
+    managed = _run_agent_tool_execution_middleware(
+        agent, **ref.middleware_kwargs(), execute=execute, begin_execution=lambda _announce=None: None)
+    ref.args = managed.args
+    if not managed.blocked:  # a blocked call was already reported to post_tool_call
+        ref.emit_post(agent, managed.result, duration_ms=int((time.monotonic() - started) * 1000))
+    return managed.result
+
+
+def _answer(agent: Any, command: Any, target: dict[str, Any], text: str, history: list[dict],
+            kwargs: dict[str, Any]) -> dict[str, Any] | None:
     from agent.agent_init_session import agent_interface
     from agent.conversation_loop import _ra
     from agent.message_metadata import begin_turn_token
@@ -100,8 +109,12 @@ def _answer(agent: Any, command: Any, text: str, history: list[dict], kwargs: di
     agent._active_session_turn_lease_holder, agent._active_session_turn_lease_ttl_seconds = holder, LEASE_TTL_SECONDS
     try:
         _bind_interrupt_scope(agent, _ra)  # Stop also ends a wait on the approval card
-        reply = TabSwitch(command, session_id, kwargs.get('task_id'),
-                          halted=lambda: bool(agent._interrupt_requested or agent._pending_steer)).run()
+        # Hooks and guardrails see a turn of its own, not the previous one's id and counters.
+        agent._current_turn_id, agent._current_api_request_id = f'{session_id}:hud-tab:{uuid.uuid4().hex[:8]}', ''
+        agent._tool_guardrails.reset_for_turn()
+        reply = TabSwitch(command, target, session_id, kwargs.get('task_id'),
+                          halted=lambda: bool(agent._interrupt_requested or agent._pending_steer),
+                          call=partial(_computer_use_call, agent, kwargs.get('task_id'))).run()
         if reply is None:
             return None
         interrupted = bool(agent._interrupt_requested)

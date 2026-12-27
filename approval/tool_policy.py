@@ -74,11 +74,8 @@ class ToolRule:
     arg: str | None = None
     value: str | None = None
 
-    def names(self, tool_name: str) -> bool:
-        return fnmatch.fnmatchcase(tool_name.lower(), self.tool)
-
     def matches(self, tool_name: str, args: Any) -> bool:
-        if not self.names(tool_name):
+        if not fnmatch.fnmatchcase(tool_name.lower(), self.tool):
             return False
         if self.arg is None or self.value is None:
             return True
@@ -204,11 +201,6 @@ def _policy_rules() -> list[ToolRule]:
     if not isinstance(raw, dict):
         raise ToolPolicyUnavailable(f"approvals.tools must be a mapping of tool rule -> allow/ask/deny, got {type(raw).__name__}")
     return [_parse_rule(key, value) for key, value in raw.items()]
-
-
-def tool_rules(tool_name: str) -> list[ToolRule]:
-    """Every rule that could decide a call of this tool, whatever its arguments."""
-    return [rule for rule in _policy_rules() if rule.names(tool_name)]
 
 
 def evaluate_tool_policy(tool_name: str, args: Any) -> tuple[str | None, list[ToolRule], list[ToolRule]]:

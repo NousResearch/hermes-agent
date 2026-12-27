@@ -2,7 +2,8 @@
 
 ``gateway/hud_tab_turn.py`` hands over the user's own words. They are taken only when every one of them is understood
 and the chat already controls a Chrome or Chromium window; anything else returns ``None`` before any input, and the
-words go to the agent. The click is an ordinary computer_use click: same screen lease, call lock and approval scope.
+words go to the agent. The look and the click are ordinary computer_use calls: same plugins and ``approvals.tools``
+rules, screen lease, call lock and approval scope. A refusal is the answer; the agent does not try again.
 Success is claimed only from a new read in which the browser reports that tab as selected. A click whose result is
 unknown is reported, never repeated.
 """
@@ -141,47 +142,98 @@ def _pick(command: Command, strip: Strip) -> int:
     return hits[0]
 
 
-def _shown(title: str) -> str:
+def _shown(title: str, limit: int = 80) -> str:
     """A title is the page's own text: one short quoted line wherever it is repeated."""
     title = " ".join("".join(c if c.isprintable() else " " for c in title).split())
-    return f"“{title if len(title) <= 80 else title[:79] + '…'}”"
+    return f"“{title if len(title) <= limit else title[:limit - 1] + '…'}”"
+
+
+def _reason(result: Any) -> str:
+    """What a refused call says about itself."""
+    try:
+        body = json.loads(result)
+        return str(body.get("message") or body["error"])
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return str(result)
 
 
 # ── The switch ──────────────────────────────────────────────────────────────
 
-def bound(session_id: str, task_id: str | None) -> bool:
-    """Peek only: a chat that never used the desktop must not start a driver over the word "tab"."""
+def bound(session_id: str, task_id: str | None) -> dict[str, Any]:
+    """The window this chat already controls (``pid``, ``window_id`` and, when known, ``app``), or an empty dict.
+    Peek only: a chat that never used the desktop must not start a driver over the word "tab"."""
     with tool._backend_lock:
         backend = tool._backends.get(tool._scoped_sid(session_id, tool._device_task(task_id)))
-    return bool(getattr(backend, "_last_target", None)) and callable(getattr(backend, "read_ax", None))
+    target = getattr(backend, "_last_target", None)
+    if not target or not callable(getattr(backend, "read_ax", None)):
+        return {}
+    app = getattr(backend, "_last_app", None)
+    return {**target, **({"app": app} if isinstance(app, str) and app else {})}
 
 
 class TabSwitch:
-    def __init__(self, command: Command, session_id: str, task_id: str | None, halted: Callable[[], bool]):
-        self.command, self.session_id, self.task_id, self.halted = command, session_id, task_id, halted
+    """``call(args, execute)`` runs *execute* as one checked computer_use call of the turn's agent, or returns the
+    refusal without running it. The look is a ``capture``, the switch a ``click``, each exactly once."""
+
+    def __init__(self, command: Command, target: dict[str, Any], session_id: str, task_id: str | None,
+                 halted: Callable[[], bool], call: Callable[[dict[str, Any], Callable[[dict[str, Any]], str]], Any]):
+        self.command, self.session_id, self.task_id, self.halted, self.call = command, session_id, task_id, halted, call
+        self.target: dict[str, int] = {k: target[k] for k in ("pid", "window_id")}
+        self.app: str = target.get("app", "")
         self.sent = self.stopped = False
-        self.target: dict[str, int] = {}
+        self.refused = ""
         self._objects: TabObjects | None = None
 
     def run(self) -> str | None:
         """The reply, or ``None`` when nothing was sent and the agent should take the words."""
-        found = self._on_screen(self._look)
-        if self.stopped or found is None:
+        found = self._checked("capture", {"mode": "ax"}, lambda: self._on_screen(self._look))
+        if found is None or self.stopped or self.refused:
             return self._unfinished()
         strip, want = found
-        title = _shown(strip.titles[want])
         if want == strip.selected:
-            return f"Already on {title}."
-        # Asked outside the call lock, like any other click. Consent can take minutes: ``_click`` looks again.
-        if tool._preflight("click", {**self._click_args(), "bound_label": strip.titles[want]}) is not None:
-            self.stopped = self.halted()
-            return self._unfinished() or "I did not switch tabs: the click was not approved."
-        return self._on_screen(lambda backend, fence: self._click(backend, fence, strip, want)) or self._unfinished()
+            return f"Already on {_shown(strip.titles[want])}."
+        click = {"element": strip.indices[want], "delivery_mode": "background"}
+        return self._checked("click", click, lambda: self._approved_click(strip, want)) or self._unfinished()
 
     def _unfinished(self) -> str | None:
         if self.sent:
             return "I clicked the tab but could not check the result. I did not click again."
-        return "Stopped before anything was clicked." if self.stopped else None
+        if self.stopped:
+            return "Stopped before anything was clicked."
+        return f"I did not switch tabs: {self.refused}" if self.refused else None
+
+    def _checked(self, action: str, extra: dict[str, Any], step: Callable[[], Any]) -> Any:
+        """``step``'s result from inside one checked call; ``None`` when it was refused or did not finish."""
+        args = {"action": action, **self.target, **({"app": self.app} if self.app else {}), **extra}
+        ran: list[Any] = []
+
+        def execute(final: dict[str, Any]) -> str:
+            # A plugin may rewrite a call. This one can only do what the user's words said, so the agent takes over.
+            ran.append(step() if final == args else None)
+            if ran[0] is None:
+                return json.dumps({"error": self._unfinished() or "Not a clear tab switch. Nothing was clicked."})
+            return json.dumps({"ok": True, "action": action})
+
+        try:
+            result = self.call(dict(args), execute)
+        except Exception as exc:  # health: allow BLE001 -- a plugin's own failure; whether input went out is ours to know
+            logger.warning("tab switch: the %s call failed", action, exc_info=True)
+            result = json.dumps({"error": type(exc).__name__})
+        if ran:
+            return ran[0]
+        self.stopped = self.halted()
+        self.refused = f"computer use was refused. {_shown(_reason(result), 240)}"
+        return None
+
+    def _approved_click(self, strip: Strip, want: int) -> str | None:
+        if self.halted():
+            self.stopped = True
+            return None
+        # Asked outside the call lock, like any other click. Consent can take minutes: ``_click`` looks again.
+        if tool._preflight("click", {**self._click_args(), "bound_label": strip.titles[want]}) is not None:
+            self.stopped, self.refused = self.halted(), "the click was not approved."
+            return None
+        return self._on_screen(lambda backend, fence: self._click(backend, fence, strip, want))
 
     def _click_args(self) -> dict[str, Any]:
         return {**self.target, "delivery_mode": "background"}
@@ -197,9 +249,8 @@ class TabSwitch:
                     self.stopped = True
                     raise _Stopped
             target, app = dict(getattr(backend, "_last_target", None) or {}), getattr(backend, "_last_app", None)
-            if not target or target != (self.target or target):
+            if target != self.target:
                 return {"done": False}
-            self.target = target
             try:
                 done.append(step(backend, live))
             except (_Unclear, _Stopped, ValueError, RuntimeError) as exc:
@@ -239,6 +290,7 @@ class TabSwitch:
         if not window or not re.search(r"chrom(?:e|ium)", str(window.get("app_name") or ""), re.IGNORECASE):
             raise _Unclear("not a Chrome window")
         self._require_in_front(windows, window)
+        self.app = str(window["app_name"])  # a rule or plugin that judges the click can go by it
         strip = self._read(backend, fence)
         want = _pick(self.command, strip)
         if strip.objects is None and strip.titles.count(strip.titles[want]) > 1:
@@ -262,7 +314,8 @@ class TabSwitch:
             self._require_not_in_page(backend, fence)  # the open tab may show another page by now
             fresh = self._read(backend, fence)
         anchor = lookup(observation.inventory(backend), self.target)
-        if not anchor or not fresh.still(strip, want) or _pick(self.command, fresh) != want:
+        if (not anchor or not fresh.still(strip, want) or _pick(self.command, fresh) != want
+                or fresh.indices[want] != strip.indices[want]):  # the row that was checked is the row clicked
             raise _Unclear("the tabs changed since the approval")
         # Every fence in there runs before the input, so one that raises means nothing was sent.
         receipt = json.loads(tool._do_run_steps(

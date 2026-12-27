@@ -101,8 +101,8 @@ def chrome(monkeypatch):
         lease.release()
 
 
-def say(text, halted=lambda: False):
-    return TabSwitch(parse(text), SESSION, None, halted).run()
+def say(text, halted=lambda: False, call=lambda args, execute: execute(args)):
+    return TabSwitch(parse(text), bound(SESSION, None), SESSION, None, halted, call).run()
 
 
 def test_the_named_tab_is_clicked_once_and_reported_from_a_new_read(chrome):
@@ -199,6 +199,35 @@ def test_tab_objects_come_from_that_process_and_cover_every_window(monkeypatch, 
     assert tabs.read() is None is tabs.read()  # a window whose strip is unknown could be the one that matters
     kids["box2"] = ["strip2"]
     assert tabs.read() == ((":1.7", "w", "v"), ("t1", "t2"), ())
+
+
+@pytest.mark.parametrize("vetoed", ["capture", "click"])
+def test_a_refused_call_is_the_answer_and_nothing_is_clicked(chrome, vetoed):
+    seen = []
+
+    def call(args, execute):
+        seen.append(args)
+        return json.dumps({"error": "blocked", "message": "Not in this window"}) if args["action"] == vetoed else execute(args)
+    reads, chrome.on_prompt = chrome.reads, lambda: pytest.fail("asked")
+    reply = say("next tab", call=call)
+    assert "I did not switch tabs" in reply and "“Not in this window”" in reply and not chrome.clicks
+    assert [a["action"] for a in seen] == (["capture"] if vetoed == "capture" else ["capture", "click"])
+    assert (chrome.reads == reads) is (vetoed == "capture")  # a refused look read nothing
+    if vetoed == "click":  # what a rule or plugin judges is the real target
+        assert seen[1] == {"action": "click", **TARGET, "app": "Google-chrome", "element": 3, "delivery_mode": "background"}
+
+
+def test_a_rewritten_call_is_not_carried_out(chrome):
+    assert say("next tab", call=lambda args, execute: execute({**args, "element": 2})) is None and not chrome.clicks
+
+
+def test_a_plugin_failing_after_the_click_does_not_hide_it(chrome):
+    def call(args, execute):
+        result = execute(args)
+        if args["action"] == "click":
+            raise OSError("plugin")
+        return result
+    assert say("next tab", call=call) == "On “Budget 2025”." and chrome.clicks == [1]
 
 
 def test_an_uncertain_click_is_neither_repeated_nor_left_to_the_agent(chrome):

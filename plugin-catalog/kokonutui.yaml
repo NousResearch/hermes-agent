@@ -1,0 +1,18 @@
+name: kokonutui
+title: Kokonut UI
+repo: https://github.com/kokonut-labs/kokonutui
+sha: "1eb6418765b30d5610eacf234d5db8c47937fce8"
+subdir: plugins/kokonutui
+description: "Find and install open-source React components: AI chat inputs, buttons, cards, inputs and text effects, built with Tailwind CSS v4 and Motion for shadcn/ui projects. Connects the hosted, read-only Kokonut UI MCP server and adds one skill. No account or API key. Disclosure: searches go to kokonutui.com, and the skill has Hermes run the shadcn CLI (npx) in your project to install a component."
+maintainer: kokonut-labs
+tier: community
+category: tools
+docs_url: https://kokonutui.com/docs/agents
+requires_hermes: ">=1.0.0"
+version: "1.1.0"
+image: https://raw.githubusercontent.com/kokonut-labs/kokonutui/1eb6418765b30d5610eacf234d5db8c47937fce8/app/opengraph-image.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

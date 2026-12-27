@@ -31,6 +31,7 @@ from tui_gateway import hosted_room_router_call as router_call
 from tui_gateway.hosted_room_driver import HostedRoomBinding, HostedRoomRuntime
 from tui_gateway.hosted_room_member_activity import (
     forget_task_progress, record_task_progress, task_is_active, task_progress)
+from tui_gateway.hosted_room_outage import MemberOutages
 from tui_gateway.hosted_room_server_rpc import HostedRoomServerRPC
 from tui_gateway.hosted_room_peer_http import (
     PeerRunsHTTPClient, PeerRunsHTTPError, digest_reauthorization_error)
@@ -270,6 +271,7 @@ class HostedRoomService:
             poll_interval_seconds=_HOSTED_ROOM_IDLE_FALLBACK_SECONDS,
             active_poll_interval_seconds=_HOSTED_ROOM_ACTIVE_POLL_SECONDS,
             turn_timeout_seconds=_hosted_room_turn_timeout_seconds())
+        self.outages = self.runtime.outages = MemberOutages(self)
         with _live_services_lock:
             _live_services.add(self)
 
@@ -767,12 +769,13 @@ class HostedRoomService:
             cancellation_scope_id=stored.cancellation_scope_id, trace_id=stored.trace_id)
         self._publish_route(key, replace(route, grant=grant, **digests))
 
-    def _route_statuses(self, room_id: str | None = None) -> list[dict[str, str]]:
+    def _route_statuses(self, room_id: str | None = None) -> list[dict[str, Any]]:
         with self._state_lock:
             rows = [(key, status, self._peer_route_reasons.get(key))
                     for key, status in sorted(self._peer_route_status.items())]
         return [
-            {"room_id": key[0], "member_id": key[1], "status": status, **({"reason": reason} if reason else {})}
+            self.outages.overlay({"room_id": key[0], "member_id": key[1], "status": status,
+                                  **({"reason": reason} if reason else {})})
             for key, status, reason in rows if room_id is None or key[0] == room_id]
 
     def _events(self, room_id: str) -> list[dict[str, Any]]:
@@ -895,7 +898,10 @@ class HostedRoomService:
             if (decided == "idle" and signal[0] is not None
                     and all(task[1] == "deferred" for task in signal[0].tasks)
                     and self._room_signal(binding) == signal):
-                self._idle_rooms[binding.room_id] = signal, now + _IDLE_ROOM_RECHECK_SECONDS
+                # A turn waiting for an offline member brings the room back when its next try is due.
+                retry = self.runtime.retry_wait(binding.room_id) if signal[0].tasks else None
+                self._idle_rooms[binding.room_id] = signal, now + min(
+                    _IDLE_ROOM_RECHECK_SECONDS, _IDLE_ROOM_RECHECK_SECONDS if retry is None else retry)
 
     def _prepare_changed_room(
             self, binding: HostedRoomBinding, room: Mapping[str, Any]) -> discussion.DecisionStatus | None:
@@ -1406,6 +1412,9 @@ class HostedRoomService:
         # Retained terminal tasks (up to thousands) are only counted; only the rows shown here are decoded.
         counts, tasks = driver.room_task_summary(
             self.store, placement=self.placement, room_id=room_id, statuses=driver.SHOWN_TASK_STATUSES)
+        for route in routes:
+            if route["status"] == "offline":
+                route["queued"] = self.outages.waiting(room_id, route["member_id"], tasks)
         pending_actions = []
         if self._prepare_stalls.stalled(room_id):
             pending_actions.append(prepare_stall.retry_action(room_id, self._room(room_id)))

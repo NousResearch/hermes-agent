@@ -56,8 +56,31 @@ def _auto_retryable_deferred(task: Mapping[str, Any]) -> bool:
         task.get("status") == "deferred"
         and task.get("cancel_id") is None
         and isinstance(result, Mapping) and result.get("retryable") is True
-        and result.get("reason") == "member_unavailable"
+        and result.get("reason") in {"member_unavailable", state.NOT_REACHED_REASON}
     )
+
+
+def _not_reached(task: Mapping[str, Any]) -> bool:
+    """Whether a deferred turn was never sent: its member's machine did not answer first."""
+    result = task.get("result")
+    return (task["status"] == "deferred" and isinstance(result, Mapping)
+            and result.get("reason") == state.NOT_REACHED_REASON)
+
+
+def _input_seqs(task: Mapping[str, Any]) -> list[int]:
+    return list((task["payload"].get("input_context") or {}).get("event_seqs") or ())
+
+
+class MemberOutageMonitor(Protocol):
+    """Reachability of members on other gateways (``hosted_room_outage.MemberOutages``)."""
+
+    def offline(self, room_id: str, member_id: str) -> bool: ...
+    def held(self, room_id: str, member_id: str) -> bool: ...
+    def since(self, room_id: str, member_id: str) -> float | None: ...
+    def tell(self, room_id: str, member_id: str) -> None: ...
+    def back_after_restart(self, room_id: str, member_id: str) -> None: ...
+    def require_online(self, room_id: str, member_id: str) -> None: ...
+    def close_unused(self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> bool | None: ...
 
 
 class AttachmentsUnsupportedError(RuntimeError):
@@ -202,6 +225,9 @@ class HostedRoomRuntime:
         self._ambiguous_rooms: dict[str, float] = {}
         self._unavailable_route_retries: dict[tuple[str, str], dict[str, float]] = {}
         self._deferred_retries: dict[tuple[str, str], dict[str, Any]] = {}
+        # Deferred turns the last pass found nothing to do for until their room changes, by room.
+        self._parked: dict[str, set[str]] = {}
+        self.outages: MemberOutageMonitor | None = None
         self._stop_fences: dict[str, tuple[int, int, dict[str, int]]] = {}
         self._blocked_rooms: set[str] = set()
         self._status_lock, self._current_tasks = threading.Lock(), {}
@@ -284,7 +310,7 @@ class HostedRoomRuntime:
             if before["status"] == "stopping":
                 cancel_id = before["cancel_id"]  # join the already persisted stop generation
             direct = before["status"] in {"queued", "deferred"}
-            if before["status"] == "deferred" and self.confirm_deferred_stop is not None and (
+            if before["status"] == "deferred" and not _not_reached(before) and self.confirm_deferred_stop is not None and (
                     not acknowledge or not self.confirm_deferred_stop(identity.room_id, before)):
                 self._record_deferred_stop(identity.room_id, before, cancel_id)
                 # Confirming can settle the turn (a captured answer was published): report that.
@@ -496,6 +522,9 @@ class HostedRoomRuntime:
             return False
         if self._superseded_by_newer_user_message(task["identity"].room_id, task):
             return False
+        return self._retry_window_due(task, claim=claim)
+
+    def _retry_window_due(self, task: Mapping[str, Any], *, claim: bool) -> bool:
         key = (task["identity"].room_id, task["identity"].task_id)
         generation = int(task["execution_generation"])
         now = self.clock()
@@ -516,11 +545,11 @@ class HostedRoomRuntime:
             return now >= retry["next_attempt_at"] or bool(retry.get("wake_claimed"))
 
     def _retry_deferred_tasks(self, binding: HostedRoomBinding, lease: DriverLease) -> None:
-        """Automatically retry a retryable deferred turn with a capped exponential backoff.
+        """Automatically recover one deferred turn of a member on another gateway, with a capped
+        exponential backoff (``_recover_deferred``).
 
-        A turn deferred with no live task would otherwise wait for an explicit Retry.
-        Replaying it keeps the same generations: a local turn is requeued, and a peer
-        turn replays admission under the idempotency key it already owns. Attempts back
+        A turn of a member on this gateway waits for an explicit Retry: a restart may have cut it
+        off after it acted, and its Retry runs it again under a new generation. Attempts back
         off exponentially from ``unavailable_retry_min_seconds`` up to
         ``unavailable_retry_max_seconds``. Only this automatic path enforces a durable
         Stop fence on a turn reopened by the retry; an explicit Retry may revive it.
@@ -531,6 +560,7 @@ class HostedRoomRuntime:
             # Nothing deferred in this room: drop its caches so they cannot grow forever.
             with self._status_lock:
                 self._stop_fences.pop(room_id, None)
+                self._parked.pop(room_id, None)
                 for key in [k for k in self._deferred_retries if k[0] == room_id]:
                     del self._deferred_retries[key]
             return
@@ -539,11 +569,9 @@ class HostedRoomRuntime:
         except Exception as exc:  # health: allow BLE001 -- an unreadable fence retries nothing
             self._record_error(f"could not read the stop fence of room {room_id}: {exc}")
             return
-        eligible = [
-            task for task in deferred
-            if _auto_retryable_deferred(task)
-            and int(task["payload"]["source_event_seq"]) > fence
-            and not self._superseded_by_newer_user_message(room_id, task)]
+        parked = self._parked[room_id] = {
+            task["identity"].task_id for task in deferred if not self._recovers_itself(task)}
+        eligible = [task for task in deferred if task["identity"].task_id not in parked]
         live = {(task["identity"].task_id, int(task["execution_generation"])) for task in eligible}
         with self._status_lock:
             for key in [k for k, v in self._deferred_retries.items()
@@ -552,13 +580,14 @@ class HostedRoomRuntime:
         # Pick the first due turn, not just the first row: one turn whose retry cannot be
         # reached must not starve the others in the same room. The retry itself consumes the
         # due window (success settles, failure advances the backoff), so this only reads it.
-        task = next((t for t in eligible if self.deferred_retry_due(t, fence=fence, claim=False)), None)
+        task = next((t for t in eligible if self._retry_window_due(t, claim=False)), None)
         if task is None:
             return
         key = (room_id, task["identity"].task_id)
         lease = self._renew_lease_if_needed(lease)
         try:
-            self._retry_deferred(binding, task, lease, enforce_stop_fence=True)
+            if not self._recover_deferred(binding, task, lease, deferred, fence=fence):
+                parked.add(task["identity"].task_id)
         except StaleLeaseError:
             raise
         except StaleTaskError:
@@ -596,6 +625,112 @@ class HostedRoomRuntime:
                     "execution_generation": int(retry["execution_generation"]), "delay": delay,
                     "next_attempt_at": self.clock() + delay}
 
+    def _recovers_itself(self, task: Mapping[str, Any]) -> bool:
+        """A deferred turn of a member on another gateway: that gateway can say what became of it."""
+        return self._remote(task) and _auto_retryable_deferred({**task, "cancel_id": None})
+
+    def retry_wait(self, room_id: str) -> float | None:
+        """Seconds until a deferred turn of this room is worth another look; None when none is."""
+        with self._status_lock:
+            parked = set(self._parked.get(room_id, ()))
+        waits = []
+        for task in state.list_tasks(self.store, placement=self.placement, room_id=room_id, status="deferred"):
+            if task["identity"].task_id not in parked and self._recovers_itself(task):
+                retry = self._deferred_retries.get((room_id, task["identity"].task_id))
+                waits.append(0.0 if retry is None else max(0.0, retry["next_attempt_at"] - self.clock()))
+        return min(waits, default=None)
+
+    def _recover_deferred(
+        self, binding: HostedRoomBinding, task: Mapping[str, Any], lease: DriverLease,
+        deferred: Sequence[Mapping[str, Any]], *, fence: int) -> bool:
+        """Resolve a deferred turn with its member's gateway, never starting one the user stopped or
+        moved past. False when nothing more can be done until the room changes; raises to back off."""
+        room_id, member_id = task["identity"].room_id, _member_id(task)
+        if self.outages is not None:
+            if self.outages.held(room_id, member_id):
+                self.outages.tell(room_id, member_id)
+            self.outages.require_online(room_id, member_id)
+            self.outages.back_after_restart(room_id, member_id)
+            lease = self._ensure_lease(binding)
+        stopped = task["cancel_id"] is not None or int(task["payload"]["source_event_seq"]) <= fence
+        newer = self._superseded_by_newer_user_message(room_id, task)
+        if _not_reached(task):
+            seqs = _input_seqs(task)
+            covered = bool(seqs) and any(
+                other["identity"].thread_id == task["identity"].thread_id and _member_id(other) == member_id
+                and _input_seqs(other)[0:1] <= seqs[0:1] and seqs[-1] < _input_seqs(other)[-1]
+                for other in deferred if _input_seqs(other))
+            if not (stopped or covered):
+                if newer:
+                    return False  # that message's own turn, once planned, carries this one's
+                self._retry_deferred(binding, task, lease)
+                return True
+            return self._cancel_unstarted(task, fence)
+        if stopped or newer:
+            return self._end_without_starting(binding, task, lease, fence, stopped=stopped)
+        # A saved receipt is trusted: were its run gone from there, sending again could run it twice.
+        sent = {**task, "status": "indeterminate"}
+        try:
+            # Asked before reopening: an uncertain turn holds the room, a deferred one does not.
+            self._inspect_recovery_session(binding, sent)
+        except RuntimeError as exc:
+            if getattr(exc, "error_code", None) != "run_not_found":
+                raise
+            lease = self._ensure_lease(binding)
+            self._resolve_indeterminate(
+                binding, self._fenced(state.reopen_deferred_task, None, task, lease), lease, _lost_run_receipt(task))
+            return True
+        self._retry_deferred(binding, sent, lease, enforce_stop_fence=True)
+        return True
+
+    def _cancel_unstarted(self, task: Mapping[str, Any], fence: int) -> bool:
+        state.cancel_task(
+            self.store, task["identity"], placement=self.placement, clock=self.clock,
+            cancel_id=task["cancel_id"] or f"stop-fence:{fence}:{task['execution_generation']}",
+            expected_cancel_generation=task["cancel_generation"])
+        self.wakeup()
+        return True
+
+    def _end_without_starting(
+        self, binding: HostedRoomBinding, task: Mapping[str, Any], lease: DriverLease, fence: int,
+        *, stopped: bool) -> bool:
+        """End a stopped or superseded turn whose member may have it: its key is closed when it started
+        nothing; a run it did start is stopped, or watched to its end."""
+        closed = None if self.outages is None else self.outages.close_unused(binding, task)
+        if closed is None:
+            return False
+        if closed:
+            return self._cancel_unstarted(task, fence)
+        if not stopped:
+            self._fenced(state.reopen_deferred_task, None, task, self._ensure_lease(binding))
+            self.wakeup()
+        elif self.cancel(task["identity"], cancel_id=task["cancel_id"] or f"stop-fence:{fence}")["status"] == "deferred":
+            raise RuntimeError("the member has not confirmed the Stop")
+        return True
+
+    def _held_for_offline_member(
+        self, binding: HostedRoomBinding, task: Mapping[str, Any], lease: DriverLease) -> bool:
+        """Keep a queued turn from a machine that does not answer. Past the hold the turn is deferred, so
+        the other members and later messages go on; nothing was sent, so sending it later runs it once."""
+        room_id, member_id = task["identity"].room_id, _member_id(task)
+        if self.outages is None or not self._remote(task) or not self.outages.offline(room_id, member_id):
+            return False
+        if not self.outages.held(room_id, member_id):
+            return True
+        self.outages.tell(room_id, member_id)
+        if _input_seqs(task)[0:1] == [1]:
+            return True  # a deferral cannot say "saw nothing" about a room's very first message
+        lease = self._ensure_lease(binding)
+        attempt = state.start_task(
+            self.store, task["identity"], lease, placement=self.placement,
+            expected_cancel_generation=task["cancel_generation"], clock=self.clock)
+        state.mark_attempt_indeterminate(self.store, attempt, lease, placement=self.placement, clock=self.clock)
+        current = state.get_task(self.store, task["identity"], placement=self.placement)
+        self._publish(binding, self._fenced(
+            state.defer_indeterminate_task, None, current, lease, reason=state.NOT_REACHED_REASON))
+        self.wakeup()
+        return True
+
     def _cancel_retried_turn_behind_stop(
         self, room_id: str, task: Mapping[str, Any]
     ) -> dict[str, Any] | None:
@@ -624,6 +759,10 @@ class HostedRoomRuntime:
         already behind a Stop fence, so it leaves that fence unenforced.
         """
         room_id = task["identity"].room_id
+        if _not_reached(task):
+            if self.outages is not None:
+                self.outages.require_online(room_id, _member_id(task))
+            return self._requeue(state.requeue_deferred_task, task, self._ensure_lease(binding), room_id)
         if not self._remote(task):
             if (settled := self.settle_lost_attempt_for_retry(binding, task)) is not None:
                 return settled
@@ -636,7 +775,15 @@ class HostedRoomRuntime:
         self._transport_for(binding, task)
         # Admission replay can outlast the lease; recheck ownership before reopening this attempt.
         lease = self._ensure_lease(binding)
-        reopened = self._fenced(state.reopen_deferred_task, None, task, lease)
+        try:
+            reopened = self._fenced(state.reopen_deferred_task, None, task, lease)
+        except StaleTaskError:
+            # Retry and the automatic recovery can meet here: the other one reopened this same attempt.
+            current = state.get_task(self.store, task["identity"], placement=self.placement)
+            if (current["status"] != "indeterminate"
+                    or current["execution_generation"] != task["execution_generation"]):
+                raise
+            return current
         # A Stop pressed while the member's admission was being replayed had no run receipt yet,
         # so stop_room could only record the room's fence. The peer now owns this generation:
         # enforce that fence on the reopened turn instead of leaving it running unattended.
@@ -1160,6 +1307,8 @@ class HostedRoomRuntime:
             if self._stop.is_set() or (
                     retry is not None and self.clock() < retry["next_attempt_at"]):
                 return
+            if self._held_for_offline_member(binding, task, lease):
+                return
             lease = self._renew_lease_if_needed(lease)
             attempt = state.start_task(
                 self.store, task["identity"], lease, placement=self.placement,
@@ -1570,15 +1719,23 @@ class HostedRoomRuntime:
                     self._set_blocked(binding.room_id, True)
                     return True
             inspection = _NO_INSPECTION
+            offline = remote and self._known_offline(task)
+            if offline and self.outages is not None and self.outages.held(binding.room_id, _member_id(task)):
+                self.outages.tell(binding.room_id, _member_id(task))
+                deadline = self.clock()  # its recovery goes on from ``deferred``; the room need not wait
             # A remote run may finish between probes, so it is observed every cycle (its client
             # owns the HTTP backoff); an in-process session is probed once, then at the deadline.
-            if remote or attempt_key not in inspected or self.clock() >= deadline:
+            if not offline and (remote or attempt_key not in inspected or self.clock() >= deadline):
                 try:
                     if remote or self._transport_for(binding, task) is not self.rpc:
                         inspection = self._inspect_recovery_session(binding, task)
                 except Exception as exc:
                     self._record_error(
                         f"task {task['identity'].task_id} recovery probe failed: {exc}")
+                    if remote and getattr(exc, "error_code", None) == "run_not_found":
+                        inspection = _RecoveryInspection(_lost_run_receipt(task), active=False, status=None)
+                    elif remote and self.outages is not None:
+                        self.outages.offline(binding.room_id, _member_id(task))  # note it, or rule it out
                 inspected.add(attempt_key)
                 # A probe that timed out can outlast the lease every outcome below commits under.
                 lease = self._ensure_lease(binding)
@@ -1615,6 +1772,11 @@ class HostedRoomRuntime:
             self._publish(binding, deferred)
         self._set_blocked(binding.room_id, False)
         return False
+
+    def _known_offline(self, task: Mapping[str, Any]) -> bool:
+        """An outage already noted that still holds; a machine not known to be offline is not asked here."""
+        coords = task["identity"].room_id, _member_id(task)
+        return self.outages is not None and self.outages.since(*coords) is not None and self.outages.offline(*coords)
 
     def _settled_lost_attempt(self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> bool:
         """Before a turn a restart lost is deferred, resolve its attempt where it still heads its
@@ -1737,6 +1899,15 @@ def _receipt_from(
         status="settled" if receipt.get("status") == "settled" else "failed",
         settlement_id=receipt.get("settlement_id") or f"reply:{identity.task_id}:{execution_generation}",
         result=_bounded_terminal_result(receipt))
+
+
+def _lost_run_receipt(task: Mapping[str, Any]) -> _TerminalReceipt:
+    """The member's gateway admitted this run and holds no trace of it now: it may have acted, so it
+    ends failed instead of being sent again."""
+    generation = int(task["execution_generation"])
+    return _TerminalReceipt(
+        status="failed", settlement_id=f"lost:{task['identity'].task_id}:{generation}",
+        result={"error": "member gateway restarted"})
 
 
 def discarded_receipt(result: Mapping[str, Any], task: Mapping[str, Any]) -> _TerminalReceipt | None:

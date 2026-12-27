@@ -1,9 +1,8 @@
 """A turn deferred because its member was unavailable retries on its own.
 
-A gateway restart can leave a room's turn deferred with no live task to wake it. The
-runtime now requeues (or replays admission for) a retryable deferred turn after a capped
-backoff, and prepare_room wakes the worker when that retry is due. A turn deferred
-behind an unconfirmed Stop still waits for an explicit Retry.
+A turn of a member on another gateway is recovered after a capped backoff: one that was never
+sent is queued again, one its gateway may hold is only ever recovered under its own key. A turn
+of a member on this gateway, or one behind an unconfirmed Stop, waits for a person.
 """
 
 from __future__ import annotations
@@ -42,6 +41,13 @@ def _create_room(store) -> None:
     )
 
 
+def _never_sent(monkeypatch) -> None:
+    """The member's machine did not answer before the turn was sent: the one deferral that may run anew."""
+    defer = state.defer_indeterminate_task
+    monkeypatch.setattr(state, "defer_indeterminate_task", lambda *args, **kwargs: defer(
+        *args, **{**kwargs, "reason": state.NOT_REACHED_REASON}))
+
+
 def _deferred_task(store, now, identity, *, rpc: FakeSessionRPC):
     """Start a turn under a lease the restarted runtime does not own, then defer it."""
     state.admit_task(
@@ -63,7 +69,7 @@ def _deferred_task(store, now, identity, *, rpc: FakeSessionRPC):
     now[0] = 102.0
     runtime = _runtime(
         store, rpc, clock=lambda: now[0],
-        lease_ttl_seconds=30, indeterminate_defer_seconds=5,
+        lease_ttl_seconds=30, indeterminate_defer_seconds=5, remote_member=lambda *_: True,
         unavailable_retry_min_seconds=2, unavailable_retry_max_seconds=8,
     )
     runtime._process_room(BINDING)
@@ -74,7 +80,8 @@ def _deferred_task(store, now, identity, *, rpc: FakeSessionRPC):
     return runtime
 
 
-def test_retryable_deferred_turn_retries_after_backoff_and_settles(tmp_path: Path):
+def test_retryable_deferred_turn_retries_after_backoff_and_settles(tmp_path: Path, monkeypatch):
+    _never_sent(monkeypatch)
     handle = open_persistence(profile_scope(home=tmp_path / ".hermes"))
     try:
         store = handle
@@ -99,6 +106,20 @@ def test_retryable_deferred_turn_retries_after_backoff_and_settles(tmp_path: Pat
         assert [call[0] for call in rpc.calls].count("submit") == 1
     finally:
         handle.close()
+
+
+def test_a_deferred_turn_of_a_member_on_this_gateway_waits_for_retry(tmp_path: Path):
+    """A restart may have cut it off after it acted, and nothing here can tell: it never re-runs itself."""
+    with open_persistence(profile_scope(home=tmp_path / ".hermes")) as store:
+        _create_room(store)
+        now, identity, rpc = [100.0], _identity("task-local"), FakeSessionRPC()
+        runtime = _deferred_task(store, now, identity, rpc=rpc)
+        runtime.remote_member = lambda *_: False
+        for now[0] in (111.0, 200.0, 1000.0):
+            runtime._process_room(BINDING)
+        assert state.get_task(store, identity, placement="profile")["status"] == "deferred"
+        assert not [call for call in rpc.calls if call[0] == "submit"]
+        assert runtime.retry_wait(ROOM_ID) is None
 
 
 def test_deferred_turn_superseded_by_newer_user_message_is_not_retried(tmp_path: Path):
@@ -131,6 +152,7 @@ def test_deferred_turn_superseded_by_newer_user_message_is_not_retried(tmp_path:
 
 
 def test_deferred_retry_backoff_is_exponential_and_capped(tmp_path: Path, monkeypatch):
+    _never_sent(monkeypatch)
     handle = open_persistence(profile_scope(home=tmp_path / ".hermes"))
     try:
         store = handle
@@ -479,6 +501,7 @@ def test_unconfirmed_stop_is_recorded_when_the_fence_read_fails(tmp_path: Path):
 
 
 def test_a_stuck_deferred_turn_does_not_starve_another(tmp_path: Path, monkeypatch):
+    _never_sent(monkeypatch)
     handle = open_persistence(profile_scope(home=tmp_path / ".hermes"))
     try:
         store = handle
@@ -503,7 +526,7 @@ def test_a_stuck_deferred_turn_does_not_starve_another(tmp_path: Path, monkeypat
             expected_cancel_generation=0, clock=lambda: now[0])
         now[0] = 102.0
         runtime = _runtime(
-            store, rpc, clock=lambda: now[0], lease_ttl_seconds=30,
+            store, rpc, clock=lambda: now[0], lease_ttl_seconds=30, remote_member=lambda *_: True,
             indeterminate_defer_seconds=5, unavailable_retry_min_seconds=2,
             unavailable_retry_max_seconds=8,
         )
@@ -563,6 +586,7 @@ def _deferred_turn_behind_indeterminate(store, now, rpc: FakeSessionRPC):
     now[0] += 2
     runtime = _runtime(
         store, rpc, clock=lambda: now[0], lease_ttl_seconds=30, poll_interval_seconds=0.1,
+        remote_member=lambda *_: True,
         indeterminate_defer_seconds=600.0,
         unavailable_retry_min_seconds=2, unavailable_retry_max_seconds=8,
     )
@@ -570,7 +594,7 @@ def _deferred_turn_behind_indeterminate(store, now, rpc: FakeSessionRPC):
     state.recover_room(store, lease, placement="profile", clock=lambda: now[0])
     state.defer_indeterminate_task(
         store, a, lease, placement="profile", expected_execution_generation=1,
-        expected_cancel_generation=0, reason="member_unavailable", clock=lambda: now[0])
+        expected_cancel_generation=0, reason=state.NOT_REACHED_REASON, clock=lambda: now[0])
     assert state.get_task(store, a, placement="profile")["status"] == "deferred"
     state.admit_task(
         store, b, placement="profile",

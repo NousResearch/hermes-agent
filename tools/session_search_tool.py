@@ -709,7 +709,7 @@ def _question_retry(query: str, roles: Optional[list[str]]) -> str | None:
 
 def _select_discovery_hits(persistence, raw_results: list[SearchHit], limit: int, title_lineage: str | None,
                            current_session_id: str | None, current_lineage_root: str | None, excluded_roots: set[str]):
-    """Keep the first usable hit per lineage and count live matches we withheld."""
+    """Keep the first usable hit per lineage and record verified exclusions for a wider scan."""
     # Demote cron rows below interactive ones BEFORE dedup so a high-volume cron corpus
     # can't starve the user's own sessions out of the top `limit`; stable sort keeps BM25
     # order within each class.
@@ -736,6 +736,9 @@ def _select_discovery_hits(persistence, raw_results: list[SearchHit], limit: int
             # never let a partial walk suppress the remaining hits from this owner.
             resolved_sid = _resolve_lineage(persistence, raw_sid)
         if resolved_sid in excluded_roots:
+            if complete:
+                # A child not listed by the caller can fill the entire next page.
+                excluded_roots.add(raw_sid)
             continue
         # Skip the current session lineage — UNLESS the hit's transcript has left live context. Three
         # sub-cases: Legacy compression rotation: the FTS hit lives in a session that itself ended with
@@ -789,9 +792,9 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     excluded_roots = _excluded_lineage_roots(persistence, exclude_session_ids or [])
     title_result = _title_match_result(persistence, query, current_lineage_root, scope, excluded_roots, after_ts, before_ts)
 
-    def scan(size: int) -> list[SearchHit]:
+    def scan(size: int, **filters) -> list[SearchHit]:
         return _search_rows(persistence, query, role_filter, size, sort, after_ts, before_ts,
-                            exclude_sources=list(_HIDDEN_SESSION_SOURCES), sender_scope=scope)
+                            exclude_sources=list(_HIDDEN_SESSION_SOURCES), sender_scope=scope, **filters)
 
     raw_results, err = _loud(lambda: scan(_DISCOVER_SCAN_LIMIT), "FTS5 search failed: %s", "Search failed")
     if err:
@@ -807,7 +810,10 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     if len(raw_results) == _DISCOVER_SCAN_LIMIT and len(seen_sessions) < limit:
         # One busy session can fill the whole message window. Widen once from the start:
         # mixed roles merge two rankings, so an offset in each would skip unseen hits.
-        wider = _quiet(lambda: scan(2 * _DISCOVER_SCAN_LIMIT), [], "session_search could not widen the scan")
+        # Known owners can fill even the wider page. Skip them before LIMIT and keep
+        # checking lineages in select() for relatives not named by the caller.
+        skip = {"exclude_session_ids": sorted(excluded_roots)} if excluded_roots else {}
+        wider = _quiet(lambda: scan(2 * _DISCOVER_SCAN_LIMIT, **skip), [], "session_search could not widen the scan")
         scanned = {r.message_id for r in raw_results}
         additional = [r for r in wider if r.message_id not in scanned]
         if additional:

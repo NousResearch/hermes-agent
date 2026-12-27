@@ -206,8 +206,8 @@ def _search_filter_clauses(
     where: list[str], params: list, *, include_inactive: bool, source_filter: Optional[list[str]],
     exclude_sources: Optional[list[str]], role_filter: Optional[list[str]],
     after_ts: Optional[int] = None, before_ts: Optional[int] = None,
-    session_ids: Optional[list[str]] = None, compacted_in_session: str | list[str] | None = None,
-    sender_scope: Optional[SenderScope] = None) -> None:
+    session_ids: Optional[list[str]] = None, exclude_session_ids: Optional[list[str]] = None,
+    compacted_in_session: str | list[str] | None = None, sender_scope: Optional[SenderScope] = None) -> None:
     """Append the visibility/source/role/session-start predicates every search route shares. Live
     rows (active=1) AND compaction-archived rows (compacted=1) are discoverable; only
     rewind/undo rows (active=0, compacted=0) are hidden. ``after_ts``/``before_ts`` bound
@@ -242,6 +242,9 @@ def _search_filter_clauses(
     if session_ids is not None:
         where.append(f"m.session_id IN ({','.join('?' for _ in session_ids) or 'NULL'})")
         params.extend(session_ids)
+    if exclude_session_ids:
+        where.append(f"m.session_id NOT IN ({','.join('?' for _ in exclude_session_ids)})")
+        params.extend(exclude_session_ids)
     if sender_scope is not None:
         clause, scope_params = sender_scope_sql(sender_scope)
         where.append(clause)
@@ -735,6 +738,7 @@ def search_messages(
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
     compacted_in_session: str | list[str] | None = None, sender_scope: Optional[SenderScope] = None,
+    exclude_session_ids: Optional[list[str]] = None,
 ) -> list[dict[str, Any]]:
     """:meth:`_search_messages_impl` plus one log line per slow search with the routing
     path taken. Threshold HERMES_SEARCH_SLOW_MS (default 1000; 0 logs every call)."""
@@ -748,7 +752,7 @@ def search_messages(
                 query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
                 limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,
                 after_ts=after_ts, before_ts=before_ts, session_ids=session_ids,
-                compacted_in_session=compacted_in_session, sender_scope=sender_scope)
+                compacted_in_session=compacted_in_session, sender_scope=sender_scope, exclude_session_ids=exclude_session_ids)
         return rows
     finally:
         # The slow-search line times the search itself; the wait for admission is reported beside it, so a fast
@@ -770,6 +774,9 @@ def _search_messages_stale(holder: StoreHolder, query: str, limit: int, offset: 
     matches = _search_messages_like_fallback(holder, query, limit=limit, offset=offset, sort=sort, **filters)
     relaxed = None if matches or _contains_cjk(query) else _or_relaxed_query(query)
     if relaxed is not None:
+        if filters.get("exclude_session_ids") and _search_messages_like_fallback(
+                holder, query, limit=1, offset=offset, sort=sort, **{**filters, "exclude_session_ids": None}):
+            return []  # Exclusions emptied the page. Leave any broader retry to the caller.
         matches = _search_messages_like_fallback(holder, relaxed, limit=limit, offset=offset, sort=sort, **filters)
     return _finalize_search_matches(holder, matches, result_fields=result_fields)
 
@@ -782,6 +789,7 @@ class _SearchFilters(TypedDict):
     after_ts: Optional[int]
     before_ts: Optional[int]
     session_ids: Optional[list[str]]
+    exclude_session_ids: Optional[list[str]]
     compacted_in_session: str | list[str] | None
     sender_scope: Optional[SenderScope]
 
@@ -798,6 +806,7 @@ def _search_messages_impl(
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
     compacted_in_session: str | list[str] | None = None, sender_scope: Optional[SenderScope] = None,
+    exclude_session_ids: Optional[list[str]] = None,
 ) -> list[dict[str, Any]]:
     """FTS5 search across session messages (keywords, ``"phrases"``, AND/OR/NOT, ``prefix*``).
     Returns snippet + session metadata + 1-message context per hit; ``fields`` selects a
@@ -814,7 +823,8 @@ def _search_messages_impl(
         return _search_left_live_pages(
             holder, query, compacted_in_session, limit=limit, offset=offset, sort=sort, fields=fields,
             include_inactive=include_inactive, source_filter=source_filter, exclude_sources=exclude_sources,
-            role_filter=role_filter, after_ts=after_ts, before_ts=before_ts, session_ids=session_ids, sender_scope=sender_scope)
+            role_filter=role_filter, after_ts=after_ts, before_ts=before_ts, session_ids=session_ids,
+            exclude_session_ids=exclude_session_ids, sender_scope=sender_scope)
     # Only an inactive row can have left a session's live transcript. In-session search asks once per lineage
     # segment, and each full-text query below visits every match in the store before the session filter applies.
     if compacted_in_session is not None and holder._read_one(
@@ -831,6 +841,7 @@ def _search_messages_impl(
         "after_ts": after_ts,
         "before_ts": before_ts,
         "session_ids": session_ids,
+        "exclude_session_ids": exclude_session_ids,
         "compacted_in_session": compacted_in_session,
         "sender_scope": sender_scope,
     }
@@ -850,15 +861,7 @@ def _search_messages_impl(
         "order_by_sql": order_by_sql,
         "limit": limit,
         "offset": offset,
-        "include_inactive": include_inactive,
-        "source_filter": source_filter,
-        "exclude_sources": exclude_sources,
-        "role_filter": role_filter,
-        "after_ts": after_ts,
-        "before_ts": before_ts,
-        "session_ids": session_ids,
-        "compacted_in_session": compacted_in_session,
-        "sender_scope": sender_scope,
+        **filters,
     }
     try:
         matches = _search_indexed(holder, query, route)
@@ -951,6 +954,17 @@ def _search_indexed(holder: StoreHolder, query: str, route: _SearchRoute) -> lis
     wants_unindexed_rows = (bool(role_filter) and "tool" in role_filter) or (
         bool(source_filter) and any(src in FTS_TRIGRAM_EXCLUDED_SOURCES for src in source_filter))
     is_cjk = _contains_cjk(query)
+
+    def keep_match_mode(table: str, text: str) -> bool:
+        # Losing every hit to an exclusion should not silently turn "cat" into
+        # "concatenate" or an implicit AND into OR. Check only on a miss, before
+        # broadening. No ranking is needed to see whether this page existed.
+        if not route["exclude_session_ids"]:
+            return False
+        probe: _SearchRoute = {**route, "exclude_session_ids": None, "limit": 1, "order_by_sql": ""}
+        hits = _match_rows(holder, table, text, fail_open="Exclusion probe", **probe)
+        return hits is None or bool(hits)  # An unreadable page is not a confirmed miss.
+
     if is_cjk:
         matches = _search_cjk(holder, query, wants_unindexed_rows, route)
     else:
@@ -975,8 +989,12 @@ def _search_indexed(holder: StoreHolder, query: str, route: _SearchRoute) -> lis
     # may then match "concatenate"). Skipped for role='tool' (trigram excludes tool rows).
     if not matches and not is_cjk and not (bool(role_filter) and "tool" in role_filter):
         fb_query = _quote_fts_tokens(query.strip('"').strip())
+        if keep_match_mode("messages_fts", query):
+            return []
         if holder._trigram_available and _trigram_eligible_tokens(query):
             matches = _match_rows(holder, "messages_fts_trigram", fb_query, fail_open="Trigram", **route) or matches
+            if not matches and not holder._fts_stale and keep_match_mode("messages_fts_trigram", fb_query):
+                return []
 
     # OR-relaxed retry: the implicit AND between terms means a paraphrased multi-word query
     # misses a stored sentence that lacks even ONE word ("when does Sarah like her standup
@@ -1019,6 +1037,7 @@ def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, rou
         after_ts=route["after_ts"],
         before_ts=route["before_ts"],
         session_ids=route["session_ids"],
+        exclude_session_ids=route["exclude_session_ids"],
         compacted_in_session=route["compacted_in_session"],
         sender_scope=route["sender_scope"],
     )

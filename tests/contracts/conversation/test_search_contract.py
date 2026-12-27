@@ -206,6 +206,26 @@ def test_long_cjk_text_matches_substrings_of_indexed_rows(backend, scope_a):
 # ── search_messages: filters, order and paging ────────────────────────────────
 
 
+@pytest.mark.parametrize("query,role", [("cedar", "user"), ("cedar", "tool"), ("桂林", "user"), ("桂林山水", "user")])
+def test_excluded_sessions_leave_room_on_the_page(backend, scope_a, query, role):
+    rows = [(role, "cedar 桂林山水")] * 2
+    older, newer = seed_rows(backend, scope_a, "keep", rows)
+    _, latest = seed_rows(backend, scope_a, "skip", rows, start=10)
+    filters = dict(role_filter=[role], sort=NEWEST, limit=1)
+    assert ids(backend, scope_a, query, **filters, exclude_session_ids=[]) == [latest]
+    assert ids(backend, scope_a, query, **filters, exclude_session_ids=["skip"]) == [newer]
+    assert ids(backend, scope_a, query, **filters, exclude_session_ids=["skip"], offset=1) == [older]
+    assert ids(backend, scope_a, query, **filters, exclude_session_ids=["skip"], session_ids=["skip"]) == []
+
+
+def test_excluding_a_page_does_not_change_what_matched(backend, scope_a):
+    seed_rows(backend, scope_a, "keep", [("user", "concatenate cedar")])
+    seed_rows(backend, scope_a, "skip", [("user", "cat cedar memo")])
+    # A word match must not turn into a substring, or an implicit AND into OR.
+    for query in ("cat", "cedar memo"):
+        assert ids(backend, scope_a, query, exclude_session_ids=["skip"]) == []
+
+
 def test_visibility_hides_rewound_and_hidden_rows(backend, scope_a):
     store_a = backend.open(scope_a)
     seed = backend.open(scope_a).search.seed_message

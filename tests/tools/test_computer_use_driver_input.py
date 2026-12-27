@@ -7,6 +7,7 @@ _POINTER = ("pid", "window_id", "x", "y", "element_token", "session", "delivery_
 _PINNED = {  # cua-driver 0.82.1
     "click": (*_POINTER, "button", "modifier"),
     "double_click": _POINTER,
+    "drag": ("pid", "window_id", "from_x", "from_y", "to_x", "to_y", "button", "modifier", "session", "delivery_mode"),
     "hotkey": ("pid", "window_id", "keys", "session", "delivery_mode"),
     "press_key": ("pid", "window_id", "key", "session", "delivery_mode"),
 }
@@ -57,6 +58,7 @@ _GESTURES = [({"button": "right"}, {"button": "right"}), ({"button": "middle"}, 
 @pytest.mark.parametrize("asked, wire", _GESTURES)
 @pytest.mark.parametrize("name, call", [
     ("double_click", lambda b, **kw: b.click(x=5, y=5, click_count=2, **kw)),
+    ("drag", lambda b, **kw: b.drag(from_xy=(1, 2), to_xy=(3, 4), **kw)),
 ])
 def test_another_gesture_is_sent_whole_or_refused_never_sent_as_a_plain_left_one(driver, name, call, asked, wire):
     plain = tuple(p for p in _PINNED[name] if p not in ("button", "modifier"))

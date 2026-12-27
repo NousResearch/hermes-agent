@@ -288,6 +288,8 @@ class _InputMixin:
              delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
         refusal, args = self._target_args("drag")
         if refusal is None:
+            refusal = self._gesture_args("drag", args, button, modifiers)
+        if refusal is None:
             refusal = self._pointer_args("drag", args, (
                 ("element-based drag", {"from_element": from_element, "to_element": to_element}
                  if from_element is not None and to_element is not None else None),

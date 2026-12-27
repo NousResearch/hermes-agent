@@ -29,7 +29,11 @@ import {
   releaseActiveComposer
 } from '@/app/chat/composer/focus'
 import { useAtCompletions } from '@/app/chat/composer/hooks/use-at-completions'
-import { rebuildAroundCaret, triggerKeyUpHandler, triggerMouseUpHandler } from '@/app/chat/composer/hooks/use-composer-trigger'
+import {
+  rebuildAroundCaret,
+  triggerKeyUpHandler,
+  triggerMouseUpHandler
+} from '@/app/chat/composer/hooks/use-composer-trigger'
 import { useComposerUndo } from '@/app/chat/composer/hooks/use-composer-undo'
 import { useEmojiCompletions } from '@/app/chat/composer/hooks/use-emoji-completions'
 import { useSlashCompletions } from '@/app/chat/composer/hooks/use-slash-completions'
@@ -73,7 +77,10 @@ import {
   USER_BUBBLE_BASE_CLASS,
   userBubbleDragClass
 } from '@/components/assistant-ui/thread/user-message'
-import { USER_ACTION_ICON_BUTTON_CLASS, USER_ACTION_ICON_SIZE } from '@/components/assistant-ui/thread/user-reply-header'
+import {
+  USER_ACTION_ICON_BUTTON_CLASS,
+  USER_ACTION_ICON_SIZE
+} from '@/components/assistant-ui/thread/user-reply-header'
 import { Codicon } from '@/components/ui/codicon'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'

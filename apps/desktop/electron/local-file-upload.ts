@@ -45,10 +45,10 @@ const EMPTY_FORM_ANSWER = 'Upload needs one file part'
 const CHUNK_BYTES = 192 * 1024
 
 async function* fileChunks({ filename, handle, size }: LocalFileUpload): AsyncGenerator<Buffer> {
-  for (let position = 0; position < size; ) {
+  for (let position = 0; position < size;) {
     const chunk = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, size - position))
 
-    for (let filled = 0; filled < chunk.length; ) {
+    for (let filled = 0; filled < chunk.length;) {
       const { bytesRead } = await handle.read(chunk, filled, chunk.length - filled, position + filled)
 
       if (!bytesRead) {
@@ -115,7 +115,10 @@ export async function localFileJson(file: LocalFileUpload): Promise<{ data_url: 
     chunks.push(chunk)
   }
 
-  return { data_url: `data:${file.mimeType};base64,${Buffer.concat(chunks).toString('base64')}`, filename: file.filename }
+  return {
+    data_url: `data:${file.mimeType};base64,${Buffer.concat(chunks).toString('base64')}`,
+    filename: file.filename
+  }
 }
 
 /** Whether the route takes the file itself, asked with an empty form. An older gateway answers that
@@ -233,7 +236,13 @@ interface LocalFileUploaderDeps {
  * the primary decides the backend, so a switch while the file opens or the backend is dialed refuses
  * the upload instead of sending the file to the new one.
  */
-export function createLocalFileUploader({ destination, imageMaxBytes, log, mimeTypeForPath, send }: LocalFileUploaderDeps) {
+export function createLocalFileUploader({
+  destination,
+  imageMaxBytes,
+  log,
+  mimeTypeForPath,
+  send
+}: LocalFileUploaderDeps) {
   return async (_event: unknown, request: Record<string, unknown>): Promise<unknown> => {
     const route = String(request?.path)
     const purpose = UPLOAD_ROUTES.get(route)

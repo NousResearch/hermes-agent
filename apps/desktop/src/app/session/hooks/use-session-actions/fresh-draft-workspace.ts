@@ -1,5 +1,10 @@
 import { resolveNewSessionCwd } from '@/store/projects'
-import { setCurrentCwd, setCurrentCwdExplicit, setCurrentCwdTransient, setNewChatWorkspaceTarget } from '@/store/session'
+import {
+  setCurrentCwd,
+  setCurrentCwdExplicit,
+  setCurrentCwdTransient,
+  setNewChatWorkspaceTarget
+} from '@/store/session'
 
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget } from './fresh-draft-options'
 

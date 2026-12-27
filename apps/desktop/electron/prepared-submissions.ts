@@ -25,7 +25,9 @@ function inJournalOrder<T>(file: string, operation: () => Promise<T> | T): Promi
   const tail = result
     .catch(() => undefined)
     .then(() => {
-      if (journalTails.get(file) === tail) {journalTails.delete(file)}
+      if (journalTails.get(file) === tail) {
+        journalTails.delete(file)
+      }
     })
 
   journalTails.set(file, tail)
@@ -42,7 +44,10 @@ interface PendingChange {
 }
 
 // Changes the IPC handlers accepted that are not on disk yet, oldest first, with how to finish them.
-const pendingJournals = new Map<string, { changes: Set<PendingChange>; finish: (changes: Set<PendingChange>) => void }>()
+const pendingJournals = new Map<
+  string,
+  { changes: Set<PendingChange>; finish: (changes: Set<PendingChange>) => void }
+>()
 const appEnding = new AbortController()
 
 /** Put every accepted change on disk before returning, and serve later ones in line. For the last
@@ -72,15 +77,21 @@ export function preparedJournal(userData: string, origin: string, options: Secre
     try {
       raw = fs.readFileSync(file, 'utf8')
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {return {}}
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return {}
+      }
       throw error
     }
 
     try {
       const parsed: unknown = JSON.parse(raw)
 
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {return parsed as Record<string, unknown>}
-    } catch { /* quarantined below */ }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>
+      }
+    } catch {
+      /* quarantined below */
+    }
 
     // A torn/garbled journal (crash mid-write on a filesystem without atomic rename, disk
     // corruption) is unrecoverable as JSON. Throwing here blocked every later send of the origin,
@@ -96,10 +107,15 @@ export function preparedJournal(userData: string, origin: string, options: Secre
   const apply = (journal: Record<string, unknown>, ...[key, entry, expected]: PendingChange['args']): JournalChange => {
     const current = Object.hasOwn(journal, key) ? journal[key] : null
 
-    if (expected && JSON.stringify(current) !== JSON.stringify(expected.value)) {return { applied: false, current }}
+    if (expected && JSON.stringify(current) !== JSON.stringify(expected.value)) {
+      return { applied: false, current }
+    }
 
-    if (entry === null) {delete journal[key]}
-    else {Object.defineProperty(journal, key, { value: entry, enumerable: true, configurable: true })}
+    if (entry === null) {
+      delete journal[key]
+    } else {
+      Object.defineProperty(journal, key, { value: entry, enumerable: true, configurable: true })
+    }
 
     fs.mkdirSync(userData, { recursive: true })
 
@@ -113,13 +129,17 @@ export function preparedJournal(userData: string, origin: string, options: Secre
     const journal = read()
     const result = apply(journal, ...args)
 
-    if (result.applied) {writeSecretFileAtomic(file, JSON.stringify(journal), { encoding: 'utf8' })}
+    if (result.applied) {
+      writeSecretFileAtomic(file, JSON.stringify(journal), { encoding: 'utf8' })
+    }
 
     return result
   }
 
   const changeInOrder = async (...args: PendingChange['args']): Promise<JournalChange> => {
-    if (appEnding.signal.aborted) {return changeSync(...args)}
+    if (appEnding.signal.aborted) {
+      return changeSync(...args)
+    }
 
     const pending: PendingChange = { args }
     const { changes } = pendingJournals.get(file) ?? { changes: new Set<PendingChange>() }
@@ -127,14 +147,20 @@ export function preparedJournal(userData: string, origin: string, options: Secre
 
     return inJournalOrder(file, async () => {
       try {
-        if (pending.result) {return pending.result}
+        if (pending.result) {
+          return pending.result
+        }
 
         const journal = read()
         const result = apply(journal, ...args)
 
         if (result.applied) {
           pending.text = JSON.stringify(journal)
-          await writeSecretFileAtomicAsync(file, pending.text, { ...options, encoding: 'utf8', signal: appEnding.signal })
+          await writeSecretFileAtomicAsync(file, pending.text, {
+            ...options,
+            encoding: 'utf8',
+            signal: appEnding.signal
+          })
         }
 
         return result
@@ -156,7 +182,9 @@ export function preparedJournal(userData: string, origin: string, options: Secre
       }
     }
 
-    if (changed) {writeSecretFileAtomic(file, JSON.stringify(journal), { encoding: 'utf8' })}
+    if (changed) {
+      writeSecretFileAtomic(file, JSON.stringify(journal), { encoding: 'utf8' })
+    }
   }
 
   return {
@@ -202,14 +230,17 @@ export function registerPreparedSubmissions() {
 
     await store(event).change(key, entry === null ? null : JSON.parse(entry))
   })
-  ipcMain.handle('hermes:prepared-submissions:compare-and-set', async (event, key: string, expected: string | null, entry: string | null) => {
-    if (typeof key !== 'string' || [expected, entry].some(value => value !== null && typeof value !== 'string')) {
-      throw new Error('Invalid prepared submission comparison')
+  ipcMain.handle(
+    'hermes:prepared-submissions:compare-and-set',
+    async (event, key: string, expected: string | null, entry: string | null) => {
+      if (typeof key !== 'string' || [expected, entry].some(value => value !== null && typeof value !== 'string')) {
+        throw new Error('Invalid prepared submission comparison')
+      }
+
+      const parse = (value: string | null) => (value === null ? null : JSON.parse(value))
+      const { applied, current } = await store(event).change(key, parse(entry), { value: parse(expected) })
+
+      return { applied, current: current === null ? null : JSON.stringify(current) }
     }
-
-    const parse = (value: string | null) => value === null ? null : JSON.parse(value)
-    const { applied, current } = await store(event).change(key, parse(entry), { value: parse(expected) })
-
-    return { applied, current: current === null ? null : JSON.stringify(current) }
-  })
+  )
 }

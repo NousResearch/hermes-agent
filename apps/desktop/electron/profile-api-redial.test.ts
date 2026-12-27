@@ -12,7 +12,11 @@ test('a backup inherited through the primary is pinned to the primary’s route,
   const primary = { route: remote('https://one.example') }
   // `work` has no entry of its own: profile routing sends its backup through the remote primary.
   const resolve = (profile: null | string) => (profile ? null : primary.route)
-  const inherited = (): ProfileRouteOptions => ({ ownEntry: false, primaryProfile: 'default', primaryRemoteActive: true })
+  const inherited = (): ProfileRouteOptions => ({
+    ownEntry: false,
+    primaryProfile: 'default',
+    primaryRemoteActive: true
+  })
   const confirmed = backupSource('work', inherited, resolve)
 
   expect(confirmed).not.toBe('local')
@@ -23,11 +27,18 @@ test('a backup inherited through the primary is pinned to the primary’s route,
 })
 
 test('each fetch is checked against the backend descriptor it actually uses', () => {
-  const pin = backupSource('work', () => ({ primaryProfile: 'default', primaryRemoteActive: true }), () => remote('https://one.example'))
-  const at = (baseUrl: string) => ({ baseUrl: normalizeRemoteBaseUrl(baseUrl), mode: 'remote', remoteKind: 'url' }) as ResolvedConnectionDescriptor
+  const pin = backupSource(
+    'work',
+    () => ({ primaryProfile: 'default', primaryRemoteActive: true }),
+    () => remote('https://one.example')
+  )
+  const at = (baseUrl: string) =>
+    ({ baseUrl: normalizeRemoteBaseUrl(baseUrl), mode: 'remote', remoteKind: 'url' }) as ResolvedConnectionDescriptor
 
   expect(() => checkTransferBackend(pin, at('https://one.example'))).not.toThrow()
   expect(() => checkTransferBackend(pin, at('https://two.example'))).toThrow(TransferDestinationMismatch)
-  expect(() => checkTransferBackend(pin, { mode: 'local' } as ResolvedConnectionDescriptor)).toThrow(TransferDestinationMismatch)
+  expect(() => checkTransferBackend(pin, { mode: 'local' } as ResolvedConnectionDescriptor)).toThrow(
+    TransferDestinationMismatch
+  )
   expect(() => checkTransferBackend(undefined, at('https://two.example'))).not.toThrow()
 })

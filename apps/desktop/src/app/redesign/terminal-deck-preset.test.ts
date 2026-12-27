@@ -88,12 +88,7 @@ async function bootHarness(portal: boolean) {
     () => layout.setFileBrowserOpen(false),
     () => layout.setFileBrowserOpen(true)
   )
-  tree.bindPaneVisibility(
-    'review',
-    review.$reviewOpen,
-    review.closeReview,
-    () => review.openReview()
-  )
+  tree.bindPaneVisibility('review', review.$reviewOpen, review.closeReview, () => review.openReview())
   tree.bindPaneVisibility(
     overview.OVERVIEW_PANE_ID,
     computed([overview.$overviewOpen, shell.$portalShell], (open, isPortal) => open && isPortal),

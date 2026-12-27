@@ -842,9 +842,10 @@ class TestFinishedHandleRelease:
         assert "hello-finish" in result["output_preview"]
 
     def test_prune_releases_handles_of_dropped_sessions(self, registry):
-        """TTL-prune must release handles of sessions that landed in
-        _finished without passing through _move_to_finished (direct inserts).
-        The release is idempotent, so double-close on the normal path is safe.
+        """TTL-prune must drop sessions that landed in _finished without passing
+        through _move_to_finished (direct inserts), returning them so the caller
+        can release their OS handles outside the registry lock. The release is
+        idempotent, so double-close on the normal path is safe.
         """
         import time as _time
 
@@ -861,9 +862,15 @@ class TestFinishedHandleRelease:
         registry._finished[session.id] = session
 
         with registry._lock:
-            registry._prune_if_needed()
+            dropped = registry._prune_if_needed()
 
         assert session.id not in registry._finished
+        assert len(dropped) == 1 and dropped[0] is session, (
+            "prune must return the dropped sessions for the caller to release")
+        # The caller releases the dropped handles AFTER dropping _lock — releasing
+        # under _lock is the deadlock this return-out contract prevents.
+        for stale in dropped:
+            registry._release_finished_handles(stale)
         assert pty_closed["closed"], "pruned session must release its PTY handle"
 
 

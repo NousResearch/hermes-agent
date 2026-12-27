@@ -165,6 +165,16 @@ def _collect_arguments(node: Any, root: dict, seen: frozenset[int] = frozenset()
     return found, list(dict.fromkeys(required)), sets
 
 
+def _ref_as_all_of(node: dict) -> dict:
+    """``$ref`` beside its own ``properties``/``required`` as the equivalent ``allOf``: both apply,
+    while ``resolve_local_schema_ref`` lets the target win. Siblings stay put, so paths still resolve."""
+    if not isinstance(node.get("$ref"), str) or not node.keys() & {"properties", "required"}:
+        return node
+    rest = {key: value for key, value in node.items() if key != "$ref"}
+    parts = rest.get("allOf")
+    return {**rest, "allOf": [*(parts if isinstance(parts, list) else []), {"$ref": node["$ref"]}]}
+
+
 def _move_combinator_refs_to_defs(params: dict, source: dict) -> dict:
     """Repoint every ``$ref`` into a root combinator (zod-to-json-schema writes a reused sub-schema as
     ``#/anyOf/0/properties/filter``) at a copy in ``$defs``: the combinator itself is stripped."""
@@ -204,11 +214,12 @@ def lift_root_union_properties(params: Any) -> tuple[Any, list[str]]:
     is never mutated."""
     if not isinstance(params, dict) or not any(key in params for key in _ROOT_COMBINATOR_KEYS):
         return params, []
+    original, params = params, _rewrite(params, _ref_as_all_of)
     found, required, sets = _collect_arguments(params, params)
     own = params.get("properties")
     own = own if isinstance(own, dict) else {}
     if not found.keys() - own.keys():
-        return params, []
+        return original, []
     props = {}
     for name, subs in found.items():
         if name not in own:  # a direct ref into the union is resolved, so equal schemas merge
@@ -220,27 +231,37 @@ def lift_root_union_properties(params: Any) -> tuple[Any, list[str]]:
     return _move_combinator_refs_to_defs(lifted, params), sets if len(sets) > 1 else []
 
 
+def _with_branches(schema: Any, root: Any, seen: set[int]) -> list[dict]:
+    """*schema* and every schema in its combinators, ``$ref``s resolved, each once."""
+    if id(schema) in seen:
+        return []
+    seen.add(id(schema))
+    node = resolve_local_schema_ref(schema, root)
+    if not isinstance(node, dict):
+        return []
+    branches = [branch for key in _ROOT_COMBINATOR_KEYS if isinstance(node.get(key), list) for branch in node[key]]
+    return [node, *(sub for branch in branches for sub in _with_branches(branch, root, seen))]
+
+
 def unrename_tool_args(params_schema: Any, args: Any, root_schema: Any = None) -> Any:
     """Map sanitized keys in model-emitted args back to wire names. ``params_schema`` is the
-    ORIGINAL registry schema; recurses into objects/array items, following local ``$ref``s
-    (the sanitizer renames keys inside ``$defs`` too); unknown keys pass through."""
-    root = params_schema if root_schema is None else root_schema
-    params_schema = resolve_local_schema_ref(params_schema, root)
-    props = params_schema.get("properties") if isinstance(params_schema, dict) else None
-    if not isinstance(props, dict) or not isinstance(args, dict):
+    ORIGINAL registry schema; recurses into objects/array items, following local ``$ref``s and
+    union branches (the sanitizer renames keys inside both); unknown keys pass through, and so
+    does a key that some branch declares under exactly that name."""
+    if not isinstance(args, (dict, list)):
         return args
+    root = params_schema if root_schema is None else root_schema
+    nodes = _with_branches(params_schema, root, set())
+    if isinstance(args, list):
+        items = {"anyOf": [node["items"] for node in nodes if isinstance(node.get("items"), dict)]}
+        return [unrename_tool_args(items, item, root) for item in args]
+    props: dict[str, list] = {}
+    for node in nodes:
+        for name, sub in node["properties"].items() if isinstance(node.get("properties"), dict) else ():
+            props.setdefault(name, []).append(sub)
     reverse = {v: k for k, v in _rename_property_keys(props, "<unrename>").items()}
-    out = {}
-    for key, value in args.items():
-        orig = reverse.get(key, key)
-        sub = resolve_local_schema_ref(props[orig], root) if isinstance(props.get(orig), dict) else {}
-        if isinstance(value, dict) and sub:
-            value = unrename_tool_args(sub, value, root)
-        elif isinstance(value, list) and isinstance(sub.get("items"), dict):
-            value = [unrename_tool_args(sub["items"], item, root) if isinstance(item, dict) else item
-                     for item in value]
-        out[orig] = value
-    return out
+    return {(orig := reverse.get(key, key)): unrename_tool_args({"anyOf": props.get(orig, [])}, value, root)
+            for key, value in args.items()}
 
 
 def sanitize_tool_schemas(tools: list[dict]) -> list[dict]:

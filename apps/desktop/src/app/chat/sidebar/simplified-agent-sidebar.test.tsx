@@ -1932,7 +1932,7 @@ describe('Portal sidebar', () => {
     const heading = () => view.container.querySelector('[data-slot="gateway-group"]')
 
     // Collapse the local device heading (writes canonical ["gateway","local"]: false).
-    fireEvent.click(screen.getAllByRole('button', { name: 'Collapse agents for Hermes host' })[0]!)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Collapse agents for This device' })[0]!)
     expect(heading()?.getAttribute('data-open')).toBe('false')
 
     // The pin stays highlighted in Pinned, but the user's collapse stands.

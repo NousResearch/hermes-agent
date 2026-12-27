@@ -172,7 +172,7 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     """Preserve human intent, not merely a synthetic user-role placeholder."""
     if any(_is_real_user_message(message) for message in compressed) or _compressed_has_busy_steer(compressed):
         return "already_present"
-    # Post-commit contract (#98450, mirrors _sync_micro_compact_to_db): archive_and_compact just durably
+    # Post-commit contract (#98450): archive_and_compact just durably
     # wrote every dict in `compressed` as the new active set, but compress() returned marker-swept COPIES
     # (_strip_persistence_markers, #57491). These exact dict instances become the live message list the
     # caller keeps, so without the stamp the next _persist_session → _flush_messages_to_session_db_unlocked

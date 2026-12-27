@@ -150,7 +150,7 @@ _INTERESTING_PATHS = (
     ("agent", "sanitizer_heal_escalation_threshold"), ("agent", "tool_use_enforcement"),
     ("agent", "execution_guidance"), ("terminal", "backend"), ("terminal", "docker_image"),
     ("terminal", "persistent_shell"), ("browser", "allow_private_urls"), ("compression", "enabled"),
-    ("compression", "threshold"), ("compression", "in_place"), ("display", "streaming"),
+    ("compression", "threshold"), ("display", "streaming"),
     ("display", "skin"), ("display", "show_reasoning"), ("privacy", "redact_pii"), ("tts", "provider"),
 )
 

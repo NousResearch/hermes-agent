@@ -34,7 +34,7 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { resolveRememberedActivePane, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
 import type { WorkspaceMode } from '@/contrib/types'
-import { dropBrowserProfilePrefs, migrateBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
+import { migrateBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 import { finalizeInterruptedMessages, sealOpenToolParts } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { tileFocusStampOnFocusChange } from '@/lib/session-timer-since'
@@ -44,7 +44,7 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { dropAgentSidebarPreferences, migrateAgentSidebarPreferences } from './agent-sidebar-preferences'
 import { bindClosedTabScope, dropClosedTabs, pushClosedTab, reopenLastClosedTab } from './closed-tabs'
-import { dropQueuedLaunchPicksForProfile, migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
+import { migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
 import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './composer-status-drawer'
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile } from './desktop-metrics'
@@ -54,7 +54,6 @@ import { primaryConnectionForProfile } from './gateway-shared-route'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
   adoptPendingRuntimeTabs,
-  dropPreviewTabsForProfile,
   migratePreviewTabsForProfile,
   rekeyPreviewTabsSession,
   setPreviewScope
@@ -62,10 +61,13 @@ import {
 import { forgetPendingRuntimeTabs } from './preview-ownership'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
+import { dropProfileKeyedFamilies } from './profile-keyed-families'
 import { renameLocalOwnerRoute } from './profile-owner-rename'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
 import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
+import { migrateResumeLastSessionForProfile } from './resume-last-session'
+import { projectRuntimeStatus, type RuntimeStatus } from './runtime-status'
 import {
   $activeSessionId,
   $connection,
@@ -1041,9 +1043,9 @@ export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectSco
 // gateway event → cache → $sessionStates → computed views.
 //
 // Perf: `$sessionStates` is republished on EVERY message delta (tens/sec during
-// a turn), but these sets only change on busy/needsInput edges. `stableArray`
-// keeps the prior reference when membership is unchanged so `computed` skips the
-// emit — otherwise the whole sidebar + every row re-renders per token.
+// a turn), but these sets only change on status edges, so they read
+// `$runtimeStatus`, which republishes on those alone. `stableArray` keeps the prior
+// reference when membership is unchanged so `computed` skips the emit.
 // Published under every id the conversation answers to, not just its current
 // tip: consumers hold whichever id they were created with, and compression
 // rotates the tip out from under them (see lineageAliases).
@@ -1056,14 +1058,14 @@ export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectSco
 // conversation's queue key IS its runtime id"), so the row matches; once a
 // session is persisted its runtime id is nobody's key and the fallback is inert.
 const storedIds = (
-  states: Record<string, ClientSessionState>,
+  states: Readonly<Record<string, RuntimeStatus>>,
   sessions: readonly SessionInfo[],
-  pred: (s: ClientSessionState, runtimeId: string) => boolean
+  pred: (s: RuntimeStatus) => boolean
 ) => {
   const ids = new Set<string>()
 
   for (const [runtimeId, state] of Object.entries(states)) {
-    if (!pred(state, runtimeId)) {
+    if (!pred(state)) {
       continue
     }
 
@@ -1075,20 +1077,18 @@ const storedIds = (
   return [...ids]
 }
 
+export const $runtimeStatus = computed([$sessionStates, $sessionsWaitingOnCard], projectRuntimeStatus)
+
 let workingIds: readonly string[] = []
 export const $workingSessionIds = computed(
-  [$sessionStates, $sessions],
-  (states, sessions) =>
-    (workingIds = stableArray(
-      workingIds,
-      storedIds(states, sessions, s => s.busy)
-    ))
+  [$runtimeStatus, $sessions],
+  (states, sessions) => (workingIds = stableArray(workingIds, storedIds(states, sessions, s => s.busy)))
 )
 
 let attentionIds: readonly string[] = []
 export const $attentionSessionIds = computed(
-  [$sessionStates, $sessions, $sessionsWaitingOnCard],
-  (states, sessions) => (attentionIds = stableArray(attentionIds, storedIds(states, sessions, sessionNeedsInput)))
+  [$runtimeStatus, $sessions],
+  (states, sessions) => (attentionIds = stableArray(attentionIds, storedIds(states, sessions, s => s.needsInput)))
 )
 
 // An open session nothing has ever been sent to — the ⌘T tab whose backend
@@ -1100,13 +1100,11 @@ export const $attentionSessionIds = computed(
 // binding its runtime and loading its transcript, and calling that a draft
 // would flash the wrong mark on a conversation with years of history in it.
 let draftIds: readonly string[] = []
-export const $draftSessionIds = computed([$sessionStates, $sessions], (states, sessions) => {
-  const unsent = (state: ClientSessionState) => {
-    if (state.busy || state.messages.length > 0) {
+export const $draftSessionIds = computed([$runtimeStatus, $sessions], (states, sessions) => {
+  const unsent = ({ busy, empty, storedSessionId: storedId }: RuntimeStatus) => {
+    if (busy || !empty) {
       return false
     }
-
-    const storedId = state.storedSessionId
 
     // No stored id is the ⌘T tab that hasn't reached the backend yet: a draft
     // by definition, and no row to consult. Asking anyway would match a row on
@@ -2599,17 +2597,6 @@ export function dropTilesForProfile(
   dropProfileKeyedFamilies(name, route)
 }
 
-/** The other profile-keyed families a deleted profile leaves behind: a later same-named profile must
- *  not inherit its browser tabs, browser prefs or queued launch picks. */
-function dropProfileKeyedFamilies(name: string, route?: { connectionId?: string }): void {
-  const connection = String(route?.connectionId ?? '').trim()
-
-  // F4: the cookie jar lives in LOCAL userData — clear it only for a LOCAL delete, never a remote one.
-  dropPreviewTabsForProfile(name, (connection || LOCAL_CONNECTION_ID) === LOCAL_CONNECTION_ID)
-  dropBrowserProfilePrefs(name, connection || undefined)
-  dropQueuedLaunchPicksForProfile(name, route ? (route.connectionId ?? '') : undefined)
-}
-
 /**
  * Rename counterpart of dropTilesForProfile: the profile's sessions still exist
  * under the new name, so its persisted tabs, Bot tiles routed at it, cached
@@ -2670,6 +2657,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   // renamed profile opens with an empty project list while the old name keeps them.
   rekeyPortalAgentProjects({ connectionId: null, profile: from }, { connectionId: null, profile: to })
   migrateQueuedLaunchPicksForProfile(from, to)
+  migrateResumeLastSessionForProfile(from, to)
 }
 
 /** ⌘⇧T — reopen the most recently closed tab or pane (closed-tabs.ts) where it

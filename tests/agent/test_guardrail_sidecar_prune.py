@@ -4,7 +4,7 @@ sidecars too: Converse replays ``bedrock_content_blocks`` / ``anthropic_content_
 
 from __future__ import annotations
 
-from agent.compaction.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn.compaction_guard import TurnCompactionGuard
 import copy
 import json
 import sys

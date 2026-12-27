@@ -10213,6 +10213,19 @@
             ],
             "default": null,
             "title": "Replay Epoch"
+          },
+          "max_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Bytes"
           }
         },
         "required": [
@@ -10258,6 +10271,18 @@
           "count": {
             "title": "Count",
             "type": "integer"
+          },
+          "more": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "More"
           },
           "open_requests": {
             "anyOf": [
@@ -14318,6 +14343,19 @@
             "maxProperties": 256,
             "title": "Session Profiles",
             "type": "object"
+          },
+          "replay_budget_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replay Budget Bytes"
           }
         },
         "title": "ClientHelloParams",
@@ -22097,6 +22135,18 @@
             ],
             "default": null,
             "title": "Resumed Handshake"
+          },
+          "replay_paging": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replay Paging"
           }
         },
         "required": [
@@ -45602,6 +45652,18 @@
           "count": {
             "title": "Count",
             "type": "integer"
+          },
+          "more": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "More"
           },
           "open_requests": {
             "anyOf": [

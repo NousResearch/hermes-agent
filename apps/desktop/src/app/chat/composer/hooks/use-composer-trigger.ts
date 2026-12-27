@@ -144,7 +144,13 @@ export function sameTriggerState(previous: TriggerState | null, detected: Trigge
 function caretInPlainProseWord(editor: HTMLDivElement): boolean {
   const sel = window.getSelection()
 
-  if (!sel || !sel.isCollapsed || !sel.anchorNode || sel.anchorNode.nodeType !== Node.TEXT_NODE) {
+  if (
+    !sel ||
+    !sel.anchorNode ||
+    sel.anchorNode.nodeType !== Node.TEXT_NODE ||
+    sel.anchorNode !== sel.focusNode ||
+    sel.anchorOffset !== sel.focusOffset
+  ) {
     return false
   }
 

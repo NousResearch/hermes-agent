@@ -1297,6 +1297,16 @@ class SessionRepository(Protocol):
         """One row with the listing facets, unprojected."""
         ...
 
+    def summaries_by_ids(
+        self,
+        session_ids: Sequence[SessionId],
+        *,
+        compact_rows: bool = False,
+        include_preview: bool = True,
+    ) -> dict[SessionId, SessionListEntry]:
+        """Batch form of ``summary`` keyed by id; missing ids are omitted. ``include_preview=False`` skips message preview extraction and branch-first-message hydration."""
+        ...
+
     def records_created_surface(self) -> bool:
         """Whether the store records the creating surface of its sessions (``created_source``); an older store opened read-only may not, and a listing then filters on the raw source (hermes_cli/gateway_session_store.py:404-410)."""
         ...

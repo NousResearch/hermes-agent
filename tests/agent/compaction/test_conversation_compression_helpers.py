@@ -14,7 +14,7 @@ from agent.compaction.conversation_compression_anchors import (
     _stamp_scoped_twins,
     conversation_history_after_compression,
 )
-from agent.compaction.conversation_compression_attempt import (
+from agent.compaction.attempt import (
     _claim_compressor_attempt,
     _compressor_attempt_is_current,
     _snapshot_compressor_attempt_state,

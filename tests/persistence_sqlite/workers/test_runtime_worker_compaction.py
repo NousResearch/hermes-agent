@@ -62,7 +62,7 @@ def test_publication_replay_advances_assignment_once_and_keeps_markers(worker):
 
 
 def test_in_place_archive_without_a_lease_persists_from_a_worker(worker):
-    """Micro-compaction and proactive prune archive without a compression lease; the worker RPC
+    """Proactive prune archives without a compression lease; the worker RPC
     must accept the same ``lock_holder=None`` the in-process store does, or the journal sticks in
     failure and every later persist of that turn raises."""
     persistence, store = worker
@@ -78,14 +78,13 @@ def test_in_place_archive_without_a_lease_persists_from_a_worker(worker):
     assert [r['content'] for r in store.get_messages_as_conversation('owned')] == ['pruned', 'after']
 
 
-def test_micro_compaction_live_dicts_persist_through_the_worker_like_direct(worker):
-    """The real micro-compaction commit hands its LIVE list (``_db_persisted`` stamps, the marker's
-    ``_micro_compact_marker``) to archive_and_compact. The worker facade projects those dicts onto the
-    closed handoff fields; otherwise the owner refuses the receipt and the sticky journal refuses every
-    later persist of the session (helix4u #4)."""
-    import types
-    from session_rules.turns import COMPRESSED_SUMMARY_METADATA_KEY, MICRO_COMPACT_MARKER_KEY
-    from agent.compaction.micro_compaction import MicroCompactionMixin
+def test_in_place_live_dicts_persist_through_the_worker_like_direct(worker):
+    """An in-place commit hands its LIVE list (``_db_persisted`` stamps, worker-local ``_`` bookkeeping) to
+    archive_and_compact. The worker facade projects those dicts onto the closed handoff fields; otherwise the
+    owner refuses the receipt and the sticky journal refuses every later persist of the session (helix4u #4)."""
+    from agent.compaction.summary import stamp_db_persisted_markers
+    from agent.compaction.conversation_compression_archive import commit_compaction
+    from session_rules.turns import COMPRESSED_SUMMARY_METADATA_KEY
     persistence, store = worker
     holder = persistence.holder()
     create_session(holder, 'direct', 'cli')
@@ -99,13 +98,15 @@ def test_micro_compaction_live_dicts_persist_through_the_worker_like_direct(work
         append(sid, live)
         for message in live:
             message['_db_persisted'] = True  # sync_flushed_message_markers' post-commit stamp
-        marker = {'role': 'assistant', 'content': 'micro summary', COMPRESSED_SUMMARY_METADATA_KEY: True,
-                  MICRO_COMPACT_MARKER_KEY: True, '_compressed_summary_has_user_turn': False}
+        marker = {'role': 'assistant', 'content': 'in-place summary', COMPRESSED_SUMMARY_METADATA_KEY: True,
+                  '_worker_local_bookkeeping': True, '_compressed_summary_has_user_turn': False}
         compacted = [live[0], marker, live[2]]
-        assert MicroCompactionMixin._sync_micro_compact_to_db(
-            types.SimpleNamespace(_session_db=owner, _session_id=sid, _store_interface=lambda interface=interface: interface), compacted)
-        assert marker[MICRO_COMPACT_MARKER_KEY] and marker['_db_persisted'] and isinstance(marker['_row_id'], int)
+        # Prefix + marker + suffix: the stamped originals are carried verbatim, not a positional tail.
+        commit_compaction(owner, interface, sid, compacted,
+                          carried_messages=[m for m in compacted if m.get('_db_persisted')])
+        stamp_db_persisted_markers(compacted)
+        assert marker['_worker_local_bookkeeping'] and marker['_db_persisted'] and isinstance(marker['_row_id'], int)
         append(sid, [{'role': 'assistant', 'content': 'after'}])
         durable[sid] = [r['content'] for r in get_messages_as_conversation(holder, sid)]
     assert store.failure is None and store.journal['pending'] == []
-    assert durable['owned'] == durable['direct'] == ['u1', 'micro summary', 'u2', 'after']
+    assert durable['owned'] == durable['direct'] == ['u1', 'in-place summary', 'u2', 'after']

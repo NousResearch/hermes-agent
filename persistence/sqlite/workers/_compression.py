@@ -240,7 +240,7 @@ def publish_on_connection(holder, conn, *, parent_session_id: str, child_session
         require_lease_refresh=require_lease_refresh, lease_ttl_seconds=lease_ttl_seconds,
         watermark=watermark, watermark_ceiling=watermark_ceiling, excluded_tail_ids=excluded_tail_ids,
         excluded_tail_uids=excluded_tail_uids)
-    # A worker's agent skips its own carry (agent/compaction/compression_automation.py): the rotation moves it.
+    # A worker's agent skips its own carry (agent/compaction/turn/automation.py): the rotation moves it.
     _migrate_rotation_automation(holder, conn, parent_session_id, child_session_id)
 
 
@@ -293,7 +293,7 @@ def worker_archive(holder, conn, sid, payload):
                             or any(not isinstance(m, dict) for m in cas)):
         raise AuthorityRefusal('invalid_params')
     _watermarks(payload)
-    # Micro-compaction and proactive prune archive in place without a lease, like the owner path.
+    # Proactive prune archives in place without a lease, like the owner path.
     if payload['lock_holder'] is not None:
         _text(payload['lock_holder'])
     patch = payload['model_config_patch']

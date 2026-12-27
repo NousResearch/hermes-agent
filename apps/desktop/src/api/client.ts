@@ -17,7 +17,7 @@ import {
 } from '@hermes/shared'
 import { atom, map, type MapStore } from 'nanostores'
 
-import type { HermesApiRequest, HermesConnection } from '@/global'
+import type { HermesApiRequest, HermesConnection, HermesLocalFileUploadRequest } from '@/global'
 import { desktopClientIdentity, desktopClientIdentitySync } from '@/lib/client-identity'
 import { errorKind, gatewayCloseLine } from '@/lib/identity-trace'
 import { isBrowserHostedDesktop } from '@/lib/platform'
@@ -216,6 +216,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // Frames of an ambiguous (session, epoch) parked until its owner probes settle.
   private readonly parkedFrames = new Map<string, Array<() => void>>()
   private connectionGeneration = 0
+  private readonly focusedRuntimeId: () => string | null | undefined
 
   override onRequest(handler: ServerRequestHandler): () => void {
     this.promptHandlers.add(handler)
@@ -695,6 +696,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // A resume of a stored transcript segment attaches its logical owner under another id; requests
   // naming the segment go to that owner (the id the subscription is keyed by).
   private resumedAs = new Map<string, string>()
+
+  /** The runtime currently focused on screen, supplied by the renderer's focus owner. */
+  protected override replayFirst(): string | undefined {
+    return this.focusedRuntimeId() || undefined
+  }
 
   protected override resolveHelloReplayProfile(
     sessionId: string,
@@ -1360,11 +1366,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
   constructor({
     dialTarget = () => null,
     closeLogTarget = dialTarget,
+    focusedRuntimeId = () => null,
     role = 'primary',
     ...options
   }: Pick<GatewayClientOptions, 'workingSessionCount'> & {
     closeLogTarget?: () => GatewayDialTarget | null
     dialTarget?: () => GatewayDialTarget | null
+    focusedRuntimeId?: () => string | null | undefined
     role?: GatewaySocketRole
   } = {}) {
     super({
@@ -1418,6 +1426,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.dialTarget = dialTarget
     this.closeLogTarget = closeLogTarget
     this.role = role
+    this.focusedRuntimeId = focusedRuntimeId
     registerDeviceDeclarer(this)
     this.onEvent(event => {
       if (!this.canonical) {
@@ -1673,6 +1682,29 @@ export function ambientOwnerConnectionId(): string | undefined {
  *  unable to beat the ambient tag; helpers then had to bypass this wrapper.) */
 export function hermesApi<T>(request: HermesApiRequest): Promise<T> {
   return callApiCoalesced<T>({ ...connectionScoped(), ...request })
+}
+
+/** `hermesApi` for a chat image or clip that Electron main reads from this machine and uploads.
+ *  Null when this shell cannot: the caller sends the bytes itself. */
+export async function uploadLocalFile<T>(request: HermesLocalFileUploadRequest): Promise<null | T> {
+  const upload = window.hermesDesktop?.uploadLocalFile
+
+  if (!upload) {
+    return null
+  }
+
+  const { connectionId, passive, profile } = backgroundUnlessUser({ ...connectionScoped(), ...request })
+
+  try {
+    return await upload<T>({ ...request, connectionId, passive, profile })
+  } catch (error) {
+    // A new page can run on the main process from before an update.
+    if (error instanceof Error && error.message.includes("No handler registered for 'hermes:uploadLocalFile'")) {
+      return null
+    }
+
+    throw error
+  }
 }
 
 /** `hermesApi` for a read that must reflect a mutation just made: never joins a GET already in

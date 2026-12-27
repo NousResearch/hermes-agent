@@ -600,9 +600,18 @@ class HostedRoomRuntime:
     def _terminal_from_history(
         transport: InternalSessionRPC, profile: str, session_id: str, task: Mapping[str, Any]
     ) -> _TerminalReceipt | None:
-        return _find_terminal_receipt(
-            transport.history(**_session_kw(profile, session_id)),
-            task["identity"], int(task["execution_generation"]))
+        """The attempt's own receipt. A transport that keeps receipts apart from the transcript is asked for
+        that one: this runs several times a second while a turn runs, and the member's history only grows. One served
+        by another gateway may run an older version, which ignores the question and leaves old receipts out: it is
+        asked for the history."""
+        identity, generation = task["identity"], int(task["execution_generation"])
+        results = getattr(transport, "results", None)
+        if results is None or getattr(transport, "served_elsewhere", False):
+            rows = transport.history(**_session_kw(profile, session_id))
+        else:
+            rows = [{**receipt, "role": "assistant", "content": receipt["text"]} for receipt in results(
+                **_session_kw(profile, session_id), attempt=[asdict(identity), generation])]
+        return _find_terminal_receipt(rows, identity, generation)
 
     def _peer_stop_acknowledged(self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> bool:
         """Probe a peer's exact durable terminal Stop receipt before reading history."""

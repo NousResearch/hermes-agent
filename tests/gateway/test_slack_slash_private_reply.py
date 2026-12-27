@@ -1747,3 +1747,51 @@ class TestSlashInBandTurnRecovery:
             chat_id="C1", chat_type="group", user_id="U1", scope_id="T1"))
         event._reply_private = True
         assert reply_is_private(adapter, replace(event)) and reply_is_private(adapter, replace(event, text="x"))
+
+
+@pytest.mark.asyncio
+async def test_a_private_reply_stays_private_across_the_restart(adapter, monkeypatch):
+    """Its response_url lives in this process: the turn is answered here, never by the next gateway in public."""
+    from gateway.config import GatewayConfig, Platform
+    from gateway.run import GatewayRunner
+    from gateway.run_runtime import recover_profile_native_sessions, settle_gateway_runtime
+    from gateway.session_authority import initialize_session_authority
+    monkeypatch.setenv("SLACK_ALLOWED_USERS", "U1")
+    ran = []
+
+    async def gateway(name, slack):
+        runner = GatewayRunner(GatewayConfig())
+        slack.gateway_runner, runner.adapters = runner, {Platform.SLACK: slack}
+        authority = await initialize_session_authority(runner, profile_id="default", instance_id=name)
+        runner._wire_adapter_handlers(slack)
+
+        async def turn(event, *_args):
+            ran.append(name)
+            return "ANSWER"
+        monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
+        return runner, authority
+    runner, authority = await gateway("owner", adapter)
+    wire, stamp = _SlashWire(adapter, monkeypatch), authority._stamp_claim
+
+    def stop_begins(ref, live, row):
+        row = stamp(ref, live, row)
+        runner._draining = runner._draining or bool(row)
+        return row
+    monkeypatch.setattr(authority, "_stamp_claim", stop_begins)
+    await adapter._handle_slash_command({
+        "command": "/plan", "text": "write a launch plan", "user_id": "U1", "channel_id": "C1", "team_id": "T1",
+        "response_url": "https://hooks.slack.test/private"})
+    await wire.settle()
+    before, wire.out = wire.out, []
+    await settle_gateway_runtime(runner)
+
+    after = SlackAdapter(adapter.config)
+    after._app, after._team_clients = adapter._app, adapter._team_clients
+    after._bot_user_id, after._running = "U_BOT", True
+    successor, owner = await gateway("successor", after)
+    await recover_profile_native_sessions(successor, owner)
+    await _wait(lambda: all(row.status == "terminal" for sid in owner.sessions for row in
+                            owner.persistence.admissions.list(session_id=sid, pending_only=False)), "the queue to rest")
+    await settle_gateway_runtime(successor)
+    assert (wire.out, ran) == ([], [])
+    assert {lane for lane, *_ in before} == {"url"} and "not accepting new work" in before[-1][-1]

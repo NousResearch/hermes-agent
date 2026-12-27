@@ -7,7 +7,9 @@ import {
   activitySignature,
   lastPartIsSettledTool,
   resolveWaitStatus,
+  tailContent,
   toolNarratesWait,
+  toolsAbove,
   TURN_QUIET_S,
   type WaitPhaseKind
 } from '@/components/assistant-ui/thread/turn-activity'
@@ -300,8 +302,12 @@ export const TranscriptPlaceholder: FC<{ clampToComposer: boolean }> = ({ clampT
 
 /** The wait before a reply has anything to show. In the HUD a computer-use card can come first, with no
  *  model running: no row under it, and the wait after it is timed from the answer. */
-export const ResponseLoadingIndicator: FC<{ thinking?: boolean }> = ({ thinking = false }) => {
-  const { turnStartedAt } = useThreadSessionStatus()
+export const ResponseLoadingIndicator: FC<{ thinking?: boolean; toolsEndedAt?: number }> = ({
+  thinking = false,
+  toolsEndedAt = 0
+}) => {
+  const turn = useThreadSessionStatus().turnStartedAt
+  const turnStartedAt = turn && Math.max(turn, toolsEndedAt)
   const sessionId = useStore(useSessionView().$runtimeId)
   const cardPending = useStore(useMemo(() => sessionComputerUseApprovalPending(sessionId), [sessionId]))
   const onCard = useStore($hudMode) && cardPending
@@ -310,6 +316,14 @@ export const ResponseLoadingIndicator: FC<{ thinking?: boolean }> = ({ thinking 
   useHandBackQuiet(onCard, turnStartedAt, setSince)
 
   return onCard ? null : <ResponseLoadingRow since={since} thinking={thinking} />
+}
+
+/** The empty reply under a message sent mid-turn. A tool still running above carries its own timer, and the
+ *  model is only waited on from that tool's end. */
+export const PendingReplyIndicator: FC = () => {
+  const tools = useAuiState(s => toolsAbove(s.thread.messages))
+
+  return tools === 'running' ? null : <ResponseLoadingIndicator toolsEndedAt={tools} />
 }
 
 const ResponseLoadingRow: FC<{ since: number | undefined; thinking: boolean }> = ({ since, thinking }) => {
@@ -478,8 +492,8 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   // Same rule the reasoning disclosure renders by (message-parts.tsx).
   const showReasoning = useStore($showReasoning)
   const modelName = useSessionModelName()
-  const activity = useAuiState(s => activitySignature(s.message.content, showReasoning))
-  const afterTool = useAuiState(s => lastPartIsSettledTool(s.message.content))
+  const activity = useAuiState(s => activitySignature(tailContent(s.thread.messages), showReasoning))
+  const afterTool = useAuiState(s => lastPartIsSettledTool(tailContent(s.thread.messages)))
   // Timestamp of the last visible progress, held from the moment the quiet
   // spell qualifies. Holding the timestamp (not a boolean) is what lets the
   // timer read "quiet for 12s" rather than the age of this component, which is
@@ -492,7 +506,7 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   // calls, its ticker names the current one, and it carries its own timer. A
   // second spinner under that adds a line and says nothing new. Silent tools
   // (`todo`, reactions) render nothing, so they narrate nothing.
-  const toolNarrating = useAuiState(s => toolNarratesWait(s.message.content))
+  const toolNarrating = useAuiState(s => toolNarratesWait(tailContent(s.thread.messages)))
 
   // Streaming can lead busy by one view flush on the first turn of a fresh
   // chat. Honor that lead only while this session still has an armed turn

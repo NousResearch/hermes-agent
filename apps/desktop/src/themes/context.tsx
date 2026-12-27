@@ -334,13 +334,32 @@ const TYPOGRAPHY_KNOB_VARS = {
 /** The person's own face on a variable of its own, unset while they use the theme's. `--dt-font-sans`
  *  already leads with it; a shell that names its own faces ahead of the theme's (the redesign's
  *  Mona Sans and Oswald, tokens/type.css) reads this one so the choice leads those too. */
+const PORTAL_DEFAULT_FONTS = new Set(['mona sans', 'oswald'])
+
+function isCustomChosenFont(chatFontFamily: string): boolean {
+  const leading =
+    chatFontFamily
+      .split(',')[0]
+      ?.trim()
+      .replace(/^['"]|['"]$/g, '')
+      .toLowerCase() ?? ''
+
+  return leading.length > 0 && !PORTAL_DEFAULT_FONTS.has(leading)
+}
+
 function applyChosenFont(root: HTMLElement, chatFontFamily: string) {
   const chosen = chosenChatFontFamily(chatFontFamily)
 
   if (chosen) {
     root.style.setProperty('--dt-font-chosen', chosen)
+    if (isCustomChosenFont(chatFontFamily)) {
+      root.dataset.fontChosen = 'true'
+    } else {
+      delete root.dataset.fontChosen
+    }
   } else {
     root.style.removeProperty('--dt-font-chosen')
+    delete root.dataset.fontChosen
   }
 }
 

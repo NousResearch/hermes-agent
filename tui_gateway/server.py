@@ -56,7 +56,8 @@ from tui_gateway.user_messages import (
     AGENT_BUILD_ABANDONED, AGENT_MISSING_FOR_TURN, AGENT_STILL_STARTING, agent_init_failed_message, busy_message,
     resume_failed_message, turn_error_text)
 from tui_gateway.transport import (FanoutTransport, StdioTransport, Transport, bind_transport,
-                                   current_transport, reset_transport, write_stamped)
+                                   current_transport, reset_transport, write_stamped,
+                                   write_stderr)
 from hermes_cli._startup_fast import project_root_str
 
 logger = logging.getLogger(__name__)
@@ -82,7 +83,7 @@ def _record_crash(kind: str, exc_type, exc_value, exc_tb, *, thread_name: str | 
     # The first line is what the user sees (gateway.stderr Activity line); the rest stays in the log.
     first = str(exc_value).strip().splitlines()[0] if str(exc_value).strip() else exc_type.__name__
     who = f"thread {thread_name} raised " if thread_name is not None else ""
-    print(f"[gateway-crash] {who}{exc_type.__name__}: {first}", file=sys.stderr, flush=True)
+    write_stderr(f"[gateway-crash] {who}{exc_type.__name__}: {first}")
 
 
 def _panic_hook(exc_type, exc_value, exc_tb):

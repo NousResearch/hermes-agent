@@ -12,6 +12,7 @@ from agent.skill_utils import parse_frontmatter, skill_matches_platform
 
 REPO = Path(__file__).resolve().parents[2]
 GITHUB = "skills/software-development/github"
+GITNEXUS = "optional-skills/research/gitnexus-explorer"
 QUESTIONNAIRE = "optional-skills/productivity/decision-questionnaire"
 ACTUAL = "optional-skills/devops/actual-setup"
 DARWINIAN = "optional-skills/research/darwinian-evolver"
@@ -37,6 +38,8 @@ def test_required_references_are_present_and_routed(skill, references):
 
 
 @pytest.mark.parametrize("skill,required,forbidden", [
+    # The target repo's .claude/ holds the user's own settings, commands and skills.
+    (GITNEXUS, ("gitnexus analyze --index-only",), (r"rm -rf \.claude",)),
     (ACTUAL, ("--provider actual",), ("hermes config set providers.actual.api ", "key_env")),
     # A git worktree isolates file edits, not the filesystem, network or credentials.
     (CLAUDE_CODE, ("it is not a filesystem, network or credential sandbox", "sandbox runtime",

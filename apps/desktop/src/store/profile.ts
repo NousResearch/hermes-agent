@@ -38,6 +38,7 @@ import {
   openGatewayForAgent,
   openGatewayForProfile
 } from '@/store/gateway'
+import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 import { notifyError } from '@/store/notifications'
 import { notifyRemoteOverrideAuthFailure } from '@/store/profile-remote-override'
 import { dismissProfileSwitchFailure, invalidateProfileSwitch, trackProfileSwitch } from '@/store/profile-switch-state'
@@ -1070,6 +1071,12 @@ function releaseWhenAborted(promise: Promise<void>, signal?: AbortSignal): Promi
   })
 }
 
+/** The gateway activation that put the published agent in front. Every activation moves the epoch
+ *  on as it starts and it never goes back, so any other one (a Retry still dialing, a removed
+ *  connection's fallback) leaves this behind and the next selection takes the full path, which
+ *  supersedes it. */
+let frontActivationEpoch: null | number = null
+
 /** Whether the open foreground socket, the profile pointer and the published descriptor all name
  *  this agent. Any one of them alone can lag the others (see `ensureGatewayProfile`). */
 function agentIsInFront(connectionId: string, target: string): boolean {
@@ -1112,7 +1119,12 @@ export async function ensureGatewayAgent(
   // Another chat of the agent already in front: nothing to activate. Re-running the switch asked
   // main for the same descriptor and republished $connection, which redrew every mounted chat.
   // A caller with a commit hook still gets its serialized section.
-  if (!gatewaySwitch && !beforeActivate && agentIsInFront(connection, target)) {
+  if (
+    !gatewaySwitch &&
+    !beforeActivate &&
+    $gatewayActivationEpoch.get() === frontActivationEpoch &&
+    agentIsInFront(connection, target)
+  ) {
     if (!preserveFailureRetry) {
       dismissProfileSwitchFailure()
     }
@@ -1164,6 +1176,9 @@ export async function ensureGatewayAgent(
       ? ensureGatewayForAgent(connection, target, { signal })
       : ensureGatewayForAgent(connection, target)
 
+    // Both of its routes move the epoch before their first await, so this is this activation's own.
+    const activationEpoch = $gatewayActivationEpoch.get()
+
     const [descriptor, activated] = await Promise.all([resolveConnectionForAgent(connection, target), activation])
 
     if (signal?.aborted) {
@@ -1195,6 +1210,7 @@ export async function ensureGatewayAgent(
       // atom wakes forced model reseeds or a picker can persist a selection.
       setComposerSelectionOwner(connection, target)
       $activeGatewayProfile.set(target)
+      frontActivationEpoch = activationEpoch
     })
   })()
 

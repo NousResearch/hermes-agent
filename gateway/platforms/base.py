@@ -1586,7 +1586,13 @@ _SEND_ERROR_CLASSIFIERS: tuple[tuple[str, Callable[[str], bool]], ...] = (
         "not enough rights", "have no rights", "not a member")),
     ("not_found", lambda b: _any_in(b, *_CHAT_LEVEL_NOT_FOUND_SUBSTRINGS, *_SUBCHAT_NOT_FOUND_SUBSTRINGS)),
     ("rate_limited", lambda b: _any_in(b, "flood", "too many requests", "retry after", "rate limit")),
-    ("transient", lambda b: _any_in(b, *_RETRYABLE_ERROR_PATTERNS, "connecttimeout")))
+    # ``503``/``service unavailable`` classify as transient for failure semantics and metrics
+    # (#177044). Deliberately NOT added to ``_RETRYABLE_ERROR_PATTERNS``: ``_is_retryable_error``
+    # (and therefore the ``is_network`` inline-retry gate in ``_send_with_retry``) stays closed for
+    # a 503, because an upstream 503 can arrive after the request was already accepted —
+    # classification must not by itself authorize replay of an ambiguous write.
+    ("transient", lambda b: _any_in(b, *_RETRYABLE_ERROR_PATTERNS, "connecttimeout",
+                                    "service unavailable", "503")))
 
 
 def classify_send_error(exc: Optional[BaseException], error_text: str = "") -> str:

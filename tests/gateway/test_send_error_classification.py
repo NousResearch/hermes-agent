@@ -10,6 +10,7 @@ import pytest
 
 from gateway.platforms.base import (
     SEND_ERROR_KINDS,
+    BasePlatformAdapter,
     SendResult,
     classify_send_error,
 )
@@ -35,12 +36,31 @@ class _FakeBadRequest(Exception):
         ("Flood control exceeded", "rate_limited"),
         ("ConnectError: connection refused", "transient"),
         ("ConnectTimeout", "transient"),
+        ("503 Service Unavailable", "transient"),
+        ("Error: HTTP status code: 503. Service Unavailable.", "transient"),
+        ("HTTP 503", "transient"),
+        ("service unavailable", "transient"),
+        ("503", "transient"),
+        ("Retry after 17, upstream 503", "rate_limited"),
         ("some entirely novel provider message", "unknown"),
         ("", "unknown"),
     ],
 )
 def test_classify_send_error_text(text, expected):
     assert classify_send_error(None, text) == expected
+
+
+def test_service_unavailable_classifies_transient_without_authorizing_replay():
+    """#177044: a plain 503 classifies as transient (failure semantics / metrics), but the
+    inline-retry gate stays closed — an upstream 503 can arrive after the request was already
+    accepted, so classification alone must not authorize replay of an ambiguous write."""
+    text = "503 Service Unavailable"
+    assert classify_send_error(None, text) == "transient"
+    # _is_retryable_error reads _RETRYABLE_ERROR_PATTERNS directly, not the classifier table;
+    # it must keep returning False for a 503 or _send_with_retry would re-send the write.
+    assert BasePlatformAdapter._is_retryable_error(text) is False
+    # Rate-limit semantics are untouched: 429 still claims its own row, 503 is not a rate limit.
+    assert classify_send_error(None, "429 Too Many Requests") == "rate_limited"
 
 
 def test_telegram_send_failure_populates_error_kind():

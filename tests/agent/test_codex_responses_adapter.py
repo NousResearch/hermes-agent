@@ -1008,6 +1008,65 @@ def _final_text_response(text):
     )
 
 
+def test_responses_projects_only_matching_web_annotations_and_keeps_raw_text():
+    marker = "\ue200citeturn8view0\ue201"
+    text = f"Unchanged claim.{marker} Next sentence."
+    response = _final_text_response(text)
+    annotation = {
+        "type": "url_citation", "start_index": text.index(marker), "end_index": text.index(marker) + len(marker),
+        "url": "https://example.com/source?year=2026", "title": "Reviewed source",
+    }
+    response.output[0].content[0].annotations = [SimpleNamespace(**annotation)]
+
+    message, reason = _normalize_codex_response(response)
+
+    assert reason == "stop"
+    assert message.content == "Unchanged claim. ([Reviewed source](<https://example.com/source?year=2026>)) Next sentence."
+    assert message.codex_message_items[0]["content"][0] == {"type": "output_text", "text": text, "annotations": [annotation]}
+
+
+def test_streamed_web_source_metadata_reaches_the_final_answer():
+    from agent.codex_runtime import _consume_codex_event_stream
+
+    text = "Source-backed statement."
+    annotation = {"type": "url_citation", "url": "https://example.org/review", "title": "Review", "start_index": 0, "end_index": 23}
+    done = _final_text_response(text).output[0]
+    completed = _final_text_response(text)
+    completed.output[0].content[0].annotations = [annotation]
+    streamed = []
+    response = _consume_codex_event_stream(
+        iter([
+            SimpleNamespace(type="response.output_item.added", output_index=0, item=done),
+            SimpleNamespace(type="response.output_text.delta", output_index=0, delta=text),
+            SimpleNamespace(type="response.output_item.done", output_index=0, item=done),
+            SimpleNamespace(type="response.completed", response=completed),
+        ]),
+        model="test", on_text_delta=streamed.append,
+    )
+    message, _ = _normalize_codex_response(response)
+
+    assert streamed == [text]
+    assert message.content.startswith(text + "\n\n")
+    assert "https://example.org/review" in message.content
+    assert message.codex_message_items[0]["content"][0]["annotations"] == [annotation]
+
+
+def test_responses_preserves_prose_when_source_offsets_do_not_point_to_an_opaque_marker():
+    text = "Important *existing prose*."
+    response = _final_text_response(text)
+    response.output[0].content[0].annotations = [
+        {"type": "url_citation", "url": "https://example.org/facts", "title": "R&D [source]", "start_index": 0, "end_index": 9},
+        {"type": "url_citation", "url": "file:///example", "title": "Rejected scheme", "start_index": 0, "end_index": 9},
+    ]
+
+    message, _ = _normalize_codex_response(response)
+
+    assert message.content.startswith(text + "\n\n")
+    assert "https://example.org/facts" in message.content
+    assert "file:///example" not in message.content
+    assert len(message.codex_message_items[0]["content"][0]["annotations"]) == 1
+
+
 @pytest.mark.parametrize("text", [
     'Creating the PowerShell script now.\n{"cmd": "mkdir -p /c/Temp && cat > /c/Temp/x.ps1 <<\'EOF\'"}',
     'Sure, let me run the tests.\n{"cmd": "pytest -q", "workdir": "/repo", "timeout": 120}',

@@ -22,6 +22,20 @@ describe('web citation transport markers', () => {
     expect(preprocessMarkdown(input)).toBe('answer here and continues')
   })
 
+  it('keeps prose intact around mixed search, page, and news references', () => {
+    const cite = `${P.E200}citeturn8view0${P.E202}turn7search1${P.E202}turn9news2${P.E201}`
+    expect(preprocessMarkdown(`**Verified**${cite}, and [details](https://example.com).`)).toBe(
+      '**Verified**, and [details](https://example.com).'
+    )
+  })
+
+  it('does not expose the progressively streamed prefix of a reference', () => {
+    const cite = `${P.E200}citeturn8view0${P.E202}turn7search1${P.E201}`
+    for (let length = 1; length <= cite.length; length += 1) {
+      expect(preprocessMarkdown(`Statement.${cite.slice(0, length)}`)).toBe('Statement.')
+    }
+  })
+
   it('strips a bare citeturn token the model emitted without delimiters', () => {
     expect(preprocessMarkdown('See citeturn3search7 for details.')).toBe('See  for details.')
     expect(preprocessMarkdown('A citeturn0search0.')).toBe('A .')

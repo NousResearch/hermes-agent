@@ -62,6 +62,7 @@ import { cn } from '@/lib/utils'
 import { useForcedTextDirection } from '@/store/text-direction'
 
 import { ArtifactCard } from './artifact-card'
+import { BoardTranscriptFallback } from './board-transcript-fallback'
 import { CachedPluginBlock } from './cached-plugin-block'
 import { SessionRefLink } from './directive-text'
 import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, UrlEmbed } from './embeds'
@@ -621,6 +622,8 @@ function MarkdownParagraph({
         {resolved.map((segment, index) =>
           segment.kind === 'directive' ? (
             <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
+          ) : segment.kind === 'board-fallback' ? (
+            <BoardTranscriptFallback id={segment.id} key={index} streaming={streaming} />
           ) : (
             <p className={paragraphClass} key={index} {...props}>
               {segment.text.trim()}

@@ -15,5 +15,19 @@ export const ruInbox: InboxCopy = {
   refreshing: 'Обновление…',
   markReadFailed: 'Не удалось отметить результат как прочитанный',
   newResultsTitle: (count: number) => `Новых результатов запланированных задач: ${count}`,
-  newResultsBody: 'Откройте «Входящие», чтобы прочитать их.'
+  newResultsBody: 'Откройте «Входящие», чтобы прочитать их.',
+  sidebarLayout: 'Макет с боковой панелью',
+  results: 'Результаты входящих',
+  selectPrompt: 'Выберите результат, чтобы прочитать его.',
+  openChat: 'Открыть чат',
+  viewRun: 'Посмотреть запуск',
+  runningNote: 'Ещё выполняется. Можно следить и ответить после завершения.',
+  searchResults: 'Поиск результатов',
+  searchPlaceholder: 'Поиск результатов',
+  unreadOnly: 'Только непрочитанные',
+  noMatches: 'Нет результатов по вашему запросу.',
+  clearSearch: 'Очистить поиск',
+  noUnread: 'Нет непрочитанных результатов.',
+  backToChats: 'Назад к чатам',
+  openTable: 'Открыть таблицу входящих'
 }

@@ -4,6 +4,8 @@ import './portal-sidebar-indicators.css'
 import { useStore } from '@nanostores/react'
 import { type ComponentProps, type ReactNode, useEffect, useMemo, useState } from 'react'
 
+import { $inboxSidebarShown } from '@/app/inbox/inbox-layout'
+import { PortalInboxSidebar } from '@/app/inbox/portal-inbox-sidebar'
 import { $sessionTileDragging } from '@/components/pane-shell/tree/store'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
 import type { SessionInfo } from '@/hermes'
@@ -479,6 +481,7 @@ function buildAgentChatLimits(
 }
 
 export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
+  const inboxMode = useStore($inboxSidebarShown)
   const gatewayState = useStore($gatewayState)
   const snapshotRefreshing = useStore($sidebarSnapshotRefreshing)
   const activeConnection = useStore($activeConnectionId)
@@ -802,11 +805,13 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const backendSupportsProjectId = ownerSupportsProjectMembership(owner, sessions, backendSupport)
               const resolvedMap = resolvedProjectsByAgent.get(agentKey(agent))
               const backendOwnerMap = backendOwnersByAgent.get(agentKey(agent))
-              const allAgentSessionsById = new Map(
-                sessions.filter(row => !row.provisional).map(row => [row.id, row])
-              )
+              const allAgentSessionsById = new Map(sessions.filter(row => !row.provisional).map(row => [row.id, row]))
               const { draftsByProject, loadedByProject, looseSessions } = showArchived
-                ? { draftsByProject: new Map<string, typeof ordered>(), loadedByProject: new Map<string, typeof ordered>(), looseSessions: ordered }
+                ? {
+                    draftsByProject: new Map<string, typeof ordered>(),
+                    loadedByProject: new Map<string, typeof ordered>(),
+                    looseSessions: ordered
+                  }
                 : bucketAgentSessions(ordered, {
                     agentProjects,
                     backendOwnerMap,
@@ -851,8 +856,17 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     searching
                   })
                   const projectRows = orderProjectPage(view.sessions, allAgentSessionsById, turnActivity)
-                  const sortedProjectSessions = sortPortalSessions(projectRows, ordering, dotStates, chatOrder[key], turnActivity)
-                  sessionsByProject.set(project.id, [...(draftsByProject.get(project.id) ?? []), ...sortedProjectSessions])
+                  const sortedProjectSessions = sortPortalSessions(
+                    projectRows,
+                    ordering,
+                    dotStates,
+                    chatOrder[key],
+                    turnActivity
+                  )
+                  sessionsByProject.set(project.id, [
+                    ...(draftsByProject.get(project.id) ?? []),
+                    ...sortedProjectSessions
+                  ])
                   projectCounts.set(project.id, view.count)
                   projectHasMore.set(project.id, view.hasMore)
                   projectHydrated.set(project.id, view.hydrated)
@@ -947,16 +961,24 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   return (
     <Sidebar className="portal-sidebar" collapsible="none" data-tour="sessions-sidebar">
       <SidebarContent className="portal-sidebar-content">
-        <PortalSidebarHead search={searchBox} />
-        {/* One slot under the header: New chat's row, or the search field in its place while it is
-            out — never both, so the sections below keep their place when search opens (HADESK-53).
-            SimplifiedNewSession stays mounted (`hidden`) so its `session.new` agent claim survives
-            while search is open (HADESK-78). */}
-        {searchBox.open && (
-          <PortalSidebarSearchField onChange={setQuery} pending={search.pending} query={query} search={searchBox} />
+        {/* The Inbox page's sidebar layout puts the active profile's Inbox results here in place of
+            the chats, beside whatever chat the stage shows; Back to chats returns this list. */}
+        {inboxMode ? (
+          <PortalInboxSidebar />
+        ) : (
+          <>
+            <PortalSidebarHead search={searchBox} />
+            {/* One slot under the header: New chat's row, or the search field in its place while it is
+                out — never both, so the sections below keep their place when search opens (HADESK-53).
+                SimplifiedNewSession stays mounted (`hidden`) so its `session.new` agent claim survives
+                while search is open (HADESK-78). */}
+            {searchBox.open && (
+              <PortalSidebarSearchField onChange={setQuery} pending={search.pending} query={query} search={searchBox} />
+            )}
+          </>
         )}
         <SimplifiedNewSession
-          hidden={searchBox.open}
+          hidden={searchBox.open || inboxMode}
           onFallback={() => {
             $newChatProfile.set(null)
             props.onNavigate({
@@ -970,22 +992,26 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           onSplit={props.onNewSessionSplit}
           sessions={all}
         />
-        <SidebarStorageCorruptNotice />
-        <PortalActiveFilterBar />
-        {search.failed && (
-          <p className="text-[length:var(--portal-type-meta-size)] text-destructive" role="alert">
-            {t.errors.genericFailure}
-          </p>
+        {!inboxMode && (
+          <>
+            <SidebarStorageCorruptNotice />
+            <PortalActiveFilterBar />
+            {search.failed && (
+              <p className="text-[length:var(--portal-type-meta-size)] text-destructive" role="alert">
+                {t.errors.genericFailure}
+              </p>
+            )}
+            {botModeLoaded ? <BotModeGroupChats query={query}>{sections}</BotModeGroupChats> : sections()}
+            <PortalSidebarListStates
+              empty={!searching && settled}
+              error={Boolean(error)}
+              filtering={filtering}
+              onRetry={() => void props.onRetrySessions()}
+              pendingSearch={searching && search.pending}
+              showSkeletons={loading && rows.length === 0 && (showArchived || all.length === 0)}
+            />
+          </>
         )}
-        {botModeLoaded ? <BotModeGroupChats query={query}>{sections}</BotModeGroupChats> : sections()}
-        <PortalSidebarListStates
-          empty={!searching && settled}
-          error={Boolean(error)}
-          filtering={filtering}
-          onRetry={() => void props.onRetrySessions()}
-          pendingSearch={searching && search.pending}
-          showSkeletons={loading && rows.length === 0 && (showArchived || all.length === 0)}
-        />
       </SidebarContent>
       <ProjectDialog />
       <PortalCreateProjectDialog />

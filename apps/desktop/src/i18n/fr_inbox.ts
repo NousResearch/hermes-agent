@@ -15,5 +15,19 @@ export const frInbox: InboxCopy = {
   refreshing: 'Actualisation…',
   markReadFailed: 'Impossible de marquer le résultat comme lu',
   newResultsTitle: (count: number) => `${count} nouveaux résultats de tâches planifiées`,
-  newResultsBody: 'Ouvrez la boîte de réception pour les lire.'
+  newResultsBody: 'Ouvrez la boîte de réception pour les lire.',
+  sidebarLayout: 'Disposition en barre latérale',
+  results: 'Résultats de la boîte de réception',
+  selectPrompt: 'Sélectionnez un résultat pour le lire.',
+  openChat: 'Ouvrir le chat',
+  viewRun: 'Voir l’exécution',
+  runningNote: 'Toujours en cours. Vous pouvez la suivre et répondre une fois terminée.',
+  searchResults: 'Rechercher des résultats',
+  searchPlaceholder: 'Rechercher des résultats',
+  unreadOnly: 'Non lus uniquement',
+  noMatches: 'Aucun résultat ne correspond à votre recherche.',
+  clearSearch: 'Effacer la recherche',
+  noUnread: 'Aucun résultat non lu.',
+  backToChats: 'Retour aux discussions',
+  openTable: 'Ouvrir le tableau de la boîte de réception'
 }

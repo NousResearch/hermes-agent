@@ -15,5 +15,19 @@ export const arInbox: InboxCopy = {
   refreshing: 'جارٍ التحديث…',
   markReadFailed: 'تعذّر تعليم النتيجة كمقروءة',
   newResultsTitle: (count: number) => `${count} نتائج جديدة للمهام المجدولة`,
-  newResultsBody: 'افتح صندوق الوارد لقراءتها.'
+  newResultsBody: 'افتح صندوق الوارد لقراءتها.',
+  sidebarLayout: 'تخطيط الشريط الجانبي',
+  results: 'نتائج صندوق الوارد',
+  selectPrompt: 'اختر نتيجة لقراءتها.',
+  openChat: 'فتح المحادثة',
+  viewRun: 'عرض التشغيل',
+  runningNote: 'لا يزال قيد التشغيل. يمكنك متابعته والرد بعد انتهائه.',
+  searchResults: 'البحث في النتائج',
+  searchPlaceholder: 'البحث في النتائج',
+  unreadOnly: 'غير المقروءة فقط',
+  noMatches: 'لا توجد نتائج تطابق بحثك.',
+  clearSearch: 'مسح البحث',
+  noUnread: 'لا توجد نتائج غير مقروءة.',
+  backToChats: 'العودة إلى المحادثات',
+  openTable: 'فتح جدول البريد الوارد'
 }

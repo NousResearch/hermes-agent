@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type CSSProperties, useLayoutEffect, useState } from 'react'
+import { type ComponentProps, type CSSProperties, useEffect, useLayoutEffect, useState } from 'react'
 import { useLocation } from 'react-router'
 
 import { $hiddenStripTabs, $hiddenTreePanes, setTreePaneHidden } from '@/components/pane-shell/tree/store'
@@ -10,6 +10,7 @@ import { $signInFailed } from '@/store/visitor-access'
 import { isAuxiliaryWindow } from '@/store/windows'
 
 import { SimplifiedGlobalNav } from '../chat/sidebar/simplified-global-nav'
+import { cancelInboxSidebarArrival, settleInboxSidebarArrival } from '../inbox/inbox-layout'
 import { $widthClass } from '../redesign/breakpoints'
 import { setChatToolsOffRoute } from '../redesign/chat-tool-panel'
 import { appViewForPath, isOverlayView } from '../routes'
@@ -28,7 +29,7 @@ export function SimplifiedNavigationSurface(props: Props) {
 }
 
 function NavigationWithChatSidebar(props: Props) {
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   const focusedChat = useStore($focusedSessionIsTile)
   const hiddenTabs = useStore($hiddenStripTabs)
   const hiddenPanes = useStore($hiddenTreePanes)
@@ -72,6 +73,10 @@ function NavigationWithChatSidebar(props: Props) {
     },
     []
   )
+  // The Inbox's narrow sheet waits for its chat route: by this parent's passive effect the route's
+  // collapse (layout effect above) and the sheet controller's dismissal (a child effect) have run.
+  useEffect(() => settleInboxSidebarArrival(pathname), [pathname, search])
+  useEffect(() => cancelInboxSidebarArrival, [])
 
   return (
     <div className="flex shrink-0" style={{ '--titlebar-height': `${titlebarHeight}px` } as CSSProperties}>

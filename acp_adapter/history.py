@@ -12,6 +12,7 @@ from acp.schema import AgentMessageChunk, TextContentBlock, UserMessageChunk
 from acp_adapter.events import _build_plan_update_from_todo_result
 from acp_adapter.tools import build_tool_complete, build_tool_start, coerce_tool_args
 from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
+from agent.compaction.ui.display import project_compaction_message_for_display
 from agent.turn_failure_copy import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE)
 from session_rules.turns import _may_carry_paraphrased_handoff
@@ -113,11 +114,14 @@ def _content_refused_notice(message: dict[str, Any]) -> str | None:
 def _user_history_updates(message: dict[str, Any]):
     """Replay a persisted user row. A retained ``content_refused`` row keeps the user's ask visible
     (tagged ``hermes.contentRefused`` so a client can grey it) and is followed by the refusal notice
-    as an agent message. ``GatewayACPAgent._resume`` passes unarchived rows only, and a refused turn's row
-    is archived, so a reopened editor does not get it today. A plain user row replays unchanged."""
+    as an agent message. The row is archived, and ``GatewayACPAgent._resume`` replays it all the same.
+    A plain user row replays unchanged."""
     notice = _content_refused_notice(message)
     if notice is not None:
-        if (text := _flatten_history_text(message.get("content"))):
+        # A compression may have merged its handoff summary into the refused ask (a composite carrier):
+        # the ask replays as the user typed it, the projection the REST transcript shows.
+        shown = project_compaction_message_for_display(message) or {}
+        if (text := _flatten_history_text(shown.get("content"))):
             yield UserMessageChunk(
                 session_update="user_message_chunk",
                 content=TextContentBlock(type="text", text=text),

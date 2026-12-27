@@ -27,5 +27,12 @@ export const zhHantUpdateWait = {
   kindRoutine: '執行中的例行工作',
   kindSubagent: '子代理',
   kindProcess: '背景指令',
+  kindApi: 'API 請求',
+  kindDeferred: '上一輪遺留的工作',
+  kindMutation: '工作階段變更',
+  kindNotice: '待送達的子代理結果',
+  kindBackgroundPrompt: '背景提示',
+  kindSideQuestion: '附帶提問',
+  kindPreviewRestart: '預覽重新啟動',
   kindWork: '活躍工作'
 }

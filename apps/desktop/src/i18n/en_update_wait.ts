@@ -36,5 +36,12 @@ export const enUpdateWait: UpdateWaitCopy = {
   kindRoutine: 'Scheduled task',
   kindSubagent: 'Subagent',
   kindProcess: 'Background command',
+  kindApi: 'API request',
+  kindDeferred: 'Work left from an earlier turn',
+  kindMutation: 'Session change',
+  kindNotice: 'Subagent result to deliver',
+  kindBackgroundPrompt: 'Background prompt',
+  kindSideQuestion: 'Side question',
+  kindPreviewRestart: 'Preview restart',
   kindWork: 'Active task'
 }

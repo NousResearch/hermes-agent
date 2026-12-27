@@ -1,6 +1,6 @@
 // Windows installs an App Installer package only once the gateways running from it have exited, so an
-// update keeps Hermes closed until their work ends. Every install passes here first: the work is named
-// to the user, and the update starts when they confirm.
+// update keeps Hermes closed until their work ends. Every install passes here first, and again after a
+// download: the work is named to the user, and the update starts when they confirm.
 
 import type { UpdaterApplyResultWire, UpdaterStrategy } from './index'
 

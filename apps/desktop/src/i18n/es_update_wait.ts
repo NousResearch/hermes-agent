@@ -36,5 +36,12 @@ export const esUpdateWait: UpdateWaitCopy = {
   kindRoutine: 'Rutina en ejecución',
   kindSubagent: 'Subagente',
   kindProcess: 'Comando en segundo plano',
+  kindApi: 'Solicitud de API',
+  kindDeferred: 'Trabajo pendiente de un turno anterior',
+  kindMutation: 'Cambio en una sesión',
+  kindNotice: 'Resultado de un subagente por entregar',
+  kindBackgroundPrompt: 'Prompt en segundo plano',
+  kindSideQuestion: 'Pregunta aparte',
+  kindPreviewRestart: 'Reinicio de la vista previa',
   kindWork: 'Tarea activa'
 }

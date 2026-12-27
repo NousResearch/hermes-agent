@@ -539,6 +539,67 @@ it('falls back to the already-staged MSIX when offline during apply and serializ
   })
 })
 
+describe('work that starts while the update downloads', () => {
+  const chat = { kind: 'chat', title: 'Long report' }
+
+  const asks = (calls: string[], work: readonly unknown[]) => async () => {
+    calls.push('ask')
+
+    return work
+  }
+
+  it('stops the install before anything is torn down, and the confirmed one does not download again', async () => {
+    const { deps, calls } = makeDeps({
+      stagePackage: async () => {
+        calls.push('stage')
+
+        return { stagedFullName: 'Hermes_2', version: '2.0.0.0' }
+      }
+    })
+
+    const strategy = new AppInstallerStrategy({ ...deps, activeWork: asks(calls, [chat]) })
+
+    await expect(strategy.apply()).resolves.toEqual({
+      ok: false,
+      mechanism: 'app-installer',
+      error: 'active-work',
+      activeWork: [chat]
+    })
+    expect(calls).toEqual(['prepare', 'stage', 'ask'])
+
+    calls.length = 0
+    await expect(strategy.apply({ confirmActiveWork: true })).resolves.toMatchObject({ handedOff: true })
+    expect(calls).toEqual(['relaunch-marker', 'teardown', 'quit'])
+  })
+
+  it('stops a channel update too', async () => {
+    const { deps, calls } = makeDeps({
+      appVersion: '1.0.0.0',
+      feed: {
+        url: 'https://updates.example/hermes-desktop/channel-builds/abc/win32/update.appinstaller',
+        version: '2.0.0.0',
+        verifyPrepared: async () => void calls.push('verify')
+      }
+    })
+
+    await expect(new AppInstallerStrategy({ ...deps, activeWork: asks(calls, [chat]) }).apply()).resolves.toMatchObject({
+      error: 'active-work'
+    })
+    expect(calls).toEqual(['prepare', 'verify', 'ask'])
+  })
+
+  it('does not stop it when nothing runs, and is not asked about once the user confirmed', async () => {
+    const idle = makeDeps()
+    await expect(new AppInstallerStrategy({ ...idle.deps, activeWork: asks(idle.calls, []) }).apply()).resolves.toMatchObject({ handedOff: true })
+    expect(idle.calls).toEqual(['prepare', 'ask', 'relaunch-marker', 'teardown', 'open', 'quit'])
+
+    const confirmed = makeDeps()
+    const strategy = new AppInstallerStrategy({ ...confirmed.deps, activeWork: asks(confirmed.calls, [chat]) })
+    await expect(strategy.apply({ confirmActiveWork: true })).resolves.toMatchObject({ handedOff: true })
+    expect(confirmed.calls).not.toContain('ask')
+  })
+})
+
 describe('AppInstallerStrategy.activeWork', () => {
   const client = (activeWork?: AppInstallerStrategyDeps['activeWork']) =>
     createAppInstallerStrategy({

@@ -4193,7 +4193,7 @@ async function applyUpdates(opts?: { confirmActiveWork?: boolean }): Promise<Upd
       const packaged: UpdaterStrategy | null = await resolvePackagedUpdateStrategy()
       const strategy: UpdaterStrategy = packaged ?? (await resolveCheckoutUpdateStrategy())
       const refusal = await runningWorkRefusal(strategy, opts?.confirmActiveWork === true)
-      const result: UpdaterApplyResultWire = refusal ?? (await desktopMetrics.trackUpdateApply(packaged, strategy))
+      const result: UpdaterApplyResultWire = refusal ?? (await desktopMetrics.trackUpdateApply(packaged, strategy, opts))
       handedOff = result.handedOff === true
 
       return result

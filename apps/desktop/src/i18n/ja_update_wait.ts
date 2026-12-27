@@ -29,5 +29,12 @@ export const jaUpdateWait = {
   kindRoutine: '実行中のルーチン',
   kindSubagent: 'サブエージェント',
   kindProcess: 'バックグラウンドコマンド',
+  kindApi: 'API リクエスト',
+  kindDeferred: '以前のターンの残り作業',
+  kindMutation: 'セッションの変更',
+  kindNotice: '配信待ちのサブエージェントの結果',
+  kindBackgroundPrompt: 'バックグラウンドプロンプト',
+  kindSideQuestion: '補足の質問',
+  kindPreviewRestart: 'プレビューの再起動',
   kindWork: 'アクティブなタスク'
 }

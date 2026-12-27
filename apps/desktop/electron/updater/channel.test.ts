@@ -396,8 +396,8 @@ test('a channel build names the work its native update would wait for, also befo
       nativeFactory: () => ({
         mechanism: 'app-installer',
         check: async () => ({ supported: true, updateAvailable }),
-        apply: async () => {
-          calls.push('apply')
+        apply: async opts => {
+          calls.push(`apply confirmed=${opts?.confirmActiveWork}`)
 
           return { ok: true }
         },
@@ -413,8 +413,8 @@ test('a channel build names the work its native update would wait for, also befo
   expect(calls).toEqual([])
 
   // The question left the operation free, on the same target.
-  await expect(strategy.apply()).resolves.toMatchObject({ ok: true })
-  expect(calls).toEqual(['apply'])
+  await expect(strategy.apply({ confirmActiveWork: true })).resolves.toMatchObject({ ok: true })
+  expect(calls).toEqual(['apply confirmed=true'])
 
   await expect(runningWorkRefusal(channel(false), false)).resolves.toBeNull()
 })

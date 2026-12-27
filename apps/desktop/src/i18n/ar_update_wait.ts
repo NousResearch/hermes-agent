@@ -34,5 +34,12 @@ export const arUpdateWait = {
   kindRoutine: 'روتين قيد التشغيل',
   kindSubagent: 'وكيل فرعي',
   kindProcess: 'أمر في الخلفية',
+  kindApi: 'طلب API',
+  kindDeferred: 'عمل متبقٍ من دور سابق',
+  kindMutation: 'تغيير في جلسة',
+  kindNotice: 'نتيجة وكيل فرعي بانتظار التسليم',
+  kindBackgroundPrompt: 'طلب في الخلفية',
+  kindSideQuestion: 'سؤال جانبي',
+  kindPreviewRestart: 'إعادة تشغيل المعاينة',
   kindWork: 'مهمة نشطة'
 }

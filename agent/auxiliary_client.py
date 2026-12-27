@@ -2655,6 +2655,14 @@ def _relay_sync_stream(
     # The bypass runs inside the provider callback, AFTER Relay has seen (and possibly
     # rewritten) the real conversation; applying it to `kwargs` would hand Relay an empty one.
     create = lambda request: client.chat.completions.create(**bypass_chat_sdk_request_transform(request, client))
+    # Only wire facades (Anthropic/Codex adapters) consume the private ``_reasoning_config``
+    # kwarg; a raw OpenAI SDK client rejects it with a TypeError before any request leaves the
+    # process. Relay can hand the stream open to a rebuilt raw client (credential-ladder
+    # re-send), so drop the private kwarg when the target is the real SDK — mirroring the
+    # non-stream retry sanitizer, which also strips reasoning fields on rejection.
+    completions = getattr(getattr(client, "chat", None), "completions", None)
+    if completions is not None and type(completions).__module__.startswith("openai."):
+        kwargs.pop("_reasoning_config", None)
     route = _relay_auxiliary_metadata(provider=provider, api_mode=api_mode)
     if route is None:
         return create(kwargs)

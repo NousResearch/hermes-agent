@@ -219,32 +219,7 @@ async def run_gateway_chat(args, emitter=None):
                         "sessions, or pass -c <name> --create-if-missing to start a new session with that title.")
             check_resume_policy(args, snapshot)
         else:
-            contract = description.get("session_create", {})
-            # Finite runs are stored as ``oneshot`` (hidden from human pickers, still CLI history);
-            # an explicit ``--source`` always wins. A remote gateway predating the label stores ``cli``.
-            sources = contract.get("sources", [])
-            from agent.session_source import create_surface
-            source = create_surface(getattr(args, "source", None) or ("oneshot" if oneshot and "oneshot" in sources else "cli"))
-            if source not in sources:
-                raise GatewayClientError(f"Gateway does not support source {source!r}")
-            parameters = contract.get("parameters", [])
-            policy = _requested_policy(args)
-            policy.pop("source", None)
-            if create_if_missing:
-                policy["title"] = title
-            policy.update(env_launch_flags())
-            policy.update(client_env_policy(parameters))
-            cwd = await asyncio.to_thread(_caller_cwd, args)
-            if "cwd" in parameters:
-                policy["cwd"] = cwd
-            elif getattr(args, "in_dir", None):
-                raise GatewayClientError("Gateway does not support --in / caller cwd; update the gateway")
-            else:
-                print("Warning: this gateway cannot preserve caller cwd; it uses its configured execution directory.", file=sys.stderr)
-            missing = sorted(set(policy) - set(parameters))
-            if missing:
-                raise GatewayClientError("Gateway does not support creation options: " + ", ".join(missing))
-            snapshot = await client.rpc("session.create", request_id=uuid.uuid4().hex, source=source, **policy)
+            snapshot = await create_gateway_session(client, args, description, oneshot=oneshot)
             if (warning := (snapshot.get("info") or {}).get("config_warning")) and not isinstance(oneshot_prompt, str):
                 print(f"Warning: {warning}", file=sys.stderr)
         if not isinstance(oneshot_prompt, str):  # main's -z writes nothing to stderr on success
@@ -271,6 +246,38 @@ async def run_gateway_chat(args, emitter=None):
                 if row.get("role") in {"user", "assistant"} and isinstance(row.get("content"), str) and not merged:
                     print(f"{row['role']}: {row['content']}")
         return await view.run(query, oneshot=oneshot)
+
+
+async def create_gateway_session(client, args, description, *, oneshot):
+    """``session.create`` for a new session carrying *args*' launch flags: the source, the requested
+    policy (model, reasoning, toolsets, skills, yolo, ...), the shell's launch flags and the
+    caller's cwd (``--in`` wins). *oneshot* is a finite run: stored as ``oneshot`` (hidden from human
+    pickers, still CLI history) on a gateway that labels it; an explicit ``--source`` always wins,
+    and a remote gateway predating the label stores ``cli``."""
+    contract = description.get("session_create", {})
+    sources = contract.get("sources", [])
+    from agent.session_source import create_surface
+    source = create_surface(getattr(args, "source", None) or ("oneshot" if oneshot and "oneshot" in sources else "cli"))
+    if source not in sources:
+        raise GatewayClientError(f"Gateway does not support source {source!r}")
+    parameters = contract.get("parameters", [])
+    policy = _requested_policy(args)
+    policy.pop("source", None)
+    if getattr(args, "create_if_missing", False) and continue_title(args):
+        policy["title"] = continue_title(args)
+    policy.update(env_launch_flags())
+    policy.update(client_env_policy(parameters))
+    cwd = await asyncio.to_thread(_caller_cwd, args)
+    if "cwd" in parameters:
+        policy["cwd"] = cwd
+    elif getattr(args, "in_dir", None):
+        raise GatewayClientError("Gateway does not support --in / caller cwd; update the gateway")
+    else:
+        print("Warning: this gateway cannot preserve caller cwd; it uses its configured execution directory.", file=sys.stderr)
+    missing = sorted(set(policy) - set(parameters))
+    if missing:
+        raise GatewayClientError("Gateway does not support creation options: " + ", ".join(missing))
+    return await client.rpc("session.create", request_id=uuid.uuid4().hex, source=source, **policy)
 
 
 _RESUME_POLICY_MISMATCH = "Resume retains gateway session policy; creation overrides are unsupported on resume."
@@ -358,10 +365,11 @@ def _register_terminal_process() -> None:
     register_self("cli")
 
 
-def launch_from_args(args) -> int:
+def launch_from_args(args, emitter=None) -> int:
+    """Validate *args*, run one chat turn against the gateway and return its exit code. *emitter*
+    (the ``StreamJsonEmitter`` contract) takes over stdout when the caller has its own rendering."""
     from websockets.exceptions import WebSocketException
-    emitter = None
-    if getattr(args, "output_format", "text") == "stream-json":
+    if emitter is None and getattr(args, "output_format", "text") == "stream-json":
         # Built before validation/connection so any failed start still closes the protocol
         # (init + result) instead of exiting with an empty stdout.
         from hermes_cli.stream_json import StreamJsonEmitter

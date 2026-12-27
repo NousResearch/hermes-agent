@@ -1453,7 +1453,13 @@ def _cmd_adopt(args):
     return cmd_adopt(args)
 
 
+def _cmd_new(args):
+    from hermes_cli.sessions_new import cmd_new
+    return cmd_new(args)
+
+
 _PRE_DB_HANDLERS = {
+    "new": _cmd_new,  # no store of its own: it opens the chat, which opens the store
     "repair": _cmd_repair, "recover": _cmd_recover, "import": _cmd_import,
     "repair-profiles": _cmd_repair_profiles,  # opens every profile's store itself
     "set-journal-mode": _cmd_set_journal_mode,  # offline: must not open the store it converts

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 from typing import Callable
 
@@ -54,6 +55,33 @@ def _add_browse(sessions_subparsers) -> None:
     _flag(browse, "--all", help=_ALL_HELP)
 
 
+def _add_new(sessions_subparsers) -> None:
+    new = sessions_subparsers.add_parser(
+        "new", help="Start a new chat and send its first message",
+        description="Open a new chat — an ordinary visible chat (session label cli) of the agent "
+            "chosen with -p/--profile — and run its first turn. It shows up in the app's chat list "
+            "and 'hermes --resume <id>' continues it. --model and --reasoning pick the session's "
+            "model and reasoning effort; --background returns once the gateway has admitted the "
+            "message, leaving the turn running there.")
+    new.add_argument("message", nargs="+", help="First message to send")
+    # The same flags `hermes chat` takes; SUPPRESS keeps a top-level `hermes -m X sessions new ...`
+    # value, which a subparser default would clobber on dispatch (#28780).
+    new.add_argument("-m", "--model", default=argparse.SUPPRESS, help="Model for the new chat")
+    new.add_argument("--reasoning", "--effort", dest="reasoning", default=argparse.SUPPRESS, metavar="LEVEL",
+        help="Reasoning effort for the new chat: none, minimal, low, medium, high, xhigh, max or ultra")
+    _flag(new, "--yolo", default=argparse.SUPPRESS,
+        help="Bypass dangerous-command approval prompts in this chat")
+    new.add_argument("--in", dest="in_dir", default=argparse.SUPPRESS, metavar="DIR",
+        help="Working directory for the chat")
+    new.add_argument("--source", default="cli", metavar="SURFACE",
+        help="Session label: cli (default, a normal visible chat), tui, acp, tool, oneshot or gui "
+             "(oneshot is refused with --background)")
+    _flag(new, "--background",
+        help="Return once the gateway has admitted the message; the turn keeps running there")
+    add_json_flag(new, "One JSON object on stdout: session_id, source, response, exit_code (plus "
+                       "error on failure); with --background: session_id, source, background")
+
+
 def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
     """Attach the ``sessions`` subcommand to ``subparsers``."""
     sessions_parser = subparsers.add_parser(
@@ -61,6 +89,7 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
         description="View and manage the SQLite session store; with no subcommand, pick a recent "
             "conversation to resume (prints the list when not on a terminal)")
     sessions_subparsers = sessions_parser.add_subparsers(dest="sessions_action")
+    _add_new(sessions_subparsers)
 
     sessions_list = sessions_subparsers.add_parser("list", help="List recent sessions")
     sessions_list.add_argument("--source", help="Filter by source (cli, telegram, discord, etc.)")

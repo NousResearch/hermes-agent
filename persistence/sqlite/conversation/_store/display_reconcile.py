@@ -3,7 +3,8 @@
 A compaction archives rows and never deletes them, so a long chat's history only grows, and folding it means a key
 (a hash of the body) per row. :func:`check_display_keys` does that reading on a pooled reader before the write.
 Inside the write, :func:`reconcile_display_orders` then visits only the rows whose slot can change. A row that keeps
-its own slot and shares neither its key nor its uid with another row folds onto nothing, and nothing folds onto it.
+its own slot and shares neither its key nor its uid with another shown row folds onto nothing, and nothing folds
+onto it. The original of a carried message is not shown (its copy replaced it), so past tails cost nothing again.
 
 Between the check and the write the store itself reports what moved: the ``messages_display_identity_update`` trigger
 clears the key of a row whose keyed columns change (whichever process writes it), and a new row has a higher id.
@@ -40,7 +41,7 @@ _BODY_BYTES_SQL = " + ".join(f"COALESCE(octet_length({column}), 0)" for column i
 _CHECK_SQL = (
     "SELECT json_group_array(json_array(" + ", ".join(
         "printf('%!.17g', timestamp)" if column == "timestamp" else column for column in _KEY_COLUMNS) +
-    ", hex(display_identity), _compressed_summary OR absorbed_message_uids IS NOT NULL, " + _VISIBLE_SQL + ")) "
+    ", hex(display_identity), absorbed_message_uids IS NOT NULL, " + _VISIBLE_SQL + ")) "
     "FROM messages WHERE id IN (SELECT row_id FROM ("
     "SELECT row_id, SUM(size) OVER (ORDER BY row_id ROWS UNBOUNDED PRECEDING) - size AS before FROM ("
     f"SELECT id AS row_id, {_BODY_BYTES_SQL} AS size FROM messages INDEXED BY idx_messages_session_id "
@@ -139,16 +140,21 @@ def _movable_ids(holder: Any, conn, session_id: str, check: DisplayCheck) -> set
     rekeyed |= ids("SELECT id FROM messages INDEXED BY idx_messages_display_backfill WHERE session_id = ? "
                    f"AND (display_order IS NULL OR display_identity IS NULL) AND {_VISIBLE_SQL}", session_id)
     rekeyed.update(check.suspects)
-    # Off its own slot, or sharing a key or a uid. Both scans stay inside an index, never in the message bodies.
+    # Off its own slot, or sharing a key or a uid with another shown row. Both scans walk an index and read at most a
+    # row's header, never its body.
     shared = ids("SELECT m.id FROM (SELECT display_identity AS shared FROM messages "
                  f"INDEXED BY {_IDENTITY_INDEX} WHERE session_id = ? AND display_identity IS NOT NULL AND {_VISIBLE_SQL} "
                  "GROUP BY display_identity HAVING COUNT(*) > 1 OR MAX(display_order != id)) "
                  f"CROSS JOIN messages m INDEXED BY {_IDENTITY_INDEX} ON m.session_id = ? "
                  "AND m.display_identity = shared AND (m.active = 1 OR m.compacted = 1)", session_id, session_id)
-    shared |= ids(f"SELECT m.id FROM (SELECT message_uid AS shared FROM messages INDEXED BY {UID_INDEX} "
-                  "WHERE session_id = ? AND message_uid IS NOT NULL GROUP BY message_uid HAVING COUNT(*) > 1) "
-                  f"CROSS JOIN messages m INDEXED BY {UID_INDEX} ON m.session_id = ? AND m.message_uid = shared",
-                  session_id, session_id)
+    # Rows taken back do not count: the original of every message a compaction ever carried has its copy's uid.
+    copies = conn.execute(
+        "SELECT json_group_array(json(copies)) FROM (SELECT json_group_array(m.id) AS copies FROM ("
+        f"SELECT message_uid AS shared FROM messages INDEXED BY {UID_INDEX} "
+        "WHERE session_id = ? AND message_uid IS NOT NULL GROUP BY message_uid HAVING COUNT(*) > 1) "
+        f"CROSS JOIN messages m INDEXED BY {UID_INDEX} ON m.session_id = ? AND m.message_uid = shared "
+        "AND (m.active = 1 OR m.compacted = 1) GROUP BY shared HAVING COUNT(*) > 1)", (session_id, session_id)).fetchone()[0]
+    shared.update(row_id for group in json.loads(copies) for row_id in group)
     movable, pending = rekeyed | shared, rekeyed | shared
     # What those can fold onto: the first copy of a uid they carry, the owner of a slot they point at, and the
     # rows that already store the key they are about to get.

@@ -2596,7 +2596,8 @@ export const jaOverrides = {
       messaging: 'メッセージング',
       artifacts: 'アーティファクト',
       cron: 'スケジュール済みジョブ',
-      inbox: '受信トレイ'
+      inbox: '受信トレイ',
+      missions: 'ミッション'
     },
     searchAria: 'セッションを検索',
     searchPlaceholder: 'セッションを検索…',

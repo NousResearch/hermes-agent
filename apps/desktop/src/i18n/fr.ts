@@ -4003,7 +4003,8 @@ export const frOverrides = {
       messaging: 'Messagerie',
       artifacts: 'Artefacts',
       cron: 'Tâches planifiées',
-      inbox: 'Boîte de réception'
+      inbox: 'Boîte de réception',
+      missions: 'Missions'
     },
     searchAria: 'Rechercher des sessions',
     searchPlaceholder: 'Rechercher des sessions…',

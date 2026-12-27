@@ -896,6 +896,7 @@ from hermes_cli.web_routers import (
     audio as _audio_routes,
     display as _display_routes,
     sessions as _sessions_routes,
+    missions as _missions_routes,
     profiles as _profiles_routes,
     memory_providers as _memory_providers_routes,
     config_env as _config_env_routes,
@@ -954,6 +955,7 @@ app.include_router(_messaging_routes.router)
 app.include_router(_messaging_relay_routes.router)
 app.include_router(_oauth_routes.router)
 app.include_router(_sessions_routes.manage_router)
+app.include_router(_missions_routes.router)
 app.include_router(_status_routes.logs_router)
 app.include_router(_cron_routes.router)
 app.include_router(_mcp_routes.router)

@@ -3447,7 +3447,8 @@ export const zhOverrides = {
       messaging: '消息平台',
       artifacts: '产物',
       cron: '定时任务',
-      inbox: '收件箱'
+      inbox: '收件箱',
+      missions: '任务'
     },
     searchAria: '搜索会话',
     searchPlaceholder: '搜索会话…',

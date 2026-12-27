@@ -175,6 +175,11 @@ class _CaptureMixin:
     def still_shows(self, target: dict[str, int], page: Page) -> bool:
         return False
 
+    _pressed_before: Optional[str] = None  # ``last_pressed`` as ``page_shown`` last began to look
+
+    def last_pressed(self, target: dict[str, int]) -> Optional[str]:
+        return None  # Only a backend with a verified local X display can ask.
+
     def _capture_active_window(self) -> Optional[int]:
         return None  # Only a backend with a verified local display can break a tie.
 
@@ -441,7 +446,10 @@ class _CaptureMixin:
         return result
 
     def _same_page(self, target: dict[str, int], page: Optional[Page]) -> bool:
-        return self.still_shows(target, page) if page else self.page_shown(target) is None
+        if not page:
+            return self.page_shown(target) is None
+        # A person can leave the page and be back by now. The keys or clicks that did it are still on record.
+        return self.still_shows(target, page) and self.last_pressed(target) == self._pressed_before
 
     def _capture_vision(self) -> tuple[Optional[str], Optional[str], list[UIElement], str]:
         """Pixels only, ``elements`` always empty: ``(png_b64, mime, [], window_title)``. Drivers advertising the

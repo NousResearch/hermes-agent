@@ -504,6 +504,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         if (found := self._page_reader(target)) is None:
             return None
         reader, env = found
+        self._pressed_before = self.last_pressed(target)
 
         def geometry() -> list[int]:
             out = _x11_probe(env, "xdotool", "getwindowgeometry", "--shell", str(target["window_id"]))
@@ -511,6 +512,16 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             return [int(fields[k]) for k in ("X", "Y", "WIDTH", "HEIGHT")]
 
         return reader.read(geometry, lambda: _linux_x11_active_window_id(env) == target["window_id"])
+
+    def last_pressed(self, target: dict[str, int]) -> Optional[str]:
+        """When a key or mouse button last went down in this window. The browser keeps the time on the window itself;
+        the pointer, the wheel, focus, a page load and a new title leave it alone."""
+        if (env := self._local_x11()) is None:
+            return None
+        try:
+            return _x11_probe(env, "xprop", "-id", str(target["window_id"]), "_NET_WM_USER_TIME")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
 
     def still_shows(self, target: dict[str, int], page: Page) -> bool:
         return (found := self._page_reader(target)) is not None and found[0].shows(page)

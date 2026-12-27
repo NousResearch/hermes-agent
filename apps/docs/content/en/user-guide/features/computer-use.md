@@ -56,9 +56,11 @@ with `busctl` (part of systemd), it recognizes the loaded page itself in Chrome
 and Chromium, so two tabs with the same title are told apart, for single inputs
 and sequences. Elsewhere only `run_steps` and programs are checked, by window
 title. The check runs once per capture: pages the agent opens itself do not stop
-it, and a page that rewrites its own contents is not noticed. Where the page
-itself cannot be recognized, a live program starts with `shot()`, not with
-another kind of capture.
+it, and a page that rewrites its own contents is not noticed. A key press or
+click by someone else in that window while the screenshot is taken makes Hermes
+take it again once; if they keep going, input is refused until a capture without
+one. Where the page itself cannot be recognized, a live program starts with
+`shot()`, not with another kind of capture.
 
 ### Desktop notebook
 

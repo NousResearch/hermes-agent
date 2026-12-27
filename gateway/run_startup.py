@@ -20,9 +20,9 @@ from functools import partial
 from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
-from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
+from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress, replay_send_metadata
 from gateway.inbound_reply_context import record_replayed_cron, recording_cron_delivery
-from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.relay.obligation_replay import (
     record_delivered, relay_fronted_platforms, relay_obligation_adapter, relay_refused_before_sending,
@@ -533,8 +533,8 @@ class GatewayStartupMixin:
             content = row["content"]
             if row.get("needs_marker"):
                 content = row.get("marker", RECOVERED_MARKER) + content
-            metadata = {"thread_id": row["thread_id"]} if row.get("thread_id") else None
             try:
+                metadata = await replay_send_metadata(adapter, Platform(row["platform"]), row)
                 relay = getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay"
                 send = (send_relay_obligation(self, adapter, row, content, metadata) if relay else
                         adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata))
@@ -545,7 +545,8 @@ class GatewayStartupMixin:
                     continue  # deferred before sending; the claim's attempt was refunded
             except Exception as send_err:
                 logger.warning("obligation %s: redelivery send raised: %s", row["obligation_id"], send_err)
-                result = None
+                # Keep the raised cause: the ledger's last_error is the only trace of a replay failure.
+                result = SendResult(success=False, error=str(send_err))
             with _log_suppressed(logging.DEBUG, "delivery ledger update failed", exc_info=True):
                 error = str(getattr(result, "error", "") or "send failed")
                 if result is not None and getattr(result, "success", False):

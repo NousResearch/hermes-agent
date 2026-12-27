@@ -784,3 +784,97 @@ async def test_refused_url_reference_explains_the_refusal(tmp_path: Path, monkey
     assert "private or internal network address" in result.warnings[0]
     assert "API key or token" in result.warnings[1]
     assert "no content extracted" not in result.message
+
+
+@pytest.mark.asyncio
+async def test_binary_url_reference_skips_before_the_fetch(tmp_path: Path, monkeypatch):
+    """#173175: a model-weight URL must not reach the scrape backend at all."""
+    from agent.context_references import preprocess_context_references_async
+
+    calls: list[str] = []
+
+    async def forbid(url: str) -> str:
+        calls.append(url)
+        raise AssertionError("the scrape backend must not run for a binary @url: reference")
+
+    async def huge_head(url: str) -> int | None:
+        return 3_600_000_000
+
+    monkeypatch.setattr("agent.context_references._head_content_length", huge_head)
+    result = await preprocess_context_references_async(
+        "Inspect @url:https://huggingface.co/org/repo/resolve/main/model-00001-of-00005.safetensors",
+        cwd=tmp_path,
+        context_length=100_000,
+        url_fetcher=forbid,
+    )
+    assert not calls
+    assert "not fetched" in result.message
+    assert "model-00001-of-00005.safetensors" in result.message
+
+
+@pytest.mark.asyncio
+async def test_oversized_text_url_reference_skips_before_the_fetch(tmp_path: Path, monkeypatch):
+    """#173175: a known Content-Length past the inline budget skips like oversized @file:."""
+    from agent.context_references import preprocess_context_references_async
+
+    calls: list[str] = []
+
+    async def forbid(url: str) -> str:
+        calls.append(url)
+        raise AssertionError("the scrape backend must not run past the inline budget")
+
+    async def big_head(url: str) -> int | None:
+        return 40_000_000
+
+    monkeypatch.setattr("agent.context_references._head_content_length", big_head)
+    result = await preprocess_context_references_async(
+        "Summarize @url:https://example.com/huge-doc.md",
+        cwd=tmp_path,
+        context_length=100_000,
+        url_fetcher=forbid,
+    )
+    assert not calls
+    assert "not fetched" in result.message
+
+
+@pytest.mark.asyncio
+async def test_pdf_url_reference_still_expands(tmp_path: Path, monkeypatch):
+    """PDFs stay fetchable: the extract path turns them into text."""
+    from agent.context_references import preprocess_context_references_async
+
+    async def small_head(url: str) -> int | None:
+        return 50_000
+
+    async def fetch(url: str) -> str:
+        return "pdf text"
+
+    monkeypatch.setattr("agent.context_references._head_content_length", small_head)
+    result = await preprocess_context_references_async(
+        "Read @url:https://example.com/paper.pdf",
+        cwd=tmp_path,
+        context_length=100_000,
+        url_fetcher=fetch,
+    )
+    assert "pdf text" in result.message
+
+
+@pytest.mark.asyncio
+async def test_small_url_reference_still_expands_when_head_is_unknown(tmp_path: Path, monkeypatch):
+    """An unknown HEAD answer keeps the old extract path running unchanged."""
+    from agent.context_references import preprocess_context_references_async
+
+    async def no_head(url: str) -> int | None:
+        return None
+
+    async def fetch(url: str) -> str:
+        return "docs say hello"
+
+    monkeypatch.setattr("agent.context_references._head_content_length", no_head)
+    result = await preprocess_context_references_async(
+        "Check @url:https://example.com/page",
+        cwd=tmp_path,
+        context_length=100_000,
+        url_fetcher=fetch,
+    )
+    assert "docs say hello" in result.message
+    assert "🌐" in result.message

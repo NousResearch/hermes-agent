@@ -928,9 +928,16 @@ def _dir_file_count(path: str, *, fresh: bool = False) -> int:
 
 
 def _too_broad(abs_dir: str) -> bool:
-    """``/``, the user's home and every ancestor of it: never a project, always huge."""
+    """``/``, the user's home, every ancestor of it, and the shared temp roots: never a project.
+
+    A shared temp dir is not a project: staging it reached root-owned entries and nested clones
+    (``Permission denied``, rc=128), and blocked every checkpoint of that turn. Files below it
+    still checkpoint as their own parent project.
+    """
     home = Path.home().resolve()
-    return Path(abs_dir) in {Path("/"), home, *home.parents}
+    temp_roots = {Path("/").resolve(), Path(tempfile.gettempdir()).resolve(),
+                  Path("/var/tmp").resolve(), Path("/tmp").resolve()}
+    return Path(abs_dir) in {home, *home.parents} | temp_roots
 
 
 def _dir_size_bytes(path: Path) -> int:
@@ -1604,7 +1611,9 @@ class CheckpointManager:
 
         # An explicitly checkpointed root owns its ledger even when an
         # ancestor carries a project marker. Prefer the nearest owner.
-        roots = [Path(meta["workdir"]) for meta in _list_projects(_store_path()) if meta.get("workdir")]
+        # A broad root (bare ``/tmp``, home) never owns a path: it would stage the whole tree.
+        roots = [Path(meta["workdir"]) for meta in _list_projects(_store_path())
+                 if meta.get("workdir") and not _too_broad(meta["workdir"])]
         owners = [root for root in roots if candidate.is_relative_to(root)]
         if owners:
             return str(max(owners, key=lambda root: len(root.parts)))

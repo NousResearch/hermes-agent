@@ -128,3 +128,37 @@ it('one gateway answering for a room under two profiles lists it once', async ()
   await screen.findByRole('button', { name: 'Ops only' })
   expect(screen.getAllByRole('button', { name: 'Launch' })).toHaveLength(1)
 })
+
+it('keeps the chats of a saved machine that is off when Desktop starts, and of a profile it cannot read', async () => {
+  const stored: Record<string, unknown> = {}
+
+  const start = async () => {
+    vi.resetModules()
+    const { setPluginCtx } = await import('./shared')
+    setPluginCtx({ storage: { get: (key: string, fallback: unknown) => stored[key] ?? fallback, set: (key: string, value: unknown) => { stored[key] = value } } } as never)
+
+    return (await import('./gateway-group-rooms-test-harness')).renderAllGatewayRooms
+  }
+
+  const answer = (unreadable: string[], ...list: [string, string, string][]) => () => ({
+    rooms: list.map(([id, name, profile]) => ({ ...room(id, name), profile })), unread_profiles: unreadable, next_offset: null })
+
+  rooms['studio/default'] = answer([], ['room-2', 'Garage', 'default'], ['room-3', 'Work', 'work'], ['room-4', 'Ended', 'default'])
+  ;(await start())()
+  await screen.findByRole('button', { name: 'Ended' })
+  cleanup()
+
+  // One profile is unreadable: its chat stays, and the one that ended elsewhere goes.
+  rooms['studio/default'] = answer(['work'], ['room-2', 'Garage', 'default'])
+  ;(await start())()
+  await screen.findByRole('button', { name: 'Garage' })
+  expect(screen.getByRole('button', { name: 'Work' })).toBeTruthy()
+  cleanup()
+
+  // Off at start: the connection is saved, but nothing knows its profiles.
+  profileRoutes.mockResolvedValue([route('local', 'default')])
+  ;(await start())()
+  expect((await screen.findByRole('button', { name: 'Garage' })).textContent).toContain('Studio · offline')
+  expect(screen.getByRole('button', { name: 'Work' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Ended' })).toBeNull()
+})

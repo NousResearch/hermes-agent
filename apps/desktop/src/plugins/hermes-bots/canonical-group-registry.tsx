@@ -299,11 +299,13 @@ interface OtherGatewayRoute extends CanonicalGroupRoute {
 }
 
 /** Every (connection, profile) this desktop holds a route to, labelled. A room lives on one
- *  gateway under one profile, so a window on another connection lists it only by asking there. */
-async function gatewayGroupRoutes(): Promise<OtherGatewayRoute[]> {
-  if (typeof host.profileRoutes !== 'function') {return []}
-  const raw: unknown = await host.profileRoutes()
+ *  gateway under one profile, so a window on another connection lists it only by asking there.
+ *  `saved` names every saved connection, also one that is off and so has no route (empty: unknown). */
+async function gatewayGroupRoutes(): Promise<{ routes: OtherGatewayRoute[]; saved: ReadonlyMap<string, string> }> {
   const labels = new Map<string, string>()
+
+  if (typeof host.profileRoutes !== 'function') {return { routes: [], saved: labels }}
+  const raw: unknown = await host.profileRoutes()
 
   if (typeof host.connections === 'function') {
     try {
@@ -311,9 +313,7 @@ async function gatewayGroupRoutes(): Promise<OtherGatewayRoute[]> {
       const list = Array.isArray(rows) ? rows : (rows as { connections?: unknown[] } | null)?.connections
 
       for (const row of Array.isArray(list) ? list as { id?: unknown; label?: unknown }[] : []) {
-        const label = String(row?.label || '').trim()
-
-        if (row?.id && label) {labels.set(String(row.id), label)}
+        if (row?.id) {labels.set(String(row.id), String(row.label || '').trim() || String(row.id))}
       }
     } catch {
       // No registry labels on this shell: rooms are named by connection id.
@@ -331,7 +331,7 @@ async function gatewayGroupRoutes(): Promise<OtherGatewayRoute[]> {
     }
   }
 
-  return [...routes.values()]
+  return { routes: [...routes.values()], saved: labels }
 }
 
 /** A machine the roster knows is off, or an SSH one nothing has dialed yet: a poll never dials it. */
@@ -348,12 +348,17 @@ const withinDeadline = <T,>(read: Promise<T>) => {
   return Promise.race([read, deadline]).finally(() => clearTimeout(timer))
 }
 
+/** A read's rooms, with the last known ones of the profiles it could not reach. */
+function withUnreadRooms(connectionId: string, { rooms, unreadProfiles }: GatewayGroupRoomRead): GatewayGroupRoom[] {
+  return [...rooms, ...lastRooms(connectionId).filter(({ binding }) => unreadProfiles?.includes(binding.profile))]
+}
+
 /** Every room of one other machine: its host-wide list, or each profile's own where it has none. */
 async function listMachineRooms(routes: OtherGatewayRoute[]): Promise<GatewayGroupRoom[]> {
   const main = routes.find(route => route.profile === 'default') ?? routes[0]
   const read = await listGatewayGroupRooms(main, true)
 
-  if (read.unreadProfiles !== null) {return read.rooms}
+  if (read.unreadProfiles !== null) {return withUnreadRooms(main.connectionId, read)}
   const rest = await Promise.all(routes.filter(route => route !== main).map(route => listGatewayGroupRooms(route, false)))
 
   return [read, ...rest].flatMap(({ rooms }) => rooms)
@@ -379,12 +384,18 @@ async function readMachineRooms(connectionId: string, routes: OtherGatewayRoute[
 /** The other machines' rooms, and (classic, whose list is one profile's) this machine's other profiles'. */
 async function listOtherGatewayGroupRooms(active: CanonicalGroupRoute, hostWide: boolean): Promise<GatewayGroupRoom[]> {
   const machines = new Map<string, OtherGatewayRoute[]>()
+  const { routes, saved } = await gatewayGroupRoutes()
 
-  for (const route of await gatewayGroupRoutes()) {
+  for (const route of routes) {
     machines.set(route.connectionId, [...machines.get(route.connectionId) ?? [], route])
   }
 
-  forgetRoomsExcept([...machines.keys(), active.connectionId])
+  if (saved.size) {forgetRoomsExcept([...saved.keys(), ...machines.keys(), active.connectionId])}
+
+  // A saved machine that is off when Desktop starts has no route: only its last known rooms.
+  const off = [...saved].filter(([id]) => id !== active.connectionId && !machines.has(id)).flatMap(([id, sourceLabel]) =>
+    lastRooms(id).map(room => ({ ...room, sourceLabel, offline: undialed(id) !== 'idle' })))
+
   const siblings = hostWide ? [] : (machines.get(active.connectionId) ?? []).filter(route => route.profile !== active.profile)
   machines.delete(active.connectionId)
 
@@ -393,7 +404,7 @@ async function listOtherGatewayGroupRooms(active: CanonicalGroupRoute, hostWide:
     Promise.all([...machines].map(([connectionId, routes]) => readMachineRooms(connectionId, routes)))
   ])
 
-  return [...own, ...others].flat()
+  return [...own, ...others, off].flat()
 }
 
 /** The other machines' rooms, on their own slower poll and revision re-read, each with its machine's
@@ -455,7 +466,7 @@ export function useGatewayGroupRoomRead(): GatewayGroupRoomRead {
       const read = await listGatewayGroupRooms({ connectionId: connectionId!, profile }, hostWide)
 
       // Known already when the window moves to another machine and this one stops answering.
-      if (read.unreadProfiles?.length === 0) {rememberRooms(connectionId!, read.rooms)}
+      if (read.unreadProfiles) {rememberRooms(connectionId!, withUnreadRooms(connectionId!, read))}
 
       return read
     },

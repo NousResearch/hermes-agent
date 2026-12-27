@@ -11,6 +11,7 @@ import type { WritableAtom } from 'nanostores'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { PEER_HOME, peerRosterRow } from './canonical-group-contract-test-utils'
+import { rejoinPeer } from './canonical-group-peers'
 import { $canonicalGroupBindings } from './canonical-group-registry'
 import { CreateGroupChatDialog } from './create-dialog'
 import { CROSS_GATEWAY_GROUP_LOCALES } from './cross-gateway-locales'
@@ -164,4 +165,17 @@ it('names the computer nobody can reach and offers Retry', async () => {
   reaches = { local: { studio: ready('bbbb') }, studio: {} }
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   await waitFor(() => expect(screen.getByRole('note').textContent).toContain(words.runsOn('This device', true)))
+})
+
+it('Retry goes by the room’s own name for the machine, from a Desktop that does not have it', async () => {
+  const member = { member_id: 'rev', profile: 'default', handle: 'rev', target: { kind: 'peer', installation_id: 'install:bbbb', capability_digest: 'd'.repeat(64), profile: 'default' } }
+  const room = { room_id: 'r', authority_gateway_id: 'install:local', authority_epoch: 1, members: [member] }
+  const answer = request.getMockImplementation()!
+  request.mockImplementation(async (route, method, params) => method === 'groups.state' ? { room } : answer(route, method, params))
+
+  await rejoinPeer({ connectionId: 'local', profile: 'default', roomId: 'r' }, room as never, member as never, [], undefined,
+    [{ member_id: 'rev', status: 'needs_attention', reason: 'access_lapsed', connection_id: 'studio-as-saved-there' }])
+  expect(made('groups.peer.seat').map(([, params]) => params.connection_id)).toEqual(['studio-as-saved-there'])
+  // A sleeping Cloud machine has to start first: longer than an ordinary request may take.
+  expect(request.mock.calls.find(call => call[1] === 'groups.peer.seat')?.[3]).toBeGreaterThan(90_000)
 })

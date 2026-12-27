@@ -104,6 +104,10 @@ export function seatsSavedMachines(snapshot: unknown): boolean {
   return Boolean(methods?.has('groups.peer.reachable') && methods.has('groups.peer.seat'))
 }
 
+/** The home may have to start a sleeping Hermes Cloud machine first; its own limits are just under these. */
+const REACH_TIMEOUT_MS = 100_000
+const SEAT_TIMEOUT_MS = 250_000
+
 interface ReachableMachine { ready?: unknown; reason?: unknown; installation_id?: unknown; catalogs?: Record<string, { catalog_digest?: unknown } | undefined> }
 
 /** Which of the Bots' machines `home` reaches by itself, keyed like the lender checks. Connection ids
@@ -128,7 +132,7 @@ export async function savedMachineTargets(home: CanonicalGroupRoute, snapshot: u
 
   // Nothing to ask about (the gateway refuses an empty list), or no answer: no saved machine was found.
   const machines = ids.length ? await canonicalGroupRequest<Record<string, ReachableMachine | undefined>>(home, 'groups.peer.reachable',
-    { connection_ids: ids, profiles }).catch(() => ({} as Record<string, ReachableMachine | undefined>)) : {}
+    { connection_ids: ids, profiles }, REACH_TIMEOUT_MS).catch(() => ({} as Record<string, ReachableMachine | undefined>)) : {}
 
   return new Map(wanted.map(({ route, installation }) => {
     const found = installation ? Object.entries(machines).find(([, machine]) => machine?.installation_id === installation) : undefined
@@ -182,7 +186,8 @@ export class PeerJoinError extends Error {
 
 interface PinnedPeer { kind: 'peer'; installation_id: string; capability_digest: string; profile: string }
 type RoomAuthority = Pick<CanonicalRoom, 'room_id' | 'authority_gateway_id' | 'authority_epoch'>
-export interface PeerSeat { member: CanonicalRoomMember; route: ProfileRoute; renewal: boolean; alreadyJoined?: boolean; savedConnectionId?: string }
+/** `route` is absent when the home seats the member itself. */
+export interface PeerSeat { member: CanonicalRoomMember; route?: ProfileRoute; renewal: boolean; alreadyJoined?: boolean; savedConnectionId?: string }
 
 const pinned = (member: CanonicalRoomMember) => member.target?.kind === 'peer' ? member.target as unknown as PinnedPeer : null
 
@@ -203,7 +208,7 @@ export async function seatPeer(home: CanonicalGroupBinding, room: RoomAuthority,
 async function seatedByHome(home: CanonicalGroupBinding, room: RoomAuthority, { member }: PeerSeat, connectionId: string) {
   const answer = await canonicalGroupRequest<{ registered?: unknown; reason?: unknown }>(home, 'groups.peer.seat', {
     room_id: room.room_id, member_id: member.member_id, connection_id: connectionId
-  }).catch(async error => {
+  }, SEAT_TIMEOUT_MS).catch(async error => {
     if (typeof error?.code === 'number') {throw error}
 
     // The reply was lost: the room says whether the member joined.
@@ -217,11 +222,12 @@ async function seatedByHome(home: CanonicalGroupBinding, room: RoomAuthority, { 
 
 async function invitedAndRegistered(home: CanonicalGroupBinding, room: RoomAuthority, seat: PeerSeat) {
   const pin = pinned(seat.member)
+  const { route } = seat
 
-  if (!pin || !room.authority_gateway_id || typeof room.authority_epoch !== 'number') {throw new PeerJoinError('peer_gateway_changed')}
+  if (!pin || !route || !room.authority_gateway_id || typeof room.authority_epoch !== 'number') {throw new PeerJoinError('peer_gateway_changed')}
 
   const invitation = await peerRequest<{ grant?: unknown; target_profile?: unknown; catalog?: Record<string, any>; endpoint?: { url?: unknown } }>(
-    seat.route, 'groups.peer.invite', {
+    route, 'groups.peer.invite', {
       room_id: room.room_id, member_id: seat.member.member_id, home_install_id: room.authority_gateway_id,
       authority_gateway_id: room.authority_gateway_id, authority_epoch: room.authority_epoch, ...LIFETIME, ...(seat.renewal ? HORIZON : {})
     })
@@ -251,7 +257,7 @@ async function invitedAndRegistered(home: CanonicalGroupBinding, room: RoomAutho
     // The room ended before this grant was registered: revoke it at its gateway, so no authority
     // outlives the room. (For a live room the scope also holds its working grant: keep it.)
     if (sameRoom && state.room?.disbanded_at != null) {
-      await peerRequest(seat.route, 'groups.peer.revoke', { grant: invitation.grant }).catch(() => undefined)
+      await peerRequest(route, 'groups.peer.revoke', { grant: invitation.grant }).catch(() => undefined)
       throw error
     }
 
@@ -293,7 +299,7 @@ export async function createGroupAcrossConnections(
   /** The room name, from the entered one, once per request (a blank one is filled from the Bots'). */
   sentName: (name: string) => string = entered => entered
 ) {
-  const seats: (Omit<PeerSeat, 'member'> & { gateway: string })[] = []
+  const seats: (Omit<PeerSeat, 'member'> & { gateway: string; route: ProfileRoute })[] = []
 
   const checked = canonicalGroupRoster(route, members, member => {
     const own = peerRoute(member, route.connectionId)
@@ -431,10 +437,16 @@ async function findSavedSeat(home: CanonicalGroupRoute, member: CanonicalRoomMem
   }
 }
 
-/** Seat a member of an existing room again (Retry): find its connection, invite, register. */
+/** Seat a member of an existing room again (Retry): over the machine it joined over (`routes`, as
+ *  `groups.state` reports them), else find its connection, invite, register. That machine goes by the
+ *  home's own id: this Desktop may name it differently, or not have it. One the home removed may be
+ *  saved again under another id, so it is looked for. */
 export async function rejoinPeer(binding: CanonicalGroupBinding, room: RoomAuthority & { members?: CanonicalRoomMember[] },
-  member: CanonicalRoomMember, roster: Partial<RosterRow>[], methods?: GroupMethods) {
-  const seat = await findSavedSeat(binding, member, roster, methods).then(saved => saved ?? findPeerSeat(binding, member, roster)).then(async found => {
+  member: CanonicalRoomMember, roster: Partial<RosterRow>[], methods?: GroupMethods, routes?: unknown) {
+  const { saved: savedConnectionId, reason } = peerMemberStates([member], routes)[0] ?? {}
+  const known: PeerSeat | undefined = savedConnectionId && reason !== 'machine_removed' ? { member, renewal: false, savedConnectionId } : undefined
+
+  const seat = await (known ? Promise.resolve(known) : findSavedSeat(binding, member, roster, methods)).then(saved => saved ?? findPeerSeat(binding, member, roster)).then(async found => {
     // Finding the member's gateway can take a while: never ask it for a grant for a room that ended.
     return { ...found, alreadyJoined: await peerAlreadyJoined(binding, room, member) }
   }).catch(error => {
@@ -447,7 +459,7 @@ export async function rejoinPeer(binding: CanonicalGroupBinding, room: RoomAutho
 
 /** Replace a frozen roster only after every remaining peer has joined the new room. */
 export async function startAgainWithout(binding: CanonicalGroupBinding, room: CanonicalRoom, memberId: string,
-  roster: Partial<RosterRow>[], labels: CanonicalGroupMessages, intent: GroupCreationIntent, methods?: GroupMethods) {
+  roster: Partial<RosterRow>[], labels: CanonicalGroupMessages, intent: GroupCreationIntent, methods?: GroupMethods, routes?: unknown) {
   const members = room.members.filter(member => member.member_id !== memberId)
     .map(({ member_id, profile, handle, display_name, target }) => ({ member_id, profile, handle, target, ...(display_name ? { display_name } : {}) }))
 
@@ -456,7 +468,7 @@ export async function startAgainWithout(binding: CanonicalGroupBinding, room: Ca
 
   registerCanonicalGroup(binding, next, { created: true })
   const replacement: CanonicalGroupBinding = { connectionId: binding.connectionId, profile: binding.profile, roomId: next.room_id }
-  const unjoined = await joinAll(next.members.filter(pinned), member => rejoinPeer(replacement, next, member, roster, methods))
+  const unjoined = await joinAll(next.members.filter(pinned), member => rejoinPeer(replacement, next, member, roster, methods, routes))
 
   // An unreachable member keeps the original beside its replacement; retain the reason for the UI.
   let disbandError: unknown
@@ -546,8 +558,8 @@ export interface PeerMemberState {
   status: string
   /** Why a person must act, as the gateway names it. */
   reason?: string
-  /** Joined over a machine the home has saved, which keeps the access itself. */
-  saved?: boolean
+  /** Joined over this machine the home has saved, by the home's own id for it; the home keeps the access. */
+  saved?: string
   /** Its turns that wait for its machine, where the gateway counts them. */
   queued?: number
 }
@@ -558,7 +570,7 @@ export function peerMemberStates(members: CanonicalRoomMember[] = [], routes: un
   for (const route of Array.isArray(routes) ? routes : []) {
     if (route && typeof route.member_id === 'string' && typeof route.status === 'string') {
       states.set(route.member_id, { status: route.status, ...(typeof route.reason === 'string' && route.reason ? { reason: route.reason } : {}),
-        ...(route.connection_id ? { saved: true } : {}), ...(typeof route.queued === 'number' ? { queued: route.queued } : {}) })
+        ...(typeof route.connection_id === 'string' && route.connection_id ? { saved: route.connection_id } : {}), ...(typeof route.queued === 'number' ? { queued: route.queued } : {}) })
     }
   }
 

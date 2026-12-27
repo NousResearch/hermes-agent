@@ -79,7 +79,13 @@ def _set_reasoning_effort(config: dict, effort: str) -> None:
 def is_interactive_stdin() -> bool:
     """Return True when stdin looks like a usable interactive TTY."""
     try:
-        return bool(sys.stdin.isatty())
+        if not sys.stdin.isatty():
+            return False
+        if sys.platform == "win32":
+            # The Windows CRT reports NUL as a TTY, but it cannot answer prompts.
+            from hermes_cli.gateway_windows import _stdin_console_mode_ok
+            return bool(_stdin_console_mode_ok())
+        return True
     except Exception:
         return False
 

@@ -36,6 +36,17 @@ _LINK_MODES = frozenset({"direct", "overlay", "relay", "pull", "desktop"})
 LinkMode = Literal["direct", "overlay", "relay", "pull", "desktop"]
 TransportSecurity = Literal["tls", "loopback"]
 
+#: Where a member machine's web listeners carry RoomLink (``hermes_cli.web_routers.room_link``), and the
+#: header the grant travels in there: ``Authorization`` holds the caller's sign-in to that machine.
+ROOM_LINK_PREFIX = "/api/room-link/"
+ROOM_GRANT_HEADER = "X-Hermes-Room-Grant"
+#: Everything a room grant may call over a saved machine.
+ROOM_LINK_ROUTES = frozenset({
+    ("GET", "/v1/room-members/capabilities"), ("POST", "/v1/room-members/grants/refresh"),
+    ("POST", "/v1/room-members/grants/revoke"), ("POST", "/v1/room-members/runs/close"),
+    ("POST", "/v1/runs"), ("GET", "/v1/runs/{run_id}"),
+    ("POST", "/v1/runs/{run_id}/stop"), ("POST", "/v1/runs/{run_id}/approval")})
+
 
 class HostedRoomPeerError(ValueError): """Base error for malformed or unauthorized peer-room input."""
 
@@ -288,8 +299,8 @@ def catalog_mapping(
     value = {
         "installation_id": _identifier(installation_id, field="installation_id"),
         "protocol_versions": _protocol_versions(protocol_versions),
-        # Direct HTTPS/loopback is the only implemented RoomLink transport; never advertise pull/relay.
-        "link_modes": [mode for mode in dict.fromkeys(link_modes) if mode == "direct"],
+        # The implemented transports: direct HTTPS/loopback, and relay over a saved machine.
+        "link_modes": [mode for mode in dict.fromkeys(link_modes) if mode in {"direct", "relay"}],
         "persistent_process": persistent_process, "text": bool(text), "attachments": bool(attachments),
         "execution_policy": checked_policy.as_mapping(),
         "endpoint": dict(served_room_link_endpoint(profile) if endpoint is None else endpoint)}
@@ -316,8 +327,9 @@ def local_room_link_endpoint(value: Any | None = None) -> dict[str, Any]:
 def served_room_link_endpoint(target_profile: str) -> dict[str, Any]:
     """The endpoint a catalog for the served *target_profile* advertises.
 
-    A named profile that sets its own ``gateway.room_link_url`` advertises it as is. One that
-    inherits the gateway's endpoint (root config or ``HERMES_ROOM_LINK_URL``) advertises that
+    A named profile that sets its own ``gateway.room_link_url`` advertises it as is, unless the
+    shared listener serves it and the value is that listener's own (a copied config, #168557): the
+    bare URL answers for ``default`` only, so every join would fail. One that inherits the gateway's endpoint (root config or ``HERMES_ROOM_LINK_URL``) advertises that
     listener's ``/p/<profile>`` mirror, so every lender call runs in that profile's request scope
     and its grant (``target_profile``) never answers on another profile's route. The root config's
     listener is inherited only by a multiplexed gateway, whose shared listener serves the mirror: a
@@ -327,11 +339,12 @@ def served_room_link_endpoint(target_profile: str) -> dict[str, Any]:
         return local_room_link_endpoint()
     from agent.secret_scope import is_multiplex_active
     from hermes_cli.profiles import get_profile_dir
-    override = os.getenv("HERMES_ROOM_LINK_URL")
-    if override is None and (own := _room_link_url_from_config(str(get_profile_dir(target_profile)))):
-        return local_room_link_endpoint(own)
     from hermes_constants import get_default_hermes_root
+    override = os.getenv("HERMES_ROOM_LINK_URL")
     root_listener = _room_link_url_from_config(str(get_default_hermes_root())) if is_multiplex_active() else None
+    if override is None and (own := _room_link_url_from_config(str(get_profile_dir(target_profile)))) and (
+            own.rstrip("/") != (root_listener or "").rstrip("/")):
+        return local_room_link_endpoint(own)
     inherited = str((override if override is not None else root_listener) or "").strip()
     if not inherited:
         return {"available": False, "reason": "not_configured"}

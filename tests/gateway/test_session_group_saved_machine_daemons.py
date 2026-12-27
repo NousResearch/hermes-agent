@@ -193,7 +193,8 @@ def test_a_saved_machine_member_comes_back_by_itself(linked):
             await asyncio.to_thread(g.machine.down)
             await _send(ws, 'down', '@reviewer WHILE_DOWN')
             await _route(ws, 'offline', 'unreachable')
-            assert _asked(g, 'WHILE_DOWN') == 0 and _link(g)['status'] == 'unavailable'
+            await async_wait_until(lambda: _link(g)['status'] == 'unavailable', timeout=30, what='the stored status')
+            assert _asked(g, 'WHILE_DOWN') == 0
             await asyncio.to_thread(g.machine.up)
             await _events(ws, 'message.member', count=3, timeout=120)
             await _route(ws, 'ready')

@@ -25,6 +25,8 @@ from typing import Any, Dict, Optional, Set
 from hermes_constants import get_hermes_home
 from utils import atomic_write_text, normalize_proxy_url
 from agent.deadline import clamp_timeout
+from agent.redact import redact_sensitive_text
+from agent.redaction.cut import hidden_tail
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
 from tools.mcp.errors import (
@@ -1285,7 +1287,7 @@ def _packaged_npx_entry(command: str, args: list) -> Optional[tuple]:
             result = subprocess.CompletedProcess(install, 1, "", str(exc))
         if result.returncode != 0 or not manifest.is_file():
             logger.warning("npm install of %s with the packaged node failed: %s", spec,
-                           (result.stderr or result.stdout).strip()[-500:])
+                           hidden_tail((result.stderr or result.stdout).strip(), 500, redact_sensitive_text))
             if not manifest.is_file():
                 return None
     try:

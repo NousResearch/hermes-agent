@@ -39,11 +39,14 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
+from agent.redact import redact_code_output
+from agent.redaction.cut import CONTEXT_CHARS, seal
 from hermes_cli._subprocess_compat import agent_job_prefix
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call, in_flight_fields, tool_errors_since
 from tools.context import prompt_callback_accessors
 from tools.results import truncation_notice
 from tools.code_output_advice import saved_output_advice
+from tools.clean_truncation import captured_stream
 from tools.terminal_tool_result import _cwd_fallback_note
 
 logger = logging.getLogger(__name__)
@@ -63,10 +66,10 @@ _RUNNER_CAPTURE_BYTES = 1_000_000
 _RUNNER_SPILL_CHARS = 5_000_000
 
 # Read bound for a cell spill file, in bytes: the runner writes at most _RUNNER_SPILL_CHARS
-# characters as UTF-8 (<= 4 bytes each) plus a short marker, so anything larger at that
+# plus 8192 characters as UTF-8 (<= 4 bytes each), so anything larger at that
 # name is a swapped-in file, not our spill. A char-count bound here would refuse genuine
 # multibyte (CJK, accented) spills and drop them to the clipped-head fallback.
-_CELL_SPILL_READ_CAP = 4 * _RUNNER_SPILL_CHARS + 4096
+_CELL_SPILL_READ_CAP = 4 * (_RUNNER_SPILL_CHARS + 8192)
 
 # The reply and raw stderr arrive through two pipes. How long a settled cell waits for the rest of its
 # stderr: only a kernel that lost its stderr pipe, or died with a child still holding it, takes this long.
@@ -136,6 +139,10 @@ def _move_to_terminal_cwd(new_cwd):
 
 def _clip(text):
     return (text, False) if len(text) <= _CAPTURE_LIMIT else (text[:_CAPTURE_LIMIT], True)
+
+
+def _after_clip(text):
+    return text[_CAPTURE_LIMIT:_CAPTURE_LIMIT + 8192]
 
 
 _MODULE_RECORDS = {}
@@ -216,6 +223,7 @@ def run_cell(request, execution_count):
         "id": request.get("id", ""), "status": status,
         "stdout": stdout_text, "stderr": stderr_text,
         "stdout_clipped": stdout_clipped, "stderr_clipped": stderr_clipped,
+        "stdout_after": _after_clip(out.getvalue()), "stderr_after": _after_clip(err.getvalue()),
         "traceback": trace, "execution_count": execution_count, "cwd": started_in,
     }, out.getvalue()
 '''
@@ -310,9 +318,7 @@ def _spill(text, spill_name):
             os.close(fd)
             raise
         with f:
-            f.write(text[:_SPILL_CAP])
-            if len(text) > _SPILL_CAP:
-                f.write("\\n\\n[... spill capped ...]")
+            f.write(text[:_SPILL_CAP + 8192])  # the host cuts at the cap, and sees a secret there whole
         return spill_path
     except Exception:
         return ""
@@ -423,24 +429,30 @@ class CellAuthority:
 
 class _BoundedBuffer:
     """Raw fd bytes: the first *cap*, then a notice counting the rest. Head only: these bytes are redacted
-    after ``drain``, and a kept tail could start inside a secret whose recognizable prefix was dropped."""
+    after ``drain``, and a kept tail could start inside a secret whose recognizable prefix was dropped. A
+    secret the end of the head goes through is left out."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.head, self.omitted = bytearray(), 0
+        self.head, self.omitted, self.after = bytearray(), 0, bytearray()
 
     def append(self, data: bytes, cap: int) -> None:
         with self.lock:
             kept = data[:max(0, cap - len(self.head))]
             self.head += kept
             self.omitted += len(data) - len(kept)
+            self.after += data[len(kept):][:CONTEXT_CHARS - len(self.after)]
 
     def drain(self) -> str:
         with self.lock:
-            head, omitted = self.head, self.omitted
-            self.head, self.omitted = bytearray(), 0
-        notice = truncation_notice(omitted, omitted + len(head), unit="bytes") if omitted else ""
-        return head.decode("utf-8", errors="replace") + notice
+            head, omitted, after = self.head, self.omitted, self.after
+            self.head, self.omitted, self.after = bytearray(), 0, bytearray()
+        text = head.decode("utf-8", errors="replace")
+        if not omitted:
+            return text
+        shown = seal("", text, after.decode("utf-8", errors="replace"), redact_code_output)
+        total, omitted = omitted + len(head), omitted + len(text[len(shown):].encode("utf-8"))
+        return shown + truncation_notice(omitted, total, unit="bytes")
 
 
 def _kill_process_group(proc) -> None:
@@ -1111,8 +1123,8 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     duration = round(time.monotonic() - exec_start, 2)
     kernel.execution_count = int(payload.get("execution_count", kernel.execution_count + 1))
     stderr_raw = kernel.stderr.drain()
-    stdout_text, stdout_metadata = _truncate_stdout_text(clean(str(payload.get("stdout", "")) + kernel.raw.drain()))
-    cell_stderr = clean(str(payload.get("stderr", "")) + stderr_raw)
+    stdout_text, stdout_metadata = _truncate_stdout_text(clean(captured_stream(payload, "stdout") + kernel.raw.drain()))
+    cell_stderr = clean(captured_stream(payload, "stderr") + stderr_raw)
     cell_status = payload.get("status", "")
     result: dict[str, Any] = {
         "status": status, "output": stdout_text, "exit_code": 0,

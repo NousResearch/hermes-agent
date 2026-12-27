@@ -17,6 +17,7 @@ from typing import NoReturn, Optional
 
 from hermes_cli._subprocess_compat import NO_LAZY_FETCH_ENV, noninteractive_git_env, windows_hide_flags
 from hermes_cli.update_cmd_common import _record_stop
+from utils.urls import strip_url_credentials
 
 logger = logging.getLogger("hermes_cli.update_cmd")  # log-record parity with the origin module
 
@@ -1016,7 +1017,8 @@ def _print_fetch_failure(stderr: str, *, git_cmd=None, root: Optional[Path] = No
     git rejects (no fetch can ever work; the ZIP fallback cannot tell user edits apart) gets the
     installer repair instead. An ``updating`` run GitHub never answered ends on
     :data:`GITHUB_UNREACHABLE_NOTICE` (the line the Desktop window shows)."""
-    stderr = (stderr or "").strip()
+    # A refused token-only URL comes back as "could not read Password for 'https://TOKEN@host'".
+    stderr = strip_url_credentials((stderr or "").strip())
     damaged = root is not None and _checkout_rejected_by_git(stderr, git_cmd, Path(root))
     print(_damaged_checkout_message(Path(root)) if damaged else _classify_fetch_failure(stderr))
     if stderr:

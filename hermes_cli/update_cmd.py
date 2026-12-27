@@ -106,7 +106,7 @@ from hermes_cli.update_cmd_git import (
     _portable_git_candidates, _print_fetch_failure, _print_parked_branch_kept_notice, _print_parked_branch_skip_warning,
     _prune_orphan_rescue_refs, _push_synced_fork, _refuse_incompatible_in_place_merge, _refuse_incompatible_no_move_head,
     _run_branch_switch_attempts, _should_skip_upstream_prompt, _sync_fork_with_upstream, _sync_with_upstream_if_needed,
-    UpstreamTargetBroken)
+    UpstreamTargetBroken, strip_url_credentials)
 from hermes_cli.update_cmd_maint import (
     _PRE_UPDATE_SNAPSHOT_KEEP, _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
     _checkout_version, _ensure_acp_launcher, _ensure_fhs_path_guard, _finish_dashboard_update_cleanup,
@@ -1626,9 +1626,7 @@ def _prepare_git_command(*, checkout_move=None) -> tuple[bool, list, bool]:
 
     if is_fork:
         print("⚠ Updating from fork:")
-        # origin can be https://user:token@github.com/... and this line lands in logs/update.log.
-        from hermes_cli.plugins_cmd_git import _scrub_git_url
-        print(f"  {_scrub_git_url(origin_url or '')}")
+        print(f"  {strip_url_credentials(origin_url or '')}")
         print()
     return use_zip_update, git_cmd, is_fork
 

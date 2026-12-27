@@ -17,6 +17,7 @@ from zipfile import BadZipFile, ZipFile
 
 from hermes_cli.bundle_migration._paths import _norm_path_key, _profile_homes
 from hermes_cli.bundle_migration.models import DowngradeRisk, SourceGitState
+from utils.urls import strip_url_credentials
 
 _OFFICIAL_ORIGIN_SLUGS = frozenset({"nousresearch/hermes-agent"})
 _SEMVER_RE = re.compile(
@@ -637,7 +638,7 @@ def inspect_git_state(
         is_worktree=is_worktree,
         is_clean=is_clean,
         has_unpushed_commits=has_unpushed,
-        origin_url=origin_url,
+        origin_url=strip_url_credentials(origin_url) if origin_url else None,  # printed as JSON
         is_official_origin=official_origin,
         branch=branch,
         commit=commit,

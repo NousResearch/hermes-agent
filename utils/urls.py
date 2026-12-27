@@ -1,6 +1,14 @@
 """Base URLs: hostname, path and origin of a provider base URL, and domain matching."""
 
+import re
 from urllib.parse import urlparse
+
+_HTTP_USERINFO_RE = re.compile(r"(https?://)[^/\s'\"]*@", re.IGNORECASE)
+
+
+def strip_url_credentials(text: str) -> str:
+    """*text* with ``user:token@`` / ``token@`` cut out of every http(s) URL in it (ssh's ``git@`` stays)."""
+    return _HTTP_USERINFO_RE.sub(r"\1", text) if "@" in text else text
 
 
 def _parse_base_url(base_url: str):

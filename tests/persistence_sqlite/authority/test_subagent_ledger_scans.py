@@ -57,3 +57,17 @@ def _steps(records, verb):
 def test_ledger_writes_do_not_scan_finished_subagents(verb):
     few, many = _steps(4, verb), _steps(1200, verb)
     assert many <= few + 5, f"{verb.__name__}: {few} -> {many} hundred steps with 1200 finished records"
+
+
+def test_a_store_with_no_room_for_the_indexes_still_saves_a_finish():
+    with open_persistence(profile_scope(), eager=True) as store:
+        conn = store._store.holder()._conn
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        pages = conn.execute("PRAGMA page_count").fetchone()[0]
+        conn.execute(f"PRAGMA max_page_count={pages}")
+        conn.execute("DROP INDEX IF EXISTS idx_resumable_subagents_unit")
+        while conn.execute("PRAGMA freelist_count").fetchone()[0]:  # leave no spare page for an index to take
+            conn.execute("CREATE TABLE IF NOT EXISTS filler(x)")
+            conn.execute("INSERT INTO filler VALUES(zeroblob(3000))")
+        _finish(store.coordination)
+        assert store.coordination.get_subagent(subagent_id="new").state == SubagentState.COMPLETED

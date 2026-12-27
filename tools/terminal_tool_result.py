@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import signal
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
@@ -17,6 +18,26 @@ from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.user_device.routes import current_machine_shell
 
 logger = logging.getLogger("tools.terminal_tool")
+
+
+def is_timeout_error(exc: BaseException) -> bool:
+    """Whether *exc* is a timeout from any terminal backend.
+
+    The type is checked first: built-in, asyncio and concurrent.futures timeouts stringify to an
+    empty message. Backends with their own exception classes are recognized by a timeout event in
+    the text, so a configuration error such as "timeout must be positive" does not count."""
+    if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
+        return True
+    return bool(
+        re.search(
+            r"\btimed out\b|"
+            r"\b(?:connection|command|execution|operation|process|read|request|"
+            r"rpc|socket|ssh|sandbox|session|subprocess|wait)\s+timeout\b|"
+            r"\btimeout\s+(?:occurred|expired|while|during|after|waiting)\b|"
+            r"\btimeout\s*[:=]\s*\d",
+            str(exc).lower(),
+        )
+    )
 
 
 @contextmanager

@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from tools import terminal_tool
+from tools.terminal_tool_result import is_timeout_error
 from terminal_backends import sudo as terminal_tool_sudo
 
 
@@ -167,23 +168,23 @@ def test_sudo_wrong_password_failure_matches_all_rejection_forms():
 
 
 def test_is_timeout_error_recognizes_builtin_timeout():
-    assert terminal_tool._is_timeout_error(TimeoutError()) is True
+    assert is_timeout_error(TimeoutError()) is True
 
 
 def test_is_timeout_error_recognizes_subprocess_timeout_expired():
     exc = subprocess.TimeoutExpired("sleep 10", timeout=5)
-    assert terminal_tool._is_timeout_error(exc) is True
+    assert is_timeout_error(exc) is True
 
 
 def test_is_timeout_error_recognizes_timeout_messages():
-    assert terminal_tool._is_timeout_error(RuntimeError("connection timeout")) is True
-    assert terminal_tool._is_timeout_error(RuntimeError("request timed out")) is True
-    assert terminal_tool._is_timeout_error(RuntimeError("timeout: 5 seconds")) is True
+    assert is_timeout_error(RuntimeError("connection timeout")) is True
+    assert is_timeout_error(RuntimeError("request timed out")) is True
+    assert is_timeout_error(RuntimeError("timeout: 5 seconds")) is True
 
 
 def test_is_timeout_error_does_not_flag_unrelated_errors():
-    assert terminal_tool._is_timeout_error(RuntimeError("something went wrong")) is False
-    assert terminal_tool._is_timeout_error(RuntimeError("timeout must be positive")) is False
+    assert is_timeout_error(RuntimeError("something went wrong")) is False
+    assert is_timeout_error(RuntimeError("timeout must be positive")) is False
 
 
 class _FakeTimeoutEnv:

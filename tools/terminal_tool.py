@@ -22,8 +22,6 @@ import/patch target): ``terminal_tool_config`` (TERMINAL_* reads, ``_quiet``),
 import json
 import logging
 import os
-import re
-import subprocess
 import time
 import threading
 import atexit
@@ -44,33 +42,6 @@ def _redact_terminal_error_text(value: Any) -> str:
 from agent.deadline import run_bounded_sync
 from agent.delegation_context import is_delegated_child_context
 from tools.context import acting_for_tid
-
-
-def _is_timeout_error(exc: BaseException) -> bool:
-    """Return True if *exc* is a timeout from any terminal backend.
-
-    Python's timeout exception texts vary across backends:
-    - concurrent.futures.TimeoutError / asyncio.TimeoutError / builtins.TimeoutError: str() is empty
-    - subprocess.TimeoutExpired: "Command ... timed out after N seconds"
-    Some third-party backends include "timeout" or "timed out" in their message.
-    """
-    # Check the exception type first: built-in, asyncio, and concurrent.futures
-    # timeout exceptions commonly stringify to an empty message.
-    if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
-        return True
-    error_str = str(exc).lower()
-    return bool(
-        re.search(
-            r"\btimed out\b|"
-            r"\b(?:connection|command|execution|operation|process|read|request|"
-            r"rpc|socket|ssh|sandbox|session|subprocess|wait)\s+timeout\b|"
-            r"\btimeout\s+(?:occurred|expired|while|during|after|waiting)\b|"
-            r"\btimeout\s*[:=]\s*\d",
-            error_str,
-        )
-    )
-
-
 from tools.registry import tool_error
 from tools.user_device.routes import machine_shell_chain
 from terminal_backends.lifecycle import (
@@ -1149,7 +1120,7 @@ from tools.terminal_tool_guards import (
     gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
 )
 from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
-from tools.terminal_tool_result import _cwd_fallback_note, finalize_foreground_result
+from tools.terminal_tool_result import _cwd_fallback_note, finalize_foreground_result, is_timeout_error
 
 
 def _resolve_notification_flag_conflict(*, notify_on_complete: bool, watch_patterns, background: bool) -> tuple:
@@ -1632,7 +1603,7 @@ def _run_foreground(
         except Exception as e:
             # A backend exception (e.g. an SSH connect timeout) never reached an exit status, so it
             # is not a terminal outcome; Hermes' own deadline arrives as ``hermes_timed_out``.
-            if _is_timeout_error(e):
+            if is_timeout_error(e):
                 return _error_json(f"Command timed out after {effective_timeout} seconds", exit_code=124)
             # Retry on transient errors
             if retry_count < max_retries:

@@ -428,6 +428,9 @@ def _log_spawn_results(results: Optional[list]) -> bool:
     """Log per-board spawn summaries; returns whether any board spawned."""
     any_spawned = False
     for slug, res in (results or []):
+        for alert in getattr(res, "stalled_swarms", None) or ():
+            from hermes_cli.kanban_swarm_watch import describe
+            logger.warning("kanban dispatcher [%s]: %s", slug, describe(alert))
         if res is not None and getattr(res, "spawned", None):
             any_spawned = True
             # Quiet by default: an idle gateway stays silent.

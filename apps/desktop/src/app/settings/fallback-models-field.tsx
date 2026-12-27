@@ -209,7 +209,7 @@ export function FallbackModelsField({
           <SelectTrigger
             aria-label={`Fallback ${index + 1} ${m.provider}`}
             className={cn(
-              isCard ? 'fallback-models-select min-w-32 [&_[data-slot=select-value]]:truncate' : 'min-w-36',
+              isCard ? 'fallback-models-select min-w-24 flex-1 [&_[data-slot=select-value]]:truncate' : 'min-w-36',
               CONTROL_TEXT
             )}
           >
@@ -231,7 +231,9 @@ export function FallbackModelsField({
         <ModelSelect
           aria-label={`Fallback ${index + 1} ${m.model}`}
           className={cn(
-            isCard ? 'fallback-models-select min-w-44 flex-1 [&_[data-slot=select-value]]:truncate' : 'min-w-52 flex-1'
+            isCard
+              ? 'fallback-models-select min-w-0 grow-0 basis-44 [&_[data-slot=select-value]]:truncate'
+              : 'min-w-52 flex-1'
           )}
           models={providerRow?.models ?? []}
           onValueChange={model => updateRow(index, { model })}

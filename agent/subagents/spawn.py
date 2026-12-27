@@ -35,10 +35,10 @@ from agent.subagents.child_run import (
 )
 from agent.subagents.config import (
     _get_max_concurrent_children,
-    _get_max_spawn_depth, _get_oneshot_max_children, _get_orchestrator_enabled,
+    _get_max_children_per_session, _get_max_spawn_depth, _get_oneshot_max_children, _get_orchestrator_enabled,
     _inherit_parent_capabilities, _merge_request_overrides, _resolve_child_credential_pool,
-    _resolve_child_runtime,
-    _subagent_auto_approve, _subagent_auto_deny,
+    _release_session_children_budget, _reserve_session_children_budget, _resolve_child_runtime, _session_budget_key, _session_children_counts,
+    _session_children_lock, _subagent_auto_approve, _subagent_auto_deny, cleanup_session_budget,
 )
 from agent.subagents.batch import (
     _Batch, _announce_batch, _capture_origin, _release_unstarted_child, _run_batch, _settle_refused_transcripts,
@@ -780,8 +780,18 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     # Batch-level model/provider labels (transcript headers, completion block): blank when tasks took different
     # routes, so each child reports what it actually runs on.
     creds = runnable[0].creds if all(r.creds == runnable[0].creds for r in runnable) else dict.fromkeys(runnable[0].creds)
-    err = _oneshot_spawn_budget(parent_agent, len(runnable))
+    _live_home = _parent_live_home(parent_agent)
+    budget_key = _session_budget_key(parent_agent, _live_home)
+    reserved, budget_error = _reserve_session_children_budget(budget_key, len(runnable))
+    if budget_error:
+        return tool_error(budget_error)
+    try:
+        err = _oneshot_spawn_budget(parent_agent, len(runnable))
+    except Exception:
+        _release_session_children_budget(budget_key, reserved)
+        raise
     if err:
+        _release_session_children_budget(budget_key, reserved)
         return tool_error(err)
 
     overall_start = time.monotonic()
@@ -797,22 +807,26 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     # wrong profile (#91996). The handle's profile directory IS the
     # home; None falls back to today's ambient resolve
     # (with a warning — that fallback is exactly the #91996 failure mode).
-    _live_home = _parent_live_home(parent_agent)
-
-    live_deleg_id, live_writers, live_paths = live_log.create_live_transcripts(
-        task_list, context, model=creds.get("model"), provider=creds.get("provider"),
-        home=_live_home,
-    )
-    if refused:  # settled before anything runs: transcripts and manifest show the refusal (async units skip them)
-        _settle_refused_transcripts(refused, live_deleg_id, live_writers, _live_home)
-    _announce_batch(parent_agent, len(task_list), live_deleg_id)
-    origin = _capture_origin()
-
-    children, err = _build_children(
-        task_list, task_schemas, routes, top_role=top_role, max_iterations=default_max_iter, parent_agent=parent_agent,
-        live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images,
-    )
+    try:
+        live_deleg_id, live_writers, live_paths = live_log.create_live_transcripts(
+            task_list, context, model=creds.get("model"), provider=creds.get("provider"),
+            home=_live_home,
+        )
+        if refused:  # settled before anything runs: transcripts and manifest show the refusal (async units skip them)
+            _settle_refused_transcripts(refused, live_deleg_id, live_writers, _live_home)
+        _announce_batch(parent_agent, len(task_list), live_deleg_id)
+        origin = _capture_origin()
+        children, err = _build_children(
+            task_list, task_schemas, routes, top_role=top_role, max_iterations=default_max_iter, parent_agent=parent_agent,
+            live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images,
+        )
+    except Exception:
+        # No child is dispatched until the complete construction loop succeeds.
+        # Roll back the whole reservation even when earlier children built.
+        _release_session_children_budget(budget_key, reserved)
+        raise
     if err:
+        _release_session_children_budget(budget_key, reserved)
         return tool_error(err)
     if admission is not None:  # from here on children may start: a lost reply must not respawn them
         try:
@@ -823,6 +837,7 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
                 entry = _fabricated_entry(i, "error", str(exc), child)
                 entry.pop("_child_role", None)
                 entries.append(entry)
+            _release_session_children_budget(budget_key, reserved)
             _discard_built_children(children, parent_agent)
             _settle_refused_transcripts(entries, live_deleg_id, live_writers, _live_home, completed=True)
             raise

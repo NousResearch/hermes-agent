@@ -1,0 +1,19 @@
+name: farin
+repo: https://github.com/sgerner/farin-agent-plugin
+sha: b59fc75d6f0447ce21d39567d4e1ff076069c50c
+subdir: hermes
+title: Farin
+description: 'Work with a Farin account for bakeries, restaurants and other food businesses: vendors,
+  orders, recipes, production, wholesale, schedules, tasks and website. Portable Agent Plugins v1 package
+  (hosted MCP server with OAuth sign-in, plus a skill). Needs a Farin account with manager access.'
+maintainer: sgerner
+tier: community
+category: tools
+version: "1.0.1"
+docs_url: https://farin.app/help/connect-farin-to-your-ai-agent
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

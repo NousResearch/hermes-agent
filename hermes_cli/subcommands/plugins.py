@@ -56,6 +56,11 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
 
     plugins_subparsers.add_parser("browse", help="List every curated plugin catalog entry")
 
+    manifest = plugins_subparsers.add_parser(
+        "manifest", help="Update capability lists from a trusted local SDK package (imports Python code)")
+    manifest.add_argument("path", help="Directory containing plugin.yaml and __init__.py")
+    manifest.add_argument("--check", action="store_true", help="Fail on drift without updating the manifest")
+
     plugins_validate = plugins_subparsers.add_parser(
         "validate", help="Validate a plugin directory for catalog admission (CI gate)")
     plugins_validate.add_argument("path", help="Path to the plugin directory")
@@ -67,6 +72,8 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
         "--catalog-entry", metavar="ENTRY_YAML",
         help="The plugin-catalog entry being admitted: its maintainer-reviewed scanner findings "
              "(reviewed_scan_findings) apply when the directory is checked out at the entry's sha")
+    plugins_validate.add_argument("--require-sdk", action="store_true",
+                                  help="Require SDK declarations, SDK-only Hermes imports and matching capability lists")
     add_json_flag(plugins_validate, "Print machine-readable JSON (for CI)")
 
     plugins_update = plugins_subparsers.add_parser(
@@ -135,6 +142,8 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
     plugins_remove = plugins_subparsers.add_parser(
         "remove", aliases=["rm", "uninstall"], help="Remove an installed plugin")
     plugins_remove.add_argument("name", help="Plugin directory name to remove")
+    plugins_remove.add_argument(
+        "--force", "-f", action="store_true", help="Remove it even while it is running a profile elsewhere")
 
     plugins_list = plugins_subparsers.add_parser(
         "list", aliases=["ls"], help="List installed plugins")
@@ -162,6 +171,8 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
     plugins_disable = plugins_subparsers.add_parser(
         "disable", help="Disable a plugin without removing it")
     plugins_disable.add_argument("name", help="Plugin name to disable")
+    plugins_disable.add_argument(
+        "--force", "-f", action="store_true", help="Disable it even while it is running a profile elsewhere")
 
     plugins_capabilities = plugins_subparsers.add_parser(
         "capabilities", help="Show declared vs granted capabilities per plugin",

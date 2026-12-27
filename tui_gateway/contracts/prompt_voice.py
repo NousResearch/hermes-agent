@@ -392,12 +392,14 @@ method("approval.received", params=ApprovalReceivedParams, result=ApprovalReceiv
 class ApprovalRespondParams(SessionParams):
     """``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all``
     resolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is
-    why the user denied an ``access`` or ``network`` card; command approvals ignore it."""
+    why the user denied an ``access`` or ``network`` card; command approvals ignore it. ``include``
+    keeps only those jobs (1-based) of a batched ``schedule`` card; absent = all."""
 
     choice: str | None = None  # default "deny"
     all: bool | None = None
     request_id: str | None = None
     reason: str | None = None
+    include: list[int] | None = None
 
 
 class ApprovalRespondResult(Result):
@@ -536,7 +538,8 @@ class WakeUnheardPhrase(Result):
 
 class WakeStartResult(Result):
     """``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /
-    unheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another
+    unheard: no phrase can be heard, each listed in ``unheard`` / misconfigured: ``hint`` names the
+    wake_word setting that cannot work / disabled_elsewhere: another
     surface turned wake_word.enabled off while this gesture armed);
     ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects."""
 

@@ -175,23 +175,21 @@ def restart_all_verb_scope(owner):
 
 
 def _replace_listener(args) -> None:
-    from gateway.control_socket import identify_gateway, query_gateway_control
+    from hermes_cli.update_listener_switch import replace_isolated_listener
 
     if any(getattr(args, flag, False) for flag in ("system", "all", "force", "interrupt", "detach", "platform")):
         raise SystemExit("--listener-only cannot be combined with service restart options")
-    home = get_hermes_home()
-    owner = identify_gateway(home) or {}
-    pid = owner.get("pid")
-    if not pid or pid != owned_gateway_pid() or not owner.get("instance_id") or not owner.get("listener_pid"):
+    expected_pid = owned_gateway_pid()
+    if not expected_pid:
         raise SystemExit("No isolated listener owned by this profile. Check webapp.isolate_listener and gateway status.")
-    params = {key: owner[key] for key in ("instance_id", "listener_pid")}
-    result = query_gateway_control(home, "replace-listener", params=params, timeout=10)
-    current = identify_gateway(home) or {}
-    if (not result or not result.get("listener_pid") or result["listener_pid"] == owner["listener_pid"]
-            or current.get("pid") != pid or current.get("instance_id") != owner["instance_id"]
-            or current.get("listener_pid") != result["listener_pid"]):
-        raise SystemExit("Listener replacement not confirmed. No service restart requested; check gateway status.")
-    print(f"Webapp listener {owner['listener_pid']} → {result['listener_pid']}; gateway {pid} kept running.")
+    outcome = replace_isolated_listener(get_hermes_home(), expected_pid=expected_pid, require_ready=False, timeout=10.0)
+    if outcome.status == "unsupported":
+        raise SystemExit("No isolated listener owned by this profile. Check webapp.isolate_listener and gateway status.")
+    if outcome.status != "replaced":
+        raise SystemExit(
+            f"Listener replacement not confirmed ({outcome.reason}). No service restart requested; check gateway status."
+        )
+    print(f"Webapp listener {outcome.old_listener_pid} → {outcome.new_listener_pid}; gateway {outcome.gateway_pid} kept running.")
 
 
 def profile_lifecycle(command: str, args) -> bool:

@@ -209,7 +209,7 @@ def test_stamped_tool_result_is_resent_unchanged_across_turns_and_restore(
 def test_a_real_compaction_is_the_one_labelled_prefix_rewrite(
         monkeypatch, tmp_path, stamping_plugin, store, api_mode):
     from agent.conversation_compression import finalize_context_engine_compression_notification
-    from agent.conversation_compression_manual import compress_now, parse_compress_args
+    from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
     from agent.prompt_cache_clock import cache_window
 
     notes = tmp_path / "notes.txt"

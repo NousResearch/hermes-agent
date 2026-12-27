@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.context_pin import configured_context_length_for_runtime
+from agent.compaction.context_pin import configured_context_length_for_runtime
 from hermes_cli.web_models import CustomEndpointUpdate
 from hermes_cli.web_routers.config_env import _write_custom_endpoint
 

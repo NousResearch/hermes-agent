@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from typing import Callable, List, Optional, Tuple, TYPE_CHECKING
 
 from hermes_cli.config import cfg_get
+from hermes_cli.plugin_sdk import memory_registration
 from plugins import plugin_loader as _loader
 
 if TYPE_CHECKING:
@@ -351,6 +352,10 @@ def _load_provider_from_entry_point(entry_point, *, register_skills: bool = True
         except Exception:
             pass
     collector = None
+    if (collect := memory_registration(loaded)) is not None:
+        collector = _ProviderCollector(entry_point.name, register_skills=register_skills)
+        collect(collector)
+        return collector.provider
     if hasattr(loaded, "register"):
         collector = _ProviderCollector(entry_point.name, register_skills=register_skills)
         collector.collect(loaded.register, source=getattr(loaded, "__file__", None))
@@ -390,6 +395,10 @@ def _load_provider_from_dir(provider_dir: Path, *, register_skills: bool = True,
         return None
 
     collector = None
+    if (collect := memory_registration(mod)) is not None:
+        collector = _ProviderCollector(name, register_skills=register_skills, manager=manager)
+        collect(collector)
+        return collector.provider
     if hasattr(mod, "register"):
         collector = _ProviderCollector(name, register_skills=register_skills)
         try:

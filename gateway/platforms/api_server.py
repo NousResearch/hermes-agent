@@ -68,8 +68,8 @@ _CAPABILITY_ENDPOINTS = (
     ("run_approval", ("POST", "/v1/runs/{run_id}/approval")),
     ("run_steer", ("POST", "/v1/runs/{run_id}/steer")),
     ("run_unknown_resolution", ("POST", "/v1/runs/{run_id}/resolve-unknown", "run_unknown_resolution")),
-    ("run_stop", ("POST", "/v1/runs/{run_id}/stop")), ("skills", ("GET", "/v1/skills")),
-    ("toolsets", ("GET", "/v1/toolsets")), ("sessions", ("GET", "/api/sessions")),
+    ("run_stop", ("POST", "/v1/runs/{run_id}/stop")), ("run_cancel", ("POST", "/v1/runs/{run_id}/cancel", "run_cancel")),
+    ("skills", ("GET", "/v1/skills")), ("toolsets", ("GET", "/v1/toolsets")), ("sessions", ("GET", "/api/sessions")),
     ("session_create", ("POST", "/api/sessions")),
     ("session", ("GET", "/api/sessions/{session_id}")),
     ("session_update", ("PATCH", "/api/sessions/{session_id}")),
@@ -126,10 +126,9 @@ from agent.i18n import t
 from agent.redact import redact_sensitive_text
 from agent.interrupt_compat import request_hard_interrupt
 from gateway.readiness import collect_runtime_readiness
-
 from gateway.parked_route_refusal import ParkedRouteRefused
-from gateway.platforms._shared import coerce_port as _coerce_port, get_scoped_secret as _get_scoped_secret
-from gateway.platforms._shared import bearer_token, secrets_match
+from gateway.platforms._shared import bearer_token, coerce_port as _coerce_port, get_scoped_secret as _get_scoped_secret, secrets_match
+from gateway.platforms.plugin import install_plugin_route_dispatcher
 from gateway.platforms.tcp_site import start_tcp_site
 from persistence import RetiredSessionError, SessionWriteGuarded
 from persistence.conversation.messages import ConversationRequest, NewMessage, ReplaceMode, TranscriptRead, TranscriptView
@@ -190,8 +189,6 @@ MAX_REQUEST_BYTES = 10_000_000  # 10 MB — accommodates long agent conversation
 CHAT_COMPLETIONS_SSE_KEEPALIVE_SECONDS = 10.0
 API_SERVER_HEARTBEAT_SECONDS = 30.0
 API_SERVER_LATENCY_SAMPLE_LIMIT = 512
-MAX_NORMALIZED_TEXT_LENGTH = 65_536  # 64 KB cap for normalized content parts
-MAX_CONTENT_LIST_SIZE = 1_000  # Max items when content is an array
 RESPONSES_AUTO_TRUNCATION_HISTORY_LIMIT = 100
 
 
@@ -310,7 +307,7 @@ def _is_compressed_summary_message(message: Any) -> bool:
 def _project_client_message(message: dict[str, Any]) -> dict[str, Any]:
     """Strip compaction scaffolding: standalone handoffs become hidden empty rows (stable
     ids), merged handoffs keep only the real prior-tail content; inherited tool calls dropped."""
-    from agent.compaction_display import (
+    from agent.compaction.compaction_display import (
         _COMPACTION_INTERNAL_FIELDS, project_compaction_message_for_display)
     if (message.get("display_kind") == "hidden"
             and (message.get("display_metadata") or {}).get("notification_category") == "diagnostic"):
@@ -351,25 +348,17 @@ def _auto_truncate_response_history(
     return [conversation_history[index] for index in sorted(kept_indices)]
 
 
-def _cap_text(text: str) -> str:
-    return text[:MAX_NORMALIZED_TEXT_LENGTH] if len(text) > MAX_NORMALIZED_TEXT_LENGTH else text
-
-
-def _cap_list(items: list) -> list:
-    return items[:MAX_CONTENT_LIST_SIZE] if len(items) > MAX_CONTENT_LIST_SIZE else items
-
-
 def _normalize_chat_content(content: Any, *, _max_depth: int = 10, _depth: int = 0) -> str:
     """Flatten OpenAI chat content (string or typed-part array) into one plain string; non-text
-    parts are skipped, recursion depth / list size / output length are bounded."""
+    parts are skipped and recursion depth is bounded. Text is never cut: ``MAX_REQUEST_BYTES`` already
+    bounded the request it came in."""
     if _depth > _max_depth or content is None:
         return ""
     if isinstance(content, str):
-        return _cap_text(content)
+        return content
     if isinstance(content, list):
         parts: list[str] = []
-        total_len = 0
-        for item in _cap_list(content):
+        for item in content:
             part = ""
             if isinstance(item, str):
                 part = item
@@ -382,14 +371,10 @@ def _normalize_chat_content(content: Any, *, _max_depth: int = 10, _depth: int =
             elif isinstance(item, list):
                 part = _normalize_chat_content(item, _max_depth=_max_depth, _depth=_depth + 1)
             if part:
-                part = _cap_text(part)
                 parts.append(part)
-                total_len += len(part)
-            if total_len >= MAX_NORMALIZED_TEXT_LENGTH:
-                break
-        return _cap_text("\n".join(parts))
+        return "\n".join(parts)
     try:
-        return _cap_text(str(content))
+        return str(content)
     except Exception:
         return ""
 
@@ -412,14 +397,14 @@ def _normalize_multimodal_content(content: Any, *, allow_audio: bool = False) ->
     if content is None:
         return ""
     if isinstance(content, str):
-        return _cap_text(content)
+        return content
     if not isinstance(content, list):
         return _normalize_chat_content(content)
     normalized_parts: list[dict[str, Any]] = []
-    for part in _cap_list(content):
+    for part in content:
         if isinstance(part, str):
             if part:
-                normalized_parts.append({"type": "text", "text": _cap_text(part)})
+                normalized_parts.append({"type": "text", "text": part})
             continue
         if not isinstance(part, dict):
             continue  # unknown scalars are ignored for forward compatibility (e.g. ``refusal``)
@@ -428,7 +413,7 @@ def _normalize_multimodal_content(content: Any, *, allow_audio: bool = False) ->
         if part_type in _TEXT_PART_TYPES:
             text = part.get("text")
             if text is not None and str(text):
-                normalized_parts.append({"type": "text", "text": _cap_text(str(text))})
+                normalized_parts.append({"type": "text", "text": str(text)})
         elif part_type in _IMAGE_PART_TYPES or (allow_audio and part_type == "input_audio"):
             from gateway.platforms.api_server_media_parts import normalize_audio_part, normalize_image_part
             normalized_parts.append((normalize_image_part if part_type in _IMAGE_PART_TYPES else normalize_audio_part)(part))
@@ -730,9 +715,7 @@ _api_agent_request_reservation: ContextVar[Optional[dict[str, bool]]] = ContextV
 
 
 def _admit_api_agent_request(handler):
-    """Reserve an authenticated API turn before its handler first awaits: drain check +
-    reservation in one non-awaiting block so a request admitted just before shutdown can't go
-    invisible while parsing its body. The mutable reservation releases the slot exactly once."""
+    """Reserve before the first await so shutdown sees requests still parsing their body."""
     @wraps(handler)
     async def _wrapped(self, request, *args, **kwargs):
         auth_err = (
@@ -744,6 +727,8 @@ def _admit_api_agent_request(handler):
         draining = self._draining_response()
         if draining is not None:
             return draining
+        from gateway.session_runtime_workers import cancel_turn_warmup
+        cancel_turn_warmup(getattr(self, "gateway_runner", None))
         reservation = {"active": True}
         token = _api_agent_request_reservation.set(reservation)
         self._pending_agent_requests += 1
@@ -1589,11 +1574,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
     def _bind_declared_conversation(
         self, session_id: Optional[str], gateway_session_key: Optional[str]) -> None:
-        """Record the declared conversation key on the session row (AIAgent writes it unkeyed);
-        ``include_compression_ancestors`` covers a mid-turn rotation. UPDATE: no-op w/o a row.
+        """Record the declared conversation key on the session row (AIAgent writes it unkeyed).
 
-        ``include_compression_ancestors`` carries the key up a mid-turn compression rotation so the pre- and
-        post-rotation rows of one conversation share it, while that same walk deliberately stops at
+        ``include_compression_ancestors`` carries the key up a compression lineage (an adopted continuation an
+        older build published) so every row of one conversation shares it, while that walk deliberately stops at
         ``/branch``, delegate and tool children (#79161). The statement is an UPDATE, so it is a harmless
         no-op on a turn that failed before the row was created.
         """
@@ -2305,7 +2289,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "responses_api": True, "responses_streaming": True, "run_submission": True,
             "runs_idempotency": _api_runs._idempotency_capabilities(self, store_type=RunIdempotencyStore),
             **_STATIC_FEATURE_FLAGS,
-            "run_unknown_resolution": getattr(runner, "session_authority", None) is not None,
+            **dict.fromkeys(("run_unknown_resolution", "run_cancel", "run_if_busy"), getattr(runner, "session_authority", None) is not None),
             "cors": bool(self._cors_origins)}
         return web.json_response({
             "object": "hermes.api_server.capabilities", "platform": "hermes-agent",
@@ -2604,10 +2588,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # Pinned last: set_pinned clears hidden, so a pin in the same request
         # wins over an explicit hidden (same order as the dashboard's _RENAME_FLAG_SETTERS).
         if "archived" in body:
-            change = await sessions.set_archived(session_id, body["archived"])
-            from session_retention import emit_session_deleted
-            await _api_drain.drain_gate(self).to_thread(emit_session_deleted, store.scope.profile_dir, change.archived_ids,
-                                        reason="archive", primary=session_id)
+            from gateway.platforms.api_server_store import set_session_archived
+            await set_session_archived(self, store, session_id, body["archived"])
         for flag, setter in (("hidden", sessions.set_hidden), ("pinned", sessions.set_pinned)):
             if flag in body:
                 await setter(session_id, body[flag])
@@ -3513,13 +3495,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         usage = {"input_tokens": getattr(agent, "session_prompt_tokens", 0) or 0,
                  "output_tokens": getattr(agent, "session_completion_tokens", 0) or 0,
                  "total_tokens": getattr(agent, "session_total_tokens", 0) or 0}
-        # Effective session id lets callers track compression-triggered rotations.
-        # (#16938)
+        # Effective session id lets callers follow an adopted compression continuation (#16938).
         _eff_sid = getattr(agent, "session_id", session_id)
         if isinstance(_eff_sid, str) and _eff_sid:
             result["session_id"] = _eff_sid
-        # _compressed tells _build_response_conversation_history to store the compacted
-        # transcript as-is (rotation changes session_id; in-place compaction sets a flag).
+        # _compressed: store the transcript as-is (an adopted continuation changes the id; in-place sets a flag).
         _session_rotated = isinstance(_eff_sid, str) and isinstance(session_id, str) and _eff_sid != session_id
         if getattr(agent, "_last_compaction_in_place", False) or _session_rotated:
             result["_compressed"] = True
@@ -3685,11 +3665,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                         _clear_turn_process_ownership(agent)
                         self._shutdown_interruptible_agents.pop(id(agent), None)
                         self._memory_sessions.checkin(agent)
-                        # Bind the declared key to the row the turn actually ended on
-                        # (agent.session_id carries a mid-turn rotation). Opt-in per route.
-                        # Record the declared conversation on the row the turn actually ended on —
-                        # ``agent.session_id`` already carries a mid-turn compression rotation (#16938), so
-                        # the next reply resolves the live transcript rather than its retired parent.
+                        # Record the declared conversation on the row the turn ended on (#16938).
                         # Opt-in: only the routes that resolve their session id from the declared key
                         # (/v1/responses, /v1/runs) record one, so no other caller's rows change shape.
                         if bind_declared_conversation:
@@ -3875,6 +3851,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
             # Plugin-registered native handlers, wired before AppRunner.setup() freezes the router.
             self._wire_plugin_handlers(self._app)
+            install_plugin_route_dispatcher(self._app, self)  # innermost, and there for plugins loaded later
             self._runner = web.AppRunner(self._app)
             await self._runner.setup()
 # Bind directly instead of probing 127.0.0.1 first — the old single-family pre-probe raced the

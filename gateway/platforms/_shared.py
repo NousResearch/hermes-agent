@@ -233,6 +233,27 @@ def bridge_env_skipped() -> bool:
     return profile_scoped() or _foreign_home_load()
 
 
+# Set while one plugin's platforms are re-read (``bridge_env_only``): the names that load may write or retract.
+_BRIDGE_ONLY: contextvars.ContextVar[Optional[Callable[[str], bool]]] = contextvars.ContextVar(
+    "_BRIDGE_ONLY", default=None)
+
+
+@contextlib.contextmanager
+def bridge_env_only(owns: Callable[[str], bool]):
+    """Loads inside bridge YAML settings into ``os.environ`` only for names *owns* accepts."""
+    token = _BRIDGE_ONLY.set(owns)
+    try:
+        yield
+    finally:
+        _BRIDGE_ONLY.reset(token)
+
+
+def bridges_env(name: str) -> bool:
+    """Whether this load may write or retract *name* (see :func:`bridge_env_only`)."""
+    owns = _BRIDGE_ONLY.get()
+    return owns is None or owns(name)
+
+
 def _supplied_by_operator(name: str) -> bool:
     """True when ``name`` came from the launch profile's ``.env`` or an external secret source (vault,
     1Password...): a deliberate value that wins (#109032).
@@ -271,7 +292,7 @@ class _YamlEnvLoad:
             return
         for name, digest in self.before.items():
             marker = bridged_env_marker(name)
-            if (name not in self.seen and os.getenv(marker) == digest
+            if (name not in self.seen and bridges_env(name) and os.getenv(marker) == digest
                     and _is_bridge_leftover(name, digest) and not _supplied_by_operator(name)):
                 self.prior.setdefault(name, (os.getenv(name), digest))
                 os.environ.pop(name, None)
@@ -388,7 +409,7 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
 
     def set_env(name: str, value: Any) -> None:
         check_bridged_env(name, value)
-        if value is None or skip:
+        if value is None or skip or not bridges_env(name):
             return
         with _YAML_ENV_LOCK:
             load = getattr(_YAML_ENV_LOAD, "current", None)

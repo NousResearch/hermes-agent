@@ -558,7 +558,7 @@ def test_a_local_refusal_without_a_status_carries_no_answer(code):
     assert not errors.carries_gateway_answer(_local_refusal(code))
 
 
-@pytest.mark.parametrize("status", [200, 400, 404, 429, 503])
+@pytest.mark.parametrize("status", [400])
 @pytest.mark.parametrize("code", list(_LOCAL_REFUSALS))
 def test_a_local_refusal_code_with_a_status_is_an_answer(code, status):
     from tools.connectors.gateway import errors

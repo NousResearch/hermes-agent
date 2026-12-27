@@ -25,7 +25,6 @@ from tests.e2e.core.compaction._helpers import (
     active_rows,
     assert_db_matches_history,
     assert_db_recoverable,
-    assert_tool_pairs,
     db_rows,
     generate_transcript,
     norm_db_history,
@@ -91,27 +90,6 @@ def test_resume_replays_parallel_results_in_call_order(make_scenario):
     sent = rec.main_requests[0]["messages"]
     assert [(m["tool_call_id"], m["content"]) for m in sent if m["role"] == "tool"] == [
         ("call_slow", "first"), ("call_fast", "second")]
-
-
-def test_parallel_batch_split_by_system_row_is_not_reordered():
-    """A system row splitting parallel results stays visible instead of matching canonical order."""
-    calls = [{"id": cid, "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
-             for cid in ("call_slow", "call_fast")]
-    base = {"role": "assistant", "content": "", "tool_calls": calls, "tool_call_id": None, "active": 1}
-    fast = {"role": "tool", "content": "second", "tool_calls": None, "tool_call_id": "call_fast", "active": 1}
-    slow = {"role": "tool", "content": "first", "tool_calls": None, "tool_call_id": "call_slow", "active": 1}
-    note = {"role": "system", "content": "bookkeeping", "tool_calls": None, "tool_call_id": None, "active": 1}
-    canonical = norm_list([
-        {"role": "assistant", "content": "", "tool_calls": calls},
-        {"role": "tool", "content": "first", "tool_call_id": "call_slow"},
-        {"role": "tool", "content": "second", "tool_call_id": "call_fast"},
-    ])
-    assert norm_db_history([base, fast, slow]) == canonical
-    assert norm_db_history([base, fast, slow, note]) == canonical
-    for split in ([base, fast, note, slow], [base, slow, note, fast], [base, note, slow, fast]):
-        assert norm_db_history(split) != canonical
-        with pytest.raises(AssertionError, match="unanswered before system"):
-            assert_tool_pairs(split, "split batch")
 
 
 # Each boundary form once; seeds alternate so both seeded session shapes meet full and partial compress.

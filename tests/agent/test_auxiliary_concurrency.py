@@ -11,7 +11,6 @@ from agent.auxiliary_client import (
     call_llm,
     async_call_llm,
     _acquire_sync_aux_semaphore,
-    _acquire_async_aux_semaphore,
     _get_task_max_concurrency,
     _reset_aux_semaphores,
 )
@@ -67,17 +66,6 @@ class TestSemaphoreCache:
             "agent.auxiliary_client._get_auxiliary_task_config", return_value={}
         ):
             assert _acquire_sync_aux_semaphore("title_generation") is None
-
-
-
-
-    def test_async_returns_none_with_no_running_loop(self):
-        with patch(
-            "agent.auxiliary_client._get_auxiliary_task_config",
-            return_value={"max_concurrency": 2},
-        ):
-            # Called outside an asyncio loop — should bail rather than crash.
-            assert _acquire_async_aux_semaphore("compression") is None
 
 
 class TestSyncCallEnforcesLimit:

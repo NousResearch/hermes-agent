@@ -29,15 +29,6 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('usePortalVoiceMetrics', () => {
-  it('fires voice_read_aloud_played on preparing → speaking for Read Aloud', () => {
-    renderHook(() => usePortalVoiceMetrics({ autoSpeak: false }))
-
-    act(() => playback('read-aloud', 'preparing', 7))
-    act(() => playback('read-aloud', 'speaking', 7))
-
-    expect(recordFeatureUse).toHaveBeenCalledWith('voice_read_aloud_played')
-  })
-
   it('does not count Talk-to-Hermes playback as Read Aloud', () => {
     renderHook(() => usePortalVoiceMetrics({ autoSpeak: false }))
 

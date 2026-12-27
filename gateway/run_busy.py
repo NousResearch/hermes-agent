@@ -20,7 +20,7 @@ from agent.i18n import t
 from agent.session_activity import format_iteration_progress
 from approval.slash_confirm import approval_input_words  # catalog plugins import it from here (scripts/ci/catalog_core_imports)
 from gateway.config import Platform
-from gateway.run_compression_hold import compression_active_for_decision
+from gateway.run_compression_hold import CompressionLockRead, compression_active_for_decision
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
@@ -680,24 +680,34 @@ class GatewayBusySessionMixin:
 
     async def _session_has_compression_in_flight(self, session_key: str) -> bool:
         """True when a compression lock is held for this session's id (callers demote interrupt →
-        queue, else a follow-up against the pre-rotation parent orphans compression siblings).
+        queue, else a follow-up against the pre-rotation parent orphans compression siblings)."""
+        return (await self._read_stored_compression_lock(session_key)).active
+
+    async def _read_compression_lock(self, session_key: str) -> CompressionLockRead:
+        """This session's compression lock: held or not, and by which attempt when readable.
         Both blocking reads run on the bounded compression-probe pool so a large state.db never
         freezes the loop, and a read abandoned by a decision timeout never holds a turn-setup worker.
         Shutdown fencing propagates; only a failed read is treated as an active lock.
 
-        Context compression is interrupt-protected (#23975) but gateway ``interrupt`` busy-input mode can
-        still start a follow-up turn against the pre-rotation parent while compression is mid-flight,
-        producing orphaned compression siblings (#56391).
-        """
+        The boolean wrapper calls storage directly so overrides can delegate to super().
+        A replaced ``_session_has_compression_in_flight`` (override, test double) owns the held/clear
+        verdict; it names no holder, so a hold behind it waits the full per-turn budget."""
+        probe = self._session_has_compression_in_flight
+        if getattr(probe, "__func__", None) is not GatewayBusySessionMixin._session_has_compression_in_flight:
+            return CompressionLockRead(bool(await probe(session_key)))
+        return await self._read_stored_compression_lock(session_key)
+
+    async def _read_stored_compression_lock(self, session_key: str) -> CompressionLockRead:
+        clear = CompressionLockRead(False)
         session_store = getattr(self, "session_store", None)
         if not session_key or session_store is None:
-            return False
-        def _assume_active(what: str, ident, exc: Exception) -> bool:
+            return clear
+        def _assume_active(what: str, ident, exc: Exception) -> CompressionLockRead:
             logger.warning(
                 "Compression in-flight check failed while reading %s %s; treating compression as "
                 "active to avoid interrupting a possible parent-session rotation", what, ident, exc_info=exc,
             )
-            return True
+            return CompressionLockRead(True)
 
         try:
             session_id = await run_compression_probe_io(
@@ -706,12 +716,12 @@ class GatewayBusySessionMixin:
         except ExecutorShutdownError:
             raise
         except (AttributeError, TypeError):
-            return False
+            return clear
         except Exception as exc:  # health: allow BLE001 -- fail-safe boundary: any read error means assume compression active; _assume_active logs the traceback
             return _assume_active("session", session_key, exc)
         store = getattr(self, "persistence", None)
         if not session_id or store is None:
-            return False
+            return clear
         try:
             holder = await run_compression_probe_io(
                 self, store.coordination.get_compression_lock_holder, session_id=str(session_id)
@@ -719,11 +729,13 @@ class GatewayBusySessionMixin:
             # Production returns Optional[str]. Reject non-strings so a MagicMock auto-attr (or any
             # unexpected truthy) cannot look like a held lock and skip hygiene.
             # See #96953.
-            return isinstance(holder, str) and bool(holder)
+            if not (isinstance(holder, str) and holder):
+                return clear
+            return CompressionLockRead(True, holder)
         except ExecutorShutdownError:
             raise
         except (AttributeError, TypeError):
-            return False
+            return clear
         except Exception as exc:  # health: allow BLE001 -- fail-safe boundary: any read error means assume compression active; _assume_active logs the traceback
             return _assume_active("lock holder for session", session_id, exc)
 
@@ -922,7 +934,7 @@ class GatewayBusySessionMixin:
         # not queue behind a turn that can't start until it resolves (auto-deny deadlock). Gated on
         # has_blocking_approval so a conversational "yes" never fires a command.
         try:
-            from approval.gate import has_blocking_approval
+            from approval.schedule_card import has_required_approval
             # --- Approval response routing (#46866) --- When the agent is blocked waiting for a
             # dangerous-command approval, plain-text responses like "yes" or "approve" must be routed to the
             # approval handler instead of being steered/queued/interrupted. Slash forms (/approve, /deny)
@@ -935,7 +947,8 @@ class GatewayBusySessionMixin:
             # they resolve the waiting thread, resume typing, AND return a localized confirmation string.
             # The busy-handler path does not auto-send that return, so we deliver it ourselves (mirroring
             # the draining-case send above).
-            if event.allow_gateway_control and has_blocking_approval(session_key):
+            # A job suggestion blocks nothing, so a bare "yes" never answers it: /approve jobs or its card does.
+            if event.allow_gateway_control and has_required_approval(session_key):
                 _raw_text = (event.text or "").strip().lower()
                 _match = self._plaintext_approval_words().get(_raw_text)
                 if _match is not None:

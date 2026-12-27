@@ -1363,7 +1363,8 @@ def _configure_hypothesis(config) -> None:
         "hermes",
         database=None,
         deadline=None,
-        derandomize=True,
+        # Hypothesis checks derandomize before a forced seed, so with a seed it must be off to redraw.
+        derandomize=config.getoption("hypothesis_seed", None) is None,
         print_blob=True,
     )
     settings.load_profile("hermes")

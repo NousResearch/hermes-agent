@@ -23,7 +23,7 @@ import { AnsiText } from '@/components/assistant-ui/ansi-text'
 import { MarkdownImage } from '@/components/assistant-ui/markdown-text'
 import { SET_THEME_TOOL, setThemeCall } from '@/components/assistant-ui/theme-picker/args'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { useWorkFolded } from '@/components/assistant-ui/thread/turn-work-fold'
+import { partFolded, TurnWorkFoldContext, workLineAt } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { CompactMarkdown } from '@/components/chat/compact-markdown'
@@ -224,7 +224,7 @@ export function technicalTrace(args: unknown, result: unknown, maxChars?: number
   return clampForDisplay(parts.join('\n\n'), maxChars)
 }
 
-function statusGlyph(status: ToolStatus, copy: ToolStatusCopy): ReactNode {
+function statusGlyph(status: ToolStatus, copy: ToolStatusCopy, label?: string): ReactNode {
   if (status === 'running') {
     return (
       <GlyphSpinner
@@ -236,12 +236,12 @@ function statusGlyph(status: ToolStatus, copy: ToolStatusCopy): ReactNode {
   }
 
   if (status === 'error') {
-    return <AlertCircle aria-label={copy.statusError} className="size-3.5 shrink-0 text-destructive" />
+    return <AlertCircle aria-label={label ?? copy.statusError} className="size-3.5 shrink-0 text-destructive" />
   }
 
   if (status === 'warning') {
     return (
-      <AlertCircle aria-label={copy.statusRecovered} className="size-3.5 shrink-0 text-ds-warning" />
+      <AlertCircle aria-label={label ?? copy.statusRecovered} className="size-3.5 shrink-0 text-ds-warning" />
     )
   }
 
@@ -260,18 +260,21 @@ function ToolGlyph({
   copy,
   filePath,
   icon,
+  label,
   legendary,
   status
 }: {
   copy: ToolStatusCopy
   filePath?: string
   icon?: string
+  /** Names the status for assistive tech when the row has a more exact word than the status's own. */
+  label?: string
   /** Landed memory write — keep the brain glyph, tint it gold→purple. */
   legendary?: boolean
   status?: ToolStatus
 }) {
   const node = status ? (
-    statusGlyph(status, copy)
+    statusGlyph(status, copy, label)
   ) : filePath ? (
     <FileTypeIcon className="text-(--ui-text-tertiary)" path={filePath} size="0.875rem" />
   ) : icon ? (
@@ -369,6 +372,19 @@ function ToolTitle({
           title
         )}
       </FadeText>
+    </span>
+  )
+}
+
+/** Where a failed app call stopped ("Not sent", "Outcome unknown"), beside the row's title once it settles. */
+function ToolOutcomeLabel({ isPending, label }: { isPending: boolean; label?: string }) {
+  if (isPending || !label) {
+    return null
+  }
+
+  return (
+    <span className={SCAFFOLD_META_CLASS} data-slot="tool-outcome">
+      {label}
     </span>
   )
 }
@@ -772,6 +788,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               copy={copy}
               filePath={isFileEdit ? view.subtitle : undefined}
               icon={view.icon}
+              label={view.outcomeLabel}
               legendary={memoryLegendary}
               status={leadingStatus(isPending, view.status)}
             />
@@ -782,6 +799,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               title={view.title}
               titleAction={view.titleAction}
             />
+            <ToolOutcomeLabel isPending={isPending} label={view.outcomeLabel} />
             {!isPending && view.countLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">{view.countLabel}</span>}
             {/* Diff line counts keep the diff palette; they are not success / danger statuses. */}
             {showDiffStats && diffStats && (
@@ -1511,13 +1529,7 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   }, [recordView, partKeys])
   const rows = Children.toArray(children)
   const messageId = useAuiState(state => state.message.id)
-  const folded = useWorkFolded(messageId, startIndex)
-
-  // A finished turn's work is one line above the answer; only what the user
-  // asked for or decided on (an image, a consent card) stays out of it.
-  if (folded) {
-    return rows.filter((_, index) => partKeys[index]?.keep)
-  }
+  const fold = useContext(TurnWorkFoldContext)
 
   // The run scaffold ("Explored N files") is part of the tool feed and follows
   // display.tool_progress. Children still mount so clarify, diffs, and failed
@@ -1528,15 +1540,28 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
 
   return (
     <ToolEmbedContext.Provider value={false}>
-      {items.map(item =>
-        item.kind === 'card' ? (
-          <Fragment key={`card:${item.index}`}>{rows[item.index]}</Fragment>
-        ) : (
-          <ToolRun endIndex={startIndex + item.end} key={`run:${item.start}`} startIndex={startIndex + item.start}>
-            {rows.slice(item.start, item.end + 1)}
-          </ToolRun>
+      {items.map(item => {
+        const [start, end] = item.kind === 'card' ? [item.index, item.index] : [item.start, item.end]
+
+        // A finished run of work is one line where it began; only what the user
+        // asked for or decided on (an image, a consent card) stays out of it.
+        const drawn = rows
+          .slice(start, end + 1)
+          .filter((_, index) => partKeys[start + index]?.keep || !partFolded(fold, messageId, startIndex + start + index))
+
+        return (
+          <Fragment key={`${item.kind}:${start}`}>
+            {workLineAt(fold, messageId, startIndex + start, startIndex + end)}
+            {item.kind === 'card' || !drawn.length ? (
+              drawn
+            ) : (
+              <ToolRun endIndex={startIndex + end} startIndex={startIndex + start}>
+                {drawn}
+              </ToolRun>
+            )}
+          </Fragment>
         )
-      )}
+      })}
     </ToolEmbedContext.Provider>
   )
 }

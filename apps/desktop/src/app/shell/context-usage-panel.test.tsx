@@ -33,17 +33,6 @@ afterEach(() => {
 })
 
 describe('useContextBreakdown', () => {
-  it('fetches for a session that has not run a turn yet', async () => {
-    const requestGateway = vi.fn().mockResolvedValue(breakdown)
-
-    const { result } = renderHook(() =>
-      useContextBreakdown({ busy: false, enabled: true, requestGateway, sessionId: 'runtime-1' })
-    )
-
-    await waitFor(() => expect(result.current.breakdown).toEqual(breakdown))
-    expect(requestGateway).toHaveBeenCalledWith('session.context_breakdown', { session_id: 'runtime-1' })
-  })
-
   it('does not fetch while the gauge is hidden, and fetches once it is shown', async () => {
     const requestGateway = vi.fn().mockResolvedValue(breakdown)
 

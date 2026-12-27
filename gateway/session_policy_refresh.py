@@ -15,6 +15,8 @@ import logging
 from dataclasses import asdict, replace
 from functools import partial
 
+from persistence.core.answering import awaited_task, to_thread
+
 logger = logging.getLogger(__name__)
 
 
@@ -215,7 +217,8 @@ async def commit_refresh(authority, ref, *, mcp_only=False, adopt_only=False):
     from gateway.session_runtime_workers import track_mutation
     await refresh_settled(authority, ref.session_id)
     refreshes = _in_flight(authority)
-    task = refreshes[ref.session_id] = track_mutation(authority, _commit_refresh(authority, ref, mcp_only, adopt_only))
+    task = refreshes[ref.session_id] = track_mutation(
+        authority, awaited_task(_commit_refresh(authority, ref, mcp_only, adopt_only)))
     task.add_done_callback(lambda done: refreshes.pop(ref.session_id, None) if refreshes.get(ref.session_id)
                            is done else None)
     return await asyncio.shield(task)
@@ -224,7 +227,7 @@ async def commit_refresh(authority, ref, *, mcp_only=False, adopt_only=False):
 async def _commit_refresh(authority, ref, mcp_only, adopt_only=False):
     from gateway.session_persistence import authority_persistence
     from gateway.session_runtime_workers import tracked_write
-    prepared = await asyncio.to_thread(_prepare, authority, ref.session_id, mcp_only, adopt_only)
+    prepared = await to_thread(_prepare, authority, ref.session_id, mcp_only, adopt_only)
     # An MCP-only refresh never runs follow_bot_chat: it neither settles nor commits an adoption, so it
     # leaves a pending one for the next open.
     pending = _pending_adoptions(authority) if not mcp_only else set()

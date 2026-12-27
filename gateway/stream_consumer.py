@@ -251,6 +251,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._delivery_ambiguous = False
         # A send of this answer was counted as shown although it timed out (it may be lost).
         self._delivery_uncertain = False
+        # A final send of it was refused for good, part of it maybe visible: nothing is owed later.
+        self._delivery_refused = False
 
     def _stream_is_message(self) -> bool:
         """Whether THIS chat's transport treats the stream as the message: per-chat probe
@@ -297,7 +299,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
     final_response_sent = property(lambda self: self._final_response_sent)
     message_id = property(lambda self: self._message_id)
     final_content_delivered = property(lambda self: self._final_content_delivered)
-    delivery_uncertain = property(lambda self: self._delivery_uncertain)
+    delivery_uncertain = property(lambda self: self._delivery_uncertain and not self._delivery_refused)
 
     async def _notify_before_finalize(self) -> None:
         """Run the pre-finalize hook exactly once, swallowing hook errors."""
@@ -483,7 +485,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # Text before a boundary is interim, never the final answer: an unsure send of it must
         # not get the clean final redelivered as "may be a duplicate". Cleared even when the
         # no-edit sentinel keeps the rest of the segment state.
-        self._delivery_uncertain = False
+        self._delivery_uncertain = self._delivery_refused = False
         if preserve_no_edit and self._message_id == "__no_edit__":
             return
         # Retain the segment's visible text so has_delivered_text still matches.
@@ -933,6 +935,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if tick.got_done:
             tail_delivered = (not self._accumulated
                               or await self._send_or_edit(self._accumulated, finalize=True))
+            if not tail_delivered and self._fallback_final_send:
+                await self._send_fallback_final(self._accumulated)  # only the tail's start landed
+                return True
             # ``_already_sent`` may be True from prior state — only heads + tail count.
             self._final_response_sent = heads_delivered and tail_delivered
             if self._final_response_sent:
@@ -1082,7 +1087,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             # Retry after the finalize tick failed.  finalize=True keeps stream-is-the-
             # message adapters out of the draft-frame branch, whose dedupe against the
             # last UNSEALED frame would report success with no transport call.
-            await self._finalize_edit(self._accumulated)
+            if not await self._finalize_edit(self._accumulated) and self._fallback_final_send:
+                await self._send_fallback_final(self._accumulated)
 
     async def _finalize_edit(self, text: str, *, record: bool = True) -> bool:
         """finalize=True send_or_edit; on success mark the turn delivered (+ record payload)."""

@@ -265,6 +265,18 @@ def _attr_or_model_extra(obj: Any, name: str) -> Any:
     return value
 
 
+def refusal_replaces_content(content: Any, refusal: Any, has_tool_calls: bool) -> bool:
+    """A nonblank structured refusal is the reply when no nonblank string content and no kept tool call
+    came with it (list content counts as none); ``normalize_response`` and the 5xx replay share this."""
+    return (isinstance(refusal, str) and bool(refusal.strip()) and not has_tool_calls
+            and not (isinstance(content, str) and content.strip()))
+
+
+def is_metered_empty_completion(response: Any) -> bool:
+    """A completed Chat reply with no choices, not a nonempty router timeout shim."""
+    return _attr_or_model_extra(response, "choices") == [] and bool(_attr_or_model_extra(response, "usage"))
+
+
 def _dump_extra_content(extra: Any) -> Any:
     """Plain-dict form of a pydantic ``extra_content``; older pydantic lacks ``warnings=``, so retry without it."""
     if hasattr(extra, "model_dump"):
@@ -707,8 +719,7 @@ class ChatCompletionsTransport(ProviderTransport):
             provider_data["reasoning_details"] = msg.reasoning_details
         # Message-level carriers (Gemini text-turn signature, profile-declared reasoning keys):
         # agent/reasoning_carriers.py.
-        from agent.reasoning_carriers import declared_carrier_keys
-
+        from agent.reasoning_carriers import declared_carrier_keys, is_google_thought_delta
         opaque_keys, text_keys = declared_carrier_keys()
         for key in dict.fromkeys(("extra_content", *opaque_keys, *text_keys)):
             if (value := _attr_or_model_extra(msg, key)) is not None:
@@ -721,7 +732,7 @@ class ChatCompletionsTransport(ProviderTransport):
         if isinstance(refusal, str) and refusal.strip():
             provider_data["refusal"] = refusal
             # Terminal ``content_filter`` only when the refusal is the sole payload.
-            if not (isinstance(content, str) and content.strip()) and not tool_calls:
+            if refusal_replaces_content(content, refusal, bool(tool_calls)):
                 content = refusal
                 if finish_reason in (None, "stop"):
                     finish_reason = "content_filter"
@@ -732,6 +743,7 @@ class ChatCompletionsTransport(ProviderTransport):
             reasoning=getattr(msg, "reasoning", None) or next(
                 (provider_data[k] for k in text_keys if provider_data.get(k)), None), usage=usage,
             provider_data=provider_data or None,
+            reasoning_promotion_veto=is_google_thought_delta(msg),
         )
 
     def _normalize_tool_call(self, tc: Any) -> ToolCall | None:

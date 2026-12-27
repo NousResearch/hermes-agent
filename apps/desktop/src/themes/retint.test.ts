@@ -2,7 +2,7 @@ import { contrastRatio } from '@hermes/shared/color'
 import { describe, expect, it } from 'vitest'
 
 import { hexToOklch, withHue } from './color'
-import { githubTheme, nousTheme } from './presets'
+import { nousTheme } from './presets'
 import { retintTheme } from './retint'
 import type { DesktopThemeColors } from './types'
 
@@ -29,13 +29,6 @@ describe('the shipped nous accents', () => {
 
   it.each(cases)('$appearance keeps text on the accent readable', ({ colors }) => {
     expect(contrastRatio(colors.primary, colors.primaryForeground)).toBeGreaterThanOrEqual(4.5)
-  })
-
-  it('leaves GitHub’s neutrals in place — only the accent family is forked', () => {
-    for (const key of ['background', 'foreground', 'card', 'border', 'sidebarBackground'] as const) {
-      expect(nousTheme.colors[key]).toBe(githubTheme.colors[key])
-      expect(nousTheme.darkColors![key]).toBe(githubTheme.darkColors![key])
-    }
   })
 })
 

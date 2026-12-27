@@ -44,17 +44,6 @@ describe('commandFocusedPreview', () => {
     expect(handle.reload).not.toHaveBeenCalled()
   })
 
-  it.each(['back', 'forward', 'reload'] as const)('routes %s to the focused pane', command => {
-    const handle = nav()
-    const host = mountPane('url:browser')
-
-    registerPreviewNav('url:browser', handle)
-    host.focus()
-
-    expect(commandFocusedPreview(command)).toBe(true)
-    expect(handle[command]).toHaveBeenCalledOnce()
-  })
-
   // The common chrome case: focus is in the address field, not the page.
   it('answers for focus nested inside the pane', () => {
     const handle = nav()

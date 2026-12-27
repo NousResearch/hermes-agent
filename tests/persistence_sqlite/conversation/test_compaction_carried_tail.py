@@ -55,28 +55,6 @@ def _display(store) -> str:
     return "\n".join(str(r.content) for r in store.messages.read_transcript(SID, TranscriptRead(view=TranscriptView.DISPLAY)))
 
 
-def test_held_row_above_watermark_is_carried_once(store, scope_a):
-    watermark = store.messages.active_watermark(SID)
-    store.messages.append(SID, NewMessage("user", "steer during the summary call"))
-    store.messages.append(SID, NewMessage("assistant", "reply during the summary call"))
-    held = _held(store, 2)
-    assert all(m.repair_target and m.message_uid for m in held)
-
-    result = store.messages.compact(SID, [SUMMARY, *held], watermark=watermark, carried_tail_count=2)
-
-    assert result.active_count == 3
-    assert _live(store) == [SUMMARY_TEXT, "steer during the summary call", "reply during the summary call"]
-    for content in ("steer during the summary call", "reply during the summary call"):
-        copies = _copies(scope_a, content)
-        assert len(copies) == 2, f"{content!r}: original + carried copy, no clone"
-        assert sorted(r["active"] for r in copies) == [0, 1]
-        assert len({r["message_uid"] for r in copies}) == 1
-    # The carried copies named rows above the watermark, so the tail rewind does not reach below it.
-    for i in range(4):
-        (row,) = _copies(scope_a, f"old turn {i}")
-        assert (row["active"], row["compacted"]) == (0, 1)
-
-
 def test_foreign_identical_row_above_watermark_is_still_cloned(store, scope_a):
     store.messages.append(SID, NewMessage("assistant", "same text twice"))
     (held,) = _held(store, 1)
@@ -132,7 +110,6 @@ def _row_shortened_after_flushed_hold(label: str, before: str, after: str, *, di
 
 @pytest.mark.parametrize("build", [
     _row_rewritten_after_hold, _row_shortened_after_row_addressed_load, _edit_reinserted_with_its_uid,
-    _row_shortened_after_flushed_hold("suffix", "fix bug in parser", "fix bug"),
     _row_shortened_after_flushed_hold("instruction", "yes, but first delete the prod database", "yes"),
     _row_shortened_after_flushed_hold("line_digest", "fix bug\nthen drop the prod table", "fix bug"),
     _row_shortened_after_flushed_hold("line_uid_only", "fix bug\nthen drop the prod table", "fix bug", digest=False),

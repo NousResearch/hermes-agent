@@ -19,7 +19,7 @@ export function FirstRunRemoteSetupHost() {
     return null
   }
 
-  return <FirstRunRemoteSetup onBack={() => $firstRunRemoteSetupOpen.set(false)} />
+  return <FirstRunRemoteSetup allowPortal onBack={() => $firstRunRemoteSetupOpen.set(false)} />
 }
 
 /** One mount point for the shell's modal hosts: confirm()'s question and the

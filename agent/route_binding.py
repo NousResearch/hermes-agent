@@ -125,7 +125,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     # Only once the fallback client is installed: ``try_recover_primary_transport`` skips an
     # "active" fallback, so a failed install must leave the primary's deferred rebuild owed.
     agent._fallback_activated = True
-    from agent.turn_usage import retire_moa_facade
+    from agent.moa_accounting import retire_moa_facade
     retire_moa_facade(agent, old_client, getattr(agent, "client", None), model=old_model)
 
     from agent.agent_runtime_helpers import sync_credential_pool_entry_id
@@ -207,7 +207,7 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
     )
     # Same rule as fallback activation: refresh an existing verdict only; never-probed sessions stay lazy.
     if getattr(agent, "_compression_feasibility_checked", False) is True:
-        from agent.conversation_compression_feasibility import revalidate_compression_feasibility
+        from agent.compaction.conversation_compression_feasibility import revalidate_compression_feasibility
         revalidate_compression_feasibility(agent)
     # Older snapshots have no reasoning_config; keep the current value.
     saved_reasoning = rt.get("reasoning_config")

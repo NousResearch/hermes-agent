@@ -22,7 +22,7 @@ import {
 import { $profiles, defaultAgentDisplayName } from '@/store/profile'
 import { secondaryWindowOwnerRoute } from '@/store/windows'
 
-import { gatewayLabel } from './gateway-group-model'
+import { gatewayLabel, localMachineTitle } from './gateway-group-model'
 
 export interface SimplifiedAgent {
   id: string
@@ -137,7 +137,7 @@ function useMachineLabel(owner: string | null) {
   const { t } = useI18n()
   const roster = useStore($fleetRoster)
   const registry = useStore($connectionsRegistry)
-  const localTitle = t.settings.gateway.webappHostTitle
+  const localTitle = localMachineTitle(t)
 
   // A stable identity so the agent roster's memo key below only changes when a label could.
   return useCallback(

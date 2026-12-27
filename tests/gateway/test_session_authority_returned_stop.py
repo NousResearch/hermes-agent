@@ -25,8 +25,11 @@ async def test_stop_while_the_finished_turn_settles_spares_the_next_turns_agent(
         await asyncio.wait_for(settle.wait(), 5)
         return await settle_with_retry(*args)
     monkeypatch.setattr(session_settlement_recovery, 'settle_with_retry', lagging_settlement)
-    monkeypatch.setattr(session_finite, 'execute_finite_admission',
-                        lambda authority, ref, row: asyncio.sleep(0, result='done'))
+    async def finished(authority, ref, row):
+        # As every real execution path does once its worker returned: the result waits for settlement.
+        authority.pending_results[row['admission_id']] = {'result': {'final_response': 'done'}, 'usage': {}}
+        return 'done'
+    monkeypatch.setattr(session_finite, 'execute_finite_admission', finished)
 
     with db:
         await _submit(authority, 'finished')

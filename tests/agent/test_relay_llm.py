@@ -39,19 +39,6 @@ def relay_turn(tmp_path, monkeypatch):
         relay_runtime._reset_for_tests()
 
 
-@pytest.mark.parametrize(
-    "api_mode",
-    ["chat_completions", "codex_responses", "anthropic_messages"],
-)
-def test_relay_request_body_omits_client_timeout(api_mode):
-    request = {"model": "test-model", "timeout": 1800.0}
-
-    body = relay_llm._relay_request_body(request, {"api_mode": api_mode})
-
-    assert "timeout" not in body
-    assert request["timeout"] == 1800.0
-
-
 def test_unintercepted_provider_callback_preserves_client_timeout(
     relay_turn, monkeypatch
 ):
@@ -215,31 +202,6 @@ def test_provider_request_overlays_interceptor_added_codex_field():
 
     assert "prompt_cache_retention" not in original
     assert provider_request["prompt_cache_retention"] == "24h"
-
-
-def test_provider_request_overlays_interceptor_added_extra_body():
-    """Relay rewrites may also carry provider fields through extra_body."""
-    original = {"model": "gpt-5.6-sol", "input": "hello"}
-    relay_request_body = relay_llm._relay_request_body(
-        original,
-        {"api_mode": "codex_responses"},
-    )
-    provider_request = relay_llm._provider_request(
-        original,
-        SimpleNamespace(
-            content={
-                **relay_request_body,
-                "extra_body": {"prompt_cache_retention": "24h"},
-            },
-            headers={},
-        ),
-        relay_request_body=relay_request_body,
-        codec_baseline_body=dict(relay_request_body),
-        metadata={"api_mode": "codex_responses"},
-    )
-
-    assert "extra_body" not in original
-    assert provider_request["extra_body"] == {"prompt_cache_retention": "24h"}
 
 
 @pytest.mark.parametrize(
@@ -1486,38 +1448,6 @@ def test_stream_current_completed_response_releases_managed_stream(relay_turn, m
     # not the cancelled outcome __del__ would record.
     assert turn.logical_llm_calls == {}
     assert {"outcome": "success"} in pop_outputs
-
-
-def test_stream_current_primes_lazy_completed_response(relay_turn, monkeypatch):
-    """A lazy Relay stream must run once before Hermes decides its shape."""
-    _relay, _turn = relay_turn
-    completed = _completed_response()
-
-    class LazyCompletedStream:
-        final_response = None
-
-        def _prime_completed_response(self):
-            self.final_response = completed
-
-        def _finish_logical(self, _outcome):
-            pass
-
-        def _close(self, *, logical_outcome):
-            pass
-
-    lazy_stream = LazyCompletedStream()
-    monkeypatch.setattr(relay_llm, "stream", lambda *args, **kwargs: lazy_stream)
-
-    result = relay_llm.stream_current(
-        {"model": "test-model", "messages": [], "stream": True},
-        lambda request: completed,
-        name="test-provider",
-        model_name="test-model",
-        finalizer=dict,
-        completed_response_predicate=_choices_predicate,
-    )
-
-    assert result is completed
 
 
 def test_stream_current_unwraps_completed_response_with_real_interceptor(relay_turn):

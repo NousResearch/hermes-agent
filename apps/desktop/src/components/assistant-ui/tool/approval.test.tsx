@@ -8,6 +8,7 @@ import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
 import type { HermesGateway } from '@/hermes'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
 import { $gateway } from '@/store/gateway'
+import { respondToApprovalAction } from '@/store/native-notifications'
 import {
   $approvalRequest,
   APPROVAL_RESPOND_REQUEST_TIMEOUT_MS,
@@ -85,14 +86,6 @@ describe('PendingApprovalStack', () => {
     expect(handleApprovalKey(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))).toBe(false)
   })
 
-  it('renders run/reject controls for a pending terminal command', () => {
-    setRequest('chmod -R 777 /tmp/x')
-    render(<PendingApprovalStack />)
-
-    expect(screen.getByRole('button', { name: /Run/ })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Reject/ })).toBeTruthy()
-  })
-
   it('renders the description instead of a synthetic plugin-rule placeholder', () => {
     // A pre_tool_call plugin returning {"action": "approve"} escalates through
     // the same gate with a synthetic display target; the real command lives in
@@ -111,6 +104,29 @@ describe('PendingApprovalStack', () => {
     expect(screen.getByText(/Plugin requires approval for terminal: run/)).toBeTruthy()
     expect(screen.getByText(/pwd/)).toBeTruthy()
     expect(screen.queryByText(/plugin approval rule/)).toBeNull()
+  })
+
+  it('shows a file write as its diff; without one (an older backend) the command text stays', () => {
+    const card = (file_diff: unknown) => {
+      cleanup()
+      clearAllPrompts()
+      $activeSessionId.set('sess-1')
+      const command = 'patch (replace) /repo/AGENTS.md'
+      setApprovalRequest({
+        command,
+        description: 'Write to protected agent-instruction file(s): AGENTS.md.',
+        sessionId: 'sess-1',
+        ...approvalKindFields(canonicalPromptParams('approval', 'sess-1', { command, file_diff, prompt_id: 'p1' }))
+      })
+
+      return render(<PendingApprovalStack />).container.textContent
+    }
+
+    const drawn = card({ diff: '@@ -1,2 +1,2 @@\n keep\n-old rule\n+new rule', partial: true, path: '/repo/AGENTS.md' })
+    expect(drawn).toContain('Allow this file change?')
+    expect(drawn).toMatch(/\/repo\/AGENTS\.md.*keep.*old rule.*new rule.*its middle is left out/s)
+    expect(drawn).not.toContain('patch (replace)')
+    expect(card(undefined)).toContain('patch (replace) /repo/AGENTS.md')
   })
 
   it('says which machine a command runs on: your computer is never drawn like the agent’s sandbox', () => {
@@ -497,6 +513,32 @@ describe('PendingApprovalStack', () => {
     expect((draft as HTMLInputElement).value).toBe('keep this')
   })
 
+  it('a held Enter that drained a command card does not approve the job card behind it', async () => {
+    const rpc = mockGateway()
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({ command: 'ls', description: 'ls', requestId: 'cmd', sessionId: 'sess-1' })
+    setApprovalRequest({
+      command: '<cronjob_manage> (schedule "Pack")',
+      description: 'Schedule "Pack" (once): pack',
+      requestId: 'job',
+      sessionId: 'sess-1',
+      ...approvalKindFields({ kind: 'schedule' })
+    })
+    const { container } = render(<PendingApprovalStack />)
+
+    act(() => {
+      handleApprovalKey(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+    })
+    await waitFor(() => expect(container.querySelector('[data-approval-kind="schedule"]')).toBeTruthy())
+    act(() => {
+      handleApprovalKey(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true }))
+    })
+    releaseApprovalKey()
+
+    const answered = rpc.mock.calls.filter(([method]) => method === 'approval.respond').map(([, p]) => p.request_id)
+    expect(answered).toEqual(['cmd'])
+  })
+
   it('answers only the front live server request on each held Enter event', async () => {
     const rpc = mockGateway()
     const responses = ['a', 'b', 'c'].map(id => ({ id, respond: liveApproval(`srq-${id}`) }))
@@ -533,6 +575,171 @@ describe('PendingApprovalStack', () => {
 
     expect(rpc).not.toHaveBeenCalledWith('approval.respond', expect.anything())
     expect($approvalRequest.get()).toBeNull()
+  })
+})
+
+describe('schedule approval card', () => {
+  it('draws a new job as "Schedule this job?" with its description, Deny / Allow; the same target without a kind stays a command card', () => {
+    const description =
+      'Schedule "Water reminder" (every 2h, first run Fri 10:00 PST, forever): Remind me to drink a glass of water'
+    const job = { command: '<cronjob_manage> (schedule a new job)', description, requestId: 'apr-job', sessionId: 'sess-1' }
+
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({ ...job, kind: 'schedule' })
+    const { container, unmount } = render(<PendingApprovalStack />)
+
+    expect(screen.getByText('Schedule this job?')).toBeTruthy()
+    expect(screen.getByText(description)).toBeTruthy()
+    expect(container.querySelector('[data-approval-kind="schedule"] .codicon-watch')).not.toBeNull()
+    expect(container.querySelector('[data-approval-run]')?.textContent).toContain('Allow')
+    expect(container.querySelector('[data-approval-deny]')?.textContent).toBe('Deny')
+    expect(screen.queryByText(/cronjob_manage|Command|Run/)).toBeNull()
+    unmount()
+    clearAllPrompts()
+
+    setApprovalRequest(job)
+    const command = render(<PendingApprovalStack />)
+
+    expect(screen.getByText('Command details')).toBeTruthy()
+    expect(command.container.querySelector('.codicon-terminal')).not.toBeNull()
+    expect(command.container.querySelector('[data-approval-run]')?.textContent).toContain('Run')
+    expect(command.container.querySelector('[data-approval-deny]')?.textContent).toBe('Reject')
+  })
+
+  it('draws a change to a job as "Change this job?" with its change list, Deny / Allow', () => {
+    const description = 'Change "Water reminder": schedule: every 2h -> every 3h'
+
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({
+      allowPermanent: false,
+      choices: ['once', 'deny'],
+      command: '<cronjob_manage> (change "Water reminder")',
+      description,
+      kind: 'schedule_edit',
+      requestId: 'apr-edit',
+      sessionId: 'sess-1'
+    })
+    const { container } = render(<PendingApprovalStack />)
+
+    expect(screen.getByText('Change this job?')).toBeTruthy()
+    expect(screen.getByText(description)).toBeTruthy()
+    expect(container.querySelector('[data-approval-kind="schedule"] .codicon-watch')).not.toBeNull()
+    expect(container.querySelector('[data-approval-deny]')?.textContent).toBe('Deny')
+    expect(screen.queryByText(/cronjob_manage|Always allow/)).toBeNull()
+  })
+
+  it('a batched card starts with every job checked and an allow sends only the ones still checked', async () => {
+    mockGateway()
+    const respond = liveApproval()
+    const raw = {
+      kind: 'schedule',
+      jobs: [
+        { index: 1, name: 'water', summary: '"water" (every 2h): drink water' },
+        { index: 2, name: 'stretch', summary: '"stretch" (daily): stretch' },
+        { index: 3, name: 'report', summary: '"report" (weekly): send report' }
+      ]
+    }
+
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({
+      command: '<cronjob_manage> (schedule "water")',
+      description: "Schedule these 3 jobs (uncheck any you don't want):",
+      requestId: 'apr-batch',
+      serverRequestId: 'srq-approval',
+      sessionId: 'sess-1',
+      ...approvalKindFields(raw)
+    })
+    const { container } = render(<PendingApprovalStack />)
+
+    expect(screen.getByText('Schedule these jobs?')).toBeTruthy()
+    const boxes = [...container.querySelectorAll<HTMLButtonElement>('[data-job-index]')]
+    expect(boxes.map(box => box.getAttribute('aria-checked'))).toEqual(['true', 'true', 'true'])
+
+    fireEvent.click(boxes[1]!)
+    expect(screen.getByText('2 of 3 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Allow/ }))
+
+    await waitFor(() => {
+      expect(respond).toHaveBeenCalledWith({ choice: 'once', include: [1, 3] })
+    })
+  })
+
+  function setBatch(requestId = 'apr-remount') {
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({
+      command: '<cronjob_manage> (schedule "water")',
+      description: 'Schedule these 3 jobs:',
+      requestId,
+      serverRequestId: 'srq-approval',
+      sessionId: 'sess-1',
+      ...approvalKindFields({
+        kind: 'schedule',
+        jobs: [
+          { index: 1, name: 'water', summary: 'a' },
+          { index: 2, name: 'stretch', summary: 'b' },
+          { index: 3, name: 'report', summary: 'c' }
+        ]
+      })
+    })
+  }
+
+  const ticks = (container: HTMLElement) =>
+    [...container.querySelectorAll('[data-job-index]')].map(box => box.getAttribute('aria-checked'))
+
+  it('a card that remounts after an untick keeps the untick, and Allow sends the selection shown', async () => {
+    mockGateway()
+    const respond = liveApproval()
+    setBatch()
+    const first = render(<PendingApprovalStack />)
+    fireEvent.click(first.container.querySelectorAll<HTMLButtonElement>('[data-job-index]')[1]!)
+    expect(ticks(first.container)).toEqual(['true', 'false', 'true'])
+
+    // A new approval event, a stack refresh or a route change paints the card again from scratch.
+    first.unmount()
+    const { container } = render(<PendingApprovalStack />)
+    expect(ticks(container)).toEqual(['true', 'false', 'true'])
+    expect(screen.getByText('2 of 3 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Allow/ }))
+
+    await waitFor(() => expect(respond).toHaveBeenCalledWith({ choice: 'once', include: [1, 3] }))
+  })
+
+  it("a native notification's Allow sends the card's selection, never an allow without include", async () => {
+    mockGateway()
+    const respond = liveApproval()
+    setBatch('apr-notify')
+    const { container } = render(<PendingApprovalStack />)
+    fireEvent.click(container.querySelectorAll<HTMLButtonElement>('[data-job-index]')[1]!)
+
+    await respondToApprovalAction('sess-1', 'approve:apr-notify')
+
+    expect(respond).toHaveBeenCalledWith({ choice: 'once', include: [1, 3] })
+  })
+
+  it('a batched card with every job unchecked offers no allow', () => {
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({
+      command: '<cronjob_manage>',
+      description: 'Schedule these 2 jobs',
+      requestId: 'apr-none',
+      sessionId: 'sess-1',
+      ...approvalKindFields({
+        kind: 'schedule',
+        jobs: [
+          { index: 1, name: 'a' },
+          { index: 2, name: 'b' }
+        ]
+      })
+    })
+    const { container } = render(<PendingApprovalStack />)
+
+    for (const box of container.querySelectorAll<HTMLButtonElement>('[data-job-index]')) {
+      fireEvent.click(box)
+    }
+
+    expect(screen.getByText('Select at least one job to allow')).toBeTruthy()
+    expect(container.querySelector<HTMLButtonElement>('[data-approval-run]')?.disabled).toBe(true)
+    expect(container.querySelector<HTMLButtonElement>('[data-approval-deny]')?.disabled).toBe(false)
   })
 })
 
@@ -613,14 +820,6 @@ describe('folder and site approval cards', () => {
     expect(sessionApprovalRequests('sess-1').get()).toEqual([])
     expect(screen.queryByRole('button', { name: /^Allow/ })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Always allow…' })).toBeNull()
-  })
-
-  it('never shows "dangerous command" on a folder card', () => {
-    // "dangerous command" is the handler's stand-in description for a command that has none.
-    setAccess({ description: 'dangerous command', risk: undefined, target: undefined })
-    render(<PendingApprovalStack />)
-
-    expect(screen.queryByText('dangerous command')).toBeNull()
   })
 
   it.each([

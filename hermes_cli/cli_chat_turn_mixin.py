@@ -27,6 +27,7 @@ from hermes_cli.cli_abandoned_turn import (
     wait_for_abandoned_turn,
 )
 from hermes_cli.cli_agent_setup_mixin import _retire_agent
+from hermes_cli.cli_stream_output import seal_worker
 
 
 def _program_outcome(result):
@@ -207,14 +208,13 @@ class CLIChatTurnMixin:
         keeps the last known-good chain instead of reading as "chain removed"."""
         from cli import logger
         try:
-            from gateway.run import GatewayRunner
             from hermes_cli.config_effective import load_user_config_effective
-            from hermes_cli.fallback_config import get_fallback_chain
+            from hermes_cli.fallback_config import apply_fallback_chain_to_agent, get_fallback_chain
             self._fallback_model = get_fallback_chain(load_user_config_effective(fail_closed=True))
         except Exception as e:
             logger.debug("fallback chain sync skipped (keeping current chain): %s", e)
             return
-        GatewayRunner._apply_fallback_chain_to_agent(agent, self._fallback_model)
+        apply_fallback_chain_to_agent(agent, self._fallback_model)
 
     def chat(self, message, images: list | None = None, voice_input: bool = False) -> Optional[str]:
         """Run one user turn; returns the agent's response, or None on error.
@@ -435,9 +435,13 @@ class CLIChatTurnMixin:
             staged_user_message = stamp_message_timestamp({"role": "user", "content": message})
             from agent.completion_notices.rendering import TimelineNotification
             if isinstance(message, TimelineNotification):
+                from session_rules.display_kinds import notice_presentation
+                # A watch match's queued title is its whole text (the CLI prints it): store none, so a
+                # client derives the one-line title rather than repeating the notice as its label.
+                title = {"display_text": message.display_text} if message.display_text != str(message) else {}
                 staged_user_message.update(content=str(message), display_kind=message.display_kind,
-                                           display_metadata={"display_text": message.display_text,
-                                                             "notification_category": message.notification_category})
+                                           display_metadata=notice_presentation({
+                                               **title, "notification_category": message.notification_category}))
             agent._pending_cli_user_message = staged_user_message
             self.conversation_history.append(staged_user_message)
 
@@ -726,7 +730,12 @@ class CLIChatTurnMixin:
             cleanup_stale_async_clients()
         except Exception:
             pass
-        self._flush_stream()
+        abandoned = getattr(self, "_abandoned_turn", None)
+        if abandoned is not None and abandoned.turn is turn:
+            # Never waits for the worker: its box closes now, or when the paint it is in the middle of ends.
+            seal_worker(self, abandoned.thread)
+        else:
+            self._flush_stream()  # ty: ignore[missing-attribute]
         if turn.use_streaming_tts and turn.text_queue is not None:
             turn.text_queue.put(None)  # end-of-text sentinel
             if turn.tts_thread is not None:
@@ -888,6 +897,8 @@ class CLIChatTurnMixin:
             warning = warning or result.get("warning")
         if warning:
             _cprint(f"\n⚠ {warning}")
+        if result.get("steer_notice"):  # a recovered queued correction a stalled turn had taken
+            _cprint(f"\n⚠ {result['steer_notice']}")
 
     def _chat_resolve_interrupt(self, turn, agent_thread, interrupt_msg, response):
         """Return ``(pending_message, show_marker)``; clears a stale agent interrupt flag.
@@ -962,6 +973,7 @@ class CLIChatTurnMixin:
             )
             already_streamed = (
                 (self._stream_started and self._stream_box_opened) or _interrupted_streamed
+                or bool(turn.result and turn.result.get("shown_before_card"))  # its box printed above the job card
             ) and not is_error_response
             modern = getattr(self, "_modern_layout", False)
             # A gateway refusal is Hermes's own copy (quoted user text, a /discard line to copy):

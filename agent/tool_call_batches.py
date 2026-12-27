@@ -8,7 +8,7 @@ from session_rules.turns import coalesce_tool_call_id
 from agent.transports.types import ToolCall
 from tools.connectors import is_connector_name
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
-from session_rules.recovery import TOOL_CALL_NAME, normalize_tool_call_entries
+from session_rules.tool_call_entries import TOOL_CALL_NAME, normalize_tool_call_entries
 
 
 def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = None) -> list:

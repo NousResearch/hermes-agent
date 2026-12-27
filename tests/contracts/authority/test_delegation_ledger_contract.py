@@ -425,6 +425,15 @@ def test_list_finished_delegations_reads_recent_terminal_rows_by_selector(backen
     assert [row.delegation_id for row in coord.list_finished_delegations(origin_ui_session_id="ui-x", limit=1)] == [first]
     assert coord.list_finished_delegations() == ()
     assert [row.delegation_id for row in coord.list_finished_delegations(origin_ui_session_id="ui-x", now=NOW - 24 * 3600)] == [first, old]
+    # Each ``parent_session_ids`` entry is one more parent selector, ordered and bounded with the rest in one read.
+    third = dispatch(coord, "d-f5", ui="", parent="parent-y")
+    dispatch(coord, "d-f6", ui="", parent="parent-z")
+    complete(coord, third, at=NOW - 7)
+    complete(coord, DelegationId("d-f6"), at=NOW - 1)
+    assert [row.delegation_id for row in coord.list_finished_delegations(
+        parent_session_id="parent-x", parent_session_ids=("parent-y",))] == [second, third]
+    assert [row.delegation_id for row in coord.list_finished_delegations(
+        parent_session_ids=("parent-x", "parent-y"), limit=1)] == [second]
 
 
 def test_only_a_running_row_is_in_flight(backend, scope_a, clock):

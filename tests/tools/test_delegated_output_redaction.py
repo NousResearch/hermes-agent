@@ -121,6 +121,53 @@ def test_old_durable_results_are_redacted_on_read_replay_and_failure_roster():
     assert SECRET not in json.dumps(failures)
 
 
+@pytest.mark.parametrize("error", [SECRET, {"detail": SECRET}, [SECRET]], ids=["text", "object", "list"])
+def test_the_session_outcome_read_never_returns_a_legacy_rows_secret(error):
+    """A row an older release stored unredacted: whatever the read returns of it (a failure's ``error``, on the
+    task or on the unit) is scrubbed, and ``outcomes`` carries no child text at all."""
+    rows = {
+        "deleg_task": ({"goals": ["a", "b"], "is_batch": True}, {"results": [
+            {"task_index": 0, "status": "completed", "summary": SECRET, "output": {"notes": SECRET}},
+            {"task_index": 1, "status": "failed", "summary": SECRET, "error": error}]}),
+        "deleg_unit": ({"goals": ["c"], "is_batch": True}, {"results": [], "error": error}),
+        "deleg_single": ({"goal": "d"}, {"status": "failed", "summary": SECRET, "error": error}),
+    }
+    for offset, (delegation_id, (task, result)) in enumerate(rows.items()):
+        ad._persist_dispatch({"delegation_id": delegation_id, "session_key": "", "parent_session_id": "parent-session",
+                              "dispatched_at": time.time(), **task})
+        with closing(sqlite3.connect(store_location(ad._scope()))) as conn, conn:
+            conn.execute("UPDATE async_delegations SET state='failed',completed_at=?,result_json=? WHERE delegation_id=?",
+                         (time.time() + offset, json.dumps(result), delegation_id))
+
+    failed, outcomes = ad.delegation_outcomes_for_session(parent_session_id="parent-session")
+
+    assert SECRET not in json.dumps([failed, outcomes])
+    assert [(f["delegation_id"], f["task_index"]) for f in failed] == [
+        ("deleg_single", 0), ("deleg_unit", 0), ("deleg_task", 1)]
+    assert all(f["error"] for f in failed)
+    assert outcomes == [
+        {"delegation_id": "deleg_task", "task_index": 0, "status": "completed"},
+        {"delegation_id": "deleg_task", "task_index": 1, "status": "failed"},
+        {"delegation_id": "deleg_unit", "task_index": 0, "status": "failed"},
+        {"delegation_id": "deleg_single", "task_index": 0, "status": "failed"}]
+
+
+def test_the_session_outcome_read_scrubs_only_the_text_it_returns(monkeypatch):
+    """``subagent.list`` polls this while a child runs: it must not re-scan every finished summary each time."""
+    from agent.subagents import redaction
+
+    record = _record()
+    ad._persist_completion({**record, "status": "completed", "completed_at": time.time()},
+                           {"status": "completed", "summary": "a long report " * 200, "output": {"notes": "x" * 500}})
+    scanned = []
+    monkeypatch.setattr(redaction, "redact_for_egress", lambda text: scanned.append(text) or text)
+
+    failed, outcomes = ad.delegation_outcomes_for_session(parent_session_id="parent-session")
+
+    assert (failed, [o["status"] for o in outcomes]) == ([], ["completed"])
+    assert scanned == []
+
+
 def test_redacted_schema_verdict_describes_delivered_summary_without_rerunning_child():
     child = _StubChild([json.dumps({"value": SECRET})])
     child._delegate_output_schema = {

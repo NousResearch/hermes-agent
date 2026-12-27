@@ -1220,8 +1220,8 @@ def _reapply_terminal_config_bridge(home_path: Path, env: dict[str, str] | None 
     semantics can't drift between sites. *env* is a staged mapping to settle instead of ``os.environ``;
     config.yaml's ``${VAR}`` refs then read it too. Unless a gateway runner lives in this process, its
     ``TERMINAL_CWD`` is kept: it is the folder the CLI selected (its launch dir for a local backend, ``-w``,
-    ``/resume``) or a ``.env`` line, not a config.yaml mirror. ``gateway.run`` merely imported is no sign (the
-    CLI imports it on every chat turn), and it is never imported here (its import reloads ``.env`` itself)."""
+    ``/resume``) or a ``.env`` line, not a config.yaml mirror. ``gateway.run`` merely imported is no sign
+    of a runner, and it is never imported here (its import reloads ``.env`` itself)."""
     runner = getattr(sys.modules.get("gateway.run"), "_gateway_runner_ref", lambda: None)()
     cwd = None if env is None or runner is not None else env.get("TERMINAL_CWD")
     try:

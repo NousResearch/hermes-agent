@@ -1,7 +1,15 @@
+import { useStore } from '@nanostores/react'
+
+import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import { AlertCircle, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { $hermesStarting } from '@/store/boot'
+import { $remoteLaunchActive } from '@/store/remote-launch'
+import { $gatewayState } from '@/store/session'
+
+import { SLOW_START_MS } from './portal/portal-placeholder'
 
 /**
  * Compact status above the composer while this chat's machine cannot answer.
@@ -49,5 +57,30 @@ export function ComposerConnectionNotice({
         </Button>
       )}
     </div>
+  )
+}
+
+/**
+ * Calm status above the composer while Hermes is still starting and a text draft hides the
+ * placeholder. Attachments alone leave the editor's placeholder visible, so they do not show it.
+ * Stays mounted so the slow-start delay ticks from boot rather than resetting on the first keystroke.
+ */
+export function ComposerStartingNotice({ visible }: { visible: boolean }) {
+  const { t } = useI18n()
+  const remoteActive = useStore($remoteLaunchActive)
+  const gatewayState = useStore($gatewayState)
+  const remoteLaunchActive = remoteActive && gatewayState !== 'open'
+  const slowStart = useDelayedLoading(useStore($hermesStarting), SLOW_START_MS)
+
+  if (!visible || (!slowStart && !remoteLaunchActive)) {
+    return null
+  }
+
+  return (
+    <ComposerConnectionNotice
+      machine={null}
+      message={remoteLaunchActive ? t.shell.gatewayMenu.connecting : t.composer.placeholderStarting}
+      reconnecting
+    />
   )
 }

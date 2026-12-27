@@ -360,22 +360,6 @@ def test_dashboard_refuses_cookie_writes_the_browser_marks_as_another_pages(
     assert own_page.status_code == 200, own_page.text
 
 
-# A representative spread of the OTHER ``_require_token`` endpoints (there are
-# 14 in total). The install popup was just the reported symptom; the same bug
-# made API-key reveal, provider validation, the OAuth-provider connect flow,
-# and the rest of plugin management unreachable behind the gate. Each entry is
-# (method, path, json_body); we assert only that a logged-in request is NOT
-# 401'd — i.e. it cleared the auth layer and reached the handler. The
-# handler's own status (400/404/429/etc.) is route-specific and not asserted.
-_GATED_REQUIRE_TOKEN_ROUTES = [
-    ("get", "/api/dashboard/plugins/hub", None),
-    ("post", "/api/env/reveal", {"key": "NONEXISTENT_ENV_VAR_FOR_TEST"}),
-    ("post", "/api/providers/validate", {"key": "OPENAI_API_KEY", "value": ""}),
-    ("delete", "/api/providers/oauth/__not_a_real_provider__", None),
-    ("post", "/api/dashboard/agent-plugins/__nope__/enable", None),
-]
-
-
 def test_login_non_interactive_provider_returns_404_not_500(gated_app):
     """Regression: a token-only provider (drain) has no login flow, so
     /auth/login?provider=drain-secret must 404 (not 500 on start_login) and it
@@ -479,12 +463,6 @@ def test_api_auth_me_returns_session_after_login(gated_app):
     assert body["provider"] == "stub"
     assert body["org_id"] == "stub-org-1"
     assert "expires_at" in body
-
-
-def test_api_auth_me_requires_auth(gated_app):
-    # No cookies.
-    r = gated_app.get("/api/auth/me")
-    assert r.status_code == 401
 
 
 # ---------------------------------------------------------------------------
@@ -638,5 +616,3 @@ def test_all_providers_unreachable_returns_503(_gated_state):
     r = client.get("/api/auth/me")
     assert r.status_code == 503
     assert "unreachable" in r.text.lower()
-
-

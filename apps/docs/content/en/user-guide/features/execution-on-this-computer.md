@@ -83,8 +83,10 @@ The agent's `terminal`, `read_file`, `write_file`, `patch` and `search_files` to
 - `device="agent"` (the default): the machine the agent runs on.
 - `device="user"`: your computer, through the Desktop app.
 
-Its system prompt gets a short **User's computer** section naming your OS and version, architecture,
-hostname, user name, home folder, the shell commands run with, and the starting folder. A Windows
+Its system prompt gets a short **User's computer** section naming your OS, architecture, CPU, cores,
+memory, GPUs with their memory, hostname, user name, home folder, the shell commands run with, and the
+starting folder, plus the same hardware line for the agent's own machine, so it can pick the better one
+for a job. OS versions and installed software are not listed. A Windows
 user on a Linux cloud agent is therefore described as Windows, and the agent writes commands and paths
 for it.
 
@@ -95,6 +97,23 @@ Turning an agent **Off** stops its new access and any of its commands still runn
 not a kill switch: a background command you already approved keeps running on your computer, the way
 a server started with `nohup` would, and the agent can no longer poll or stop it. Stop it yourself
 (or ask the agent to before turning the setting off) if it should not outlive your approval.
+
+## Other machines over SSH
+
+Machines you save with `hermes machines add` (or **Settings → Machines** with **Allow agent tools** on)
+are further `device` values, named by their id. Run these on the machine the agent runs on:
+
+```bash
+hermes machines add gpu-box me@192.168.0.50 --description "Fast GPU box: builds and tests"
+hermes machines describe gpu-box "Training runs only"   # "" removes it
+hermes machines test                                    # check them all and refresh their hardware
+hermes machines list
+```
+
+The agent sees each machine's address, OS, architecture, CPU, cores, memory, GPUs, hostname, user name,
+home folder and your description. `add` and `test` measure the hardware; a machine saved in Settings is
+measured after the agent first uses it. A chat keeps the list it started with, so changes show in new
+chats. A machine needs key-based SSH login and a POSIX shell with `bash`; Hermes itself is not needed there.
 
 ## The shell on your computer
 
@@ -132,7 +151,7 @@ process tree on a timeout or when the agent's turn is interrupted.
 
 Ask the agent to "save the attachment to `./invoices` on my computer" or "attach `./report.pdf` from my computer". For supported tools, the agent sets `device="user"`. A relative path starts in the chat's working directory on your computer. The Hermes CLI on that computer must support `hermes connector-transfer`.
 
-For downloads, `pull_to` names a folder. An attachment can go into an existing folder without replacing a file. A whole directory needs a missing or empty folder. To download a second copy, choose another folder. Hermes does not keep a sync record.
+For downloads, `pull_to` names a folder. An attachment can go into an existing folder without replacing a file. A whole directory needs a missing or empty folder. Inside the Hermes home, only its `workspace` folder can receive downloads. To download a second copy, choose another folder. Hermes does not keep a sync record.
 
 If you decline, disconnect, or lack a compatible CLI, the transfer stops. Hermes does not retry on the agent's machine. Without `device="user"`, connectors use the agent's local files or a mounted Docker path. Automatic downloads on a local agent go to `downloads/connectors` under its profile and expire after seven days.
 

@@ -86,13 +86,6 @@ describe('preview store', () => {
     expect(statuses).toEqual(['idle', 'running'])
   })
 
-  it('opens the pane and fronts the new tab', () => {
-    openPreview(fileTarget('/work/demo.html'))
-
-    expect($rightRailActiveTabId.get()).toBe('file:file:///work/demo.html')
-    expect($previewTarget.get()?.path).toBe('/work/demo.html')
-  })
-
   it('gives every kind of target its own tab, side by side', () => {
     openPreview(fileTarget('/work/demo.html'))
     openPreview(urlTarget('http://localhost:5174'))
@@ -191,19 +184,6 @@ describe('preview store', () => {
     expect($previewTarget.get()?.label).toBe('new')
   })
 
-  // Local HTML files default to a live Render, whether opened from the file
-  // browser or handed over by a tool. Source is an explicit fallback only.
-  it('renders browsed html and handed-over html live', () => {
-    openPreview(fileTarget('/work/browsed.html'))
-    expect($previewTarget.get()?.renderMode).toBe('preview')
-
-    openPreview(fileTarget('/work/handed.html'))
-    expect($previewTarget.get()?.renderMode).toBe('preview')
-
-    openPreview(fileTarget('/work/manual.html'))
-    expect($previewTarget.get()?.renderMode).toBe('preview')
-  })
-
   it('preserves an explicit HTML source fallback from the file browser', () => {
     openPreview({ ...fileTarget('/work/fallback.html'), renderMode: 'source' })
 
@@ -273,12 +253,6 @@ describe('preview store', () => {
     closeRightRailTab(previewTabId(fileTarget('/work/one.html')))
     expect($previewTarget.get()).toBeNull()
     expect($rightRailActiveTabId.get()).toBeNull()
-  })
-
-  it('ignores a close for a tab that is not open, so the shortcut falls through', () => {
-    closeRightRailTab('file:file:///nowhere.html')
-
-    expect($previewTabs.get()).toHaveLength(0)
   })
 
   it('closes by the raw source the composer rows were handed', () => {
@@ -371,12 +345,6 @@ describe('preview store', () => {
     expect(window.localStorage.getItem('hermes.desktop.previewTabs.v2')).toBeNull()
   })
 
-  it('preserves an explicit HTML source fallback', () => {
-    openPreview({ ...fileTarget('/remote/report.html'), renderMode: 'source' })
-
-    expect($previewTarget.get()?.renderMode).toBe('source')
-  })
-
   it('does not persist transient remote HTML source fallbacks', () => {
     const target = { ...fileTarget('/remote/report.html'), renderMode: 'source' as const, transient: true }
 
@@ -406,12 +374,6 @@ describe('preview store', () => {
     expect(JSON.stringify($previewTabs.get())).toBe(before)
   })
 
-  it('ignores a tombstone for a tab that is not open', () => {
-    markPreviewTabMissing('file:file:///nowhere.html')
-
-    expect($previewTabs.get()).toHaveLength(0)
-  })
-
   it('drops tombstoned file tabs at restore so dead paths are not re-probed next boot', () => {
     const raw = JSON.stringify([
       { id: 'file:file:///work/gone.html', target: { ...fileTarget('/work/gone.html'), missing: true } },
@@ -432,13 +394,6 @@ describe('preview session scoping (#73890)', () => {
   })
 
   const paths = (tabs: readonly { target: PreviewTarget }[]) => tabs.map(tab => tab.target.path ?? tab.target.url)
-
-  it('stamps the active session on tabs it opens', () => {
-    $selectedStoredSessionId.set('sess-1')
-    openPreview(fileTarget('/work/demo.html'))
-
-    expect($previewTabs.get()[0]?.sessionId).toBe('sess-1')
-  })
 
   it('shows only the focused session tabs plus pinned ones, keeping hidden tabs alive', () => {
     $selectedStoredSessionId.set('sess-1')

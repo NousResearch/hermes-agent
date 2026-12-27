@@ -131,6 +131,8 @@ def _seed_source_rows(conn: sqlite3.Connection) -> None:
     # These are derived transition markers and must not reach the new DB.
     _set_meta(conn, "fts_rebuild_high_water", "999")
     _set_meta(conn, "fts_rebuild_progress", "500")
+    _set_meta(conn, "fts_v4_rebuild_high_water", "999")
+    _set_meta(conn, "fts_v4_rebuild_progress", "500")
     _set_meta(conn, "fts_tool_full_content_high_water", "7")
 
 
@@ -786,7 +788,8 @@ def test_recovery_regenerates_rather_than_copies_derived_fts_meta(tmp_path: Path
     finally:
         conn.close()
     assert "goal:recovery-session-0" in keys
-    assert not keys & {"fts_rebuild_high_water", "fts_rebuild_progress", "fts_tool_full_content_high_water"}
+    assert not keys & {"fts_rebuild_high_water", "fts_rebuild_progress", "fts_v4_rebuild_high_water",
+                       "fts_v4_rebuild_progress", "fts_tool_full_content_high_water"}
 
 
 def test_recovery_without_delivery_ledger_is_not_lossy(tmp_path: Path) -> None:

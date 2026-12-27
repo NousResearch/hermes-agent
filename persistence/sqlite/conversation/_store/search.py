@@ -9,15 +9,20 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Collection, Mapping, Optional, TypedDict
 from persistence.conversation.search import SenderScope
+from persistence.sqlite._arabic_marks import (
+    has_arabic, has_marks, mark_free_sql, strip_attached_marks, strip_marks,
+)
 from persistence.sqlite._state.common import fts_rebuild_admission
 from persistence.sqlite._state.errors import _DISK_IO_ERROR_MARKER
 from persistence.sqlite._state.health import note_storage_error
 from sqlite_support import routed_sessions_setting
 from storage_errors import is_fts_scoped_corruption_error, is_malformed_db_error
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema import _enter_fts_fail_open, _mark_fts_detached, _meta_row, _present_fts_tables
+from persistence.sqlite._schema import _enter_fts_fail_open, _mark_fts_detached, _present_fts_tables
 from persistence.sqlite._schema_ddl import (
-    FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
+    FTS_REBUILD_HIGH_WATER_KEY, FTS_REBUILD_PROGRESS_KEY, FTS_STALE_KEY, FTS_TRIGRAM_EXCLUDED_SOURCES,
+    FTS_V3_REBUILD_HIGH_WATER_KEY, FTS_V3_REBUILD_PROGRESS_KEY, fts_backfill_pending, fts_source_view,
+    fts_table_is_mark_free,
 )
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
 from persistence.sqlite.conversation._store.uid_projection import has_uid_index, recall_visible_sql, search_representative_sql, search_timestamp_sql
@@ -75,6 +80,14 @@ _SEARCH_SELECT_TAIL = "m.timestamp, m.tool_name, s.source, s.model, s.started_at
 
 
 _LIKE_SNIPPET_SQL = "substr(m.content, max(1, instr(m.content, ?) - 40), 120) AS snippet"
+# A term in Arabic script ignores harakat by dropping them from the stored side too. Its letters in order are a
+# necessary condition that spares most rows the replace() chain.
+_MARKS_COLUMN_SQL = "(" + " OR ".join(
+    f"(COALESCE(m.{column}, '') LIKE ? ESCAPE '\\' AND COALESCE({mark_free_sql('m.' + column)}, '') LIKE ? ESCAPE '\\')"
+    for column in ("content", "tool_name", "tool_calls")) + ")"
+_MARKS_SNIPPET_SQL = (
+    f"substr({mark_free_sql('m.content')}, max(1, instr({mark_free_sql('m.content')}, ?) - 40), 120) AS snippet"
+)
 
 
 _LIKE_ANY_COLUMN_SQL = (
@@ -277,45 +290,29 @@ def _search_message_fields(fields: Optional[Collection[str]]) -> Optional[tuple[
 def fts_rebuild_status(holder: StoreHolder) -> Optional[dict[str, Any]]:
     """Deferred-rebuild progress ``{"pending", "total", "indexed", "percent"}`` or None. Reads
     via the pooled reader (not get_meta/self._lock) so search never blocks on the writer."""
-    rows = holder._read_all("SELECT key, value FROM state_meta WHERE key IN (?, ?)",
-                          ("fts_rebuild_high_water", "fts_rebuild_progress"))
+    pairs = ((FTS_REBUILD_HIGH_WATER_KEY, FTS_REBUILD_PROGRESS_KEY),
+             (FTS_V3_REBUILD_HIGH_WATER_KEY, FTS_V3_REBUILD_PROGRESS_KEY))
+    rows = holder._read_all("SELECT key, value FROM state_meta WHERE key IN (?, ?, ?, ?)", (*pairs[0], *pairs[1]))
     meta = {r["key"]: r["value"] for r in rows}
-    high_water = meta.get("fts_rebuild_high_water")
+    high_water_key, progress_key = pairs[0] if pairs[0][0] in meta else pairs[1]
+    high_water = meta.get(high_water_key)
     if high_water is None or int(high_water) <= 0:
         return None
-    total, progress = int(high_water), int(meta.get("fts_rebuild_progress") or 0)
+    total, progress = int(high_water), int(meta.get(progress_key) or 0)
     return {"pending": True, "total": total, "indexed": progress, "percent": min(100, int(100 * progress / total))}
 
 
-_BASE_BOUNDARY_SWEEP_SQL = (
-    "INSERT INTO messages_fts(rowid, content, tool_name, tool_calls) "
-    "SELECT m.id, CASE WHEN m.role = 'tool' THEN substr(COALESCE(m.content, ''), 1, ?) "
-    "ELSE m.content END, m.tool_name, m.tool_calls FROM messages m WHERE m.id > ? AND m.id <= ? "
-    "AND NOT EXISTS (SELECT 1 FROM messages_fts_docsize d WHERE d.id = m.id)"
-)
+def _chunk_insert_sql(conn, table: str) -> str:
+    """Index messages ``(?, ?]`` into *table* through its own source view: exactly what its triggers index."""
+    columns = "content, tool_name, tool_calls" if table == "messages_fts" else "content, tool_name"
+    view = fts_source_view(conn, table)
+    return f"INSERT INTO {table}(rowid, {columns}) SELECT id, {columns} FROM {view} WHERE id > ? AND id <= ?"
 
 
-_TRIGRAM_BOUNDARY_SWEEP_SQL = (
-    "INSERT INTO messages_fts_trigram(rowid, content, tool_name) "
-    "SELECT m.id, m.content, m.tool_name FROM messages m JOIN sessions s ON s.id = m.session_id "
-    f"WHERE m.id > ? AND m.id <= ? AND m.role <> 'tool' AND {fts_trigram_session_sql('s')} "
-    "AND NOT EXISTS (SELECT 1 FROM messages_fts_trigram_docsize d WHERE d.id = m.id)"
-)
-
-
-_CHUNK_INSERT_SQL = (
-    "INSERT INTO messages_fts(rowid, content, tool_name, tool_calls) "
-    "SELECT id, CASE WHEN role = 'tool' "
-    f"THEN substr(COALESCE(content, ''), 1, {FTS_TOOL_CONTENT_PREFIX_CHARS}) "
-    "ELSE content END, tool_name, tool_calls FROM messages WHERE id > ? AND id <= ?"
-)
-
-
-_TRIGRAM_CHUNK_INSERT_SQL = (
-    "INSERT INTO messages_fts_trigram(rowid, content, tool_name) "
-    "SELECT m.id, m.content, m.tool_name FROM messages m JOIN sessions s ON s.id = m.session_id "
-    f"WHERE m.id > ? AND m.id <= ? AND m.role <> 'tool' AND {fts_trigram_session_sql('s')}"
-)
+def _boundary_sweep_sql(conn, table: str) -> str:
+    """The same window, only rows the index does not hold yet."""
+    view = fts_source_view(conn, table)
+    return f"{_chunk_insert_sql(conn, table)} AND NOT EXISTS (SELECT 1 FROM {table}_docsize d WHERE d.id = {view}.id)"
 
 
 def _backfill_progress(holder: StoreHolder, phase: str) -> Optional[_BackfillProgress]:
@@ -486,6 +483,14 @@ def _describe_search_path(holder: StoreHolder, query: str) -> str:
         return "unknown"
 
 
+def _indexed_form(conn: sqlite3.Connection, table: str, match_query: str) -> str:
+    """*match_query* as *table* indexed text: a mark-free index matches only mark-free words, while one an older
+    release built keeps the marks and the way they split words. Each index is asked in its own form."""
+    if has_marks(match_query) and fts_table_is_mark_free(conn, table):
+        return strip_attached_marks(match_query)
+    return match_query
+
+
 def _fts_match_sql(table: str, match_query: str, order_by_sql: str, *, limit: int, offset: int,
                    conn=None, **filters) -> tuple[str, list]:
     """MATCH query + params against one FTS5 index joined to messages/sessions."""
@@ -503,6 +508,17 @@ def _fts_match_sql(table: str, match_query: str, order_by_sql: str, *, limit: in
 
 class _FtsBackfillPending(Exception):
     """The search must use the original query against the messages, even on a trigram or relaxed retry."""
+
+
+class _FragmentNeedsScan(_FtsBackfillPending):
+    """A token only its marks lift to a trigram: the mark-free index cannot hold it, the stored rows can."""
+
+
+def _marked_fragment(holder: StoreHolder, query: str) -> bool:
+    """Indexed by a mark-free trigram index, a token of *query* is shorter than the index can find."""
+    return (has_marks(query) and _trigram_eligible_tokens(query)
+            and not _trigram_eligible_tokens(strip_attached_marks(query))
+            and holder._read_retrying_ioerr(lambda conn: fts_table_is_mark_free(conn, "messages_fts_trigram")))
 
 
 class _RankProbeIoerr(sqlite3.OperationalError):
@@ -548,20 +564,21 @@ def _fts_match_read(holder: StoreHolder, table: str, match_query: str, order_by_
     before the storage-health latch sees it (see ``_attribute_ranked_corruption``). A probe IOERR that
     outlasts the retry budget is published and raised here as the original, unattributed error."""
     def read(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-        sql, params = _fts_match_sql(table, match_query, order_by_sql, conn=conn, **kwargs)
+        indexed = _indexed_form(conn, table, match_query)
+        sql, params = _fts_match_sql(table, indexed, order_by_sql, conn=conn, **kwargs)
         try:
             return conn.execute(sql, params).fetchall()
         except sqlite3.OperationalError:
             raise
         except sqlite3.DatabaseError as exc:
-            attributed = _attribute_ranked_corruption(conn, table, match_query, order_by_sql, exc)
+            attributed = _attribute_ranked_corruption(conn, table, indexed, order_by_sql, exc)
             if attributed is exc:
                 raise
             raise attributed from exc
 
     def read_indexed(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         # The marker and MATCH must see the same snapshot. A rebuild can replace the index between reads.
-        if _meta_row(conn, "fts_rebuild_high_water") is not None:
+        if fts_backfill_pending(conn):
             raise _FtsBackfillPending
         return read(conn)
 
@@ -612,18 +629,29 @@ def _match_rows(holder: StoreHolder, table: str, match_query: str, order_by_sql:
         return None
 
 
-def _like_rows(holder: StoreHolder, where: list[str], params: list, *, order_by: str, limit_sql: str) -> list[dict[str, Any]]:
-    """Canonical-table LIKE scan; ``params[0]`` is the snippet anchor term."""
+def _like_rows(holder: StoreHolder, where: list[str], params: list, *, order_by: str, limit_sql: str,
+               snippet_sql: str = _LIKE_SNIPPET_SQL) -> list[dict[str, Any]]:
+    """Canonical-table LIKE scan; ``params[0]`` is the snippet anchor term of *snippet_sql*."""
 
     def read(conn):
         terms = [*where, *_one_copy_terms(where, conn)]
-        sql = _search_select_sql(_LIKE_SNIPPET_SQL, "messages m", terms, order_by, limit_sql, conn)
+        sql = _search_select_sql(snippet_sql, "messages m", terms, order_by, limit_sql, conn)
         return conn.execute(sql, params).fetchall()
 
     return [dict(row) for row in holder._read_retrying_ioerr(read)]
 
 
-def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[str]]:
+def _like_term(term: str, plain_sql: str = _LIKE_COALESCED_COLUMN_SQL) -> tuple[str, list[Any], tuple[str, Any]]:
+    """(predicate, its params, (snippet SQL, its anchor)) for one term; a term in Arabic script ignores harakat,
+    any other is matched by *plain_sql*."""
+    if has_arabic(term):
+        plain = strip_marks(term)
+        gate = "%" + "%".join(map(_escape_like, plain)) + "%"
+        return _MARKS_COLUMN_SQL, [gate, f"%{_escape_like(plain)}%"] * 3, (_MARKS_SNIPPET_SQL, plain)
+    return plain_sql, _like_params(term), (_LIKE_SNIPPET_SQL, term)
+
+
+def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[tuple[str, Any]]]:
     """Compile the supported FTS boolean subset into LIKE predicates: terms within an OR
     group are ANDed (FTS5's implicit conjunction) and ``NOT`` negates the next term."""
     groups: list[list[tuple[str, bool]]] = [[]]
@@ -647,30 +675,32 @@ def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[st
 
     compiled_groups: list[str] = []
     params: list[Any] = []
-    snippet_term: Optional[str] = None
+    snippet: Optional[tuple[str, Any]] = None
     for group in groups:
         if not group or not any(not negated for _, negated in group):
             continue
         clauses: list[str] = []
         for term, negated in group:
-            clauses.append(f"NOT {_LIKE_COALESCED_COLUMN_SQL}" if negated else _LIKE_COALESCED_COLUMN_SQL)
-            params.extend(_like_params(term))
-            if snippet_term is None and not negated:
-                snippet_term = term
+            predicate, term_params, term_snippet = _like_term(term)
+            clauses.append(f"NOT {predicate}" if negated else predicate)
+            params.extend(term_params)
+            if snippet is None and not negated:
+                snippet = term_snippet
         compiled_groups.append(f"({' AND '.join(clauses)})")
-    return " OR ".join(compiled_groups), params, snippet_term
+    return " OR ".join(compiled_groups), params, snippet
 
 
 def _search_messages_like_fallback(
     holder: StoreHolder, query: str, *, limit: int, offset: int, sort: Optional[str], **filters) -> list[dict[str, Any]]:
     """Search canonical messages while derived FTS state is stale or rebuilding."""
-    predicate, params, snippet_term = _compile_like_boolean_query(query)
-    if not predicate or snippet_term is None:
+    predicate, params, snippet = _compile_like_boolean_query(query)
+    if not predicate or snippet is None:
         return []
+    snippet_sql, anchor = snippet
     where = [f"({predicate})"]
     _search_filter_clauses(where, params, **filters)
     order = "ASC" if isinstance(sort, str) and sort.strip().lower() == "oldest" else "DESC"
-    return _like_rows(holder, where, [snippet_term, *params, limit, offset],
+    return _like_rows(holder, where, [anchor, *params, limit, offset], snippet_sql=snippet_sql,
                            order_by=f"ORDER BY m.timestamp {order}, m.id {order}", limit_sql="LIMIT ? OFFSET ?")
 
 
@@ -876,7 +906,7 @@ def _left_live_attempts(holder: StoreHolder, query: str, filters: Mapping[str, A
     if filters["role_filter"] and "tool" in filters["role_filter"]:
         return None
     _refresh_fts_stale_state(holder)
-    if holder._fts_stale or not holder._fts_enabled:
+    if holder._fts_stale or not holder._fts_enabled or _marked_fragment(holder, query):
         return None
     if _contains_cjk(query):
         raw = _strip_cjk_wildcards(query).strip('"').strip()
@@ -901,12 +931,13 @@ def _search_left_live_pages(holder: StoreHolder, query: str, owners: list[str], 
     order_by = _FTS_ORDER_BY.get(sort.strip().lower() if isinstance(sort, str) else None, _FTS_RANK_ORDER_BY)
 
     def read(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
-        if _meta_row(conn, "fts_rebuild_high_water") is not None:
+        if fts_backfill_pending(conn):
             raise _FtsBackfillPending
         pages: dict[str, list[dict[str, Any]]] = {}
         for table, match_query in attempts or ():
             if not (waiting := [sid for sid in owners if sid not in pages]):
                 break
+            match_query = _indexed_form(conn, table, match_query)
             where, params = [f"{table} MATCH ?"], [match_query]
             _search_filter_clauses(where, params, compacted_in_session=waiting, **filters)
             where.extend(_one_copy_terms(where, conn))
@@ -976,6 +1007,8 @@ def _search_indexed(holder: StoreHolder, query: str, route: _SearchRoute) -> lis
     if not matches and not is_cjk and not (bool(role_filter) and "tool" in role_filter):
         fb_query = _quote_fts_tokens(query.strip('"').strip())
         if holder._trigram_available and _trigram_eligible_tokens(query):
+            if _marked_fragment(holder, query):
+                raise _FragmentNeedsScan
             matches = _match_rows(holder, "messages_fts_trigram", fb_query, fail_open="Trigram", **route) or matches
 
     # OR-relaxed retry: the implicit AND between terms means a paraphrased multi-word query
@@ -1003,12 +1036,15 @@ def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, rou
     raw_query = _strip_cjk_wildcards(query).strip('"').strip()
     match_query = _quote_fts_tokens(raw_query)
     if _trigram_route_ok(holder, raw_query) and not wants_unindexed_rows:
+        if _marked_fragment(holder, raw_query):
+            raise _FragmentNeedsScan
         matches = _match_rows(holder, "messages_fts_trigram", match_query, fail_open="Trigram", **route)
         if matches is not None:
             return matches
     non_op_tokens = _non_operator_tokens(raw_query) or [raw_query]
-    like_params: list = [p for tok in non_op_tokens for p in _like_params(tok)]
-    like_where = [f"({' OR '.join([_LIKE_ANY_COLUMN_SQL] * len(non_op_tokens))})"]
+    terms = [_like_term(token, _LIKE_ANY_COLUMN_SQL) for token in non_op_tokens]
+    like_params: list = [p for _, params, _ in terms for p in params]
+    like_where = [f"({' OR '.join(predicate for predicate, _, _ in terms)})"]
     _search_filter_clauses(
         like_where,
         like_params,
@@ -1022,9 +1058,11 @@ def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, rou
         compacted_in_session=route["compacted_in_session"],
         sender_scope=route["sender_scope"],
     )
-    # instr() for the snippet uses the first search token.
-    return _like_rows(holder, like_where, [non_op_tokens[0], *like_params, route["limit"], route["offset"]],
-                           order_by="ORDER BY m.timestamp DESC", limit_sql="LIMIT ? OFFSET ?")
+    # The snippet is anchored on the first search token.
+    snippet_sql, anchor = terms[0][2]
+    return _like_rows(holder, like_where, [anchor, *like_params, route["limit"], route["offset"]],
+                      snippet_sql=snippet_sql,
+                      order_by="ORDER BY m.timestamp DESC", limit_sql="LIMIT ? OFFSET ?")
 
 
 def search_sessions_by_id(

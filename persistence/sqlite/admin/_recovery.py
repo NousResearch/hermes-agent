@@ -52,6 +52,7 @@ _INVENTORY_TABLES = (*_CANONICAL_TABLES, "state_meta", *_TOPIC_TABLES, *_AUXILIA
 # Derived-index / optional-schema markers: a fresh destination regenerates these, never copies them.
 _GENERATED_META_KEYS = frozenset({
     "fts_storage_version", "fts_optimize_available", "fts_rebuild_high_water", "fts_rebuild_progress",
+    "fts_v4_rebuild_high_water", "fts_v4_rebuild_progress",
     "fts_cjk_stale", "fts_cjk_rebuild_high_water", "fts_cjk_rebuild_progress", "telegram_dm_topic_schema_version",
     "fts_tool_full_content_high_water",  # retired marker; never copied into a recovered store
     "fts_self_repair",  # an unfinished rebuild of the old file's search indexes

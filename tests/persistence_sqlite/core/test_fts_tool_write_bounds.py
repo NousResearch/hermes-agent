@@ -5,6 +5,7 @@ import pytest
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema import _db_has_legacy_inline_fts
 from persistence.sqlite._schema_ddl import (
+    FTS_REBUILD_HIGH_WATER_KEY,
     FTS_TOOL_CONTENT_PREFIX_CHARS,
     LEGACY_FTS_SQL,
     _FTS_TRIGGERS,
@@ -152,7 +153,7 @@ def test_full_rebuild_keeps_every_tool_row_bounded(db):
         db._conn.commit()
     while _FtsStorageOptimizer(db).fts_rebuild_step():
         pass
-    assert db.get_meta("fts_rebuild_high_water") is None
+    assert db.get_meta(FTS_REBUILD_HIGH_WATER_KEY) is None
     assert search_messages(db, "after-tail-token") == []
     assert {
         row["id"] for row in search_messages(db, "prefix-token", role_filter=["tool"])

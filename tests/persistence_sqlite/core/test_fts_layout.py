@@ -13,7 +13,9 @@ from persistence.sqlite._schema import (
     _has_fts_trash,
     _merge_fts_incrementally,
 )
-from persistence.sqlite._schema_ddl import FTS_SQL, FTS_STORAGE_VERSION, SCHEMA_SQL, SCHEMA_VERSION
+from persistence.sqlite._schema_ddl import (
+    FTS_REBUILD_HIGH_WATER_KEY, FTS_REBUILD_PROGRESS_KEY, FTS_SQL, FTS_STORAGE_VERSION, SCHEMA_SQL, SCHEMA_VERSION,
+)
 from persistence.sqlite.admin import _maintenance
 from persistence.sqlite.admin._maintenance import _FtsStorageOptimizer
 from persistence.sqlite.conversation._store.messages import append_message
@@ -262,8 +264,8 @@ class TestFtsRebuildLoopWithoutTrigram:
         db = StoreHolder(db_path=db_path)
         try:
             for key, value in (
-                ("fts_rebuild_high_water", "30"),
-                ("fts_rebuild_progress", "10"),
+                (FTS_REBUILD_HIGH_WATER_KEY, "30"),
+                (FTS_REBUILD_PROGRESS_KEY, "10"),
             ):
                 db._conn.execute(
                     "INSERT INTO state_meta (key, value) VALUES (?, ?) "
@@ -276,8 +278,8 @@ class TestFtsRebuildLoopWithoutTrigram:
 
         db = StoreHolder(db_path=db_path)
         try:
-            assert db.get_meta("fts_rebuild_high_water") == "30"
-            assert db.get_meta("fts_rebuild_progress") == "10"
+            assert db.get_meta(FTS_REBUILD_HIGH_WATER_KEY) == "30"
+            assert db.get_meta(FTS_REBUILD_PROGRESS_KEY) == "10"
         finally:
             db.close()
 
@@ -734,8 +736,8 @@ class TestFTSExternalContentMigration:
             db.close()
             db = StoreHolder(db_path=db_path)
             assert db._conn is not None
-            assert db.get_meta("fts_rebuild_high_water") is None
-            assert db.get_meta("fts_rebuild_progress") is None
+            assert db.get_meta(FTS_REBUILD_HIGH_WATER_KEY) is None
+            assert db.get_meta(FTS_REBUILD_PROGRESS_KEY) is None
             assert _has_fts_trash(db, db._conn) is True
             assert _FtsStorageOptimizer(db).fts_optimize_available() is True
             assert db.get_meta("fts_storage_version") == "1"
@@ -824,8 +826,8 @@ class TestFTSExternalContentMigration:
             assert len(search_messages(db, "deployment")) == 1
             self._simulate_pre_fix_demote_crash_window(db)
             # Crash window shape: no markers, trash present, empty index.
-            assert db.get_meta("fts_rebuild_high_water") is None
-            assert db.get_meta("fts_rebuild_progress") is None
+            assert db.get_meta(FTS_REBUILD_HIGH_WATER_KEY) is None
+            assert db.get_meta(FTS_REBUILD_PROGRESS_KEY) is None
             assert _has_fts_trash(db, db._conn) is True
             assert db._conn.execute(
                 "SELECT COUNT(*) FROM messages_fts_docsize"
@@ -886,7 +888,7 @@ class TestFTSExternalContentMigration:
             )
             db._conn.commit()
 
-            assert db.get_meta("fts_rebuild_high_water") is None
+            assert db.get_meta(FTS_REBUILD_HIGH_WATER_KEY) is None
             assert _has_fts_trash(db, db._conn) is False
             assert _fts_external_index_empty_with_messages(db, db._conn) is True
             # Must still be offered despite the premature stamp.
@@ -917,12 +919,12 @@ class TestFTSExternalContentMigration:
                 "SELECT COALESCE(MAX(id), 0) FROM messages"
             ).fetchone()[0]
             # Orphan shape: high_water alone on an empty external index.
-            db.set_meta("fts_rebuild_high_water", str(hw))
+            db.set_meta(FTS_REBUILD_HIGH_WATER_KEY, str(hw))
             db._conn.execute(
-                "DELETE FROM state_meta WHERE key = ?", ("fts_rebuild_progress",)
+                "DELETE FROM state_meta WHERE key = ?", (FTS_REBUILD_PROGRESS_KEY,)
             )
             db._conn.commit()
-            assert db.get_meta("fts_rebuild_progress") is None
+            assert db.get_meta(FTS_REBUILD_PROGRESS_KEY) is None
             assert _FtsStorageOptimizer(db).fts_optimize_available() is True
             # Empty index: base FTS MATCH finds nothing (gap LIKE may still
             # supplement when high_water is set — that is intentional).
@@ -932,8 +934,8 @@ class TestFTSExternalContentMigration:
 
             result = _FtsStorageOptimizer(db).optimize_fts_storage(vacuum=False)
             assert result["ok"] is True
-            assert db.get_meta("fts_rebuild_high_water") is None
-            assert db.get_meta("fts_rebuild_progress") is None
+            assert db.get_meta(FTS_REBUILD_HIGH_WATER_KEY) is None
+            assert db.get_meta(FTS_REBUILD_PROGRESS_KEY) is None
             n_msg = db._conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
             n_fts = db._conn.execute(
                 "SELECT COUNT(*) FROM messages_fts_docsize"
@@ -958,9 +960,9 @@ class TestFTSExternalContentMigration:
             hw = db._conn.execute(
                 "SELECT COALESCE(MAX(id), 0) FROM messages"
             ).fetchone()[0]
-            db.set_meta("fts_rebuild_high_water", str(hw))
+            db.set_meta(FTS_REBUILD_HIGH_WATER_KEY, str(hw))
             db._conn.execute(
-                "DELETE FROM state_meta WHERE key = ?", ("fts_rebuild_progress",)
+                "DELETE FROM state_meta WHERE key = ?", (FTS_REBUILD_PROGRESS_KEY,)
             )
             # Partial index: one row survived from an interrupted backfill.
             db._conn.execute(
@@ -995,14 +997,14 @@ class TestFTSExternalContentMigration:
         try:
             create_session(db, session_id="s1", source="cli")
             append_message(db, "s1", role="user", content="bookkeeping needle")
-            db.set_meta("fts_rebuild_high_water", "42")
+            db.set_meta(FTS_REBUILD_HIGH_WATER_KEY, "42")
             db._conn.execute(
-                "DELETE FROM state_meta WHERE key = ?", ("fts_rebuild_progress",)
+                "DELETE FROM state_meta WHERE key = ?", (FTS_REBUILD_PROGRESS_KEY,)
             )
             db._conn.commit()
             _FtsStorageOptimizer(db)._repair_optimize_bookkeeping()
-            assert db.get_meta("fts_rebuild_high_water") == "42"
-            assert db.get_meta("fts_rebuild_progress") == "0"
+            assert db.get_meta(FTS_REBUILD_HIGH_WATER_KEY) == "42"
+            assert db.get_meta(FTS_REBUILD_PROGRESS_KEY) == "0"
         finally:
             db.close()
 
@@ -1025,14 +1027,14 @@ class TestFTSExternalContentMigration:
                     # Markers must already be on disk from the staged write.
                     row = db._conn.execute(
                         "SELECT value FROM state_meta "
-                        "WHERE key = 'fts_rebuild_high_water'"
+                        f"WHERE key = '{FTS_REBUILD_HIGH_WATER_KEY}'"
                     ).fetchone()
                     assert row is not None, (
                         "markers must be committed before empty v23 schema create"
                     )
                     progress = db._conn.execute(
                         "SELECT value FROM state_meta "
-                        "WHERE key = 'fts_rebuild_progress'"
+                        f"WHERE key = '{FTS_REBUILD_PROGRESS_KEY}'"
                     ).fetchone()
                     assert progress is not None and progress[0] == "0"
                     raise sqlite3.OperationalError("simulated crash mid-ensure")
@@ -1046,8 +1048,8 @@ class TestFTSExternalContentMigration:
                 assert "simulated crash" in str(exc)
 
             # Staged demote survived: markers + trash, no successful stamp.
-            assert db.get_meta("fts_rebuild_high_water") is not None
-            assert db.get_meta("fts_rebuild_progress") == "0"
+            assert db.get_meta(FTS_REBUILD_HIGH_WATER_KEY) is not None
+            assert db.get_meta(FTS_REBUILD_PROGRESS_KEY) == "0"
             assert _has_fts_trash(db, db._conn) is True
             assert db.get_meta("fts_storage_version") is None
 
@@ -1214,8 +1216,8 @@ class TestFtsRebuildFinishWithoutTrigram:
             db._conn.commit()
             assert db._trigram_available is False
             for key, value in (
-                ("fts_rebuild_high_water", str(high_water)),
-                ("fts_rebuild_progress", "0"),
+                (FTS_REBUILD_HIGH_WATER_KEY, str(high_water)),
+                (FTS_REBUILD_PROGRESS_KEY, "0"),
             ):
                 db._conn.execute(
                     "INSERT INTO state_meta (key, value) VALUES (?, ?) "
@@ -1226,7 +1228,7 @@ class TestFtsRebuildFinishWithoutTrigram:
 
             result = _FtsStorageOptimizer(db).optimize_fts_storage(vacuum=False)
             assert result["ok"] is True
-            assert db.get_meta("fts_rebuild_high_water") is None
+            assert db.get_meta(FTS_REBUILD_HIGH_WATER_KEY) is None
             assert search_messages(db, "zebra")
         finally:
             db.close()

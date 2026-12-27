@@ -7,7 +7,7 @@ import sqlite3
 import pytest
 
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema_ddl import FTS_TRIGRAM_SQL, SCHEMA_VERSION
+from persistence.sqlite._schema_ddl import FTS_TRIGRAM_SQL_V3, SCHEMA_VERSION
 from persistence.sqlite.admin._maintenance import _FtsStorageOptimizer
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.search import search_messages
@@ -53,7 +53,8 @@ def _install_pre_v27_trigram(db: StoreHolder, *, with_tool_calls: bool = False) 
         DROP TRIGGER messages_fts_trigram_delete;
         DROP TRIGGER messages_fts_trigram_update;
         DROP TABLE messages_fts_trigram;
-        DROP VIEW messages_fts_trigram_src;
+        DROP VIEW IF EXISTS messages_fts_trigram_src;
+        DROP VIEW IF EXISTS messages_fts_trigram_src_v4;
         CREATE VIEW messages_fts_trigram_src AS
             SELECT id, role, content, tool_name, tool_calls
             FROM messages WHERE role <> 'tool';
@@ -222,8 +223,9 @@ def test_partial_upgrade_view_does_not_skip_historical_rebuild(tmp_path, old_ver
         "messages_fts_trigram_update",
     ):
         old._conn.execute(f"DROP TRIGGER IF EXISTS {name}")
-    old._conn.execute("DROP VIEW messages_fts_trigram_src")
-    old._conn.executescript(FTS_TRIGRAM_SQL)
+    old._conn.execute("DROP VIEW IF EXISTS messages_fts_trigram_src_v4")
+    old._conn.execute("DROP TABLE messages_fts_trigram")
+    old._conn.executescript(FTS_TRIGRAM_SQL_V3)
     # Historical migration input, not latest-minus-one: unrelated schema bumps
     # must not relabel an unfinished v29/v30 FTS migration as already complete.
     old._conn.execute("UPDATE schema_version SET version = ?", (old_version,))

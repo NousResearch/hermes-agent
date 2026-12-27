@@ -283,6 +283,7 @@ def _maybe_title_session_at_turn_start(
     agent: Any, messages: list[Any], title_user_message: Optional[str] = None,
 ) -> None:
     """Kick off auto-titling for the session's first user message; never fatal."""
+    agent._title_followup = None
     session_db = _turn_session_db(agent)
     session_id = getattr(agent, "session_id", None)
     if not session_db or not session_id:
@@ -295,22 +296,26 @@ def _maybe_title_session_at_turn_start(
         return
     try:
         from agent.agent_init_session import agent_interface
+        from agent.compaction.media import _content_has_images
         from session_rules.turns import flatten_message_text
-        from agent.title_generator import apply_subagent_title, maybe_auto_title
+        from agent.title_generator import TitleFollowup, apply_subagent_title, maybe_auto_title
 
-        # Turn's user message as text; image-only turns yield "" and are skipped.
+        # Turn's user message as text; image-only turns yield "" and are named from the reply.
         user_text = ""
         title_preview = None
+        shows_image = False
         for msg in reversed(messages or []):
             if isinstance(msg, dict) and msg.get("role") == "user":
                 user_text = flatten_message_text(msg.get("content")).strip()
+                shows_image = _content_has_images(msg.get("content"))
                 metadata = msg.get("display_metadata")
                 if isinstance(metadata, dict) and isinstance(metadata.get("title_preview"), str):
                     title_preview = metadata["title_preview"]
                 break
         if title_user_message is not None:
             user_text = title_user_message.strip()
-        if not user_text:
+        image_only = shows_image and not user_text and title_user_message is None and platform != "subagent"
+        if not user_text and not image_only:
             return
         # The session row is created lazily; force it now or the title write matches
         # zero rows.
@@ -333,11 +338,7 @@ def _maybe_title_session_at_turn_start(
             for k in ("model", "provider", "base_url", "api_key", "api_mode", "session_id")
         }
         # See #19027.
-        upgrade = maybe_auto_title(
-            session_db,
-            session_id,
-            user_text,
-            conversation_history=messages,
+        request_kwargs: dict[str, Any] = dict(
             failure_callback=(
                 getattr(agent, "_title_failure_callback", None)
                 or getattr(agent, "_emit_auxiliary_failure", None)
@@ -350,6 +351,15 @@ def _maybe_title_session_at_turn_start(
             ),
             title_preview=title_preview,
             persistence=persistence,
+        )
+        agent._title_followup = TitleFollowup(
+            session_db, session_id, user_text, shows_image=shows_image, **request_kwargs)
+        if image_only:
+            agent._title_followup.expect_answer()
+            return
+        upgrade = maybe_auto_title(
+            session_db, session_id, user_text, conversation_history=messages,
+            followup=agent._title_followup, **request_kwargs,
         )
         # Unstarted = the title call would share a self-hosted endpoint with this turn's request
         # (#117296); ``finalize_turn`` starts it once the model has answered.

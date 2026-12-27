@@ -1,0 +1,32 @@
+name: domguard
+title: DOMGuard
+repo: https://github.com/mellow-sh/hermes-domguard
+sha: 1e06938305ab9ee1ed8d598eec619019bd73e263
+description: >-
+  Headless Chromium checks for rendered HTML layout bugs, open Shadow DOM, and cloaked or demoted
+  text. Also checks composited WCAG 2.1 contrast, mobile/table/RTL issues, opt-in interactive
+  traps, and dropped facts after an edit, wrapping mellow-sh/domguard (v0.2.0).
+  Disclosure: runs the user-installed `domguard` CLI (`domguard mcp`, one-shot subprocess per
+  call, no daemon). Blocks Service Workers and non-`http(s)` redirects. Blocks cross-origin
+  redirects when `allow_external: false`. Blocks redirects from public origins into loopback,
+  RFC1918, link-local, or reserved IPs. Local loopback HTTP disables directory listings (403) and
+  rejects escaping symlinks. Regular sibling files inside `html_path.parent` or `site_root` stay
+  readable without per-file read-policy checks (same parent-dir scope under single-file `file://`
+  offline). Defaults to `allow_external: false` and `interactive: false`. When
+  `allow_external: true`, public external subresources bypass Hermes navigation policy. Writes
+  PNGs only when `save_shots_dir` is set. No auto-downloads, self-updates, telemetry, or
+  credential reads.
+maintainer: mellow-sh
+tier: community
+category: web
+requires_hermes: ">=1.1.0"
+version: "0.2.0"
+docs_url: https://github.com/mellow-sh/hermes-domguard
+platforms: []
+capabilities:
+  provides_tools:
+    - domguard_check
+    - domguard_diff_facts
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

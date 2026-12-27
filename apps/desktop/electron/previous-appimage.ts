@@ -1,32 +1,56 @@
 /**
- * The AppImage an update replaced. It stays on disk until the new version's window has connected, so a
- * version that cannot start leaves a way back.
+ * Which AppImage last worked, so an update that cannot start leaves a way back to it.
  *
- * `previous-appimage.json` is Hermes' only claim on that file: anything else with a similar name is left
- * alone. The record goes once its build has connected, so while there is one, no version since has
- * worked and its file is the one to go back to.
+ * `previous-appimage.json` names the file whose window last connected. An update that replaces that file
+ * sets it aside instead of deleting it, until the new version connects too. Hermes deletes no other file
+ * it kept: without a matching record, a file is not Hermes' to remove.
  */
 import fs from 'node:fs'
 import path from 'node:path'
 
-interface KeptAppImage {
-  /** The build that replaced it; only that build may delete it. */
-  build: string
+export interface AppImageSwap {
+  activeAppImage: string
+  /** The new AppImage now sits at the old one's path. */
+  replaced: boolean
+  /** Where the replaced version still is, when it was kept. */
+  previous?: string | null
+}
+
+interface WorkingAppImage {
   file: string
   /** Which file it was: another one can turn up at the same path. */
   id: string
+  /** The build that replaced it and may delete it, or null while it is in its own place. */
+  replacedBy: string | null
 }
 
-let pending: { file: string; record: string } | null = null
+/** The version that last worked, while the running one has yet to connect. */
+let wayBack: string | null = null
 
-function recordPath(userDataDir: string): string {
-  return path.join(userDataDir, 'previous-appimage.json')
-}
+const recordPath = (userDataDir: string): string => path.join(userDataDir, 'previous-appimage.json')
 
 function fileId(file: string): string | null {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false })
 
   return stat?.isFile() ? `${stat.ino}:${stat.size}:${stat.mtimeMs}` : null
+}
+
+function readRecord(userDataDir: string): WorkingAppImage | null {
+  try {
+    const record = JSON.parse(fs.readFileSync(recordPath(userDataDir), 'utf8')) as WorkingAppImage
+
+    return record.id && record.id === fileId(record.file) ? record : null
+  } catch {
+    return null
+  }
+}
+
+function writeRecord(userDataDir: string, file: string, replacedBy: string | null): void {
+  try {
+    fs.writeFileSync(recordPath(userDataDir), JSON.stringify({ file, id: fileId(file), replacedBy }))
+  } catch {
+    // Without a record nothing is deleted.
+  }
 }
 
 /**
@@ -83,69 +107,64 @@ export function setAsideAppImage(file: string, { original = file, leave = false 
   return target
 }
 
-function readRecord(userDataDir: string): KeptAppImage | null {
-  try {
-    const kept = JSON.parse(fs.readFileSync(recordPath(userDataDir), 'utf8')) as KeptAppImage
+interface RunningAppImage {
+  userDataDir: string
+  build: string | null
+  running: string
+}
 
-    return path.isAbsolute(kept.file) && kept.id === fileId(kept.file) ? kept : null
-  } catch {
-    return null
+/** Let `swap` put the running version in place of `old`, keeping `old` only if it is the one that last worked. */
+export function replaceAppImage(
+  { userDataDir, build, running }: RunningAppImage,
+  old: string,
+  swap: (keep: boolean) => AppImageSwap
+): AppImageSwap {
+  const record = readRecord(userDataDir)
+  const runningWorked = record?.id === fileId(running)
+  // With no record yet, the version in use until now is the one that worked.
+  const result = swap(!record || record.id === fileId(old))
+
+  if (runningWorked) {
+    // Going back to a kept version and installing it again: the record follows the file.
+    writeRecord(userDataDir, result.activeAppImage, null)
+  } else if (result.previous) {
+    writeRecord(userDataDir, result.previous, build)
+  } else if (record?.replacedBy) {
+    writeRecord(userDataDir, record.file, build)
   }
+
+  return result
 }
 
-/** True while the version that last worked is kept in another file, so `file` holds one that never did. */
-export function mayDiscardAppImage(userDataDir: string, file: string): boolean {
-  const kept = readRecord(userDataDir)
+/** The start-up checks passed. Returns what to do once a window has connected, which proves this version works. */
+export function startAppImage({ userDataDir, build, running }: RunningAppImage, log: (message: string) => void): () => void {
+  const id = fileId(running)
+  const lastWorked = readRecord(userDataDir)
+  wayBack = lastWorked && lastWorked.id !== id ? lastWorked.file : null
 
-  return kept !== null && kept.id !== fileId(file)
-}
+  return () => {
+    const record = readRecord(userDataDir)
+    wayBack = null
 
-/**
- * Remember the `file` that `build` replaced, or without one hand an earlier record on to `build`.
- * On disk because the new version can restart, or be closed, before it ever connects.
- */
-export function recordPreviousAppImage(userDataDir: string, build: string | null, file: string | null): void {
-  try {
-    const kept = file ? { file, id: fileId(file) } : readRecord(userDataDir)
-
-    if (build && kept?.id) {
-      fs.writeFileSync(recordPath(userDataDir), JSON.stringify({ build, file: kept.file, id: kept.id }))
+    // The file can have been replaced since, and going back to a kept version leaves it kept.
+    if (!id || id !== fileId(running) || record?.id === id) {
+      return
     }
-  } catch {
-    // Without a record the old file simply stays.
+
+    if (record?.replacedBy && record.replacedBy === build) {
+      try {
+        fs.rmSync(record.file, { force: true })
+        log(`[install] this version opened; removed the previous AppImage ${record.file}`)
+      } catch (error) {
+        log(`[install] could not remove the previous AppImage ${record.file}: ${String(error)}`)
+      }
+    }
+
+    writeRecord(userDataDir, running, null)
   }
 }
 
-/** Pick up the file this `build` replaced, if it has not connected since. */
-export function loadPreviousAppImage(userDataDir: string, build: string | null): void {
-  const kept = readRecord(userDataDir)
-
-  pending = kept && kept.build === build ? { file: kept.file, record: recordPath(userDataDir) } : null
-}
-
+/** The version that last worked, to go back to when the running one cannot open. */
 export function previousAppImage(): string | null {
-  return pending?.file ?? null
-}
-
-/** A window has connected: the replaced version is no longer needed. */
-export function dropPreviousAppImage(log: (message: string) => void): void {
-  if (!pending) {
-    return
-  }
-
-  const { file, record } = pending
-  pending = null
-
-  // It may have been swapped for another file while Hermes was starting.
-  if (!readRecord(path.dirname(record))) {
-    return
-  }
-
-  try {
-    fs.rmSync(file, { force: true })
-    fs.rmSync(record, { force: true })
-    log(`[install] this version opened; removed the previous AppImage ${file}`)
-  } catch (error) {
-    log(`[install] could not remove the previous AppImage ${file}: ${String(error)}`)
-  }
+  return wayBack
 }

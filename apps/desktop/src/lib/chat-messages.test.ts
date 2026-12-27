@@ -274,15 +274,90 @@ describe('toChatMessages', () => {
     expect(message.attachmentRefs).toEqual(['@file:real'])
   })
 
-  it.each(['read @file:demo.txt\n```text\nopen', '~~~~\nread @file:demo.txt', '```text\nread @file:demo.txt'])(
-    'hides an expansion appended to an unfinished example: %s',
-    prompt => {
-      const content = `${prompt}\n\n--- Attached Context ---\n\n📄 @file:demo.txt (4 tokens)\n\`\`\`\nhidden\n\`\`\``
+  it.each([
+    ['read @file:demo.txt\n```text\nopen', '📄 @file:demo.txt (4 tokens)\n```\nhidden\n```'],
+    ['~~~~\nread @file:demo.txt', '📄 @file:demo.txt (4 tokens)\n```\nhidden\n```'],
+    ['```python\ndef foo():\n  # @file:app.py', '📄 @file:app.py (10 tokens)\n```python\nprint("hidden")\n```'],
+    [
+      'read @file:README.md\n```\nopen',
+      '📄 @file:README.md (24 tokens)\n```markdown\n# Guide\n\n```js\nconst x = 1\n```\n\nHidden prose.\n```'
+    ],
+    ['check @diff\n```\nopen', '🧾 git diff (10 tokens)\n```diff\n+hidden\n```']
+  ])('hides an expansion appended to an unfinished example: %s', (prompt, block) => {
+    const content = `${prompt}\n\n--- Attached Context ---\n\n${block}`
+    const [message] = toChatMessages([{ role: 'user', content, timestamp: 1 }])
+
+    expect(chatMessageText(message)).toBe(prompt)
+  })
+
+  it('hides a real warning or payload after an unfinished fence that already quotes one', () => {
+    const warningPrompt = '```text\n--- Context Warnings ---\n- example\nkeep me\n@diff'
+    const multilineWarning =
+      '--- Context Warnings ---\n- @diff: warning: Not a git repository\nusage: git diff\n\nDiff options\n    -p  patch'
+    const [warned] = toChatMessages([
+      { role: 'user', content: `${warningPrompt}\n\n${multilineWarning}`, timestamp: 1 }
+    ])
+
+    expect(chatMessageText(warned)).toBe(warningPrompt)
+
+    const payloadPrompt = [
+      '````markdown',
+      '--- Attached Context ---',
+      '',
+      '📄 @file:fake.py (1 tokens)',
+      '```python',
+      'quoted',
+      '```',
+      'keep me @file:real.py'
+    ].join('\n')
+    const realPayload = '--- Attached Context ---\n\n📄 @file:real.py (4 tokens)\n```python\nhidden\n```'
+    const [attached] = toChatMessages([{ role: 'user', content: `${payloadPrompt}\n\n${realPayload}`, timestamp: 2 }])
+
+    expect(chatMessageText(attached)).toBe(payloadPrompt)
+    expect(attached.attachmentRefs).toBeUndefined()
+  })
+
+  it('keeps a quoted payload at the end of a closed fence or followed by user prose', () => {
+    const closedFour = [
+      '````markdown',
+      '--- Attached Context ---',
+      '',
+      '📄 @file:fake.py (1 tokens)',
+      '```python',
+      'quoted',
+      '```',
+      '````'
+    ].join('\n')
+    const closedThree = [
+      '```markdown',
+      '--- Attached Context ---',
+      '',
+      '📄 @file:fake.py (1 tokens)',
+      '```python',
+      'quoted',
+      '```',
+      '```'
+    ].join('\n')
+    const followedByQuestion = [
+      'Look at this log:',
+      '',
+      '--- Attached Context ---',
+      '',
+      '📄 @file:fake.py (1 tokens)',
+      '```python',
+      'quoted',
+      '```',
+      '',
+      'Why did that appear?'
+    ].join('\n')
+
+    for (const content of [closedFour, closedThree, followedByQuestion]) {
       const [message] = toChatMessages([{ role: 'user', content, timestamp: 1 }])
 
-      expect(chatMessageText(message)).toBe(prompt)
+      expect(chatMessageText(message)).toBe(content)
+      expect(message.attachmentRefs).toBeUndefined()
     }
-  )
+  })
 
   it('hides a real warning after an unfinished fence, not the quoted one before it', () => {
     const prompt = '```text\n--- Context Warnings ---\n- example\n```\nKeep this.\n~~~~\nread @file:gone'

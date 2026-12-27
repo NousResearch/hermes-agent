@@ -152,9 +152,18 @@ def _expire_claim(conn, tid: str) -> None:
     conn.commit()
 
 
-def test_expired_claim_of_rate_limited_worker_is_not_a_failure(kanban_home):
+def test_expired_claim_of_rate_limited_worker_is_not_a_failure(kanban_home, monkeypatch):
     """A worker that exited 75 and whose claim expired before ``detect_crashed_workers`` ran is
     booked ``rate_limited`` (cooldown, no failure count) instead of ``reclaimed`` (#145820)."""
+    classify = kbd._classify_dead_worker_exit
+
+    def classify_with_route(*args, **kwargs):
+        dead = classify(*args, **kwargs)
+        if dead.rate_limited:
+            dead.event_payload["rate_limit_agent_route"] = {"model": "test-model"}
+        return dead
+
+    monkeypatch.setattr(kbd, "_classify_dead_worker_exit", classify_with_route)
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="t", assignee="a")
         for _ in range(3):
@@ -164,12 +173,20 @@ def test_expired_claim_of_rate_limited_worker_is_not_a_failure(kanban_home):
         row = conn.execute(
             "SELECT status, consecutive_failures FROM tasks WHERE id = ?", (tid,),
         ).fetchone()
+        runs = conn.execute(
+            "SELECT outcome, metadata FROM task_runs WHERE task_id = ? ORDER BY id", (tid,),
+        ).fetchall()
         assert row["status"] == "ready"
         assert row["consecutive_failures"] == 0
-        outcomes = [r["outcome"] for r in conn.execute(
-            "SELECT outcome FROM task_runs WHERE task_id = ? ORDER BY id", (tid,),
-        )]
-        assert outcomes == ["rate_limited"] * 3
+        assert [run["outcome"] for run in runs] == ["rate_limited"] * 3
+        assert all(
+            kb._json_dict(run["metadata"]).get("exit_code") == kb.KANBAN_RATE_LIMIT_EXIT_CODE
+            for run in runs
+        )
+        assert all(
+            kb._json_dict(run["metadata"]).get("rate_limit_agent_route") == {"model": "test-model"}
+            for run in runs
+        )
         assert "gave_up" not in [e.kind for e in kb.list_events(conn, tid)]
         assert kbd.check_respawn_guard(conn, tid) == "rate_limit_cooldown"
 

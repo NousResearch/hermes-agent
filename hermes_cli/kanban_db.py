@@ -2399,6 +2399,8 @@ def release_stale_claims(
                 reason="ttl_expired_worker_alive",
             )
             continue
+        if rate_limited:
+            termination.update(dead.event_payload)
         with write_txn(conn):
             # Again under the write lock: an interpreter that bound since the check above
             # changes neither claim_lock nor worker_pid, so the CAS below cannot see it.

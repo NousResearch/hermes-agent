@@ -829,8 +829,10 @@ class PromptCacheWarmer:
         if run.api_mode == "chat_completions":
             kwargs = bounded_chat_replay(kwargs, run.model)
             # A byte-identical replay inside OpenRouter's response-cache TTL would be answered
-            # from that cache and never reach (or refresh) the prompt cache upstream.
-            kwargs["extra_headers"] = {**(kwargs.get("extra_headers") or {}), "X-OpenRouter-Cache": "false"}
+            # from that cache and never reach (or refresh) the prompt cache upstream. A ``process://`` client
+            # speaks to a local runtime, not to a gateway, and may refuse HTTP headers it does not know.
+            if not str(run.billing["base_url"] or "").startswith("process://"):
+                kwargs["extra_headers"] = {**(kwargs.get("extra_headers") or {}), "X-OpenRouter-Cache": "false"}
             return self._with_aux_hooks(run, client, kwargs, lambda: client.chat.completions.create(**kwargs))
         from agent.anthropic_adapter import create_anthropic_message
 
@@ -1020,28 +1022,42 @@ class PromptCacheWarmer:
         from agent.usage_pricing import CanonicalUsage, estimate_usage_cost
 
         agent = self.agent
-        route = dict(provider=agent.provider, base_url=agent.base_url, api_key=getattr(agent, "api_key", ""))
+        model, route = self._price_route()
         cap = replay_output_cap(agent.model)
         refresh = CanonicalUsage(input_tokens=uncached_tokens, output_tokens=cap, cache_read_tokens=cached_tokens)
         miss = (CanonicalUsage(input_tokens=uncached_tokens, output_tokens=cap, cache_write_tokens=cached_tokens)
                 if self._marked else
                 CanonicalUsage(input_tokens=uncached_tokens + cached_tokens, output_tokens=cap))
         try:
-            return all(estimate_usage_cost(agent.model, usage, **route).amount_usd is not None
+            return all(estimate_usage_cost(model, usage, **route).amount_usd is not None
                        for usage in (refresh, miss))
         except Exception:  # health: allow BLE001 -- unpriced means never warm; logged
             logger.debug("prompt cache warm cost estimate unavailable", exc_info=True)
             return False
 
-    def _pricing(self) -> Any:
+    def _price_route(self) -> tuple[str, dict[str, str]]:
+        """``(model, provider/base_url/api_key)`` whose rates decide a keep-alive: the agent's own route, or
+        Anthropic's list price for a local runtime (``process://``) that places Anthropic's cache markers
+        itself (``prompt_cache_spec``). Such a subscription route has no price entry and only reports what a
+        finished reply cost, so it can never price a refresh in advance; the read-to-write ratio is the same."""
+        from providers import get_provider_profile
+
         agent = self.agent
+        base_url = str(agent.base_url or "")
+        if base_url.startswith("process://"):
+            profile = get_provider_profile(agent.provider or "")
+            if getattr(profile, "prompt_cache_spec", None) == "anthropic_spec":
+                return str(agent.model or "").removesuffix("[1m]"), {
+                    "provider": "anthropic", "base_url": "", "api_key": ""}
+        return agent.model, {"provider": agent.provider, "base_url": agent.base_url,
+                             "api_key": getattr(agent, "api_key", "")}
+
+    def _pricing(self) -> Any:
         try:
             from agent.usage_pricing import get_pricing_entry
 
-            return get_pricing_entry(
-                agent.model, provider=agent.provider, base_url=agent.base_url,
-                api_key=getattr(agent, "api_key", ""),
-            )
+            model, route = self._price_route()
+            return get_pricing_entry(model, **route)
         except Exception:  # health: allow BLE001 -- unpriced means never warm; logged
             logger.debug("prompt cache warm pricing unavailable", exc_info=True)
             return None

@@ -1297,8 +1297,8 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
         # Seek ordinary slots and include anchors whose forward link crosses the cursor.
         candidates = (source.format("idx_messages_display_page") + " AND display_order < ?2" + filters + " UNION ALL "
                       + source.format("idx_messages_session_id") + " AND display_order >= ?2" + filters)
-    rows = conn.execute(
-        f"""WITH page AS (
+    rows = fetch_rows(
+        conn, f"""WITH page AS (
                    {candidates} ORDER BY position {direction}
                    LIMIT ? OFFSET ?
                )
@@ -1312,10 +1312,10 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
                )
                ORDER BY page.position ASC""",
         (session_id, *keyset_params, -1 if limit is None else limit, offset, *preview_params, session_id),
-    ).fetchall()
-    return resolve_uid_rows(conn, session_id, rows, lambda ids: {row["id"]: row for chunk in _id_chunks(ids) for row in conn.execute(
-        f"SELECT {select_cols} FROM messages AS chosen WHERE chosen.id IN ({_placeholders(chunk)})",
-        (*preview_params, *chunk)).fetchall()})
+    )
+    return resolve_uid_rows(conn, session_id, rows, lambda ids: {row["id"]: row for chunk in _id_chunks(ids) for row in fetch_rows(
+        conn, f"SELECT {select_cols} FROM messages AS chosen WHERE chosen.id IN ({_placeholders(chunk)})",
+        (*preview_params, *chunk))})
 
 
 def display_message_count(holder: StoreHolder, session_id: str) -> int:

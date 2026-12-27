@@ -94,11 +94,16 @@ export interface UpdaterApplyResultWire {
   [key: string]: unknown
 }
 
+export interface UpdaterApplyOptions {
+  /** The user has seen what the install waits for, and goes ahead. */
+  confirmActiveWork?: boolean
+}
+
 export interface UpdaterStrategy {
   readonly mechanism: UpdaterMechanism
   readonly canPrestage?: boolean
   check(opts?: { force?: boolean }): Promise<UpdaterStatusWire>
-  apply(): Promise<UpdaterApplyResultWire>
+  apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire>
   /** Download and stage an available update quietly while the app keeps running. */
   prepare?(): Promise<{ version: string } | null>
   /** Version currently staged in memory/cache and ready for immediate restart, if any. */

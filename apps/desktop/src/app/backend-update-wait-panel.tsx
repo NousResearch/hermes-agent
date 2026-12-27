@@ -31,19 +31,37 @@ function kindFallbackLabel(kind: string, copy: UpdateWaitCopy): string {
       return copy.kindSubagent
     case 'process':
       return copy.kindProcess
+    case 'api':
+      return copy.kindApi
+    case 'deferred':
+      return copy.kindDeferred
+    case 'mutation':
+      return copy.kindMutation
+    case 'notice':
+      return copy.kindNotice
     default:
       return copy.kindWork
   }
 }
 
-function workRowTitle(unit: UpdateActiveWorkUnit, copy: UpdateWaitCopy): string {
-  const title = unit.title?.trim()
+/** Side prompts are told apart by the thread they run in, `side-agent-bg_1a2b3c` (`gateway/session_tui_side.py`). */
+function sidePromptLabel(unit: UpdateActiveWorkUnit, copy: UpdateWaitCopy): string | null {
+  const [, prompt, id] = /^side-agent-(bg|btw|preview)_(\w+)$/.exec(unit.work_id ?? '') ?? []
 
-  if (title) {
-    return title
+  switch (prompt) {
+    case 'bg':
+      return `${copy.kindBackgroundPrompt} ${id}`
+    case 'btw':
+      return `${copy.kindSideQuestion} ${id}`
+    case 'preview':
+      return `${copy.kindPreviewRestart} ${id}`
+    default:
+      return null
   }
+}
 
-  return kindFallbackLabel(unit.kind, copy)
+function workRowTitle(unit: UpdateActiveWorkUnit, copy: UpdateWaitCopy): string {
+  return unit.title?.trim() || sidePromptLabel(unit, copy) || kindFallbackLabel(unit.kind, copy)
 }
 
 function workRowSubtitle(unit: UpdateActiveWorkUnit): string {

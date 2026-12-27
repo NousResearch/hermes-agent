@@ -28,5 +28,12 @@ export interface UpdateWaitCopy {
   kindRoutine: string
   kindSubagent: string
   kindProcess: string
+  kindApi: string
+  kindDeferred: string
+  kindMutation: string
+  kindNotice: string
+  kindBackgroundPrompt: string
+  kindSideQuestion: string
+  kindPreviewRestart: string
   kindWork: string
 }

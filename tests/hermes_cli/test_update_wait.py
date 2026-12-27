@@ -122,38 +122,23 @@ def test_collect_update_active_work_enriches_session_titles_and_filters_restart_
     assert work[0]["current_tool"] == "process_manage"
 
 
-@pytest.mark.parametrize("unit, title", [
-    ({"kind": "api"}, "API request"),
-    ({"kind": "deferred"}, "Work left from an earlier turn"),
-    ({"kind": "mutation", "task": "Task-7"}, "Session change"),
-    ({"kind": "notice", "id": "d1"}, "Subagent result to deliver"),
-    ({"kind": "something_new"}, None),
-])
-def test_work_without_a_name_of_its_own_says_what_it_is(
-    unit: dict, title: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+def test_work_without_a_name_of_its_own_is_left_for_the_client_to_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Desktop names these in the user's language, from the kind and the side prompt's thread."""
     monkeypatch.setattr(update_wait, "get_default_hermes_root", lambda home=None: tmp_path)
+    units = [{"kind": "api"}, {"kind": "side_agent", "thread": "side-agent-bg_1a2b3c"},
+             {"kind": "side_agent", "thread": "side-agent-btw_4d5e6f"}]
     monkeypatch.setattr("gateway.control_socket.query_gateway_control",
-                        lambda home, verb, **_kw: {"pid": 1, "active_work": [{**unit, "pid": 1}]})
-
-    [work] = update_wait.collect_gateway_active_work([tmp_path], timeout=1.0)
-
-    assert work["title"] == title
-
-
-def test_side_agents_are_told_apart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(update_wait, "get_default_hermes_root", lambda home=None: tmp_path)
-    threads = ["side-agent-bg_1a2b3c", "side-agent-btw_4d5e6f", "side-agent-preview_7a8b9c"]
-    monkeypatch.setattr(
-        "gateway.control_socket.query_gateway_control",
-        lambda home, verb, **_kw: {
-            "pid": 1, "active_work": [{"kind": "side_agent", "thread": name, "pid": 1} for name in threads]},
-    )
+                        lambda home, verb, **_kw: {"pid": 1, "active_work": [{**unit, "pid": 1} for unit in units]})
 
     work = update_wait.collect_gateway_active_work([tmp_path], timeout=1.0)
 
-    assert [unit["title"] for unit in work] == [
-        "Background prompt 1a2b3c", "Side question 4d5e6f", "Preview restart 7a8b9c"]
+    assert [(unit["kind"], unit["title"], unit["work_id"]) for unit in work] == [
+        ("api", None, None),
+        ("side_agent", None, "side-agent-bg_1a2b3c"),
+        ("side_agent", None, "side-agent-btw_4d5e6f"),
+    ]
 
 
 class _FakeProc:

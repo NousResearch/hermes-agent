@@ -36,5 +36,12 @@ export const deUpdateWait: UpdateWaitCopy = {
   kindRoutine: 'Laufende Routine',
   kindSubagent: 'Subagent',
   kindProcess: 'Hintergrundbefehl',
+  kindApi: 'API-Anfrage',
+  kindDeferred: 'Arbeit aus einer früheren Antwort',
+  kindMutation: 'Änderung an einer Sitzung',
+  kindNotice: 'Subagent-Ergebnis zur Zustellung',
+  kindBackgroundPrompt: 'Hintergrund-Prompt',
+  kindSideQuestion: 'Nebenfrage',
+  kindPreviewRestart: 'Vorschau-Neustart',
   kindWork: 'Aktive Aufgabe'
 }

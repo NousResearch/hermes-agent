@@ -27,5 +27,12 @@ export const zhUpdateWait = {
   kindRoutine: '运行中的例程',
   kindSubagent: '子代理',
   kindProcess: '后台命令',
+  kindApi: 'API 请求',
+  kindDeferred: '上一轮遗留的任务',
+  kindMutation: '会话更改',
+  kindNotice: '待送达的子代理结果',
+  kindBackgroundPrompt: '后台提示',
+  kindSideQuestion: '附带提问',
+  kindPreviewRestart: '预览重启',
   kindWork: '活跃任务'
 }

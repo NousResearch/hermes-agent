@@ -247,30 +247,6 @@ def _enrich_process_identity(
     return direct_sid, title
 
 
-_SIDE_AGENT_TITLES = {"bg": "Background prompt", "btw": "Side question", "preview": "Preview restart"}
-
-
-def _enrich_side_agent_identity(
-    unit: dict[str, Any],
-    _profile_home: Path,
-    _raw_session: Optional[str],
-    direct_sid: Optional[str],
-    _profile: Optional[str],
-) -> tuple[Optional[str], Optional[str]]:
-    # The thread is named after its task, ``side-agent-bg_1a2b3c`` (``gateway/session_tui_side.py``).
-    prefix, _, task = str(unit.get("thread") or "").removeprefix("side-agent-").partition("_")
-    title = _SIDE_AGENT_TITLES.get(prefix)
-    return direct_sid, f"{title} {task}".strip() if title else None
-
-
-# The gateway reports these without anything to tell one from another.
-_KIND_TITLES = {
-    "api": "API request",
-    "deferred": "Work left from an earlier turn",
-    "mutation": "Session change",
-    "notice": "Subagent result to deliver",
-}
-
 _KIND_ENRICHERS: dict[
     str,
     Callable[
@@ -284,7 +260,6 @@ _KIND_ENRICHERS: dict[
     "cron": _enrich_cron_identity,
     "delegation": _enrich_delegation_identity,
     "process": _enrich_process_identity,
-    "side_agent": _enrich_side_agent_identity,
 }
 
 
@@ -323,7 +298,7 @@ def _enrich_unit(unit: dict[str, Any], root_home: Path) -> dict[str, Any]:
     session_id, title = (
         enricher(unit, profile_home, lookup_key, direct_sid, profile)
         if enricher is not None
-        else (direct_sid, _KIND_TITLES.get(kind))
+        else (direct_sid, None)
     )
 
     return {

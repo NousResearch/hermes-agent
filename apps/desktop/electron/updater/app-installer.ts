@@ -23,8 +23,9 @@ import { channelPublicBase } from './channel-protocol'
 import type { StagedMsixResult, StageMsixProgress } from './msix-stage'
 import { applyPackagedHandoff } from './packaged-handoff'
 import type { RelaunchRegistration } from './relaunch'
+import { runningWorkRefusal } from './running-work'
 
-import type { UpdaterApplyResultWire, UpdaterStatusWire } from './index'
+import type { UpdaterApplyOptions, UpdaterApplyResultWire, UpdaterStatusWire } from './index'
 
 export interface StagedMsixHandoff {
   stagedPackageFullName?: string
@@ -299,7 +300,7 @@ export class AppInstallerStrategy {
     }
   }
 
-  async apply(): Promise<UpdaterApplyResultWire> {
+  async apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
     const feed = this.deps.feed
 
     if (this.preparing) {
@@ -346,6 +347,7 @@ export class AppInstallerStrategy {
       async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
         let file: string
         let prefetchedFile: string | undefined
+        let downloaded: PreparedMsix | null = null
 
         if (this.prepared && !this.deps.feed && this.deps.readDescriptorVersion) {
           const live = await this.readLiveFeed(appinstallerUrl).catch((): null => null)
@@ -383,7 +385,21 @@ export class AppInstallerStrategy {
 
             if (staged?.stagedFullName) {
               stagedHandoff = { stagedPackageFullName: staged.stagedFullName, fallbackInstallerFile: file }
+              downloaded = {
+                version: staged.version || staged.stagedFullName,
+                stagedFullName: staged.stagedFullName,
+                descriptorFile: file
+              }
             }
+          }
+
+          // The download can take minutes, and work can start meanwhile. The backend still runs here.
+          const refusal = await runningWorkRefusal(this, opts?.confirmActiveWork === true)
+
+          if (refusal) {
+            this.prepared = downloaded
+
+            return refusal
           }
         }
 

@@ -35,5 +35,12 @@ export const ruUpdateWait = {
   kindRoutine: 'Запущенная рутина',
   kindSubagent: 'Субагент',
   kindProcess: 'Фоновая команда',
+  kindApi: 'Запрос к API',
+  kindDeferred: 'Работа, оставшаяся с прошлого хода',
+  kindMutation: 'Изменение сеанса',
+  kindNotice: 'Результат субагента, ожидающий доставки',
+  kindBackgroundPrompt: 'Фоновый запрос',
+  kindSideQuestion: 'Побочный вопрос',
+  kindPreviewRestart: 'Перезапуск предпросмотра',
   kindWork: 'Активная задача'
 }

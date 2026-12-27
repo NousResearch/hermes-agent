@@ -1,7 +1,7 @@
 import type { ChannelResolver, ChannelTarget } from './channel'
 import type { ChannelBuild } from './channel-protocol'
 
-import type { UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
+import type { UpdaterApplyOptions, UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
 
 export interface ChannelRetirementStatus {
   state: 'discontinued'
@@ -147,7 +147,7 @@ export class ChannelStrategy implements UpdaterStrategy {
     }
   }
 
-  async apply(): Promise<UpdaterApplyResultWire> {
+  async apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
     this.enter()
 
     try {
@@ -162,7 +162,7 @@ export class ChannelStrategy implements UpdaterStrategy {
       }
 
       if (selected?.kind === 'native' && selected.available) {
-        return await selected.strategy.apply()
+        return await selected.strategy.apply(opts)
       }
 
       return { ok: true, mechanism: this.mechanism }

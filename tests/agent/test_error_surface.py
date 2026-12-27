@@ -178,6 +178,42 @@ def test_result_stream_drop_text_maps_to_streaming():
     assert surface["retryable"] is True
 
 
+def test_result_stream_drop_ignores_sse_inside_ordinary_words():
+    compression_deferred = {
+        "failed": False,
+        "compression_deferred": True,
+        "error": (
+            "Context compression is already running for this session. Please retry "
+            "in a moment — your next message will be processed once the concurrent "
+            "compression finishes."
+        ),
+    }
+    cases = [
+        compression_deferred,
+        _failed_result(error="session expired"),
+        _failed_result(error="unable to assess response"),
+        _failed_result(error="missing asset"),
+        _failed_result(error="essential config missing"),
+    ]
+    for result in cases:
+        surface = build_error_surface_from_result(result)
+        assert surface["layer"] == LAYER_PROVIDER, result["error"]
+        assert surface["code"] == "unknown", result["error"]
+
+
+def test_result_stream_drop_matches_standalone_sse_tokens():
+    messages = [
+        "SSE stream closed unexpectedly",
+        "upstream sse error",
+        "HTTP/SSE disconnect",
+        "sse_connection_reset",
+    ]
+    for error in messages:
+        surface = build_error_surface_from_result(_failed_result(error=error))
+        assert surface["layer"] == LAYER_STREAMING, error
+        assert surface["code"] == "stream_drop", error
+
+
 def test_result_unclassified_failure_defaults_to_provider_unknown():
     surface = build_error_surface_from_result(_failed_result(error="something odd"))
     assert surface == {"layer": LAYER_PROVIDER, "code": "unknown", "retryable": True}

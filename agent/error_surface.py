@@ -15,6 +15,7 @@ string sniffing when absent or partial.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any, Optional
 
@@ -73,8 +74,12 @@ _CUSTOM_ENDPOINT_PROVIDERS = {"custom", "local", "llama.cpp", "llamacpp", "ollam
 # summaries plus the OpenAI SDK's stream-abort errors.
 _STREAM_DROP_FRAGMENTS = (
     "stream connection", "peer closed connection", "incomplete chunked read",
-    "connection broken", "stream ended prematurely", "sse", "mid-stream",
+    "connection broken", "stream ended prematurely", "mid-stream",
 )
+
+# Match "sse" only as a standalone token so ordinary words like "processed",
+# "session", "assess", "asset", or "essential" are not treated as stream drops.
+_SSE_TOKEN_RE = re.compile(r"(?<![a-z0-9])sse(?![a-z0-9])")
 
 # Exception top-level modules that mean "API/transport call failed" (vs. a bug
 # in our dispatcher = gateway layer): every SDK family our adapters raise from
@@ -91,7 +96,10 @@ def _is_custom_endpoint(provider: Optional[str]) -> bool:
 
 
 def _looks_like_stream_drop(message: str) -> bool:
-    return any(fragment in message.lower() for fragment in _STREAM_DROP_FRAGMENTS)
+    lowered = message.lower()
+    return any(fragment in lowered for fragment in _STREAM_DROP_FRAGMENTS) or bool(
+        _SSE_TOKEN_RE.search(lowered)
+    )
 
 
 def _surface(layer: str, code: str, retryable: bool, provider: str = "", model: str = "") -> dict:

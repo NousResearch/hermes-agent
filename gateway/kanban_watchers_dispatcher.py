@@ -14,7 +14,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from gateway.kanban_watchers_common import _board_slugs, _cap_int, _positive_int_setting, logger
+from gateway.kanban_watchers_common import (
+    _board_slugs, _cap_int, _kanban_dispatch_allowed, _positive_int_setting, logger,
+)
 
 
 def _kbc():
@@ -374,6 +376,8 @@ class _KanbanDispatcher:
                     for tid in triage_ids:
                         if attempted >= auto_decompose_per_tick:
                             break
+                        if not _kanban_dispatch_allowed():
+                            return successes
                         attempted += 1
                         successes += self._decompose_one(_decomp, slug, tid)
         return successes
@@ -382,7 +386,7 @@ class _KanbanDispatcher:
     def _decompose_one(_decomp: Any, slug: str, tid: str) -> int:
         """Decompose one triage task; returns 1 on success, 0 otherwise."""
         try:
-            outcome = _decomp.decompose_task(tid, author="auto-decomposer")
+            outcome = _decomp.decompose_task(tid, author="auto-decomposer", can_apply=_kanban_dispatch_allowed)
         except Exception:
             logger.exception("kanban auto-decompose: decompose_task crashed on %s", tid)
             return 0

@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 from hermes_cli import kanban_db as kb
 from hermes_cli.kanban_db_graph import decompose_triage_task
@@ -305,6 +305,7 @@ def decompose_task(
     *,
     author: Optional[str] = None,
     timeout: Optional[int] = None,
+    can_apply: Optional[Callable[[], bool]] = None,
 ) -> DecomposeOutcome:
     """Decompose a triage task into a graph of child tasks. Expected failures
     (not in triage, no aux client, API error, malformed/empty reply) surface
@@ -329,6 +330,12 @@ def decompose_task(
     parsed = _extract_json_blob(raw, _FENCE_RE)
     if parsed is None:
         return DecomposeOutcome(task_id, False, "LLM returned malformed JSON")
+
+    # The gateway may have paused while the model was working. Manual edits
+    # have no dispatch gate. Never queue a stale proposal for a later resume.
+    if can_apply is not None and not can_apply():
+        logger.info("kanban auto-decompose: discarded reply for %s while paused", task_id)
+        return DecomposeOutcome(task_id, False, "dispatch paused")
 
     audit_author = author or _profile_author()
     if not parsed.get("fanout"):

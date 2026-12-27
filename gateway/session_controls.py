@@ -335,6 +335,10 @@ class AuthorityConnection:
         self.handed_back = set()  # sessions this live client detached without closing (the TUI's switcher)
         self._identity, self._operator, self._siblings = identity, operator, {}
         authority.events[self.actor.transport_id] = transport
+        # Here, not where the socket's code is imported: this module is as old as mem_trim in a gateway that is
+        # still running from before an update, and tui_gateway.ws is not.
+        from hermes_cli.mem_trim import freeze_client_code
+        freeze_client_code()
 
     @property
     def host_scoped(self):

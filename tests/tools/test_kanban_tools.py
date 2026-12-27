@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import re
 
 import pytest
 
@@ -603,6 +604,153 @@ def test_schedule_goal_mode_refused(monkeypatch, tmp_path):
         assert kb.get_task(conn, tid).status == "running"
     finally:
         conn.close()
+
+
+def test_goal_gate_messages_only_reference_registered_kanban_tools():
+    """Every ``kanban_*`` tool named in ``_GOAL_GATE_MESSAGES`` must be a real
+    registered worker tool (no nonexistent ``kanban_edit``), and every template
+    must format cleanly. Regression for #177105."""
+    from tools import kanban_tools as kt
+
+    registered = {name for name, *_ in kt._TOOLS}
+    for tool_name, verdicts in kt._GOAL_GATE_MESSAGES.items():
+        for verdict, template in verdicts.items():
+            assert "kanban_edit" not in template, (
+                f"{tool_name}[{verdict}] must not tell workers to call nonexistent kanban_edit"
+            )
+            referenced = set(re.findall(r"\bkanban_[a-z_]+\b", template))
+            unknown = referenced - registered
+            assert not unknown, (
+                f"{tool_name}[{verdict}] references unregistered tools: {sorted(unknown)}"
+            )
+            formatted = template.format(reason="criteria not met", tid="t_example")
+            assert "criteria not met" in formatted
+
+
+def test_complete_goal_mode_blocked_verdict_guides_needs_input_body_update(
+    monkeypatch, tmp_path
+):
+    """On a ``blocked`` judge verdict, ``kanban_complete`` must not recommend
+    ``kanban_edit``; it must explain that the judge reads title and body only
+    (not comments) and point to a single ``kanban_block(kind="needs_input")``
+    body-update request that actually works in ``goal_mode``. Regression for #177105."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    tid = _make_goal_mode_worker_env(monkeypatch, tmp_path)
+    with kbc.connect_closing() as conn:
+        kb.add_comment(conn, tid, author="owner", body="NARROWED: drop item 7")
+
+    monkeypatch.setattr(
+        "tools.kanban_tools.judge_goal",
+        lambda goal, last_response, **kw: ("blocked", "item 7 is unachievable", False, None, False),
+    )
+    monkeypatch.setattr("tools.kanban_tools._goal_judge_available", lambda: True)
+
+    d = json.loads(kt._handle_complete({"summary": "done except item 7"}))
+    err = d.get("error", "")
+    assert "Goal completion rejected" in err
+    assert "item 7 is unachievable" in err
+    assert "kanban_edit" not in err
+    assert "title and body only" in err.lower()
+    assert "not comments" in err.lower()
+    assert "kanban_block" in err
+    assert 'kind="needs_input"' in err
+    assert 'kind="dependency"' in err
+    assert "block_loop_detected" in err
+
+    with kbc.connect_closing() as conn:
+        assert kb.get_task(conn, tid).status == "running"
+
+    # Following the error's guidance must succeed on a goal_mode card.
+    blocked = json.loads(
+        kt._handle_block({
+            "reason": "Owner narrowed scope in comment; please update card body to drop item 7.",
+            "kind": "needs_input",
+        })
+    )
+    assert blocked.get("ok") is True
+    assert blocked.get("block_kind") == "needs_input"
+    with kbc.connect_closing() as conn:
+        assert kb.get_task(conn, tid).status == "blocked"
+
+
+def test_complete_goal_mode_continue_verdict_explains_title_body_only(
+    monkeypatch, tmp_path
+):
+    """On a ``continue`` verdict, the judge still receives only the card title
+    and body (not comments), and the rejection tells the worker so and points
+    to ``kanban_block(kind="needs_input")`` for stale-body scope changes.
+    Regression for #177105."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    tid = _make_goal_mode_worker_env(monkeypatch, tmp_path)
+    with kbc.connect_closing() as conn:
+        kb.add_comment(conn, tid, author="owner", body="NARROWED: drop X")
+
+    seen_goals: list[str] = []
+
+    def mock_judge(goal, last_response, **kw):
+        seen_goals.append(goal)
+        return "continue", "missing X", False, None, False
+
+    monkeypatch.setattr("tools.kanban_tools.judge_goal", mock_judge)
+    monkeypatch.setattr("tools.kanban_tools._goal_judge_available", lambda: True)
+
+    d = json.loads(kt._handle_complete({"summary": "X dropped by owner in comment"}))
+    err = d.get("error", "")
+    assert seen_goals and "Must achieve X." in seen_goals[0]
+    assert "NARROWED" not in seen_goals[0]
+    assert "Goal completion rejected by judge" in err
+    assert f"parents=[{tid}]" in err
+    assert "kanban_edit" not in err
+    assert "title and body only" in err.lower()
+    assert "not comments" in err.lower()
+    assert 'kanban_block(kind="needs_input")' in err
+    assert "block_loop_detected" in err
+
+    with kbc.connect_closing() as conn:
+        assert kb.get_task(conn, tid).status == "running"
+
+
+@pytest.mark.parametrize("verdict", ["blocked", "continue"])
+def test_request_review_goal_mode_rejections_guide_needs_input_body_update(
+    monkeypatch, tmp_path, verdict
+):
+    """``kanban_request_review`` uses the same title+body-only goal gate and
+    must give the same actionable ``kanban_block(kind="needs_input")`` guidance
+    without inviting repeat blocks. Regression for #177105."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    tid = _make_goal_mode_worker_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        "tools.kanban_tools.judge_goal",
+        lambda goal, last_response, **kw: (verdict, "scope mismatch", False, None, False),
+    )
+    monkeypatch.setattr("tools.kanban_tools._goal_judge_available", lambda: True)
+
+    d = json.loads(kt._handle_request_review({"summary": "ready for review"}))
+    err = d.get("error", "")
+    assert "Goal review handoff rejected" in err
+    assert "scope mismatch" in err
+    assert "kanban_edit" not in err
+    assert "title and body only" in err.lower()
+    assert "not comments" in err.lower()
+    if verdict == "blocked":
+        assert "kanban_block" in err
+        assert 'kind="needs_input"' in err
+        assert 'kind="dependency"' in err
+    else:
+        assert 'kanban_block(kind="needs_input")' in err
+    assert "block_loop_detected" in err
+
+    with kbc.connect_closing() as conn:
+        assert kb.get_task(conn, tid).status == "running"
 
 
 def test_schedule_exposed_to_codex_runtime_workers():

@@ -1234,27 +1234,26 @@ function tokenPreview(value) {
 
 /**
  * Classify a gateway's auth mode from its public /api/status body.
- * `auth_required: true` → dashboard GATE engaged. The gate's session flows
- * travel with the status in `auth_flows`: 'cookie' always, 'native_pkce'
- * next to an interactive sign-in provider (native-oauth.ts reads the same
- * array with statusSupportsNativeFlow). A gate whose advertised flows omit
- * `native_pkce` accepts only a provisioned credential (session-token,
- * drain): no sign-in can work against it, so callers must carry a session
- * token instead of minting an OAuth ticket (#167625). Bodies without the
- * (array-valued) `auth_flows` field keep the historical strict mapping, so
- * gateways that predate the advertisement are unaffected.
+ * `auth_required: true` → sign-in gate engaged; otherwise legacy token auth.
+ * A gate that lists `session-token` and no `native_pkce` flow has no sign-in to
+ * offer, only the provisioned token (#167625). Both are checked because v0.19.1
+ * to v0.20.1 also omit `native_pkce` for username/password gateways.
  * Returns 'oauth' | 'token'.
  */
 function authModeFromStatus(statusBody) {
-  if (!statusBody || !statusBody.auth_required) {
+  if (!statusBody?.auth_required) {
     return 'token'
   }
 
-  if (Array.isArray(statusBody.auth_flows) && !statusBody.auth_flows.includes('native_pkce')) {
-    return 'token'
-  }
+  const { auth_flows: flows, auth_providers: providers } = statusBody
 
-  return 'oauth'
+  const tokenOnly =
+    Array.isArray(flows) &&
+    !flows.includes('native_pkce') &&
+    Array.isArray(providers) &&
+    providers.includes('session-token')
+
+  return tokenOnly ? 'token' : 'oauth'
 }
 
 /**

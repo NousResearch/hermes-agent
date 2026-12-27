@@ -10,6 +10,8 @@ import logging
 import math
 import re
 import time
+from pathlib import Path
+
 from hermes_dir_acl import make_user_dir
 
 from gateway.session_detached import detached_key
@@ -24,6 +26,9 @@ from session_rules.automation import admits_identity, encode_completion_identity
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
+# Tail of the output a completion notification carries. Right for a build log; a spawner whose
+# output IS the payload (a bot DM's reply) asks for more per process (completion_output_chars).
+COMPLETION_OUTPUT_CHARS = 2000
 RESULT_RETENTION_SECONDS = 7 * 24 * 60 * 60
 MAX_RETAINED_RESULTS = 64
 _RESULT_FIELDS = (
@@ -43,12 +48,23 @@ def dropped_output(session) -> dict:
     """How much early output has left the rolling buffer for good, and what to do about it; ``{}`` when
     none has. Every view that would otherwise pass the kept tail off as the whole output carries it."""
     kept = len(session.output_buffer)
-    dropped = session.total_output_chars - kept
+    dropped = getattr(session, "total_output_chars", 0) - kept
     if dropped <= 0:
         return {}
+    path = _full_output_file(session)
+    remedy = (f"The complete output is in {path}." if path
+              else "To keep all of it next time, redirect the command's output to a file.")
     return {"output_dropped": dropped, "output_dropped_note": (
         f"The first {dropped:,} characters of output were not kept; process_manage(action=\"log\") has only the "
-        f"last {kept:,}. To keep all of it next time, redirect the command's output to a file.")}
+        f"last {kept:,}. {remedy}")}
+
+
+def _full_output_file(session) -> str:
+    """The file that still holds everything the process printed (a worker spawn's log on this host, a sandbox
+    spawn's log inside its sandbox), or ""."""
+    if session.sandbox_log:
+        return "" if session.completion_reason == "lost" else f"{session.sandbox_log} (in the terminal environment that ran it)"
+    return session.output_log if session.output_log and Path(session.output_log).is_file() else ""
 
 
 def completion_output(session) -> dict:
@@ -58,8 +74,6 @@ def completion_output(session) -> dict:
     or one-shot session cannot receive notifications and polls instead, so the polled result must
     carry the same whole reply and the same cut marker (#115334). ``output_cut`` counts every character
     not shown, ``dropped_output``'s included."""
-    from terminal_backends.process_registry import COMPLETION_OUTPUT_CHARS
-
     limit = session.completion_output_chars or COMPLETION_OUTPUT_CHARS
     dropped = dropped_output(session)
     cut = max(0, len(session.output_buffer) - limit) + dropped.get("output_dropped", 0)
@@ -139,6 +153,9 @@ def save_completed_result(session) -> None:
         with session._lock:
             record = {key: getattr(session, key) for key in _RESULT_FIELDS}
             record["output"] = session.output_buffer[-MAX_OUTPUT_CHARS:]
+            # Counted before redaction changes the length. The file only when a later process can still open it.
+            record["dropped_chars"] = max(0, session.total_output_chars - len(record["output"]))
+            record["output_log"] = session.output_log
         # Live-output opt-out must not persist raw credentials in durable receipts.
         record["output"] = redact_terminal_output(record["output"], record["command"], force=True)
         record["command"] = redact_sensitive_text(record["command"], code_file=True, force=True)
@@ -228,6 +245,9 @@ def load_completed_results(prefix: str = "") -> dict:
                 **{key: record[key] for key in _RESULT_FIELDS}, _retained_result=True,
                 # Receipts written before processes carried a sandbox are a local activity's.
                 sandbox_key=record.get("sandbox_key", ""), exited=True, output_buffer=record["output"],
+                # Absent from receipts written before these were recorded.
+                total_output_chars=len(record["output"]) + record.get("dropped_chars", 0),
+                output_log=record.get("output_log", ""),
             )
             session._completion_event.set()
             results[session.id] = session

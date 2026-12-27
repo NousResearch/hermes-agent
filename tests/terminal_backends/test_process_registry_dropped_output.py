@@ -4,7 +4,11 @@
 tail as the whole log, the completion notice promised the log "has the full output", and ``output_cut``
 counted only the kept buffer.
 """
+import re
 import time
+from pathlib import Path
+
+import pytest
 
 from agent.completion_notices.rendering import format_process_notification
 from terminal_backends.process_registry import ProcessRegistry, ProcessSession
@@ -58,3 +62,48 @@ def test_output_that_fits_the_buffer_is_reported_as_before():
         "status": "exited", "command": "cmd", "exit_code": 0, "completion_reason": "exited", "termination_source": "",
         "output": PRINTED[-20:], "output_cut": len(PRINTED) - 20}
     assert not any(key.startswith("output_dropped") for key in event) and "has the full output" in notice
+
+
+def test_a_resumed_conversation_still_learns_what_was_dropped_and_where_all_of_it_is(tmp_path, monkeypatch):
+    """The receipt outlives the process that counted the output; an isolated worker's log file does too."""
+    monkeypatch.setenv("HERMES_SESSION_ID", "owner-session")
+    log = tmp_path / "proc_overflow.log"
+    log.write_text(PRINTED)
+    registry, session = _registry(keep=100, parent_session_id="owner-session", output_log=str(log))
+    _finish(registry, session)
+
+    resumed = ProcessRegistry().read_log(session.id)
+    assert resumed["output_dropped"] == len(PRINTED) - 100
+    assert f"complete output is in {log}." in resumed["output_dropped_note"]
+
+    log.unlink()
+    assert str(log) not in ProcessRegistry().read_log(session.id)["output_dropped_note"]
+
+
+@pytest.mark.platforms("posix")
+def test_a_sandbox_job_points_at_the_file_that_holds_everything(tmp_path):
+    from terminal_backends.local import LocalEnvironment
+    registry = ProcessRegistry()
+    session = registry.spawn_via_env(LocalEnvironment(cwd=str(tmp_path)), "echo FIRST_ERROR; seq 1 60000")
+    result = registry.wait(session.id, timeout=60)
+
+    path = re.search(r"complete output is in (\S+)", result["output_dropped_note"]).group(1)
+    everything = Path(path).read_text()
+    assert everything.startswith("FIRST_ERROR\n") and everything.endswith("\n60000\n")
+    assert result["output_dropped"] == len(everything) - len(session.output_buffer)
+
+
+def test_the_gateway_watchers_notice_says_so_too():
+    from gateway.run_notifications import GatewayNotificationsMixin
+    _, session = _registry(keep=100)
+    event = GatewayNotificationsMixin._build_process_completion_event({}, session, session.id)
+    assert f"The first {len(PRINTED) - 100} characters of output were not kept" in format_process_notification(event)
+
+
+def test_the_log_of_a_job_recovered_after_a_restart_does_not_read_as_silent():
+    """Its pipe died with the old gateway: an empty log is lost history, not a job that printed nothing."""
+    registry, session = _registry(keep=100)
+    session.exited, session.detached, session.pid, session.output_buffer = False, True, None, ""
+    session.total_output_chars = 0
+    session.pid_scope = "sandbox"  # no host PID to probe here
+    assert "output history unavailable" in registry.read_log(session.id)["note"]

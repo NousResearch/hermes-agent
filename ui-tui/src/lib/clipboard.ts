@@ -4,10 +4,11 @@ import { promisify } from 'node:util'
 const execFileAsync = promisify(execFile)
 const CLIPBOARD_MAX_BUFFER = 4 * 1024 * 1024
 
-// One budget for a whole fallback chain. A Wayland helper waiting on compositor focus
-// (GNOME without data-control) never exits; unbounded, it froze paste and leaked a
-// helper per copy. Past the budget the caller falls back (OSC 52 / image paste).
-export const CLIPBOARD_TIMEOUT_MS = 5000
+// How long one helper may take. A Wayland helper waiting on compositor focus (GNOME without
+// data-control) never exits; unbounded, it froze paste and leaked a helper per copy. The limit is
+// per helper, so a stuck one still leaves the next (xclip through XWayland) its full turn, and
+// PowerShell gets longer because a cold start alone can take seconds.
+const helperTimeoutMs = (cmd: string) => (cmd.startsWith('powershell') ? 15_000 : 5000)
 
 // PowerShell read: base64-encode the clipboard content to avoid ANSI codepage
 // corruption (same problem as the write path — see comment at line 94).
@@ -84,23 +85,15 @@ export async function readClipboardText(
   platform: NodeJS.Platform = process.platform,
   run: ClipboardRun = execFileAsync,
   env: NodeJS.ProcessEnv = process.env,
-  timeoutMs: number = CLIPBOARD_TIMEOUT_MS
+  timeoutMs?: number
 ): Promise<string | null> {
-  const deadline = Date.now() + timeoutMs
-
   for (const attempt of readClipboardCommands(platform, env)) {
-    const remaining = deadline - Date.now()
-
-    if (remaining <= 0) {
-      break
-    }
-
     try {
       const result = await run(attempt.cmd, [...attempt.args], {
         encoding: 'utf8',
         killSignal: 'SIGKILL',
         maxBuffer: CLIPBOARD_MAX_BUFFER,
-        timeout: remaining,
+        timeout: timeoutMs ?? helperTimeoutMs(attempt.cmd),
         windowsHide: true
       })
 
@@ -175,17 +168,9 @@ export async function writeClipboardText(
   platform: NodeJS.Platform = process.platform,
   start: typeof spawn = spawn,
   env: NodeJS.ProcessEnv = process.env,
-  timeoutMs: number = CLIPBOARD_TIMEOUT_MS
+  timeoutMs?: number
 ): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs
-
   for (const cmdEntry of writeClipboardCommands(platform, env)) {
-    const remaining = deadline - Date.now()
-
-    if (remaining <= 0) {
-      return false
-    }
-
     try {
       const ok = await new Promise<boolean>(resolve => {
         const args = cmdEntry.stdin
@@ -200,7 +185,7 @@ export async function writeClipboardText(
         const timer = setTimeout(() => {
           child.kill('SIGKILL')
           resolve(false)
-        }, remaining)
+        }, timeoutMs ?? helperTimeoutMs(cmdEntry.cmd))
 
         const settle = (ok: boolean) => {
           clearTimeout(timer)

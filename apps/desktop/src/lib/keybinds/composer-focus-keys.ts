@@ -190,7 +190,7 @@ export function composerFocusKeysAllowed(event: KeyboardEvent, combo: string): b
     event.defaultPrevented ||
     event.isComposing ||
     isEditableTarget(event.target) ||
-    // A letter typed while a menu fades out is the message's: the pick is made. Enter waits for the
+    // A letter typed while a dropdown menu fades out is the message's: the pick is made. Enter waits for the
     // menu to be gone, so a doubled Enter does not reach past it.
     (combo === 'enter' ? composerFocusBlockedBySurface() : surfaceOwnsKeys() || overlayIsOpen()) ||
     clarifyCardOwnsKey(event)

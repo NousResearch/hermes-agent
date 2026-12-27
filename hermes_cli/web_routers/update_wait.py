@@ -316,11 +316,12 @@ def _enrich_unit(unit: dict[str, Any], root_home: Path) -> dict[str, Any]:
     }
 
 
-def collect_update_active_work() -> list[dict[str, Any]]:
-    """Enriched active work units across the served gateway(s) for pre-flight and drain views."""
-    homes = _candidate_gateway_homes()
-    root_home = homes[0] if homes else get_default_hermes_root(home=get_hermes_home())
-    raw_units = _raw_active_work_units(homes, root_home)
+def collect_update_active_work(homes: Optional[list[Path]] = None) -> list[dict[str, Any]]:
+    """Enriched active work units across the served gateway(s), or just those of *homes*, for pre-flight
+    and drain views."""
+    candidates = _candidate_gateway_homes()
+    root_home = candidates[0] if candidates else get_default_hermes_root(home=get_hermes_home())
+    raw_units = _raw_active_work_units(candidates if homes is None else homes, root_home)
     deduped: list[dict[str, Any]] = []
     seen_keys: set[tuple[Any, ...]] = set()
     for unit in raw_units:

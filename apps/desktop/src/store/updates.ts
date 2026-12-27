@@ -899,11 +899,18 @@ export function setBackendUpdateChannel(
   )
 }
 
+/** Show the work that stopped an install of the app update; the dialog's button then installs. */
+export function confirmRunningWork(work: readonly UpdateActiveWorkUnit[]): void {
+  $updateApply.set(IDLE)
+  $updateRunningWork.set(work)
+  $updateOverlayTarget.set('client')
+  $updateOverlayOpen.set(true)
+}
+
 /** A failed install ends in the error view; one stopped for running work goes back to the dialog, which names it. */
 function settleFailedApply(result: DesktopUpdateApplyResult | undefined): void {
   if (result?.error === 'active-work') {
-    $updateApply.set(IDLE)
-    $updateRunningWork.set(result.activeWork ?? [])
+    confirmRunningWork(result.activeWork ?? [])
 
     return
   }
@@ -1812,8 +1819,6 @@ async function runEverythingUpdate(options?: ApplyEverythingOptions): Promise<vo
     const clientStatus = await resolveEverythingClientStatus(cachedClientStatus, saveGenAtStart)
 
     if ((clientStatus?.behind ?? 0) > 0 || clientStatus?.updateAvailable) {
-      // A failed live check left its error here; the dialog offers the update being installed.
-      $updateStatus.set(clientStatus)
       $updateOverlayTarget.set('client')
       $updateOverlayOpen.set(true)
       await applyUpdates()

@@ -3360,7 +3360,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 
     if (appInstallerMod) {
       const payload: PayloadInfo | null = isLightVariant() ? null : requireBundledPayload(mechanism)
-      const handoff = payload ? packageUpdateHandoff(payload) : { teardown: teardownBundledBackend, restore: () => restoreBundledBackend() }
+      const handoff = payload ? packageUpdateHandoff(payload) : { activeWork: undefined, teardown: teardownBundledBackend, restore: () => restoreBundledBackend() }
 
       return appInstallerMod.createAppInstallerStrategy(
         {
@@ -3371,7 +3371,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
           feedBaseUrl: resolveDesktopFeedBaseUrl(), identityName: PRODUCT_IDENTITY.msixAppIdWithOrg,
           appVersion: INSTALL_STAMP?.channelBuild?.windowsVersion ?? app.getVersion(),
           log: rememberLog, teardownBundledBackend: handoff.teardown, restoreBundledBackend: handoff.restore,
-          emitUpdateProgress
+          emitUpdateProgress, activeWork: handoff.activeWork
         },
         target
       )
@@ -4192,7 +4192,7 @@ async function applyUpdates(opts?: { confirmActiveWork?: boolean }): Promise<Upd
 
       const packaged: UpdaterStrategy | null = await resolvePackagedUpdateStrategy()
       const strategy: UpdaterStrategy = packaged ?? (await resolveCheckoutUpdateStrategy())
-      const refusal = await runningWorkRefusal(strategy.mechanism, opts?.confirmActiveWork === true, async () => fetchJsonForBackend(await localGatewayDescriptor(true), '/api/hermes/update/active-work'))
+      const refusal = await runningWorkRefusal(strategy, opts?.confirmActiveWork === true)
       const result: UpdaterApplyResultWire = refusal ?? (await desktopMetrics.trackUpdateApply(packaged, strategy))
       handedOff = result.handedOff === true
 

@@ -1608,6 +1608,8 @@ export interface DesktopConnectionUpdateResult {
   reason?: string
   detail?: string
   error?: string
+  /** With reason `active-work`: what this device is running. */
+  activeWork?: UpdateActiveWorkUnit[]
 }
 
 export type DesktopManagedConnectionUpdateOutcome =

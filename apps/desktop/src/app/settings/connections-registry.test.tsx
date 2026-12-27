@@ -665,10 +665,18 @@ describe.each([
     const updateAll = vi.fn().mockResolvedValue({
       ok: true,
       results: [
-        { connectionId: 'local', kind: 'local', label: 'This device', ok: false, reason: 'active-work', skipped: true }
+        {
+          activeWork: [{ kind: 'chat' }],
+          connectionId: 'local',
+          kind: 'local',
+          label: 'This device',
+          ok: false,
+          reason: 'active-work',
+          skipped: true
+        }
       ]
     })
-    const apply = vi.fn().mockResolvedValue({ activeWork: [{ kind: 'chat' }], error: 'active-work', ok: false })
+    const apply = vi.fn()
     Object.assign(window.hermesDesktop, { updates: { apply, check: vi.fn() } })
     Object.assign(window.hermesDesktop.connections!, { updateAll })
     render(
@@ -684,7 +692,8 @@ describe.each([
 
     await waitFor(() => expect($updateRunningWork.get()).toHaveLength(1))
     expect($updateOverlayOpen.get()).toBe(true)
-    expect(apply).toHaveBeenCalledWith({})
+    // Asking again could answer differently, and install.
+    expect(apply).not.toHaveBeenCalled()
     $updateOverlayOpen.set(false)
     $updateRunningWork.set([])
   })

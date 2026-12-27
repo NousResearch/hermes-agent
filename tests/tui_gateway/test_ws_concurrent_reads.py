@@ -320,7 +320,7 @@ async def test_a_write_before_the_submit_keeps_its_place(rig, owner, lanes):
 
 
 # The test's own copy, on purpose: a method that starts leaving the ordered chain must be argued here too.
-LEAVES_THE_CHAIN = {"prompt.submit", "shell.exec", "session.save", "session.resume", "file.attach",
+LEAVES_THE_CHAIN = {"prompt.submit", "shell.exec", "session.resume", "file.attach",
                     "image.attach_bytes", "media.attach_bytes"}
 READS = {"session.context_breakdown", "session.transcript", "session.account_usage", "subagent.list", "process.list",
          "config.get", "commands.catalog", "complete.path", "complete.slash", "session.active_list", "model.options",
@@ -499,6 +499,31 @@ async def test_a_compress_queued_behind_a_slow_command_holds_only_its_own_chat(r
         sock.inbound.put_nowait(None)
         await asyncio.wait_for(task, 30)
     assert log.index("done:compress") < log.index("start:set")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("between", [False, True])
+async def test_a_compress_asked_for_twice_still_holds_only_its_own_chat(rig, held, between):
+    """Reads never wait for a summary; reopening the chat waits only for what was queued between the two."""
+    sock, _gates, log = rig
+    first, second = held("first"), held("second")
+    compress = [rpc(name, "session.mutate", session_id="live", operation="compress") for name in ("first", "second")]
+    message = [rpc("message", "prompt.submit", session_id="live")] if between else []
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (compress[0], *message, compress[1], rpc("open", "session.resume", session_id="live"),
+                  rpc("read", "process.list", session_id="live"), rpc("new", "session.create")):
+        sock.inbound.put_nowait(frame)
+    try:
+        assert await settle(lambda: {"start:first", "done:read", "done:new"} <= set(log)), log
+        assert ("done:open" in log) is not between
+        assert "start:second" not in log
+    finally:
+        first.set()
+        second.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+    if between:
+        assert log.index("done:message") < log.index("start:open")
 
 
 @pytest.mark.asyncio

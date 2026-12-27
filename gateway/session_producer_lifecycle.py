@@ -21,7 +21,6 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from gateway.platforms.event import ProcessingOutcome
-from gateway.session_claim_return import ClaimReturned
 
 
 def _turns(authority):
@@ -133,9 +132,6 @@ async def producer_turn(authority, row, event, captured):
     try:
         yield
         outcome = _executed_outcome(captured)
-    except ClaimReturned:
-        outcome = ProcessingOutcome.CANCELLED  # queued again: the next gateway's turn reports its own
-        raise
     finally:
         await bracket.stop_typing()
         if outcome is not ProcessingOutcome.SUCCESS:

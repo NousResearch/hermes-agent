@@ -1365,8 +1365,9 @@ class AuthorityConnection:
             result['hold_stored'] = False
         # A person can also stop without parking anything (explicit false). Send now, rewind and
         # other internal interrupts omit the flag. Idle replays can still match the last generation.
-        if (isinstance(params.get('hold_queue'), bool) and handle.execution_state == 'running'
-                and handle.execution_generation == generation):
+        if isinstance(params.get('hold_queue'), bool) and (
+                (handle.execution_state == 'running' and handle.execution_generation == generation)
+                or self.authority.sessions[ref.session_id].returned_generation == generation is not None):
             from gateway.session_control_actions import pause_interrupted_goal
             await pause_interrupted_goal(self.authority, ref, interrupted_at)
         return result

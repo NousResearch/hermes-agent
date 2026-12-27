@@ -111,6 +111,7 @@ class LiveSession:
     # The last claim, and its generation once a stop sent it back to the queue (gateway/session_claim_return.py).
     claim: object = None
     returned_generation: int | None = None
+    return_task: object = None  # that return's write
     # ``(revision key, payload)`` of the last ``session.context_breakdown``: Desktop re-polls it on
     # every idle mount and reconnect, and a rebuild walks the whole stored transcript (#140667).
     context_breakdown: tuple | None = None
@@ -1352,7 +1353,7 @@ class SessionAuthority:
         self.authorize(actor, ref, 'session:control')
         if generation is not None and self.sessions[ref.session_id].returned_generation == generation:
             from gateway.session_claim_return import stop_returned
-            return await stop_returned(self, ref, self.sessions[ref.session_id])
+            return await stop_returned(self, actor, ref, self.sessions[ref.session_id], on_stopped)
         handle = self._handle(ref)
         if handle.execution_generation != generation:
             raise AuthorityRefusal('stale_generation')

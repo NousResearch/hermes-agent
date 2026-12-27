@@ -727,8 +727,10 @@ def _readback_archive_path(tool_name: str, tool_args: str) -> str | None:
     path = _json_dict(tool_args).get("path")
     if not isinstance(path, str) or not path or not _backend_reads_host_files():
         return None
+    from terminal_backends.workspace_paths import _expand_tilde  # health: allow PLC0415 -- environment_output imports tools.results
+
     try:
-        candidate = Path(os.path.expanduser(path))
+        candidate = Path(_expand_tilde(path))
         if not candidate.is_absolute():
             return None
         candidate = candidate.resolve()

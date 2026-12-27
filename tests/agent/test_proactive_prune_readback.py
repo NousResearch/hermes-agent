@@ -30,6 +30,7 @@ def test_archive_readback_reuses_the_original_pointer(tmp_path, monkeypatch, pat
     home.mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("TERMINAL_HOME_MODE", "real")
     archive = _own_archive(home)
     path = str(archive) if path_style == "absolute" else "~/hermes/cache/pruned/x.json"
     messages = _readback_messages(json.dumps({"path": path}))
@@ -86,3 +87,32 @@ def test_a_path_that_is_not_an_existing_archive_is_archived_normally(tmp_path, m
     assert len(archives) == 1
     assert archives[0].read_text() == messages[3]["content"]
     assert _archive_path(result[3]["content"]) == archives[0]
+
+
+def test_pruning_keeps_the_file_read_under_the_tool_home(tmp_path, monkeypatch):
+    """The same tilde path names two existing files. Only the tool's copy was read."""
+    from tools.builtin.files.tool import read_file_tool
+
+    profile = tmp_path / "profiles" / "demo"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_HOME_MODE", "profile")
+    relative = "profiles/demo/cache/pruned/sample.txt"
+    for root, label in ((tmp_path, "process copy"), (profile / "home", "tool copy")):
+        target = root / relative
+        target.parent.mkdir(parents=True)
+        target.write_text((label + "\n") * 300)
+
+    path = "~/" + relative
+    messages = _readback_messages(json.dumps({"path": path}))
+    messages[3]["content"] = read_file_tool(path)
+    assert "tool copy" in json.loads(messages[3]["content"])["content"]
+
+    pruned, count = _compressor().prune_tool_results_only(messages, current_tokens=100_000)
+    assert count == 1
+    pointer = _archive_path(pruned[3]["content"])
+    restored = json.loads(read_file_tool(str(pointer)))["content"]
+    assert "tool copy" in restored
+    assert "process copy" not in restored

@@ -339,6 +339,8 @@ export const arAssistant = {
     approval: {
       gatewayDisconnected: 'البوابة غير متصلة',
       sendFailed: 'فشل الإرسال',
+      alreadyAnswered: 'سبق الرد على هذا الطلب. لم يتم تأكيد اختيارك.',
+      permanentUnconfirmed: 'سبق الرد على هذا الطلب. لم يتم تأكيد منح الوصول الدائم.',
       run: 'تشغيل',
       command: 'الأمر',
       moreOptions: 'خيارات إضافية',

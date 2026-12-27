@@ -2,7 +2,7 @@ import { FieldHint } from '@/components/ui/field'
 import type { ProfileScope } from '@/hermes'
 import { usePortalShell } from '@/store/shell-variant'
 
-import { fallbackCountLabel, FallbackModelsSection } from '../model-settings-unified'
+import { countConfiguredFallbacks, FallbackModelsSection } from '../model-settings-unified'
 import { useSettingsPagesCopy } from '../settings-pages-copy'
 
 import type { ModelRouteDraft } from './routes'
@@ -19,6 +19,7 @@ interface RouteFallbacksProps {
 export function RouteFallbacks({ value, scope, error, onChange }: RouteFallbacksProps) {
   const copy = useSettingsPagesCopy().model
   const redesign = usePortalShell()
+  const configured = countConfiguredFallbacks(value)
 
   const section = (
     <FallbackModelsSection
@@ -43,7 +44,9 @@ export function RouteFallbacks({ value, scope, error, onChange }: RouteFallbacks
         <>
           <div className="flex items-baseline justify-between gap-3">
             <h3 className="font-medium">{copy.fallbacks}</h3>
-            <span className="text-xs text-muted-foreground">{fallbackCountLabel(value)}</span>
+            <span className="text-xs text-muted-foreground">
+              {configured > 0 ? `${configured} configured` : 'None'}
+            </span>
           </div>
           <p className="text-xs text-muted-foreground">{copy.fallbacksDesc}</p>
           <div className="fallback-models-card rounded-md border border-(--ui-stroke-tertiary) px-3 py-1">

@@ -10,7 +10,8 @@ from __future__ import annotations
 import io
 import logging
 import os
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from agent.secret_scope import get_secret, get_secret_str
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, success_response
@@ -41,6 +42,37 @@ MODELS = {
         for quality in ("auto", "low", "medium", "high", "xhigh", "max")
     },
 }
+
+
+# OpenAI shuts gpt-image-2 down on 2027-02-10 and names the 2.6 pair as its replacement; Flare is the
+# everyday one (developers.openai.com/api/docs/deprecations). gpt-image-2 is used until OpenAI refuses it.
+SUCCESSOR_API_MODEL = "gpt-image-2.6-flare"
+
+
+def _model_is_gone(exc: Exception, base_url: str) -> bool:
+    """OpenAI's answer for a model it has shut down: a 400 (or 404) blaming ``model``. A custom endpoint's
+    refusal is its own business, so it stays an error."""
+    host = urlsplit(base_url).hostname or "" if base_url else "api.openai.com"
+    return (host == "api.openai.com" or host.endswith(".api.openai.com")) and (
+        getattr(exc, "status_code", None) == 404
+        or (getattr(exc, "status_code", None) == 400 and getattr(exc, "param", None) == "model"))
+
+
+def _call_past_shutdown(call: Callable[..., Any], request: dict[str, Any], base_url: str) -> Any:
+    """``call(**request)``, repeated on the named replacement when OpenAI no longer serves gpt-image-2.
+    ``request["model"]`` names the model that answered."""
+    try:
+        return call(**request)
+    except Exception as exc:
+        if request["model"] != API_MODEL or not _model_is_gone(exc, base_url):
+            raise
+        logger.warning("OpenAI no longer serves %s; using %s instead. Pick a 2.6 model in `hermes tools` "
+                       "to silence this.", API_MODEL, SUCCESSOR_API_MODEL)
+    request["model"] = SUCCESSOR_API_MODEL
+    images = request.get("image") or []
+    for file in images if isinstance(images, list) else [images]:
+        file.seek(0)  # the refused upload already read them
+    return call(**request)
 
 
 def _resolve_model() -> tuple[str, dict[str, Any]]:
@@ -190,14 +222,17 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
             request["image"] = files if len(files) > 1 else files[0]
         verb, call = ("edit", client.images.edit) if is_edit else ("generation", client.images.generate)
         try:
-            response = call(**request)
+            response = _call_past_shutdown(call, request, base_url)
         except Exception as exc:
             logger.debug("OpenAI image %s failed", verb, exc_info=True)
             return fail(f"OpenAI image {'editing' if is_edit else 'generation'} failed: {exc}", "api_error")
 
+        if request["model"] != meta["api_model"]:
+            tier_id = f"{request['model']}-{meta['quality']}"
+            fail = error_factory("openai", aspect, model=tier_id, prompt=prompt)
         # gpt-image bills per text/image token; the tier id is a Hermes label, the API model prices.
         # Recorded before extraction/save: the tokens are billed whether or not an image came back.
-        record_token_usage(getattr(response, "usage", None), model=meta["api_model"], provider="openai")
+        record_token_usage(getattr(response, "usage", None), model=request["model"], provider="openai")
         data = getattr(response, "data", None) or []
         if not data:
             return fail("OpenAI returned no image data", "empty_response")

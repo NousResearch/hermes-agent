@@ -199,7 +199,9 @@ to 16 reference images. Hermes requests raster PNG output from 2.6; its SVG, ani
 
 OpenAI retires `gpt-image-2` on February 10, 2027 and recommends 2.6 Sunburst or
 Flare instead ([deprecations](https://developers.openai.com/api/docs/deprecations)).
-The `gpt-image-2-medium` default is unchanged for now; pick a 2.6 tier to move early.
+The `gpt-image-2-medium` default is unchanged until then. Once OpenAI refuses
+`gpt-image-2`, Hermes makes the image with 2.6 Flare at the same quality, so no
+settings change is needed. Pick a 2.6 tier to move early.
 
 This is paid API usage, separate from a ChatGPT/Codex subscription. All four models
 cost $5 per million text-input tokens, $8 per million image-input tokens, and

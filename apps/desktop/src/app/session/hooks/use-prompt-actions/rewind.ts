@@ -1190,6 +1190,16 @@ function unboundEditSend(plan: EditPlan, source: ChatMessage, ownerId: string) {
   return source.submissionId && serverOwnsComposerQueue(ownerId) ? source.submissionId : undefined
 }
 
+const EDITABLE_USER_DISPLAY_KINDS = new Set(['skill_invocation', 'steer'])
+const NON_TURN_USER_DISPLAY_KINDS = new Set([
+  'auto_continue',
+  'failed_turn',
+  'hidden',
+  'model_switch',
+  'personality_switch',
+  'plugin_card'
+])
+
 // Admission precedes persistence. A live prompt has its original submission id even when
 // an attachment changed the stored text. A missing or shared row is not a text fallback.
 async function editRowForSend(request: RequestGateway, sessionId: string, id: string, deep: boolean) {
@@ -1198,8 +1208,9 @@ async function editRowForSend(request: RequestGateway, sessionId: string, id: st
     const users = history.messages.filter(m => m.role === 'user')
     const matches = users.filter(m => storedSubmissionIds(m.display_metadata).includes(id))
     const row = matches[0]
+    const editableKind = !row?.display_kind || EDITABLE_USER_DISPLAY_KINDS.has(row.display_kind)
 
-    if (matches.length !== 1 || row.display_kind || row.archived) {
+    if (matches.length !== 1 || !editableKind || row.archived) {
       return undefined
     }
 
@@ -1208,8 +1219,12 @@ async function editRowForSend(request: RequestGateway, sessionId: string, id: st
       return undefined
     }
 
+    const activeTurns = users.filter(
+      m => !m.archived && (!m.display_kind || !NON_TURN_USER_DISPLAY_KINDS.has(m.display_kind))
+    )
+
     // An unconfirmed edit must not archive a later turn missing from the live view.
-    if (!deep && users.at(-1) !== row) {
+    if (!deep && activeTurns.at(-1) !== row) {
       return undefined
     }
 

@@ -1029,9 +1029,25 @@ describe('edit and server-refusal confirms (#133716 review)', () => {
       expect(resolved).not.toMatchObject({ plan: { submissionId: 'new' } })
       expect(restore).not.toHaveBeenCalled()
 
+      expect(await lookup([old, { ...target, display_kind: 'skill_invocation' }])).toMatchObject({
+        plan: { truncateRowId: 15 }
+      })
+      expect(
+        await lookup([
+          old,
+          target,
+          { display_kind: 'model_switch', role: 'user', row_id: 16, text: 'Switched model' },
+          { ...old, archived: true, row_id: 17 }
+        ])
+      ).toMatchObject({ plan: { truncateRowId: 15 } })
+
       expect(await lookup([old])).toBe('moved')
       expect(restore).toHaveBeenCalledExactlyOnceWith('new')
       expect(await lookup([{ ...target, archived: true }])).toBe('moved')
+      expect(await lookup([{ ...target, display_kind: 'model_switch' }])).toBe('moved')
+      expect(await lookup([target, { display_kind: 'process_complete', role: 'user', row_id: 16, text: 'Done' }])).toBe(
+        'moved'
+      )
       expect(await lookup([{ ...target, row_id: 0 }])).toBe('moved')
       expect(await lookup([target, old])).toBe('moved')
       expect(await lookup([target, { ...target, row_id: 17 }])).toBe('moved')

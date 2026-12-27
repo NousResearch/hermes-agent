@@ -7,7 +7,9 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
+
+from hermes_cli.stdio import tolerate_lost_stdout
 
 logger = logging.getLogger("hermes_cli.desktop")
 
@@ -72,6 +74,12 @@ def desktop_console_output(*, source_mode: bool):
             reader.join(timeout=max(0, deadline - time.monotonic()))
 
 
+@tolerate_lost_stdout
+def tell_after_ctrl_c(message: str) -> None:
+    """Print to whoever is still there: the same Ctrl-C ends `| tee log`."""
+    print(message)
+
+
 def run_attached(command: list[str], **popen_kwargs) -> int:
     """Run the app in the foreground and return its exit code; raise KeyboardInterrupt if Ctrl-C closed it.
 
@@ -99,9 +107,8 @@ def run_attached(command: list[str], **popen_kwargs) -> int:
     except KeyboardInterrupt:
         if app.poll() is None:
             app.send_signal(signal.SIGINT)  # In case only this process got the first one.
-            with suppress(BrokenPipeError):  # The same Ctrl-C ends `| tee log`; keep waiting for the app.
-                print("\n→ Waiting for Hermes Desktop to close. If it asks first, answer in its window, "
-                      "or press Ctrl-C again to close it anyway.")
+            tell_after_ctrl_c("\n→ Waiting for Hermes Desktop to close. If it asks first, answer in its window, "
+                              "or press Ctrl-C again to close it anyway.")
         while app.poll() is None:  # A blocking wait can miss a signal that arrives just before it starts.
             time.sleep(0.1)
         raise

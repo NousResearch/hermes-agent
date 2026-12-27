@@ -21,7 +21,9 @@ import time as _time_mod
 
 from pathlib import Path
 from typing import Callable, Optional
-from hermes_cli.desktop_console import desktop_console_output, desktop_launch_notice, run_attached
+from hermes_cli.desktop_console import (
+    desktop_console_output, desktop_launch_notice, run_attached, tell_after_ctrl_c,
+)
 from hermes_platform.host import facts
 
 # Log-record parity with the origin module.
@@ -1889,7 +1891,7 @@ def cmd_gui(args: argparse.Namespace):
             # Ctrl-C in the terminal the launcher is attached to is the user
             # closing the Desktop, not a launcher crash. Exit cleanly instead
             # of dumping a KeyboardInterrupt traceback (#59848).
-            print("\n✓ Hermes Desktop closed.")
+            tell_after_ctrl_c("\n✓ Hermes Desktop closed.")
             sys.exit(0)
     if deferred_entry is not None:
         deferred_entry.finish()

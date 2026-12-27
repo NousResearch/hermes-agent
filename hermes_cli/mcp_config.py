@@ -1174,14 +1174,19 @@ def probe_failure_class(exc: BaseException) -> str:
         return tagged
     from tools.mcp.call_failures import _unwrap_exception_group
     from tools.mcp.errors import InvalidMcpUrlError, _is_auth_error, _iter_exception_nodes
-    from tools.mcp.errors import NodeAbiMismatchError
+    from tools.mcp.errors import McpCredentialsRejectedError, NodeAbiMismatchError
     try:
         root = _unwrap_exception_group(exc)
         if isinstance(root, InvalidMcpUrlError):
             return "config_invalid"
-        if _is_auth_error(root) or getattr(getattr(root, "response", None), "status_code", None) in (401, 403):
+        nodes = _iter_exception_nodes(exc)
+        if any(
+            isinstance(node, McpCredentialsRejectedError) or _is_auth_error(node)
+            or getattr(getattr(node, "response", None), "status_code", None) in (401, 403)
+            for node in nodes
+        ):
             return "auth_required"
-        if any(isinstance(node, (FileNotFoundError, NodeAbiMismatchError)) for node in _iter_exception_nodes(exc)):
+        if any(isinstance(node, (FileNotFoundError, NodeAbiMismatchError)) for node in nodes):
             return "server_start_failed"
     except Exception:
         logger.debug("MCP probe failure not classified", exc_info=True)

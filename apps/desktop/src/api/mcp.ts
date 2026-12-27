@@ -45,6 +45,18 @@ export function testMcpServer(
   })
 }
 
+export type DraftProbeResult = { ok: true; tool_count: number } | { ok: false; reason: string }
+
+export function testMcpDraft(body: Record<string, unknown>, profile: ProfileScope): Promise<DraftProbeResult> {
+  return window.hermesDesktop.api<DraftProbeResult>({
+    ...capabilityScoped(profile),
+    path: '/api/mcp/servers/test-draft',
+    method: 'POST',
+    body,
+    timeoutMs: 45_000
+  })
+}
+
 export interface McpServerToolsFilterPayload {
   exclude?: string[]
   include?: string[]

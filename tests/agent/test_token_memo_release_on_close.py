@@ -13,7 +13,11 @@ from tests.gateway.fixtures.storage_handles import close_storage_handles, storag
 
 
 def _pinned_ids() -> set[int]:
-    return {id(pin) for pins, _text, _images in _MSG_TOKENS_CACHE.values() for pin in pins}
+    from agent.model_metadata_token_memo import _IDENTITY_CACHE
+
+    return ({id(pin) for pins, _text, _images in _MSG_TOKENS_CACHE.values() for pin in pins}
+            | {id(value) for entry in _IDENTITY_CACHE.values() for value in entry[1]
+               if type(value) is str})
 
 
 def _closing_agent(messages: list) -> AIAgent:

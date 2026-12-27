@@ -610,6 +610,14 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         payload.setdefault("session", self._session_id)
         return self._session.call_tool(name, payload, timeout=timeout)
 
+    def _changed_refusal(self, name: str, args: dict[str, Any]) -> Optional[ActionResult]:
+        """Refuse an index an earlier re-read already found changed; the capture's other rows stay usable."""
+        blocked = self._invalidated_indices if name == "set_value" else self._invalidated_indices | self._write_only_indices
+        if any(args.get(k) in blocked for k in ("element_index", "from_element", "to_element")):
+            return ActionResult(ok=False, action=name, code="stale_element",
+                                message="Control changed since capture. No input was sent. Capture again.")
+        return None
+
     def _action(self, name: str, args: dict[str, Any], *, inject_session: bool = True) -> ActionResult:
         # Attach the snapshot's `element_token` to an `element_index` call so a superseded snapshot yields an explicit
         # 'stale' error. Two ways to establish support, the live input schema first: cua-driver 0.21+ stopped
@@ -618,10 +626,8 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # left only pixel clicks working. The capability check stays so older drivers that shipped the vocabulary keep
         # working; drivers advertising neither (`additionalProperties: false`) must never see the property.
         idx = args.get("element_index")
-        blocked = self._invalidated_indices if name == "set_value" else self._invalidated_indices | self._write_only_indices
-        if any(args.get(k) in blocked for k in ("element_index", "from_element", "to_element")):
-            return ActionResult(ok=False, action=name, code="stale_element",
-                                message="Control changed since capture. No input was sent. Capture again.")
+        if (changed := self._changed_refusal(name, args)) is not None:
+            return changed
         token = self._snapshot_tokens.get(idx) if isinstance(idx, int) else None
         # cua-driver 0.32+ publishes strict token-only schemas (additionalProperties: false) that
         # drop `element_index` entirely, so sending both gets the action rejected before it runs

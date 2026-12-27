@@ -1,6 +1,7 @@
 """Input reaches the driver as the gesture that was asked for, in the words its own strict schema accepts, or not at all."""
 import pytest
 
+from tools.computer_use import tool
 from tools.computer_use.cua_backend import CuaDriverBackend
 
 _POINTER = ("pid", "window_id", "x", "y", "element_token", "session", "delivery_mode")
@@ -67,3 +68,46 @@ def test_another_gesture_is_sent_whole_or_refused_never_sent_as_a_plain_left_one
     backend, sent = driver({**_PINNED, name: (*plain, "button", "modifier")})
     assert call(backend, **asked).ok
     assert [(n, {k: v for k, v in a.items() if k in ("button", "modifier")}) for n, a in sent] == [(name, wire)]
+
+
+_CARD, _BIN = ("Card", (20, 40, 120, 40)), ("Bin", (360, 60, 180, 80))
+
+
+def _window(*reads, scale=1):
+    """Each read of the window in turn, the last one repeating. ``frame`` is on the screen; ``screenshot_frame`` is in
+    the pixels ``drag`` takes."""
+    left, count = list(reads), iter(range(99))
+
+    def read():
+        n, rows = next(count), left.pop(0) if len(left) > 1 else left[0]
+        return {"pid": 41, "window_id": 12, "screenshot_width": 760 * scale, "screenshot_height": 420 * scale, "elements": [
+            {"element_index": i, "role": "button", "label": label, "element_token": f"s{n}:{i}",
+             "frame": {"x": x + 75, "y": y + 89, "w": w, "h": h},
+             "screenshot_frame": {"x": x * scale, "y": y * scale, "w": w * scale, "h": h * scale}}
+            for i, (label, (x, y, w, h)) in enumerate(rows)]}
+    return read
+
+
+@pytest.mark.parametrize("mode", [{}, {"delivery_mode": "foreground"}], ids=["background", "foreground"])
+@pytest.mark.parametrize("scale", [1, 2])
+def test_element_drag_is_sent_as_centres_in_screenshot_pixels_even_beside_coordinates(driver, mode, scale):
+    # A row inside a panel, or holding its own icon, is not an overlap.
+    backend, sent = driver(read=_window([_CARD, _BIN, ("icon", (70, 50, 20, 20)), ("panel", (0, 0, 760, 420))], scale=scale))
+    backend.capture(mode="ax", pid=41, window_id=12)
+    tool._dispatch(backend, "drag", {"from_element": 0, "to_element": 1, "from_coordinate": [1, 2], "to_coordinate": [3, 4], **mode})
+    assert sent == [("drag", {"from_x": 80 * scale, "from_y": 60 * scale, "to_x": 450 * scale, "to_y": 100 * scale, **mode})]
+
+
+@pytest.mark.parametrize("mode", [{}, {"delivery_mode": "foreground"}], ids=["background", "foreground"])
+@pytest.mark.parametrize("reads, to", [
+    (([_CARD, _BIN], [("Card", (20, 100, 120, 40)), _BIN]), 1),  # source moved after the capture
+    (([_CARD, _BIN], [_CARD, ("Delete", _BIN[1])]), 1),  # target replaced in place
+    (([_CARD, _BIN, ("Below", (20, 58, 250, 60))],), 1),  # middle also on a partly overlapping control
+    (([("Card", (-90, 40, 120, 40)), _BIN],), 1),  # middle outside the window
+    (([_CARD, _BIN],), 0),  # both ends are one point
+], ids=["moved", "replaced", "overlapped", "outside", "same"])
+def test_element_drag_sends_nothing_unless_both_points_are_certain(driver, mode, reads, to):
+    backend, sent = driver(read=_window(*reads))
+    backend.capture(mode="ax", pid=41, window_id=12)
+    result = backend.drag(from_element=0, to_element=to, from_xy=(1, 2), to_xy=(3, 4), **mode)
+    assert not result.ok and "No input was sent" in result.message and sent == []

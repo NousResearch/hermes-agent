@@ -80,6 +80,24 @@ class TestSteerDrain:
         assert agent._drain_pending_steer() == "hello"
         assert agent._pending_steer is None
 
+    def test_drain_handles_one_steer_at_a_time(self):
+        agent = _bare_agent()
+        agent.steer("topic A")
+        agent.steer("topic B")
+        assert agent._drain_pending_steer() == "topic A"
+        assert agent._pending_steer == "topic B"
+        assert agent._drain_pending_steer() == "topic B"
+        assert agent._pending_steer is None
+
+    def test_leftover_drain_handles_one_ticketless_steer_at_a_time(self):
+        agent = _bare_agent()
+        agent.steer("topic A")
+        agent.steer("topic B")
+        assert agent._drain_leftover_steer() == "topic A"
+        assert agent._pending_steer == "topic B"
+        assert agent._drain_leftover_steer() == "topic B"
+        assert agent._pending_steer is None
+
     def test_withdraw_takes_back_one_unconsumed_ticket_and_keeps_the_rest(self):
         agent = _bare_agent()
         agent.steer("first")
@@ -553,6 +571,16 @@ class TestSteerInjection:
         assert messages[-1]["role"] == "user"
         assert "extra note" in messages[-1]["content"]
 
+    def test_activation_callback_fires_after_steer_row_is_appended(self):
+        agent = _bare_agent()
+        activated = []
+        agent._webui_steer_activated = activated.append
+        agent.steer("extra note")
+        messages = [{"role": "tool", "content": "existing output", "tool_call_id": "1"}]
+        agent._apply_pending_steer_to_tool_results(messages, num_tool_msgs=1)
+        assert messages[-1]["role"] == "user"
+        assert activated == ["extra note"]
+
 
 
 class TestSteerThreadSafety:
@@ -569,10 +597,13 @@ class TestSteerThreadSafety:
         for t in threads:
             t.join()
 
-        text = agent._drain_pending_steer()
-        assert text is not None
+        lines = []
+        while True:
+            text = agent._drain_pending_steer()
+            if text is None:
+                break
+            lines.append(text)
         # Every single note must be preserved — none dropped by the lock.
-        lines = text.split("\n")
         assert len(lines) == N
         assert set(lines) == {f"note-{i}" for i in range(N)}
 

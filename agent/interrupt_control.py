@@ -206,7 +206,7 @@ def requeue_drained_steer(agent, steer_text: str) -> None:
             parts = [SteerPart(None, steer_text)]
         for part in parts:
             _steer_fates(agent).pop(part.ticket, None)
-        _set_steer_parts(agent, _steer_parts(agent) + parts)
+        _set_steer_parts(agent, parts + _steer_parts(agent))
 
 
 def _ic_codex_method(agent, name: str):
@@ -432,9 +432,10 @@ class InterruptControlMixin:
 
     def steer(self, text: str, *, ticket=None, voice: Optional[str] = None) -> bool:
         """Queue user text for delivery as its own user row after the current tool batch finishes (no
-        interrupt); multiple calls concatenate with newlines. Returns False for empty text. ``ticket``
-        names the submission, so ``withdraw_steer`` can settle exactly it, whatever text others carry.
-        ``voice``: the surface heard it said aloud, in that mode (voice_turn_route.VOICE_ASIDE_MODES)."""
+        interrupt); multiple calls remain separate and are drained one at a time. Returns False for empty
+        text. ``ticket`` names the submission, so ``withdraw_steer`` can settle exactly it, whatever text
+        others carry. ``voice``: the surface heard it said aloud, in that mode
+        (voice_turn_route.VOICE_ASIDE_MODES)."""
         if not text or not text.strip():
             return False
         cleaned = text.strip()
@@ -536,27 +537,40 @@ class InterruptControlMixin:
         return text
 
     def _drain_pending_steer(self) -> Optional[str]:
-        """Return the pending steer text (if any) and clear the slot; None when nothing is pending."""
+        """Return one pending steer and leave later steers queued; None when nothing is pending.
+
+        Each drain is a separate handling opportunity. Joining several submissions would merge
+        unrelated topics into one prompt/response boundary before they have been classified.
+        """
         with _ic_lock(self, "_pending_steer_lock"):
-            text = _ic_slot(self, "_pending_steer_lock", "_pending_steer")
             parts = _steer_parts(self)
-            _set_steer_parts(self, [])
-            for part in parts:
-                if part.ticket is not None:
-                    _steer_fates(self)[part.ticket] = True
-            self._steer_last_drain = (text, parts)  # requeue_drained_steer restores its tickets
-        return text
+            if not parts:
+                self._steer_last_drain = (None, [])
+                return None
+            part = parts[0]
+            _set_steer_parts(self, parts[1:])
+            if part.ticket is not None:
+                _steer_fates(self)[part.ticket] = True
+            text = part.text
+            self._steer_last_drain = (text, [part])  # requeue_drained_steer restores its ticket
+            return text
 
     def _drain_leftover_steer(self) -> Optional[str]:
-        """The turn finalizer's drain: return and clear the ticketless steers (they become the next user
-        turn) and keep each ticketed one buffered. A transfer is never a follow-up a restart may discard:
-        settlement withdraws it and its admission goes back to its own queue place."""
+        """Return one ticketless steer for handback and keep later steers buffered.
+
+        Ticketed transfers remain owned by their ``withdraw_steer`` callers. Unhandled typed
+        steers are returned one at a time, never as a joined blob that mixes topics.
+        """
         with _ic_lock(self, "_pending_steer_lock"):
             parts = _steer_parts(self)
-            _set_steer_parts(self, [part for part in parts if part.ticket is not None])
-        leftover = [part for part in parts if part.ticket is None]
-        self._steer_leftover_voices = [part.voice for part in leftover]  # voice_turn_route.note_leftover_aside
-        return "\n".join(part.text for part in leftover) or None
+            for index, part in enumerate(parts):
+                if part.ticket is None:
+                    _set_steer_parts(self, parts[:index] + parts[index + 1:])
+                    self._steer_last_drain = (part.text, [part])
+                    self._steer_leftover_voices = [part.voice]
+                    return part.text
+            self._steer_leftover_voices = []
+            return None
 
     def withdraw_steer(self, ticket) -> bool:
         """Settle one ``steer(text, ticket=...)`` by identity (the gateway's transfer of a queued prompt):

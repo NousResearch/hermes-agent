@@ -46,8 +46,11 @@ _RETIRE_WAIT_SECS = 10.0
 def _release_retired_homes(in_service: list[Path]) -> None:
     """The watcher's tick: homes whose last work has ended since they were retired, or that went unserved."""
     from hermes_cli.plugins import retire_removed_homes
-    retire_removed_homes()
-    home_retirement.release_idle(keep=in_service)
+    try:
+        retire_removed_homes()
+        home_retirement.release_idle(keep=in_service)
+    except (Exception, ConfigBackendUnavailable):  # nobody awaits it, and a SystemExit in a task ends the loop
+        logger.warning("Releasing retired profiles failed; retrying next cycle", exc_info=True)
 
 
 def _stat_signature(path: Path) -> Optional[tuple]:
@@ -165,6 +168,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         socket for an immediate rescan); a gateway standalone only because the host had one profile
         starts multiplexing here once a second one exists."""
         await self._start_primary_platform_watch()
+        releasing: Optional[asyncio.Future] = None
         while self._running:
             await asyncio.sleep(interval)
             if not self._running:
@@ -174,7 +178,9 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 # Every gateway: the launch profile's own platforms follow its config/.env too.
                 await self._reconcile_primary_platforms_if_changed()
                 await self._reconcile_cron_scheduler()
-                await asyncio.to_thread(_release_retired_homes, self._homes_in_service())
+                # Not awaited: it runs plugin code, and a plugin that hangs must not end the rescans.
+                if releasing is None or releasing.done():
+                    releasing = asyncio.ensure_future(asyncio.to_thread(_release_retired_homes, self._homes_in_service()))
                 # A standalone gateway never runs a profile reconcile from the watcher, unless it is the
                 # single-profile boot that starts multiplexing in place for a newly created profile.
                 if self._multiplex_on() or await self._multiplex_for_added_profile():
@@ -505,7 +511,12 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         adapters-only runner (no authority registry) grows the reservation alone."""
         from gateway.run_runtime import release_profile_home, reserve_profile_home_in_worker, serve_profile_runtime
         from gateway.runtime_ownership import OwnershipConflict
-        await asyncio.to_thread(home_retirement.renew, home)
+        renewed = asyncio.ensure_future(asyncio.to_thread(home_retirement.renew, home))
+        await asyncio.wait({renewed}, timeout=_RETIRE_WAIT_SECS)
+        if not renewed.done():
+            logger.error("[MULTIPLEX] Profile '%s' not served yet: its old plugins are still unloading", name)
+            return "its old plugins are still unloading"
+        renewed.result()
         try:
             await reserve_profile_home_in_worker(self, name, home)
         except (OwnershipConflict, OSError) as exc:

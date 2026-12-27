@@ -47,20 +47,18 @@ def _unicode_normalize(text: str) -> str:
 
 # ── Position helpers ─────────────────────────────────────────────────────
 
-def _calculate_line_positions(content_lines: list[str], start_line: int,
-                              end_line: int, content_length: int) -> Span:
-    """Character span covering ``content_lines[start_line:end_line]`` (end exclusive)."""
-    start_pos = sum(len(line) + 1 for line in content_lines[:start_line])
-    end_pos = sum(len(line) + 1 for line in content_lines[:end_line]) - 1
-    return start_pos, min(content_length, end_pos)
-
-
 def _window_spans(content: str, content_lines: list[str], n: int,
                   accept: Callable[[int], bool]) -> list[Span]:
     """Spans of every ``n``-line window starting at ``i`` for which ``accept(i)``."""
-    return [
-        _calculate_line_positions(content_lines, i, i + n, len(content))
-        for i in range(len(content_lines) - n + 1) if accept(i)]
+    spans = []
+    start = 0
+    for i in range(len(content_lines) - n + 1):
+        if accept(i):
+            # Count only this window, not the entire prefix for every hit.
+            end = start + sum(len(line) + 1 for line in content_lines[i:i + n]) - 1
+            spans.append((start, min(len(content), end)))
+        start += len(content_lines[i]) + 1
+    return spans
 
 
 def _match_transformed_lines(content: str, pattern: str,

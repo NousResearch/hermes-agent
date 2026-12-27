@@ -250,6 +250,12 @@ def test_every_form_of_default_needs_a_named_approval_when_set_or_changed(monkey
     ("verified", {"subdir": None}, True),
     ("official", {"sha": "b" * 40, "version": "1.1.0"}, False),
     ("community", {"repo": "https://github.com/someone-else/p"}, False),
+    ("official", {"name": "q"}, True),
+    # Installs follow the entry by name, so moving it off the tier does not free its source.
+    ("official", {"tier": "community", "repo": "https://github.com/someone-else/p"}, True),
+    ("verified", {"tier": "community", "subdir": "plugins/other"}, True),
+    ("verified", {"tier": None, "repo": "https://github.com/someone-else/p"}, True),
+    ("official", {"tier": "community", "sha": "b" * 40}, False),
 ])
 def test_a_trusted_entry_needs_approval_to_point_at_another_repo_or_directory(tier, change, gated):
     old = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "subdir": "plugins/p", "tier": tier}
@@ -257,6 +263,41 @@ def test_a_trusted_entry_needs_approval_to_point_at_another_repo_or_directory(ti
     # No subdir and an empty one are both the repository root.
     root = {key: value for key, value in old.items() if key != "subdir"}
     assert gate._grant(root, {**root, "subdir": ""}) is None
+
+
+@pytest.mark.parametrize("default", [True, ">=0.24.0"])
+@pytest.mark.parametrize(("change", "gated"), [
+    ({"platforms": []}, True),
+    ({"platforms": None}, True),
+    ({"requires_hermes": ">=0.1.0"}, True),
+    ({"requires_hermes": ""}, True),
+    ({"requires_hermes": ">=0.30.0"}, True),  # fewer homes: asks too, the direction is not judged
+    ({"category": "general"}, True),
+    ({"category": None}, True),  # read as ``desktop``
+    ({"sha": "b" * 40, "version": "1.1.0", "description": "reworded"}, False),
+    ({"default": False, "platforms": []}, False),
+])
+def test_a_default_entry_needs_approval_to_change_which_homes_install_it(default, change, gated):
+    old = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "tier": "official", "default": default,
+           "platforms": ["linux"], "requires_hermes": ">=0.23.0", "category": "platform"}
+    assert (gate._grant(old, {**old, **change}) is not None) is gated
+    # An entry that is no default installs nowhere by itself.
+    plain = {**old, "default": False}
+    assert gate._grant(plain, {**plain, **change, "default": False}) is None
+
+
+def test_a_default_entry_may_spell_out_what_hermes_reads_when_a_key_is_missing():
+    old = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "tier": "official", "default": True}
+    spelled = {**old, "platforms": [], "requires_hermes": "", "category": "desktop"}
+    assert gate._grant(old, spelled) is None and gate._grant(spelled, old) is None
+
+
+def test_an_entry_unreadable_before_the_change_needs_a_named_approval(monkeypatch):
+    """What it was (a trusted tier, another source) is unknown."""
+    path = "plugin-catalog/p.yaml"
+    fetch, posted = _github({path: "tier: [official\n"}, {path: ENTRY.format(name="p", sha="a" * 40)},
+                            [_pr(7, [{"filename": path, "status": "modified"}], [])])
+    assert _status(monkeypatch, fetch, posted) == "failure"
 
 
 @pytest.mark.parametrize("path", ["plugin-catalog/p.YAML", "plugin-catalog/p.Yml", "Plugin-Catalog/p.yaml"])

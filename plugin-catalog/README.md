@@ -264,13 +264,16 @@ the plugin integrates into Hermes, and that company is well known or reputable.
 `verified`; a contributor PR that sets either is changed to `community` in
 review. The required `Plugin catalog trusted-tier approval` check
 (`.github/workflows/plugin-catalog-trusted-tier.yml`) blocks any PR that adds an
-entry at `official` or `verified`, moves an entry onto one of them, points such
-an entry at another `repo` or `subdir`, sets or changes `default` (`true` or a
-version spec), takes a plugin off `removed.yaml`, or leaves an entry carrying
+entry at `official` or `verified`, moves an entry onto one of them, changes the
+`name`, `repo` or `subdir` of such an entry (also while moving it to `community`),
+sets or changes `default` (`true` or a version spec), changes `platforms`,
+`requires_hermes` or `category` on an entry with `default` on, takes a plugin off
+`removed.yaml`, or leaves an entry carrying
 `reviewed_scan_findings` with any
 change beyond its display-only keys (`description`, `title`, `category`,
-`docs_url`, `image`, `screenshots`, `readme`, `known_issues`), until @teknium1 or @unsupportedpastels approves it; pin bumps of
-an entry already at its tier are not gated.
+`docs_url`, `image`, `screenshots`, `readme`, `known_issues`), until @teknium1 or @unsupportedpastels approves it. Pin bumps of
+an entry already at its tier, dropping a `default` and a move to `community` that
+keeps the source are not gated.
 
 `default: true` ships an entry to every Hermes home at its pinned commit and
 enables it automatically:

@@ -224,7 +224,7 @@ def test_settlement_does_not_wait_for_the_hook(monkeypatch):
 
     def slow_hook(*args):
         seen.append((threading.current_thread().name, args))
-        release.wait(5)
+        release.wait(15)
         return True
 
     monkeypatch.setattr(delivery_hook, "notify_delivery", slow_hook)
@@ -238,11 +238,40 @@ def test_settlement_does_not_wait_for_the_hook(monkeypatch):
     assert delivery_outcome.settle_queued_delivery("job", "exec") is True
     elapsed = time.monotonic() - started
     release.set()
-    assert elapsed < 1.0
+    assert elapsed < 2.0  # a synchronous hook would block for the full 15s wait
     deadline = time.monotonic() + 2
     while not seen and time.monotonic() < deadline:
         time.sleep(0.01)
     assert seen == [("cron-delivery-hook", ("job", "exec", "delivered"))]
+
+
+def test_hook_thread_runs_in_the_callers_context(monkeypatch):
+    """The profile/config scope is a ContextVar; the hook thread must see the caller's value."""
+    import contextvars
+
+    scope = contextvars.ContextVar("delivery_hook_scope", default="missing")
+    seen = []
+    done = threading.Event()
+
+    def capture(*args):
+        seen.append(scope.get())
+        done.set()
+        return True
+
+    monkeypatch.setattr(delivery_hook, "notify_delivery", capture)
+    monkeypatch.setattr(delivery_outcome, "_terminal",
+                        lambda execution_id: ("delivered", None))
+    monkeypatch.setattr("cron.executions.settle_delivery_outcome",
+                        lambda execution_id, outcome: True)
+    monkeypatch.setattr(delivery_outcome, "_settle_job_record", lambda *args: True)
+
+    token = scope.set("profile-a")
+    try:
+        assert delivery_outcome.settle_queued_delivery("job", "exec") is True
+    finally:
+        scope.reset(token)
+    assert done.wait(5), "the hook thread did not run"
+    assert seen == ["profile-a"]
 
 
 def test_hook_fires_when_the_job_record_write_fails(monkeypatch):

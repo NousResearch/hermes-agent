@@ -447,9 +447,9 @@ kanban:
 cron:
   catch_up_missed: true  # False skips past-grace recurring misses after planned downtime.
   # Optional post-send command, run once after a queued cron delivery settles. It gets one JSON
-  # payload on stdin (job_id, job_name, execution_id, execution_started_at, outcome, finished_at).
-  # Best-effort bookkeeping only: failures never change the recorded outcome. String or argv list,
-  # or {command: ..., timeout_seconds: 10}. See cron/delivery_hook.py.
+  # payload on stdin (event, job_id, job_name, execution_id, execution_started_at, outcome,
+  # finished_at). Best-effort bookkeeping only: failures never change the recorded outcome. String
+  # or argv list, or {command: ..., timeout_seconds: 10}. See cron/delivery_hook.py.
   # delivery_hook: /path/to/hook
 
 terminal:

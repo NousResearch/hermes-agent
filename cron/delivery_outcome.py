@@ -348,11 +348,18 @@ def _fire_delivery_hook(job_id: str, execution_id: str, ledger_outcome: str) -> 
         import contextvars
         import threading
 
-        from cron.delivery_hook import notify_delivery
+        def run_hook(job_id: str, execution_id: str, ledger_outcome: str) -> None:
+            try:
+                from cron.delivery_hook import notify_delivery
+
+                notify_delivery(job_id, execution_id, ledger_outcome)
+            except Exception:
+                logger.warning("Cron delivery %s: post-send hook failed", execution_id,
+                               exc_info=True)
 
         ctx = contextvars.copy_context()
         threading.Thread(
-            target=ctx.run, args=(notify_delivery, job_id, execution_id, ledger_outcome),
+            target=ctx.run, args=(run_hook, job_id, execution_id, ledger_outcome),
             name="cron-delivery-hook", daemon=True,
         ).start()
     except Exception:

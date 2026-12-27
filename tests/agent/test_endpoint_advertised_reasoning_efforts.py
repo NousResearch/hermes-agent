@@ -193,6 +193,22 @@ def test_menus_offer_exactly_the_publication_and_hide_an_unpublished_none():
     assert offered_effort_levels("custom", "Off-Route", BASE_URL) == ("none", "low")
 
 
+def test_the_model_picker_reads_each_endpoint_once_however_many_models_it_lists(monkeypatch):
+    from hermes_cli import inventory
+
+    reads: list[str] = []
+    real = mm._is_known_provider_base_url
+    monkeypatch.setattr(mm, "_is_known_provider_base_url", lambda url: reads.append(url) or real(url))
+    models = [MODEL, *(f"Plain-{i}" for i in range(20))]
+    _seed({MODEL: ["low", "high"], **dict.fromkeys(models[1:])})
+    rows = [{"slug": "gateway-local", "models": models, "api_url": BASE_URL}]
+    inventory._apply_capabilities(rows, metadata_config={})
+
+    assert reads == [BASE_URL]
+    assert {m: c["reasoning_efforts"] for m, c in rows[0]["capabilities"].items() if "reasoning_efforts" in c} \
+        == {MODEL: ["low", "high"]}
+
+
 # (c)(d) fallbacks, precedence, host gate
 
 

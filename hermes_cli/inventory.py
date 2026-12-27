@@ -722,6 +722,16 @@ def _effort_entries_reader(config: dict | None):
     return read
 
 
+def _endpoint_advertised_models(base_url: str | None) -> dict | None:
+    """:func:`agent.reasoning_effort.endpoint_advertised_models`, or None (each model then reads the
+    endpoint itself, as a process still holding the module from before an update must)."""
+    try:
+        from agent.reasoning_effort import endpoint_advertised_models
+    except ImportError:
+        return None
+    return endpoint_advertised_models(base_url)
+
+
 def _picker_provider_facts(slug: str, config: dict | None):
     """:func:`agent.models_dev.provider_facts`, or None (each model then looks its provider up itself)."""
     try:
@@ -746,8 +756,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
 
     effort_entries_for = _effort_entries_reader(metadata_config)
 
-    def _explicit_efforts(slug: str, model: str, base_url: str | None, entries: list[dict] | None) -> tuple[str, ...]:
-        known = {} if entries is None else {"entries": entries}
+    def _explicit_efforts(slug: str, model: str, base_url: str | None, known: dict[str, Any]) -> tuple[str, ...]:
         try:
             return explicit_route_efforts(slug, model, base_url, metadata_config, **known)
         except Exception:  # the picker must never break on a catalog read
@@ -773,7 +782,9 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
             continue
         caps: dict[str, dict[str, Any]] = {}
         read_reasoning_catalog = _reasoning_catalog_reader(slug.lower())
-        effort_entries = effort_entries_for(slug, row.get("api_url"))
+        effort_facts = {"entries": effort_entries_for(slug, row.get("api_url")),
+                        "advertised": _endpoint_advertised_models(row.get("api_url"))}
+        known_efforts = {name: fact for name, fact in effort_facts.items() if fact is not None}
         facts = _picker_provider_facts(slug, metadata_config)
         known_facts = {} if facts is None else {"facts": facts}
         codex_row = normalize_provider(slug) == "openai-codex"  # the only route with the two switches below
@@ -799,7 +810,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget
             if reasoning and persistent_offered(model, provider=slug, base_url=row.get("api_url")):
                 entry["persistent_reasoning"] = True
-            if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"), effort_entries)):
+            if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"), known_efforts)):
                 # The model's own declared levels (#164122): the same answer the entry clamp uses.
                 entry["reasoning_efforts"] = list(levels)
 

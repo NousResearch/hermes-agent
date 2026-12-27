@@ -58,8 +58,8 @@ the entry publishes no list — under the same tri-state contract the OpenRouter
 _endpoint_reasoning_warming: set[tuple[str, str]] = set()
 
 
-def peek_endpoint_reasoning_efforts(base_url: str, model_id: str) -> Optional[list[str]]:
-    """The effort levels the endpoint's own ``/v1/models`` advertises for *model_id*, read from
+def peek_endpoint_models(base_url: str) -> Optional[dict[str, Any]]:
+    """The endpoint's own ``/v1/models`` entries by model id, read from
     the process memo only — the account slot, disk mirror and TTL all belong to
     :func:`~agent.model_metadata.fetch_endpoint_model_metadata`, which this reader never blocks
     on. None when nothing is cached. The memo key comes from the in-memory credential resolution
@@ -74,8 +74,7 @@ def peek_endpoint_reasoning_efforts(base_url: str, model_id: str) -> Optional[li
     from hermes_constants import hermes_home_key
 
     normalized = mm._normalize_base_url(base_url)
-    model = str(model_id or "").strip()
-    if not normalized or not model:
+    if not normalized:
         return None
     fresh_key = resolved_probe_memo_key(normalized)
     memo_key = fresh_key if fresh_key is not None else resolved_probe_memo_key(normalized, allow_expired=True)
@@ -84,9 +83,15 @@ def peek_endpoint_reasoning_efforts(base_url: str, model_id: str) -> Optional[li
         cache = None
     if cache is None or fresh_key is None:
         _warm_endpoint_models(mm, hermes_home_key(), normalized)
-    if cache is None:
-        return None
-    entry = cache.get(model) if isinstance(cache, dict) else None
+    return cache if isinstance(cache, dict) else None
+
+
+def peek_endpoint_reasoning_efforts(
+    base_url: str, model_id: str, models: Optional[dict[str, Any]] = None,
+) -> Optional[list[str]]:
+    """The effort levels :func:`peek_endpoint_models` (*models*, when the caller already read it) holds for *model_id*."""
+    models = peek_endpoint_models(base_url) if models is None else models
+    entry = (models or {}).get(str(model_id or "").strip())
     efforts = entry.get("reasoning_efforts") if isinstance(entry, dict) else None
     return list(efforts) if isinstance(efforts, list) and efforts else None
 

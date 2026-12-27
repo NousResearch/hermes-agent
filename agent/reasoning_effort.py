@@ -364,32 +364,44 @@ def declared_route_efforts(
     return declared if not declared or "none" in declared else ("none", *declared)
 
 
-def endpoint_advertised_efforts(model: Optional[str], base_url: Optional[str]) -> tuple[str, ...]:
+def endpoint_advertised_models(base_url: Optional[str]) -> dict[str, Any]:
+    """The part of :func:`endpoint_advertised_efforts` that does not depend on the model, for a caller
+    that asks about many models of one endpoint."""
+    url = str(base_url or "").strip()
+    if not url:
+        return {}
+    try:
+        from agent.model_metadata import _is_known_provider_base_url
+        from agent.model_metadata_reasoning import peek_endpoint_models
+
+        return {} if _is_known_provider_base_url(url) else peek_endpoint_models(url) or {}
+    except Exception:  # a clamp or a menu must never break on an endpoint read
+        logging.getLogger(__name__).debug("endpoint advertised efforts lookup failed", exc_info=True)
+        return {}
+
+
+def endpoint_advertised_efforts(
+    model: Optional[str], base_url: Optional[str], advertised: Optional[dict[str, Any]] = None,
+) -> tuple[str, ...]:
     """Levels the endpoint's own ``/v1/models`` publishes for *model* (``reasoning.supported_efforts``,
     OpenRouter shape): the gateway naming its templates' vocabulary is the authority for its wire, so
     the list clamps requests and narrows the menus exactly like a declaration — minus the auto-
     ``none``. Known provider hosts answer nothing (their aggregator catalogs under-report); the read
-    is cache-only, and absent or malformed publications fall through to the generic vocabulary."""
-    url = str(base_url or "").strip()
+    is cache-only, and absent or malformed publications fall through to the generic vocabulary.
+    *advertised*: a caller's :func:`endpoint_advertised_models` of this endpoint."""
     model_id = str(model or "").strip()
-    if not url or not model_id:
+    if not model_id:
         return ()
-    try:
-        from agent.model_metadata import _is_known_provider_base_url
-        from agent.model_metadata_reasoning import peek_endpoint_reasoning_efforts
+    from agent.model_metadata_reasoning import peek_endpoint_reasoning_efforts
 
-        if _is_known_provider_base_url(url):
-            return ()
-        advertised = peek_endpoint_reasoning_efforts(url, model_id)
-    except Exception:  # a clamp or a menu must never break on an endpoint read
-        logging.getLogger(__name__).debug("endpoint advertised efforts lookup failed for %s", model_id, exc_info=True)
-        return ()
-    return _normalize_declared_efforts(advertised)
+    models = advertised if advertised is not None else endpoint_advertised_models(base_url)
+    return _normalize_declared_efforts(peek_endpoint_reasoning_efforts(str(base_url or ""), model_id, models))
 
 
 def explicit_route_efforts(
     provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
     config: Optional[dict[str, Any]] = None, entries: Optional[list[dict[str, Any]]] = None,
+    advertised: Optional[dict[str, Any]] = None,
 ) -> tuple[str, ...]:
     """The levels a route's model EXPLICITLY declares: the user's per-model ``reasoning_efforts``,
     else the managed local catalog's chat-template list, else what the endpoint's own ``/v1/models``
@@ -402,7 +414,7 @@ def explicit_route_efforts(
     from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts
     local = managed_reasoning_efforts(provider or "", base_url or "", model or "")
     # llama-server turns thinking off for ``none`` itself, so a chat template never sees that level.
-    return ("none", *local) if local else endpoint_advertised_efforts(model, base_url)
+    return ("none", *local) if local else endpoint_advertised_efforts(model, base_url, advertised)
 
 
 def offered_effort_levels(

@@ -289,3 +289,27 @@ def test_one_path_build_locates_the_store_once_and_the_next_build_looks_again(tm
     assert len(lookups) == 1
     user_facing_path("/usr/bin")
     assert len(lookups) == 2
+
+
+def test_one_command_environment_reads_the_store_once_and_the_next_reads_it_again(tmp_path, monkeypatch):
+    """The whole PATH of a command (managed runtimes, then the user's tools first) comes from one look."""
+    import pm.environments
+    import pm.install
+    from terminal_backends import local
+
+    reads = {"root": 0, "facts": 0, "lockfile": 0}
+
+    def counted(name, read):
+        def call(*args):
+            reads[name] += 1
+            return read(*args)
+        return call
+
+    monkeypatch.setattr(pm.environments, "store_root", counted("root", lambda _project: tmp_path / "store"))
+    monkeypatch.setattr(pm.install, "_facts", counted("facts", pm.install._facts))
+    monkeypatch.setattr(pm.install, "_lockfile", counted("lockfile", pm.install._lockfile))
+
+    local._make_run_env({"PATH": "/usr/bin"})
+    assert reads == {"root": 1, "facts": 1, "lockfile": 1}
+    local._make_run_env({"PATH": "/usr/bin"})
+    assert reads == {"root": 2, "facts": 2, "lockfile": 2}

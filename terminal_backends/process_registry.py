@@ -26,7 +26,6 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.config import get_hermes_home
-from utils.text import strip_ansi
 from agent.redaction.cut import CONTEXT_CHARS, LONG_RUN_CHARS, clean_cut, seal
 from agent.redaction.exact_stream import ExactValueStreamScrubber
 
@@ -1530,7 +1529,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         if session is None:
             return _not_found(session_id)
         with session._lock:
-            full_output = strip_ansi(raw_output_tail(session, len(session.output_buffer)))
+            full_output = output_tail(session, len(session.output_buffer))
             exited, finalizing = session.exited, self._reader_finalizing(session)
         lines = full_output.splitlines()
         total_lines = len(lines)

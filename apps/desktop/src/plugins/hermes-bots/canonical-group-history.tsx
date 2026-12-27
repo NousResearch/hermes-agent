@@ -108,30 +108,74 @@ function pageStart(events: readonly CanonicalGroupEvent[], end: number, rows: nu
   return start
 }
 
-/** The mounted end of the log: its newest page, plus what the reader revealed and what arrived since. The start
- *  holds still while someone reads up the log; only an unrevealed window at the bottom drops old rows. */
-function useHistoryWindow(events: readonly CanonicalGroupEvent[], scroller?: RefObject<HTMLElement | null>) {
-  const [view, setView] = useState<{ first?: CanonicalGroupEvent; revealed: boolean; start: number }>({ revealed: false, start: 0 })
-  const held = useRef<{ height: number; top: number } | null>(null)
-  let { start } = view
+const BOTTOM_PX = 48
+const atBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_PX
 
-  // Another first event is the rest of a long room arriving in front, which mounts nothing new once a page is
-  // drawn, or another log (the room re-hosted), which starts at its tail.
+type RowPlace = [row: Element, top: number]
+
+/** Where the rows on screen and below are, to put them back after a change that adds rows above or between them. */
+function rowPlaces(scroller?: HTMLElement | null): RowPlace[] {
+  const top = scroller?.getBoundingClientRect().top ?? 0
+
+  return [...scroller?.firstElementChild?.children ?? []]
+    .filter(row => !row.hasAttribute('data-room-earlier') && row.getBoundingClientRect().bottom > top)
+    .map(row => [row, row.getBoundingClientRect().top])
+}
+
+interface HistoryView {
+  first?: CanonicalGroupEvent
+  /** How many events joined in front since the rows on screen were drawn. The rows are drawn without them. */
+  joined: number
+  revealed: boolean
+  start: number
+}
+
+/** The mounted end of the log: its newest page, plus what the reader revealed and what arrived since. The start
+ *  holds still while someone reads up the log; only an unrevealed window at the bottom drops old rows.
+ *
+ *  The rest of a long room arriving in front changes nothing on screen while someone reads up the log. It can add
+ *  rows above theirs (messages, an old pause that still waits) and make a row taller (a limit notice that gains its
+ *  buttons), and not every browser keeps the place then. It counts once they are at the bottom or ask for more. */
+function useHistoryWindow(events: CanonicalGroupEvent[], hidden: boolean, scroller?: RefObject<HTMLElement | null>) {
+  const [view, setView] = useState<HistoryView>({ joined: 0, revealed: false, start: 0 })
+  const held = useRef<RowPlace[]>([])
+  let { joined, start } = view
+
+  // Another first event is the rest of a long room arriving in front, or another log (the room was replaced),
+  // which starts at its tail.
   if (view.first !== events[0]) {
     const added = view.first ? events.indexOf(view.first) : -1
-    const keeps = added > 0 && (view.revealed || start > 0)
-    start = keeps ? start + added : pageStart(events, events.length, HISTORY_FIRST_ROWS)
-    setView({ first: events[0], revealed: keeps && view.revealed, start })
+    joined = added > 0 ? joined + added : 0
+    start = added > 0 ? start + added : pageStart(events, events.length, HISTORY_FIRST_ROWS)
+    setView({ first: events[0], joined, revealed: added > 0 && view.revealed, start })
   }
 
   useLayoutEffect(() => {
     const el = scroller?.current
+    const kept = held.current.find(([row]) => row.isConnected)
+    held.current = []
 
-    if (el && held.current) {el.scrollTop = held.current.top + el.scrollHeight - held.current.height}
-    held.current = null
-  }, [scroller, start])
+    if (el && kept) {el.scrollTop += kept[0].getBoundingClientRect().top - kept[1]}
+  }, [scroller, view])
 
   const { revealed } = view
+
+  useLayoutEffect(() => {
+    if (!joined || hidden) {return}
+    const el = scroller?.current
+
+    const settle = () => {
+      if (el && !atBottom(el)) {return}
+      held.current = rowPlaces(el)
+      setView(current => ({ ...current, joined: 0,
+        start: current.revealed ? current.start : Math.min(current.start, pageStart(events, events.length, HISTORY_FIRST_ROWS)) }))
+    }
+
+    settle()
+    el?.addEventListener('scroll', settle)
+
+    return () => el?.removeEventListener('scroll', settle)
+  }, [events, hidden, joined, scroller])
 
   useEffect(() => {
     if (revealed || pageStart(events, events.length, HISTORY_FIRST_ROWS + HISTORY_PAGE_ROWS) <= start) {return}
@@ -140,7 +184,7 @@ function useHistoryWindow(events: readonly CanonicalGroupEvent[], scroller?: Ref
     const timer = setTimeout(() => {
       const el = scroller?.current
 
-      if (el?.clientHeight && el.scrollHeight - el.scrollTop - el.clientHeight < 48) {
+      if (el?.clientHeight && atBottom(el)) {
         setView(current => ({ ...current, start: pageStart(events, events.length, HISTORY_FIRST_ROWS) }))
       }
     }, 500)
@@ -149,13 +193,14 @@ function useHistoryWindow(events: readonly CanonicalGroupEvent[], scroller?: Ref
   }, [events, revealed, scroller, start])
 
   const showEarlier = () => {
-    const el = scroller?.current
-    held.current = el ? { height: el.scrollHeight, top: el.scrollTop } : null
-    setView(current => ({ ...current, revealed: true, start: pageStart(events, current.start, HISTORY_PAGE_ROWS) }))
+    held.current = rowPlaces(scroller?.current)
+    setView(current => ({ ...current, joined: 0, revealed: true, start: pageStart(events, current.start, HISTORY_PAGE_ROWS) }))
   }
 
+  const drawn = useMemo(() => joined ? events.slice(joined) : events, [events, joined])
+
   // At the top of what has loaded while older events are still on their way.
-  return { showEarlier, start, waiting: start === 0 && !isWholeLog(events) }
+  return { drawn, showEarlier, start, waiting: start === 0 && !isWholeLog(events) }
 }
 
 /** The server stamps every `groups.send` from this Desktop as this principal, so it has no name of its own. */
@@ -294,9 +339,11 @@ function ImagePreview({ binding, eventId, attachment, disabled }: {
 }
 
 export function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause, scroller }: CanonicalGroupHistoryProps) {
+  // Every drawn event, mounted or not, feeds attribution, handoffs and tool records.
+  const { drawn, showEarlier, start, waiting } = useHistoryWindow(events, disabled, scroller)
   const labels = useCanonicalGroupLabels()
   const b = botsText()
-  const historical = events.flatMap(event => event.kind === 'room.members_changed' && Array.isArray(event.payload.previous_members)
+  const historical = drawn.flatMap(event => event.kind === 'room.members_changed' && Array.isArray(event.payload.previous_members)
     ? event.payload.previous_members as CanonicalRoomMember[] : [])
 
   const roster = new Map([...historical, ...members].map(member => [member.member_id, member]))
@@ -310,39 +357,39 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
     )
   }, [b.group.mentionBot, b.group.mentionEveryone, labels.you, members])
   const maxContinues = pause?.maxContinues
-  const pauses = useMemo(() => typeof maxContinues === 'number' ? pausedDiscussions(events, maxContinues) : undefined, [events, maxContinues])
-  const toolRecords = useMemo(() => ToolRecordRows ? toolRecordsByMessage(events) : undefined, [events])
+  const pauses = useMemo(() => typeof maxContinues === 'number' ? pausedDiscussions(drawn, maxContinues) : undefined, [drawn, maxContinues])
+  const toolRecords = useMemo(() => ToolRecordRows ? toolRecordsByMessage(drawn) : undefined, [drawn])
 
   // One members × events scan per log or roster change, not per render.
   const handoffsAfter = useMemo(() => {
     const byEvent = new Map<number, RoomHandoff[]>()
 
-    for (const handoff of roomHandoffs(events as RoomLogEvent[], members)) {
+    for (const handoff of roomHandoffs(drawn as RoomLogEvent[], members)) {
       const after = byEvent.get(handoff.afterSeq)
 
       if (after) {after.push(handoff)} else {byEvent.set(handoff.afterSeq, [handoff])}
     }
 
     return byEvent
-  }, [events, members])
+  }, [drawn, members])
 
   const nameOf = (id: string) => { const member = roster.get(id);
 
  return member?.display_name || member?.handle || id }
 
-  // Every loaded event still feeds attribution, handoffs and tool records above.
   const { t } = sdk.useI18n()
-  const { showEarlier, start, waiting } = useHistoryWindow(events, scroller)
 
   const pausedRow = (event: CanonicalGroupEvent) => pause && <CanonicalGroupPausedRow busy={pause.busy} event={event} onContinue={pause.onContinue} onStop={pause.onStop}
     paused={pauses?.get(event.seq) ?? { count: 0, actionable: false }} stopping={pause.stopping} />
 
   return <>
-    {(start > 0 || waiting) && <button className="mx-auto mb-2 rounded-full border border-border/65 bg-(--composer-fill) px-3 py-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50" disabled={waiting} onClick={showEarlier} type="button">
+    {(start > 0 || waiting) && <div className="contents" data-room-earlier="">
+    <button className="mx-auto mb-2 rounded-full border border-border/65 bg-(--composer-fill) px-3 py-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50" disabled={waiting} onClick={showEarlier} type="button">
       {t.assistant.thread.showEarlier}
-    </button>}
+    </button>
     {/* A discussion still waiting for Continue or Stop stays in reach when it is older than the rows shown. */}
     {events.slice(0, start).filter(event => pauses?.get(event.seq)?.actionable).map(event => <Fragment key={`waiting:${event.seq}`}>{pausedRow(event)}</Fragment>)}
+    </div>}
     {events.slice(start).map(event => <Fragment key={event.seq}>
     {event.kind === ASSIGNMENT_EVENT_KIND ? <CanonicalGroupAssignmentRow event={event} members={attributedMembers} />
       : event.kind === ROUTED_EVENT_KIND ? <CanonicalGroupRoutedRow event={event} members={attributedMembers} />

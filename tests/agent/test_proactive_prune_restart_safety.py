@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from agent.context_compressor import _estimate_msg_budget_tokens
-from agent.conversation_compression_archive import held_message
+from agent.compaction.conversation_compression_archive import held_message
 from persistence.conversation.messages import (
     ConversationRequest,
     NewMessage,

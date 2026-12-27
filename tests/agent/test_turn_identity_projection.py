@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.compression_facade import _CommitFenceRegistration, _run_under_progress_timeout
+from agent.compaction.compression_facade import _CommitFenceRegistration, _run_under_progress_timeout
 from agent.conversation_compression import CompressionCommitFence
 from agent.message_metadata import begin_turn_token, turn_token_scope
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate
@@ -45,7 +45,7 @@ def test_uidless_projection_shrinks_collectively_large_tool_round(count, width):
 
 
 def test_running_turn_excerpts_respect_engine_budget_and_loaded_skills():
-    from agent.context_compressor_prune import excerpt_running_turn
+    from agent.compaction.context_compressor_prune import excerpt_running_turn
 
     calls = [{"id": "s", "function": {"name": "skill_view", "arguments": '{"name":"foo"}'}},
              {"id": "r", "function": {"name": "read_file", "arguments": "{}"}}]

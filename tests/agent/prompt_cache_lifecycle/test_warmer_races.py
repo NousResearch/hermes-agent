@@ -357,7 +357,7 @@ def test_a_keep_alive_awaiting_its_reply_keeps_the_entry_warm_for_the_tier_and_t
 
     from agent.context_compressor import ContextCompressor
     from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
-    from agent.turn_proactive_prune import run_proactive_prune
+    from agent.compaction.turn_proactive_prune import run_proactive_prune
     from persistence.conversation.messages import ConversationRequest
     from tests.agent.test_proactive_prune_cold_cache import _history
     from tests.fixtures.storage_read import conversation

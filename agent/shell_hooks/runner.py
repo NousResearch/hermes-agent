@@ -7,7 +7,7 @@ import logging
 from dataclasses import replace
 from typing import Any, Callable, Optional
 
-from agent.compression_marker import elide
+from agent.compaction.compression_marker import elide
 from agent.shell_hooks.rewake import WAKE_EXIT_CODE, start, wake_output
 from agent.shell_hooks.spawn import spawn_hook
 from agent.shell_hooks.spec import _BLOCKING_EVENTS, _TOOL_EVENTS, MAX_TIMEOUT_SECONDS, ShellHookSpec

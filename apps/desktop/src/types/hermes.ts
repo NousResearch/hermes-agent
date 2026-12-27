@@ -885,6 +885,8 @@ export interface SessionMessage {
    */
   row_id?: number
   id?: number
+  /** On a resume snapshot's first row: older compacted rows were left out (its byte budget). */
+  archived_truncated?: boolean
   /** Row visibility (0/1; `include_compacted` also serves archived rows) and its rotated-lineage segment. */
   active?: boolean | number
   compacted?: boolean | number

@@ -244,7 +244,7 @@ def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, in_place, fau
                 failed.append(fault)
                 raise RuntimeError("bookkeeping failed")
             if fault == "annotation":
-                from agent import conversation_compression_archive
+                from agent.compaction import conversation_compression_archive
                 from persistence.conversation import messages as message_store
                 target = (conversation_compression_archive if in_place else message_store, "stamp_live")
             else:

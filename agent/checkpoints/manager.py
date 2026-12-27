@@ -48,7 +48,7 @@ reclaim object storage.  A size-cap pass drops the oldest checkpoints per
 project until total store size is under ``max_total_size_mb``.
 """
 
-import fnmatch
+import contextlib
 import hashlib
 import json
 import logging
@@ -59,6 +59,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path, PurePosixPath
+from agent.checkpoints.candidates import count_candidates
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
@@ -849,6 +850,17 @@ def _touch_project(store: Path, working_dir: str) -> None:
         logger.debug("Could not update project metadata %s: %s", meta_path, exc)
 
 
+def _touch_or_forget_project(store: Path, working_dir: str) -> None:
+    """Bookkeeping for a refused directory: with snapshots it is still in use, so retention must
+    keep them; without any, the registration came from a build that wrote it before the size check."""
+    dir_hash = _project_hash(working_dir)
+    ok, has_snapshot, _ = _run_git(["for-each-ref", _ref_name(dir_hash)], store, working_dir)
+    if ok and not has_snapshot:
+        _unlink_quiet(_project_meta_path(store, dir_hash))
+    else:
+        _touch_project(store, working_dir)
+
+
 def _list_projects(store: Path) -> list[dict]:
     """Return all registered projects under the store."""
     projects_dir = store / _PROJECTS_DIRNAME
@@ -906,48 +918,13 @@ def _pre_v2_shadow_repos(base: Path) -> list[dict]:
     return out
 
 
-def _dir_file_count(path: str) -> int:
-    """Count checkpoint candidates, pruning the default excludes."""
-    count = 0
+def _dir_file_count(path: str, *, fresh: bool = False) -> int:
+    """Count checkpoint candidates, pruning the default excludes; stops at the first one past the limit."""
     try:
-        root = _normalize_path(path)
-        if not root.is_dir():
-            return 0
-
-        directory_patterns = tuple(
-            pattern[:-1] for pattern in DEFAULT_EXCLUDES if pattern.endswith("/")
-        )
-        file_patterns = tuple(
-            pattern for pattern in DEFAULT_EXCLUDES if not pattern.endswith("/")
-        )
-
-        for current_dir, directory_names, file_names in os.walk(
-            root, followlinks=False
-        ):
-            retained_directories = []
-            for name in directory_names:
-                candidate = Path(current_dir) / name
-                if candidate.is_symlink():
-                    if not any(fnmatch.fnmatchcase(name, p) for p in file_patterns):
-                        count += 1
-                elif not any(
-                    # git applies slash-less patterns (``*.log``) to directories too
-                    fnmatch.fnmatchcase(name, p) for p in directory_patterns + file_patterns
-                ):
-                    retained_directories.append(name)
-                if count > _MAX_FILES:
-                    return count
-            directory_names[:] = retained_directories
-
-            for name in file_names:
-                if any(fnmatch.fnmatchcase(name, p) for p in file_patterns):
-                    continue
-                count += 1
-                if count > _MAX_FILES:
-                    return count
+        root = str(_normalize_path(path))
     except OSError:
-        pass
-    return count
+        return 0
+    return count_candidates(root, tuple(DEFAULT_EXCLUDES), _MAX_FILES, fresh=fresh)
 
 
 def _too_broad(abs_dir: str) -> bool:
@@ -958,16 +935,15 @@ def _too_broad(abs_dir: str) -> bool:
 
 def _dir_size_bytes(path: Path) -> int:
     """Best-effort recursive size in bytes.  Returns 0 on error."""
-    total = 0
-    try:
-        for p in path.rglob("*"):
-            try:
-                if p.is_file():
-                    total += p.stat().st_size
-            except OSError:
-                continue
-    except OSError:
-        pass
+    total, pending = 0, [str(path)]
+    while pending:
+        with contextlib.suppress(OSError), os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                with contextlib.suppress(OSError):
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    elif entry.is_file():
+                        total += entry.stat().st_size
     return total
 
 
@@ -1156,8 +1132,11 @@ class CheckpointManager:
         try:
             from agent.checkpoints.pruning import store_lock
 
+            # Counted before the lock, which never waits: a slow walk under it cost every
+            # other session its snapshot.
+            oversized = _dir_file_count(abs_dir) > _MAX_FILES
             with store_lock(_resolve_checkpoint_base()):
-                return self._take(abs_dir, reason)
+                return self._take(abs_dir, reason, oversized=oversized)
         except Exception as e:
             logger.debug("Checkpoint failed (non-fatal): %s", e)
             return False
@@ -1496,8 +1475,10 @@ class CheckpointManager:
                         "skipped_oversize": [],
                     }
 
-        # Take a pre-rollback snapshot so you can undo the undo.
-        self._take(abs_dir, f"pre-rollback snapshot (restoring to {commit_hash[:8]})", prune=False)
+        # Take a pre-rollback snapshot so you can undo the undo.  Counted afresh: on a filesystem
+        # whose directory timestamps do not move, a remembered refusal would lose the user's edits.
+        self._take(abs_dir, f"pre-rollback snapshot (restoring to {commit_hash[:8]})",
+                   oversized=_dir_file_count(abs_dir, fresh=True) > _MAX_FILES, prune=False)
 
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)
@@ -1643,7 +1624,7 @@ class CheckpointManager:
     # Internal
     # ------------------------------------------------------------------
 
-    def _take(self, working_dir: str, reason: str, *, prune: bool = True) -> bool:
+    def _take(self, working_dir: str, reason: str, *, oversized: bool, prune: bool = True) -> bool:
         """Take a snapshot.  Returns True on success."""
         store = _store_path()
 
@@ -1652,16 +1633,18 @@ class CheckpointManager:
             logger.debug("Checkpoint store init failed: %s", err)
             return False
 
-        _touch_project(store, working_dir)
-
-        # Quick size guard — don't try to snapshot enormous directories
-        if _dir_file_count(working_dir) > _MAX_FILES:
-            logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
-            return False
-
         dir_hash = _project_hash(working_dir)
         index_file = _index_path(store, dir_hash)
         ref = _ref_name(dir_hash)
+
+        # Quick size guard — don't try to snapshot enormous directories, nor register them as
+        # projects: a registered root claims every write below it, so none would get a snapshot.
+        if oversized:
+            logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
+            _touch_or_forget_project(store, working_dir)
+            return False
+        _touch_project(store, working_dir)
+
         # One read of the ref under store_lock: nothing else can move it before update-ref.
         ok_ref, ref_commit, ref_tree = _ref_tip_and_tree(store, working_dir, ref)
         if not ok_ref:

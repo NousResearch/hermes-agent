@@ -147,7 +147,7 @@ def test_skill_safety_rule_survives_prune_only_and_salvage_rewrites():
         COMPRESSED_SUMMARY_METADATA_KEY, SKILL_PRUNED_MARKER_PREFIX, ContextCompressor, _SUMMARY_END_MARKER,
         _skill_pruned_marker, salvage_grown_transcript,
     )
-    from agent.context_compressor_tail import SKILL_SAFETY_RULE
+    from agent.compaction.context_compressor_tail import SKILL_SAFETY_RULE
 
     def texts(messages):
         return "\n".join(str(m.get("content") or "") for m in messages)

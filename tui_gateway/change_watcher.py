@@ -439,6 +439,8 @@ _sessions_db_sig_cache: dict[str, tuple[object, tuple | None, bool]] = {}
 
 
 _MTIME_FALLBACK = "mtime-fallback"
+# All profiles share one watcher thread. Opening the reader can hit a lock before the first query.
+_WATCH_READ_TIMEOUT_S = 0.05
 
 
 def _db_identity(db_path: Path):
@@ -481,13 +483,13 @@ def _db_content_sig(db_path: Path, cache: dict, read, *, fallback=lambda mtime: 
 def _session_rows_sig(db_path: Path, mtime):
     from persistence_assembly import open_persistence_reader
 
-    with open_persistence_reader(db_path) as persistence:
-        revision = persistence.maintenance.session_projection_revision(busy_timeout_s=0.05)
+    with open_persistence_reader(db_path, patience_s=_WATCH_READ_TIMEOUT_S, record_init_error=False) as persistence:
+        revision = persistence.maintenance.session_projection_revision(busy_timeout_s=_WATCH_READ_TIMEOUT_S)
         if revision is not None:
             # A revision counts commits, not content: a restored or swapped-in store can tie it, so the
             # file's identity is part of what it means.
             return ("revision", _db_identity(db_path), revision), False
-        projection = persistence.maintenance.session_projection_digest(busy_timeout_s=0.05)
+        projection = persistence.maintenance.session_projection_digest(busy_timeout_s=_WATCH_READ_TIMEOUT_S)
     if projection is None:
         # A state.db without a readable sessions table (foreign schema, legacy or transient file): keep
         # the old mtime contract so any move still wakes the sidebar instead of silently never broadcasting.
@@ -793,7 +795,7 @@ def _room_rows_sig(target, placement, _path, _mtime) -> tuple[dict, bool]:
         return room_change_rows(target, placement=placement), False
     from persistence_assembly import open_persistence_reader
 
-    with open_persistence_reader(target) as persistence:
+    with open_persistence_reader(target, patience_s=_WATCH_READ_TIMEOUT_S, record_init_error=False) as persistence:
         return room_change_rows(persistence, placement=placement), False
 
 

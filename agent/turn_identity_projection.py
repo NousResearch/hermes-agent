@@ -63,7 +63,7 @@ def compress_keeping_turn(agent: Any, compress_fn: Callable[..., Any], messages:
         return Selected([], False)
     tail = copy.deepcopy(source[start:])
     if len(tail) > 1:
-        from agent.context_compressor_prune import excerpt_running_turn
+        from agent.compaction.context_compressor_prune import excerpt_running_turn
 
         excerpt_running_turn(tail, agent.context_compressor)
     return Selected([*prefix, *tail], False)

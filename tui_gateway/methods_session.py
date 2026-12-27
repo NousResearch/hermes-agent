@@ -1932,7 +1932,7 @@ def _save_via_compute_host(rid, params: dict) -> dict:
 def _compress_live(rid, sid: str, session: dict, focus_topic: str) -> dict:
     """In-process ``session.compress``: status pinned "compressing", then the before/after summary + messages."""
     from agent.conversation_compression import finalize_context_engine_compression_notification
-    from agent.manual_compression_feedback import summarize_manual_compression
+    from agent.compaction.manual_compression_feedback import summarize_manual_compression
     from agent.model_metadata import estimate_request_tokens_rough
     with session["history_lock"]:
         before_messages = list(session.get("history", []))
@@ -1997,7 +1997,7 @@ def _(rid, params: dict) -> dict:
         return _session_not_owned_err(rid, e)
     except CompressionLockHeld as e:
         _status_update(sid, "ready")
-        from agent.manual_compression_feedback import describe_compression_lock_skip
+        from agent.compaction.manual_compression_feedback import describe_compression_lock_skip
         return _ok(rid, {"compressed": False, "lock_held": True, "message": describe_compression_lock_skip(e.holder)})
     except Exception as e:
         from agent.conversation_compression import finalize_context_engine_compression_notification

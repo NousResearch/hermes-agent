@@ -3587,6 +3587,7 @@ export const zhOverrides = {
   },
 
   composer: {
+    imageAttachmentLimit: limit => `一条消息最多可包含 ${limit} 张图片。请移除多余的图片后重新发送。`,
     ...portalComposerCopy.zh,
     message: '消息',
     switchingProfile: profile => `正在切换到 ${profile}…`,
@@ -4686,6 +4687,7 @@ export const zhOverrides = {
     largeBody: (label, size) => `${label} 大小为 ${size}。加载大文件可能需要片刻。`,
     previewAnyway: '仍然预览',
     truncated: '预览已按大小上限截断。',
+    notUtf8: '此文件不是 UTF-8 编码，部分字符无法显示，因此在此处为只读。',
     noInlineTitle: '没有内联预览',
     noInlineBody: mimeType => `${mimeType || '此文件类型'} 仍可作为上下文附件。`,
     edit: '编辑',

@@ -313,7 +313,7 @@ def _idle_replay(authority, policy, config, model, row, launch_url) -> NativeRep
 def _policy_replay(authority, policy, route, config=None) -> NativeReplayRoute | None:
     """As on a local turn, refresh compression even when the session froze the model."""
     from agent.context_breakdown import breakdown_replay_route
-    from agent.native_compaction import apply_live_compaction_settings
+    from agent.compaction.native_compaction import apply_live_compaction_settings
     from gateway.session_policy import profile_config
     if policy is not None and policy.source in ('cli', 'tui', 'gui') and not policy.ignore_user_config:
         config = policy.read_profile(authority) if policy.follows_profile else profile_config(authority)

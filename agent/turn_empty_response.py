@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 from agent import empty_response_guard as _empty_guard
 from agent.message_metadata import append_message
 from agent.message_sanitization import _sanitize_surrogates
-from agent.turn_context_compaction import _refund_api_call
+from agent.compaction.turn_context_compaction import _refund_api_call
 from agent.turn_interrupt_exit import interruptible_backoff_sleep
 from agent.usage_anchor import release_discarded_reply
 from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS

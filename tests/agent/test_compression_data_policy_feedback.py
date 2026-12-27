@@ -5,7 +5,7 @@ import httpx
 import openai
 
 from agent.context_compressor import ContextCompressor
-from agent.manual_compression_feedback import compression_aborted_warning, summarize_manual_compression
+from agent.compaction.manual_compression_feedback import compression_aborted_warning, summarize_manual_compression
 from run_agent import AIAgent
 
 # Long enough that the error code sits past the 220-character cap on the stored error text.

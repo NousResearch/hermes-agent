@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-from agent.compression_marker import elide_middle
+from agent.compaction.compression_marker import elide_middle
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from tools.results import DEFAULT_RESULT_SIZE_CHARS, head_tail_split

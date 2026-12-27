@@ -102,7 +102,7 @@ def test_successful_marker_ending_output_survives_persisted_replay(tmp_path):
     from types import SimpleNamespace
 
     from agent.codex_runtime import _persist_projected_messages
-    from agent.replay_cleanup import canonicalize_replay_history
+    from agent.compaction.replay_cleanup import canonicalize_replay_history
     from agent.session_persistence import SessionPersistenceMixin
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_session
@@ -133,7 +133,7 @@ def test_successful_marker_ending_output_survives_persisted_replay(tmp_path):
 @pytest.mark.parametrize("exit_fields", [{"exitCode": 130}, {}])
 def test_interrupted_or_unknown_exit_stays_conservative(exit_fields):
     """A real interrupt (non-zero exit) or a missing exit status is still recovered as UNKNOWN."""
-    from agent.replay_cleanup import canonicalize_replay_history
+    from agent.compaction.replay_cleanup import canonicalize_replay_history
 
     item = {"type": "commandExecution", "id": "interrupted", "command": "sleep 100", "cwd": "/tmp",
             "status": "failed", "aggregatedOutput": "[Command interrupted]\n", **exit_fields}

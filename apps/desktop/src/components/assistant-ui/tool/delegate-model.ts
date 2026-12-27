@@ -69,7 +69,7 @@ function resultRows(result: unknown): Record<string, unknown>[] {
 // 'completed' hid timed-out children behind a green check (#73728, #85492).
 function settledRowStatus(status: string): DelegateRowStatus {
   if (status === 'cancelled' || status === 'interrupted') {
-    // A stopped or never-started child (a fail-fast group, a spend ceiling) is
+    // A stopped or never-started child (cancelled first) is
     // not a failure of its own: the same reading the subagent store gives it.
     return 'interrupted'
   }
@@ -314,7 +314,7 @@ export function applyDelegationOutcomes(
 export const isDelegateRowLive = (status: DelegateRowStatus): boolean => status === 'running'
 
 export interface DelegateProgress {
-  /** Stopped, or never started (a spend ceiling, a fail-fast group). */
+  /** Stopped, or never started. */
   cancelled: number
   done: number
   running: number
@@ -327,8 +327,8 @@ export interface DelegateProgress {
  * call is exactly one row, whichever completion unit (`group`) reports it, so
  * the counts cover the whole call and a replayed completion (a reconnect
  * re-delivering `subagent.complete`) re-settles a row instead of adding one.
- * `waiting` is a child with nothing live behind it yet: queued behind the
- * call's running window, or parked in a reloaded transcript.
+ * `waiting` is a child with nothing live behind it yet: not started, or parked
+ * in a reloaded transcript.
  */
 export function delegateProgress(rows: readonly DelegateRow[]): DelegateProgress {
   const progress: DelegateProgress = { cancelled: 0, done: 0, running: 0, total: rows.length, waiting: 0 }

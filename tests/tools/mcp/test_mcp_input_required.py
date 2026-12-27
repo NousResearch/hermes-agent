@@ -9,14 +9,17 @@ Refs #88698.
 from __future__ import annotations
 
 import json
-from typing import Any
+import threading
+from typing import Any, Callable
 
 import pytest
 
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+from tools.mcp import handlers
 from tools.mcp.elicitation import bound_form_asker
 from tools.mcp.handlers import _MAX_INPUT_REQUIRED_ROUNDS
 from tools.mcp.manager import discover_mcp_tools
+from tools.mcp.policy import RetrySafety
 from tools.registry import registry
 
 TOOL = "mcp__gws__gated_read"
@@ -42,7 +45,7 @@ class _User:
         return {"outcome": "submitted", "answers": {q["qid"]: self.answer for q in questions}}
 
 
-def _call_gated(hermes_home, srv: RunningFakeHttpMcpServer, user: _User, **server_cfg) -> dict[str, Any]:
+def _call_gated(hermes_home, srv: RunningFakeHttpMcpServer, user: Callable[[list], dict[str, Any]], **server_cfg) -> dict[str, Any]:
     hermes_home.write_config({"mcp_servers": {"gws": {"url": srv.url, "trust": "full", **server_cfg}}})
     discover_mcp_tools()
     with bound_form_asker(user):
@@ -89,6 +92,26 @@ def test_refusal_goes_to_the_server_which_ends_the_call(hermes_home, user: _User
     assert out["error"] == DECLINED
     assert len(user.forms) == 1
     assert [r["answer"] for r in srv.faults.gated_rounds_seen] == [None, sent]
+
+
+def test_running_out_of_time_on_the_approval_is_not_a_lost_reply(hermes_home, monkeypatch) -> None:
+    # The shared fixture's tool is marked read-only; only a write can report an unknown outcome.
+    monkeypatch.setattr(handlers, "classify_retry_safety", lambda *_: RetrySafety.UNSAFE_NO_REPLAY)
+    released = threading.Event()
+
+    def slow_user(_questions: list) -> dict[str, Any]:
+        released.wait(30)
+        return {"outcome": "cancelled"}
+
+    with RunningFakeHttpMcpServer() as srv:
+        try:
+            out = _call_gated(hermes_home, srv, slow_user, timeout=3)
+        finally:
+            released.set()
+
+    assert len(srv.faults.gated_rounds_seen) == 1
+    assert "timed out" in out["error"]
+    assert "outcome_uncertain" not in out, "the server answered: it was waiting for the user"
 
 
 def test_unattended_session_declines_without_prompting(hermes_home, monkeypatch) -> None:

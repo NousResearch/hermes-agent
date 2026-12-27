@@ -85,7 +85,9 @@ class TurnFacadeMixin:
         from agent.subagent_lifecycle import bind_subagent_parent
         from agent.interrupt_scope import track_in_interrupt_scope
         from agent.turn_facade_lease import admit_durable_turn_lease, carry_unadmitted_user_message
-        from hermes_cli.observability.relay_shared_metrics import finish_task_run, start_task_run
+        from hermes_cli.observability.relay_shared_metrics import (
+            finish_task_run, relay_turn_outcome, start_task_run,
+        )
         from tools.connectors.data_use import bind_session_data_use
 
         effective_task_id = task_id or str(uuid.uuid4())
@@ -204,24 +206,16 @@ class TurnFacadeMixin:
                     # the interrupt clear itself waits for the thread join in the outer finally.
                     if lease is not None:
                         lease.stop_refresher()
-            terminal = result if isinstance(result, dict) else {}
-            relay_outcome = (
-                "cancelled" if terminal.get("interrupted") is True
-                else "failed" if terminal.get("failed") is True
-                else "success"
-            )
+            relay_outcome = relay_turn_outcome(result)
             relay_runtime.SESSION_COORDINATOR.finish_logical_calls(relay_turn, outcome=relay_outcome)
             if task_started:
                 task_finished = True
                 finish_task_run(**task_context, result=result)
             return result
         except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, InterruptedError)) or (
-                type(exc).__name__ == "CancelledError"
-            ):
-                relay_outcome = "cancelled"
-            elif isinstance(exc, TimeoutError):
-                relay_outcome = "timed_out"
+            # Only a cancel or timeout overrides: a later failure keeps the outcome already classified.
+            if (raised_outcome := relay_turn_outcome(error=exc)) != "failed":
+                relay_outcome = raised_outcome
             if relay_turn is not None:
                 relay_runtime.SESSION_COORDINATOR.finish_logical_calls(
                     relay_turn, outcome=relay_outcome

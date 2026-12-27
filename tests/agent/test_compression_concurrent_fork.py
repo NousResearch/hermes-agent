@@ -799,7 +799,7 @@ def test_total_deadline_cancellation_retains_lock_until_worker_cleanup() -> None
 
     now = time.monotonic()
     with patch(
-        "agent.conversation_compression.time.monotonic",
+        "agent.compaction.conversation_compression_fence.time.monotonic",
         return_value=now + 2.0,
     ):
         assert fence.is_cancelled
@@ -1056,7 +1056,7 @@ def test_signature_introspection_exception_releases_lock_and_refresher(
             return super().start()
 
     monkeypatch.setattr(
-        "agent.conversation_compression._CompressionLockLeaseRefresher",
+        "agent.compaction.conversation_compression_lease._CompressionLockLeaseRefresher",
         RecordingLeaseRefresher,
     )
 

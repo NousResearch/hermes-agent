@@ -20,7 +20,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Sequence
 
-from agent.replay_cleanup import strip_interrupted_tool_tails
+from agent.compaction.replay_cleanup import strip_interrupted_tool_tails
 from gateway.session_transcript import TranscriptReadError
 from session_rules.turns import (
     ABSORBED_MESSAGE_UIDS, TOOL_CALL_UIDS, coalesce_tool_call_id, message_uid_or_none, ordered_tool_call_uids,

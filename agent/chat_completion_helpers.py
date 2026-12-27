@@ -1415,7 +1415,7 @@ def _build_bedrock_kwargs(agent, api_messages, tools_for_api, reasoning_config):
 
 
 def _build_codex_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id):
-    from agent.native_compaction import native_compaction_context_management
+    from agent.compaction.native_compaction import native_compaction_context_management
     is_codex_backend, is_xai_responses, endpoint = classify_responses_route(agent)
     context_management = native_compaction_context_management(agent, is_codex_backend=is_codex_backend,
         is_xai_responses=is_xai_responses, endpoint=endpoint)
@@ -1719,7 +1719,7 @@ def build_assistant_message(agent, assistant_message, finish_reason: str) -> dic
                     if task_id := getattr(agent, "_current_task_id", None):
                         from agent.conversation_compression import _reset_read_dedup_caches
 
-                        _reset_read_dedup_caches(task_id, session_id=getattr(agent, "session_id", None) or "")
+                        _reset_read_dedup_caches(task_id, session_id=getattr(agent, "session_id", None) or "", agent=agent)
 
     from agent.reasoning_carriers import carrier_record
     if record := carrier_record(assistant_message):
@@ -1945,7 +1945,7 @@ def _update_fallback_context_compressor(agent) -> None:
     # update_model()), but a session that never probed keeps its lazy compaction-time probe rather than
     # resolving an auxiliary client while the primary route is failing (#114707).
     if getattr(agent, "_compression_feasibility_checked", False) is True:
-        from agent.conversation_compression_feasibility import revalidate_compression_feasibility
+        from agent.compaction.conversation_compression_feasibility import revalidate_compression_feasibility
         revalidate_compression_feasibility(agent)
 
 
@@ -2040,7 +2040,7 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
             # The stale-call streak measured the OLD provider; carrying it over would
             # short-circuit the fresh fallback before its first stream attempt.
             _reset_stale_streak(agent)
-            from agent.native_compaction import resolve_native_compaction_capabilities
+            from agent.compaction.native_compaction import resolve_native_compaction_capabilities
             agent.runtime_capabilities = resolve_native_compaction_capabilities(
                 model=agent.model, base_url=agent.base_url, provider=fb_provider, is_codex_backend=fb_provider == "openai-codex")
             return True
@@ -2092,7 +2092,7 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     for idx, pfm in enumerate(agent.prefill_messages or ()):
         api_messages.insert((1 if effective_system else 0) + idx, pfm.copy())
 
-    from agent.conversation_compression_image_shrink import apply_cached_image_shrinks
+    from agent.compaction.conversation_compression_image_shrink import apply_cached_image_shrinks
     from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
     apply_cached_image_shrinks(agent, api_messages)  # same 413-shrunk image prefix as the main loop
     apply_rejected_thinking_suppression(agent, api_messages)  # the main loop's durable suppression

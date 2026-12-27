@@ -9,15 +9,16 @@ preconditions that reach the compression call.
 
 from __future__ import annotations
 
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from agent.turn_context_compaction import (
+from agent.compaction.turn_context_compaction import (
     CompactionOutcome, _engine_preflight_maintenance, _idle_compaction, _run_preflight_passes,
 )
-from agent.turn_preflight import (
+from agent.compaction.turn_preflight import (
     PreflightGateVerdict, compress_after_tool_results, run_preflight_compression,
 )
 
@@ -91,6 +92,7 @@ def _drive_pre_api(agent: SimpleNamespace) -> None:
         provider_overflow_preflight=False, defer_preflight=lambda _tokens: False,
         moa_prepared_request=None, system_message="sys", user_message="current ask",
         max_compression_attempts=3, effective_task_id="task",
+        turn_compaction_guard=TurnCompactionGuard(),
     )
 
 
@@ -101,6 +103,7 @@ def _drive_post_tool(agent: SimpleNamespace) -> None:
         active_system_prompt="sys", conversation_history=None, compression_attempts=0,
         max_compression_attempts=3, effective_task_id="task", final_response=None,
         turn_exit_reason=None, current_turn_user_idx=len(messages) - 1,
+        turn_compaction_guard=TurnCompactionGuard(),
     )
 
 
@@ -126,7 +129,7 @@ def test_automatic_caller_passes_its_trigger_label(drive, expected_label):
 def test_preflight_reads_the_cooldown_after_a_moved_route_clears_it(monkeypatch):
     """Preflight checks the compression route before it reads the failure cooldown: a route move clears
     the previous summariser's cooldown, so the same pass compresses with the replacement."""
-    import agent.turn_preflight as tp
+    import agent.compaction.turn_preflight as tp
     labels: list = []
     agent = _agent(labels)
     cooldown = {"active": True}

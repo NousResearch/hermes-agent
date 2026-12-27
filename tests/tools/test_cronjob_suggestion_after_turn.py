@@ -224,11 +224,11 @@ async def test_a_message_the_desktop_composer_queues_reaches_the_owner_and_dismi
         gate._gateway_queues.pop("route", None)
 
 
-def _card(prompt_id, *, optional=True):
+def _card(prompt_id, *, optional=True, once_only=False):
     """A schedule card's data: a suggestion, or a job that acts outward (required, asked once only)."""
     return {"command": "<cronjob_manage>", "description": "Pack", "kind": "schedule", "request_id": prompt_id,
             "pattern_key": "cron_create" if optional else "cron_create_outward",
-            "allow_session": optional, "allow_permanent": optional}
+            "allow_session": optional and not once_only, "allow_permanent": optional and not once_only}
 
 
 @pytest.mark.asyncio
@@ -362,20 +362,21 @@ async def test_a_second_message_before_the_dismissed_cards_turn_returns_is_hande
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("once_only", [False, True])  # True: an offered job that can act beyond the chat
 @pytest.mark.parametrize("queued_by, dismissed", [("person", True), ("automation", False)])
 async def test_a_follow_up_queued_before_the_card_opens_dismisses_the_suggestion(
-        tmp_path, monkeypatch, queued_by, dismissed):
+        tmp_path, monkeypatch, queued_by, dismissed, once_only):
     """The message was committed while the reply was still being written, so its own dismissal found no card.
     The card that opens after it must not hold it; a required card, and a queue holding only Hermes' own
     notices, are left alone, and the queued row is untouched."""
     import asyncio
     from approval import gate
     from approval.gateway_wait import _ApprovalEntry
-    from approval.schedule_card import DISMISSED_BY_INPUT
+    from approval.schedule_card import INPUT_CAME_FIRST
     from tests.gateway.test_session_authority_cancel_settlement import _authority, _submit
     db, authority = _authority(tmp_path, monkeypatch)
     monkeypatch.setattr(authority, "_schedule", lambda ref: None)
-    suggestion, outward = _ApprovalEntry(_card("jobs")), _ApprovalEntry(_card("outward", optional=False))
+    suggestion, outward = _ApprovalEntry(_card("jobs", once_only=once_only)), _ApprovalEntry(_card("outward", optional=False))
     try:
         with db:
             if queued_by == "person":
@@ -389,7 +390,7 @@ async def test_a_follow_up_queued_before_the_card_opens_dismisses_the_suggestion
             for entry in (outward, suggestion):  # the agent thread, inside the gate's notify
                 await asyncio.to_thread(authority.register_approval, "s", 1, "route", entry.data)
             assert suggestion.event.is_set() is dismissed and suggestion.result is None
-            assert suggestion.cancelled == (DISMISSED_BY_INPUT if dismissed else None)
+            assert suggestion.cancelled == (INPUT_CAME_FIRST if dismissed else None)
             assert not outward.event.is_set() and outward.data in gate.list_gateway_approvals("route")
             assert [row.status for row in authority.persistence.admissions.list(session_id="s")] == ["queued"]
     finally:

@@ -178,7 +178,8 @@ class MessageStartPayload(Payload):
     user_attachment_refs: list[str] | None = None
     #: Originating client's submission id so the submitter skips duplicating its optimistic bubble.
     user_submission_id: str | None = None
-    #: True when the human prompt exceeded the inline start-frame cap and should hydrate on settle.
+    #: True when the stored prompt says more than ``user_text`` (a quote header, a queue batch) or it is
+    #: absent (over the inline cap): the client re-reads the stored row at settle.
     user_prompt_deferred: bool | None = None
     #: True when the deferred prompt is a compiled queue batch: its single stored row joins several
     #: sends, so a client showing only some of them must hydrate at settle.

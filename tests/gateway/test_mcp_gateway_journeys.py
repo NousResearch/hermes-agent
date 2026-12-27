@@ -247,6 +247,9 @@ async def test_gateway_polled_mcp_events_reach_the_webhook_route_once_and_keep_t
             method, params = srv.faults.events_seen[-1]
             assert (method, params["name"], params["arguments"], params["cursor"]) == (
                 "events/poll", "issue.opened", {"repo": "hermes"}, None)
+            method, headers = srv.faults.events_headers_seen[-1]
+            assert (method, headers.get("mcp-name"), headers.get("mcp-param-repo")) == (
+                "events/poll", "issue.opened", "hermes")
 
             srv.faults.events_poll_pages = {
                 "p-0": {"events": [_occurrence("e-1")], "cursor": "p-1", "hasMore": True},

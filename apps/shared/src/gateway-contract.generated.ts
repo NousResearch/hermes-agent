@@ -930,6 +930,7 @@ export interface ModelOptionsResult {
   providers: ModelOptionProvider[]
   model?: string
   provider?: string
+  serving_fallback?: PickerFallbackRoute | null
 }
 /** One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path, ``usage_pending`` a single login whose usage is still being read in the background). */
 export interface ModelOptionProvider {
@@ -1033,6 +1034,10 @@ export interface ProviderUsageLastKnown {
 export interface ProviderUsageShare {
   model_id: string
   percent: number
+}
+export interface PickerFallbackRoute {
+  model: string
+  provider: string
 }
 export interface ImageGenerateParams {
   prompt?: string | null
@@ -3532,7 +3537,7 @@ export interface WakeStartParams {
   profile?: string | null
   persist_if?: string | null
 }
-/** ``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned / unheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another surface turned wake_word.enabled off while this gesture armed); ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects. */
+/** ``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned / unheard: no phrase can be heard, each listed in ``unheard`` / misconfigured: ``hint`` names the wake_word setting that cannot work / disabled_elsewhere: another surface turned wake_word.enabled off while this gesture armed); ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects. */
 export interface WakeStartResult {
   started: boolean
   reason?: string | null
@@ -4138,7 +4143,7 @@ export interface SessionCompressResult {
   host_ack?: Record<string, unknown> | null
   [key: string]: unknown
 }
-/** ``agent.manual_compression_feedback.summarize_manual_compression``. */
+/** ``agent.compaction.manual_compression_feedback.summarize_manual_compression``. */
 export interface CompressionSummary {
   noop?: boolean
   aborted?: boolean
@@ -5083,6 +5088,7 @@ export interface AgentPluginRow {
   catalog_name?: string | null
   catalog_tier?: string | null
   catalog_default?: boolean | null
+  installed_source?: string | null
   installed_sha?: string | null
   catalog_sha?: string | null
   catalog_version?: string | null
@@ -5857,6 +5863,7 @@ export interface CanonicalPendingPrompt {
   command?: string | null
   description?: string | null
   approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | null
+  optional?: boolean | null
   edit?: Record<string, unknown> | null
   jobs?: ApprovalJob[] | null
   question?: string | null
@@ -7412,7 +7419,7 @@ export interface RpcMethods {
   'message.react': { params: MessageReactParams; result: MessageReactResult }
   /** Remove every credential (env keys and OAuth state) for a provider. */
   'model.disconnect': { params: ModelDisconnectParams; result: ModelDisconnectResult }
-  /** Provider/model inventory for the picker, layered over the session's live provider when given. */
+  /** Provider/model inventory with the session's selection and, during provider fallback, the serving route. */
   'model.options': { params: ModelOptionsParams; result: ModelOptionsResult }
   /** Save an API key for a provider and return its refreshed inventory row. */
   'model.save_key': { params: ModelSaveKeyParams; result: ModelSaveKeyResult }

@@ -25,6 +25,7 @@ import re
 import secrets
 import time
 import urllib.request
+import weakref
 from datetime import datetime
 from typing import Any, Optional
 
@@ -49,6 +50,8 @@ _POLL_FLOOR_S, _POLL_DEFAULT_S = 1.0, 30.0
 _MAX_POLL_PAGES = 20
 _LISTENER_TIMEOUT_S = 10.0
 _refresh_wakers: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+# Per session, per event name: the argument paths its inputSchema marks with x-mcp-header (from events/list).
+_header_maps: "weakref.WeakKeyDictionary[Any, dict[str, dict[tuple[str, ...], str]]]" = weakref.WeakKeyDictionary()
 
 
 def events_enabled(config: dict) -> bool:
@@ -106,9 +109,10 @@ async def _poll_route(session, route_name: str, route: dict) -> float:
     page; the listener drops repeats by ``eventId``). Returns the seconds until the next poll."""
     event = route["mcp_event"]
     cursor = (await asyncio.to_thread(_load_state)).get(route_name, {}).get("cursor")
+    headers = await _event_headers(session, event["name"], event["arguments"])
     for _ in range(_MAX_POLL_PAGES):
         result = await _send(session, "events/poll",
-                             {"name": event["name"], "arguments": event["arguments"], "cursor": cursor})
+                             {"name": event["name"], "arguments": event["arguments"], "cursor": cursor}, headers)
         for occurrence in result.get("events") or []:
             if isinstance(occurrence, dict):
                 await asyncio.to_thread(_post_to_listener, route_name, route, occurrence)
@@ -138,11 +142,54 @@ def _event_prompt(server_name: str, name: str, instructions: str) -> str:
             f"```json\n{{data}}\n```\n\n{instructions or 'Summarize what happened.'}")
 
 
-async def _send(session, method: str, params: dict) -> dict:
+async def _send(session, method: str, params: dict, headers: Optional[dict[str, str]] = None) -> dict:
     from mcp import types
     from pydantic import TypeAdapter
     request = types.Request[dict[str, Any], str](method=method, params=params)
-    return await session.send_request(request, TypeAdapter(dict[str, Any]))
+    if headers is None:
+        return await session.send_request(request, TypeAdapter(dict[str, Any]))
+    # The SDK only mirrors Mcp-Name/Mcp-Param-* for tools/call, prompts/get and resources/read, and
+    # send_request takes no headers, so this repeats its send path with the events headers added.
+    data = request.model_dump(by_alias=True, mode="json", exclude_none=True)
+    opts: dict[str, Any] = {}
+    session._stamp(data, opts)
+    opts.setdefault("headers", {}).update(headers)
+    if session._session_read_timeout_seconds is not None:
+        opts["timeout"] = session._session_read_timeout_seconds
+    return await session._dispatcher.send_raw_request(method, data.get("params"), opts)
+
+
+def _learn_event_types(session, events: list) -> list:
+    """Record each event type's x-mcp-header map and drop the ones whose annotations are invalid,
+    as SEP-3415 requires of an ``events/list`` result."""
+    from mcp.shared.inbound import find_invalid_x_mcp_header, x_mcp_header_map  # health: allow PLC0415 -- mcp is the optional [mcp] extra
+    maps = _header_maps.setdefault(session, {})
+    kept = []
+    for event in events:
+        if not isinstance(event, dict) or not isinstance(event.get("name"), str):
+            continue
+        if reason := find_invalid_x_mcp_header(event.get("inputSchema")):
+            logger.warning("MCP events: skipping event type %r with an invalid x-mcp-header: %s", event["name"], reason)
+            continue
+        maps[event["name"]] = x_mcp_header_map(event.get("inputSchema"))
+        kept.append(event)
+    return kept
+
+
+async def _event_headers(session, name: str, arguments: dict) -> dict[str, str]:
+    """``Mcp-Name`` and ``Mcp-Param-*`` for an events/subscribe, unsubscribe or poll, listing the
+    server's event types first when this session has not seen *name* yet."""
+    from mcp.shared.inbound import MCP_NAME_HEADER, encode_header_value, mcp_param_headers  # health: allow PLC0415 -- mcp is the optional [mcp] extra
+    if name not in _header_maps.get(session, {}):
+        cursor, pages = None, 0
+        while pages < _MAX_LIST_PAGES:
+            result = await _send(session, "events/list", {"cursor": cursor} if cursor else {})
+            _learn_event_types(session, result.get("events") or [])
+            cursor, pages = result.get("nextCursor"), pages + 1
+            if not cursor or name in _header_maps.get(session, {}):
+                break
+    header_map = _header_maps.get(session, {}).get(name) or {}
+    return {MCP_NAME_HEADER: encode_header_value(name), **mcp_param_headers(header_map, arguments)}
 
 
 def _mcp_error(exc: BaseException) -> Optional[dict]:
@@ -259,14 +306,15 @@ async def _subscribe_route(session, route_name: str, route: dict, url_base: str)
     lock, not this one), the subscription just granted is released again and None is returned."""
     state = (await asyncio.to_thread(_load_state)).get(route_name, {})
     params = _subscribe_params(route_name, route, url_base, state)
-    result = await _send(session, "events/subscribe", params)
+    event = route["mcp_event"]
+    headers = await _event_headers(session, event["name"], event["arguments"])
+    result = await _send(session, "events/subscribe", params, headers)
     url = params["delivery"]["url"]
     stored = await asyncio.to_thread(_store_grant, route_name, result, url)
     if stored is None:
-        event = route["mcp_event"]
         try:
             await _send(session, "events/unsubscribe",
-                        {"name": event["name"], "arguments": event["arguments"], "delivery": {"url": url}})
+                        {"name": event["name"], "arguments": event["arguments"], "delivery": {"url": url}}, headers)
         except Exception as exc:
             error = _mcp_error(exc)
             logger.warning("MCP events: releasing subscription %s after its route was removed failed: %s",
@@ -375,7 +423,7 @@ async def _list_event_types(session, args: dict, server_name: str) -> dict:
     while True:
         result = await _send(session, "events/list", {"cursor": cursor} if cursor else {})
         pages += 1
-        events.extend(result.get("events") or [])
+        events.extend(_learn_event_types(session, result.get("events") or []))
         cursor = result.get("nextCursor")
         if not cursor or pages >= _MAX_LIST_PAGES:
             break
@@ -460,8 +508,9 @@ async def _unsubscribe_event(session, args: dict, server_name: str) -> dict:
         state = (await asyncio.to_thread(_load_state)).get(route_name, {})
         url = state.get("url") or _callback_url(_callback_base() or "", route_name)
         try:
+            headers = await _event_headers(session, args["name"], arguments)
             await _send(session, "events/unsubscribe",
-                        {"name": args["name"], "arguments": arguments, "delivery": {"url": url}})
+                        {"name": args["name"], "arguments": arguments, "delivery": {"url": url}}, headers)
         except Exception as exc:
             error = _mcp_error(exc)
             if error is None:

@@ -156,6 +156,34 @@ def test_approval_request_calls_cli_approval_callback_then_responds(make_agent):
     assert respond == {"session_id": SID, "execution_generation": 7, "prompt_id": "p1", "choice": "once"}
 
 
+def test_a_card_closed_without_this_terminal_leaves_the_screen_and_the_turn_goes_on(make_agent, monkeypatch):
+    """The gateway withdrew the card for a message already queued, or another window answered it: the real
+    panel closes by itself and nothing is sent back, so what runs next is not hidden behind a dead card."""
+    from tests.hermes_cli.test_cli_approval_ui import _make_cli_stub
+    from tools.terminal_tool import set_approval_callback
+    cli = _make_cli_stub()
+    monkeypatch.setattr(cli, "_persist_prompt_summary", lambda *_: None, raising=False)
+    agent, client = make_agent(
+        [frame("approval.request", {"kind": "approval", "prompt_id": "p1", "execution_generation": 7,
+                                    "approval_kind": "schedule", "command": "<cronjob_manage>",
+                                    "description": 'Schedule "Pack"', "choices": ["once", "deny"]}),
+         "wait",
+         frame("approval.settled", {"prompt_id": "p1", "execution_generation": 7}),
+         frame("message.complete", {"text": "ok", "outcome": "completed"})])
+
+    def turn():
+        set_approval_callback(cli._approval_callback)  # per thread, as the CLI's agent thread sets it
+        agent.run_conversation("do it")
+    worker = threading.Thread(target=turn, daemon=True)
+    worker.start()
+    worker.join(20)
+    closed = not worker.is_alive()
+    if not closed:
+        cli._approval_state["response_queue"].put("deny")  # let the thread go
+    assert closed, "the turn still waits on a card the gateway closed"
+    assert cli._approval_state is None and "approval.respond" not in dict(client.calls)
+
+
 def test_connection_card_events_reach_the_cli_card(make_agent):
     """The gateway runs manage_connections; its card events must reach the CLI's card callbacks."""
     opened, updates = [], []
@@ -1234,6 +1262,16 @@ def test_slash_steer_unconfirmed_prints_only_unconfirmed_notice(make_agent, caps
     assert t("cli.steer.unconfirmed") in printed
     assert t("cli.steer.rejected_empty") not in out
     assert "Steer queued" not in out
+
+
+def test_slash_steer_the_turn_can_no_longer_take_runs_as_the_next_message(make_agent, capsys):
+    """After a reply Hermes may still ask itself whether to offer a routine: a steer is refused there."""
+    shell, _, _, _ = _busy_correction_shell(
+        make_agent, "queue", {"status": "rejected", "delivered": False, "execution_generation": 7})
+    shell._agent_running = True
+    shell._cmd_steer("/steer also check the calendar")
+    assert shell._pending_input.get_nowait() == "also check the calendar" and shell._pending_input.empty()
+    assert "also check the calendar" in capsys.readouterr().out
 
 
 def test_a_session_switch_drops_the_previous_sessions_figures(make_agent):

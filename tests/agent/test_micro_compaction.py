@@ -30,7 +30,7 @@ from agent.context_compressor import (
 )
 import itertools
 
-from agent.conversation_compression_archive import held_message
+from agent.compaction.conversation_compression_archive import held_message
 from persistence.conversation.messages import (
     ConversationRequest, NewMessage, PrunedRowChange, TranscriptRead, TranscriptView,
 )

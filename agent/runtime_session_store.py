@@ -327,7 +327,7 @@ class WorkerRPC:
             return response['result']
 
 
-from agent.runtime_session_compression import RuntimeSessionCompressionMixin
+from agent.compaction.runtime_session_compression import RuntimeSessionCompressionMixin
 
 
 from agent.runtime_session_lifecycle import RuntimeSessionLifecycleMixin

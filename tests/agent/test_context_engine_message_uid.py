@@ -467,7 +467,7 @@ def test_the_real_user_anchor_folded_into_scaffolding_keeps_the_anchors_uid():
 def test_micro_compactions_adjacent_user_merge_records_the_witness():
     from types import SimpleNamespace
 
-    from agent.micro_compaction import MicroCompactionMixin
+    from agent.compaction.micro_compaction import MicroCompactionMixin
 
     first = {"role": "user", "content": "one", "message_uid": "1" * UID_LEN}
     second = {"role": "user", "content": "two", "message_uid": "2" * UID_LEN}

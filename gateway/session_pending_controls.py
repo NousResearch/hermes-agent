@@ -48,6 +48,7 @@ class PendingControls:
         """Publish one approval prompt; returns a copy of what viewers were sent. ``created_at`` and
         ``deadline_at`` (``gateway/session_prompt_restore.py``) let a reconnecting viewer count down from
         the original deadline."""
+        from approval.schedule_card import is_optional_card
         from gateway.run import _redact_approval_command
         with self.events.lock:
             prompt_id = data['request_id']
@@ -80,6 +81,9 @@ class PendingControls:
             if timeout_s is not None:
                 prompt['timeout_s'] = timeout_s
             prompt.update(_stamps(created_at, deadline_at))
+            # A worker's frame says ``optional`` itself; an older worker's is read by the grant its card offers.
+            if is_optional_card(data) or data.get('optional') or (data.get('kind') == 'schedule' and 'session' in prompt['choices']):
+                prompt['optional'] = True
             self.pending[prompt_id] = (route, prompt)
             self.events.publish(session_id, prompt, event_type='approval.request')
             return deepcopy(prompt)

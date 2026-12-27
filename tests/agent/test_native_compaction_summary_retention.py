@@ -16,7 +16,7 @@ from agent.context_compressor import (
     _MERGED_SUMMARY_DELIMITER,
     _SUMMARY_END_MARKER,
 )
-from agent.native_compaction import (
+from agent.compaction.native_compaction import (
     _extract_item_text,
     _is_summary_item,
     prune_pre_checkpoint_items,

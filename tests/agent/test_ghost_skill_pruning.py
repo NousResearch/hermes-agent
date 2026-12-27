@@ -279,7 +279,7 @@ class TestMarkerSurvivesRealCompress:
 
     @pytest.mark.parametrize("prefix, suffix", [('{"a":', "}"), ("[", "]")])
     def test_deep_raw_result_survives_excerpt_spill_and_archive_paging(self, prefix, suffix):
-        from agent.context_compressor_prune import tool_output_text
+        from agent.compaction.context_compressor_prune import tool_output_text
         from tools.results import _pageable_text, pageable_archive_text
 
         # The decoder can accept arrays whose indented form grows quadratically.

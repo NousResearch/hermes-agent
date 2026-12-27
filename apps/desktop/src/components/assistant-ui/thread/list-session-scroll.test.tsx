@@ -724,6 +724,28 @@ describe('list session-scroll restore', () => {
     expect(vp.scrollTop).toBe(reading)
   })
 
+  it('holds the view when the reader opens a "Worked for" line at the end, and follows again on their next send', async () => {
+    const [prompt, reply] = sessionMessages('fold')
+    const call = (id: string) => ({
+      type: 'tool-call', toolCallId: id, toolName: 'terminal', args: { command: id }, argsText: '{}', result: { exit_code: 0 }
+    })
+    const worked = { ...reply!, content: [call('a'), call('b'), { type: 'text', text: 'Build is green.' }] } as unknown as ThreadMessage
+    const { container } = render(<ScrollHarness messages={[prompt!, worked]} sessionId="live" sessionKey="fold" />)
+    await settleScroll(10)
+    const vp = viewportEl(container)
+    const pressed = vp.scrollTop
+
+    act(() => container.querySelector<HTMLElement>('[data-slot="aui_turn-work-summary"] button')!.click())
+    scrollHeightValue += 900
+    await settleScroll(10)
+    expect(vp.dataset.following).toBe('false')
+    expect(vp.scrollTop).toBe(pressed)
+
+    act(() => requestScrollToBottom('live', 'submit'))
+    await settleScroll()
+    expect(vp.scrollTop).toBe(scrollHeightValue - CLIENT_H)
+  })
+
   it('preserves a five-pixel scroll up across a session switch', async () => {
     const chat = (key: string) => <ScrollHarness messages={sessionMessages(key)} sessionKey={key} />
     const { container, rerender } = render(chat('a'))

@@ -25,7 +25,7 @@ class TestRecoveryFooterRoleScope:
         assert _build_recovery_footer("", region_len=10) == ""
 
     def test_lean_recovery_stub_searches_tool_output_with_full_detail(self):
-        from agent.context_compressor_tail import _lean_recovery_stub
+        from agent.compaction.context_compressor_tail import _lean_recovery_stub
 
         stub = _lean_recovery_stub("web_extract", 2500, "sess-123")
         assert (

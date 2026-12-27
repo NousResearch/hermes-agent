@@ -828,10 +828,17 @@ class ProactivePruneMixin:
         # spare, each of its results still gets an excerpt rather than a one-line stub (kvnloo on #156097).
         pending_round = cc._pending_tool_round(result)
 
-        if demote_end <= prune_boundary:
+        older = range(start, demote_end)
+        if older:
+            region = range(start, len(result))
+        elif pending_round and not spared:
+            # The entire protected tail is recent, but an unread round can still exceed its hard share.
+            # Only its results can break the recent floor; leave answered rows and trailing notices alone.
+            region = range(max(start, pending_round.start), pending_round.stop)
+        else:
             return 0
         # Repricing the tail after each visit is quadratic. Only replaced rows change its total.
-        region_tokens = sum(cc._estimate_msg_budget_tokens(result[i]) for i in range(start, len(result)))
+        region_tokens = sum(cc._estimate_msg_budget_tokens(result[i]) for i in region)
         if region_tokens <= soft_ceiling:
             return 0
         demoted = 0
@@ -848,12 +855,14 @@ class ProactivePruneMixin:
                 demoted += 1
                 region_tokens += cc._estimate_msg_budget_tokens(result[i]) - cc._estimate_msg_budget_tokens(original)
 
-        for i in range(start, demote_end):
+        # When only the unread results are eligible, try the largest first to spare small parallel results.
+        order = older or sorted(region, key=lambda i: cc._estimate_msg_budget_tokens(result[i]), reverse=True)
+        for i in order:
             _shrink_at(i)
             if region_tokens <= soft_ceiling:
                 break
         # If the recent floor is still dominated by huge tool bodies, demote all but the newest.
-        if region_tokens > soft_ceiling:
+        if older and region_tokens > soft_ceiling:
             last_tool_idx = next((i for i in range(len(result) - 1, -1, -1) if result[i].get("role") == "tool"), None)
             for i in (i for i in range(start, len(result)) if i != last_tool_idx):
                 _shrink_at(i)

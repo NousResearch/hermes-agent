@@ -137,6 +137,27 @@ def _wide_round(*results: dict) -> list[dict]:
     return msgs + [{"role": "assistant", "content": "", "tool_calls": calls}, *results]
 
 
+def test_short_tail_excerpts_an_oversize_unread_result_without_touching_the_answered_one():
+    """All three protected rows are recent. Only the unanswered read can break that protection."""
+    big = "HEAD\n" + "y" * 161_000 + "\nTAIL"
+    msgs = [_call(0), _result(0, 3_000), _call(1), _result(1, body=big)]
+    pruned, count = _compressor()._prune_old_tool_results(msgs, protect_tail_count=3, protect_tail_tokens=5_000)
+    assert count == 1
+    assert pruned[:-1] == msgs[:-1]
+    body = pruned[-1]["content"]
+    assert len(body) < 5_000 and "HEAD" in body and "TAIL" in body and "excerpt" in body.lower()
+
+
+def test_short_tail_keeps_a_small_parallel_result_beside_an_oversize_unread_one():
+    """A notice after the two results leaves no older protected rows to prune first."""
+    msgs = _wide_round(_result(0, 1_000), _result(1, 161_000))[-3:]
+    msgs.append({"role": "user", "content": "[IMPORTANT: Background process proc_1 exited unexpectedly.]"})
+    pruned, count = _compressor()._prune_old_tool_results(msgs, protect_tail_count=3, protect_tail_tokens=5_000)
+    assert count == 1
+    assert pruned[:2] == msgs[:2] and pruned[-1] == msgs[-1]
+    assert "excerpt" in pruned[2]["content"].lower()
+
+
 def test_an_unread_image_result_in_an_oversize_round_still_gives_way():
     """The excerpt is for text: an unread screenshot in a round over the hard share must still lose its
     payload, or the round the pressure pass cannot spare keeps 400 KB of base64 in the tail."""

@@ -231,6 +231,79 @@ describe('toChatMessages', () => {
     expect(chatMessageText(assistantMessages[0])).toContain('Now let me check git status and commit.')
   })
 
+  it.each(['--- Attached Context ---', '--- Context Warnings ---'])(
+    'keeps a quoted %s and the prose after it',
+    header => {
+      const content = ['Example:', '```text', header, '```', 'Keep this line.'].join('\n')
+      const [message] = toChatMessages([{ role: 'user', content, timestamp: 1 }])
+
+      expect(chatMessageText(message)).toBe(content)
+      expect(message.attachmentRefs).toBeUndefined()
+    }
+  )
+
+  it('keeps a literal header at the start of a message', () => {
+    const content = '--- Attached Context ---\nKeep this line.'
+    const messages = toChatMessages([{ role: 'user', content, timestamp: 1 }])
+
+    expect(messages).toHaveLength(1)
+    expect(chatMessageText(messages[0])).toBe(content)
+  })
+
+  it('skips quoted markers but still hides the real warning and file after them', () => {
+    const example = [
+      '~~~~',
+      '',
+      '--- Context Warnings ---',
+      '- example',
+      '',
+      '--- Attached Context ---',
+      '',
+      '📄 @file:fake (1 tokens)',
+      '```',
+      'quoted',
+      '```',
+      '~~~~',
+      'Keep this.'
+    ].join('\n')
+    const footer =
+      '--- Context Warnings ---\n- @file:gone: file not found\n\n--- Attached Context ---\n\n📄 @file:real (1 tokens)\n```\nhidden\n```'
+    const [message] = toChatMessages([{ role: 'user', content: `${example}\n\n${footer}`, timestamp: 1 }])
+
+    expect(chatMessageText(message)).toBe(example)
+    expect(message.attachmentRefs).toEqual(['@file:real'])
+  })
+
+  it('still hides an expansion appended to an unfinished code example', () => {
+    const prompt = 'read @file:demo.txt\n```text\nopen'
+    const content = `${prompt}\n\n--- Attached Context ---\n\n📄 @file:demo.txt (4 tokens)\n\`\`\`\nhidden\n\`\`\``
+    const [message] = toChatMessages([{ role: 'user', content, timestamp: 1 }])
+
+    expect(chatMessageText(message)).toBe(prompt)
+  })
+
+  it('keeps a header followed by ordinary paragraphs, not an expansion', () => {
+    const content = 'Notes\n\n--- Attached Context ---\n\nKeep this line.'
+    const [message] = toChatMessages([{ role: 'user', content, timestamp: 1 }])
+
+    expect(chatMessageText(message)).toBe(content)
+  })
+
+  it('hides a warning without a file and an on-disk reference without a token count', () => {
+    const [warning, file] = toChatMessages([
+      { role: 'user', content: 'First\n\n--- Context Warnings ---\n- @file:gone: file not found', timestamp: 1 },
+      {
+        role: 'user',
+        content: 'Second\r\n\r\n--- Attached Context ---\r\n\r\n📎 @file:demo (binary) — not inlined',
+        timestamp: 2
+      }
+    ])
+
+    expect(chatMessageText(warning)).toBe('First')
+    expect(chatMessageText(file)).toBe('Second')
+    expect(file.attachmentRefs).toEqual(['@file:demo'])
+  })
+
   it('hides attached context payloads from user message display', () => {
     const [message] = toChatMessages([
       {

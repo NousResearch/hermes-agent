@@ -40,12 +40,15 @@ import {
 } from './tool-parts'
 import type { ChatMessage, ChatMessagePart } from './types'
 
-const ATTACHED_CONTEXT_MARKER_RE = /(?:^|\n)--- Attached Context ---\s*\n/
+// agent/context_references.py appends a token-counted block or an on-disk
+// reference. A standalone header followed by ordinary prose isn't a payload.
+const ATTACHED_CONTEXT_MARKER_RE =
+  /(?:^|\n)--- Attached Context ---[ \t]*\r?\n(?:\r?\n)?(?=📎 |[^\r\n]+ \(\d+ tokens\))/
 // A background-process heartbeat wake persisted by a backend older than the
 // one that types those rows `display_kind=hidden`. It is model scaffolding,
 // not something the user wrote, so it never paints as a bubble.
 const LEGACY_HEARTBEAT_ROW_RE = /^\[Background process \S+ heartbeat #\d+ /
-const CONTEXT_WARNINGS_MARKER_RE = /(?:^|\n)--- Context Warnings ---[\s\S]*$/
+const CONTEXT_WARNINGS_MARKER_RE = /(?:^|\n)--- Context Warnings ---[ \t]*\r?\n- /
 const CONTEXT_REF_RE = /@(file|folder|url|image|tool|terminal):(?:"[^"\n]+"|'[^'\n]+'|`[^`\n]+`|\S+)/g
 
 // Native ingress persists the image-routing hints followed by one placeholder
@@ -203,6 +206,46 @@ function codexMessageItemText(message: SessionMessage): { commentary: string[]; 
   return { commentary, reply: replies.join('') }
 }
 
+// Prefer a footer outside Markdown examples. The gateway can also append a
+// real expansion to an unfinished fence. Only accept that fallback if its
+// first line names a reference already present before the example.
+function contextFooter(text: string, pattern: RegExp) {
+  const first = pattern.exec(text)
+
+  if (!first) {
+    return undefined
+  }
+
+  let offset = 0
+  let fallback: undefined | { index: number; end: number }
+
+  for (const segment of splitFencedCode(text)) {
+    const match = pattern.exec(segment.text)
+
+    if (match) {
+      const index = offset + match.index
+      const end = index + match[0].length
+
+      if (!segment.code) {
+        return { index, end }
+      }
+
+      if (index === first.index) {
+        const line = text.slice(end).split('\n', 1)[0]
+        const ref = line.match(CONTEXT_REF_RE)?.[0]
+
+        if (ref && text.slice(0, offset).includes(ref)) {
+          fallback = { index, end }
+        }
+      }
+    }
+
+    offset += segment.text.length
+  }
+
+  return fallback
+}
+
 function displayContentForMessage(role: SessionMessage['role'], content: unknown): string {
   const rawText = textFromUnknown(content)
 
@@ -221,14 +264,16 @@ function displayContentForMessage(role: SessionMessage['role'], content: unknown
     return invocation
   }
 
-  const marker = textContent.match(ATTACHED_CONTEXT_MARKER_RE)
+  const marker = contextFooter(textContent, ATTACHED_CONTEXT_MARKER_RE)
+  const prose = textContent.slice(0, marker?.index)
+  const warning = contextFooter(prose, CONTEXT_WARNINGS_MARKER_RE)
+  const visibleText = prose.slice(0, warning?.index).trim()
 
-  if (!marker || marker.index === undefined) {
-    return textContent.replace(CONTEXT_WARNINGS_MARKER_RE, '').trim()
+  if (!marker) {
+    return visibleText
   }
 
-  const visibleText = textContent.slice(0, marker.index).replace(CONTEXT_WARNINGS_MARKER_RE, '').trim()
-  const attachedContext = textContent.slice(marker.index + marker[0].length)
+  const attachedContext = textContent.slice(marker.end)
   const refs = [...new Set(Array.from(attachedContext.matchAll(CONTEXT_REF_RE)).map(match => match[0]))]
 
   // The prose keeps the `@file:` token the user typed, so it already chips in

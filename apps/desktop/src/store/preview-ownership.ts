@@ -15,8 +15,7 @@ import { desktopFsRequestRouteKey } from '@/lib/desktop-fs'
 import type { PreviewTab } from './preview'
 import { normalizeProfileKey } from './profile'
 import { roomPageOwner } from './room-views'
-import { $activeSessionId, $sessions, sessionMatchesStoredId } from './session'
-import { $focusedStoredSessionId } from './session-focus'
+import { $activeSessionId, $selectedStoredSessionId, $sessions, sessionMatchesStoredId } from './session'
 
 // An ownerless tab opened while a live chat was on screen whose stored id had
 // not arrived yet (the agent's open_preview right after the first send): the
@@ -167,30 +166,34 @@ export function tabsOnSameMachine(tabs: readonly PreviewTab[], sessionId: null |
 
 /** The primary's selection names a session the list already holds — one being
  *  resumed — rather than a stored id no row carries yet, which can only be the
- *  active runtime's own id arriving. */
-export const $selectionIsListed = computed([$focusedStoredSessionId, $sessions], (sessionId, sessions) =>
+ *  active runtime's own id arriving. Read from the PRIMARY's selection, never
+ *  the focused split chat: a tile in front must not hide a draft primary's
+ *  pending runtime tab (HADESK-1349). */
+export const $primarySelectionIsListed = computed([$selectedStoredSessionId, $sessions], (sessionId, sessions) =>
   Boolean(sessionId && sessions.some(session => sessionMatchesStoredId(session, sessionId)))
 )
 
-/** What the drawer is showing for: the focused session and the runtime on
- *  screen (see `$visiblePreviewTabs`). */
+/** What the drawer is showing for: every chat surface on screen and the
+ *  runtime in front (see `$visiblePreviewTabs`). */
 export interface DrawerView {
   activeRuntime: null | string
-  focusedIsTile: boolean
   pending: ReadonlyMap<string, string>
+  primarySelectionIsListed: boolean
+  primaryVisible: boolean
   rotated: ReadonlyMap<string, string>
-  selectionIsListed: boolean
-  sessionId: null | string
+  visibleSessionIds: ReadonlyArray<null | string>
 }
 
-/** True when the focused session's drawer shows `tab`: its own tabs and pins,
- *  plus — for the primary, never under a listed session — the tabs its runtime
- *  opened before its stored id arrived. */
+/** True when a drawer on screen shows `tab`: the own tabs and pins of every
+ *  visible chat, plus — for a visible primary, never under a listed session —
+ *  the tabs its runtime opened before its stored id arrived. */
 export function drawerShowsTab(tab: PreviewTab, view: DrawerView): boolean {
+  const ownTab = view.visibleSessionIds.some(sessionId => tabVisibleTo(tab, sessionId, view.rotated, view.pending))
+
   return (
-    tabVisibleTo(tab, view.sessionId, view.rotated, view.pending) ||
-    (!view.focusedIsTile &&
-      !view.selectionIsListed &&
+    ownTab ||
+    (view.primaryVisible &&
+      !view.primarySelectionIsListed &&
       tab.sessionId == null &&
       view.activeRuntime !== null &&
       view.pending.get(tab.id) === view.activeRuntime)

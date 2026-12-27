@@ -33,8 +33,8 @@ import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
   $pendingRuntimeByTab,
+  $primarySelectionIsListed,
   $rotatedSessionIds,
-  $selectionIsListed,
   bucketTabsFor,
   currentSessionId,
   drawerShowsTab,
@@ -52,7 +52,7 @@ import {
   getSessionOwnerHint,
   sessionMatchesStoredId
 } from './session'
-import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
+import { $focusedStoredSessionId, $visibleChatSessions } from './session-focus'
 import { $portalShell } from './shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow, openBrowserInNewWindow, windowBrowserTabId } from './windows'
 
@@ -479,26 +479,49 @@ export function previewTabIdsVisibleTo(owner: PreviewOwner): string[] {
   return buckets.flatMap(([key, tabs]) => bucketTabsFor(tabs, who, key, viewKey)).map(tab => tab.id)
 }
 
-/** Tabs the FOCUSED session sees. The layout-tree mirror renders only these,
+// The list handed out last. A layout edit that leaves every drawer as it was
+// (a split settling, a zone re-fronting its tab) must not re-home or re-front
+// a preview: the subscribers act on a CHANGE, not on a recompute.
+let shownPreviewTabs: PreviewTab[] = []
+
+/** Tabs every chat ON SCREEN sees. The layout-tree mirror renders only these,
  *  so a session switch swaps the drawer; hidden tabs stay in `$previewTabs`.
- *  The primary also shows the tabs its runtime opened before its stored id
- *  arrived: the selection can name that id a beat before the runtime binds it,
- *  and a Browser hidden in that gap would lose its page. Never under a listed
+ *  A split shows several chats at once (HADESK-1349): each keeps its own
+ *  preview tabs mounted while it stays visible, and switching focus between
+ *  two of them must not unmount either page or move its pane. The primary also
+ *  shows the tabs its runtime opened before its stored id arrived: the
+ *  selection can name that id a beat before the runtime binds it, and a
+ *  Browser hidden in that gap would lose its page. Never under a listed
  *  session: a resume selects it a beat before it unbinds the runtime. */
 export const $visiblePreviewTabs = computed(
   [
     $previewTabs,
-    $focusedStoredSessionId,
+    $visibleChatSessions,
     $rotatedSessionIds,
     $pendingRuntimeByTab,
     $activeSessionId,
-    $focusedSessionIsTile,
-    $selectionIsListed
+    $primarySelectionIsListed
   ],
-  (tabs, sessionId, rotated, pending, activeRuntime, focusedIsTile, selectionIsListed) =>
-    tabs.filter(tab =>
-      drawerShowsTab(tab, { activeRuntime, focusedIsTile, pending, rotated, selectionIsListed, sessionId })
+  (tabs, visibleChats, rotated, pending, activeRuntime, primarySelectionIsListed) => {
+    const next = tabs.filter(tab =>
+      drawerShowsTab(tab, {
+        activeRuntime,
+        pending,
+        primarySelectionIsListed,
+        primaryVisible: visibleChats.primaryVisible,
+        rotated,
+        visibleSessionIds: visibleChats.sessionIds
+      })
     )
+
+    if (next.length === shownPreviewTabs.length && next.every((tab, index) => tab === shownPreviewTabs[index])) {
+      return shownPreviewTabs
+    }
+
+    shownPreviewTabs = next
+
+    return next
+  }
 )
 
 // The tab each session last had in front, so switching back to a session
@@ -1640,7 +1663,7 @@ export function markPreviewTabMissing(tabIdOrUrl: string) {
  *  browser open it lands on `about:blank`, where the pane's empty state
  *  invites an address. */
 export function openBrowserTab() {
-  const tabs = $visiblePreviewTabs.get()
+  const tabs = previewTabsFor()
   const current = tabs.find(tab => tab.id === browserTabId(tabs))
 
   recordFeatureUse('browser_pane')
@@ -1654,7 +1677,7 @@ export function openBrowserTab() {
  *  preview-tile pane the layout tree keeps is actually visible, i.e. not
  *  dismissed/hidden/minimized AND holding its zone's active slot. */
 export function toggleBrowserTab() {
-  const id = browserTabId($visiblePreviewTabs.get())
+  const id = browserTabId(previewTabsFor())
 
   if (isPaneVisible(`${PREVIEW_TILE_PREFIX}:${id}`)) {
     dismissTreePane(`${PREVIEW_TILE_PREFIX}:${id}`)

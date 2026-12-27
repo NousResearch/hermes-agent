@@ -2584,6 +2584,14 @@ body.guest-pointer-lock :is(webview, iframe) {
   opacity: 1;
 }
 
+/* Prose in the rendered file preview must never drag the pane wider than the
+   rail: unbreakable tokens (long URLs, paths, flag soup) break mid-token
+   instead of overflowing horizontally. Rendered counterpart of the source
+   side's language-chosen wrap (`wrapsLongLines`). */
+.preview-markdown {
+  overflow-wrap: anywhere;
+}
+
 /* Highlighted surfaces in the inline file diff + source preview: strip the theme's
    own background/margins, and lay each `.line` on its own grid row so the
    inter-line `\n` text nodes can't double-space full-width rows. Empty lines

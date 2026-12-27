@@ -200,7 +200,12 @@ def test_turns_that_never_start_hold_up_no_other_room(tmp_path, monkeypatch, slo
         monkeypatch.setattr(service.runtime, "_run_room_once", lambda binding: visited.append(binding.room_id))
         service.runtime.max_concurrent_rooms = slots
         rooms = {binding.room_id for binding in service.bindings()}
-        for _ in range(2 * len(rooms)):
+        for i in range(12):  # quiet rooms, which must not lengthen anyone's wait
+            service.create_room(room_id=f"quiet-{i}", name="Quiet", members=members)
+        for binding in service.bindings():
+            if binding.room_id.startswith("quiet"):
+                service.prepare_room(binding)
+        for _ in range(2 * 5):
             service.runtime._thread = threading.current_thread()
             service.runtime._run_cycle()
             for thread in list(service.runtime._room_threads.values()):

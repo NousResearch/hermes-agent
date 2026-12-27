@@ -236,7 +236,7 @@ class HostedRoomService:
         # Rooms whose last preparation had nothing to do and changed nothing: the state it read and when that
         # expires. While it still reads the same, the worker leaves the room alone (``due_rooms``, #175524).
         self._idle_rooms: dict[str, tuple[_RoomSignal, float]] = {}
-        self._due_passes = 0
+        self._due_lead, self._due_turns = 0, [0, 0]  # whose turn it is to lead a pass, and each kind's rotation
         self._router_calls = router_call.RouterCalls(self.store, self.placement)
         try:
             self._load_stored_links()
@@ -813,12 +813,16 @@ class HostedRoomService:
                 waiting.append(binding)
             elif binding.room_id in blocked or (row, binding) != at_rest_as or now >= expires_at:
                 others.append(binding)
-        # The kind that goes first swaps after a full turn of the caller's rotation, so with a single free slot
-        # every room of either kind still gets it.
-        swap = self._due_passes // max(1, len(bindings)) % 2
-        self._due_passes += 1
-        first, second = (others, waiting) if swap else (waiting, others)
-        return [binding for pair in zip_longest(first, second) for binding in pair if binding is not None]
+        # The two kinds lead in turn, pass by pass, each with a rotation of its own that moves when it leads: with
+        # a single free slot every room still gets it within two passes per room of its kind.
+        kinds = [sorted(kind, key=lambda binding: binding.room_id) for kind in (waiting, others)]
+        lead = self._due_lead if kinds[self._due_lead] else 1 - self._due_lead
+        self._due_lead = 1 - lead
+        self._due_turns[lead] += 1
+        for i, kind in enumerate(kinds):
+            at = self._due_turns[i] % max(1, len(kind))
+            kinds[i] = kind[at:] + kind[:at]
+        return [binding for pair in zip_longest(kinds[lead], kinds[1 - lead]) for binding in pair if binding is not None]
 
     def _room_signal(self, binding: HostedRoomBinding) -> _RoomSignal:
         return driver.room_change_rows(

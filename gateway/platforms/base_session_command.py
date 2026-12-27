@@ -5,6 +5,7 @@ The adapter cancels the session's task only on the runner's verdict: its stop/re
 past admission and slash access and mark the event (``MessageEvent.accept_interrupt``). A refused
 sender in a shared session must not abort another user's turn or drop their held input (#136759).
 An adapter with no authorization check registered has no verdict to wait for and always cancels.
+Cancelling waits for the session task, and for the whole of a worker it settles via ``run_to_completion``.
 """
 import asyncio
 import logging
@@ -17,6 +18,69 @@ logger = logging.getLogger(__name__)
 # settles it itself, else to the owner's guard under the finished ones: never to a settled command's.
 _replaced_guard: "weakref.WeakKeyDictionary[asyncio.Event, asyncio.Event | None]" = weakref.WeakKeyDictionary()
 _in_flight: "weakref.WeakSet[asyncio.Event]" = weakref.WeakSet()
+# Session tasks awaiting a worker thread that cancellation cannot stop (see ``run_to_completion``).
+_settling: weakref.WeakSet = weakref.WeakSet()
+
+
+def settling(task) -> bool:
+    """True while *task* is inside ``run_to_completion``: it owns the chat until its worker returns."""
+    return task in _settling
+
+
+async def run_to_completion(fn, /, *args, **kwargs):
+    """Run blocking ``fn`` on a worker thread from the chat's session task, keeping that task alive, and so
+    the chat reserved, until the worker returns. A cancelled ``to_thread`` await ends at once while the
+    thread keeps writing: a queued message would start on a half-done effect (#175960). Every cancellation,
+    a repeated /stop included, is held until the worker settles, then re-raised."""
+    task = asyncio.current_task()
+    worker = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
+    cancelled = False
+    _settling.add(task)
+    try:
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                cancelled = True
+    finally:
+        _settling.discard(task)
+    if cancelled:
+        raise asyncio.CancelledError
+    return worker.result()
+
+
+async def cancel_session_processing(adapter, session_key: str, *, release_guard: bool, discard_pending: bool) -> None:
+    """Cancel in-flight processing for one session. ``release_guard=False`` keeps the guard so reset-like
+    commands finish atomically. The await is bounded (5 s) so a wedged ``finally`` can't stall, except for a
+    task still settling a worker (``run_to_completion``): that one stays the registered owner and is awaited
+    in full, so the chat is not released early and a repeated /stop finds it and waits as well."""
+    adapter._requeue_counts.pop(session_key, None)
+    task = adapter._session_tasks.get(session_key)
+    if not (held := settling(task)):
+        adapter._session_tasks.pop(session_key, None)
+    if task is not None and not task.done():
+        logger.debug("[%s] Cancelling active processing for session %s", adapter.name, session_key)
+        adapter._expected_cancelled_tasks.add(task)
+        task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=None if held else 5.0)
+        except asyncio.CancelledError:
+            if held and not task.done():
+                raise  # this caller was cancelled (shutdown): the settling owner keeps the chat
+        except TimeoutError:
+            logger.warning("[%s] Cancelled task for %s did not exit within 5s; "
+                           "unblocking dispatch and letting the task unwind in the background",
+                           adapter.name, session_key)
+        except Exception:
+            logger.debug("[%s] Session cancellation raised while unwinding %s", adapter.name,
+                         session_key, exc_info=True)
+    if held and adapter._session_tasks.get(session_key) is task:
+        adapter._session_tasks.pop(session_key, None)
+    if discard_pending:
+        adapter._pending_messages.pop(session_key, None)
+        adapter._discard_text_debounce(session_key)
+    if release_guard:
+        adapter._release_session_guard(session_key)
 
 
 def guard_under_commands(guard):

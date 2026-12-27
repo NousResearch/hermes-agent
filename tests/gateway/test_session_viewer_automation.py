@@ -179,6 +179,7 @@ async def test_a_tool_that_moves_the_goal_mid_turn_repaints_the_viewers_once(own
     assert [u['control']['goal']['subgoals'] for u in updates] == [['tests pass']]
 
 
+@pytest.mark.requires_wal
 @pytest.mark.asyncio
 async def test_control_read_uses_committed_state_while_a_writer_is_held(owner):
     """A canonical control-card read must not queue behind an open SQLite write transaction.

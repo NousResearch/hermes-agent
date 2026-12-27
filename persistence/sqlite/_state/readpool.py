@@ -86,7 +86,7 @@ _long_reads_opening = 0
 _FD_HEADROOM_RESERVE = 64
 
 # The fd count is a directory listing; cache it briefly so a read burst isn't a
-# syscall per query (staleness lets through at most the ceiling's worth of opens).
+# syscall per query. Opens admitted since the count are added to it (_note_reader_opening).
 _FD_USAGE_CACHE_SECONDS = 0.25
 
 
@@ -207,6 +207,15 @@ def _fd_headroom_ok(*, need: int = 1, fresh: bool = False) -> bool:
     if cached is None:
         return True
     return cached >= 0 and soft - cached - need >= _FD_HEADROOM_RESERVE
+
+
+def _note_reader_opening() -> None:
+    """Add an admitted read connection to the cached count, so a burst inside one cache window sees its own opens."""
+    global _fd_usage_cache
+    with _fd_usage_lock:
+        stamp, cached = _fd_usage_cache
+        if cached is not None and cached >= 0:
+            _fd_usage_cache = (stamp, cached + _LONG_READ_FDS)
 
 
 def process_read_ceiling() -> int:
@@ -339,6 +348,7 @@ class _PathReadBudget:
         if not self._acquire_path_permit(requester):
             return False
         if self._acquire_process_permit():
+            _note_reader_opening()
             return True
         self.permits.release()
         return False

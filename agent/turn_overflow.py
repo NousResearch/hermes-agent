@@ -507,7 +507,7 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
     agent = st.agent
     compressor = agent.context_compressor
     stated = stated_window(error_msg)
-    if stated is not None and stated < MINIMUM_CONTEXT_LENGTH:
+    if stated is not None and stated < MINIMUM_CONTEXT_LENGTH <= old_ctx:  # LM Studio may be pinned below it on purpose
         # Adopting it would raise mid-turn, and saving it would refuse the model even after a reload with more context.
         agent._buffer_vprint(
             f"⚠️  The server's context window for {agent.model} is {stated:,} tokens; Hermes needs at least "

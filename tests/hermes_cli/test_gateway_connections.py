@@ -110,6 +110,24 @@ def test_an_undecrypted_desktop_envelope_reads_as_unset_and_survives_python_writ
     assert on_disk["importedFrom"] == {"/ud": {"at": 1}} and on_disk["revision"] == 5
 
 
+def test_switching_cloud_to_remote_drops_portal_agent_id_from_return_and_disk(home):
+    store.store_path().write_text(json.dumps({
+        "version": 2,
+        "primary": "atlas",
+        "connections": [
+            {"id": "local", "kind": "local", "label": "This device"},
+            {"id": "atlas", "kind": "cloud", "label": "Atlas", "url": "https://atlas.example",
+             "authMode": "oauth", "portalAgentId": "agent-atlas"},
+        ],
+    }))
+    public, registry = store.save_connection({
+        "kind": "remote", "id": "atlas", "label": "New", "url": "https://atlas.example", "token": "tok",
+    })
+    assert "portalAgentId" not in public
+    assert "portalAgentId" not in registry["connections"][1]
+    assert "portalAgentId" not in json.loads(store.store_path().read_text())["connections"][1]
+
+
 def test_a_corrupt_store_is_kept_aside_and_an_unreadable_one_refuses(home, tmp_path):
     store.store_path().write_text("{not json")
     store.set_launch_mode("last-used")

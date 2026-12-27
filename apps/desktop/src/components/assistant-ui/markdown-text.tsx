@@ -1,6 +1,6 @@
 'use client'
 
-import { TextMessagePartProvider, useMessagePartText } from '@assistant-ui/react'
+import { type TextMessagePartProps, TextMessagePartProvider, useMessagePartText } from '@assistant-ui/react'
 import {
   type StreamdownTextComponents,
   StreamdownTextPrimitive,
@@ -18,7 +18,7 @@ import {
   useDeferredValue,
   useMemo
 } from 'react'
-import { defaultRemarkPlugins } from 'streamdown'
+import { defaultRemarkPlugins, useIsCodeFenceIncomplete } from 'streamdown'
 
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import {
@@ -62,6 +62,7 @@ import { cn } from '@/lib/utils'
 import { useForcedTextDirection } from '@/store/text-direction'
 
 import { ArtifactCard } from './artifact-card'
+import { CachedPluginBlock } from './cached-plugin-block'
 import { SessionRefLink } from './directive-text'
 import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, UrlEmbed } from './embeds'
 import { GithubPrLink } from './github-pr-link'
@@ -101,7 +102,15 @@ const REMARK_PLUGINS = [
 // identity is stable across renders.
 function preprocessWithTailRepair(text: string): string {
   try {
-    return tailBoundedRemend(preprocessMarkdown(text))
+    const markdown = preprocessMarkdown(text)
+
+    // A single line without repairable syntax needs no completion. Remend
+    // also trims a trailing space, even on an otherwise plain line.
+    if (!markdown.endsWith(' ') && !/[\r\n\\`*_~[\]<>$]/.test(markdown)) {
+      return markdown
+    }
+
+    return tailBoundedRemend(markdown)
   } catch {
     return text
   }
@@ -151,8 +160,14 @@ function flattenChildrenToText(node: unknown): string {
 
 function isPrivateIPv4([a, b]: number[]): boolean {
   // 0/8, 10/8, 127/8, 169.254/16, 172.16/12, 192.168/16.
-  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168)
+  )
 }
 
 /** Loopback, unspecified, link-local and RFC 1918 hosts, read from the PARSED hostname, so decimal,
@@ -182,12 +197,21 @@ function PreviewOnlyMarkdownLink({ children, className, href }: ComponentProps<'
     target = null
   }
 
-  if (!target || !['http:', 'https:'].includes(target.protocol) || target.username || target.password ||
-    isPrivateNetworkHost(target.hostname)) {
+  if (
+    !target ||
+    !['http:', 'https:'].includes(target.protocol) ||
+    target.username ||
+    target.password ||
+    isPrivateNetworkHost(target.hostname)
+  ) {
     return <span>{children}</span>
   }
 
-  return <ExternalLink className={cn('wrap-anywhere', className)} href={target.href}>{children}</ExternalLink>
+  return (
+    <ExternalLink className={cn('wrap-anywhere', className)} href={target.href}>
+      {children}
+    </ExternalLink>
+  )
 }
 
 interface TrackedLinkInput {
@@ -651,6 +675,11 @@ interface MarkdownCodeBlockProps extends SyntaxHighlighterProps {
 // which stays plain while streaming and highlights once the stream ends.
 function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlockProps) {
   const streaming = useContext(MarkdownStreamingContext)
+  // Scope the pulsing glow/mask to a fence that is still open at the stream tail
+  // so closed fences drop their animated compositor layer while the rest of the
+  // reply streams; `defer` stays message-scoped so Shiki waits until settlement.
+  const fenceIncomplete = useIsCodeFenceIncomplete()
+  const fenceStreaming = streaming && fenceIncomplete
   const artifact = artifacts ? detectArtifact(props.language, props.code) : null
 
   if (artifact) {
@@ -659,13 +688,13 @@ function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlo
 
   // Foreign text never draws: a ```svg or ```mermaid fence shows its source.
   if (previewOnly) {
-    return <SyntaxHighlighter {...props} defer={streaming} />
+    return <SyntaxHighlighter {...props} defer={streaming} streaming={fenceStreaming} />
   }
 
   return (
     <RichCodeBlock
       code={props.code}
-      fallback={<SyntaxHighlighter {...props} defer={streaming} />}
+      fallback={<SyntaxHighlighter {...props} defer={streaming} streaming={fenceStreaming} />}
       language={props.language}
       streaming={streaming}
     />
@@ -816,11 +845,10 @@ function MarkdownTextSurface({
     // block structure), so pathological content can still throw
     // `RangeError: Maximum call stack size exceeded` from inside Streamdown's
     // render. `clampHtmlNestingDepth` removes the reachable cause we found;
-    // this catches whatever we haven't. Without it the throw unwinds past
-    // MessageRenderBoundary — which deliberately re-throws anything that isn't
-    // the transient assistant-ui lookup race — and blanks the entire workspace
-    // behind "workspace failed to render", on every reload, because the
-    // offending message is replayed from the session each time.
+    // this catches whatever we haven't. Without it the throw reaches
+    // MessageRenderBoundary, which replaces the whole turn with an error card
+    // on every reload, because the offending message is replayed from the
+    // session each time.
     //
     // Degrading to HugeTextFallback keeps the text readable and the rest of
     // the transcript alive. The error stays latched for this surface: content
@@ -833,6 +861,7 @@ function MarkdownTextSurface({
       <MarkdownStreamingContext value={isStreaming}>
         <TextMessagePartProvider isRunning={isStreaming} text={text}>
           <StreamdownTextPrimitive
+            BlockComponent={CachedPluginBlock}
             components={components}
             containerClassName={cn(MARKDOWN_CONTAINER_CLASS_NAME, containerClassName)}
             containerProps={surfaceContainerProps}
@@ -906,10 +935,12 @@ export function MarkdownTextContent({ isRunning, text, ...surfaceProps }: Markdo
   )
 }
 
-const MarkdownTextImpl = () => {
+const MarkdownTextImpl = ({
+  containerProps
+}: Partial<TextMessagePartProps> & Pick<MarkdownTextSurfaceProps, 'containerProps'> = {}) => {
   const textDirection = useForcedTextDirection()
 
-  return <MarkdownTextSurface textDirection={textDirection} />
+  return <MarkdownTextSurface containerProps={containerProps} textDirection={textDirection} />
 }
 
 export const MarkdownText = memo(MarkdownTextImpl)

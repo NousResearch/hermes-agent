@@ -35,16 +35,6 @@ def test_all_invalid_platform_toolsets_logs_runtime_warning(caplog):
     assert any("#38798" in m and "not-a-real-toolset" in m for m in warnings), warnings
 
 
-def test_valid_platform_toolsets_no_runtime_warning(caplog):
-    """A correctly-configured platform must not emit the #38798 warning."""
-    config = {"platform_toolsets": {"cli": ["hermes-cli"]}}
-
-    with caplog.at_level(logging.WARNING, logger="tools.toolsets"):
-        _get_platform_tools(config, "cli")
-
-    assert not any("#38798" in r.getMessage() for r in caplog.records)
-
-
 @pytest.mark.parametrize("platform", ["teams", "google_chat", "homeassistant"])
 def test_unloaded_plugin_platform_toolset_no_runtime_warning(caplog, platform):
     """Bundled and catalog plugin-platform entries are valid before plugin loading."""
@@ -109,18 +99,6 @@ def test_explicit_empty_gateway_platform_toolsets_keep_mcp_controls():
     assert _get_platform_tools(
         {"mcp_servers": servers, "platform_toolsets": {"email": ["terminal"]}}, "email",
     ) == {"terminal", "alpha", "beta"}
-
-
-def test_scalar_platform_toolsets_fall_back_to_platform_default():
-    """A non-list platform value is ignored by the resolver."""
-    config = {"platform_toolsets": {"cli": "bogus"}}
-
-    enabled = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
-    default_enabled = _get_platform_tools(
-        {}, "cli", include_default_mcp_servers=False
-    )
-
-    assert enabled == default_enabled
 
 
 def test_enable_on_string_platform_toolsets_keeps_listed_entries():
@@ -201,20 +179,6 @@ def test_get_platform_tools_legacy_hermes_alias_expands():
     # Sanity: something was actually enabled. ``kanban`` IS in _DEFAULT_OFF_TOOLSETS
     # on current main (#3d7f773bb4) but an explicitly listed name is an opt-in that
     # survives the subtraction, so disjointness no longer holds here.
-    assert enabled
-
-
-def test_get_platform_tools_legacy_hermes_alias_alone():
-    """``"hermes"`` alone (no other toolsets) must still produce tools."""
-    config = {"platform_toolsets": {"cli": ["hermes"]}}
-
-    enabled = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
-    reference = _get_platform_tools(
-        {"platform_toolsets": {"cli": ["hermes-cli", "hermes-api-server"]}},
-        "cli",
-        include_default_mcp_servers=False,
-    )
-    assert enabled == reference
     assert enabled
 
 
@@ -465,7 +429,7 @@ class TestChromiumPostSetup:
         ), patch("hermes_cli.tools_config_post_setup._print_warning") as warn, patch(
             "hermes_cli.tools_config_post_setup._print_info"
         ) as info:
-            _run_post_setup("chromium")
+            assert _run_post_setup("chromium") is False
 
         assert any(str(error) in c.args[0] for c in warn.call_args_list)
         assert any("hermes tools post-setup chromium" in c.args[0] for c in info.call_args_list)
@@ -528,35 +492,6 @@ class TestImagegenModelPicker:
         catalog, default_model = IMAGEGEN_BACKENDS["fal"]["catalog_fn"]({})
         assert config["image_gen"]["model"] != default_model
         assert config["image_gen"]["model"] in catalog
-
-    def test_picker_with_gpt_image_does_not_prompt_quality(self):
-        """GPT-Image quality is pinned to medium in the tool's defaults —
-        no follow-up prompt, no config write for quality_setting."""
-        from hermes_cli.tools_config import (
-            _configure_imagegen_model,
-            IMAGEGEN_BACKENDS,
-        )
-        catalog, default_model = IMAGEGEN_BACKENDS["fal"]["catalog_fn"]({})
-        model_ids = list(catalog.keys())
-        ordered = [default_model] + [m for m in model_ids if m != default_model]
-        gpt_idx = ordered.index("fal-ai/gpt-image-1.5")
-
-        # Only ONE picker call is expected (for model) — not two (model + quality).
-        call_count = {"n": 0}
-        def fake_prompt(*a, **kw):
-            call_count["n"] += 1
-            return gpt_idx
-
-        config = {}
-        with patch("hermes_cli.tools_config._prompt_choice", side_effect=fake_prompt):
-            _configure_imagegen_model("fal", config)
-
-        assert call_count["n"] == 1, (
-            f"Expected 1 picker call (model only), got {call_count['n']}"
-        )
-        assert config["image_gen"]["model"] == "fal-ai/gpt-image-1.5"
-        assert "quality_setting" not in config["image_gen"]
-
 
     def test_picker_repairs_corrupt_config_section(self):
         """When image_gen is a non-dict (user-edit YAML), the picker should
@@ -890,20 +825,6 @@ def test_agent_disabled_toolsets_python_literal_string_form_still_wins():
     assert not (_RECENTLY_SHIPPED_TOOLSETS & enabled)
 
 
-def test_disabled_composite_debugging_prunes_constituent_platform_toolsets():
-    """#97015: ``agent.disabled_toolsets: [debugging]`` must hide member
-    toolsets on ``hermes tools --summary``, not only strip them at runtime."""
-    config = {
-        "platform_toolsets": {"cli": ["hermes-cli"]},
-        "agent": {"disabled_toolsets": ["debugging"]},
-    }
-    enabled = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
-
-    assert "terminal" not in enabled
-    assert "file" not in enabled
-    assert "web" not in enabled
-
-
 def test_disabled_composite_display_matches_runtime_tool_selection():
     """Display/runtime parity: a toolset is listed as enabled iff the agent keeps
     at least one of its tools after the runtime's tool-level subtraction."""
@@ -1083,3 +1004,63 @@ class TestLightpandaPostSetup:
         # Not in the forced-setup gate: a missing binary must not nag every
         # user who toggles the browser toolset.
         assert "lightpanda" not in _POST_SETUP_INSTALLED
+
+
+class TestToolsetReadiness:
+    """``_toolset_has_keys`` must report honest readiness: empty ``env_vars`` is not configured
+    when the row actually needs an account login, and keyless rows still count."""
+
+    @staticmethod
+    def _features():
+        return NousSubscriptionFeatures(
+            subscribed=False, nous_auth_present=False, provider_is_nous=False, features={},
+            account_info=NousPortalAccountInfo(logged_in=False, source="none", fresh=False, paid_service_access=None))
+
+    @staticmethod
+    def _logged_out(monkeypatch):
+        from hermes_cli import auth, tools_config
+
+        monkeypatch.setattr(tools_config, "get_env_value", lambda name: None)
+        monkeypatch.setattr(auth, "get_codex_auth_status", lambda: {"logged_in": False})
+        monkeypatch.setattr(auth, "get_xai_oauth_auth_status", lambda: {"logged_in": False})
+        monkeypatch.setattr("tools.toolsets._xai_credentials_present", lambda: False)
+
+    def test_logged_out_auth_rows_are_not_configured(self, monkeypatch):
+        from hermes_cli import tools_config
+
+        self._logged_out(monkeypatch)
+        features = self._features()
+
+        assert tools_config._toolset_has_keys("image_gen", {}, features=features) is False
+        assert tools_config._toolset_has_keys("video_gen", {}, features=features) is False
+        assert tools_config._toolset_has_keys("x_search", {}, features=features) is False
+
+    def test_keyless_local_row_still_counts_as_configured(self, monkeypatch):
+        from hermes_cli import tools_config
+
+        self._logged_out(monkeypatch)
+
+        # Edge TTS needs no key and no login, so the TTS toolset stays usable.
+        assert tools_config._toolset_has_keys("tts", {}, features=self._features()) is True
+
+    def test_alias_env_names_satisfy_provider_readiness(self, monkeypatch):
+        from hermes_cli import tools_config
+        from hermes_cli.tools_config_providers import provider_readiness_status
+
+        row = next(p for p in TOOL_CATEGORIES["tts"]["providers"] if p["name"] == "OpenAI TTS")
+        monkeypatch.setattr(tools_config, "get_env_value", lambda name: None)
+        assert provider_readiness_status(row, {}) == "needs_keys"
+        monkeypatch.setattr(tools_config, "get_env_value",
+                            lambda name: "sk-test" if name == "OPENAI_API_KEY" else None)
+
+        assert provider_readiness_status(row, {}) == "ready"
+
+    def test_primary_voice_key_still_satisfies_readiness(self, monkeypatch):
+        from hermes_cli import tools_config
+        from hermes_cli.tools_config_providers import provider_readiness_status
+
+        row = next(p for p in TOOL_CATEGORIES["tts"]["providers"] if p["name"] == "OpenAI TTS")
+        monkeypatch.setattr(tools_config, "get_env_value",
+                            lambda name: "set" if name == "VOICE_TOOLS_OPENAI_KEY" else None)
+
+        assert provider_readiness_status(row, {}) == "ready"

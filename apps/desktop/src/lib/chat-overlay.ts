@@ -12,6 +12,8 @@ export interface ChatOverlaySession {
 export type ChatOverlayActivity = { type: 'input' | 'leave' } | { type: 'pointer'; x: number; y: number }
 
 export interface ChatTextEffect {
+  /** Defaults to a word ripple. Older hosts ignore the mode. */
+  mode?: 'ripple' | 'scatter'
   x: number
   y: number
   radius?: number

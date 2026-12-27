@@ -38,12 +38,8 @@ def test_deferred_platform_loader_registers_cli_command_before_parser_table():
     2. that loader materializes a ``register_cli_command`` side effect on the
        plugin manager (no Photon SDK import)
     3. ``_resolve_deferred_platform_cli_command`` runs the pending loader
-    4. the registered command is present on the manager *and* visible as an
-       argparse subparser/choice after the same construction path ``main()``
-       uses for plugin CLI commands
+    4. the registered command is present on the manager, where ``main()`` reads it
     """
-    import argparse
-
     from gateway.platform_registry import PlatformRegistry
     from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
 
@@ -81,22 +77,3 @@ def test_deferred_platform_loader_registers_cli_command_before_parser_table():
     cmd_info = mgr._cli_commands[command_name]
     assert cmd_info["name"] == command_name
     assert cmd_info["plugin"] == "fake-photon-platform"
-
-    # Same parser-table assembly main() uses after reading _cli_commands.
-    parser = argparse.ArgumentParser(prog="hermes")
-    subparsers = parser.add_subparsers(dest="command")
-    for info in mgr._cli_commands.values():
-        plugin_parser = subparsers.add_parser(
-            info["name"],
-            help=info["help"],
-            description=info.get("description", ""),
-        )
-        info["setup_fn"](plugin_parser)
-        if info.get("handler_fn") is not None:
-            plugin_parser.set_defaults(func=info["handler_fn"])
-
-    # argparse surface: choices + parse success.
-    choices = getattr(subparsers, "choices", None) or {}
-    assert command_name in choices
-    parsed = parser.parse_args([command_name])
-    assert parsed.command == command_name

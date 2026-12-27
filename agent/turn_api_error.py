@@ -17,12 +17,14 @@ from typing import Any, Dict, Optional
 
 from agent.api_error_summary import is_provider_stream_parse_error
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
-from agent.route_verdicts import route_visit
+from agent.route_verdicts import count_failed_route_attempt, route_visit
+from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
+from agent.turn_interrupt_exit import end_turn_on_interrupt, interruptible_backoff_sleep, is_interrupt_requested
 from agent.turn_recovery import (
-    abort_turn_on_interrupt, compute_error_backoff, free_tier_cooldown_ends_turn,
-    interruptible_backoff_sleep, log_api_error_attempt,
+    compute_error_backoff, free_tier_cooldown_ends_turn,
+    log_api_error_attempt,
     max_retries_exhausted_result, nonretryable_client_error_result, recover_after_classification,
     recover_before_classification, route_classified_error, settle_delivered_partial,
 )
@@ -57,14 +59,18 @@ def handle_api_error(
     conversation_history: Any, approx_tokens: Any, retry_count: Any, max_retries: Any,
     compression_attempts: Any, max_compression_attempts: Any, api_call_count: Any,
     api_request_id: Any, api_start_time: Any, effective_task_id: Any, turn_id: Any,
-    current_turn_user_idx: Any = None,
+    current_turn_user_idx: Any = None, route_attempts: Optional[RouteAttemptTally] = None,
 ) -> ApiErrorVerdict:
     """Recover from ``api_error`` in the original order. Every fallback activation must leave
     the retry loop with ``restart_with_rebuilt_messages`` armed (``"break"``) so the pre-API
     preflight re-runs against the fallback's context window (#84733)."""
     _provider_overflow_recovery_pending = False
+    failed_on_route = count_failed_route_attempt(agent, route_attempts)
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ApiErrorVerdict:
+        if action == "return" and isinstance(result, dict) and result.get("failed"):
+            # Every terminal exit, classified early returns included (on_session_end).
+            result = result | {"failure_attempts": failed_on_route}
         return ApiErrorVerdict(
             action=action, thinking_spinner=thinking_spinner, messages=messages,
             active_system_prompt=active_system_prompt, conversation_history=conversation_history,
@@ -167,17 +173,16 @@ def handle_api_error(
         retryable=bool(classified.retryable),
     )
 
-    if agent._interrupt_requested:
+    if is_interrupt_requested(agent):
         # Preserve a pending redirect: the user is steering, not stopping — rebuild the
         # turn from the correction instead of aborting.
-        if agent.clear_interrupt(preserve_redirect=True):
-            _retry.restart_with_redirected_messages = True
-            return _verdict("break")
-        return _verdict("return", abort_turn_on_interrupt(
-            agent, messages, conversation_history, api_call_count,
+        stopped = end_turn_on_interrupt(
+            agent, _retry, messages=messages, conversation_history=conversation_history,
+            api_call_count=api_call_count,
             abort_message="Interrupt detected during error handling, aborting retries.",
             interrupt_text=f"Operation interrupted: handling API error ({error_type}: {agent._clean_error_message(str(api_error))}).",
-        ))
+        )
+        return _verdict("break") if stopped is None else _verdict("return", stopped)
 
     _ce = route_classified_error(
         agent, api_error, classified, _retry, error_msg=error_msg, error_context=error_context,

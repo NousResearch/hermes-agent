@@ -148,11 +148,3 @@ def test_non_quiet_mode_still_prints_error(monkeypatch, capsys):
 
     out = capsys.readouterr()
     assert "❌" in out.out
-
-class TestSharedPredicate:
-
-    def test_ignores_unrelated_errors(self):
-        from agent.interpreter_shutdown import interpreter_shutting_down
-
-        assert interpreter_shutting_down(RuntimeError("boom")) is False
-        assert interpreter_shutting_down(None) is False

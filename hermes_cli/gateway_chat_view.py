@@ -6,7 +6,7 @@ import sys
 import uuid
 
 from agent.turn_lineage import launched_by_hermes_turn
-from hermes_cli.gateway_client import GatewayClientError
+from hermes_cli.gateway_client import GatewayClientError, cli_reply_surface
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +89,25 @@ def lost_admission(snapshot, admission_id):
     return lost
 
 
+
+def approval_answer(prompt, answer):
+    """`/approve <id> <choice> [1,3]`. A batched schedule card (one that lists ``jobs``) is answered
+    with the jobs kept: the listed subset, else every job it showed. The gateway refuses an allow of
+    a job list that names none."""
+    choice, _, picked = answer.strip().partition(" ")
+    jobs = [job["index"] for job in prompt.get("jobs") or ()]
+    if not jobs or choice == "deny":
+        return {"choice": choice}
+    if not picked.strip():
+        return {"choice": choice, "include": jobs}
+    try:
+        include = [int(part) for part in picked.replace(" ", "").split(",") if part]
+    except ValueError:
+        raise GatewayClientError(f"Pick jobs by number, e.g. /approve {prompt['prompt_id']} {choice} 1,3") from None
+    if not include or set(include) - set(jobs):
+        raise GatewayClientError(f"This card lists jobs {', '.join(map(str, jobs))}")
+    return {"choice": choice, "include": include}
+
 class GatewayChatView:
     def __init__(self, client, snapshot, *, quiet=False, emitter=None, usage_file=None, resumed=False,
                  program_resume=False, resume_flags=()):
@@ -144,10 +163,16 @@ class GatewayChatView:
 
     def show_prompt(self, prompt):
         print(f"\n{prompt.get('description') or prompt.get('question') or 'Approval required'}", file=sys.stderr)
-        if prompt.get("command"):
+        # A schedule card's ``command`` is the gate's synthetic ``<cronjob_manage> (...)`` label: the
+        # description above already is the job.
+        if prompt.get("command") and prompt.get("approval_kind") not in ("schedule", "schedule_edit"):
             print(prompt["command"], file=sys.stderr)
+        for job in prompt.get("jobs") or ():
+            print(f"  {job['index']}. {job.get('summary') or job.get('name')}", file=sys.stderr)
         command = "/approve" if prompt["kind"] == "approval" else "/answer"
-        print(f"{command} {prompt['prompt_id']} <{'|'.join(prompt.get('choices', [])) or 'answer'}>", file=sys.stderr)
+        subset = " [1,3 to keep only those jobs]" if prompt.get("jobs") else ""
+        print(f"{command} {prompt['prompt_id']} <{'|'.join(prompt.get('choices', [])) or 'answer'}>{subset}",
+              file=sys.stderr)
 
     async def render(self):
         while True:
@@ -276,6 +301,8 @@ class GatewayChatView:
             handler(admission, payload)
 
     def _session_info(self, admission, payload):
+        if payload.get("model"):
+            self.model = str(payload["model"]).split("/")[-1]
         self.pending = payload.get("pending", self.pending)
         self.generation = payload.get("execution_generation", self.generation)
 
@@ -367,7 +394,7 @@ class GatewayChatView:
         sid, gaps = self.session_id, self.gaps
         receipt = await self.client.rpc("prompt.submit", session_id=self.session_id,
                                         input_id=uuid.uuid4().hex, text=text,
-                                        **({"finite": True} if self.finite else {}),
+                                        **({"finite": True} if self.finite else cli_reply_surface(self.client)),
                                         **({"unattended": True} if self.finite and self.unattended else {}),
                                         **({"hermes_launched": True} if self.finite and launched_by_hermes_turn() else {}))
         if (receipt or {}).get("voice_stopped") is True:
@@ -403,7 +430,7 @@ class GatewayChatView:
                 raise GatewayClientError("No matching pending control; resume to refresh")
             await self.client.rpc(expected + ".respond", session_id=self.session_id,
                 execution_generation=prompt["execution_generation"], prompt_id=prompt_id,
-                **({"choice": answer} if expected == "approval" else {"answer": answer}))
+                **(approval_answer(prompt, answer) if expected == "approval" else {"answer": answer}))
             return True
         if command == "/discard":
             snapshot = await self.client.rpc("session.resume", session_id=self.session_id)
@@ -518,7 +545,8 @@ class GatewayChatView:
         the in-process CLI does (``_confirm_expensive_model_switch``: switch anyway once, or cancel)
         on this composer. Only an explicit yes applies; anything else keeps the current model."""
         from agent.i18n import t
-        from hermes_cli.gateway_mutations import confirm_choice, confirmation_title
+        from approval.slash_confirm import typed_choice
+        from hermes_cli.gateway_mutations import confirmation_title
         choices = [("once", t("cli.model.choice_switch_anyway"), t("cli.model.desc_switch_anyway")),
                    ("cancel", t("cli.model.choice_cancel"), t("cli.model.desc_keep_current_model"))]
         print(f"\n!!! {confirmation_title(refusal)} !!!\n{refusal['confirm_message']}\n")
@@ -528,7 +556,7 @@ class GatewayChatView:
             raw = await self._read_line(self._composer, t("cli.model.confirm_choice_prompt"))
         except (KeyboardInterrupt, EOFError):
             raw = ""
-        if not self.failure and confirm_choice(raw, choices) == "once":
+        if not self.failure and typed_choice(raw, [choice[0] for choice in choices]) == "once":
             return True
         print(t("cli.model.switch_cancelled"))
         return False

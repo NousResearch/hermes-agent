@@ -65,11 +65,18 @@ export const arDiagnostics = {
       diskFull: 'القرص ممتلئ — حرّر مساحة ثم أعد المحاولة.',
       methodNotAllowed: 'رفضت خلفية سطح المكتب هذا الطلب (405 Method Not Allowed). جرب إعادة تشغيل Hermes Desktop.',
       microphonePermission: 'تم رفض إذن الميكروفون.',
+      tooLarge: 'رسالة الخطأ أكبر من أن تُعرض.',
       errorPage: (status: null | number) =>
         status === null ? 'أعاد الخادم خطأً. حاول مرة أخرى.' : `أعاد الخادم خطأً (${status}). حاول مرة أخرى.`,
       openaiRejectedApiKey: 'رفض OpenAI مفتاح API.',
       openaiTtsNeedsKey: 'يتطلب OpenAI TTS المفتاح VOICE_TOOLS_OPENAI_KEY أو OPENAI_API_KEY.',
-      codeSkewRestartRequired: 'بعد التحديث ما زال هذا الخلفية يشغّل كودا قديما. أعد تشغيله لتحميل الكود الجديد.'
+      codeSkewRestartRequired: 'بعد التحديث ما زال هذا الخلفية يشغّل كودا قديما. أعد تشغيله لتحميل الكود الجديد.',
+      gatewayNoReply: 'يستغرق Hermes وقتًا طويلًا للرد. ربما يكون مشغولًا؛ حاول مرة أخرى بعد قليل.',
+      gatewayDisconnected: 'انقطع الاتصال بـ Hermes. سيعيد الاتصال تلقائيًا؛ حاول مرة أخرى بعد قليل.',
+      gatewayConnectionChanged: 'أعاد Hermes الاتصال أثناء تنفيذ هذا. حاول مرة أخرى.',
+      gatewayNotConnected: 'Hermes غير متصل بعد. حاول مرة أخرى بعد قليل.',
+      gatewayUnreachable: 'تعذّر الوصول إلى Hermes. تأكد من أنه يعمل، ثم حاول مرة أخرى.',
+      gatewayRestarting: 'يُعاد تشغيل Hermes. حاول مرة أخرى بعد قليل.'
     },
     voice: {
       configureSpeechToText: 'اضبط تحويل الكلام إلى نص لاستخدام وضع الصوت.',
@@ -77,6 +84,7 @@ export const arDiagnostics = {
       autoFallback: (engine, vendor, next) => `لم يبدأ ${engine} بحسابك في ${vendor}، لذا يستخدم الوضع التلقائي ${next} لهذه المكالمة.`,
       authFallbackQuota: (engine, account, vendor) => `نفدت حصة الصوت في ${account}، لذا تعمل مكالمة ${engine} هذه عبر مفتاح ${vendor} API (يُحتسب بالدقيقة).`,
       authFallbackRefused: (engine, account, vendor) => `رفضت خطة ${account} تشغيل ${engine}، لذا تعمل هذه المكالمة عبر مفتاح ${vendor} API (يُحتسب بالدقيقة).`,
+      authFallbackToNous: (engine, account, vendor, fromKey) => (fromKey ? `تعذّر على مفتاح API من ${vendor} استقبال مكالمة ${engine} هذه، لذا تعمل عبر أرصدة Nous (تُحتسب بالثانية).` : `تعذّر على خطة ${account} استقبال مكالمة ${engine} هذه، لذا تعمل عبر أرصدة Nous (تُحتسب بالثانية).`),
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `تعذّر بدء ${engine} بخطة ${account}: نفدت حصة الصوت أو لا تشمل الخطة الصوت. حوّل ${engine} إلى مفتاح ${vendor} API لمتابعة الحديث.` : `تعذّر بدء ${engine} بخطة ${account}: نفدت حصة الصوت أو لا تشمل الخطة الصوت. أضف مفتاح ${vendor} API لمتابعة الحديث.`,
       useApiKey: vendor => `استخدام مفتاح ${vendor} API`,
       microphoneAccessDenied: 'تم رفض الوصول إلى الميكروفون.',
@@ -135,6 +143,10 @@ export const arDiagnostics = {
       accessReadWriteBody: folder => `قراءة وكتابة: ${folder}`,
       networkTitle: 'مطلوب الوصول إلى موقع',
       networkTitleNamed: session => `مطلوب الوصول إلى موقع — ${session}`,
+      scheduleTitle: 'يريد Hermes جدولة مهمة',
+      scheduleTitleNamed: session => `يريد Hermes جدولة مهمة — ${session}`,
+      scheduleEditTitle: 'يريد Hermes تعديل مهمة مجدولة',
+      scheduleEditTitleNamed: session => `يريد Hermes تعديل مهمة مجدولة — ${session}`,
       allowAction: 'السماح',
       denyAction: 'رفض',
       inputTitle: 'مطلوب إدخال',

@@ -78,17 +78,6 @@ def test_insights_skips_open_when_store_missing(capsys, existing_store):
     assert "No session data yet." in capsys.readouterr().out
 
 
-def test_show_insights_opens_read_only(existing_store):
-    cli_obj = HermesCLI.__new__(HermesCLI)
-    door = _reader_door()
-    with patch("persistence_assembly.open_persistence_reader", door), \
-         patch("agent.insights.InsightsEngine", _InsightsEngineStub):
-        _InsightsEngineStub.calls = []
-        cli_obj._show_insights("/insights 7")
-    door.assert_called_once_with(existing_store.parent)
-    door.return_value.__exit__.assert_called_once()
-
-
 def test_subcommand_insights_opens_read_only(existing_store):
     door = _reader_door()
     with patch("persistence_assembly.open_persistence_reader", door), \

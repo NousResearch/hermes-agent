@@ -9,6 +9,7 @@ import { $composerPopout, $composerPopoutGesturesEnabled } from '@/store/compose
 import { isSecondaryWindow } from '@/store/windows'
 
 import { ChatOverlaySlot } from '../overlay/slot'
+import { useSessionView } from '../session-view'
 
 import { $floatingComposerOwner } from './floating-state'
 import { registerFloatingComposer } from './floating-target'
@@ -43,6 +44,10 @@ export function FloatingComposerSurface({ children, overlay, suppressOverlay }: 
   const floating = useStoreSelector($composerPopout, state => state.poppedOut) && enabled && !isSecondaryWindow()
   const selected = useStoreSelector($floatingComposerOwner, owner => owner?.id === id)
   const visible = paneVisible && (!floating || selected)
+  // The overlay layer belongs to the stored chat, not the runtime id: a switch
+  // drops the runtime id to null before binding the next one, and a layer keyed
+  // on it remounted every contribution twice per switch.
+  const overlayKey = useStore(useSessionView().$storedId)
 
   useLayoutEffect(() => {
     const surface = anchorRef.current?.closest<HTMLElement>('[data-chat-surface]')
@@ -83,7 +88,7 @@ export function FloatingComposerSurface({ children, overlay, suppressOverlay }: 
     <>
       <div className="contents" ref={anchorRef} {...hiddenPaneProps(!visible)} />
       {visible && !floating && !suppressOverlay && overlay && (
-        <ChatOverlaySlot anchor={anchorRef} host={host} key={overlay.sessionId} session={overlay} />
+        <ChatOverlaySlot anchor={anchorRef} host={host} key={overlayKey} session={overlay} />
       )}
       {createPortal(<ComposerVisibleContext value={visible}>{children}</ComposerVisibleContext>, host)}
     </>

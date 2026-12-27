@@ -144,6 +144,7 @@ def build_gateway_parser(
                "4 authorization/profile mismatch; 5 deadline; 6 draining/update-paused; "
                "7 inaccessible/conflicting supervisor. Pending startup is not readiness.")
     _flag(gateway_ensure, "--json", help="Emit one credential-free JSON result (default)")
+    _flag(gateway_ensure, "--no-replace", help="Start a missing gateway but never replace a running owner")
     gateway_ensure.add_argument("--timeout", default="60",
                                 help="Total startup deadline in seconds (default: 60)")
     gateway_ensure.set_defaults(func=cmd_gateway_ensure)
@@ -209,8 +210,18 @@ def build_gateway_parser(
     _flag(gateway_stop, "--all", help="Stop ALL gateway processes across all profiles")
     _flag(gateway_stop, "-y", "--yes", "--interrupt", dest="interrupt", help=_INTERRUPT_HELP.format(verb="stop"))
 
+    from hermes_cli.gateway_windows_startup import cmd_relaunch_decision
+    relaunch_decision = gateway_subparsers.add_parser(
+        "relaunch-decision", help="(internal) the Windows login item asks whether to launch the gateway")
+    relaunch_decision.add_argument("script", help="the gateway launcher the login item chains")
+    relaunch_decision.add_argument("generation", help="g + the stop generation the login item started with")
+    relaunch_decision.add_argument("phase", help="logon, wait:<lowest generation read> or relaunch")
+    relaunch_decision.set_defaults(func=cmd_relaunch_decision)
+
     gateway_restart = gateway_subparsers.add_parser("restart", help="Restart gateway service")
     _add_system_flag(gateway_restart)
+    _flag(gateway_restart, "--listener-only", help=(
+        "Replace only the isolated Linux Webapp acceptor. Keep sessions, jobs and loaded code running."))
     _flag(gateway_restart, "--all",
         help="Kill ALL gateway processes across all profiles before restarting")
     _flag(gateway_restart, "--force", help=_FORCE_SERVED_PROFILE_HELP)
@@ -277,22 +288,16 @@ def build_gateway_parser(
     _flag(gateway_migrate_legacy, "-y", "--yes", dest="yes", help="Skip the confirmation prompt")
 
     gateway_migrate = gateway_subparsers.add_parser(
-        "migrate", help="Converge every per-profile gateway onto the ONE host gateway",
-        description="Converge this host onto the one-gateway-per-host model: stop and uninstall "
-            "each secondary profile's gateway and its supervisor unit (systemd, launchd, Windows "
-            "Scheduled Task), then restart the default profile's gateway so it serves every "
-            "profile. Runs a preflight first (duplicate bot tokens, port-binding platforms "
-            "without a /p/<profile>/ ingress) and changes nothing when blocked. Safe to re-run: a "
-            "half-migrated host converges on the next run. Per-profile gateways are not a "
-            "supported topology any more, so there is no rollback command.")
-    _flag(gateway_migrate, "--multiplex", dest="multiplex", help="Converge onto the one host gateway (default)")
+        "migrate", help="Consolidate profile gateways or preview a backend migration",
+        description="By default, consolidate per-profile gateways onto the default gateway for this host. "
+            "This removes secondary gateway services and has no rollback. With --backends, instead preview "
+            "moving this profile's dashboard or serve backend to the gateway's Webapp. Add --apply to move it.")
+    _flag(gateway_migrate, "--multiplex", help=argparse.SUPPRESS)
     _flag(gateway_migrate, "--dry-run", dest="dry_run", help="Print the plan and blockers without changing anything")
     _flag(gateway_migrate, "-y", "--yes", dest="yes", help="Apply without confirmation")
     _flag(gateway_migrate, "--backends", dest="backends",
-        help="Report serve/dashboard background services and their ownership; "
-        "changes no service (normal Hermes startup bookkeeping still runs)")
-    _flag(gateway_migrate, "--json", dest="json",
-        help="With --backends: machine-readable output (the report, the plan, a run's result, --status)")
+        help="List serve/dashboard services and preview this profile's move without changing anything")
+    _flag(gateway_migrate, "--json", help=argparse.SUPPRESS)
     _flag(gateway_migrate, "--apply", dest="apply",
         help="With --backends: move this home from the old dashboard/serve backend to the gateway's Webapp "
         "on the same address (with --dry-run: print the plan and blockers only)")
@@ -300,19 +305,9 @@ def build_gateway_parser(
         help="With --backends: undo a finished backend migration from its manifest")
     _flag(gateway_migrate, "--status", dest="status",
         help="With --backends: state of the last or ongoing backend migration")
-    gateway_migrate.add_argument("--address", dest="address", metavar="HOST:PORT",
-        help="With --backends --apply: the old backend on this address (several found: the others still block)")
-    _flag(gateway_migrate, "--keep-webapp-address", dest="keep_webapp_address",
-        help="With --backends --apply: retire the old backend but keep the Webapp on its current address")
-    _flag(gateway_migrate, "--force-interrupt", dest="force_interrupt",
-        help="With --backends --apply: proceed although a turn is running on the old backend (it is interrupted) "
-        "or a gateway of this home runs outside its service (it is stopped)")
-    gateway_migrate.add_argument("--expect", dest="expect", metavar="TOKEN",
-        help="With --backends --apply: change nothing (exit 8) unless the backend found now is the one whose "
-        "expect_token the --dry-run --json plan printed")
-    _flag(gateway_migrate, "--detach", dest="detach",
-        help="With --backends --apply or --restore: run outside this process group / systemd cgroup and "
-        "return at once (follow it with --status)")
+    _flag(gateway_migrate, "--force-interrupt", help=argparse.SUPPRESS)
+    gateway_migrate.add_argument("--expect", metavar="TOKEN", help=argparse.SUPPRESS)
+    _flag(gateway_migrate, "--detach", help=argparse.SUPPRESS)
     _flag(gateway_migrate, "--detached-run", dest="detached_run", help=argparse.SUPPRESS)
     gateway_migrate.add_argument("--detached-ack", dest="detached_ack", help=argparse.SUPPRESS)
 

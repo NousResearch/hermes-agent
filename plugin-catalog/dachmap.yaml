@@ -1,0 +1,18 @@
+name: dachmap
+repo: https://github.com/ralfrmobil/dachmap-hermes-plugin
+sha: 240d688c44ee9bb9d94c382ca2eb5769a23fd00d
+description: "DACHmap maps for Hermes: place search, cycling, hiking and driving routes with elevation profile, terrain elevation and line of sight, and interactive map links via the public DACHmap MCP server (best coverage in Germany, Austria, Switzerland). Disclosure — configuration-only portable package (plugin.json, mcp.json, one skill); every tool call sends its parameters (place names, addresses, coordinates, route options) over HTTPS to www.dachmap.de and nowhere else; read-only tools, no credentials, no telemetry, no files written, no shell commands, no background processes."
+maintainer: ralfrmobil
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/ralfrmobil/dachmap-hermes-plugin#readme
+version: "1.0.0"
+readme: true
+platforms: []
+title: "DACHmap"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

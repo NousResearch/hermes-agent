@@ -209,6 +209,16 @@ class FsWriteText(BaseModel):
     content: str
     #: The session the file was read for: its /workspace is that session's sandbox.
     session_id: Optional[str] = None
+    #: *content* carries the file's own line endings: write it as is, with no newline translation.
+    exact: bool = False
+
+
+class ReportExportBody(BaseModel):
+    """A previewed Markdown report to export: *content* is the exact text the user approved."""
+    path: str
+    content: str
+    formats: list[str] = ["md", "docx", "pdf"]
+    session_id: Optional[str] = None
 
 
 class FsRename(BaseModel):
@@ -290,6 +300,12 @@ class VoiceLiveSessionRequest(BaseModel):
     voice: Optional[str] = None
     resume_handle: str = ""
     no_search: bool = False
+
+class VoiceLiveReleaseRequest(BaseModel):
+    """POST /api/audio/voice-live/release: the call on ``engine`` hung up; end the session the
+    backend opened for it (``release_id`` from the session answer: GPT-Live on Nous credits)."""
+    engine: str = "gpt-live"
+    release_id: str = ""
 
 class TTSLeaseRequest(BaseModel):
     """POST /api/audio/tts-lease: ``lease`` names the toggle/surface holding the lease
@@ -487,6 +503,8 @@ class ImportRequest(BaseModel):
     force: bool = False
     # --keep-host: replace the agent but keep what its host provisioned (Hermes Cloud transfer/undo).
     keep_host: bool = False
+    # The same key again answers with the import it started (web_routers/import_ops.py).
+    request_key: Optional[str] = None
 
 class HookCreate(BaseModel):
     event: str
@@ -565,11 +583,13 @@ class SkillToggle(BaseModel):
     name: str
     enabled: bool
     profile: Optional[str] = None
+    path: Optional[str] = None
 
 class SkillLock(BaseModel):
     name: str
     locked: bool
     profile: Optional[str] = None
+    path: Optional[str] = None
 
 class SkillCreate(BaseModel):
     name: str
@@ -581,6 +601,7 @@ class SkillContentUpdate(BaseModel):
     name: str
     content: str
     profile: Optional[str] = None
+    path: Optional[str] = None
 
 class ToolsetToggle(BaseModel):
     enabled: bool

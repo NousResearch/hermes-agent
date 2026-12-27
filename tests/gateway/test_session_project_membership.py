@@ -273,6 +273,101 @@ async def test_sidebar_membership_mutation_lineage_inheritance_and_revision_bump
 
 
 @pytest.mark.asyncio
+async def test_move_to_project_rehomes_a_chat_whose_folder_is_gone(tmp_path, monkeypatch):
+    """HADESK-859: a project folder renamed outside Hermes leaves its chats frozen on a dead cwd, and
+    every turn is refused with copy that names Move to project as the way out. Assigning such a chat to
+    a project moves it into that project's folder; a chat whose folder still exists keeps it, because
+    a project assignment stays membership metadata."""
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+    from gateway.session_mutations import mutate_session
+    from gateway.session_policy import restore_policy, workspace_ready
+
+    store, runner = _authority_fixture(tmp_path, monkeypatch)
+    runner._evict_cached_agent = lambda route: None  # the move publishes a new frozen policy
+    authority = await initialize_session_authority(runner, profile_id="fixture", instance_id="owner")
+    actor = AuthorityConnection(authority, object(), {"user_id": "human", "profile_id": "fixture"}).actor
+    bindings, sessions = authority.persistence.bindings, authority.persistence.sessions
+    old, renamed, kept, target = (tmp_path / name for name in ("my-router", "my-router (Legacy)", "kept", "target"))
+    for folder in (old, kept, target):
+        folder.mkdir()
+    with projects_db.connect_closing(Path(authority.persistence.scope.profile_dir) / "projects.db") as conn:
+        project = projects_db.create_project(conn, name="Target", primary_path=str(target))
+
+    def cwd_of(ref):
+        return restore_policy(bindings.receipt(ref.session_id).policy).cwd
+
+    async def assign(ref, request_id):
+        await mutate_session(authority, actor, ref, {
+            "session_id": ref.session_id, "request_id": request_id,
+            "expected_revision": sessions.get(ref.session_id).runtime_revision, "operation": "sidebar",
+            "payload": {"project_membership": {"state": "assigned", "project_id": project}}})
+
+    try:
+        bricked = create_local_session(authority, actor, {
+            "request_id": "c1", "source": "gui", "cwd": str(old), "model": "m", "toolsets": []})
+        healthy = create_local_session(authority, actor, {
+            "request_id": "c2", "source": "gui", "cwd": str(kept), "model": "m", "toolsets": []})
+        old.rename(renamed)
+        assert not workspace_ready(restore_policy(bindings.receipt(bricked.session_id).policy))
+
+        await assign(bricked, "m1")
+        await assign(healthy, "m2")
+
+        assert (sessions.get(bricked.session_id).project_id, cwd_of(bricked)) == (project, str(target))
+        assert (sessions.get(healthy.session_id).project_id, cwd_of(healthy)) == (project, str(kept))
+
+    finally:
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_replayed_older_assignment_rehomes_into_the_current_project(tmp_path, monkeypatch):
+    """HADESK-859: the folder repair follows the chat's CURRENT project. A chat filed in A, then in B,
+    whose folder then disappears, must not move into A's folder when the A request is replayed (an
+    exact retry answers with its stored receipt) while the sidebar shows B. The answer carries the
+    post-repair revision, so the client's next write is not refused as stale."""
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+    from gateway.session_mutations import mutate_session
+    from gateway.session_policy import restore_policy
+
+    store, runner = _authority_fixture(tmp_path, monkeypatch)
+    runner._evict_cached_agent = lambda route: None  # the move publishes a new frozen policy
+    authority = await initialize_session_authority(runner, profile_id="fixture", instance_id="owner")
+    actor = AuthorityConnection(authority, object(), {"user_id": "human", "profile_id": "fixture"}).actor
+    bindings, sessions = authority.persistence.bindings, authority.persistence.sessions
+    work, folder_a, folder_b = (tmp_path / name for name in ("work", "a", "b"))
+    for folder in (work, folder_a, folder_b):
+        folder.mkdir()
+    with projects_db.connect_closing(Path(authority.persistence.scope.profile_dir) / "projects.db") as conn:
+        project_a = projects_db.create_project(conn, name="A", primary_path=str(folder_a))
+        project_b = projects_db.create_project(conn, name="B", primary_path=str(folder_b))
+    try:
+        chat = create_local_session(authority, actor, {
+            "request_id": "c1", "source": "gui", "cwd": str(work), "model": "m", "toolsets": []})
+        to_a = {"session_id": chat.session_id, "request_id": "to-a",
+                "expected_revision": sessions.get(chat.session_id).runtime_revision, "operation": "sidebar",
+                "payload": {"project_membership": {"state": "assigned", "project_id": project_a}}}
+        await mutate_session(authority, actor, chat, dict(to_a))
+        await mutate_session(authority, actor, chat, {
+            **to_a, "request_id": "to-b", "expected_revision": sessions.get(chat.session_id).runtime_revision,
+            "payload": {"project_membership": {"state": "assigned", "project_id": project_b}}})
+        work.rmdir()
+
+        replayed = await mutate_session(authority, actor, chat, dict(to_a))
+
+        row = sessions.get(chat.session_id)
+        assert row.project_id == project_b
+        assert restore_policy(bindings.receipt(chat.session_id).policy).cwd == str(folder_b)
+        assert replayed["revision"] == row.runtime_revision
+    finally:
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_reupserting_a_branch_keeps_its_auto_membership(tmp_path, monkeypatch):
     """A branch inherits its parent's project once, when its row gains the parent edge. After the
     user resets it to auto (NULL), the constructor upsert the legacy server repeats on every submit

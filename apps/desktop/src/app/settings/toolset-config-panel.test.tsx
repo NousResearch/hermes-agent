@@ -95,6 +95,10 @@ vi.mock('@/store/notifications', () => ({
   notifyError: vi.fn()
 }))
 
+// Clearing a key asks through the shared confirm dialog; no dialog host is
+// mounted in these render tests, so answer yes inline.
+vi.mock('@/store/confirm', () => ({ confirm: vi.fn(async () => true) }))
+
 vi.mock('@/store/activity', () => ({
   upsertDesktopActionTask: vi.fn()
 }))
@@ -727,6 +731,83 @@ describe('ToolsetConfigPanel', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
       await waitFor(() => expect(screen.getByText('Ready')).toBeTruthy())
+    })
+
+    it('keeps the server Ready when only an alias credential satisfies the row', async () => {
+      // The runtime accepts OPENAI_API_KEY for the voice row's display key
+      // VOICE_TOOLS_OPENAI_KEY. The backend therefore reports `ready` while
+      // envState has no primary key set; the panel must not replace that with
+      // needs_keys from a strict env_vars.every() check.
+      getToolsetConfig.mockResolvedValue(
+        config({
+          active_provider: null,
+          providers: [
+            {
+              name: 'OpenAI',
+              badge: 'paid',
+              tag: 'Most natural voices',
+              env_vars: [
+                {
+                  key: 'VOICE_TOOLS_OPENAI_KEY',
+                  prompt: 'Voice tools OpenAI key',
+                  url: 'https://x',
+                  default: null,
+                  is_set: false
+                }
+              ],
+              post_setup: null,
+              requires_nous_auth: false,
+              is_active: false,
+              status: 'ready'
+            }
+          ]
+        })
+      )
+
+      render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
+
+      expect(await screen.findByText('VOICE_TOOLS_OPENAI_KEY')).toBeTruthy()
+      expect(screen.getByText('Ready')).toBeTruthy()
+    })
+
+    it('drops a server-ready provider to Needs keys when its key is cleared', async () => {
+      // The flip side of trusting the server: a user clearing the key in this
+      // panel must update the pill immediately, without waiting for a refetch.
+      getToolsetConfig.mockResolvedValue(
+        config({
+          active_provider: null,
+          providers: [
+            {
+              name: 'ElevenLabs',
+              badge: 'paid',
+              tag: 'Most natural voices',
+              env_vars: [
+                {
+                  key: 'ELEVENLABS_API_KEY',
+                  prompt: 'ElevenLabs API key',
+                  url: 'https://x',
+                  default: null,
+                  is_set: true
+                }
+              ],
+              post_setup: null,
+              requires_nous_auth: false,
+              is_active: false,
+              status: 'ready'
+            }
+          ]
+        })
+      )
+
+      render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
+
+      expect(await screen.findByText('Ready')).toBeTruthy()
+
+      const trigger = await screen.findByRole('button', { name: /^Actions$/ })
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Clear' }))
+
+      await waitFor(() => expect(screen.queryByText('Ready')).toBeNull())
     })
   })
 

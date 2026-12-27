@@ -105,14 +105,6 @@ Second sentence.`
     expect(sanitizeTextForSpeech('The file is below: MEDIA:/tmp/x.py')).toBe('The file is below.')
   })
 
-  it('closes a colon that a code block used to follow', () => {
-    // The real repro: "one line added to the regex list:" then a code fence.
-    // The voice hit the colon, found a wall of punctuation, and stuttered.
-    expect(sanitizeTextForSpeech('One line added to the regex list:\n```ts\nconst x = 1\n```\nBye.')).toBe(
-      'One line added to the regex list. Bye.'
-    )
-  })
-
   it('closes a colon that ends the speakable text', () => {
     expect(sanitizeTextForSpeech('The regex list:')).toBe('The regex list.')
   })

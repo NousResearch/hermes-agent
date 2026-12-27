@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from agent import compression_facade
+from agent.compaction import compression_facade
 from agent import conversation_compression
 from agent.conversation_compression import CompressionCommitFence
 from tests.fixtures.storage_seed import seed_session

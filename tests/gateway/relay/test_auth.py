@@ -13,17 +13,13 @@ drift). Regenerate with:
 
 from __future__ import annotations
 
-from gateway.relay.auth import make_token, make_upgrade_token
+from gateway.relay.auth import make_token
 
 # A fixed 256-bit hex secret used for the frozen connector vector below.
 _SECRET = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 
 # Frozen vector produced by the connector's TypeScript (relayAuthToken.ts).
 _CONN_TOKEN = "Z3ctaW5zdGFuY2UtMTowOjM3YWE3YjE0NWU4NzY0ZDQwM2JhOWM2MzlmMjMwZGQ2M2RlOGVkOTliODhmZWQzNmFhMDI2MjVhOGE3ZTM1NjQ"
-
-
-def test_upgrade_token_is_make_token_of_gateway_id():
-    assert make_upgrade_token("gw-1", _SECRET, 0) == make_token("gw-1", _SECRET, 0)
 
 
 def test_python_make_token_matches_connector_byte_for_byte():

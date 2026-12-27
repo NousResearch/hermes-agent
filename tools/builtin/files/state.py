@@ -19,7 +19,7 @@ import stat
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Iterable, Mapping, NewType, Optional
+from typing import Iterable, Mapping, NewType, Optional
 
 from terminal_backends.hosted_scope import current_sandbox_key, hosted_scope
 
@@ -53,16 +53,6 @@ def version_from_snapshot(snapshot: tuple) -> Version:
     dev, ino, size, mtime_ns, ctime_ns, digest = snapshot
     sha_hex = digest.hex() if isinstance(digest, (bytes, bytearray)) else str(digest)
     return Version(f"{dev}:{ino}:{size}:{mtime_ns}:{ctime_ns}:{sha_hex}")
-
-
-def version_metadata_prefix(version: Version) -> str | None:
-    """Return ``dev:ino:size:mtime_ns:ctime_ns`` prefix if *version* is a host snapshot token."""
-    if not version or version.startswith("mtime:"):
-        return None
-    parts = version.rsplit(":", 1)
-    if len(parts) != 2 or len(parts[1]) != 64:
-        return None
-    return parts[0]
 
 
 def version_sha256(version: Version) -> str | None:
@@ -284,43 +274,6 @@ class FileLedger:
                 if sha is not None:
                     known[path] = sha
         return known
-
-    def snapshot_views(
-        self,
-        task_id: str | None = None,
-        *,
-        scope: str | None = None,
-    ) -> list[tuple[str, str, str, View]]:
-        """Return ``[(scope, task_id, path, view), ...]`` for out-of-lock staleness sweeps."""
-        with self._state_lock:
-            out: list[tuple[str, str, str, View]] = []
-            target_scope = self._scope(scope) if task_id is not None else scope
-            for (s, tid), paths in self._views.items():
-                if task_id is not None and tid != task_id:
-                    continue
-                if target_scope is not None and s != target_scope:
-                    continue
-                for path, view in paths.items():
-                    out.append((s, tid, path, view))
-            return out
-
-    def drop_views_matching(
-        self,
-        predicate: Callable[[str, View], bool],
-        *,
-        task_id: str | None = None,
-        scope: str | None = None,
-    ) -> None:
-        """Drop views for which *predicate(path, view)* is True; runs *predicate* outside the lock."""
-        candidates = self.snapshot_views(task_id, scope=scope)
-        stale = [(s, tid, p, v) for s, tid, p, v in candidates if predicate(p, v)]
-        if not stale:
-            return
-        with self._state_lock:
-            for s, tid, p, v in stale:
-                views = self._views.get((s, tid))
-                if views is not None and views.get(p) == v:
-                    views.pop(p, None)
 
     def decide(
         self,
@@ -570,7 +523,6 @@ __all__ = [
     "record_read",
     "use_ledger",
     "version_from_snapshot",
-    "version_metadata_prefix",
     "version_sha256",
     "writes_since",
 ]

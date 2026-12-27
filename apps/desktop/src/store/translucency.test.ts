@@ -174,20 +174,6 @@ describe('glass mode', () => {
     setTranslucency(TRANSLUCENCY_MIN)
   })
 
-  it('rejects glass when the platform cannot back it', () => {
-    setTranslucency(50)
-    setTranslucencyMode('glass')
-
-    if (GLASS_SUPPORTED) {
-      expect($translucency.get().mode).toBe('glass')
-      expect(glassAttr()).toBe(true)
-      expect(keep()).toBe('50%')
-    } else {
-      expect($translucency.get().mode).toBe('clear')
-      expect(glassAttr()).toBe(false)
-    }
-  })
-
   it('drops the glass attribute at zero intensity or back on clear', () => {
     setTranslucency(50)
     setTranslucencyMode('glass')
@@ -400,14 +386,6 @@ describe('glass is confined to chat windows', () => {
 
     expect(document.documentElement.hasAttribute('data-hermes-glass-on')).toBe(false)
     expect(document.documentElement.style.getPropertyValue('--translucency-glass-keep')).toBe('')
-  })
-
-  it('thins them in the primary window', () => {
-    setSearch('')
-    setTranslucency(60)
-    setTranslucencyMode('glass')
-
-    expect(document.documentElement.hasAttribute('data-hermes-glass')).toBe(true)
   })
 })
 

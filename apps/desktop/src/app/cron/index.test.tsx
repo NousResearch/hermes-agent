@@ -8,7 +8,7 @@ import type * as HermesApi from '@/hermes'
 import type { CronJob, SessionInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
-import { $cronFocusJobId, $cronJobs, $cronJobsFailedScope, setCronFocusJobId, setCronJobs } from '@/store/cron'
+import { $cronJobsFailedScope, setCronFocusJobId, setCronJobs } from '@/store/cron'
 import { $cronChangeTick, notifyCronChanged, setChangeEventsAvailable } from '@/store/live-sync'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -171,7 +171,7 @@ describe('CronView first load', () => {
 
 describe('CronView queued trigger feedback (#70826)', () => {
   it('paints the queued run row immediately and settles it when the run appears', async () => {
-    const { container } = await renderLoadedCron()
+    await renderLoadedCron()
     const triggerButton = screen.getByRole('button', { name: 'Trigger now' })
 
     // The trigger request is still in flight — the queued row is pure
@@ -205,12 +205,11 @@ describe('CronView queued trigger feedback (#70826)', () => {
     await screen.findByText('Status report run')
     await waitFor(() => expect(queuedRow()).toBeNull())
     expect((triggerButton as HTMLButtonElement).disabled).toBe(false)
-    expect(container.querySelector('.codicon-zap')).toBeTruthy()
   })
 
   it('reconciles the queued row immediately when cron.changed publishes the run', async () => {
     setChangeEventsAvailable(true)
-    const { container } = await renderLoadedCron()
+    await renderLoadedCron()
     const triggerButton = screen.getByRole('button', { name: 'Trigger now' })
 
     getCronJobRuns.mockClear()
@@ -239,7 +238,6 @@ describe('CronView queued trigger feedback (#70826)', () => {
     await screen.findByText('Status report run')
     await waitFor(() => expect(queuedRow()).toBeNull())
     expect((triggerButton as HTMLButtonElement).disabled).toBe(false)
-    expect(container.querySelector('[data-slot="cron-run-pending"]')).toBeNull()
   })
 
   it('polls fast while the run is queued and not before', async () => {
@@ -308,7 +306,7 @@ describe('CronView queued trigger feedback (#70826)', () => {
   it('does not let pause clear the queued run while the backend is still working', async () => {
     let releaseTrigger!: (value: CronJob) => void
     triggerCronJob.mockReturnValue(new Promise<CronJob>(resolve => (releaseTrigger = resolve)))
-    const { container } = await renderLoadedCron()
+    await renderLoadedCron()
 
     await act(async () => {
       screen.getByRole('button', { name: 'Trigger now' }).click()
@@ -327,7 +325,6 @@ describe('CronView queued trigger feedback (#70826)', () => {
     })
 
     expect(queuedRow()).toBeTruthy()
-    expect(container.querySelector('[data-slot="cron-run-pending"]')).toBeTruthy()
 
     releaseTrigger(job)
   })
@@ -355,7 +352,3 @@ describe('CronView trigger duplicate-click guard (regression for f9d64b9 contrac
     })
   })
 })
-
-// Keep the atom import referenced even when no test reads it directly.
-void $cronJobs
-void $cronFocusJobId

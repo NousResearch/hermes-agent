@@ -40,7 +40,7 @@ Hermes 有多种不同的可插拔接口——有些使用 Python `register_*` A
 会话存储位于存储接口之后：`persistence/` 中的类型化契约，以及唯一入口 `persistence_assembly`。`SessionDB` 类和 `hermes_state_*` 模块已移除。为外部插件保留的 `hermes_state` 是一个临时兼容模块，遵循英文版插件指南中的弃用政策（Deprecation policy）。它把下表中的名称转发到存储接口，自身不含 SQL，也不持有数据库连接。
 
 - 每个进程第一次使用 `hermes_state` 中的名称时发出一次警告，说明替代方案和移除版本。
-- 该模块在 v0.24、v0.25 和 v0.26 中继续受支持，最早在 v0.27.0 移除。
+- 该模块在 v1.0、v1.1 和 v1.2 中继续受支持，最早在 v1.3.0 移除。
 - 表中未列出的名称不再提供；它们是旧存储的内部辅助函数。
 
 | `hermes_state` 名称 | 替代方案 |
@@ -331,7 +331,7 @@ def register(ctx):
 - `ctx.register_hook()` 订阅生命周期事件
 - `ctx.register_cli_command()` 注册 CLI 子命令（例如 `hermes my-plugin <subcommand>`）
 - `ctx.register_command()` 注册会话内斜杠命令（例如在 CLI / 网关聊天中输入 `/myplugin <args>`）——详见下方[注册斜杠命令](#注册斜杠命令)
-- `ctx.dispatch_tool(name, arguments)` ——以父代理的上下文（审批、凭证、task_id 自动连接）调用任意其他工具（内置或来自其他插件）。适用于需要直接调用 `terminal`、`read_file` 或其他工具的斜杠命令处理器，效果等同于模型直接调用。
+- `ctx.dispatch_tool(tool_name, args)` ——以父代理的上下文（审批、凭证、task_id 自动连接）调用任意其他工具（内置或来自其他插件）。适用于需要直接调用 `terminal`、`read_file` 或其他工具的斜杠命令处理器，效果等同于模型直接调用。
 - 如果此函数崩溃，插件将被禁用，但 Hermes 继续正常运行
 
 **`dispatch_tool` 示例——执行工具的斜杠命令：**
@@ -801,7 +801,7 @@ def register(ctx):
 
 ### 从斜杠命令分发工具
 
-需要编排工具的斜杠命令处理器（生成子代理 `delegate_task`、调用 `file_edit` 等）应使用 `ctx.dispatch_tool()`，而非深入框架内部。父代理上下文（工作区提示、spinner、模型继承）会自动连接。
+需要编排工具的斜杠命令处理器（生成子代理 `delegate_task`、用 `patch` 编辑文件等）应使用 `ctx.dispatch_tool()`，而非深入框架内部。父代理上下文（工作区提示、spinner、模型继承）会自动连接。
 
 ```python
 def register(ctx):
@@ -822,13 +822,14 @@ def register(ctx):
     )
 ```
 
-**签名：** `ctx.dispatch_tool(name: str, args: dict, *, parent_agent=None) -> str`
+**签名：** `ctx.dispatch_tool(tool_name: str, args: dict, **kwargs) -> str`
 
 | 参数 | 类型 | 描述 |
 |-----------|------|-------------|
-| `name` | `str` | 工具注册表中的工具名称（例如 `"delegate_task"`、`"file_edit"`） |
+| `tool_name` | `str` | 工具注册表中的工具名称（例如 `"delegate_task"`、`"patch"`） |
 | `args` | `dict` | 工具参数，与模型发送的格式相同 |
-| `parent_agent` | `Agent \| None` | 可选覆盖。省略时从当前 CLI 代理解析（网关模式下优雅降级） |
+| `parent_agent` | `Agent \| None` | 可选的关键字覆盖。省略时从当前 CLI 代理解析（网关模式下优雅降级） |
+| `**kwargs` | | 其他关键字参数（例如 `task_id`）会转发给工具的处理函数；处理函数不接受的关键字会被丢弃 |
 
 **运行时行为：**
 
@@ -841,6 +842,76 @@ def register(ctx):
 :::tip
 本指南涵盖**通用插件**（工具、钩子、斜杠命令、CLI 命令）。以下各节简要介绍每种专用插件类型的编写模式；每节均链接到其完整指南以获取字段参考和示例。
 :::
+
+### 卸载时清理与受监管的后台任务
+
+在 `register()` 中打开连接、线程或文件的插件，可以在 Hermes 卸载或重新加载它时释放这些资源：
+
+```python
+def register(ctx):
+    client = AcmeClient()
+    ctx.on_unload(client.close)
+
+    async def _watch():
+        async for event in client.events():
+            ...
+
+    task = None
+
+    async def start_watch(args):
+        nonlocal task
+        if task is not None and not task.done():
+            return "Already watching"
+        task = ctx.spawn_task(_watch(), name="acme:watch")
+        return "Watching"
+
+    ctx.register_command("acme-watch", handler=start_watch, description="Watch Acme events")
+```
+
+- `ctx.on_unload(callback)` 注册一个无参数的可调用对象，在插件被卸载或重新加载时运行。回调按注册的相反顺序执行，并与插件其他注册项的拆除交错进行；回调抛出的异常只会被记录，不会中断其余的拆除步骤。
+- `ctx.spawn_task(coro, *, name=None)` 将 `coro` 作为 asyncio 任务启动并返回该任务，Hermes 会在卸载或强制重新加载时取消它。它需要一个正在运行的事件循环（例如网关钩子或异步斜杠命令处理器）；没有事件循环时调用会抛出 `RuntimeError`。
+
+### 添加 `@` 上下文引用
+
+用户可以用 `@file:`、`@url:` 等引用把内容拉入消息。插件可以通过继承 `agent.context_references` 中的 `ContextReferenceProvider`（属于公开插件 API）来添加自己的前缀：
+
+```python
+from agent.context_references import ContextCompletionItem, ContextReferenceProvider
+
+
+class IssueReferences(ContextReferenceProvider):
+    prefix = "issue"                 # 用户输入 @issue:<id>
+    description = "Acme tracker issue"
+
+    async def autocomplete(self, query: str, *, limit: int = 10) -> list[ContextCompletionItem]:
+        return [ContextCompletionItem(text=str(i.id), display=i.title)
+                for i in await search_issues(query, limit)]
+
+    async def expand(self, target: str) -> str | None:
+        issue = await fetch_issue(target)
+        return issue.body if issue else None  # 返回 None 会跳过该引用
+
+
+def register(ctx):
+    ctx.register_context_reference(IssueReferences())
+```
+
+内置前缀（`diff`、`staged`、`file`、`folder`、`git`、`url`）以及已被其他插件占用的前缀都会被拒绝，并记录一条警告。
+
+### 其他 `ctx` 方法
+
+以下方法在其所属功能的文档中说明：
+
+| 方法 | 作用 | 详见 |
+|------|------|------|
+| `ctx.register_system_prompt_section(id, content, *, position="after_memory", max_chars=...)` | 向每个新会话的系统提示添加有长度上限的文本（或生成文本的可调用对象），在会话内固定，以保持提示缓存有效 | [事件钩子](../../user-guide/features/hooks.md) |
+| `ctx.register_approval_transport(name, present_fn)` | 添加一个可由 `security.approval.transport` 选择的人工审批通道 | [插件](../../user-guide/features/plugins.md) |
+| `ctx.post_message(text)` / `await ctx.apost_message(text)` | 向调用方会话发送一条可编辑的实时消息 | [插件](../../user-guide/features/plugins.md) |
+| `ctx.post_card(card, *, session_key=None, origin=None)` / `await ctx.apost_card(...)` | 在不触发模型轮次的情况下向会话发送卡片（需要 `conversation.cards` 能力） | [插件](../../user-guide/features/plugins.md) |
+| `ctx.call_mcp(server, tool, arguments=None, timeout=30)` | 调用插件 `mcp_allowlist` 中所列 MCP 服务器上的工具 | [插件](../../user-guide/features/plugins.md) |
+| `ctx.session_cwd()` / `ctx.session_surface()` | 调用方会话的工作目录，以及其客户端或消息平台 | [插件](../../user-guide/features/plugins.md) |
+| `ctx.register_tts_provider(provider)` | 添加 Python 文本转语音引擎 | [语音与 TTS](../../user-guide/features/tts.md) |
+| `ctx.register_transcription_provider(provider)` | 添加 Python 语音转文本引擎 | [语音与 TTS](../../user-guide/features/tts.md) |
 
 ## 专用插件类型
 
@@ -888,9 +959,10 @@ description: Acme Inference — OpenAI-compatible direct API
 from gateway.platforms.base import BasePlatformAdapter
 
 class MyPlatformAdapter(BasePlatformAdapter):
-    async def connect(self): ...
-    async def send(self, chat_id, text): ...
+    async def connect(self, *, is_reconnect=False): ...
     async def disconnect(self): ...
+    async def send(self, chat_id, content, reply_to=None, metadata=None): ...
+    async def get_chat_info(self, chat_id): ...
 
 def check_requirements():
     import os

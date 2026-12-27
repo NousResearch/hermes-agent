@@ -25,12 +25,13 @@ const sockets = vi.hoisted(() => ({
   connectionId: null as null | string,
   onPrimary: true,
   onScreen: null as unknown,
+  profile: 'work',
   release: vi.fn()
 }))
 
 vi.mock('@/store/gateway', () => ({
   $gateway: { get: () => sockets.onScreen },
-  activeGatewayRoute: () => ({ connectionId: sockets.connectionId, profile: 'work' }),
+  activeGatewayRoute: () => ({ connectionId: sockets.connectionId, profile: sockets.profile }),
   ensureActiveGatewayOpen: async () => sockets.onScreen,
   isActivePrimary: () => sockets.onPrimary,
   retainGatewayForAgent: vi.fn(async () => sockets.release)
@@ -189,6 +190,176 @@ describe('one socket per arm', () => {
     expect(sockets.release).toHaveBeenCalledTimes(1)
     await toggleWakeWord()
     expect(methods(next)).toEqual(['wake.start'])
+  })
+
+  it.each(['success', 'refusal', 'rejection', 'new profile', 'new connection', 'same home'])(
+    'settles a delayed toggle only on its issuing home: %s',
+    async outcome => {
+      const armed = fakeSocket()
+      const next = fakeSocket()
+      sockets.onScreen = armed
+      let finish!: () => void
+      const gate = new Promise<void>(resolve => (finish = resolve))
+      armed.request.mockImplementationOnce(async () => {
+        await gate
+        if (outcome === 'rejection') {
+          throw new Error('disconnected')
+        }
+
+        return { capture: 'client', frame_length: 1280, phrase: 'hey slow', reason: 'owned', started: outcome !== 'refusal' }
+      })
+
+      vi.useFakeTimers()
+      try {
+        const toggle = toggleWakeWord()
+        await vi.advanceTimersByTimeAsync(120_001)
+        await toggle
+        expect($wakeWord.get()).toMatchObject({ listening: false, pending: false })
+        expect($wakeWord.get().notice).toContain('try again')
+        expect(sockets.release).toHaveBeenCalledTimes(1)
+        if (outcome === 'new profile') {
+          sockets.profile = 'other'
+        } else if (outcome === 'new connection') {
+          sockets.connectionId = 'other'
+        } else if (outcome !== 'same home') {
+          sockets.onScreen = next
+          applyWakeStatus({ available: true, listening: false, phrase: 'hey next' })
+        }
+        const before = $wakeWord.get()
+        finish()
+        await vi.advanceTimersByTimeAsync(0)
+
+        if (outcome === 'same home') {
+          expect($wakeWord.get()).toMatchObject({ listening: true, phrase: 'hey slow', notice: '' })
+          sockets.onScreen = next
+          await capture.options?.request('wake.feed')
+          await pauseWakeWord()
+          await toggleWakeWord()
+          expect(methods(armed)).toEqual(['wake.start', 'wake.feed', 'wake.pause', 'wake.stop'])
+          expect(next.request).not.toHaveBeenCalled()
+        } else {
+          expect(next.request).not.toHaveBeenCalled()
+          expect(capture.options).toBeNull()
+          expect($wakeWord.get()).toEqual(before)
+          if (outcome !== 'refusal' && outcome !== 'rejection') {
+            expect(methods(armed)).toEqual(['wake.start', 'wake.stop'])
+            expect(armed.request).toHaveBeenLastCalledWith('wake.stop', {})
+          } else {
+            expect(methods(armed)).toEqual(['wake.start'])
+          }
+        }
+      } finally {
+        sockets.profile = 'work'
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it('settles a toggle whose home a passive arm released before it answered, so the next click runs', async () => {
+    const armed = fakeSocket()
+    const next = fakeSocket()
+    sockets.onScreen = armed
+    let finish!: (result: unknown) => void
+    armed.request.mockImplementation((async (method: string) => {
+      if (method === 'wake.start') {
+        return new Promise(resolve => (finish = resolve))
+      }
+
+      return method === 'wake.status' ? { available: false, listening: false } : { stopped: true }
+    }) as never)
+
+    const toggle = toggleWakeWord()
+    await flush()
+    sockets.profile = 'other'
+    sockets.onScreen = next
+    await armWakeWord()
+    expect(sockets.release).toHaveBeenCalledTimes(1)
+    finish({ capture: 'client', frame_length: 1280, phrase: 'hey slow', started: true })
+    await toggle
+
+    try {
+      expect($wakeWord.get().pending).toBe(false)
+      expect(armed.request).toHaveBeenLastCalledWith('wake.stop', {})
+      await toggleWakeWord()
+      expect(methods(next)).toContain('wake.start')
+    } finally {
+      sockets.profile = 'work'
+    }
+  })
+
+  it('compares the released listener with its socket, not the foreground at retry', async () => {
+    const armed = fakeSocket()
+    const next = fakeSocket()
+    sockets.onScreen = armed
+    await armWakeWord()
+    await flush()
+    capture.options?.onError?.(new WakeFeedError('feed refused', 'not_owner'))
+    capture.options = null
+    sockets.onScreen = next
+    armed.request.mockClear()
+    let finish!: (result: unknown) => void
+    armed.request.mockImplementationOnce((() => new Promise(resolve => (finish = resolve))) as never)
+    vi.useFakeTimers()
+    try {
+      const toggle = toggleWakeWord()
+      await vi.advanceTimersByTimeAsync(120_001)
+      await toggle
+      finish({ capture: 'client', frame_length: 1280, started: true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(methods(armed)).toEqual(['wake.start', 'wake.stop'])
+      expect(capture.options).toBeNull()
+      expect(next.request).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves a newer click pending when an older moved reply lands', async () => {
+    const armed = fakeSocket()
+    const next = fakeSocket()
+    sockets.onScreen = armed
+    let finish!: (result: unknown) => void
+    armed.request.mockImplementationOnce((() => new Promise(resolve => (finish = resolve))) as never)
+    next.request.mockImplementationOnce((() => new Promise(() => undefined)) as never)
+
+    vi.useFakeTimers()
+    try {
+      const first = toggleWakeWord()
+      await vi.advanceTimersByTimeAsync(120_001)
+      await first
+      expect($wakeWord.get().pending).toBe(false)
+      sockets.onScreen = next
+      void toggleWakeWord()
+      await vi.advanceTimersByTimeAsync(0)
+      expect($wakeWord.get().pending).toBe(true)
+      finish({ capture: 'client', frame_length: 1280, phrase: 'hey slow', started: true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(armed.request).toHaveBeenLastCalledWith('wake.stop', {})
+      expect($wakeWord.get().pending).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('applies a late success sent through an explicit requester when nothing moved', async () => {
+    const requester = vi.fn(async (method: string) =>
+      method === 'wake.start'
+        ? new Promise(resolve =>
+            setTimeout(() => resolve({ capture: 'client', frame_length: 1280, phrase: 'hey slow', started: true }), 130_000)
+          )
+        : { stopped: true }
+    )
+
+    vi.useFakeTimers()
+    try {
+      const toggle = toggleWakeWord(requester as never)
+      await vi.advanceTimersByTimeAsync(130_001)
+      await toggle
+      expect($wakeWord.get()).toMatchObject({ listening: true, phrase: 'hey slow' })
+      expect(requester.mock.calls.map(([method]) => method)).toEqual(['wake.start'])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('re-arms on its own socket when that socket reconnects', async () => {

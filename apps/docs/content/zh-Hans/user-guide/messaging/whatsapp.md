@@ -130,6 +130,42 @@ sudo hermes gateway install --system   # 仅 Linux：开机启动系统服务
 
 Gateway 会使用已保存的会话自动启动 WhatsApp 桥接。
 
+### 环境变量
+
+在智能体的 `.env` 中设置以下变量。大多数变量在 `config.yaml` 的 `whatsapp:` 下也有对应键（例如 `require_mention`、`reply_prefix`、`send_read_receipts`、`web_version`）。
+
+| 变量 | 默认值 | 说明 |
+|----------|---------|-------------|
+| `WHATSAPP_ENABLED` | — | 启用 WhatsApp 平台 |
+| `WHATSAPP_MODE` | `self-chat` | `bot`（独立号码）或 `self-chat` |
+| `WHATSAPP_ALLOWED_USERS` | — | 允许向机器人发消息的手机号（逗号分隔），或 `*` |
+| `WHATSAPP_ALLOW_ALL_USERS` | `false` | 允许所有发送者 |
+| `WHATSAPP_DM_POLICY` | `pairing` | 私聊准入策略 |
+| `WHATSAPP_GROUP_POLICY` | `pairing` | 群组准入策略：`pairing`、`allowlist` 或 `open` |
+| `WHATSAPP_GROUP_ALLOWED_USERS` | — | `allowlist` 准入的群组 JID（逗号分隔；也接受 `WHATSAPP_GROUP_ALLOW_FROM`） |
+| `WHATSAPP_REQUIRE_MENTION` | `false` | 在群组中只回复 @提及、对机器人的回复或 `/命令` |
+| `WHATSAPP_MENTION_PATTERNS` | — | 群组唤醒词正则的 JSON 数组 |
+| `WHATSAPP_FREE_RESPONSE_CHATS` | — | 免于提及要求的群组 JID（逗号分隔） |
+| `WHATSAPP_REPLY_PREFIX` | `☤ **Hermes Agent**` 标头 | 每条回复的前缀；留空则禁用 |
+| `WHATSAPP_SEND_READ_RECEIPTS` | `false` | 将已接受的入站消息标记为已读（蓝色对勾） |
+| `WHATSAPP_WEB_VERSION` | 自动 | 固定 WhatsApp Web 版本 |
+| `WHATSAPP_FORWARD_OWNER_MESSAGES` | `false` | 机器人模式：将你在关联手机上于白名单聊天中输入的消息作为所有者消息转发给 Hermes，而不是丢弃 |
+| `WHATSAPP_MAX_MESSAGE_LENGTH` | `4096` | 每个外发分块的字符数 |
+| `WHATSAPP_CHUNK_DELAY_MS` | `300` | 长回复各分块之间的延迟 |
+| `WHATSAPP_SEND_TIMEOUT_MS` | `60000` | 桥接中每条消息的发送超时 |
+| `WHATSAPP_NPM_INSTALL_TIMEOUT` | `300` | 桥接首次 `npm install` 允许的秒数 |
+| `WHATSAPP_DEBUG` | `false` | 将原始消息事件记录到 `bridge.log` |
+
+### 在脚本中发送带 @提及的消息
+
+`hermes send` 可以原生提及群组成员。每个要提及的人重复一次 `--mention`（手机号或成员 JID），并在文本开头附近写上对应的 `@<号码>`：
+
+```bash
+hermes send --to whatsapp:120363001234567890@g.us --mention 15551234567 "@15551234567 构建已通过"
+```
+
+`--mention` 仅适用于 WhatsApp 目标。
+
 ---
 
 ## 会话持久化

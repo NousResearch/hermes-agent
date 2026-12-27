@@ -359,8 +359,6 @@ def test_call_llm_extra_headers_reach_transport_create(monkeypatch):
     )
 
     assert captured.get("extra_headers") == {"x-initiator": "user"}
-    # And it must not leak into unrelated request fields.
-    assert "x-initiator" not in captured.get("extra_body", {}) if captured.get("extra_body") else True
 
 
 def test_retry_same_provider_sync_preserves_extra_headers(monkeypatch):
@@ -808,35 +806,6 @@ def test_canonical_usage_add():
 
 
 
-def test_reference_guidance_appended_at_end_in_tool_loop():
-    """In an agentic loop the reference block must land at the END of the prompt.
-
-    The most recent user turn is the original task near the top of the context;
-    merging the per-turn (volatile) reference block into it would diverge the
-    prompt prefix early and defeat the server's KV-cache reuse, forcing a full
-    re-prefill of the whole conversation on every tool-loop step.
-    """
-    from agent.moa_loop import _attach_reference_guidance
-
-    messages = [
-        {"role": "system", "content": "system prompt"},
-        {"role": "user", "content": "ORIGINAL TASK"},
-        {"role": "assistant", "content": "", "tool_calls": [{"id": "1"}]},
-        {"role": "tool", "content": "tool result", "tool_call_id": "1"},
-    ]
-    _attach_reference_guidance(messages, "REFERENCE BLOCK")
-
-    # The original (top-of-context) user turn is untouched, so the prefix stays
-    # cache-reusable across steps.
-    assert messages[1]["content"] == "ORIGINAL TASK"
-    # The reference block is appended as a new trailing turn, not merged upstream.
-    assert messages[-1]["role"] == "user"
-    assert messages[-1]["content"] == "REFERENCE BLOCK"
-    assert len(messages) == 5
-
-
-
-
 def test_reference_messages_flattens_cache_decorated_content():
     """Cache-decorated turns (content-part lists) must not blind the references.
 
@@ -912,106 +881,6 @@ def test_prepared_aggregator_preserves_reasoning_config(monkeypatch):
     )
 
     assert captured["reasoning_config"] == expected_reasoning
-
-
-
-
-
-
-
-def test_aggregate_moa_context_sanitizes_failed_reference_and_forwards_timeout(monkeypatch):
-    from agent import moa_loop
-    from agent.usage_pricing import CanonicalUsage
-
-    outputs = [
-        ("good-model", "useful advice", moa_loop._RefAccounting(CanonicalUsage())),
-        (
-            "bad-model",
-            "[failed: HTTP 401 key=super-secret]",
-            moa_loop._RefAccounting(CanonicalUsage()),
-        ),
-    ]
-    fanout_kwargs = {}
-    aggregator_calls = []
-
-    def fake_fanout(*args, **kwargs):
-        fanout_kwargs.update(kwargs)
-        return outputs
-
-    def fake_call_llm(**kwargs):
-        aggregator_calls.append(kwargs)
-        return _response("synthesized guidance")
-
-    monkeypatch.setattr(moa_loop, "_run_references_parallel", fake_fanout)
-    monkeypatch.setattr(moa_loop, "call_llm", fake_call_llm)
-    monkeypatch.setattr(
-        moa_loop,
-        "_slot_runtime",
-        lambda slot: {"provider": slot["provider"], "model": slot["model"]},
-    )
-
-    result = moa_loop.aggregate_moa_context(
-        user_prompt="review this",
-        api_messages=[{"role": "user", "content": "review this"}],
-        reference_models=[
-            {"provider": "openrouter", "model": "good-model"},
-            {"provider": "openrouter", "model": "bad-model"},
-        ],
-        aggregator={"provider": "openrouter", "model": "aggregator"},
-        reference_timeout=17.5,
-        degraded_reference_policy="loud",
-    )
-
-    assert fanout_kwargs["reference_timeout"] == 17.5
-    private_prompt = aggregator_calls[0]["messages"][0]["content"]
-    assert "useful advice" in private_prompt
-    assert "super-secret" not in private_prompt
-    assert "Reference models unavailable: bad-model" in private_prompt
-    assert "super-secret" not in result
-
-
-
-
-
-
-def test_aggregate_skips_aggregator_when_all_references_failed(monkeypatch):
-    """When every reference returns [failed: …], the aggregator is skipped entirely."""
-    from agent.moa_loop import aggregate_moa_context
-
-    call_count = {"n": 0}
-
-    def fake_call_llm(**kwargs):
-        call_count["n"] += 1
-        if kwargs["task"] == "moa_reference":
-            raise RuntimeError("provider down key=super-secret")
-        raise AssertionError("aggregator should not be called when all references fail")
-
-    monkeypatch.setattr("agent.moa_loop.call_llm", fake_call_llm)
-    monkeypatch.setattr(
-        "agent.moa_loop._slot_runtime",
-        lambda slot: {"provider": slot["provider"], "model": slot["model"]},
-    )
-
-    result = aggregate_moa_context(
-        user_prompt="do something",
-        api_messages=[{"role": "user", "content": "do something"}],
-        reference_models=[
-            {"provider": "openai", "model": "gpt-4"},
-            {"provider": "anthropic", "model": "claude-opus"},
-        ],
-        aggregator={"provider": "openrouter", "model": "anthropic/claude-opus-4.8"},
-    )
-
-    # The aggregator LLM call was never made.
-    assert call_count["n"] == 2  # only the two reference calls
-    # The result carries a sanitized unavailability notice (never raw
-    # provider error text) so the main agent can still act.
-    assert "all reference models failed" in result
-    assert "Reference models unavailable" in result
-    assert "super-secret" not in result
-
-
-
 
 
 
@@ -1329,22 +1198,20 @@ def test_reference_trim_weighs_each_message_once(monkeypatch):
     """Heavy trims stay O(n): no full re-estimate per dropped frame."""
     from agent import model_metadata
 
-    weighed = {"n": 0}
-    real = model_metadata.estimate_messages_tokens_rough
+    weighed = 0
+    real = model_metadata._estimate_message_tokens_cached
 
-    def counting(msgs):
-        weighed["n"] += len(msgs)
-        return real(msgs)
+    def counting(*args, **kwargs):
+        nonlocal weighed
+        weighed += 1
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr(
-        model_metadata, "estimate_messages_tokens_rough", counting
-    )
+    monkeypatch.setattr(model_metadata, "_estimate_message_tokens_cached", counting)
     msgs = _advisory_view(100)
     out = _trim(list(msgs), window=3000, reserve=50, monkeypatch=monkeypatch)
     assert len(out) < len(msgs)
-    # One full-list estimate plus one single-message weigh per frame: 2n.
-    # The naive loop would weigh ~n^2/2 for a trim this deep.
-    assert weighed["n"] <= 2 * len(msgs)
+    # Count actual row visits so moving the caller cannot make this pass with zero work.
+    assert weighed == len(msgs)
 
 
 

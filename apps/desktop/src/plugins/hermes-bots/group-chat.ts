@@ -20,7 +20,7 @@ import { gatewayGroupEngine, gatewayGroupIdentityConflicts, stickyGroupEngine } 
 import { groupMemberReferencesConnection, markOrphanedGroupMemberDescriptor } from './hygiene'
 import { displayName } from './labels'
 import { botRosterMeta } from './routing'
-import { getPluginCtx } from './shared'
+import { getPluginCtx, isRelayedBrowserSecondaryWindow } from './shared'
 import type {
   Attachment,
   DurableGroupChat,
@@ -1217,11 +1217,14 @@ async function groupChatSyncTargetConnections(complete = false) {
   const active = groupChatSyncConnectionId()
   targets.add(String(active || ''))
 
-  if (complete && (typeof host.profileRoutes !== 'function' || typeof host.requestProfile !== 'function')) {
+  // A relayed Webapp pop-out reaches only its pinned gateway: the opener tab syncs the others.
+  const routed = !isRelayedBrowserSecondaryWindow() && typeof host.profileRoutes === 'function' && typeof host.requestProfile === 'function'
+
+  if (complete && !routed) {
     throw new Error('Gateway route inventory unavailable')
   }
 
-  if (typeof host.profileRoutes === 'function' && typeof host.requestProfile === 'function') {
+  if (routed) {
     try {
       const routes = await host.profileRoutes()
 

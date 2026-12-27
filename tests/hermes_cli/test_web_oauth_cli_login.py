@@ -8,7 +8,10 @@ import os
 import sys
 import threading
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from fastapi.testclient import TestClient
 
 import pytest
 
@@ -128,6 +131,34 @@ def test_added_account_signs_in_through_the_cli_and_joins_the_pool(cli_app):
 
 
 @pytest.mark.platforms("posix")
+def test_cancel_while_waiting_for_profile_scope_discards_the_new_account(cli_app, monkeypatch):
+    from hermes_cli.web_routers import oauth_cli_login
+    from hermes_cli.web_server_oauth import _oauth_sessions, _oauth_sessions_lock
+    from hermes_cli.web_server_profiles import _profile_scope
+
+    client, name, added = cli_app
+    sid = client.post(f"/api/providers/oauth/{name}/start", json={"account": "new"}).json()["session_id"]
+    _wait(client, name, sid, lambda s: s.get("auth_url"))
+    with _oauth_sessions_lock:
+        session = _oauth_sessions[sid]
+    waiting = threading.Event()
+
+    def enter_scope(profile):
+        waiting.set()
+        return _profile_scope(profile)
+
+    monkeypatch.setattr(oauth_cli_login, "_profile_scope", enter_scope)
+    with _profile_scope(None):
+        client.post(f"/api/providers/oauth/{name}/submit", json={"session_id": sid, "code": "good#code"})
+        assert waiting.wait(timeout=20)
+        assert client.delete(f"/api/providers/oauth/sessions/{sid}").json()["ok"] is True
+
+    wait_until(lambda: session["status"] != "pending", timeout=20.0)
+    assert not added
+    assert not Path(session["_login_dir"]).exists()
+
+
+@pytest.mark.platforms("posix")
 def test_a_failed_sign_in_reports_the_cli_and_leaves_no_folder(cli_app):
     client, name, added = cli_app
     sid = client.post(f"/api/providers/oauth/{name}/start", json={"account": "new"}).json()["session_id"]
@@ -140,6 +171,31 @@ def test_a_failed_sign_in_reports_the_cli_and_leaves_no_folder(cli_app):
     assert done["error_message"] == "Login failed: the server said no."
     assert not added
     assert list((Path(get_hermes_home()) / "cli-logins" / name).iterdir()) == []
+
+
+@pytest.mark.platforms("posix")
+def test_signing_a_signed_out_account_in_again_puts_it_back_in_rotation(
+    cli_app: tuple[TestClient, str, list[object]], tmp_path: Path,
+) -> None:
+    from agent.credential_pool.logins import ExternalLogins
+
+    client, name, _ = cli_app
+    folder = tmp_path / "work-login"
+    folder.mkdir()
+    logins = ExternalLogins(name)
+    work = logins.add(f"dir:{folder}", label="work", kind="test", login_dir=str(folder))
+    logins.sign_out(work.id, "synthetic sign-out")
+    accounts = client.get(f"/api/providers/oauth/{name}/accounts").json()["accounts"]
+    assert [(a["label"], a["state"], a["can_sign_in"]) for a in accounts] == [("work", "signed_out", True)]
+
+    sid = client.post(f"/api/providers/oauth/{name}/start", json={"account": work.id}).json()["session_id"]
+    _wait(client, name, sid, lambda s: s.get("auth_url"))
+    client.post(f"/api/providers/oauth/{name}/submit", json={"session_id": sid, "code": "good#code"})
+    assert _wait(client, name, sid, lambda s: s["status"] != "pending")["status"] == "approved"
+
+    accounts = client.get(f"/api/providers/oauth/{name}/accounts").json()["accounts"]
+    assert [(a["label"], a["state"]) for a in accounts] == [("work", "active")]
+    assert (folder / "signed-in").read_text() == "good#code"
 
 
 @pytest.mark.platforms("posix")
@@ -198,7 +254,9 @@ def test_an_added_account_is_the_row_for_its_folder_when_the_profile_login_joins
                 access_token=f"dir:{path}", base_url=f"process://{name}", extra={"login_dir": path}))
         return True
 
-    providers.get_provider_profile(name).auth_handler = handler
+    profile = providers.get_provider_profile(name)
+    assert profile is not None
+    profile.auth_handler = handler
     assert oauth_cli_login._add_account(name, fresh) == {"status": "approved", "entry_id": "new001"}
     dirs = {e.id: (e.extra or {}).get("login_dir") for e in load_pool(name).entries()}
     assert dirs == {"own001": own, "new001": fresh}
@@ -217,7 +275,7 @@ def test_a_sign_in_url_split_across_reads_is_published_whole(cli_app):
     reader.start()
     try:
         os.write(write_fd, b"visit:\nhttps://login.example.invalid/author")
-        wait_until(lambda: sess["_output"].endswith("author"), timeout=10.0)
+        wait_until(lambda: isinstance(sess["_output"], str) and sess["_output"].endswith("author"), timeout=10.0)
         published_early = sess["auth_url"]
         os.write(write_fd, b"ize?state=s3cret\nPaste code here > ")
     finally:
@@ -240,7 +298,9 @@ def test_simultaneous_account_starts_each_get_their_own_folder(cli_app):
     def start():
         barrier.wait()
         try:
-            made.append(oauth_cli_login._target(prof, name, oauth_cli_login.NEW)[0])
+            folder, created = oauth_cli_login._target(prof, name, oauth_cli_login.NEW)
+            assert created and folder is not None
+            made.append(folder)
         except OSError as exc:
             errors.append(exc)
 

@@ -25,6 +25,25 @@ function installBridge(readFileDataUrl: (path: string) => Promise<unknown>) {
 // `@image:` used to leave a placeholder pulsing forever: a reloaded turn showed
 // a label you could not click, preview or copy.
 describe('a sent attachment in the transcript', () => {
+  it('renders local Windows drive URLs inline', async () => {
+    const read = vi.fn(async () => PNG)
+    installBridge(read)
+    const { container } = render(<DirectiveContent text="@image:file://C:/work/chart.png" />)
+
+    expect(read).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toBe(PNG))
+  })
+
+  it('leaves network image refs as clickable chips without reading them', () => {
+    const read = vi.fn()
+    const open = installBridge(read)
+    const { container } = render(<DirectiveContent text="@image:file://nas/share/chart.png" />)
+
+    expect(read).not.toHaveBeenCalled()
+    fireEvent.click(container.querySelector('[data-slot="aui_directive-chip"]')!)
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
   it('shows an image or video sent as a file ref as the media itself, not a chip', async () => {
     installBridge(async () => PNG)
     const { container } = render(

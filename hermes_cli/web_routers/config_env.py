@@ -12,10 +12,14 @@ import time
 import urllib.parse
 from fastapi import APIRouter
 from hermes_cli.web_routers._common import (
-    REDACTED_CREDENTIAL_WRITE_DETAIL, config_scoped_to_thread, http_failure,
-    is_redacted_credential_preview, redacted_credential_preview, scoped_to_thread,
+    REDACTED_CREDENTIAL_WRITE_DETAIL, config_scoped_to_thread, config_write_allowed_or_409,
+    env_write_allowed_or_409, http_failure, is_redacted_credential_preview,
+    redacted_credential_preview, scoped_to_thread,
 )
-from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, refusing_locked_omissions
+from hermes_cli.web_routers.save_gate import SAVE_GATE
+from agent.secret_scope import refresh_installed_secret_scope
+from hermes_constants import get_hermes_home
+from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, ConfigLockedError, refusing_locked_omissions
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
     _denormalize_config_from_web, _normalize_config_for_web, _schema_with_dynamic_provider_options,
@@ -25,7 +29,7 @@ from hermes_cli.web_server_profiles import (
     _approval_mode_of, _broadcast_gateway_session_info, _is_other_profile, _parse_model_entries,
 )
 from fastapi import HTTPException, Request
-from hermes_cli.config import DEFAULT_CONFIG, format_managed_message, is_managed, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge
+from hermes_cli.config import DEFAULT_CONFIG, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
@@ -81,14 +85,19 @@ def _env_write_errors(log_msg: str):
 
 @config_router.get("/api/config")
 async def get_config(profile: Optional[str] = None, include_defaults: bool = True):
-    # _profile_scope blocks on the process-wide _SKILLS_PROFILE_LOCK and
-    # load_config() reads from disk; a slow lock-holder on the event loop froze
-    # the whole gateway for >1s. asyncio.to_thread copies the contextvar
-    # context, so the profile override stays scoped to the worker thread.
-    # Opt in to saved values so clients can distinguish user choices from defaults.
-    config = await scoped_to_thread(
-        profile, lambda: _normalize_config_for_web(load_config() if include_defaults else read_raw_config())
-    )
+    # load_config() reads from disk, so it runs on a worker thread. A read takes no
+    # _SKILLS_PROFILE_LOCK (it exists for writers' read-modify-write): behind it, a slow
+    # holder stalled every page that loads the config. SAVE_GATE only waits out a save in progress.
+    def _read():
+        with SAVE_GATE.read():
+            # The scope read .env before the gate, maybe between two writes of a save. Read it again so
+            # ``${VAR}`` values match the config; what the secret sources supplied is kept, not pulled again.
+            refresh_installed_secret_scope(get_hermes_home())
+            # Opt in to saved values so clients can distinguish user choices from defaults.
+            config = load_config() if include_defaults else read_raw_config()
+        return _normalize_config_for_web(config)
+
+    config = await config_scoped_to_thread(profile, _read)
     # Strip internal keys that the frontend shouldn't see or send back
     return {k: v for k, v in config.items() if not k.startswith("_")}
 
@@ -103,7 +112,7 @@ async def get_config_issues(profile: Optional[str] = None):
     from hermes_cli.config import validate_config_structure
 
     try:
-        issues = await scoped_to_thread(profile, validate_config_structure)
+        issues = await config_scoped_to_thread(profile, validate_config_structure)
     except ConfigBackendUnavailable as exc:  # a SystemExit: `except Exception` below the route misses it
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {"issues": [{"severity": i.severity, "message": i.message, "hint": i.hint} for i in issues]}
@@ -142,8 +151,9 @@ def _drop_carried_route_state(existing: dict, merged: dict) -> None:
     from hermes_cli.config_route_guard import drop_carried_route_state
     drop_carried_route_state(existing.get("model"), merged.get("model"), merged)
     deleg = merged.get("delegation")
-    # A keyless delegation.base_url runs on the PARENT's key (_resolve_delegation_credentials), so a drop
-    # there sends the main model's key to the new URL; only a named provider resolves its own key.
+    # A keyless delegation.base_url on the parent's origin runs on the PARENT's key
+    # (_resolve_delegation_credentials), so a drop there sends the main model's key to the new URL; only
+    # a named provider resolves its own key.
     if not (isinstance(deleg, dict) and deleg.get("base_url")
             and str(deleg.get("provider") or "").strip().lower() in ("", "custom", "auto")):
         drop_carried_route_state(existing.get("delegation"), deleg, merged)
@@ -174,6 +184,19 @@ def _without_paths(config: dict, paths: list[list[str]]) -> dict:
     return result
 
 
+@contextlib.contextmanager
+def _require_removals(paths: list[list[str]]):
+    """An explicit Delete must not be skipped like an ordinary locked edit in a bulk save."""
+    # Keep literal dots and backslashes in names within one backend path segment.
+    prefixes = [".".join(part.replace("\\", "\\\\").replace(".", "\\.") for part in path) for path in paths]
+    try:
+        with refusing_locked_omissions(*prefixes):
+            yield
+    except ConfigLockedError as exc:
+        # As for managed saves, Desktop treats 403 as an auth rejection.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.put("/api/config")
 async def update_config(
     body: ConfigUpdate, profile: Optional[str] = None, preserve_language: bool = False
@@ -181,11 +204,9 @@ async def update_config(
     def _run():
         approvals_mode_changed = False
         with _profile_scope(body.profile or profile):
-            # save_config skips a package-managed config.yaml with only a stderr note; answering ok
-            # would report a save (or a Delete) that never happened. 409, not 403: the Desktop
-            # transport reads 403 as an auth rejection.
-            if is_managed():
-                raise HTTPException(status_code=409, detail=" ".join(format_managed_message("save configuration").split()))
+            # save_config skips a managed config-file with only a stderr note; answering ok
+            # would report a save (or a Delete) that never happened.
+            config_write_allowed_or_409("save configuration")
             # The dashboard form is schema-driven; root keys absent from the
             # schema (``custom_providers``, ``agent.personalities``, ...) are not
             # in the PUT body, so deep-merge incoming over disk rather than
@@ -207,9 +228,10 @@ async def update_config(
                 # Explicit English must survive default stripping: an absent
                 # language lets the desktop follow the OS on its next launch.
                 # Ordinary settings saves include merged defaults, not a choice.
-                save_config(
-                    merged, preserve_keys={("display", "language")} if preserve_language else None
-                )
+                with _require_removals(body.unset) if body.unset else contextlib.nullcontext():
+                    save_config(
+                        merged, preserve_keys={("display", "language")} if preserve_language else None
+                    )
         # REST saves bypass the config.set RPC (which re-emits itself), so
         # refresh live sessions' cached approval/YOLO indicators after a mode
         # change. Own-profile saves only: a profile-scoped save targets a
@@ -324,13 +346,12 @@ def _catalog_provider_env_metadata() -> dict:
 
 @router.get("/api/env")
 async def get_env_vars(profile: Optional[str] = None):
-    # _profile_scope takes _SKILLS_PROFILE_LOCK and load_env()/catalog
-    # discovery read from disk — keep the whole build off the event loop.
+    # load_env()/catalog discovery read from disk — keep the whole build off the event loop.
     return await asyncio.to_thread(_get_env_vars_sync, profile)
 
 
 def _get_env_vars_sync(profile: Optional[str] = None):
-    with _profile_scope(profile):
+    with _config_profile_scope(profile), SAVE_GATE.read():
         env_on_disk = load_env()
     channel_keys = _channel_managed_env_keys()
     catalog_meta = _catalog_provider_env_metadata()
@@ -411,7 +432,8 @@ def _save_env_credential(key: str, value: str, provider_setup: bool = False) -> 
     from hermes_cli.observability.shared_metrics_setup import record_api_key_saved, web_setup_surface
 
     previous = load_env().get(key)
-    result = save_provider_env_credential(key, value)
+    with SAVE_GATE.save():  # .env, then the config.yaml copies of the old value
+        result = save_provider_env_credential(key, value)
     record_api_key_saved(key, value, previous, web_setup_surface(), connecting=provider_setup)
     return result
 
@@ -539,7 +561,7 @@ def _endpoint_context_length(cfg: dict[str, Any], provider: str, model: str, bas
     model and route (``model.context_length`` when it describes this route, else the endpoint's
     per-model, then entry-level, override). Showing another level made the panel display a value
     the agent does not use, and hiding a pin made the next Save erase a limit the user never saw."""
-    from agent.context_pin import configured_context_length_for_runtime
+    from agent.compaction.context_pin import configured_context_length_for_runtime
     if not model or not base_url:
         return None
     return configured_context_length_for_runtime(_endpoint_runtime(provider, model, base_url), cfg)
@@ -719,6 +741,7 @@ def _store_endpoint_key(entry: dict[str, Any], env_var: str, key: str, base_url:
     """Save the key to ``.env`` and point the row at it; refuse (400) a variable another endpoint
     reads, so a save never sends this endpoint's key to that host."""
     from hermes_cli.config_secret_refs import store_secret
+    env_write_allowed_or_409(env_var, "set")
     try:
         store_secret(env_var, key, base_url, own_provider)
     except ValueError as exc:
@@ -746,6 +769,7 @@ def _apply_endpoint_key(entry: dict[str, Any], body: CustomEndpointUpdate, endpo
         raw = read_raw_config()
         own = raw["providers"].get(stored_key) if isinstance(raw.get("providers"), dict) else None
         if not any(block is not own for block in env_reference_owners(raw, env_var)):
+            env_write_allowed_or_409(env_var, "remove")
             remove_env_value(env_var)
         entry.pop("key_env", None)
         entry.pop("api_key", None)
@@ -960,6 +984,7 @@ def upsert_custom_endpoint(body: CustomEndpointUpdate, profile: Optional[str] = 
         # holds CONFIG_MUTATION_LOCK so a concurrent config autosave cannot
         # drop this write (or vice versa).
         with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
+            config_write_allowed_or_409("save custom endpoint")
             cfg = load_config()
             providers = cfg.get("providers")
             created = _resolve_custom_endpoint_entry(
@@ -995,6 +1020,7 @@ def activate_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
         detail="Failed to activate custom endpoint",
     ):
         with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:  # RMW span
+            config_write_allowed_or_409("activate custom endpoint")
             cfg = load_config()
             stored_key, entry = _resolve_custom_endpoint_entry(cfg.get("providers"), endpoint_id)
             if entry is None:
@@ -1048,6 +1074,7 @@ def delete_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
         detail="Failed to delete custom endpoint",
     ):
         with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:  # RMW span
+            config_write_allowed_or_409("delete custom endpoint")
             cfg = load_config()
             providers = cfg.get("providers")
             stored_key, entry = _resolve_custom_endpoint_entry(providers, endpoint_id)
@@ -1065,6 +1092,7 @@ def delete_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
             env_var = (dashboard_endpoint_key_env(entry, provider_key) if entry is not None
                        else custom_endpoint_key_env(provider_key))
             if not env_still_referenced(cfg, env_var):  # another block may still read the key
+                env_write_allowed_or_409(env_var, "remove")
                 remove_env_value(env_var)
             save_config(cfg)
             response = _custom_endpoint_response(cfg)
@@ -1296,9 +1324,11 @@ async def remove_env_var(body: EnvVarDelete, profile: Optional[str] = None):
     with _env_write_errors("DELETE /api/env failed"):
         from hermes_cli.credential_lifecycle import remove_provider_env_credential
 
-        result = await scoped_to_thread(
-            body.profile or profile, lambda: remove_provider_env_credential(body.key)
-        )
+        def _remove():
+            with SAVE_GATE.save():  # .env, then the config.yaml copies of the value
+                return remove_provider_env_credential(body.key)
+
+        result = await scoped_to_thread(body.profile or profile, _remove)
         if not result.get("found"):
             raise HTTPException(status_code=404, detail=f"{body.key} not found in .env")
         return result

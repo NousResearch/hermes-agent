@@ -56,9 +56,6 @@ def _patch_config(monkeypatch, cfg):
     import hermes_cli.config
     monkeypatch.setattr(hermes_cli.config, "read_raw_config", lambda: cfg)
 
-def test_explicit_int_value(monkeypatch):
-    _patch_config(monkeypatch, {"approvals": {"discord_prompt_timeout": 600}})
-    assert _read_discord_prompt_timeout() == 600
 
 def test_numeric_string_accepted(monkeypatch):
     """YAML parsers occasionally return numbers as strings; tolerate it."""

@@ -26,6 +26,13 @@ def _hook_source_of(name: str, module: Any) -> Optional[tuple]:
     return (name, str(Path(source).resolve())) if source else None
 
 
+def _loaded_hook_source(loaded: LoadedPlugin) -> tuple[str, str] | None:
+    manifest = loaded.manifest
+    if loaded.module is None and manifest.source in {"user", "project"} and manifest.path:
+        return manifest.name, str((Path(manifest.path) / "__init__.py").resolve())
+    return _hook_source_of(manifest.name, loaded.module)
+
+
 @dataclass
 class PluginRegistration:
     """One host-owned registration plus its inverse, so force reload unwinds registries in reverse order
@@ -69,6 +76,7 @@ class PluginRegistration:
 class PluginLedgerMixin:
     _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
+    _unload_generation: int
 
     def _track_registration(
         self, manifest: PluginManifest, kind: str, key: str, release: Callable[[], None], *,
@@ -231,7 +239,7 @@ class PluginLedgerMixin:
         which case return an inert handle so the provider keeps its disposable-handle contract."""
         if hook_source is None:
             return context.register_hook(hook_name, callback, hold_stream=hold_stream)
-        owned = any(loaded.enabled and _hook_source_of(loaded.manifest.name, loaded.module) == hook_source
+        owned = any(loaded.enabled and _loaded_hook_source(loaded) == hook_source
                     for loaded in list(self._plugins.values()))
         handle = (context._track("hook", hook_name, lambda: None) if owned
                   else context.register_hook(hook_name, callback, hold_stream=hold_stream))
@@ -269,6 +277,7 @@ class PluginLedgerMixin:
         identity-conditional inverses. Returns ``True`` when anything was found."""
         unload_all = plugin is None
         if unload_all:
+            self._unload_generation += 1
             target_keys = set(self._ownership_ledger) | set(self._plugins)
             registrations = list(self._registration_order)
         else:

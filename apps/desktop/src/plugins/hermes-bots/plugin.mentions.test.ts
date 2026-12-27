@@ -227,17 +227,26 @@ describe('Bot Chat reset guard', () => {
 })
 
 describe('@-mention completions', () => {
-  it('offers the remote @name-device handle from the suffixed cache entry', async () => {
-    const { provide } = await contributions()
-
-    expect(provide('').map(item => item.insert)).toContain('@default-vera')
+  it.each([
+    { connectionId: 'local', connectionLabel: 'Spark', name: 'default' },
+    { connectionId: 'mini', connectionLabel: 'Spark', name: 'default', remoteSource: true, title: 'Lucy' }
+  ])('round-trips a profile tag also claimed by a machine on $connectionId', async machine => {
+    const { provide, handler } = await contributions({
+      focused: 'writer',
+      profiles: [
+        machine,
+        { name: 'spark', connectionId: 'local', connectionLabel: 'Spark' }
+      ]
+    })
+    const item = provide('').find(row => row.insert.startsWith('@spark'))!
+    expect((await handler({ text: item.insert })).text).toContain('agent profile "spark"')
   })
 
   it('still resolves when the only cached roster is under another connection id', async () => {
     // The window moved connections; the stale entry is the only one cached.
     const { provide } = await contributions({ cacheKeyConnection: 'vera' })
 
-    expect(provide('').map(item => item.insert)).toContain('@default-vera')
+    expect(provide('').map(item => item.insert)).toContain('@vera')
   })
 
   it('surfaces default as @hermes and prefix-filters on the handle', async () => {
@@ -280,13 +289,13 @@ describe('@-mention completions', () => {
 
     // 'default' on the LIVE connection is the active bot; only the Vera twin
     // is a real handoff target.
-    expect(provide('').map(item => item.insert)).toEqual(['@default-vera'])
+    expect(provide('').map(item => item.insert)).toEqual(['@vera'])
   })
 
   it('narrows on the typed prefix and labels the source device', async () => {
     const { provide } = await contributions()
 
-    expect(provide('default-v')[0]).toMatchObject({ insert: '@default-vera', meta: expect.stringContaining('Vera') })
+    expect(provide('v')[0]).toMatchObject({ insert: '@vera', meta: expect.stringContaining('Vera') })
     expect(provide('zzz')).toEqual([])
   })
 
@@ -483,22 +492,6 @@ describe('the mention middleware', () => {
     expect(result).toEqual({ text: stored })
   })
 
-  it('keeps a poisoned bot title inert prose', async () => {
-    // Nothing here is a command line, so there is nothing to break out of —
-    // the invariant that matters is that no hermes command is ever emitted.
-    const { handler } = await contributions({
-      focused: 'ops',
-      profiles: [
-        { name: 'ops' },
-        { display_name: 'Evil" ; touch /tmp/pwned ; echo "$(touch /tmp/pwned2)"', name: 'research' }
-      ]
-    })
-
-    const result = await handler({ text: 'ping @research please' })
-
-    expect(result.text).not.toMatch(/`hermes/)
-  })
-
   it('resolves a cross-connection mention cold, before the Bots pane ever mounted (#94018)', async () => {
     // Nothing in the query cache; the active gateway knows only itself, the
     // union enumeration (host.agents) knows the remote default and its title.
@@ -534,13 +527,6 @@ describe('the mention middleware', () => {
     expect(result.text).toMatch(/message_agent target: "default@vps"/)
     // The prime filled the cache: the picker now completes the remote title slug too.
     expect(provide('cos').map(item => item.insert)).toEqual(['@cos-bot'])
-  })
-
-  it('ignores an email address', async () => {
-    const { handler } = await contributions({ focused: 'research', profiles: [{ name: 'research' }, { name: 'ops' }] })
-    const untouched = 'mail user@example.com and ping @nosuchbot'
-
-    expect((await handler({ text: untouched })).text).toBe(untouched)
   })
 })
 

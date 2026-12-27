@@ -290,6 +290,8 @@ gateway:
       crashed: "✖ {head} — 워커가 예기치 않게 중지됐어요. 자동으로 다시 시도할게요."
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "{head} - 하나 이상의 파일을 업로드하지 못했습니다. 보드 소유자에게 작업 이벤트 기록에서 누락된 파일을 찾아 다시 보내 달라고 요청하세요."
+      artifact_unconfirmed: "{head} - 파일 전송 여부를 확인할 수 없습니다. 먼저 채팅을 확인한 후 보드 소유자에게 작업 이벤트 기록에서 누락된 파일만 다시 보내 달라고 요청하세요."
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}칸반 {task_id}"
   personality:

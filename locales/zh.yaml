@@ -290,6 +290,8 @@ gateway:
       crashed: "✖ {head}——其工作进程意外停止；将自动重试。"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "{head} 的部分文件上传失败。请联系看板负责人，根据任务事件记录找回并补发缺失的文件。"
+      artifact_unconfirmed: "{head} 的文件送达情况尚未确认。请先检查聊天记录，再联系看板负责人根据任务事件记录仅补发缺失的文件。"
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}看板 {task_id}"
   personality:

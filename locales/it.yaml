@@ -290,6 +290,8 @@ gateway:
       crashed: "✖ {head} — il suo worker si è arrestato in modo imprevisto; verrà ritentato automaticamente."
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "{head} - Caricamento di uno o più file non riuscito. Chiedi al proprietario della bacheca di trovare i file mancanti nella cronologia degli eventi dell’attività e di inviarli di nuovo."
+      artifact_unconfirmed: "{head} - Consegna dei file non confermata. Controlla prima la chat, poi chiedi al proprietario della bacheca di reinviare solo i file mancanti dalla cronologia degli eventi dell’attività."
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}Kanban {task_id}"
   personality:

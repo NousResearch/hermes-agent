@@ -290,6 +290,8 @@ gateway:
       crashed: "✖ {head} — sy werker het onverwags gestop; dit sal outomaties herprobeer word."
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "{head} - Een of meer lêers kon nie opgelaai word nie. Vra die bordeienaar om die ontbrekende lêers in die taak se gebeurtenisgeskiedenis op te spoor en weer te stuur."
+      artifact_unconfirmed: "{head} - Lêeraflewering is onbevestig. Gaan eers die gesprek na en vra die bordeienaar om net die ontbrekende lêers uit die taak se gebeurtenisgeskiedenis weer te stuur."
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}Kanban {task_id}"
   personality:

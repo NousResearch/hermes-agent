@@ -290,6 +290,8 @@ gateway:
       crashed: "✖ {head} — توقّف عاملها بشكل غير متوقّع؛ ستُعاد المحاولة تلقائيًا."
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "{head} - تعذّر رفع ملف واحد أو أكثر. اطلب من مالك اللوحة استرجاع الملفات الناقصة من سجل أحداث المهمة وإعادة إرسالها."
+      artifact_unconfirmed: "{head} - لم يتأكد وصول الملفات. راجع المحادثة أولًا، ثم اطلب من مالك اللوحة إعادة إرسال الملفات الناقصة فقط من سجل أحداث المهمة."
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}كانبان {task_id}"
   personality:

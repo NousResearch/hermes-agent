@@ -290,6 +290,8 @@ gateway:
       crashed: "✖ {head} — ワーカーが予期せず停止しました。自動的に再試行されます。"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "{head} - 一部のファイルをアップロードできませんでした。ボードの所有者に、タスクのイベント履歴から不足しているファイルを探して再送するよう依頼してください。"
+      artifact_unconfirmed: "{head} - ファイルの到着を確認できません。まずチャットを確認し、ボードの所有者にタスクのイベント履歴から不足しているファイルだけを再送するよう依頼してください。"
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}Kanban {task_id}"
   personality:

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import time
 from pathlib import Path
@@ -37,6 +38,36 @@ _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 _VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp"}
 _GC_INTERVAL_SECONDS = 3600.0
 _HEALTH_WINDOW = 6
+
+
+class _ArtifactUploads:
+    """Track uploads still needing a notice, without retrying an ambiguous send."""
+
+    def __init__(self, adapter, chat_id: str, metadata: dict) -> None:
+        self.adapter = adapter
+        self.chat_id = chat_id
+        self.metadata = metadata
+        self.failed = False
+        self.unconfirmed = False
+
+    async def send(self, method: str, **kwargs) -> None:
+        try:
+            sender = getattr(self.adapter, method)
+            result = await sender(chat_id=self.chat_id, metadata=self.metadata, **kwargs)
+        except Exception as exc:
+            logger.warning("kanban notifier: artifact upload unconfirmed (%s)", type(exc).__name__)
+            logging.getLogger(__name__).debug("kanban artifact upload traceback", exc_info=True)
+            self.unconfirmed = True
+            return
+        if getattr(result, "success", True) is not False:
+            return
+        raw = getattr(result, "raw_response", None)
+        if getattr(result, "link_fallback", False) or (
+            isinstance(raw, dict) and any(raw.get(key) for key in ("failure_notice_sent", "linked", "deferred"))
+        ):
+            return
+        logger.warning("kanban notifier: adapter reported an unsuccessful artifact upload")
+        self.failed = True
 
 
 class GatewayKanbanWatchersMixin:
@@ -147,25 +178,28 @@ class GatewayKanbanWatchersMixin:
         """Undo a claimed notification cursor after send failure."""
         self._kanban_sub_op(board, "rewind_notify_cursor", sub, claimed_cursor=claimed_cursor, old_cursor=old_cursor)
 
-    async def _deliver_kanban_artifacts(self, *, adapter, chat_id: str, metadata: dict, event_payload: Optional[dict], task) -> None:
+    async def _deliver_kanban_artifacts(
+        self, *, adapter, chat_id: str, metadata: dict, event_payload: Optional[dict], task,
+    ) -> Optional[_ArtifactUploads]:
         """Upload artifact files referenced by a completed kanban task.
 
         Sources, in priority order: ``event_payload['artifacts']``,
         ``event_payload['summary']``, then ``task.result`` (legacy). Paths are
         deduplicated, missing files are skipped (may be mentioned for
-        reference only), and upload errors are logged, never raised.
+        reference only), and upload errors are reported separately from the text ping.
         """
         raw_paths: list[str] = []
         prose_paths: list[str] = []
+        extract = getattr(adapter, "extract_local_files", None)
         if isinstance(event_payload, dict):
             raw = event_payload.get("artifacts")
             if isinstance(raw, (list, tuple)):
                 raw_paths += [item for item in raw if isinstance(item, str)]
             summary = event_payload.get("summary")
-            if isinstance(summary, str) and summary:
-                prose_paths += adapter.extract_local_files(summary)[0]
-        if task is not None and getattr(task, "result", None):
-            prose_paths += adapter.extract_local_files(str(task.result))[0]
+            if extract and isinstance(summary, str) and summary:
+                prose_paths += extract(summary)[0]
+        if extract and task is not None and getattr(task, "result", None):
+            prose_paths += extract(str(task.result))[0]
         # A staged copy and the scratch original it was copied from are the
         # same deliverable; on a review handoff the original still exists, so
         # prose mentions of it must not upload the file a second time.
@@ -192,20 +226,16 @@ class GatewayKanbanWatchersMixin:
             # Images ride one send_multiple_images call (batch uploads on Signal/Slack).
             image_paths = [p for p in candidates if Path(p).suffix.lower() in _IMAGE_EXTS]
             other_paths = [p for p in candidates if Path(p).suffix.lower() not in _IMAGE_EXTS]
+            uploads = _ArtifactUploads(adapter, chat_id, metadata)
             if image_paths:
-                try:
-                    batch = [(f"file://{_quote(p)}", "") for p in image_paths]
-                    await adapter.send_multiple_images(chat_id=chat_id, images=batch, metadata=metadata)
-                except Exception as exc:
-                    logger.warning("kanban notifier: image batch upload failed: %s", exc)
+                batch = [(f"file://{_quote(p)}", "") for p in image_paths]
+                await uploads.send("send_multiple_images", images=batch)
             for path in other_paths:
-                try:
-                    if Path(path).suffix.lower() in _VIDEO_EXTS:
-                        await adapter.send_video(chat_id=chat_id, video_path=path, metadata=metadata)
-                    else:
-                        await adapter.send_document(chat_id=chat_id, file_path=path, metadata=metadata)
-                except Exception as exc:
-                    logger.warning("kanban notifier: artifact upload (%s) failed: %s", path, exc)
+                if Path(path).suffix.lower() in _VIDEO_EXTS:
+                    await uploads.send("send_video", video_path=path)
+                else:
+                    await uploads.send("send_document", file_path=path)
+            return uploads
 
     def _kanban_dispatcher_boot(self) -> Optional[tuple]:
         """Resolve config, kanban_db and the singleton lock; None when the dispatcher must not run.

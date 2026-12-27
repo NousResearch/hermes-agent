@@ -316,6 +316,8 @@ gateway:
       crashed: "✖ {head} — son worker s'est arrêté de façon inattendue ; elle sera réessayée automatiquement."
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
+      artifact_failed: "{head} - Échec de l’envoi d’un ou plusieurs fichiers. Demandez au propriétaire du tableau de retrouver les fichiers manquants dans l’historique des événements de la tâche et de les renvoyer."
+      artifact_unconfirmed: "{head} - La réception des fichiers reste à confirmer. Vérifiez d’abord la conversation, puis demandez au propriétaire du tableau de renvoyer uniquement les fichiers manquants à partir de l’historique des événements de la tâche."
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}Kanban {task_id}"
   personality:

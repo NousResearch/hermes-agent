@@ -46,6 +46,25 @@ def _assistant_row_missing_visible_text(msg: dict) -> bool:
     return not flatten_message_text(msg.get("content")).strip()
 
 
+def _pinned_kanban_run_id() -> Optional[int]:
+    """This worker's dispatcher-pinned run id (``HERMES_KANBAN_RUN_ID``), if any."""
+    raw = (os.environ.get("HERMES_KANBAN_RUN_ID") or "").strip()
+    try:
+        return int(raw) if raw else None
+    except ValueError:
+        return None
+
+
+def _configured_kanban_failure_limit(kbd) -> int:
+    """``kanban.failure_limit`` when valid, else the dispatcher default."""
+    raw = kbd._kanban_config().get("failure_limit")
+    try:
+        limit = int(raw)
+    except (TypeError, ValueError):
+        return kbd.DEFAULT_FAILURE_LIMIT
+    return limit if limit >= 1 else kbd.DEFAULT_FAILURE_LIMIT
+
+
 def _record_kanban_budget_exhausted(
     kanban_task: str, api_call_count: int, max_iterations: int, logger: logging.Logger
 ) -> None:
@@ -73,6 +92,8 @@ def _record_kanban_budget_exhausted(
                     "task could not complete within the allowed iterations"
                 ),
                 outcome="timed_out",
+                failure_limit=_configured_kanban_failure_limit(_kbd),
+                expected_run_id=_pinned_kanban_run_id(),
                 release_claim=True,
                 end_run=True,
                 event_payload_extra={"budget_used": api_call_count, "budget_max": max_iterations},

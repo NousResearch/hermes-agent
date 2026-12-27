@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 from agent.codex_headers import is_official_codex_base_url
 from agent.delegation_context import is_delegated_child_context
+from agent.turn_surface_tools import request_tools
 from session_rules.checkpoints import has_compaction_checkpoint, is_compaction_item as _is_compaction_item, is_usable_checkpoint
 from session_rules.turns import is_compaction_summary_message, flatten_message_text
 from utils import is_truthy_value
@@ -643,7 +644,7 @@ def try_native_manual_compaction(
         resp_kwargs = transport.build_kwargs(
             model=agent.model,
             messages=api_messages,
-            tools=getattr(agent, "tools", None),
+            tools=request_tools(agent, getattr(agent, "tools", None)),
             reasoning_config={"enabled": True, "effort": "low"},
             session_id=getattr(agent, "session_id", None),
             cache_scope_id=cache_scope_id,

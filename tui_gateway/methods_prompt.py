@@ -918,7 +918,7 @@ def _dispatch_isolated_submit(rid, sid, session, text, display_kind, display_met
 
 def _admit_submit_turn(
     rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind,
-    internal_hosted_submit, t, turn_author, display_metadata,
+    internal_hosted_submit, t, turn_author, display_metadata, hud_turn,
 ):
     """Claim the session for this submit, or answer like a busy queue.
 
@@ -957,7 +957,8 @@ def _admit_submit_turn(
             return _err(rid, 4009, "session busy"), None, None, None
         busy_response = _handle_busy_submit(  # ty: ignore[unresolved-reference]  # server globals
             rid, sid, session, text, busy_transport, queued=bool(params.get("queued")), turn_author=turn_author,
-            display_kind=display_kind, display_metadata=display_metadata, goal_resume=params.get("goal_resume"))
+            display_kind=display_kind, display_metadata=display_metadata, goal_resume=params.get("goal_resume"),
+            hud_turn=hud_turn)
         if busy_response is not None:
             return busy_response, None, None, None
 
@@ -1044,6 +1045,8 @@ def _(rid, params: dict) -> dict:
     from tui_gateway.session_notifications import bind_voice_live_turn  # bodies run on server.py's globals
     display_metadata = bind_voice_live_turn(session, params.get("voice_context"), display_metadata)
     session["voice_turn"] = params.get("voice_turn") is True
+    from tui_gateway.session_notifications import from_hud  # bodies run on server.py's globals
+    hud_turn = from_hud(session["client_surface"], params)
     # Words said aloud to a voice chat that become this turn (agent/voice_turn_route.py).
     from agent.voice_turn_route import voice_aside_mode  # bodies run on server.py's globals
     session["voice_aside"] = voice_aside_mode(params.get("voice_aside"))
@@ -1075,10 +1078,11 @@ def _(rid, params: dict) -> dict:
         if isinstance(raw_rebind_ids, list) else None)
     admission, survivor_fields, resolved_text, turn_token = _admit_submit_turn(
         rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind,
-        internal_hosted_submit, t, turn_author, display_metadata)
+        internal_hosted_submit, t, turn_author, display_metadata, hud_turn)
     if admission is not None:
         return admission
     text = resolved_text
+    session["hud_turn"] = hud_turn  # only now: a queued or refused prompt never marks another's turn
     if turn_isolation:
         isolated_response = _dispatch_isolated_submit(
             rid, sid, session, text, display_kind, display_metadata, turn_author)

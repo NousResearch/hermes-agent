@@ -101,6 +101,91 @@ afterEach(async () => {
   Object.assign(await sdkHost(), { retainProfile: await defaultRetain })
 })
 
+it('bounds mounted history and lets the reader reveal older messages', async () => {
+  const room = { log: Array.from({ length: 81 }, (_, i) => message(i + 1)), changeEvents: true }
+  serveRoom(room)
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m81')
+  expect(screen.queryByText('m1')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  await screen.findByText('m1')
+  expect(screen.getByText('m81')).toBeTruthy()
+})
+
+it('keeps revealed history mounted as new events arrive', async () => {
+  const room = { log: Array.from({ length: 91 }, (_, i) => message(i + 1)), changeEvents: true }
+  serveRoom(room)
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m91')
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(screen.queryByText('m1')).toBeNull()
+  expect(screen.getByText('m2')).toBeTruthy()
+
+  room.log.push(message(92), message(93))
+  emit('groups.changed')
+  await screen.findByText('m93')
+  expect(screen.getByText('m2')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(screen.getByText('m1')).toBeTruthy()
+})
+
+it('fills the mounted page with messages, not with bookkeeping events that draw nothing', async () => {
+  const log = Array.from({ length: 70 }, (_, i) => [
+    message(4 * i + 1, `said ${i + 1}`),
+    ...[2, 3, 4].map(offset => ({ ...message(4 * i + offset, ''), kind: 'turn.settled' }))
+  ]).flat()
+
+  serveRoom({ log, changeEvents: true })
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('said 70')
+  expect(view.container.querySelectorAll('[data-room-message]')).toHaveLength(30)
+})
+
+it('drops old rows only while the reader is at the bottom, never the rows being read', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const room = { log: Array.from({ length: 30 }, (_, i) => message(i + 1)), changeEvents: true }
+  serveRoom(room)
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await vi.waitFor(() => expect(screen.getByText('m30')).toBeTruthy())
+  const scroller = view.container.querySelector('[data-room-transcript]')!
+  let height = 2000
+  Object.defineProperties(scroller, { clientHeight: { get: () => 500 }, scrollHeight: { get: () => height } })
+  scroller.scrollTop = 100
+
+  room.log.push(...Array.from({ length: 70 }, (_, i) => message(31 + i)))
+  emit('groups.changed')
+  await vi.waitFor(() => expect(screen.getByText('m100')).toBeTruthy())
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+  expect(screen.getByText('m1')).toBeTruthy()
+
+  height = 600
+  room.log.push(message(101))
+  emit('groups.changed')
+  await vi.waitFor(() => expect(screen.getByText('m101')).toBeTruthy())
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+  expect(screen.queryByText('m1')).toBeNull()
+  expect(view.container.querySelectorAll('[data-room-message]')).toHaveLength(30)
+})
+
+it('keeps history out of draft edits but renders incoming events with the draft intact', async () => {
+  const room = { log: [message(1)], changeEvents: true }
+  const readText = vi.fn(() => 'm1')
+  Object.defineProperty(room.log[0]!.payload, 'text', { get: readText })
+  serveRoom(room)
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m1')
+  const composer = screen.getByRole('textbox') as HTMLTextAreaElement
+
+  expect(readText).toHaveBeenCalled()
+  readText.mockClear()
+  fireEvent.change(composer, { target: { value: 'unsent' } })
+  expect(readText).not.toHaveBeenCalled()
+  room.log.push(message(2))
+  emit('groups.changed')
+  await screen.findByText('m2')
+  expect(composer.value).toBe('unsent')
+})
+
 it('applies a page only from cursor+1, skipping events the view already holds', () => {
   expect(roomLogPageAfter(2, [message(3), message(4)])?.map(event => event.seq)).toEqual([3, 4])
   expect(roomLogPageAfter(2, [message(2), message(3)])?.map(event => event.seq)).toEqual([3])

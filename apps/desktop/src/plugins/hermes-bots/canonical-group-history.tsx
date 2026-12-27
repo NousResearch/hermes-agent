@@ -1,6 +1,6 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { Codicon, Tip, type ToolRecord } from '@hermes/plugin-sdk'
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { type CanonicalGroupAttachment, CanonicalGroupAttachments, fetchCanonicalGroupAttachment } from './canonical-group-attachments'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
@@ -68,6 +68,89 @@ interface CanonicalGroupHistoryProps {
   avatarFor?: (name: string, size: number, member?: CanonicalRoomMember) => ReactNode
   /** Continue/Stop for a paused discussion; absent `maxContinues` (older runtime) keeps the plain limit notice. */
   pause?: Pick<CanonicalGroupPausedRowProps, 'busy' | 'stopping' | 'onContinue' | 'onStop'> & { maxContinues?: number }
+  /** The element that scrolls this history, so revealing or dropping older rows keeps the reader's place. */
+  scroller?: RefObject<HTMLElement | null>
+}
+
+const MESSAGE_KINDS = new Set(['message', 'message.user', 'message.member'])
+
+/** Log kinds shown as one notice line, and the label each reads. */
+const NOTICE_LABELS = new Map([
+  ['turn.failed', 'turnFailed'],
+  ['turn.cancelled', 'turnCancelled'],
+  ['turn.deferred', 'turnDeferred'],
+  ['member.unavailable', 'memberUnavailable'],
+  ['room.stop_requested', 'roomStopped'],
+  ['room.disbanded', 'roomDisbanded'],
+  ['authority.lost', 'authorityLost']
+] as const satisfies [string, string][])
+
+type NoticeKind = Parameters<typeof NOTICE_LABELS.get>[0]
+
+/** Whether an event draws a row. Most of a busy room's log is bookkeeping (settled turns, tool records) that does not. */
+const drawsRow = (event: CanonicalGroupEvent) =>
+  MESSAGE_KINDS.has(event.kind) || NOTICE_LABELS.has(event.kind as NoticeKind) || isBoundedActivity(event) ||
+  [ASSIGNMENT_EVENT_KIND, ROUTED_EVENT_KIND, CONTINUED_EVENT_KIND, 'room.members_changed'].includes(event.kind)
+
+// An open paints the first rows in one go (more than a tall window shows); a reveal may take a little longer.
+const HISTORY_FIRST_ROWS = 30
+const HISTORY_PAGE_ROWS = 60
+
+/** Where a page of `rows` drawn rows ending at `end` starts. */
+function pageStart(events: readonly CanonicalGroupEvent[], end: number, rows: number) {
+  let start = end
+
+  for (let left = rows; start > 0 && left > 0; start--) {
+    if (drawsRow(events[start - 1])) {left--}
+  }
+
+  return start
+}
+
+/** The mounted end of the log: its newest page, plus what the reader revealed and what arrived since. The start
+ *  holds still while someone reads up the log; only an unrevealed window at the bottom drops old rows. */
+function useHistoryWindow(events: readonly CanonicalGroupEvent[], scroller?: RefObject<HTMLElement | null>) {
+  const [view, setView] = useState<{ first?: CanonicalGroupEvent; revealed: boolean; start: number }>({ revealed: false, start: 0 })
+  const held = useRef<{ height: number; top: number } | null>(null)
+  let { start } = view
+
+  // Appends keep the first event, so another one means another log (the room re-hosted): start at its tail.
+  if (view.first !== events[0]) {
+    start = pageStart(events, events.length, HISTORY_FIRST_ROWS)
+    setView({ first: events[0], revealed: false, start })
+  }
+
+  useLayoutEffect(() => {
+    const el = scroller?.current
+
+    if (el && held.current) {el.scrollTop = held.current.top + el.scrollHeight - held.current.height}
+    held.current = null
+  }, [scroller, start])
+
+  const { revealed } = view
+
+  useEffect(() => {
+    if (revealed || pageStart(events, events.length, HISTORY_FIRST_ROWS + HISTORY_PAGE_ROWS) <= start) {return}
+
+    // After the scroller has followed the new row down, so "at the bottom" is the reader's own position.
+    const timer = setTimeout(() => {
+      const el = scroller?.current
+
+      if (el?.clientHeight && el.scrollHeight - el.scrollTop - el.clientHeight < 48) {
+        setView(current => ({ ...current, start: pageStart(events, events.length, HISTORY_FIRST_ROWS) }))
+      }
+    }, 500)
+
+    return () => clearTimeout(timer)
+  }, [events, revealed, scroller, start])
+
+  const showEarlier = () => {
+    const el = scroller?.current
+    held.current = el ? { height: el.scrollHeight, top: el.scrollTop } : null
+    setView(current => ({ ...current, revealed: true, start: pageStart(events, current.start, HISTORY_PAGE_ROWS) }))
+  }
+
+  return { showEarlier, start }
 }
 
 /** The server stamps every `groups.send` from this Desktop as this principal, so it has no name of its own. */
@@ -205,7 +288,7 @@ function ImagePreview({ binding, eventId, attachment, disabled }: {
   return previewable ? <div ref={box}>{src && <img alt={attachment.name} className="max-h-64 max-w-full rounded object-contain" src={src} />}</div> : null
 }
 
-export function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause }: CanonicalGroupHistoryProps) {
+export function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause, scroller }: CanonicalGroupHistoryProps) {
   const labels = useCanonicalGroupLabels()
   const b = botsText()
   const historical = events.flatMap(event => event.kind === 'room.members_changed' && Array.isArray(event.payload.previous_members)
@@ -242,23 +325,26 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
 
  return member?.display_name || member?.handle || id }
 
-  const notices = new Map([
-    ['turn.failed', labels.turnFailed],
-    ['turn.cancelled', labels.turnCancelled],
-    ['turn.deferred', labels.turnDeferred],
-    ['member.unavailable', labels.memberUnavailable],
-    ['room.stop_requested', labels.roomStopped],
-    ['room.disbanded', labels.roomDisbanded],
-    ['authority.lost', labels.authorityLost]
-  ])
+  // The complete log still feeds attribution, handoffs and tool records above.
+  const { t } = sdk.useI18n()
+  const { showEarlier, start } = useHistoryWindow(events, scroller)
 
-  return <>{events.map(event => <Fragment key={event.seq}>
+  const pausedRow = (event: CanonicalGroupEvent) => pause && <CanonicalGroupPausedRow busy={pause.busy} event={event} onContinue={pause.onContinue} onStop={pause.onStop}
+    paused={pauses?.get(event.seq) ?? { count: 0, actionable: false }} stopping={pause.stopping} />
+
+  return <>
+    {start > 0 && <button className="mx-auto mb-2 rounded-full border border-border/65 bg-(--composer-fill) px-3 py-1 text-xs text-muted-foreground hover:text-foreground" onClick={showEarlier} type="button">
+      {t.assistant.thread.showEarlier}
+    </button>}
+    {/* A discussion still waiting for Continue or Stop stays in reach when it is older than the rows shown. */}
+    {events.slice(0, start).filter(event => pauses?.get(event.seq)?.actionable).map(event => <Fragment key={`waiting:${event.seq}`}>{pausedRow(event)}</Fragment>)}
+    {events.slice(start).map(event => <Fragment key={event.seq}>
     {event.kind === ASSIGNMENT_EVENT_KIND ? <CanonicalGroupAssignmentRow event={event} members={attributedMembers} />
       : event.kind === ROUTED_EVENT_KIND ? <CanonicalGroupRoutedRow event={event} members={attributedMembers} />
         : event.kind === CONTINUED_EVENT_KIND ? <CanonicalGroupContinuedRow />
           : pause && pauses && isBoundedActivity(event)
-            ? <CanonicalGroupPausedRow busy={pause.busy} event={event} onContinue={pause.onContinue} onStop={pause.onStop} paused={pauses.get(event.seq) ?? { count: 0, actionable: false }} stopping={pause.stopping} />
-            : <HistoryRow avatarFor={avatarFor} binding={binding} decorateText={mentionText} disabled={disabled || !downloads} event={event} notices={notices} onReply={onReply} roster={roster} tools={event.event_id ? toolRecords?.get(event.event_id) : undefined} />}
+            ? pausedRow(event)
+            : <HistoryRow avatarFor={avatarFor} binding={binding} decorateText={mentionText} disabled={disabled || !downloads} event={event} onReply={onReply} roster={roster} tools={event.event_id ? toolRecords?.get(event.event_id) : undefined} />}
     {handoffsAfter.get(event.seq)?.map(handoff =>
       <RoomActivityRow key={`handoff:${event.seq}:${handoff.to}`}>{fill(labels.handoff, { from: nameOf(handoff.from), to: nameOf(handoff.to) })}</RoomActivityRow>)}
   </Fragment>)}</>
@@ -268,13 +354,12 @@ interface HistoryRowProps extends Pick<CanonicalGroupHistoryProps, 'avatarFor' |
   decorateText?: (children: ReactNode) => ReactNode
   disabled: boolean
   event: CanonicalGroupEvent
-  notices: Map<string, string>
   roster: Map<string, CanonicalRoomMember>
   /** The reply's finished tool calls (``turn.tools``). */
   tools?: RecordedTools
 }
 
-function HistoryRow({ avatarFor, binding, decorateText, disabled, event, notices, onReply, roster, tools }: HistoryRowProps) {
+function HistoryRow({ avatarFor, binding, decorateText, disabled, event, onReply, roster, tools }: HistoryRowProps) {
   const labels = useCanonicalGroupLabels()
 
   if (event.kind === 'room.members_changed') {
@@ -296,7 +381,8 @@ function HistoryRow({ avatarFor, binding, decorateText, disabled, event, notices
     </>
   }
 
-  const notice = event.kind === 'room.activity' && event.payload.status === 'bounded' ? labels.workLimitReached : notices.get(event.kind)
+  const noticeLabel = NOTICE_LABELS.get(event.kind as NoticeKind)
+  const notice = isBoundedActivity(event) ? labels.workLimitReached : noticeLabel && labels[noticeLabel]
   const isMessage = MESSAGE_KINDS.has(event.kind)
 
   if (!notice && !isMessage) {return null}
@@ -314,9 +400,7 @@ function HistoryRow({ avatarFor, binding, decorateText, disabled, event, notices
   return <MessageRow author={author} avatarFor={avatarFor} binding={binding} decorateText={decorateText} disabled={disabled} event={event} member={member} memberId={memberId} onReply={onReply} tools={tools} />
 }
 
-const MESSAGE_KINDS = new Set(['message', 'message.user', 'message.member'])
-
-function MessageRow({ author, avatarFor, binding, decorateText, disabled, event, member, memberId, onReply, tools }: Omit<HistoryRowProps, 'notices' | 'roster'> & {
+function MessageRow({ author, avatarFor, binding, decorateText, disabled, event, member, memberId, onReply, tools }: Omit<HistoryRowProps, 'roster'> & {
   author?: string; member?: CanonicalRoomMember; memberId?: string
 }) {
   const labels = useCanonicalGroupLabels()

@@ -49,6 +49,11 @@ export interface KanbanBoard {
   now: number
 }
 
+/** `GET /stats`: the counts the status bar reads (archived cards excluded). */
+export interface KanbanStats {
+  by_status: Record<string, number>
+}
+
 /** A structured recovery action attached to a diagnostic. */
 export interface DiagnosticAction {
   kind: string

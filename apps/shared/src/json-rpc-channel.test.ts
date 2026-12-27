@@ -39,6 +39,26 @@ describe('JsonRpcRequestChannel', () => {
     expect(await send('prompt.submit')).not.toHaveProperty('params.surface')
   })
 
+  it('sends hud_origin only to a gateway that advertised it on this socket', async () => {
+    const channel = new JsonRpcRequestChannel()
+    const { transport, last } = spyTransport()
+    const live = { hud_origin: true, surface: 'voice-live' }
+
+    for (const [payload, sent] of [
+      [{ hud_origin: true }, live],
+      [{}, { surface: 'voice-live' }]
+    ] as const) {
+      channel.attach(transport)
+      channel.handleFrame(JSON.stringify({ method: 'event', params: { type: 'gateway.ready', payload } }))
+      channel.handleFrame(JSON.stringify({ id: last().id, result: {} }))
+      const pending = channel.request('prompt.submit', live)
+      expect(last()).toMatchObject({ params: sent })
+      expect('hud_origin' in (last() as unknown as { params: object }).params).toBe('hud_origin' in sent)
+      channel.handleFrame(JSON.stringify({ id: last().id, result: {} }))
+      await pending
+    }
+  })
+
   it('routes responses to the pending call and keeps JSON-RPC code/data on errors', async () => {
     const events: string[] = []
     const channel = new JsonRpcRequestChannel({ onEvent: ev => void events.push(ev.type), requestIdPrefix: 'x' })

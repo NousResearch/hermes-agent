@@ -11,6 +11,7 @@ import time
 import weakref
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
+from itertools import zip_longest
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -235,6 +236,7 @@ class HostedRoomService:
         # Rooms whose last preparation had nothing to do and changed nothing: the state it read and when that
         # expires. While it still reads the same, the worker leaves the room alone (``due_rooms``, #175524).
         self._idle_rooms: dict[str, tuple[_RoomSignal, float]] = {}
+        self._due_passes = 0
         self._router_calls = router_call.RouterCalls(self.store, self.placement)
         try:
             self._load_stored_links()
@@ -799,8 +801,8 @@ class HostedRoomService:
 
     def due_rooms(self, bindings: Sequence[HostedRoomBinding]) -> list[HostedRoomBinding]:
         """The rooms a worker pass has to visit, from one read of the store: every room but the unchanged idle
-        ones, those with a turn waiting to start first. Slots are few, so a quiet room must not hold one while
-        another room's message waits."""
+        ones. Slots are few, so rooms with a turn waiting to start alternate with the others: quiet rooms do not
+        hold up a message, and turns that keep retrying an offline gateway do not hold up another room."""
         rows = driver.room_change_rows(self.store, placement=self.placement)
         blocked, now = set(self.runtime.status()["blocked_rooms"]), time.monotonic()
         waiting, others = [], []
@@ -811,7 +813,12 @@ class HostedRoomService:
                 waiting.append(binding)
             elif binding.room_id in blocked or (row, binding) != at_rest_as or now >= expires_at:
                 others.append(binding)
-        return waiting + others
+        # The kind that goes first swaps after a full turn of the caller's rotation, so with a single free slot
+        # every room of either kind still gets it.
+        swap = self._due_passes // max(1, len(bindings)) % 2
+        self._due_passes += 1
+        first, second = (others, waiting) if swap else (waiting, others)
+        return [binding for pair in zip_longest(first, second) for binding in pair if binding is not None]
 
     def _room_signal(self, binding: HostedRoomBinding) -> _RoomSignal:
         return driver.room_change_rows(

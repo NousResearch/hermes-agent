@@ -447,6 +447,8 @@ def _register_lazy_from_cache(new_servers: dict[str, dict]) -> tuple[dict[str, d
             names = _registration._register_from_cache_sync(name, cfg, entry)
         except Exception as exc:
             logger.warning("Failed lazy MCP registration for '%s': %s", name, exc)
+            names = []
+        if not names:  # no tool left whose first call could connect the server: connect it now
             with _store.lock:
                 _store.connecting.add(_server_key(name))
             continue

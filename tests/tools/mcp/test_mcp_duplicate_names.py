@@ -2,9 +2,9 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from tools.mcp import handlers
+from tools.mcp import handlers, manager
 from tools.mcp.connection import MCPServerTask
-from tools.mcp.schema import config_fingerprint, get_cached_entry
+from tools.mcp.schema import config_fingerprint, get_cached_entry, write_cache_entry
 from tools.registry import ToolRegistry
 
 CONFIG = {"command": "unity-mcp", "tools": {"resources": False, "prompts": False}}
@@ -38,3 +38,14 @@ def test_same_name_with_different_declarations_is_skipped_live_and_after_a_cache
     lazy = register(lambda: handlers._register_from_cache_sync("unity", CONFIG, cached))
 
     assert live == lazy == ["mcp__unity__ping", "mcp__unity__other"]
+
+
+def test_a_lazy_server_whose_cached_tools_all_conflict_connects_at_startup():
+    config = {**CONFIG, "lazy": True}
+    rows = [{"name": "create", "description": d, "inputSchema": {}} for d in ("Create a GameObject", "Create a script")]
+    write_cache_entry("unity", config_fingerprint(config), tools=rows)
+
+    with patch("tools.registry.registry", ToolRegistry()):
+        eager, tools, servers = manager._register_lazy_from_cache({"unity": config})
+
+    assert (list(eager), tools, servers) == (["unity"], 0, 0)

@@ -269,8 +269,8 @@ async def _resolve_gateway_status(profile_dir: Optional[Path], health_url) -> di
     unchanged. The module-level probe references are handed to the resolver so the
     ``monkeypatch.setattr(gateway.status, "get_running_pid_cached", ...)`` seam still intercepts.
     """
-    local_runtime = (read_runtime_status(path=profile_dir / "gateway_state.json")
-                     if profile_dir else read_runtime_status())
+    runtime_kwargs = {"path": profile_dir / "gateway_state.json"} if profile_dir else {}
+    local_runtime = await run_in_threadpool(read_runtime_status, **runtime_kwargs)
     liveness = await run_in_threadpool(lambda: resolve_gateway_liveness(
         profile_dir=profile_dir, runtime=local_runtime,
         health_probe=_bounded_health_probe if health_url else None,

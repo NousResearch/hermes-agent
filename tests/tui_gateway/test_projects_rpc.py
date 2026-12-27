@@ -918,6 +918,33 @@ def test_projects_tree_leaves_messaging_sessions_to_their_own_section(monkeypatc
     assert [s["id"] for s in home["previewSessions"]] == ["local-chat"]
 
 
+def test_projects_tree_hides_tool_sessions(monkeypatch, tmp_path):
+    """``--source tool`` runs are not user conversations: no Home row, and no automatic project for the
+    folder each one worked in."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    launch_home = _profile_dir(tmp_path, "launch")
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    chat_dir, tool_dir = tmp_path / "chat", tmp_path / "review-packet"
+    chat_dir.mkdir()
+    tool_dir.mkdir()
+    with open_persistence(profile_scope(home=launch_home)) as db:
+        for session_id, source, cwd in (
+            ("chat", "cli", str(chat_dir)),
+            ("tool-in-folder", "tool", str(tool_dir)),
+            ("tool-homeless", "tool", None),
+        ):
+            seed_session(db, session_id, source, cwd=cwd)
+            seed_messages(db, session_id, {"role": "user", "content": f"hello from {session_id}"})
+
+    with _serving_launch_profile(launch_home):
+        tree = _call("projects.tree")
+
+    assert tree["scoped_session_ids"] == ["chat"]
+    assert [p["path"] for p in tree["projects"]] == [str(chat_dir)]
+
+
 def test_project_tree_rows_name_every_lineage_segment():
     """A row names its segments in ``_lineage_ids`` whether or not it has a compression root: a compression tip
     carries its chain, a local conversation reset once carries both segments with no root, a plain row None."""

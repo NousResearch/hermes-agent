@@ -33,10 +33,10 @@ MAX_DELTA_SESSION_IDS = 64
 
 _MTIME_FALLBACK_TAG = "mtime-fallback"
 # Sources always excluded from project trees (_PROJECT_TREE_EXCLUDED_SOURCES).
-_ALWAYS_EXCLUDED_TREE_WORKER_SOURCES = frozenset({"kanban", "oneshot"})
+_ALWAYS_EXCLUDED_TREE_WORKER_SOURCES = frozenset({"kanban", "oneshot", "tool"})
 # Sources excluded from project trees only when they are delegated children
 # (parent_session_id set and not a user-facing /branch child; see include_children=False).
-_DELEGATE_CHILD_WORKER_SOURCES = frozenset({"subagent", "tool"})
+_DELEGATE_CHILD_WORKER_SOURCES = frozenset({"subagent"})
 
 
 def _is_tree_excluded_worker(fp: SessionFingerprint) -> bool:

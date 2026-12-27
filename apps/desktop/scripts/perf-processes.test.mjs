@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { diffProcessCpu, labelForProcess, sampleProcessCpu } from './perf/lib/processes.mjs'
+import idleCost from './perf/scenarios/idle-cost.mjs'
 
 describe('labelForProcess', () => {
   it('maps Chromium process types to stable scenario labels', () => {
@@ -48,5 +49,13 @@ describe('diffProcessCpu', () => {
     // sampleProcessCpu maps rows; without a transport it must return [] rather
     // than throw, so the scenario can report "unavailable" instead of guessing.
     await expect(sampleProcessCpu({}, {})).resolves.toEqual([])
+  })
+})
+
+describe('idle-cost', () => {
+  it('still starts, sharing its busy tiles with idle-burn', async () => {
+    const page = { eval: async () => 'no-hook', send: async () => ({}) }
+
+    await expect(idleCost.run(page)).rejects.toThrow(/setup failed \(no-hook\)/)
   })
 })

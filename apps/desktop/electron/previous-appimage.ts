@@ -180,13 +180,13 @@ export function replaceAppImage(
   } else if (result.previous) {
     const replaced = [...(replacedBy === build ? record.replaced : []), { file: result.previous, id: previousId }]
     writeRecord(userDataDir, { wayBack: result.previous, id: previousId, replacedBy: build, replaced, connected: next })
+  } else if (wayBack && id === runningId) {
+    // The way back is the running file itself, installed again: follow it to where it is now.
+    const active = result.activeAppImage
+    writeRecord(userDataDir, { wayBack: active, id: fileId(active), replacedBy: null, replaced: [], connected: next })
   } else {
     // Removing the version it replaced makes this build the one that cleans up the earlier ones.
-    const cleaner = replacedBy && build
-    const active = result.activeAppImage
-    // The way back can be the running file, installed again: follow it to where it is now.
-    const now = wayBack && id === runningId ? { wayBack: active, id: fileId(active) } : { wayBack, id }
-    writeRecord(userDataDir, { ...record, ...now, replacedBy: cleaner, connected: next })
+    writeRecord(userDataDir, { ...record, replacedBy: replacedBy && build, connected: next })
   }
 
   return result

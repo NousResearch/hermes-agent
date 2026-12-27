@@ -30,6 +30,7 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
+from agent.redaction.multiline_env import _SECRET_ENV_NAMES, redact_multiline_env
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
@@ -237,16 +238,7 @@ _PREFIX_PATTERNS = [
 # must sit at a word boundary (``_``-delimited or whole-word) so generic prose words (``password=``,
 # ``token=``, ``KEYBOARD=``, ``PASSAGE=``) do not match — those are handled by the config/form/URL paths,
 # and a bare ``password=…`` in a form body must not be swallowed greedily by ``\S+``. See #77484.
-_SECRET_ENV_NAMES = r"(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PW|CREDENTIAL|AUTH)"
 _ENV_ASSIGN_RE = re.compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(['\"]?)(\S+)\2")
-# The same assignment whose quoted value spans lines: ``\S+`` above stops at the first line and leaves
-# the rest of the secret visible. A blank line, a line that is itself ``NAME=``, or a "closing" quote in
-# the middle of a line (``doesn't``) means the quote never closed and what follows is ordinary text.
-_VALUE_NEWLINE = r"\n(?![ \t]*(?:\r?\n|(?:export[ \t]+)?\w+=))"
-_ENV_ASSIGN_MULTILINE_RE = re.compile(
-    rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*"
-    rf"(?:\"(?=[^\"\n]*\n)((?:\\.|{_VALUE_NEWLINE}|[^\"\n\\]){{1,8192}}+)\""
-    rf"|'(?=[^'\n]*\n)((?:{_VALUE_NEWLINE}|[^'\n]){{1,8192}}+)')(?=[ \t]*(?:[\r\n;&|)#]|\Z))")
 # Command-line credentials. ``--password=…``, ``--token …`` and ``docker login -p …`` reach
 # the approval card and the chat egress verbatim because the ENV passes only look at
 # ``NAME=value`` (issue #143982). The flag name is kept so the reader still knows what was
@@ -1313,13 +1305,7 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
             text = redact_cookie_assignments(text, mask)
         if "://" not in text and _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+``
             text = redact_spaced_cfg_assignments(text, mask)        # value stops at a quoted value's space
-        def _redact_multiline(m):
-            value = m[2] or m[3]
-            quote = '"' if m[2] else "'"
-            return (f"{m[1]}={quote}{mask(value)}{quote}"
-                    if _should_redact_assignment(m[1], value, check_keyword=True) else m[0])
-
-        text = _ENV_ASSIGN_MULTILINE_RE.sub(_redact_multiline, text)
+        text = redact_multiline_env(text, mask, _should_redact_assignment)
         _redact_env = _assignment_sub(lambda g: f"{g[0]}={g[1]}{mask(g[2])}{g[1]}", check_keyword=True)
         text = _ENV_ASSIGN_RE.sub(_redact_env, text)
         if "://" not in text:  # lowercase names would match URL params

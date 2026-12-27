@@ -198,7 +198,8 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
 
     Vendor keys stay on this host. GPT-Live exchanges the renderer's WebRTC SDP offer for the
     answer (client delegation fixed at creation). Gemini Live mints a single-use token with the
-    persona and hand-off tools locked into it server-side. Grok Voice mints a short-lived client
+    setup locked server-side. An isolated Gemini call uses the supplied brief instead of the
+    profile persona and has no tools or greeting. Grok Voice mints a short-lived client
     secret and returns the server-built ``session_update`` (persona + tools), which the renderer
     sends verbatim on connect; the secret itself does not lock it. ElevenLabs Realtime mints its
     secret with the whole session (persona + tools) and returns the same ``session_update``. Every
@@ -211,7 +212,8 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     # including the trailing CRLF (a stripped offer answers 400 "failed to unmarshal SDP: EOF").
     request = LiveSessionRequest(
         engine=payload.engine, sdp=payload.sdp or "", history=payload.history, model=payload.model,
-        voice=payload.voice, resume_handle=payload.resume_handle, no_search=payload.no_search)
+        voice=payload.voice, resume_handle=payload.resume_handle, no_search=payload.no_search,
+        isolated_instructions=payload.isolated_instructions)
     try:
         result = await _run_config_scoped(profile, lambda: create_live_session(request))
     except MissingLiveCredential as exc:

@@ -292,7 +292,10 @@ class VoiceLiveSessionRequest(BaseModel):
     ``engine`` names the row in ``speech.voice.live_engines.LIVE_ENGINES`` (``gpt-live`` when
     absent: the original GPT-Live-only body). GPT-Live needs the renderer's WebRTC ``sdp`` offer;
     the WebSocket engines mint a token instead. ``history`` seeds the voice model with prior text
-    turns; ``model``/``voice``/``resume_handle``/``no_search`` are Gemini Live's reconnect knobs."""
+    turns; ``model``/``voice``/``resume_handle``/``no_search`` are Gemini Live's reconnect knobs.
+    For a fresh Gemini call, ``isolated_instructions`` replaces personal instructions and disables
+    tools, search, greeting and resumption. Check ``supports_isolated_sessions`` first: older
+    servers ignore unknown fields."""
     engine: str = "gpt-live"
     sdp: str = ""
     history: Optional[list[Any]] = None
@@ -300,6 +303,7 @@ class VoiceLiveSessionRequest(BaseModel):
     voice: Optional[str] = None
     resume_handle: str = ""
     no_search: bool = False
+    isolated_instructions: Optional[str] = None
 
 class VoiceLiveReleaseRequest(BaseModel):
     """POST /api/audio/voice-live/release: the call on ``engine`` hung up; end the session the

@@ -36,6 +36,7 @@ class LiveSessionRequest:
     voice: Optional[str] = None
     resume_handle: str = ""
     no_search: bool = False
+    isolated_instructions: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -57,7 +58,8 @@ def _gpt_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[s
 
 def _gemini_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[str, Any]:
     return gemini_live.create_gemini_session(
-        req.history, model=req.model, voice=req.voice, resume_handle=req.resume_handle, no_search=req.no_search)
+        req.history, model=req.model, voice=req.voice, resume_handle=req.resume_handle,
+        no_search=req.no_search, isolated_instructions=req.isolated_instructions)
 
 
 def _grok_live_session(req: LiveSessionRequest, voice: dict[str, Any]) -> dict[str, Any]:
@@ -137,14 +139,18 @@ def create_live_session(req: LiveSessionRequest) -> dict[str, Any]:
     """Open a vendor session for ``req.engine`` under the current profile scope.
 
     Every engine's answer carries ``greeting``: the line the renderer has the voice say once the
-    call connects (``""`` when ``voice.greeting`` is off). Raises ``ValueError`` for an unknown
+    call connects (``""`` when disabled or isolated). Raises ``ValueError`` for an unknown
     engine or a missing credential, ``RuntimeError`` when the vendor refuses.
     """
     engine = LIVE_ENGINES.get(normalize_voice_chat_mode(req.engine) or "")
     if engine is None:
         raise ValueError(f"unknown live voice engine: {req.engine!r}")
+    isolated = req.isolated_instructions is not None
+    if isolated and engine.mode != gemini_live.GEMINI_LIVE_MODE:
+        raise ValueError("isolated_instructions requires Gemini Live")
     voice = voice_section()
-    return {**engine.create_session(req, voice), "engine": engine.mode, "greeting": greeting_text(voice)}
+    greeting = "" if isolated else greeting_text(voice)
+    return {**engine.create_session(req, voice), "engine": engine.mode, "greeting": greeting}
 
 
 def release_live_session(engine: str, release_id: str) -> dict[str, Any]:

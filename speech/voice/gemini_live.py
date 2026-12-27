@@ -141,6 +141,7 @@ def resolve_gemini_live_status(voice: Optional[dict[str, Any]] = None) -> dict[s
     api_key, _source = resolve_gemini_live_api_key(section)
     return {
         "available": bool(api_key),
+        "supports_isolated_sessions": True,
         "reason": (
             None
             if api_key
@@ -286,8 +287,9 @@ def build_gemini_setup(
     history: Optional[list[Any]] = None,
     resume_handle: str = "",
     no_search: bool = False,
+    isolated_instructions: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Build the ``bidiGenerateContentSetup`` payload locked inside an ephemeral token."""
+    """Build the token's locked setup. An isolated call must start without prior context."""
     cfg = section if section is not None else _gemini_section()
     resolved_model = str(model or cfg.get("model") or DEFAULT_GEMINI_LIVE_MODEL).strip().removeprefix("models/")
     if not valid_model_id(resolved_model):
@@ -297,15 +299,24 @@ def build_gemini_setup(
     if not _VOICE_RE.fullmatch(resolved_voice):
         resolved_voice = DEFAULT_GEMINI_LIVE_VOICE
 
-    handle = str(resume_handle or "").strip()
-    if handle and not _HANDLE_RE.fullmatch(handle):
-        handle = ""
-
-    tools: list[dict[str, Any]] = [
-        {"functionDeclarations": gemini_function_declarations()},
-    ]
-    if bool(cfg.get("google_search", False)) and not no_search:
-        tools.append({"googleSearch": {}})
+    tools: list[dict[str, Any]] = []
+    if isolated_instructions is not None:
+        if history or resume_handle:
+            raise ValueError("An isolated Gemini Live session cannot use history or a resume handle")
+        if (not isinstance(isolated_instructions, str) or not isolated_instructions.strip()
+                or len(isolated_instructions) > 4000):
+            raise ValueError("isolated_instructions must be non-blank and at most 4000 characters")
+        # The ordinary persona promises agent actions even if the tool list is empty.
+        instructions = (
+            "You are a voice assistant in a standalone conversation. Wait for the speaker to finish "
+            "and stop when interrupted. You have no tools or access to personal data. "
+            "Do not claim to take actions outside this conversation.\n\n" + isolated_instructions.strip()
+        )
+    else:
+        instructions = build_gemini_instructions(cfg, history=history)
+        tools.append({"functionDeclarations": gemini_function_declarations()})
+        if bool(cfg.get("google_search", False)) and not no_search:
+            tools.append({"googleSearch": {}})
 
     setup: dict[str, Any] = {
         "model": f"models/{resolved_model}",
@@ -317,15 +328,15 @@ def build_gemini_setup(
                 }
             },
         },
-        "systemInstruction": {
-            "parts": [{"text": build_gemini_instructions(cfg, history=history)}],
-        },
+        "systemInstruction": {"parts": [{"text": instructions}]},
         "tools": tools,
         "inputAudioTranscription": {},
         "outputAudioTranscription": {},
         "contextWindowCompression": {"slidingWindow": {}},
-        "sessionResumption": {"handle": handle} if handle else {},
     }
+    if isolated_instructions is None:
+        handle = str(resume_handle or "").strip()
+        setup["sessionResumption"] = {"handle": handle} if _HANDLE_RE.fullmatch(handle) else {}
     rtc = _activity_detection(str(cfg.get("turn_detection") or "balanced"))
     if rtc:
         setup["realtimeInputConfig"] = rtc
@@ -339,6 +350,7 @@ def create_gemini_session(
     voice: Optional[str] = None,
     resume_handle: str = "",
     no_search: bool = False,
+    isolated_instructions: Optional[str] = None,
 ) -> dict[str, Any]:
     """Mint a single-use Gemini Live ephemeral token with setup locked server-side.
 
@@ -354,17 +366,14 @@ def create_gemini_session(
             "voice.gemini_live.api_key)"
         )
 
-    handle = str(resume_handle or "").strip()
-    if handle and not _HANDLE_RE.fullmatch(handle):
-        handle = ""
-
     setup = build_gemini_setup(
         section,
         model=model,
         voice=voice,
         history=history,
-        resume_handle=handle,
+        resume_handle=resume_handle,
         no_search=no_search,
+        isolated_instructions=isolated_instructions,
     )
     resolved_model = str(setup["model"]).removeprefix("models/")
     resolved_voice = str(
@@ -394,5 +403,5 @@ def create_gemini_session(
         "model": resolved_model,
         "voice": resolved_voice,
         "expires_at": _iso(expires),
-        "resumed": bool(handle),
+        "resumed": bool(setup.get("sessionResumption", {}).get("handle")),
     }

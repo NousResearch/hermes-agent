@@ -97,6 +97,63 @@ def test_session_mints_with_the_talked_to_profiles_key(client, monkeypatch):
     assert bearers == [f"Bearer {B_XAI}"]
 
 
+def test_isolated_gemini_session_uses_only_this_calls_brief(client, two_profiles, monkeypatch):
+    from speech.voice import gemini_live
+
+    _, profile = two_profiles
+    (profile / "config.yaml").write_text(
+        "voice:\n  greeting: true\n  instructions: PROFILE_MARKER\n  gemini_live:\n"
+        "    instructions: ENGINE_MARKER\n    google_search: true\n    voice: Puck\n"
+        "    api_key: test-only\n", encoding="utf-8")
+    setups = []
+
+    def mint(url, key, *, body, key_source):
+        assert body["uses"] == 1
+        setups.append(body["bidiGenerateContentSetup"])
+        return {"name": "auth_tokens/test"}
+
+    monkeypatch.setattr(gemini_live, "_google_request", mint)
+    url = "/api/audio/voice-live/session?profile=b"
+    resp = client.post(url, json={"engine": "gemini-live", "history": [],
+                                  "isolated_instructions": "Guide a museum tour."})
+    assert resp.status_code == 200, resp.text
+    guest = setups[0]
+    text = guest["systemInstruction"]["parts"][0]["text"]
+    assert "Guide a museum tour." in text
+    assert not any(s in text for s in ("PROFILE_MARKER", "ENGINE_MARKER", "ask_hermes", "Delegation policy"))
+    assert guest["tools"] == [] and "sessionResumption" not in guest
+    assert resp.json()["greeting"] == "" and resp.json()["resumed"] is False
+    assert resp.json()["voice"] == "Puck"
+    status = client.get("/api/audio/voice-live/status?profile=b").json()
+    assert status["engines"]["gemini-live"]["supports_isolated_sessions"] is True
+
+    # A personal call on the same profile still gets its instructions and tools.
+    ordinary = client.post(url, json={"engine": "gemini-live"})
+    assert ordinary.status_code == 200 and ordinary.json()["greeting"]
+    normal = setups[1]
+    text = normal["systemInstruction"]["parts"][0]["text"]
+    assert "PROFILE_MARKER" in text and "ENGINE_MARKER" in text and "museum" not in text
+    assert any(t.get("functionDeclarations") for t in normal["tools"])
+    assert {"googleSearch": {}} in normal["tools"] and normal["sessionResumption"] == {}
+    assert guest["generationConfig"] == normal["generationConfig"]
+
+
+@pytest.mark.parametrize("override", [
+    {"isolated_instructions": "  "}, {"isolated_instructions": "x" * 4001},
+    {"history": [{"role": "user", "content": "previous conversation"}]},
+    {"resume_handle": "previous-session"}, {"resume_handle": "invalid handle!"},
+    {"engine": "grok-live"},
+])
+def test_invalid_isolated_request_refused_before_mint(client, monkeypatch, override):
+    from speech.voice import gemini_live
+
+    monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key", lambda _: ("test-only", "GEMINI_API_KEY"))
+    monkeypatch.setattr(gemini_live, "_google_request", lambda *a, **kw: pytest.fail("unexpected mint"))
+    payload = {"engine": "gemini-live", "isolated_instructions": "Guide a museum tour.", **override}
+    resp = client.post("/api/audio/voice-live/session", json=payload)
+    assert resp.status_code == 400, resp.text
+
+
 def test_session_route_rejects_an_unknown_engine(client):
     assert client.post("/api/audio/voice-live/session", json={"engine": "carrier-pigeon"}).status_code == 400
 

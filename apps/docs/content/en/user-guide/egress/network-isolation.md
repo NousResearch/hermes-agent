@@ -136,7 +136,12 @@ acl providers dstdomain -n openrouter.ai
 acl providers dstdomain -n generativelanguage.googleapis.com
 acl providers dstdomain -n api.telegram.org
 acl providers dstdomain -n api.github.com
+
+# Discord API, gateway (including resume hosts), and attachments
 acl providers dstdomain -n discord.com
+acl providers dstdomain -n .discord.gg
+acl providers dstdomain -n cdn.discordapp.com
+acl providers dstdomain -n media.discordapp.net
 
 acl tunnel method CONNECT
 acl tls port 443
@@ -151,10 +156,21 @@ http_access allow providers
 http_access deny all
 ```
 
-Adjust the `providers` list to match your LLM provider and messaging platform. For a ChatGPT or
-Codex subscription, add `chatgpt.com` and `auth.openai.com`. For Nous Portal, add
-`portal.nousresearch.com` and `inference-api.nousresearch.com`. Restart `egress-proxy` after each
-change.
+Keep only the `providers` entries you use. Discord needs all four lines above so the bot can
+connect, resume its session and download attachments. For a ChatGPT or Codex subscription,
+add `chatgpt.com` and `auth.openai.com`.
+
+For Nous Portal, add these lines alongside the other `providers` entries. Keep the inference
+host for your tier:
+
+```
+acl providers dstdomain -n portal.nousresearch.com
+acl providers dstdomain -n inference-api.nousresearch.com
+acl providers dstdomain -n welcome-api.nousresearch.com
+```
+
+Paid accounts use `inference-api.nousresearch.com` and free accounts use
+`welcome-api.nousresearch.com`. Restart `egress-proxy` after changing the list.
 
 `config/ingress.conf` passes Webapp traffic to the gateway, including WebSockets:
 
@@ -167,6 +183,8 @@ http {
   map $http_upgrade $connection_header { default upgrade; '' close; }
   server {
     listen 8080;
+    # A 100 MiB file takes just over 133 MiB as base64. Hermes enforces each route's limit.
+    client_max_body_size 135m;
     if ($host != 127.0.0.1) { return 403; }
     location / {
       set $gateway gateway:9120;

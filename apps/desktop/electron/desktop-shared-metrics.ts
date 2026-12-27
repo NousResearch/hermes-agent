@@ -5,7 +5,6 @@
 import { app, BrowserWindow, ipcMain } from 'electron'
 
 import { INSTALL_STAMP } from './install-stamp'
-import { dropPreviousAppImage } from './previous-appimage'
 import { registerRendererCrashIpc, RendererCrashRecorder } from './renderer-crash-metrics'
 import { registerStartupLatencyIpc } from './startup-latency-ipc'
 import type { UpdaterApplyResultWire, UpdaterStrategy } from './updater/index'
@@ -21,8 +20,8 @@ export interface DesktopSharedMetrics {
   recordRendererGone(windowId: number, reason: unknown): void
 }
 
-export function registerDesktopSharedMetrics(log: (message: string) => void): DesktopSharedMetrics {
-  registerStartupLatencyIpc(() => dropPreviousAppImage(log))
+export function registerDesktopSharedMetrics(): DesktopSharedMetrics {
+  registerStartupLatencyIpc()
 
   const recorder = new UpdateRunRecorder({
     dir: () => app.getPath('userData'),

@@ -7,7 +7,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runBundleLaunchGuards } from './bundle-launch-handoff'
 import type { InstallStamp } from './install-stamp'
 
+const ipc = vi.hoisted(() => ({ once: vi.fn() }))
+
+vi.mock('electron', () => ({ ipcMain: ipc }))
 vi.mock('./updater/appimage-client', () => ({ relaunchUpdatedAppImage: vi.fn() }))
+
+/** A window reports that its gateway connected. */
+const windowConnects = () => ipc.once.mock.calls.findLast(([channel]) => channel === 'hermes:gateway:connected')![1]()
 
 const STAMP: InstallStamp = {
   schemaVersion: 1,
@@ -181,6 +187,33 @@ describe.skipIf(process.platform !== 'linux')('the first launch after an in-app 
     expect(result.linuxGuardResult).toMatchObject({ action: 'relaunching', target: path.join(apps, 'Hermes.AppImage') })
     expect(fs.readdirSync(apps).sort()).toEqual(['Hermes-previous-2.AppImage', 'Hermes.AppImage'])
     expect(fs.readFileSync(path.join(apps, 'Hermes-previous-2.AppImage'), 'utf8')).toBe('the 0.24.0 image')
+  })
+
+  it('removes the version it replaced once a window has connected', async () => {
+    const { image, launch } = updatedLaunch()
+    await launch()
+    expect(fs.readdirSync(path.dirname(image))).toContain('Hermes-previous.AppImage')
+
+    windowConnects()
+    expect(fs.readdirSync(path.dirname(image))).toEqual(['Hermes.AppImage'])
+  })
+
+  it('leaves the kept version in place when it is installed again over an even older one', async () => {
+    const { image, oldBuild, launch } = updatedLaunch('H-0.25.0-previous.AppImage')
+    const apps = path.dirname(image)
+    fs.writeFileSync(path.join(apps, 'H-0.24.0.AppImage'), 'the 0.24.0 image')
+    installedPayload(oldBuild, '0.24.0', path.join(apps, 'H-0.24.0.AppImage'))
+    vi.stubEnv('APPIMAGE_SILENT_INSTALL', undefined)
+    vi.stubEnv('HERMES_APPIMAGE_ROLLBACK_BACKUP', undefined)
+    const { ino, size, mtimeMs } = fs.lstatSync(image)
+    fs.writeFileSync(
+      path.join(apps, '..', 'user-data', 'previous-appimage.json'),
+      JSON.stringify({ file: image, id: `${ino}:${size}:${mtimeMs}`, replacedBy: '0.26.0-broken' })
+    )
+
+    expect((await launch()).linuxGuardResult).toEqual({ action: 'continue', reason: 'upgraded' })
+    windowConnects()
+    expect(fs.existsSync(image)).toBe(true)
   })
 
   it('does not leave the updater flag for the processes Hermes starts later', async () => {

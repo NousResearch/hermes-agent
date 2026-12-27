@@ -18,10 +18,8 @@ export function createStartupLatencyClaim(uptimeSeconds: () => number = () => pr
   }
 }
 
-/** What a window reports about its gateway: the launch latency, and each time the connection opens. */
-export function registerStartupLatencyIpc(onConnected: () => void): void {
+export function registerStartupLatencyIpc(): void {
   const claim = createStartupLatencyClaim()
 
   ipcMain.handle('hermes:startup-latency:claim', () => claim())
-  ipcMain.on('hermes:gateway:connected', () => onConnected())
 }

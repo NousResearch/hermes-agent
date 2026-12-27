@@ -461,15 +461,15 @@ export function pausePendingAppImageRollbackTimeout(
 
 /**
  * The start-up checks passed, so the launch supervisor stands down: it stops once the backup named by
- * `APPIMAGE_ROLLBACK_BACKUP_ENV` is gone. Unless it `mayDiscard` the backup, that gets a visible name
- * instead of being removed. Null when no update is pending. Validates the basename and rejects
- * symlinks/directories so untrusted env values cannot touch unrelated files.
+ * `APPIMAGE_ROLLBACK_BACKUP_ENV` is gone. `retire` takes that backup away; it is not called when no
+ * update is pending. Validates the basename and rejects symlinks/directories so untrusted env values
+ * cannot touch unrelated files.
  */
 export function releasePendingAppImageRollback(
-  mayDiscard: (backup: string) => boolean,
+  retire: (backup: string) => void,
   execPath: string = process.execPath,
   env: NodeJS.ProcessEnv = process.env
-): { previous: string | null } | null {
+): void {
   const name = env[APPIMAGE_ROLLBACK_BACKUP_ENV]
 
   if (APPIMAGE_ROLLBACK_BACKUP_ENV in env) {
@@ -479,31 +479,36 @@ export function releasePendingAppImageRollback(
   const candidate = resolvePendingAppImageRollback(execPath, env, name)
 
   if (!candidate) {
-    return null
+    return
   }
 
   const backupStat = lstatOrUndefined(candidate)
 
   if (backupStat && !backupStat.isFile()) {
-    return null
+    return
   }
 
-  let previous: string | null = null
-
-  if (backupStat && mayDiscard(candidate)) {
-    unlinkRegularFile(candidate)
-  } else if (backupStat) {
-    try {
-      previous = setAsideAppImage(candidate, { original: originalAppImage(candidate) })
-    } catch {
-      // Still a way back under its hidden name; the supervisor stands down when its time is up.
-      previous = candidate
-    }
+  if (backupStat) {
+    retire(candidate)
   }
 
   unlinkRegularFile(rollbackRequestedMarkerPath(candidate))
+}
 
-  return backupStat ? { previous } : null
+/** Give the updater's hidden backup its visible name, or remove it. */
+export function retireAppImageBackup(backup: string, keep: boolean): string | null {
+  if (!keep) {
+    unlinkRegularFile(backup)
+
+    return null
+  }
+
+  try {
+    return setAsideAppImage(backup, { original: originalAppImage(backup) })
+  } catch {
+    // Still a way back under its hidden name; the supervisor stands down when its time is up.
+    return backup
+  }
 }
 
 /**

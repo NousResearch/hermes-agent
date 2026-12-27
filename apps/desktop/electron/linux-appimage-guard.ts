@@ -30,7 +30,7 @@ import {
 } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
 import { compareBundleVersions } from './mac-applications-guard'
-import { setAsideAppImage } from './previous-appimage'
+import { type AppImageSwap, setAsideAppImage } from './previous-appimage'
 import {
   APPIMAGE_IN_APP_UPDATE_ENV,
   ownAppImage,
@@ -89,14 +89,6 @@ export type LinuxAppImageGuardResult =
       error?: string
     }
 
-export interface AppImageSwap {
-  activeAppImage: string
-  /** The new AppImage now sits at the old one's path. */
-  replaced: boolean
-  /** Where the replaced version still is, when it was kept. */
-  previous?: string | null
-}
-
 export interface LinuxAppImageGuardDeps {
   dialog: Pick<Dialog, 'showMessageBox'>
   appName: string
@@ -139,11 +131,7 @@ export interface LinuxAppImageGuardDeps {
   /** Relaunch the upgraded AppImage target after this process exits. */
   relaunchTarget?: (targetAppImage: string) => void
   /** Replace/clean up the old AppImage file on disk (overrideable in tests). */
-  replaceAppImageFile?: (runningAppImage: string, previousAppImage: string, keep: boolean) => AppImageSwap
-  /** True when the last version that worked is kept elsewhere, so this file can go. */
-  mayDiscardAppImage?: (file: string) => boolean
-  /** Remember the kept AppImage, so it is removed once this version's window has connected. */
-  recordPreviousAppImage?: (file: string | null) => void
+  replaceAppImageFile?: (runningAppImage: string, previousAppImage: string) => AppImageSwap
   /** Clean up the idle superseded Stable payload copy (overrideable in tests). */
   pruneStalePayloads?: (bundlesRoot: string, currentBuildDir: string, supersededBuildKey: string | null) => Promise<void>
   /** Fail-closed D7b saved-state compatibility check; receives the staged payload root when available. */
@@ -540,17 +528,17 @@ async function swapPreviousAppImage(
   runningAppImage: string,
   existingAppImagePath: string | null,
   runningVersion: string
-): Promise<{ activeAppImage: string; replacedInPlace: boolean; previous: string | null }> {
+): Promise<{ activeAppImage: string; replacedInPlace: boolean }> {
   if (!existingAppImagePath || sameResolvedFile(existingAppImagePath, runningAppImage)) {
-    return { activeAppImage: runningAppImage, replacedInPlace: false, previous: null }
+    return { activeAppImage: runningAppImage, replacedInPlace: false }
   }
 
   const replaceFn = deps.replaceAppImageFile ?? defaultReplaceAppImageFile
 
   try {
-    const result = replaceFn(runningAppImage, existingAppImagePath, !deps.mayDiscardAppImage?.(existingAppImagePath))
+    const result = replaceFn(runningAppImage, existingAppImagePath)
 
-    return { activeAppImage: result.activeAppImage, replacedInPlace: result.replaced, previous: result.previous ?? null }
+    return { activeAppImage: result.activeAppImage, replacedInPlace: result.replaced }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
 
@@ -568,7 +556,7 @@ async function swapPreviousAppImage(
       noLink: true
     })
 
-    return { activeAppImage: runningAppImage, replacedInPlace: false, previous: null }
+    return { activeAppImage: runningAppImage, replacedInPlace: false }
   }
 }
 
@@ -936,11 +924,9 @@ async function performLinuxUpgrade(
   }
 
   // Nobody agreed to touch a file that turned up since; the updater's swap is done.
-  const { activeAppImage, replacedInPlace, previous } = inAppUpdate
-    ? { activeAppImage: runningAppImage, replacedInPlace: false, previous: null }
+  const { activeAppImage, replacedInPlace } = inAppUpdate
+    ? { activeAppImage: runningAppImage, replacedInPlace: false }
     : await swapPreviousAppImage(deps, runningAppImage, existing.appImagePath, runningVersion)
-
-  deps.recordPreviousAppImage?.(previous)
 
   if (prepared) {
     const finalizeFailure = await finalizeLinuxUpgradeAfterSwap(deps, {

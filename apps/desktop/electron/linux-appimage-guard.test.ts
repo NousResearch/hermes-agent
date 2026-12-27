@@ -135,9 +135,7 @@ describe('guardLinuxAppImageLaunch', () => {
     }
 
     const relaunched: string[] = []
-    const recorded: Array<string | null> = []
 
-    deps.recordPreviousAppImage = file => recorded.push(file)
     deps.detectInstalledBundle = async () => existing
     deps.stopInstalledApp = async () => {
       order.push('stop')
@@ -187,7 +185,7 @@ describe('guardLinuxAppImageLaunch', () => {
     expect(fs.readFileSync(installedAppImage, 'utf8')).toBe('new-binary-0.25.0')
     expect(fs.existsSync(appImagePath)).toBe(false)
     expect(relaunched).toEqual([installedAppImage])
-    expect(recorded.map(file => fs.readFileSync(file!, 'utf8'))).toEqual(['old-binary-0.24.0'])
+    expect(fs.readFileSync(installedAppImage.replace(/\.AppImage$/, '-previous.AppImage'), 'utf8')).toBe('old-binary-0.24.0')
   })
 
   describe('after an in-app update', () => {
@@ -218,13 +216,10 @@ describe('guardLinuxAppImageLaunch', () => {
       ['in place', 'Hermes.AppImage', 'Hermes.AppImage'],
       ['under the new versioned name', 'Hermes-0.24.0.AppImage', 'Hermes-0.25.0.AppImage']
     ])('finishes the update without asking when the file was replaced %s', async (_case, installed, running) => {
-      const recordPreviousAppImage = vi.fn()
-      const { deps, dialog } = updated(installed, running, { recordPreviousAppImage })
+      const { deps, dialog } = updated(installed, running)
 
       await expect(guardLinuxAppImageLaunch(deps)).resolves.toEqual({ action: 'continue', reason: 'upgraded' })
       expect(dialog.showMessageBox).not.toHaveBeenCalled()
-      // Nothing new to keep, but an older version may be waiting for this one to connect.
-      expect(recordPreviousAppImage).toHaveBeenCalledExactlyOnceWith(null)
     })
 
     it('leaves an old file alone that comes back while the update unpacks', async () => {
@@ -312,8 +307,6 @@ describe('guardLinuxAppImageLaunch', () => {
     })
     const refreshCli = vi.fn()
     const refreshSvc = vi.fn()
-    const recordPreviousAppImage = vi.fn()
-    deps.recordPreviousAppImage = recordPreviousAppImage
     deps.refreshCliLinks = refreshCli
     deps.refreshGatewayService = refreshSvc
 
@@ -325,7 +318,6 @@ describe('guardLinuxAppImageLaunch', () => {
     const kept = path.join(homeDir, 'Downloads', 'HermesBundled-0.24.0-linux-x86_64-previous.AppImage')
     expect(fs.existsSync(oldVersioned)).toBe(false)
     expect(fs.readFileSync(kept, 'utf8')).toBe('old-binary-0.24.0')
-    expect(recordPreviousAppImage).toHaveBeenCalledWith(kept)
     expect(fs.readFileSync(appImagePath, 'utf8')).toBe('new-binary-0.25.0')
     expect(refreshCli).toHaveBeenCalledWith(newPayloadRoot)
     expect(refreshSvc).toHaveBeenCalledWith(newPayloadRoot, null)

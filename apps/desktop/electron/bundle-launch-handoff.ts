@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import type { App, Dialog, Shell } from 'electron'
+import { type App, type Dialog, ipcMain, type Shell } from 'electron'
 
 import {
   type BootProgress,
@@ -36,6 +36,7 @@ import { provisionCliLinks, shouldProvisionBundledCliLinks, wouldReplaceBundledC
 import { extractDeepLink } from './deep-link-protocol'
 import type { InstallStamp } from './install-stamp'
 import {
+  defaultReplaceAppImageFile,
   detectInstalledLinuxStableBundle,
   guardLinuxAppImageLaunch,
   type LinuxAppImageGuardDeps,
@@ -55,14 +56,15 @@ import { resolveMacAppBundle } from './mac-bundle-location'
 import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
 import { bundledPayload, type PayloadInfo, runnableBundledPayload } from './payload-backend'
 import { hasClosePreviewFlag } from './preview-guest-escape'
-import { loadPreviousAppImage, mayDiscardAppImage, recordPreviousAppImage } from './previous-appimage'
+import { replaceAppImage, startAppImage } from './previous-appimage'
 import {
   APPIMAGE_IN_APP_UPDATE_ENV,
   APPIMAGE_ROLLBACK_BACKUP_ENV,
   markPendingAppImageRollbackRequested,
   ownAppImage,
   pausePendingAppImageRollbackTimeout,
-  releasePendingAppImageRollback
+  releasePendingAppImageRollback,
+  retireAppImageBackup
 } from './relaunch-target'
 import { removeStaleSingletonLock } from './singleton-lock'
 import {
@@ -668,12 +670,13 @@ function createLinuxGuardOptions(
         )
       }
     },
-    mayDiscardAppImage: file => {
+    replaceAppImageFile: (running, old) => {
       adoptUpdaterBackup(userDataDir, runningBuildKey)
 
-      return mayDiscardAppImage(userDataDir, file)
+      return replaceAppImage({ userDataDir, build: runningBuildKey, running }, old, keep =>
+        defaultReplaceAppImageFile(running, old, keep)
+      )
     },
-    recordPreviousAppImage: file => recordPreviousAppImage(userDataDir, runningBuildKey, file),
     relaunchTarget: target => relaunchUpdatedAppImage(target, process.env),
     checkStateCompat: buildPayloadStateCompatChecker(deps),
     log: deps.log
@@ -982,18 +985,25 @@ async function runSourceShortcutRepair(
   })
 }
 
-/** Take over the old version an in-app update left hidden, unless the last one that worked is kept already. */
+/** Take over the old version an in-app update left hidden. */
 export function adoptUpdaterBackup(
   userDataDir: string,
   build: string | null,
   execPath: string = process.execPath,
   env: NodeJS.ProcessEnv = process.env
 ): void {
-  const released = releasePendingAppImageRollback(file => mayDiscardAppImage(userDataDir, file), execPath, env)
+  const running = ownAppImage(execPath, env) ?? execPath
 
-  if (released) {
-    recordPreviousAppImage(userDataDir, build, released.previous)
-  }
+  releasePendingAppImageRollback(
+    backup =>
+      void replaceAppImage({ userDataDir, build, running }, backup, keep => ({
+        activeAppImage: running,
+        replaced: true,
+        previous: retireAppImageBackup(backup, keep)
+      })),
+    execPath,
+    env
+  )
 }
 
 /**
@@ -1215,8 +1225,13 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     }
 
     const build = payloadCopyKey(deps.installStamp)
+    const running = ownAppImage(process.execPath, process.env)
     adoptUpdaterBackup(userDataDir, build)
-    loadPreviousAppImage(userDataDir, build)
+
+    if (running) {
+      ipcMain.once('hermes:gateway:connected', startAppImage({ userDataDir, build, running }, deps.log))
+    }
+
     delete process.env[APPIMAGE_IN_APP_UPDATE_ENV]
   }
 

@@ -13,6 +13,7 @@ import {
   ownAppImage,
   pausePendingAppImageRollbackTimeout,
   releasePendingAppImageRollback,
+  retireAppImageBackup,
   spawnRelaunch
 } from './relaunch-target'
 
@@ -386,6 +387,14 @@ describe('releasePendingAppImageRollback', () => {
       const victim = path.join(root, 'victim')
       const regular = path.join(apps, validName)
       const previous = path.join(apps, 'Hermes-previous.AppImage')
+      const kept: Array<string | null> = []
+
+      const release = (env: NodeJS.ProcessEnv) => {
+        kept.length = 0
+        releasePendingAppImageRollback(backup => kept.push(retireAppImageBackup(backup, true)), exe, env)
+
+        return kept
+      }
 
       try {
         fs.mkdirSync(apps, { recursive: true })
@@ -398,7 +407,7 @@ describe('releasePendingAppImageRollback', () => {
 
         for (const bad of [`../${validName}`, 'Hermes.AppImage', symlinkName, dirName, `sub/${validName}`]) {
           const env: NodeJS.ProcessEnv = { APPDIR: mount, APPIMAGE: image, [APPIMAGE_ROLLBACK_BACKUP_ENV]: bad }
-          expect(releasePendingAppImageRollback(() => false, exe, env)).toBeNull()
+          expect(release(env)).toEqual([])
           expect(env).not.toHaveProperty(APPIMAGE_ROLLBACK_BACKUP_ENV)
         }
 
@@ -408,14 +417,14 @@ describe('releasePendingAppImageRollback', () => {
           APPIMAGE: image,
           [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName
         }
-        expect(releasePendingAppImageRollback(() => false, exe, foreignEnv)).toBeNull()
+        expect(release(foreignEnv)).toEqual([])
         expect(fs.existsSync(regular)).toBe(true)
 
         // Matching sibling regular file gets its visible name and a regular refusal marker goes.
         const marker = `${regular}.rollback-requested`
         fs.writeFileSync(marker, '')
         const okEnv: NodeJS.ProcessEnv = { APPDIR: mount, APPIMAGE: image, [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName }
-        expect(releasePendingAppImageRollback(() => false, exe, okEnv)).toEqual({ previous })
+        expect(release(okEnv)).toEqual([previous])
         expect(okEnv).not.toHaveProperty(APPIMAGE_ROLLBACK_BACKUP_ENV)
         expect(fs.existsSync(regular)).toBe(false)
         expect(fs.existsSync(marker)).toBe(false)
@@ -432,7 +441,7 @@ describe('releasePendingAppImageRollback', () => {
           APPIMAGE: image,
           [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName
         }
-        expect(releasePendingAppImageRollback(() => false, exe, symlinkMarkerEnv)).toEqual({ previous })
+        expect(release(symlinkMarkerEnv)).toEqual([previous])
         expect(fs.existsSync(regular)).toBe(false)
         expect(fs.lstatSync(marker).isSymbolicLink()).toBe(true)
         expect(fs.readFileSync(victim, 'utf8')).toBe('victim')
@@ -445,7 +454,7 @@ describe('releasePendingAppImageRollback', () => {
           APPIMAGE: image,
           [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName
         }
-        expect(releasePendingAppImageRollback(() => false, exe, staleEnv)).toBeNull()
+        expect(release(staleEnv)).toEqual([])
         expect(fs.existsSync(marker)).toBe(false)
 
         const symlinkBackupMarker = path.join(apps, `${symlinkName}.rollback-requested`)
@@ -455,7 +464,7 @@ describe('releasePendingAppImageRollback', () => {
           APPIMAGE: image,
           [APPIMAGE_ROLLBACK_BACKUP_ENV]: symlinkName
         }
-        expect(releasePendingAppImageRollback(() => false, exe, symlinkBackupEnv)).toBeNull()
+        expect(release(symlinkBackupEnv)).toEqual([])
         expect(fs.existsSync(symlinkBackupMarker)).toBe(true)
       } finally {
         fs.rmSync(root, { recursive: true, force: true })

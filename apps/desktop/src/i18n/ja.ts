@@ -2682,6 +2682,7 @@ export const jaOverrides = {
       backgroundRunning: 'バックグラウンドタスク実行中',
       draftSession: '下書き — 未送信',
       statusWorking: '作業中',
+      statusBackground: 'スクリプト実行中',
       statusNeedsYou: '確認待ち',
       statusNeedsInput: '入力待ち',
       statusDelegatingSimple: count => `${count}件実行中`,

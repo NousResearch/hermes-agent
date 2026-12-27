@@ -34,7 +34,9 @@ export function PortalStatusGlyph({ state, className }: { state: PortalGlyphStat
   const paneVisible = inVisiblePane && inVisibleSplit
   const isSpin = state === 'working' || state === 'stalled'
   const isOrbit = state === 'delegating' || state === 'background'
-  const durationMs = isSpin ? SPIN_DURATION_MS : isOrbit ? ORBIT_DURATION_MS : 0
+  // Only a script is left running in the background: the ring stays, but motion would say the agent is busy.
+  const turning = state === 'delegating'
+  const durationMs = isSpin ? SPIN_DURATION_MS : turning ? ORBIT_DURATION_MS : 0
   const steps = isSpin ? SPIN_STEPS : isOrbit ? ORBIT_STEPS : 0
 
   useEffect(() => {
@@ -72,7 +74,7 @@ export function PortalStatusGlyph({ state, className }: { state: PortalGlyphStat
     return (
       <span
         aria-hidden="true"
-        className={cn('portal-indicator-glyph portal-indicator-layer portal-indicator-orbit', className)}
+        className={cn('portal-indicator-glyph portal-indicator-layer', turning && 'portal-indicator-orbit', className)}
         data-glyph="orbit"
         ref={layerRef}
       >

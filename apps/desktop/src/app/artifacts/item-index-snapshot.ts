@@ -81,6 +81,8 @@ export const sessionMarker = (row: { last_active?: number; message_count?: numbe
 const KINDS: readonly ArtifactKind[] = ['image', 'file', 'link']
 
 interface StoredItem {
+  /** On the user's computer, put there by an agent on another machine. */
+  d?: 1
   h: string
   k: ArtifactKind
   l: string
@@ -133,7 +135,8 @@ function decodeItem(raw: unknown, chat: { profile: string; sessionId: string; ti
     sessionId: chat.sessionId,
     profile: chat.profile,
     sessionTitle: chat.title,
-    timestamp: item.t
+    timestamp: item.t,
+    ...(item.d ? { onUserDevice: true } : {})
   }
 }
 
@@ -223,7 +226,14 @@ function encodeChat(chat: IndexedChat): StoredChat {
     a: chat.lastActive,
     c: chat.connectionId,
     ...(lossless && chat.needsFullRead ? { fr: 1 } : {}),
-    i: items.map(item => ({ h: item.href, k: item.kind, l: item.label, t: item.timestamp, v: item.value })),
+    i: items.map(item => ({
+      ...(item.onUserDevice ? { d: 1 as const } : {}),
+      h: item.href,
+      k: item.kind,
+      l: item.label,
+      t: item.timestamp,
+      v: item.value
+    })),
     ...(lossless && chat.incrementalReads ? { ir: chat.incrementalReads } : {}),
     // A chat that lost records on the way to storage must be read again after a restart.
     m: lossless ? chat.marker : null,

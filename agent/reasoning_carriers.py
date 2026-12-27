@@ -17,6 +17,7 @@ plugin is no longer installed.
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Mapping
 from typing import Any, NamedTuple, Optional
 
@@ -57,6 +58,20 @@ def thought_signature(extra: Any) -> Optional[str]:
     google = extra.get("google")
     sig = google.get("thought_signature") if isinstance(google, dict) else extra.get("thought_signature")
     return sig if isinstance(sig, str) and sig.strip() else None
+
+
+def signature_decodes(sig: str) -> bool:
+    """Whether Gemini can read *sig*. It parses the value as protobuf JSON ``bytes`` (standard or URL-safe
+    base64, padding optional) and rejects anything else with HTTP 400 ``Base64 decoding failed`` on every
+    request that replays it, so a truncated or corrupted stored signature is dropped from the wire copy."""
+    padded = sig + "=" * (-len(sig) % 4)
+    for altchars in (b"+/", b"-_"):
+        try:
+            base64.b64decode(padded, altchars=altchars, validate=True)
+            return True
+        except ValueError:  # binascii.Error, or a non-ASCII str
+            pass
+    return False
 
 
 def is_google_thought_delta(delta: Any) -> bool:
@@ -300,7 +315,8 @@ def _shape(msg: Any, route: _WireRoute) -> Any:
             out["reasoning_details"] = rest
         else:
             out.pop("reasoning_details", None)
-    if route.gemini and values.get(_GEMINI_KEY):
+    sig = thought_signature(values.get(_GEMINI_KEY))
+    if route.gemini and values.get(_GEMINI_KEY) and (sig is None or signature_decodes(sig)):
         out[_GEMINI_KEY] = values[_GEMINI_KEY]
     if route.profile is not None:
         out.update(_replay_carriers(route, values))

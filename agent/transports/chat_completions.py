@@ -245,16 +245,19 @@ def _has_replayable_thought_signature(extra_content: Any) -> bool:
 
     Gemini accepts the signature either directly or under its ``google``
     namespace.  Replaying an empty or non-string value makes a multimodal
-    request fail with ``Corrupted thought signature``; omit that sidecar while
+    request fail with ``Corrupted thought signature``, and one that is not
+    base64 fails with ``Base64 decoding failed``; omit that sidecar while
     leaving the stored history untouched.
     """
+    from agent.reasoning_carriers import signature_decodes
+
     if not isinstance(extra_content, dict):
         return False
     candidate = extra_content.get("thought_signature")
     google = extra_content.get("google")
     if candidate is None and isinstance(google, dict):
         candidate = google.get("thought_signature")
-    return isinstance(candidate, str) and bool(candidate.strip())
+    return isinstance(candidate, str) and bool(candidate.strip()) and signature_decodes(candidate)
 
 
 def _attr_or_model_extra(obj: Any, name: str) -> Any:

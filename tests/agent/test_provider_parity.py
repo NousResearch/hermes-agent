@@ -212,6 +212,42 @@ class TestBuildApiKwargsOpenRouter:
             "google": {"thought_signature": ""}
         }
 
+    @staticmethod
+    def _signed_turn(sig):
+        extra = {"google": {"thought_signature": sig}}
+        return [
+            {"role": "user", "content": "read notes.txt"},
+            {"role": "assistant", "content": "Reading.", "extra_content": dict(extra), "tool_calls": [{
+                "id": "call_1", "type": "function", "function": {"name": "terminal", "arguments": "{}"},
+                "extra_content": dict(extra),
+            }]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "1|hello"},
+        ]
+
+    @pytest.mark.parametrize("sig", ["VFNJRy10cnVuY2F0ZWQ...", "not!base64", "abcde"])
+    def test_gemini_never_replays_an_undecodable_thought_signature(self, monkeypatch, sig):
+        """Gemini reads the signature as protobuf ``bytes`` and rejects a truncated or corrupted value with
+        ``Base64 decoding failed`` on every later request (#165787); neither sidecar may carry it."""
+        agent = _make_agent(monkeypatch, "openrouter", model="google/gemini-3.8-flash")
+        messages = self._signed_turn(sig)
+
+        wire = agent._build_api_kwargs(messages)["messages"][1]
+
+        assert "extra_content" not in wire
+        assert "extra_content" not in wire["tool_calls"][0]
+        assert messages[1]["extra_content"] == {"google": {"thought_signature": sig}}
+        assert messages[1]["tool_calls"][0]["extra_content"] == {"google": {"thought_signature": sig}}
+
+    @pytest.mark.parametrize("sig", ["CpUBAb==", "CpUBAb", "skip_thought_signature_validator", "a-b_cD"])
+    def test_gemini_replays_every_signature_protobuf_bytes_accept(self, monkeypatch, sig):
+        """Protobuf JSON ``bytes`` accept standard or URL-safe base64, with or without padding."""
+        agent = _make_agent(monkeypatch, "openrouter", model="google/gemini-3.8-flash")
+
+        wire = agent._build_api_kwargs(self._signed_turn(sig))["messages"][1]
+
+        assert wire["extra_content"] == {"google": {"thought_signature": sig}}
+        assert wire["tool_calls"][0]["extra_content"] == {"google": {"thought_signature": sig}}
+
     def test_gemini_native_passes_base_url_for_top_level_thinking_config(self, monkeypatch):
         agent = _make_agent(
             monkeypatch,

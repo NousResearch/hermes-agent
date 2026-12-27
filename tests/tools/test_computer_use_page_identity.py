@@ -62,7 +62,7 @@ def bus(monkeypatch):
                 "GetExtents": window and [window["box"]], "GetState": window and [[window["active"] << 1, 0]]}[method]
         return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": data}))
 
-    monkeypatch.setattr(atspi_page.shutil, "which", lambda name: name)
+    monkeypatch.setattr(atspi_page, "locate_command", lambda name, ctx: MagicMock(command=(name,)))
     monkeypatch.setattr(atspi_page.subprocess, "run", run)
     return world
 
@@ -84,6 +84,16 @@ def test_an_unreadable_page_is_unknown_at_capture_and_different_at_dispatch(bus)
     page = reader.read(lambda: [0, 0, 9, 9], lambda: False)
     bus["down"] = True
     assert not reader.shows(page) and reader.read(list, lambda: False) is None
+
+
+def test_busctl_is_the_one_on_the_path_of_the_drivers_screen(monkeypatch, tmp_path):
+    ran = []
+    monkeypatch.setattr(atspi_page.subprocess, "run", lambda cmd, **_: ran.append(cmd[0]) or MagicMock(stdout="{}"))
+    assert PageReader(7, {"PATH": str(tmp_path)}).read(list, bool) is None and not ran
+    tool = tmp_path / "busctl"
+    tool.write_text("#!/bin/sh\n")
+    tool.chmod(0o755)
+    assert PageReader(7, {"PATH": str(tmp_path)}).read(list, bool) is None and ran == [str(tool)]
 
 
 def test_the_reader_reaches_the_session_bus_of_the_drivers_screen(monkeypatch):

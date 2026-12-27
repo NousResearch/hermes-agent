@@ -10,8 +10,9 @@ no document, there is no answer and callers decide without one.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
+
+from hermes_platform.resolver import LookupContext, locate_command
 
 _ACCESSIBLE = "org.a11y.atspi.Accessible"
 _COMPONENT = "org.a11y.atspi.Component"
@@ -29,6 +30,7 @@ class PageReader:
 
     def __init__(self, pid: int, env: dict[str, str]):
         self.pid, self.env = pid, env
+        self._busctl = locate_command("busctl", LookupContext(path=env.get("PATH"))).command
         self._bus: list[str] = []
         self._app = ""
         self._pids: dict[str, int] = {}  # bus names are never reused
@@ -37,7 +39,7 @@ class PageReader:
     def read(self, geometry, active) -> Page | None:
         """``geometry()`` and ``active()`` describe the target window and run only when several windows show a page.
         Windows they cannot tell apart are all returned: a change in any of them then counts."""
-        if not shutil.which("busctl"):
+        if not self._busctl:
             return None
         try:
             if (not self._app and not self._find_app()) or self._app in self._other:
@@ -61,7 +63,7 @@ class PageReader:
             return False
 
     def _call(self, *args: str, bus: list[str] | None = None) -> list:
-        done = subprocess.run(["busctl", *(self._bus if bus is None else bus), "--json=short", "call", *args],
+        done = subprocess.run([*self._busctl, *(self._bus if bus is None else bus), "--json=short", "call", *args],
                               capture_output=True, text=True, encoding="utf-8", timeout=2, check=True, env=self.env,
                               stdin=subprocess.DEVNULL)
         return json.loads(done.stdout)["data"]

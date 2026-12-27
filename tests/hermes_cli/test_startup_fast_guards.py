@@ -113,13 +113,13 @@ def test_project_root_is_the_folder_that_holds_hermes_agent(tmp_path, package):
     assert owner() == os.path.realpath(tmp_path)
 
 
-def _run_version(env_overrides: dict) -> subprocess.CompletedProcess:
+def _run_version(env_overrides: dict, argv: tuple[str, ...] = ("--version",)) -> subprocess.CompletedProcess:
     # --version's update check is not under test; offline it answers at once instead of
     # waiting out GitHub's 30 s API and 60 s ls-remote timeouts (the test's own budget).
     env = {**os.environ, **_OFFLINE, **env_overrides}
     env.pop("HERMES_DEV", None)
     return subprocess.run(
-        [sys.executable, "-m", "hermes_cli.main", "--version"],
+        [sys.executable, "-m", "hermes_cli.main", *argv],
         capture_output=True,
         text=True,
         timeout=60,
@@ -129,6 +129,16 @@ def _run_version(env_overrides: dict) -> subprocess.CompletedProcess:
     )
 
 
+@pytest.mark.parametrize("prefix", [(), ("-p", "work")], ids=["fast-path", "profile"])
+def test_version_command_is_the_version_flag(tmp_path, prefix):
+    """Third-party installers run ``hermes version`` and treat a non-zero exit as a failed install."""
+    home = tmp_path / ".hermes"
+    (home / "profiles" / "work").mkdir(parents=True)
+    (home / "profiles" / "work" / "config.yaml").write_text("{}\n", encoding="utf-8")
+    flag, command = (_run_version({"HERMES_HOME": str(home)}, (*prefix, word)) for word in ("--version", "version"))
+    assert command.returncode == flag.returncode == 0, command.stderr
+    assert command.stdout == flag.stdout
+    assert "Hermes Agent v" in command.stdout
 
 
 def test_fast_version_parity_on_termux(tmp_path):

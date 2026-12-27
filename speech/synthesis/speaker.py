@@ -23,8 +23,9 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Callable, Iterable, Iterator, List, Optional
 
 from agent.memory_provider import ctx_bound, spawn_context_thread
-from speech.synthesis.text_normalize import _strip_markdown_for_tts
 from speech.synthesis.delivery import _origin, _remove_quietly as _unlink_quietly
+from speech.synthesis.text_normalize import _strip_markdown_for_tts
+from tools.tts_spoken_text_hook import apply_spoken_text_hook
 
 logger = logging.getLogger("tools.tts_tool")
 
@@ -377,7 +378,7 @@ class _StreamerPlayback:
 def stream_tts_to_speaker(
     text_queue: queue.Queue, stop_event: threading.Event, tts_done_event: threading.Event,
     display_callback: Optional[Callable[[str], None]] = None, provider: Optional[str] = None,
-    error_callback: Optional[Callable[[str], None]] = None):
+    error_callback: Optional[Callable[[str], None]] = None, *, session_id: str = "", platform: str = ""):
     """Consume text deltas from *text_queue*, cut into sentences, speak each the moment it's ready.
 
     A registered streaming provider plays chunked PCM; every other provider is spoken
@@ -385,7 +386,8 @@ def stream_tts_to_speaker(
     ``str`` deltas, a ``None`` sentinel = end-of-text (flush), *stop_event* aborts (barge-in),
     *tts_done_event* is **set** in ``finally`` so continuous voice mode knows playback finished.
     *error_callback* gets the provider's error once when speech fails (a rejected key, a dead
-    endpoint), so the caller can tell the user instead of going silent."""
+    endpoint), so the caller can tell the user instead of going silent.
+    *session_id* / *platform* reach the ``transform_spoken_text`` hook (``surface="streaming"``)."""
     tts_done_event.clear()
     origin = _origin()
     failed = _FailureNotice(error_callback)
@@ -420,6 +422,11 @@ def stream_tts_to_speaker(
             spoken_sentences.append(cleaned)
             if display_callback is not None:
                 display_callback(sentence)  # raw sentence on screen before TTS processing
+            cleaned = apply_spoken_text_hook(
+                cleaned, surface="streaming", platform=platform, session_id=session_id,
+                index=len(spoken_sentences) - 1)
+            if not cleaned:
+                return
             if sync_pipeline is not None:
                 sync_pipeline.speak(cleaned)
                 return
@@ -431,7 +438,7 @@ def stream_tts_to_speaker(
                 delta = text_queue.get(timeout=0.5)
             except queue.Empty:
                 delta = ""  # idle producer: flush a long buffer instead of sitting on it
-                sentences = chunker.flush() if len(chunker.buf) > 100 else ()
+                sentences = chunker.flush(hold_open_tag=True) if len(chunker.buf) > 100 else ()
             else:
                 sentences = chunker.flush() if delta is None else chunker.feed(delta)
             for sentence in sentences:

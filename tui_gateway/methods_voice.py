@@ -183,6 +183,8 @@ def _tts_stream_begin() -> Optional[queue.Queue]:
     if not _voice_tts_enabled():
         return None
     try:
+        from agent.memory_provider import spawn_context_thread
+        from gateway.session_context import get_session_env
         from tools.tts_tool import check_tts_requirements
         from speech.synthesis.speaker import stream_tts_to_speaker
         if not check_tts_requirements():
@@ -190,10 +192,11 @@ def _tts_stream_begin() -> Optional[queue.Queue]:
     except Exception:
         return None
     _tts_stream_stop()
-    from agent.memory_provider import spawn_context_thread
     text_queue: queue.Queue = queue.Queue()
     stop, done = threading.Event(), threading.Event()
-    spawn_context_thread(stream_tts_to_speaker, name="voice-tts-stream", args=(text_queue, stop, done)).start()
+    speaker_kwargs = {"session_id": get_session_env("HERMES_SESSION_ID", ""), "platform": "tui"}
+    spawn_context_thread(stream_tts_to_speaker, name="voice-tts-stream", args=(text_queue, stop, done),
+                         kwargs=speaker_kwargs).start()
     global _tts_stream_state
     with _tts_stream_lock:
         _tts_stream_state = {"stop": stop, "done": done}

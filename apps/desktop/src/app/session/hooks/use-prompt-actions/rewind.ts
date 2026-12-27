@@ -1180,6 +1180,16 @@ export function revalidateEditPlan<P extends EditPlan>(
   return { ...plan, ...fresh, confirmDeepTruncate: (plan as P & { confirmDeepTruncate?: boolean }).confirmDeepTruncate }
 }
 
+// Only a live send without a durable address needs the lookup. Use the clicked
+// send, not the fresh id planEdit minted for its replacement.
+function unboundEditSend(plan: EditPlan, source: ChatMessage, ownerId: string) {
+  if (plan.isFailedTurn || plan.truncateRowId !== undefined || !isSyntheticRendererId(plan.truncateMessageId)) {
+    return undefined
+  }
+
+  return source.submissionId && serverOwnsComposerQueue(ownerId) ? source.submissionId : undefined
+}
+
 // Admission precedes persistence. A live prompt has its original submission id even when
 // an attachment changed the stored text. A missing or shared row is not a text fallback.
 async function editRowForSend(request: RequestGateway, sessionId: string, id: string, deep: boolean) {
@@ -1236,7 +1246,7 @@ export async function planEditAfterConfirm(opts: {
   const planned = await planConfirmedEdit(planning, edited, forceDeep ? async () => true : confirmDeep)
   const forced = planned && forceDeep ? { ...planned, confirmDeepTruncate: true } : planned
 
-  if (!forced || !stillOwned() || (opts.attempt && !opts.attempt.current())) {
+  if (!forced || !stillOwned() || opts.attempt?.current() === false) {
     return null
   }
 
@@ -1249,22 +1259,15 @@ export async function planEditAfterConfirm(opts: {
     return 'moved'
   }
 
-  // Use the clicked send, not the fresh id planEdit minted for its replacement.
-  const original = planning[forced.sourceIndex].submissionId
+  const original = unboundEditSend(plan, planning[forced.sourceIndex], opts.storedSessionId ?? opts.sessionId)
 
-  if (
-    !original ||
-    plan.isFailedTurn ||
-    plan.truncateRowId !== undefined ||
-    !isSyntheticRendererId(plan.truncateMessageId) ||
-    !serverOwnsComposerQueue(opts.storedSessionId ?? opts.sessionId)
-  ) {
+  if (!original) {
     return { messages, plan }
   }
 
   const row = await editRowForSend(opts.requestGateway, opts.sessionId, original, plan.confirmDeepTruncate)
 
-  if (!stillOwned() || (opts.attempt && !opts.attempt.current(original))) {
+  if (!stillOwned() || opts.attempt?.current(original) === false) {
     return null
   }
 

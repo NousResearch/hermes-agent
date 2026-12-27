@@ -128,6 +128,32 @@ def test_a_recalled_plugin_never_loads_and_the_start_downloads_once(fleet, hours
     assert fleet.downloads == [1]
 
 
+@pytest.mark.parametrize("layout", ["beside a disabled one", "linked", "same name as a disabled one"])
+def test_a_home_waits_for_the_recall_list_however_its_plugin_is_laid_out(fleet, layout):
+    home = fleet.homes[1]
+    providers, disabled = home / "plugins" / "model-providers", "good"
+    providers.mkdir(parents=True)
+    if layout == "linked":
+        (home / "elsewhere").mkdir()
+        (home / "elsewhere" / "__init__.py").write_text("", encoding="utf-8")
+        (providers / "recalled").symlink_to(home / "elsewhere", target_is_directory=True)
+    elif layout == "beside a disabled one":
+        (providers / "recalled").mkdir()
+        (providers / "recalled" / "__init__.py").write_text("", encoding="utf-8")
+        (providers / "good").mkdir()
+        (providers / "good" / "plugin.yaml").write_text("name: good\nkind: model-provider\n", encoding="utf-8")
+    else:
+        disabled = "foo"
+        for at in ("foo", "team/foo"):
+            (home / "plugins" / at).mkdir(parents=True)
+            (home / "plugins" / at / "plugin.yaml").write_text("name: foo\nversion: 1.0.0\n", encoding="utf-8")
+            (home / "plugins" / at / "__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
+    (home / "config.yaml").write_text(
+        f"_config_version: 1\nplugins:\n  enabled: [team/foo]\n  disabled: [{disabled}]\n", encoding="utf-8")
+    asyncio.run(_boot(fleet))
+    assert fleet.downloads == [1] and _copy(home).exists()
+
+
 def test_a_home_without_a_copy_gets_the_published_catalog_not_another_homes_older_one(fleet):
     old, fleet.published = _document(sha="a"), _document(recalled=["recalled"])
     _write_copy(fleet.homes[0], old, hours_old=1)

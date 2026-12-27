@@ -1,6 +1,6 @@
 """What a gateway start does with the published plugin catalog: one download for every served home.
 
-Before READY a home waits for that download only when it has a plugin that is not bundled and its own copy
+Before READY a home waits for that download only when it may have a plugin that is not bundled and its own copy
 of the catalog is missing or due: the copy carries the recall list, and a recalled plugin must be refused
 before it loads. The download starts beside the rest of the start (:func:`begin_catalog_download`), so it is
 often done by then. Every other home is checked against the catalog already on disk and is owed one look at
@@ -72,41 +72,28 @@ def start_recovery(starting: bool = True) -> Iterator[None]:
         _starting.reset(token)
 
 
-def _undescribed_plugin(root: Path, described: set[str]) -> bool:
-    """Whether *root* holds plugin code no manifest describes (a secret store or model provider may not)."""
-    return any(child.name not in described and not child.name.startswith((".", "__")) and child.is_dir()
-               and next(child.rglob("*.py"), None) is not None for child in root.iterdir())
-
-
-def _has_installed_plugin(home: Path) -> bool:
-    """Whether *home* has a plugin that is not bundled and not turned off. Not only the enabled ones: model
-    providers and secret stores load without being listed. Reads manifests, loads nothing."""
-    from hermes_cli.left_core_migration.homes import _plugins_listed
-    from hermes_cli.plugin_identity import plugin_identity
+def _may_have_plugins(home: Path) -> bool:
+    """Whether anything but a bundled plugin could load in *home*. Deliberately no guess at what the loaders
+    would pick up, or at what is turned off: a wrong guess runs a recalled plugin, a needless yes waits once
+    for a download every home shares."""
     from hermes_cli.plugins import _env_enabled
-    from hermes_cli.plugins_discovery import discover_entrypoint_manifests, manifest_key, scan_directory
+    from hermes_cli.plugins_discovery import discover_entrypoint_manifests
     roots = [home / "plugins"]
     if _env_enabled("HERMES_ENABLE_PROJECT_PLUGINS"):
         roots.append(Path.cwd() / ".hermes" / "plugins")
-    manifests = discover_entrypoint_manifests()
-    for root in filter(Path.is_dir, roots):
-        found = scan_directory(root, "user")
-        described = {Path(manifest.path).relative_to(root).parts[0] for manifest in found if manifest.path}
-        if _undescribed_plugin(root, described):
-            return True
-        manifests += found
-    return any(not _plugins_listed(home, plugin_identity(manifest_key(manifest), manifest.name))[1]
-               for manifest in manifests)
+    found = (child for root in roots if root.is_dir() for child in root.iterdir())
+    return any(child.name != "__pycache__" and not (child.name.startswith(".") and child.is_file())
+               for child in found) or bool(discover_entrypoint_manifests())
 
 
 def _refresh_recalls(home: Path) -> None:
     """Bring the bound *home*'s recall list up to date before its plugins load. A copy still valid is kept;
-    a missing or due one waits for the start's download. A home that may not fetch, or has no plugin a
-    recall could name, waits for nothing."""
+    a missing or due one waits for the start's download. A home that may not fetch, or has only bundled
+    plugins, waits for nothing."""
     from hermes_cli.default_plugins import fetch_allowed
     from hermes_cli.plugin_catalog import fetch_live_catalog
     try:
-        installed = _has_installed_plugin(home)
+        installed = _may_have_plugins(home)
     except Exception:  # health: allow BLE001 -- unsure means wait
         logger.debug("could not list the installed plugins of %s", home, exc_info=True)
         installed = True

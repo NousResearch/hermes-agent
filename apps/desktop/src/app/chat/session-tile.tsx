@@ -43,6 +43,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { runtimeTranslations, useI18n } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
+import { useStoresSelector } from '@/lib/use-session-slice'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
@@ -974,6 +975,10 @@ export function tileStoredRow(storedSessionId: string): SessionInfo | undefined 
   )
 }
 
+/** What `tileStoredRow` reads. A tab only re-renders for its own changes, so a part of it that
+ *  shows the stored row has to hear about the row itself. */
+const TILE_ROW_STORES = [$sessions, $cronSessions, $messagingSessions, $unlistedSessionOwnerRows, $projectTree]
+
 /** One-shot by-id title fill for restored tiles that never mount (#94167).
  *  A restored background tab has no runtimeId and does not mount its pane, so
  *  the resolution effect above never runs; when its row is outside the recents
@@ -1221,15 +1226,9 @@ function useTileMenuRow(storedSessionId: string): {
   } | null>(null)
 
   const subscribe = useCallback((onChange: () => void) => {
-    const offSessions = $sessions.listen(onChange)
-    const offTree = $projectTree.listen(onChange)
-    const offTiles = $sessionTiles.listen(onChange)
+    const stops = [...TILE_ROW_STORES, $sessionTiles].map(store => store.listen(onChange))
 
-    return () => {
-      offSessions()
-      offTree()
-      offTiles()
-    }
+    return () => stops.forEach(stop => stop())
   }, [])
 
   return useSyncExternalStore(subscribe, () => {
@@ -1393,6 +1392,7 @@ const tileTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({
 export function SessionTileTabLead({ storedSessionId }: { storedSessionId: string }) {
   const portal = usePortalShell()
   const canonicalBotChat = useCanonicalBotChatSession(storedSessionId)
+  const session = useStoresSelector(TILE_ROW_STORES, () => (portal ? undefined : tileStoredRow(storedSessionId)))
 
   if (portal) {
     return canonicalBotChat ? (
@@ -1405,7 +1405,7 @@ export function SessionTileTabLead({ storedSessionId }: { storedSessionId: strin
   return (
     <SessionStatusDot
       botChatTab={canonicalBotChat}
-      session={tileStoredRow(storedSessionId)}
+      session={session}
       storedSessionId={storedSessionId}
     />
   )

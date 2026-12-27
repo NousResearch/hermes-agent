@@ -939,7 +939,7 @@ class GatewayPlatformReconcileMixin:
                     self._hold_secondary_claims(  # ty: ignore[missing-attribute]
                         primary, platform, holder, self._adapter_claims(platform, adapter))  # ty: ignore[missing-attribute]
                     pending.append((platform, platform_config, adapter))
-                raw = await self._start_connect_pending(pending)
+                raw = await self._start_connect_pending(pending, stop_on_abort=False)
                 await self._start_aggregate_connect_results(raw or [], [], [])
             finally:
                 for platform, _config, _adapter in pending:

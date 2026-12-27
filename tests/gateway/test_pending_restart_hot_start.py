@@ -87,3 +87,24 @@ def test_a_serving_gateway_still_aborts_on_a_real_stop(tmp_path, monkeypatch, fl
     assert startup_should_abort(runner) is False
     setattr(runner, flag, True)
     assert startup_should_abort(runner) is True
+
+
+def test_a_hot_start_cut_short_by_a_drain_leaves_the_stop_to_the_drain(tmp_path, monkeypatch):
+    """Whoever set ``_draining`` runs ``stop()`` itself, after launching the restart's helper. A hot start
+    that called ``stop()`` first could end the gateway before that helper existed. Boot has no such owner."""
+    runner = _runner(tmp_path, monkeypatch, running=True, restart_pending=True, draining=True)
+    adapter = types.SimpleNamespace()
+
+    async def prepare(*_args, **_kwargs):
+        return adapter
+
+    runner._prepare_primary_adapter = prepare
+    runner._primary_claim_refused = lambda *a: False
+    runner._adapter_claims = lambda *a: ()
+    asyncio.run(runner._hot_start_primary_platforms([(Platform.DISCORD, object(), None)]))
+    assert runner.stops == [], "the hot start stopped the gateway ahead of the drain's own stop"
+    assert runner.torn_down == [Platform.DISCORD]
+    assert Platform.DISCORD not in runner.adapters
+
+    _connect_discord(runner)  # boot's default on the same runner
+    assert runner.stops == [True]

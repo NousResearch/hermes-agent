@@ -1284,9 +1284,10 @@ class GatewayStartupMixin:
                 _pending_connects.append((platform, platform_config, adapter))
         return False, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
 
-    async def _start_connect_pending(self, _pending_connects: list) -> Optional[list]:
+    async def _start_connect_pending(self, _pending_connects: list, *, stop_on_abort: bool = True) -> Optional[list]:
         """Connect the pre-filtered adapters concurrently. Returns the raw per-platform results, or
-        None when a restart/shutdown aborted startup mid-connect (adapters already torn down)."""
+        None when a restart/shutdown aborted startup mid-connect (adapters already torn down). Boot then
+        runs ``stop()``; a serving gateway passes *stop_on_abort* False: whoever drains it stops it."""
         async def _connect_one_startup(p, p_cfg, adp):
             """Connect a single platform; never let one block the others (#83791)."""
             if self._startup_should_abort():
@@ -1323,7 +1324,8 @@ class GatewayStartupMixin:
         # None is registered, so stop() reaches none of them; a failed connect() can hold resources too.
         for platform, _cfg, adapter in _task_map.values():
             await self._startup_teardown_adapter(adapter, platform)
-        await self._abort_startup_if_shutdown_requested()
+        if stop_on_abort:
+            await self._abort_startup_if_shutdown_requested()
         return None
 
     def _startup_queue_transient_failure(

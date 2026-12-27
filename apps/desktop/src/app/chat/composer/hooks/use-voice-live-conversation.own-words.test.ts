@@ -79,7 +79,12 @@ describe('GPT-Live hand-off with no user words', () => {
 
     expect(onSubmit).not.toHaveBeenCalled()
 
-    const asked = { endMs: 9_000, speaker: 'user' as const, startMs: 7_500, text: "What's the weather like in Tokyo right now?" }
+    const asked = {
+      endMs: 9_000,
+      speaker: 'user' as const,
+      startMs: 7_500,
+      text: "What's the weather like in Tokyo right now?"
+    }
 
     await act(async () => {
       handlers.onDelegation('item_user', [monologue, asked])

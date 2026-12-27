@@ -11,7 +11,10 @@ search, a larger waveform, available song metadata, volume, and a broadcaster
 website link. Next changes stations; live broadcasts do not support skipping
 songs. Pause releases the stream; playing again returns to live.
 
-Presets include Nightride FM, Radio Paradise, and EVE Radio (GamingNow).
+Presets include Nightride FM, Radio Paradise, and EVE Radio (GamingNow),
+plus SomaFM (Groove Salad, Drone Zone, Indie Pop Rocks, Metal Detector),
+DKFM Shoegaze, FIP, Radio Swiss Jazz, KEXP, KCRW Eclectic 24,
+RADIO BOB! Progressive Rock, and TRT Radyo 1.
 Search combines local stations with [Radio Browser](https://api.radio-browser.info/)
 results, accepts HTTPS non-HLS streams, and deduplicates by ID and URL.
 Pins, station, and volume use plugin-scoped local storage.

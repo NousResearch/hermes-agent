@@ -188,6 +188,21 @@ export const routedToScope = (query: { queryKey: readonly unknown[] }): boolean 
 /** Connections whose board is being re-read for an events frame → whether another frame landed since. */
 const boardRefresh = new Map<string, boolean>()
 
+/** The longest pause between two such reads, however slow the last one was (it may have timed out). */
+const MAX_BOARD_PAUSE_MS = 2_000
+
+type KeyedQuery = { queryKey: readonly unknown[] }
+
+/** The board itself, and the counts that share its key prefix: nothing may wait for the counts. */
+export const boardReads = (scope: string) => ({
+  predicate: ({ queryKey }: KeyedQuery) => queryKey.at(-1) !== 'stats',
+  queryKey: boardKeyPrefix(scope)
+})
+export const countReads = (scope: string) => ({
+  predicate: ({ queryKey }: KeyedQuery) => queryKey.at(-1) === 'stats',
+  queryKey: boardKeyPrefix(scope)
+})
+
 /** Mutations that paint their own optimistic board and re-read it when they settle. */
 export const BOARD_EDIT_KEY = ['kanban', 'board-edit'] as const
 
@@ -206,17 +221,20 @@ async function refreshBoard(scope: string): Promise<void> {
     return
   }
 
-  const prefix = { queryKey: boardKeyPrefix(scope) }
+  const reads = boardReads(scope)
 
-  boardRefresh.set(scope, queryClient.isFetching(prefix) > 0)
+  boardRefresh.set(scope, queryClient.isFetching(reads) > 0)
 
   for (;;) {
     const startedAt = performance.now()
-    const board = queryClient.invalidateQueries(prefix, { cancelRefetch: false })
-    // Any event can change a board's card count — keep the switcher badge honest.
-    const boards = queryClient.invalidateQueries({ queryKey: boardsKey(scope) })
+    const board = queryClient.invalidateQueries(reads, { cancelRefetch: false })
 
-    await Promise.allSettled([board, boards])
+    // Any event can change a board's card count — keep the switcher badge and the status bar honest.
+    // Not waited for: a slow count must not hold back the board.
+    void queryClient.invalidateQueries({ queryKey: boardsKey(scope) })
+    void queryClient.invalidateQueries(countReads(scope))
+
+    await Promise.allSettled([board])
 
     // An optimistic edit re-reads the board itself once the gateway has it; reading now would paint
     // the board from before the edit.
@@ -224,7 +242,7 @@ async function refreshBoard(scope: string): Promise<void> {
       break
     }
 
-    await new Promise(resolve => setTimeout(resolve, performance.now() - startedAt))
+    await new Promise(resolve => setTimeout(resolve, Math.min(performance.now() - startedAt, MAX_BOARD_PAUSE_MS)))
     boardRefresh.set(scope, false)
   }
 

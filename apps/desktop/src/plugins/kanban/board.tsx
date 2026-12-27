@@ -70,8 +70,10 @@ import {
   BOARD_EDIT_KEY,
   boardKey,
   boardKeyPrefix,
+  boardReads,
   boardsKey,
   bulkTasks,
+  countReads,
   createTask,
   deleteTask,
   estimateNew,
@@ -763,7 +765,8 @@ function NewTaskDialog({
         host.notify({ kind: 'warning', message: warning })
       }
 
-      await qc.invalidateQueries({ queryKey: boardKeyPrefix(scope) })
+      void qc.invalidateQueries(countReads(scope))
+      await qc.invalidateQueries(boardReads(scope))
       onClose()
     } catch (err) {
       setError(errText(err))

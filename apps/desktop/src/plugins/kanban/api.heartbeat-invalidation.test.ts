@@ -71,6 +71,7 @@ it('still invalidates structural changes immediately in a mixed heartbeat frame'
   expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
     boardKeyPrefix('local'),
     boardsKey('local'),
+    boardKeyPrefix('local'), // the status-bar counts, not waited for
     taskKey('local', 'ops', 'new-worker')
   ])
 })

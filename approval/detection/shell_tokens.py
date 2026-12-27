@@ -80,3 +80,21 @@ def _shell_tokens_with_spans(segment: str, start: int):
     if token_start is not None:
         flush(end_at)
     return tokens
+
+
+def only_checks_syntax(shell: str, args: list[str]) -> bool:
+    """Whether ``shell args`` parses its ``-c`` script and runs none of it. True only when every option
+    word is one of the exact spellings below, in a shell where they were checked; any other option
+    (``+n``, ``-i``, ``-norc``, ``-onoglob``) may still run the script, so its text stays scanned."""
+    if shell not in ("bash", "sh", "dash"):
+        return False
+    noexec, index = False, 0
+    while index < len(args) and args[index] != "--" and args[index].startswith(("-", "+")):
+        word = args[index]
+        if word in ("-o", "-co") and args[index + 1:index + 2] == ["noexec"]:
+            noexec, index = True, index + 2
+        elif word in ("-c", "-n", "-nc", "-cn"):
+            noexec, index = noexec or word != "-c", index + 1
+        else:
+            return False
+    return noexec

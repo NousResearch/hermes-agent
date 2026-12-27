@@ -29,7 +29,7 @@ from approval.detection.fetch_exec import (
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
-from approval.detection.shell_tokens import _shell_tokens_with_spans
+from approval.detection.shell_tokens import _shell_tokens_with_spans, only_checks_syntax
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.quoted_args import unquoted_word_variant
@@ -1329,7 +1329,8 @@ def _execution_flag_findings(command: str):
                 if executable_name in _SHELL_NAMES:
                     found, payload = _bash_exec_payload(args)
                     if found:
-                        yield ("shell command via -c/-lc flag", payload)
+                        # `bash -n -c 'reboot'` parses the script and runs none of it.
+                        yield ("shell command via -c/-lc flag", None if only_checks_syntax(executable_name, args) else payload)
                 if executable_name in _READ_TOOL_EXEC_FLAGS:
                     finding = _read_tool_exec_flag(executable_name, args)
                     if finding:

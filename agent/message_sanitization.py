@@ -60,22 +60,6 @@ def coerce_tool_name(name: Any, fallback: str = "invalid_tool_call") -> str:
     return coerced[:64] or fallback
 
 
-def drop_results_without_ids(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop tool results with a missing/empty tool_call_id. Kept explicit (not left to the
-    positional walk) for its own log line and so the final-chokepoint guarantee holds for
-    callers skipping ``repair_message_sequence``."""
-    kept = [
-        m for m in messages
-        if not (m.get("role") == "tool" and not (m.get("tool_call_id") or "").strip())
-    ]
-    if len(kept) != len(messages):
-        logger.debug(
-            "Pre-call sanitizer: dropped %d tool result(s) with missing/empty tool_call_id",
-            len(messages) - len(kept),
-        )
-    return kept
-
-
 def _strip_non_ascii(text: str) -> str:
     """Drop non-ASCII characters — last resort for ASCII-only system encodings (LANG=C)."""
     if text.isascii():

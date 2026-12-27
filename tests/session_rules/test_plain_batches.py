@@ -168,7 +168,6 @@ def test_a_request_parses_each_stored_result_once(monkeypatch):
 
 @pytest.mark.parametrize("keeps", [True, False])
 def test_a_request_asks_its_route_once_and_treats_every_call_alike(monkeypatch, keeps):
-    from agent.reasoning_params import ReasoningParamsMixin
     from agent.turn_context import build_api_messages
     from tests.agent.test_replay_occurrence_uids import _dummy_agent
 
@@ -178,7 +177,6 @@ def test_a_request_asks_its_route_once_and_treats_every_call_alike(monkeypatch, 
     agent = _dummy_agent()
     agent.base_url = "https://example.invalid/v1"
     agent._should_sanitize_tool_calls = lambda: True
-    agent._sanitize_tool_calls_for_strict_api = ReasoningParamsMixin._sanitize_tool_calls_for_strict_api
     signed = [_user(), _asks(_call("a", extra_content={"google": {"thought_signature": "s"}})), _result("a"), DONE]
     rows = [*signed * 30, _user("next")]
     built, _ = build_api_messages(agent, rows, current_turn_user_idx=len(rows) - 1, ext_prefetch_cache="",

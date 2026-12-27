@@ -94,7 +94,7 @@ export function LogTail({ className, emptyLabel, lines, search }: LogTailProps) 
   }
 
   return (
-    <div className={cn('group/logs relative h-full min-h-0', className)}>
+    <div className={cn('group/logs relative flex h-full min-h-0 flex-col', className)}>
       <div className="absolute right-2.5 top-1.5 z-10 flex items-center gap-0.5">
         {(['top', 'bottom'] as const).map(edge => {
           const Icon = edge === 'top' ? ArrowBarToUp : ArrowBarToDown
@@ -122,7 +122,7 @@ export function LogTail({ className, emptyLabel, lines, search }: LogTailProps) 
         />
       </div>
       <div
-        className="h-full min-h-0 overflow-y-auto [scrollbar-gutter:stable]"
+        className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
         data-selectable-text="true"
         onScroll={event => {
           const el = event.currentTarget

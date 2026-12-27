@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -76,7 +76,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  mocks.getLogs.mockClear()
+  mocks.getLogs.mockReset()
+  mocks.getLogs.mockImplementation(async () => ({ lines: [] }))
   $shellChoice.set(null)
 })
 
@@ -101,6 +102,26 @@ it('opens the Logs section from a #logs link', () => {
 
   expect(screen.getByText('Logs').closest('details')?.hasAttribute('open')).toBe(true)
   expect(mocks.getLogs).toHaveBeenCalled()
+})
+
+it('caps the Logs pane height so the inner scroller scrolls instead of stretching the page', async () => {
+  mocks.getLogs.mockImplementation(async query => ({
+    lines: query.file === 'agent' ? Array.from({ length: 200 }, (_, i) => `line ${i}`) : []
+  }))
+  renderPage('/settings?tab=system#logs')
+
+  const logs = screen.getByText('Logs').closest('details')!
+  const scroller = await waitFor(() => {
+    const el = logs.querySelector<HTMLElement>('[data-selectable-text]')
+    expect(el?.textContent).toContain('line 199')
+    return el!
+  })
+  const pane = scroller.parentElement!
+
+  expect(pane.className).toMatch(/\bmax-h-/)
+  expect(pane.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex', 'flex-col']))
+  expect(scroller.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex-1', 'min-h-0', 'overflow-y-auto']))
+  expect(scroller.className.split(/\s+/)).not.toContain('h-full')
 })
 
 it('renders Startup on local native installs', () => {

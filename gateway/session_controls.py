@@ -279,7 +279,7 @@ def _warm_if_idle(authority, session_id):
 
 # What ``AuthorityConnection.handlers`` imports (``gateway.session_<name>``).
 _HANDLER_MODULES = (
-    'busy_controls', 'queued_controls', 'config', 'tui_config', 'ancillary', 'shell', 'tui_ops', 'tui_side',
+    'busy_controls', 'queued_controls', 'config', 'tui_config', 'ancillary', 'shell', 'tui_ops', 'file_versions', 'tui_side',
     'hello', 'llm_oneshot', 'teammate_waits', 'images', 'complete_path', 'prune', 'prompt_history', 'usage',
     'active_list', 'viewer_automation', 'reactions', 'clarify_lock', 'connections', 'handoff', 'control_actions',
     'onboarding', 'stored_reads', 'inbox', 'worktrees', 'setup', 'detached_workers',
@@ -459,6 +459,8 @@ class AuthorityConnection:
         handlers.update(shell_handlers(self))
         from gateway.session_tui_ops import handlers as tui_ops_handlers
         handlers.update(tui_ops_handlers(self))
+        from gateway.session_file_versions import handlers as file_version_handlers
+        handlers.update(file_version_handlers(self))
         from gateway.session_tui_side import handlers as side_handlers
         handlers.update(side_handlers(self))
         from gateway.session_hello import handlers as hello_handlers

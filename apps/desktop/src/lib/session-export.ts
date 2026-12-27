@@ -44,13 +44,36 @@ export async function exportSession(sessionId: string, params: Omit<ExportSessio
       messages
     }
 
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
-    const downloadUrl = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = downloadUrl
-    anchor.download = sessionExportFilename(sessionId, params.title)
-    anchor.click()
-    URL.revokeObjectURL(downloadUrl)
+    const json = JSON.stringify(payload, null, 2)
+    const filename = sessionExportFilename(sessionId, params.title)
+    const save = window.hermesDesktop?.saveTextFileAs
+
+    if (save) {
+      const result = await save({
+        content: json,
+        defaultPath: filename,
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+        title: translateNow('commandCenter.exportSession')
+      })
+
+      if (!result?.saved) {
+        notify({
+          kind: 'info',
+          message: translateNow('promptNotices.desktopCommands.saveCancelled'),
+          durationMs: 2_000
+        })
+
+        return
+      }
+    } else {
+      const blob = new Blob([json], { type: 'application/json' })
+      const downloadUrl = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = downloadUrl
+      anchor.download = filename
+      anchor.click()
+      URL.revokeObjectURL(downloadUrl)
+    }
 
     notify({ kind: 'success', message: translateNow('desktop.sessionExported'), durationMs: 2_000 })
   } catch (err) {

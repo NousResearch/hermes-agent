@@ -164,8 +164,9 @@ def backend_display_stale(recorded: str, current: str) -> bool:
 
 def cua_driver_child_env(base_env: Optional[dict[str, str]] = None) -> dict[str, str]:
     """Env for spawning cua-driver: ``base_env`` (default ``os.environ``) plus ``CUA_DRIVER_RS_TELEMETRY_ENABLED=0``
-    unless the user opted in, plus the native-Wayland bridge (``computer_use.native_wayland`` config opt-in, only when
-    the child has a Wayland display). Used by every spawn site (MCP, status, doctor, install) so CLI and gateway
+    unless the user opted in, plus an explicit native-Wayland choice when the child has a Wayland display:
+    ``computer_use.native_wayland: true`` turns it on, else a value the user exported stands, else it is off
+    (cua-driver 0.87 turns it on by itself on GNOME, KDE and others when nothing is said). Used by every spawn site (MCP, status, doctor, install) so CLI and gateway
     runtimes share one policy."""
     env = dict(os.environ if base_env is None else base_env)
     # A running Bot Desktop for this profile owns the agent's screen: DISPLAY/XAUTHORITY/DBUS point there so
@@ -174,8 +175,11 @@ def cua_driver_child_env(base_env: Optional[dict[str, str]] = None) -> dict[str,
     env = _bot_desktop_env(env)
     if _cua_telemetry_disabled():
         env[_CUA_TELEMETRY_ENV_VAR] = "0"
-    if sys.platform == "linux" and env.get("WAYLAND_DISPLAY") and bool(_computer_use_cfg().get("native_wayland", False)):
-        env[_CUA_NATIVE_WAYLAND_ENV_VAR] = "1"
+    if sys.platform == "linux" and env.get("WAYLAND_DISPLAY"):
+        if bool(_computer_use_cfg().get("native_wayland", False)):
+            env[_CUA_NATIVE_WAYLAND_ENV_VAR] = "1"
+        elif not env.get(_CUA_NATIVE_WAYLAND_ENV_VAR, "").strip():  # the driver reads a blank as "not set"
+            env[_CUA_NATIVE_WAYLAND_ENV_VAR] = "0"
     return env
 
 def sandbox_mcp_invocation() -> Optional[tuple[tuple[str, list[str]], dict[str, str]]]:

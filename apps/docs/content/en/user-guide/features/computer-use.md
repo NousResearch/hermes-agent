@@ -625,9 +625,11 @@ computer_use:
   capability_manifest: ""          # capability manifest path, required for bounded
 ```
 
-On Linux, native Wayland support remains an explicit opt-in. Hermes passes the
-opt-in to every cua-driver process, including gateway sessions, only when that
-process also has `WAYLAND_DISPLAY`:
+On Linux, native Wayland support remains an explicit opt-in. cua-driver 0.87
+turns it on by itself on GNOME, KDE, Hyprland, Sway and niri, so Hermes tells
+every cua-driver process it starts, including gateway sessions, to leave it off
+unless you opt in. This applies only when that process also has
+`WAYLAND_DISPLAY`:
 
 ```yaml
 computer_use:
@@ -635,6 +637,13 @@ computer_use:
 ```
 
 Restart a running gateway after changing this setting.
+
+With the setting off, a `CUA_DRIVER_RS_ENABLE_WAYLAND` value you exported
+yourself is kept: `1` turns native Wayland on. For a computer connected through
+Hermes Desktop, this config setting does not apply. Set the variable to `1` in
+the environment Desktop starts from on that computer instead. A `cua-driver
+serve` service you wrote yourself also needs its own value: set it to `0` to
+keep native Wayland off.
 
 Override the driver binary path (tests / CI / local builds):
 

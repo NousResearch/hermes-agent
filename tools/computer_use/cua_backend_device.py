@@ -31,7 +31,7 @@ from typing import Any, Callable
 
 from tools.user_device.routes import without_asking_user
 from terminal_backends.environment import FileFetchError
-from tools.computer_use.cua_backend import CuaDriverBackend
+from tools.computer_use.cua_backend import _CUA_NATIVE_WAYLAND_ENV_VAR, CuaDriverBackend
 from tools.computer_use.cua_backend_session import (
     _NO_JSON, _AsyncBridge, _CuaDriverSession, _cli_result, _outcome_unknown, cli_json)
 from tools.builtin.files.tool import _get_file_ops
@@ -90,7 +90,11 @@ class _DeviceCuaSession(_CuaDriverSession):
         ``_IDLE_EXIT_MIN`` minutes: nothing on this side can reach it after the app quits, the chat's
         grant ended or the gateway went away, so it must not outlive its use on the user's computer."""
         serve = self._driver("serve", "--no-permissions-gate", "--permission-mode", self._permission_mode)
-        return (f"{serve} & d=$!; while kill -0 $d 2>/dev/null; do sleep 30; "
+        # Native Wayland stays off unless that computer's own environment turns it on; cua-driver 0.87 would
+        # otherwise turn it on by itself. The agent's config describes the agent's machine, not this one.
+        var = _CUA_NATIVE_WAYLAND_ENV_VAR
+        choice = "" if self._windows else f'case "${{{var}-}}" in *[![:space:]]*) ;; *) export {var}=0;; esac; '
+        return (f"{choice}{serve} & d=$!; while kill -0 $d 2>/dev/null; do sleep 30; "
                 f"if [ ! -e {self._heartbeat} ] || [ -n \"$(find {self._heartbeat} -mmin +{_IDLE_EXIT_MIN} 2>/dev/null)\" ]; "
                 f"then {self._driver('stop')} >/dev/null 2>&1; kill $d 2>/dev/null; fi; done; rm -f {self._heartbeat}")
 

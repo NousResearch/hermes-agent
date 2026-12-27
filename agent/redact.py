@@ -240,12 +240,13 @@ _PREFIX_PATTERNS = [
 _SECRET_ENV_NAMES = r"(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PW|CREDENTIAL|AUTH)"
 _ENV_ASSIGN_RE = re.compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(['\"]?)(\S+)\2")
 # The same assignment whose quoted value spans lines: ``\S+`` above stops at the first line and leaves
-# the rest of the secret visible. A later line that is itself ``NAME=`` means the quote never closed.
-_VALUE_NEWLINE = r"\n(?![ \t]*(?:export[ \t]+)?\w+=)"
+# the rest of the secret visible. A blank line, a line that is itself ``NAME=``, or a "closing" quote in
+# the middle of a line (``doesn't``) means the quote never closed and what follows is ordinary text.
+_VALUE_NEWLINE = r"\n(?![ \t]*(?:\r?\n|(?:export[ \t]+)?\w+=))"
 _ENV_ASSIGN_MULTILINE_RE = re.compile(
     rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*"
     rf"(?:\"(?=[^\"\n]*\n)((?:\\.|{_VALUE_NEWLINE}|[^\"\n\\]){{1,8192}}+)\""
-    rf"|'(?=[^'\n]*\n)((?:{_VALUE_NEWLINE}|[^'\n]){{1,8192}}+)')")
+    rf"|'(?=[^'\n]*\n)((?:{_VALUE_NEWLINE}|[^'\n]){{1,8192}}+)')(?=[ \t]*(?:[\r\n;&|)#]|\Z))")
 # Command-line credentials. ``--password=…``, ``--token …`` and ``docker login -p …`` reach
 # the approval card and the chat egress verbatim because the ENV passes only look at
 # ``NAME=value`` (issue #143982). The flag name is kept so the reader still knows what was

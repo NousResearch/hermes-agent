@@ -405,6 +405,12 @@ def test_quoted_env_value_is_masked_through_its_last_line(quote):
     assert out.startswith("A=1\nexport APP_SECRET=") and out.endswith("\nPORT=8080\n")
 
 
-def test_unclosed_quote_does_not_swallow_the_next_assignments():
-    out = redact_sensitive_text('APP_SECRET="Zo4q8vN3kPw2xR7tL\nPORT=8080\nNAME="demo"\n', force=True)
-    assert "PORT=8080" in out and 'NAME="demo"' in out
+@pytest.mark.parametrize("rest", [
+    'PORT=8080\nNAME="demo"\n',
+    "\nDo not change any files. Just explain why it doesn't start.",
+    "Do not change any files. Just explain why it doesn't start.",
+])
+def test_unclosed_quote_leaves_the_text_after_it_alone(rest):
+    for quote in "\"'":
+        out = redact_sensitive_text(f"APP_SECRET={quote}Zo4q8vN3kPw2xR7tL\n{rest}", force=True)
+        assert out.endswith("\n" + rest) and "Zo4q8vN3kPw2xR7tL" not in out

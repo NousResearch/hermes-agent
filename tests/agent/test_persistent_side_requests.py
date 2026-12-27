@@ -275,3 +275,10 @@ def test_desktop_auth_fallback_stays_ordinary_after_the_notice(monkeypatch, tmp_
         assert restored["reasoning"]["effort"] == "high" and not persistent_items(restored)
     finally:
         agent.close()
+
+
+@pytest.mark.parametrize(("flag", "value"), [("side_agent", True), ("_memory_write_origin", "background_review")])
+def test_background_agents_run_at_the_ordinary_effort(parent, flag, value):
+    assert cpt.request_reasoning(parent) == (PERSISTENT, False)  # a chat's own agent: origin "assistant_tool"
+    setattr(parent, flag, value)
+    assert cpt.request_reasoning(parent) == ({"enabled": True, "effort": "high"}, True)

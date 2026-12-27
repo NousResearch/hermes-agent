@@ -209,6 +209,8 @@ def _side_request(agent: Any) -> bool:
     itself (a finished delegation, a notification, a wake-up) names no origin on the agent: the chat's own."""
     depth, origin = getattr(agent, "_delegate_depth", 0), getattr(agent, "_turn_origin", None)
     return ((isinstance(depth, int) and depth > 0) or (isinstance(origin, str) and bool(origin))
+            or getattr(agent, "side_agent", False) is True  # /bg and the other background agents
+            or getattr(agent, "_memory_write_origin", None) == "background_review"  # the skill curator
             or any(getattr(agent, flag, False) is True
                    for flag in (SUMMARY_ATTR, "_provider_fallback_active", "_pre_agent_fallback")))
 

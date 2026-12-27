@@ -3,6 +3,7 @@ import threading
 
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import _decode_display_metadata, _encode_display_metadata
+from persistence.sqlite.conversation._store.reply_hold_rows import held_row_parts
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _in_one_read, _placeholders
 
 _OF_TURN_SQL = ("role = 'assistant' AND (active = 1 OR compacted = 1) AND json_valid(display_metadata) "
@@ -62,19 +63,22 @@ def settle_reply_visibility(holder: StoreHolder, session_id: str, message_id: in
 def pending_reply_holds(holder: StoreHolder, session_id: str) -> tuple[tuple[str, str], ...]:
     """Only ownership addresses, not transcript bodies; bounded to this stored segment.
 
-    Asked of every segment before each turn, so a segment is read once per open store. After that only its new rows
-    and the holds still known are: a hold arrives on a new row (ids are never reused). The one write that adds a hold
-    to an existing row (:func:`repair_reply_hold`) counts itself in the same transaction, and a segment checked
-    before that count is read whole again."""
+    Asked of every segment before each turn. The first time per open store the rows listed as held are read, and the
+    ones no list covers yet (:mod:`reply_hold_rows`). After that only its new rows and the holds still known are: a
+    hold arrives on a new row (ids are never reused). The one write that adds a hold to an existing row
+    (:func:`repair_reply_hold`) counts itself in the same transaction, and a segment checked before that count
+    starts over."""
     entry = holder.checked_reply_holds.get(session_id)
 
     def _read(conn):
         # In the snapshot of the rows: a repair that commits after it leaves this check with the older count.
         counted = conn.execute("SELECT value FROM state_meta WHERE key = ?", (_REPAIRED_HOLDS_KEY,)).fetchone()
         repairs = counted[0] if counted else None
-        checked, known = entry[:2] if entry is not None and entry[2] == repairs else (0, ())
+        remembered = entry is not None and entry[2] == repairs
+        checked, known = entry[:2] if remembered else (0, ())
         last = conn.execute("SELECT MAX(id) FROM messages WHERE session_id = ?", (session_id,)).fetchone()[0] or 0
-        parts = [("id > ?", (checked,)), *((f"id IN ({_placeholders(ids)})", ids) for ids in _id_chunks(known))]
+        parts = ([("id > ?", (checked,)), *((f"id IN ({_placeholders(ids)})", ids) for ids in _id_chunks(known))]
+                 if remembered else held_row_parts(conn, session_id))
         # Hidden or shown, taken back or not: a known hold is read again, so a change of those is seen next time.
         return (max(checked, last), repairs), {
             row[0]: row[1:] for ids, params in parts for row in conn.execute(

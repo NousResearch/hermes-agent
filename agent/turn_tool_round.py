@@ -55,6 +55,14 @@ def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: 
         maybe_prepare(agent, messages, origin="tool-batch")
 
 
+def _settle_continuation_rows(messages: Any) -> None:
+    """Unmark length-continuation rows: they are ordinary history once a tool round completed after them."""
+    for row in messages:
+        if isinstance(row, dict):
+            row.pop("_length_continuation_fragment", None)
+            row.pop("_length_continuation_nudge", None)
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
@@ -231,12 +239,8 @@ def run_tool_round(
     truncated_tool_call_retries = 0
     # A validated, executed tool response settles the text continuation. The next
     # response gets its own ceiling and must not inherit earlier commentary parts.
-    length_continue_retries = 0
-    truncated_response_parts = []
-    for fragment in messages:
-        if isinstance(fragment, dict):
-            fragment.pop("_length_continuation_fragment", None)
-            fragment.pop("_length_continuation_nudge", None)
+    length_continue_retries, truncated_response_parts = 0, []
+    _settle_continuation_rows(messages)
     # Defer the paragraph break: _fire_stream_delta() prepends one "\n\n" when real
     # text arrives, so tool iterations don't stack blank lines.
     agent._stream_needs_break = True

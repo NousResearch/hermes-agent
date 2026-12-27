@@ -135,6 +135,7 @@ def test_final_staged_batch_never_reaches_wire_all_provider_prefixed(shape, monk
             messages=[], conversation_history=[], api_call_count=1, effective_task_id="t", user_message="read",
             system_message="", active_system_prompt="", compression_attempts=0, max_compression_attempts=1,
             final_response=None, failed=False, _turn_exit_reason=None, truncated_tool_call_retries=0,
+            length_continue_retries=0, truncated_response_parts=[],
             current_turn_user_idx=0, turn_compaction_guard=TurnCompactionGuard(),
         )
     rows = [_assistant_tool_call_dict(agent, tc, i) for i, tc in enumerate(staged)]
@@ -241,7 +242,8 @@ def test_real_responses_cross_turn_collisions_are_uniquified_at_both_mint_sites(
                 effective_task_id="t", user_message="read", system_message="",
                 active_system_prompt="", compression_attempts=0, max_compression_attempts=1,
                 final_response=None, failed=False, _turn_exit_reason=None,
-                truncated_tool_call_retries=0, current_turn_user_idx=0,
+                truncated_tool_call_retries=0, length_continue_retries=0, truncated_response_parts=[],
+                current_turn_user_idx=0,
                 turn_compaction_guard=TurnCompactionGuard(),
             )
 

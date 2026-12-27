@@ -80,6 +80,7 @@ def _run_round(monkeypatch, message):
             messages=[], conversation_history=[], api_call_count=1, effective_task_id="t", user_message="go",
             system_message="", active_system_prompt="", compression_attempts=0, max_compression_attempts=1,
             final_response=None, failed=False, _turn_exit_reason=None, truncated_tool_call_retries=0,
+            length_continue_retries=0, truncated_response_parts=[],
             current_turn_user_idx=0, turn_compaction_guard=TurnCompactionGuard(),
         )
     return staged["row"]

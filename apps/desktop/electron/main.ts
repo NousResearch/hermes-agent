@@ -5793,8 +5793,7 @@ function registerPowerResumeListeners() {
     powerMonitor.on('resume', sendPowerResume)
     powerMonitor.on('suspend', () => keepAwake.noteSuspend(powerMonitor.getSystemIdleTime()))
     powerMonitor.on('resume', () => keepAwake.noteResume())
-    // A fresh wake starts a fresh `ssh -G` timeout run: one bad night must not
-    // carry into the morning and latch the boot as a broken ssh client.
+    // One bad night of `ssh -G` timeouts must not latch the next boot as a broken ssh client.
     powerMonitor.on('resume', () => sshConfigProbe.reset())
     powerMonitor.on('unlock-screen', sendPowerResume)
     batteryState.watch()
@@ -8487,11 +8486,8 @@ async function effectiveSshConfigFingerprint(sshConfig) {
 
   args.push('--', sshConfig.user ? `${sshConfig.user}@${sshConfig.host}` : sshConfig.host)
 
-  // `ssh -G` only parses local config, so a real failure here is the local
-  // client itself (missing, broken, or a bad ssh_config) and retrying cannot
-  // fix it: SshConfigProbe tags that terminal so boot lands on the failure
-  // overlay instead of re-driving the same probe every ~2s (#103288). A probe
-  // killed by its own timeout (the Mac slept mid-boot) is retried instead.
+  // `ssh -G` only parses local config: SshConfigProbe tags a real failure terminal, so boot lands on the
+  // overlay instead of re-driving the probe every ~2s (#103288), and retries one killed by its own timeout.
   const output = await sshConfigProbe.run(ssh, SSH_CONFIG_PROBE_TIMEOUT_MS, () =>
     execText(ssh, args, { timeout: SSH_CONFIG_PROBE_TIMEOUT_MS })
   )

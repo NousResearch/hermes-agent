@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
+import type * as ChildProcess from 'node:child_process'
 
 import { test, vi } from 'vitest'
 
 const childProcess = vi.hoisted(() => ({ execFile: vi.fn() }))
 
 vi.mock('node:child_process', async importOriginal => ({
-  ...(await importOriginal<typeof import('node:child_process')>()),
+  ...(await importOriginal<typeof ChildProcess>()),
   execFile: childProcess.execFile
 }))
 

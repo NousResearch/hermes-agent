@@ -111,6 +111,12 @@ export function ModelSelect({
             setTyping(false)
           }
         }}
+        onKeyPress={event => {
+          // The Enter that chose "Custom model…" finishes in this input; it must not submit a surrounding form.
+          if (event.key === 'Enter') {
+            event.preventDefault()
+          }
+        }}
         placeholder={m.customModelPlaceholder}
         ref={inputRef}
         suffix={

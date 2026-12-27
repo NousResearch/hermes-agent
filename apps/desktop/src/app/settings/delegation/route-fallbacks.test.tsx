@@ -210,6 +210,15 @@ describe('model route dialog: Fallback models', () => {
     expect(onSave.mock.calls[0][0].fallback_providers).toEqual([SOL, QWEN])
   })
 
+  it('does not submit when Enter chooses "Custom model…" in a row', async () => {
+    mount({ ...BASE, fallback_providers: [SOL] })
+    await pick('Fallback 1 Model', 'Custom model…')
+
+    // The keypress of the Enter that chose the item lands in the input it opened; uncancelled, it submits the form.
+    const input = screen.getByRole('textbox', { name: 'Fallback 1 Model' })
+    expect(fireEvent.keyPress(input, { key: 'Enter', charCode: 13 })).toBe(false)
+  })
+
   it('loads the provider list of the profile the dialog edits', async () => {
     const options = () => screen.queryAllByRole('option').map(option => option.textContent)
 

@@ -1,0 +1,19 @@
+name: datawebot
+title: datawebot
+repo: https://github.com/datawebot/datawebot-mcp
+sha: 47a8c22692301d651bdb39bc0b11c783b2fa6a67
+subdir: hermes
+description: "Ecommerce product data: search products for sale on the shop you choose (Amazon, Walmart, Shopify and other brand stores), read one product's details and list every seller's price with a direct link, through datawebot's hosted MCP server, with a datawebot skill. Disclosure: connects to datawebot's hosted MCP server at `mcp.datawebot.com` and sends it the search keywords, shop names, product URLs and endpoint requests the agent issues, authenticated with `DATAWEBOT_API_KEY` or a Hermes-managed OAuth sign-in. Paid tools spend datawebot credits; the plugin declares per-tool costs and a 100-credit spend limit per chat. No code, no local file access, no telemetry."
+maintainer: datawebot
+tier: community
+category: web
+requires_hermes: ">=0.22.3"
+docs_url: https://www.datawebot.com/docs/agents
+version: "1.0.0"
+image: https://raw.githubusercontent.com/datawebot/datawebot-mcp/47a8c22692301d651bdb39bc0b11c783b2fa6a67/hermes/assets/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [DATAWEBOT_API_KEY]

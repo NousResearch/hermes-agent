@@ -89,13 +89,13 @@ it('lists its rows before background work in the chat finishes', async () => {
 
   const chatFilledFirst = new Promise<boolean>(resolve => {
     const observer = new MutationObserver(() => {
-      if (document.querySelector('[cmdk-item]')) {
+      if (window.document.querySelector('[cmdk-item]')) {
         observer.disconnect()
-        resolve(document.querySelector('[data-testid="chat-filled"]') !== null)
+        resolve(window.document.querySelector('[data-testid="chat-filled"]') !== null)
       }
     })
 
-    observer.observe(document.body, { childList: true, subtree: true })
+    observer.observe(window.document.body, { childList: true, subtree: true })
   })
 
   // Open with that work already under way, between two of its steps.

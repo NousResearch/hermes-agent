@@ -56,8 +56,10 @@ export function delegateGoals(args: unknown): string[] {
   return goal ? [goal] : []
 }
 
-function resultRows(result: unknown): Record<string, unknown>[] {
-  const record = parseMaybeObject(result)
+// These readers take the parsed result: a large one is parsed once per call.
+type ResultRecord = Record<string, unknown>
+
+function resultRows(record: ResultRecord): Record<string, unknown>[] {
   const results = Array.isArray(record.results) ? record.results : []
 
   return results.map(parseMaybeObject)
@@ -77,9 +79,7 @@ function settledRowStatus(status: string): DelegateRowStatus {
   return status === '' || status === 'ok' || status === 'completed' ? 'completed' : 'failed'
 }
 
-function dispatchedGoals(result: unknown): string[] {
-  const record = parseMaybeObject(result)
-
+function dispatchedGoals(record: ResultRecord): string[] {
   if (field(record, 'status') !== 'dispatched') {
     return []
   }
@@ -92,8 +92,7 @@ function dispatchedGoals(result: unknown): string[] {
  * backend refused (no child ever runs, so nothing else will report them) and
  * units the scheduler ran inline instead (no async outcome follows).
  */
-function handleEntries(result: unknown): Map<number, { entry: Record<string, unknown>; refused: boolean }> {
-  const record = parseMaybeObject(result)
+function handleEntries(record: ResultRecord): Map<number, { entry: Record<string, unknown>; refused: boolean }> {
   const entries = new Map<number, { entry: Record<string, unknown>; refused: boolean }>()
 
   if (field(record, 'status') !== 'dispatched') {
@@ -115,11 +114,8 @@ function handleEntries(result: unknown): Map<number, { entry: Record<string, unk
 
 // The call itself was refused (`{"error": ...}`, no handle, no results):
 // nothing ran, which the backend reports for each released child as stopped.
-const refusedCallError = (result: unknown): string => {
-  const record = parseMaybeObject(result)
-
-  return field(record, 'status') === 'dispatched' || Array.isArray(record.results) ? '' : field(record, 'error')
-}
+const refusedCallError = (record: ResultRecord): string =>
+  field(record, 'status') === 'dispatched' || Array.isArray(record.results) ? '' : field(record, 'error')
 
 /**
  * The rows a call describes on its own — before any live subagent state is
@@ -131,16 +127,17 @@ const refusedCallError = (result: unknown): string => {
  */
 export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId = ''): DelegateRow[] {
   const goals = delegateGoals(args)
-  const finished = resultRows(result)
-  const dispatched = dispatchedGoals(result)
+  const record = parseMaybeObject(result)
+  const finished = resultRows(record)
+  const dispatched = dispatchedGoals(record)
   const titles = goals.length > 0 ? goals : dispatched.length > 0 ? dispatched : finished.map(() => 'Delegated task')
   const idle: DelegateRowStatus = result === undefined ? 'running' : 'dispatched'
   // Both the settled combined result and the background dispatch handle name
   // the delegation; native children carry the same id, so it is the one join
   // key that survives a repeated goal string (#136532).
-  const delegationId = field(parseMaybeObject(result), 'delegation_id') || undefined
-  const handled = handleEntries(result)
-  const callError = result === undefined ? '' : refusedCallError(result)
+  const delegationId = field(record, 'delegation_id') || undefined
+  const handled = handleEntries(record)
+  const callError = result === undefined ? '' : refusedCallError(record)
 
   return titles.map((goal, index) => {
     const id = `${toolCallId}:${index}`
@@ -182,6 +179,43 @@ function fromSubagent(live: DelegateChild, fallbackId: string, fallbackGoal: str
   }
 }
 
+// One child reports progress at a time, so all other rows of a fan-out come out
+// the same. The store replaces a child to change it; hand back the same row for
+// the same child and call row, and memoized task rows skip their render.
+const childRows = new WeakMap<DelegateChild, { row: DelegateRow; value: DelegateRow }>()
+
+function rowOfChild(child: DelegateChild, row: DelegateRow): DelegateRow {
+  const known = childRows.get(child)
+
+  if (known?.row === row) {
+    return known.value
+  }
+
+  // The row keeps its call's id, so a durable outcome can still settle a live child left waiting.
+  const value = { ...fromSubagent(child, row.id, row.goal), delegationId: row.delegationId }
+  childRows.set(child, { row, value })
+
+  return value
+}
+
+/** Positions in `children` by a key, each list in store order. */
+function indexChildren<K>(children: readonly DelegateChild[], keyOf: (child: DelegateChild) => K): Map<K, number[]> {
+  const index = new Map<K, number[]>()
+
+  children.forEach((child, position) => {
+    const key = keyOf(child)
+    const positions = index.get(key)
+
+    if (positions) {
+      positions.push(position)
+    } else {
+      index.set(key, [position])
+    }
+  })
+
+  return index
+}
+
 /**
  * Layer the session's live subagents over the rows a call describes.
  *
@@ -217,24 +251,38 @@ export function mergeDelegateRows(
     return [...rows]
   }
 
-  const unclaimed = [...live]
+  // Every join takes the first child in store order that no row has yet. Look
+  // the candidates up by key instead of scanning the whole list for each row.
+  const claimed = new Set<number>()
 
-  const claim = (predicate: (candidate: DelegateChild) => boolean): DelegateChild | undefined => {
-    const index = unclaimed.findIndex(predicate)
+  const claim = (
+    candidates: readonly number[] | undefined,
+    matches: (candidate: DelegateChild) => boolean = () => true
+  ): DelegateChild | undefined => {
+    const position = candidates?.find(candidate => !claimed.has(candidate) && matches(live[candidate]))
 
-    return index >= 0 ? unclaimed.splice(index, 1)[0] : undefined
+    if (position === undefined) {
+      return undefined
+    }
+
+    claimed.add(position)
+
+    return live[position]
   }
+
+  const idIndex = indexChildren(live, child => child.id)
+  const taskIndex = indexChildren(live, child => child.taskIndex)
 
   // A refused row never had a child: any child a join found for it would be
   // another call's (or another task's) that merely shares its goal.
   const prefix = toolCallId ? `delegate-tool:${toolCallId}:` : ''
-  const byId = rows.map((row, index) => (prefix && !row.refused ? claim(c => c.id === `${prefix}${index}`) : undefined))
+  const byId = rows.map((row, index) => (prefix && !row.refused ? claim(idIndex.get(`${prefix}${index}`)) : undefined))
 
   // Match the call and its original index before consulting goal text. A live
   // preview can be truncated, or identical to the goal of a failed sibling.
   const byDelegation = rows.map((row, index) =>
     row.delegationId && !row.refused && byId[index] === undefined
-      ? claim(c => sameDelegation(c.delegationId, row.delegationId!) && c.taskIndex === index)
+      ? claim(taskIndex.get(index), c => sameDelegation(c.delegationId, row.delegationId!))
       : undefined
   )
 
@@ -243,18 +291,26 @@ export function mergeDelegateRows(
   const ours = (row: DelegateRow, c: DelegateChild): boolean =>
     !row.refused && (!row.delegationId || !c.delegationId || sameDelegation(c.delegationId, row.delegationId))
 
-  const byGoal = rows.map(
-    (row, index) =>
-      byId[index] ?? byDelegation[index] ?? claim(c => ours(row, c) && normalize(c.goal) === normalize(row.goal))
-  )
+  let goalIndex: Map<string, number[]> | undefined
+
+  const byGoal = rows.map((row, index) => {
+    const exact = byId[index] ?? byDelegation[index]
+
+    if (exact || row.refused) {
+      return exact
+    }
+
+    goalIndex ??= indexChildren(live, child => normalize(child.goal))
+
+    return claim(goalIndex.get(normalize(row.goal)), c => ours(row, c))
+  })
 
   const sameShape = rows.length === live.length
 
   return rows.map((row, index) => {
-    const matched = byGoal[index] ?? (sameShape ? claim(c => ours(row, c) && c.taskIndex === index) : undefined)
+    const matched = byGoal[index] ?? (sameShape ? claim(taskIndex.get(index), c => ours(row, c)) : undefined)
 
-    // The row keeps its call's id, so a durable outcome can still settle a live child left waiting.
-    return matched ? { ...fromSubagent(matched, row.id, row.goal), delegationId: row.delegationId } : row
+    return matched ? rowOfChild(matched, row) : row
   })
 }
 
@@ -277,6 +333,21 @@ export function settledOutcomesForCall(
   }
 
   return keys.size ? settled.filter(item => keys.has(subagentCallKey(item))) : []
+}
+
+const outcomeRows = new WeakMap<DelegateRow, DelegateRow>()
+
+function rowWithOutcome(row: DelegateRow, status: DelegateRowStatus): DelegateRow {
+  const known = outcomeRows.get(row)
+
+  if (known?.status === status) {
+    return known
+  }
+
+  const value = { ...row, status }
+  outcomeRows.set(row, value)
+
+  return value
 }
 
 /**
@@ -306,7 +377,7 @@ export function applyDelegationOutcomes(
       item => item.taskIndex === index && sameDelegation(item.delegationId, row.delegationId!)
     )
 
-    return outcome ? { ...row, status: outcome.status } : row
+    return outcome ? rowWithOutcome(row, outcome.status) : row
   })
 }
 

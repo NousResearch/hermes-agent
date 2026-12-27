@@ -37,6 +37,7 @@ const localized = [
   ...movedSkills.map((id) => [`/user-guide/skills/bundled/${id}`, `/user-guide/skills/optional/${id}`]),
   ['/guides/automation-templates', '/guides/automation-blueprints'],
   ['/guides/build-a-hermes-plugin', '/developer-guide/plugins'],
+  ['/developer-guide/micro-compaction', '/developer-guide/context-compression-and-caching'],
   ['/quickstart', '/getting-started/quickstart'],
   ['/installation', '/getting-started/installation'],
   ['/docs/:rest*', '/:rest*'],

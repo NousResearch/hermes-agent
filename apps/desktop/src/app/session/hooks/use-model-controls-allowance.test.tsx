@@ -76,7 +76,6 @@ function setup(sid: string, setupProfile?: string, cacheProfile = 'beta') {
       useChatBarState({
         activeGatewayProfile: cacheProfile,
         activeSessionId: active,
-        contextSuggestions: [],
         currentModel: A.model,
         currentProvider: A.provider,
         gateway: null,

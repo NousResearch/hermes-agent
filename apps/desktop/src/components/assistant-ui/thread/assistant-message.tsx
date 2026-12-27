@@ -115,7 +115,7 @@ import { isWatchWindow } from '@/store/windows'
 
 // Stable empty identity for the settled-parts selector — a fresh [] per render
 // would re-derive the changed-files card on every message re-render.
-const EMPTY_PARTS: readonly unknown[] = []
+const EMPTY_PARTS: readonly never[] = []
 
 // PERF: hoisted to module scope so the element OBJECT is identical on every
 // render of every assistant message. React bails out of re-rendering a child
@@ -578,9 +578,19 @@ const AssistantPreviewEmbeds: FC = () => {
  */
 /** Undo for each job this reply saved without a card, under its text: the tool rows fold away. */
 const ReplyCronUndo: FC = () => {
-  const parts = useAuiState(s => s.message.content)
+  // Keep `EMPTY_PARTS` referentially stable while text streams so replies
+  // without cron tool calls do not re-render `CronUndoOnReply` on every flush.
+  const parts = useAuiState(s =>
+    s.message.content.some(
+      part =>
+        part.type === 'tool-call' &&
+        (part.toolName === 'cronjob' || part.toolName === 'cronjob_manage' || part.toolName === 'tool_call')
+    )
+      ? s.message.content
+      : EMPTY_PARTS
+  )
 
-  return <CronUndoOnReply parts={parts} />
+  return parts.length ? <CronUndoOnReply parts={parts} /> : null
 }
 
 const SettledChangedFiles: FC = () => {

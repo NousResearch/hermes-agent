@@ -207,7 +207,7 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         if len(history or ()) < MIN_MESSAGES or self._is_session_running(key):
             return
         if action == "offload":
-            from agent.compaction.turn_proactive_prune import offload_cold_history
+            from agent.compaction.stubs import offload_cold_history
             after = await asyncio.to_thread(offload_cold_history, live_agent, history, entry.session_id)
             if after is not history:
                 logger.info("Cache-expiry offload: session=%s", key)

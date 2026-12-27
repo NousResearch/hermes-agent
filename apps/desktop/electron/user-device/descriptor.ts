@@ -11,11 +11,11 @@ import path from 'node:path'
 import type { UserDeviceDescriptor } from '../../../shared/src/user-device'
 import { windowsGitCandidates, windowsGitEnv } from '../git-binary-candidates'
 
+import { detectHardware, type HardwareHost } from './hardware'
+
 type DeviceOs = UserDeviceDescriptor['os']
 
-export interface DescriptorHost {
-  platform: NodeJS.Platform
-  arch: string
+export interface DescriptorHost extends HardwareHost {
   hostname: string
   username: string
   home: string
@@ -24,16 +24,11 @@ export interface DescriptorHost {
   release: string
   /** `os.version()`: on Windows the product name ("Windows 10 Pro"). */
   version: string
-  env: NodeJS.ProcessEnv
   appVersion: string
   /** `<hermes home>/tools`, where PM installs cua-driver and Git. */
   hermesToolsDirs: string[]
   bundledToolsDir?: null | string
   exists: (file: string) => boolean
-  readdir: (dir: string) => string[]
-  readText: (file: string) => string
-  run: (file: string, args: string[]) => string
-  findOnPath: (command: string) => null | string
 }
 
 export function realDescriptorHost(
@@ -41,6 +36,8 @@ export function realDescriptorHost(
 ): DescriptorHost {
   return {
     arch: process.arch,
+    cores: os.cpus().length,
+    cpuModel: os.cpus()[0]?.model ?? '',
     env: process.env,
     exists: file => {
       try {
@@ -51,6 +48,7 @@ export function realDescriptorHost(
     },
     home: os.homedir(),
     hostname: os.hostname(),
+    memoryBytes: os.totalmem(),
     platform: process.platform,
     readText: file => fs.readFileSync(file, 'utf8'),
     readdir: dir => fs.readdirSync(dir),
@@ -200,6 +198,7 @@ export function detectDeviceFacts(host: DescriptorHost, deviceId: string): Devic
       computer_use: cuaDriver !== null,
       cwd: shellPath(host.home, host.platform),
       device_id: deviceId,
+      hardware: detectHardware(host),
       home: host.home,
       hostname: host.hostname,
       os: osName,

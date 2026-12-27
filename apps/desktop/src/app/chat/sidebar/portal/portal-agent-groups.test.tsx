@@ -17,6 +17,7 @@ import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sectio
 import { botWorkspaceOwnerKey } from '@/plugins/hermes-bots/routing'
 import { $botSections } from '@/plugins/hermes-bots/user-sections'
 import { $hiddenSidebarAgents, $hiddenSidebarAgentsExpanded } from '@/store/agent-sidebar-preferences'
+import { completeDesktopBoot } from '@/store/boot'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { previewInterfaceMode } from '@/store/interface-mode'
@@ -176,6 +177,7 @@ function StatefulGroups({ filtering = false, many }: { filtering?: boolean; many
 }
 
 beforeEach(() => {
+  completeDesktopBoot()
   stubMenuDomApis()
   previewInterfaceMode('advanced')
   onNewAgent.mockReset()
@@ -376,6 +378,24 @@ it('HADESK-625: keeps a saved machine with no roster agents as a sidebar row', (
 
   const machine = screen.getByRole('group', { name: 'Lab box' }).closest('[data-slot="gateway-group"]') as HTMLElement
   expect(within(machine).getByText(en.profiles.noProfiles)).toBeTruthy()
+})
+
+it('says the window\'s own machine has no agents only once it is connected', () => {
+  $fleetRoster.set(null)
+  $connectionsRegistry.set({
+    connections: [{ id: 'studio', kind: 'local', label: 'Studio', tokenPreview: null, tokenSet: false }],
+    primary: 'studio',
+    secureTokenStorage: true,
+    version: 1
+  } as never)
+  $gatewayState.set('connecting')
+
+  mount([])
+  expect(screen.getByRole('group', { name: 'Studio' })).toBeTruthy()
+  expect(screen.queryByText(en.profiles.noProfiles)).toBeNull()
+
+  act(() => $gatewayState.set('open'))
+  expect(screen.getByText(en.profiles.noProfiles)).toBeTruthy()
 })
 
 it('HADESK-625: an alias listed before its canonical connection is not duplicated', () => {

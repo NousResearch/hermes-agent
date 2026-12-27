@@ -23,9 +23,10 @@ from hermes_cli.web_models import (
     SkillContentUpdate, SkillCreate, SkillInstallRequest, SkillLock, SkillToggle,
     SkillUninstallRequest, SkillsUpdateRequest)
 from hermes_cli.web_routers._common import (
-    _profile_scope, config_write_scope, http_failure, log as _log,
+    config_scoped_to_thread, config_write_scope, http_failure, log as _log,
     require, scoped_to_thread, spawn_profile_action)
 
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 from hermes_cli.skill_catalog.http import CatalogRoute, missing_extension
 
 hub_router = APIRouter(route_class=CatalogRoute)
@@ -394,7 +395,7 @@ async def get_skills(profile: Optional[str] = None):
         locked_skill_names)
 
     def _run():
-        with _profile_scope(profile):
+        with _config_profile_scope(profile), SAVE_GATE.read():
             config = load_config()
             disabled = get_disabled_skills(config)
             catalog = _catalog_entries()
@@ -434,8 +435,8 @@ async def get_skills(profile: Optional[str] = None):
             skills.append(row)
         from hermes_cli.skill_catalog.http import _lookup
         from hermes_cli.skill_catalog.installed import extend_installed_rows
-        # Provider work never holds the process-wide skills/profile lock. A managed row first runs
-        # the hub routes' scoped plugin lookup, so a cold process loads its consented providers.
+        # A managed row first runs the hub routes' scoped plugin lookup, so a cold process loads its
+        # consented providers.
         with _config_profile_scope(profile):
             return extend_installed_rows(skills, discover=lambda: _lookup(profile))
 
@@ -611,19 +612,20 @@ async def toggle_skill(body: SkillToggle, profile: Optional[str] = None):
 async def get_skill_content(name: str, profile: Optional[str] = None, path: Optional[str] = None):
     """Raw SKILL.md text for the dashboard editor."""
     def _read():
-        skill_dir = _resolve_managed_skill(name, path)
-        if skill_dir is None:
-            raise HTTPException(status_code=404, detail=f"Skill '{name}' not found.")
-        skill_md = skill_dir / "SKILL.md"
-        if not skill_md.exists():
-            raise HTTPException(status_code=404, detail=f"Skill '{name}' has no SKILL.md.")
-        try:
-            content = skill_md.read_text(encoding="utf-8-sig")
-        except OSError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        with SAVE_GATE.read():  # not an edit (a rename included) its security scan is about to undo
+            skill_dir = _resolve_managed_skill(name, path)
+            if skill_dir is None:
+                raise HTTPException(status_code=404, detail=f"Skill '{name}' not found.")
+            skill_md = skill_dir / "SKILL.md"
+            if not skill_md.exists():
+                raise HTTPException(status_code=404, detail=f"Skill '{name}' has no SKILL.md.")
+            try:
+                content = skill_md.read_text(encoding="utf-8-sig")
+            except OSError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
         return {"name": name, "content": content, "path": str(skill_md)}
 
-    return await scoped_to_thread(profile, _read)
+    return await config_scoped_to_thread(profile, _read)
 
 
 @router.post("/api/skills")
@@ -633,8 +635,11 @@ async def create_skill(body: SkillCreate, profile: Optional[str] = None):
     Profile from the body or ``?profile=``, like the rest of ``/api/skills``."""
     from tools.skill_manager_tool import _create_skill
 
-    result = await scoped_to_thread(
-        body.profile or profile, lambda: _create_skill(body.name, body.content, body.category or None))
+    def _create():
+        with SAVE_GATE.save():  # the write, its security scan and the undo of a blocked one
+            return _create_skill(body.name, body.content, body.category or None)
+
+    result = await scoped_to_thread(body.profile or profile, _create)
     if not result.get("success"):
         raise HTTPException(status_code=400, detail=result.get("error", "Failed to create skill."))
     _clear_skills_prompt_cache()
@@ -651,9 +656,11 @@ async def update_skill_content(body: SkillContentUpdate, profile: Optional[str] 
             target = _resolve_managed_skill(body.name, body.path)
             if target is None:
                 raise HTTPException(status_code=404, detail=f"Skill '{body.name}' not found.")
+        else:
+            _reject_ambiguous_skill(body.name)
+            target = None
+        with SAVE_GATE.save():  # the write, its security scan and the undo of a blocked one
             return _edit_skill(body.name, body.content, skill_dir=target)
-        _reject_ambiguous_skill(body.name)
-        return _edit_skill(body.name, body.content)
 
     result = await scoped_to_thread(body.profile or profile, _write)
     if not result.get("success"):

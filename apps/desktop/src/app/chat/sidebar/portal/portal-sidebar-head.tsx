@@ -13,7 +13,8 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sidebar-style'
-import { $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
+import { $remoteLaunchActive } from '@/store/remote-launch'
+import { $gatewayState, $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
 import { $unreadFinishedMarkers, ackAllSessionsRead } from '@/store/session-unread'
 
 import { PortalFilterMenu, usePortalFilterCustomized } from './portal-filter-menu'
@@ -82,6 +83,9 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
     Object.values(markers).some(ids => ids.length > 0)
   )
   const hasUnread = hasUnreadFinished || hasPersistedMarkers
+  const gatewayState = useStore($gatewayState)
+  const remoteLaunchActive = useStore($remoteLaunchActive)
+  const showConnecting = gatewayState !== 'open' && remoteLaunchActive
 
   return (
     <div className="portal-sidebar-head" data-window-drag="">
@@ -89,6 +93,16 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
         <span className="portal-sidebar-wordmark">{t.simplifiedAgents.chats}</span>
       </div>
       <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]" data-slot="portal-sidebar-head-actions">
+        {showConnecting ? (
+          <span
+            className="mr-1 inline-flex items-center gap-1.5 text-[length:var(--portal-type-meta-size)] text-muted-foreground"
+            data-slot="sidebar-snapshot-connecting"
+            role="status"
+          >
+            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-ds-warning/80" />
+            <span>{t.shell.gatewayMenu.connecting}</span>
+          </span>
+        ) : null}
         {hasUnread ? (
           <Tip label={t.sidebar.markAllRead}>
             <Button

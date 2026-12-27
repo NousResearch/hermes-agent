@@ -15,7 +15,14 @@ export function useComposerEditorFlush(
 
     syncDraftFromEditor(typing, editor)
 
-    window.setTimeout(refreshTrigger, 0)
+    // Coalesced input/paste flushes (`typing === true`) already run inside rAF
+    // after the browser updated the DOM and caret; avoid adding an extra
+    // macrotask before opening `/` or `@` completions.
+    if (typing) {
+      refreshTrigger()
+    } else {
+      window.setTimeout(refreshTrigger, 0)
+    }
   }
 
   // Coalesce the high-frequency input/paste flushes to one per frame. Immediate

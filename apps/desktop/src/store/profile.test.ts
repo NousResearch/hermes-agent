@@ -454,6 +454,40 @@ describe('stale profile-list fetches across a backend switch (#85731)', () => {
 
     expect($profiles.get().map(profile => profile.name)).toEqual(['default', 'coder'])
   })
+
+  it('reuses a fresh cached profile list when maxAgeMs is set, and bypasses it on direct refresh, expiry, or invalidation', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+    vi.mocked(getProfiles).mockClear()
+    vi.mocked(getProfiles).mockResolvedValue({ profiles: [profile('default', true)] })
+    invalidateProfileListFetches()
+
+    try {
+      await refreshProfiles({ maxAgeMs: 60_000 })
+      expect(getProfiles).toHaveBeenCalledTimes(1)
+
+      // Within maxAgeMs: returns cached list with zero extra GET /api/profiles calls.
+      vi.advanceTimersByTime(30_000)
+      await refreshProfiles({ maxAgeMs: 60_000 })
+      expect(getProfiles).toHaveBeenCalledTimes(1)
+
+      // Explicit authoritative refresh (no maxAgeMs) always fetches fresh data.
+      await refreshProfiles()
+      expect(getProfiles).toHaveBeenCalledTimes(2)
+
+      // After maxAgeMs elapses: fetches again.
+      vi.advanceTimersByTime(60_000)
+      await refreshProfiles({ maxAgeMs: 60_000 })
+      expect(getProfiles).toHaveBeenCalledTimes(3)
+
+      // Invalidation (e.g. connection swap) clears freshness immediately.
+      invalidateProfileListFetches()
+      await refreshProfiles({ maxAgeMs: 60_000 })
+      expect(getProfiles).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe("profile switch leaves the previous profile's project (#54990)", () => {

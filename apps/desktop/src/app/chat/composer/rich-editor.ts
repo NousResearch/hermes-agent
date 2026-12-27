@@ -676,19 +676,38 @@ export function composerPlainText(node: Node): string {
   return block && text && el.dataset.slot !== RICH_INPUT_SLOT ? `${text}\n` : text
 }
 
+/** Where each composer's caret was when it lost focus, for the switch back to it. */
+export const rememberedCarets = new WeakMap<HTMLElement, Range>()
+
 export function placeCaretEnd(element: HTMLElement) {
   // A repaint can land on an editor React has already unmounted (the chat
   // bar toggles with the thread's loading gate). Selecting into a detached
   // node throws `addRange(): The given range isn't in document` from inside
   // the commit phase, and React re-renders in a loop on it (#117285).
-  // Chromium also moves focus to an editor whose caret is set, so a repaint
-  // behind an open overlay must leave the caret alone.
-  if (!element.isConnected || overlayHoldsFocusFrom(element)) {
+  if (!element.isConnected) {
+    return
+  }
+
+  const selection = window.getSelection()
+
+  // Behind an open overlay, `addRange` would pull focus out of it. Moving the
+  // range already selected does not. With no caret in the editor there is
+  // nothing to move: focusEditorWithCaret places it when focus comes back.
+  if (overlayHoldsFocusFrom(element)) {
+    const current = selection?.rangeCount ? selection.getRangeAt(0) : null
+
+    if (current && element.contains(current.commonAncestorContainer)) {
+      current.selectNodeContents(element)
+      current.collapse(false)
+    }
+
+    // Remembered from the text this repaint replaced.
+    rememberedCarets.delete(element)
+
     return
   }
 
   const range = document.createRange()
-  const selection = window.getSelection()
 
   range.selectNodeContents(element)
   range.collapse(false)

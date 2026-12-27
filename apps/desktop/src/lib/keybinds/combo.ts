@@ -268,25 +268,50 @@ export function isFocusWithin(selector: string): boolean {
 export const OVERLAY_SURFACE =
   '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper],[data-overlay-surface]:not([data-in-tile])'
 
-/** True while an open overlay that does not contain `el` has focus: only the user may move it to `el`.
- *  An overlay's focus trap takes stolen focus back by selecting its box's text, so the next letter
- *  would replace what is typed there. One animating closed has already let go. */
-export function overlayHoldsFocusFrom(el: Element): boolean {
-  let held = false
+/** The outermost overlay around `el`: what it does decides for every layer inside it. */
+function outermostOverlay(el: Element | null | undefined): HTMLElement | null {
+  let found: HTMLElement | null = null
 
   for (
-    let overlay = document.activeElement?.closest<HTMLElement>(OVERLAY_SURFACE);
+    let overlay = el?.closest<HTMLElement>(OVERLAY_SURFACE);
     overlay;
     overlay = overlay.parentElement?.closest<HTMLElement>(OVERLAY_SURFACE)
   ) {
-    if (overlay.contains(el)) {
-      return false
-    }
-
-    held ||= overlay.dataset.state !== 'closed'
+    found = overlay
   }
 
-  return held
+  return found
+}
+
+/** An overlay animating closed is still in the DOM but has let go of the keyboard. Radix's popper
+ *  wrapper carries no state of its own: the menu, select or popover inside it does. */
+function isClosing(overlay: HTMLElement): boolean {
+  const layer = overlay.matches('[data-radix-popper-content-wrapper]') ? overlay.firstElementChild : overlay
+
+  return layer?.getAttribute('data-state') === 'closed'
+}
+
+/** True while any overlay that takes keys is open: not one fading out, and not a tooltip (the button
+ *  a closed menu hands focus to shows its own). */
+export function overlayIsOpen(): boolean {
+  return [...window.document.querySelectorAll(OVERLAY_SURFACE)].some(el => {
+    const overlay = outermostOverlay(el)
+
+    return (
+      overlay !== null &&
+      !isClosing(overlay) &&
+      overlay.firstElementChild?.getAttribute('data-slot') !== 'tooltip-content'
+    )
+  })
+}
+
+/** True while an open overlay that does not contain `el` has focus: only the user may move it to `el`.
+ *  An overlay's focus trap takes stolen focus back by selecting its box's text, so the next letter
+ *  would replace what is typed there. */
+export function overlayHoldsFocusFrom(el: Element): boolean {
+  const overlay = outermostOverlay(window.document.activeElement)
+
+  return overlay !== null && !overlay.contains(el) && !isClosing(overlay)
 }
 
 // True when focus is in a text-entry surface, so bare-key shortcuts don't fire

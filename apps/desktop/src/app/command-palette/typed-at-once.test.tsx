@@ -10,10 +10,17 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { focusComposerInput, onComposerFocusRequest } from '@/app/chat/composer/focus'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
 import { useKeybinds } from '@/app/hooks/use-keybinds'
+import { FindBar } from '@/components/find-bar'
+import { registry } from '@/contrib/registry'
 import type * as HermesApi from '@/hermes'
 import { IS_MAC } from '@/lib/keybinds/combo'
+import { type PluginAppActionId, runPluginAppAction } from '@/lib/keybinds/plugin-actions'
 import { $commandPaletteOpen, closeCommandPalette } from '@/store/command-palette'
+import { closeFindBar } from '@/store/find-in-page'
+import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { stubMenuDomApis } from '@/test/jsdom'
+
+import { PALETTE_AREA } from './contrib'
 
 import { CommandPalette } from './index'
 
@@ -59,7 +66,12 @@ const box = () => doc.querySelector<HTMLInputElement>('[cmdk-input]')
 function App() {
   useKeybinds(deps)
 
-  return <CommandPalette />
+  return (
+    <>
+      <CommandPalette />
+      <FindBar />
+    </>
+  )
 }
 
 let composer: HTMLElement
@@ -189,5 +201,41 @@ it('loses no letter in any order of keys, focus requests and frames', async () =
     await vi.waitFor(() => expect(doc.querySelector('[role="dialog"][data-state="open"]')).toBeNull())
     // As the closing palette does: focus is the chat's again.
     composer.focus()
+  }
+})
+
+it.each<[PluginAppActionId, string]>([
+  ['view.findInPage', 'Find in page'],
+  ['session.focusSearch', 'Search chats']
+])("a plugin's palette row for %s ends with focus in that search", async (action, label) => {
+  const chats = doc.createElement('input')
+  const focusChats = () => chats.focus()
+  chats.setAttribute('aria-label', 'Search chats')
+  doc.body.append(chats)
+  window.addEventListener(SESSION_SEARCH_FOCUS_EVENT, focusChats)
+
+  const dispose = registry.register({
+    area: PALETTE_AREA,
+    data: { id: 'test.search', label: 'Zebra', run: () => void runPluginAppAction('test', action) },
+    id: 'test.search'
+  })
+
+  try {
+    pressShortcut()
+    ;[...'zebra'].forEach(letter => press(letter))
+    await vi.waitFor(() => expect(doc.querySelector('[cmdk-item]')?.textContent).toContain('Zebra'))
+    press('Enter', { code: 'Enter' })
+    press('g')
+    await vi.waitFor(() => expect(box()).toBeNull(), { timeout: 3000 })
+    await frame()
+
+    expect(doc.activeElement?.getAttribute('aria-label')).toBe(label)
+    expect((doc.activeElement as HTMLInputElement).value).toBe('g')
+    expect(composer.textContent).toBe('')
+  } finally {
+    dispose()
+    closeFindBar()
+    window.removeEventListener(SESSION_SEARCH_FOCUS_EVENT, focusChats)
+    chats.remove()
   }
 })

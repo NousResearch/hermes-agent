@@ -121,35 +121,60 @@ interface RunningAppImage {
   running: string
 }
 
+/** A copy of an AppImage works or fails as that file did; a hard link or a rename is still the same file. */
+export function copyAppImageStatus(userDataDir: string, from: string, to: string): void {
+  const { wayBack, connected } = readRecord(userDataDir)
+  const [fromId, toId] = [fileId(from), fileId(to)]
+
+  if (fromId && toId && fromId in connected) {
+    writeRecord(userDataDir, wayBack, { ...connected, [toId]: connected[fromId] })
+  }
+}
+
+/** Whether `build` has to leave the version it replaces to go back to. */
+function mustKeep({ wayBack, id, connected }: AppImageRecord, oldId: string, build: string | null): boolean {
+  if (!wayBack || id === oldId) {
+    return true
+  }
+
+  // One that never connected can go, as there is another.
+  if (connected[oldId] === false) {
+    return false
+  }
+
+  // So can one that may work, when this update set aside another that did connect: the in-app updater replaces
+  // its own file first, then the installed one.
+  return !(connected[id ?? ''] === true && wayBack.replacedBy === build)
+}
+
 /** Let `swap` put the running version in place of `old`, telling it whether to keep `old`. */
 export function replaceAppImage(
   { userDataDir, build, running }: RunningAppImage,
   old: string,
   swap: (keep: boolean) => AppImageSwap
 ): AppImageSwap {
-  const { wayBack, id, connected } = readRecord(userDataDir)
-  const worked = wayBack && connected[id ?? ''] !== false ? wayBack : null
+  const record = readRecord(userDataDir)
+  const { wayBack, id, connected } = record
+  const [oldId, runningId] = [fileId(old) ?? '', fileId(running) ?? '']
+  // Going back to a kept version and installing it again: it works already, and the record follows the file.
+  const again = wayBack !== null && id === runningId && connected[runningId]
+  const result = swap(!again && mustKeep(record, oldId, build))
 
-  if (worked && id === fileId(running)) {
-    // Going back to a kept version and installing it again: it works already, and the record follows the file.
-    const result = swap(false)
-    writeRecord(userDataDir, { file: result.activeAppImage, replacedBy: null }, connected)
+  // The swap can have copied either file. The new one counts as not connected from here on, so that a version
+  // that crashes before it gets any further does too.
+  const next = { ...connected, [fileId(result.activeAppImage) ?? '']: connected[runningId] ?? false }
 
-    return result
+  if (result.previous && oldId in connected) {
+    next[fileId(result.previous) ?? ''] = connected[oldId]
   }
 
-  // The old version can go when there is a better one to go back to: this update set that aside already
-  // (the in-app updater replaces its own file first, then the installed one), or the old one never connected.
-  const result = swap(!worked || (worked.replacedBy !== build && connected[fileId(old) ?? ''] !== false))
-
-  const activeId = fileId(result.activeAppImage)
-  const nextWayBack = result.previous ? { file: result.previous } : wayBack?.replacedBy ? wayBack : null
-  writeRecord(
-    userDataDir,
-    nextWayBack ? { ...nextWayBack, replacedBy: build } : wayBack,
-    // Noted here already: a version that crashes before it gets any further has not connected either.
-    activeId ? { [activeId]: false, ...connected } : connected
-  )
+  if (again) {
+    writeRecord(userDataDir, { file: result.activeAppImage, replacedBy: null }, next)
+  } else if (result.previous) {
+    writeRecord(userDataDir, { file: result.previous, replacedBy: build }, next)
+  } else {
+    writeRecord(userDataDir, wayBack?.replacedBy ? { ...wayBack, replacedBy: build } : wayBack, next)
+  }
 
   return result
 }

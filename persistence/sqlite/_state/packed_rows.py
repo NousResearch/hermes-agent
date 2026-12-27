@@ -46,26 +46,29 @@ def fetch_rows(conn, sql: str, params: Any = ()) -> list[Any]:
     """``conn.execute(sql, params).fetchall()``: the same rows, or the same error."""
     started = time.thread_time()
     cursor = conn.execute(sql, params)  # steps to the first row: its scan is work, and what it waited does not count
-    rows: list[Any] = []
-    waits, waited = 0, 0.0
-    wall, cpu, disk = time.perf_counter(), time.thread_time(), _disk_reads()
-    for row in cursor:
-        rows.append(row)
-        if _worth_asking_again(waits, waited, cpu - started) and type(row) is sqlite3.Row and isinstance(cursor, sqlite3.Cursor):
-            chunked = _fetch_chunked(conn, cursor, sql, params)
-            if chunked is None:
-                rows.extend(cursor)
-                return rows
+    try:
+        rows: list[Any] = []
+        waits, waited = 0, 0.0
+        wall, cpu, disk = time.perf_counter(), time.thread_time(), _disk_reads()
+        for row in cursor:
+            rows.append(row)
+            if _worth_asking_again(waits, waited, cpu - started) and type(row) is sqlite3.Row and isinstance(cursor, sqlite3.Cursor):
+                chunked = _fetch_chunked(conn, cursor, sql, params)
+                if chunked is None:
+                    rows.extend(cursor)
+                    return rows
+                return chunked
+            now = time.perf_counter()
+            if now - wall <= _WAIT_S:
+                continue
+            used, read = time.thread_time(), _disk_reads()
+            if read == disk and (wait := now - wall - (used - cpu)) > _WAIT_S:
+                waits, waited = waits + 1, waited + wait
+            wall, cpu, disk = now, used, read
+        return rows
+    finally:  # an interrupt keeps this frame, and an open cursor would hold the connection to an old snapshot
+        if isinstance(cursor, sqlite3.Cursor):
             cursor.close()
-            return chunked
-        now = time.perf_counter()
-        if now - wall <= _WAIT_S:
-            continue
-        used, read = time.thread_time(), _disk_reads()
-        if read == disk and (wait := now - wall - (used - cpu)) > _WAIT_S:
-            waits, waited = waits + 1, waited + wait
-        wall, cpu, disk = now, used, read
-    return rows
 
 
 @lru_cache(maxsize=32)

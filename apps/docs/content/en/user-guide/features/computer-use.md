@@ -114,6 +114,13 @@ This spends one of the four reads. Missing or duplicate labels, incomplete scans
 and changed windows stop the program. Inspect the receipt instead of repeating
 earlier clicks. A label does not prove a control is enabled.
 
+For freehand drawing on local Linux X11, `drag([[20, 40], [50, 10], [80, 40]])`
+keeps the button down across the points. This requires foreground permission.
+If the managed driver lacks held gestures, Hermes downloads a separate
+[gesture helper](../../reference/package-management.md#lazy-install-policy)
+on first use. Ordinary clicks, screenshots and two-point drags don't need it.
+Some apps ignore synthetic pointer events, so check the canvas after drawing.
+
 Keep a window reference with `var editor = bindApp()`. In a later cell,
 `editor.press("Save")` by itself looks up a unique exact label in that same
 window. Use `parent_index` and `depth` when supplied to understand groups.

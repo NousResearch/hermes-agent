@@ -56,7 +56,7 @@ def test_claim_freezes_task_policy_and_rejects_forgery(tmp_path, monkeypatch):
         build_policy({'source': 'kanban', 'cwd': str(workspace)}, config)
 
 
-@pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash'])
+@pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash', 'handoff'])
 def test_real_dispatcher_lifecycle(tmp_path, mode):
     import os
     import subprocess
@@ -70,6 +70,24 @@ def test_real_dispatcher_lifecycle(tmp_path, mode):
     assert result.returncode == 0, result.stdout + result.stderr
     receipt = json.loads((tmp_path / 'state' / 'receipt.json').read_text())
     print(json.dumps(receipt))
+    if mode == 'handoff':
+        assert 'Exception occurred during processing of request' not in result.stderr, result.stderr
+        first, retry, filed = receipt['attempts']
+        assert len({row['run_id'] for row in receipt['attempts']}) == 3
+        for attempt in (first, retry):
+            assert (attempt['exit_code'], attempt['before_sweep'], attempt['status'], attempt['outcome']) == (0, 'running', 'ready', 'crashed')
+            assert attempt['violation'] and attempt['error_visible']
+            assert not attempt['explicit_completion'] and attempt['task_result'] is None
+            assert attempt['dependent'] == 'todo'
+        assert (filed['exit_code'], filed['status'], filed['outcome'], filed['dependent']) == (0, 'done', 'completed', 'ready')
+        assert filed['explicit_completion'] and filed['formal_summary'] and not filed['result_has_unfiled_reply']
+        assert not first['section_markers']
+        assert retry['crashed_sections'] == [1] and filed['crashed_sections'] == [1, 2]
+        assert all(length > 500 for length in receipt['reply_lengths'])
+        assert retry['section_replies'] == {'1': [1]} and filed['section_replies'] == {'1': [1], '2': [2]}, receipt
+        assert retry['section_markers'] == {'1': [1]} and filed['section_markers'] == {'1': [1], '2': [2]}
+        assert all(attempt['own_reply'] and not attempt['other_replies'] for attempt in (first, retry))
+        return
     if mode != 'complete':
         assert receipt['task_status'] == 'ready'
         return

@@ -1022,14 +1022,7 @@ def _classify_dead_worker(
     board: Optional[str] = None, last_output: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
 ) -> _DeadWorker:
-    """Book the exit with a short diagnostic, preferring the exact run's reply.
-
-    An empty managed reply is still authoritative; don't fill it from the shared log.
-    A clean exit or a crash carries the worker's own last output (``worker_output``
-    in the event payload, appended to the error text) so the board and the retry
-    worker see WHY instead of a bare label; a rate-limited requeue attaches only
-    ``quota_resets_at`` so the respawn guard can hold until the window reopens.
-    """
+    """Keep the quota reset or a diagnostic. Even an empty managed reply outranks the shared log."""
     dead = _classify_dead_worker_exit(pid, claimer, exit_code, task_id=task_id, board=board)
     if task_id and not dead.rate_limited:
         worker_output = last_output.strip()[-400:] if last_output is not None else _worker_final_output(task_id, board=board)

@@ -1084,18 +1084,29 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }
 
           compressInFlightRef.current.add(sessionId)
-          notify({
-            durationMs: 0,
-            id: noticeId,
-            kind: 'info',
-            message: focusTopic ? `compressing context for: ${focusTopic}` : 'compressing context...',
-            placement: 'bottom-right',
-            // The compress reply then reports the cancellation in this same notice.
-            action: {
-              label: translateNow('common.cancel'),
-              onClick: () => void requestGateway('session.interrupt', { session_id: sessionId }).catch(() => {})
-            }
-          })
+
+          const showProgress = () =>
+            notify({
+              durationMs: 0,
+              id: noticeId,
+              kind: 'info',
+              message: focusTopic ? `compressing context for: ${focusTopic}` : 'compressing context...',
+              placement: 'bottom-right',
+              // The compress reply then reports the cancellation in this same notice.
+              action: {
+                label: translateNow('common.cancel'),
+                onClick: () =>
+                  void requestGateway('session.interrupt', { session_id: sessionId }).catch(err => {
+                    notifyError(err, copy.stopFailed)
+
+                    if (compressInFlightRef.current.has(sessionId)) {
+                      showProgress()
+                    }
+                  })
+              }
+            })
+
+          showProgress()
 
           try {
             // Same stale-runtime recovery as prompt.submit: after sleep/wake a
@@ -1122,6 +1133,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
                   // guard releases the right key in `finally`.
                   compressInFlightRef.current.delete(sessionId)
                   compressInFlightRef.current.add(recoveredId)
+                  sessionId = recoveredId // what Cancel stops
 
                   if (activeSessionIdRef.current === initialSessionId) {
                     activeSessionIdRef.current = recoveredId

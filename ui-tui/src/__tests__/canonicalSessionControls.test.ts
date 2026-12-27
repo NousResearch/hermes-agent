@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 
 import { createSlashHandler } from '../app/createSlashHandler.js'
-import { cancelManualCompress } from '../app/manualCompress.js'
+import { cancelManualCompress, releaseManualCompress, trackManualCompress } from '../app/manualCompress.js'
 import { getOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 
@@ -409,4 +409,21 @@ it('a running /compress is cancelled once by the stop keys, which then get their
   await flush()
   await flush()
   expect(ctx.transcript.sys).toHaveBeenCalledWith('Compression cancelled: 2 messages preserved')
+})
+
+it('a /compress cancelled before it was sent never starts, and another chat does not take over its cancel', async () => {
+  const { ctx, request, slash } = harness()
+  let read = (_: unknown) => {}
+  request.mockImplementation(async (method: string) =>
+    method === 'session.resume' ? (new Promise(resolve => (read = resolve)) as any) : ({} as any)
+  )
+
+  slash('/compress')
+  await flush()
+  releaseManualCompress('other', trackManualCompress({ request: vi.fn() as any }, 'other'))
+  expect(cancelManualCompress('owner', ctx.transcript.sys)).toBe(true)
+  read({ session_id: 'owner', revision: 8, execution_generation: 4, info, messages: [] })
+  await flush()
+  await flush()
+  expect(request.mock.calls.map(call => call[0])).not.toContain('session.mutate')
 })

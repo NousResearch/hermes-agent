@@ -937,7 +937,7 @@ class GatewaySessionCommandsMixin:
         if getattr(live, "session_id", None) == started_id:
             hand_over(live, tmp_agent)
         compressing = vars(self).setdefault("_manual_compress_agents", {})  # what /stop and a viewer's Stop cancel
-        compressing[session_key] = tmp_agent
+        compressing.setdefault(session_key, tmp_agent)  # a second /compress must not hide the running one from Stop
         try:
             # Not a bare run_in_executor: the profile secret scope is a contextvar the default
             # executor hop would drop, failing aux-client credential resolution closed.
@@ -966,7 +966,8 @@ class GatewaySessionCommandsMixin:
                                                    tmp_agent, result.after_messages, session_agent)
             after_count = len([m for m in result.after_messages if m.get("role") in {"user", "assistant", "tool"}])
         finally:
-            compressing.pop(session_key, None)
+            if compressing.get(session_key) is tmp_agent:
+                del compressing[session_key]
             finalize_context_engine_compression_notification(tmp_agent, committed=False)
             cached = self._cached_agent_for(session_key, lockless_fallback=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if cached is None or getattr(cached, "session_id", None) in {started_id, tmp_agent.session_id}:

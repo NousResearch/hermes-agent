@@ -1,0 +1,19 @@
+name: agent-parking
+repo: https://github.com/hi4c0ck/agent-parking
+sha: 3a1037a35a32c3aaa21e4a26258897f4c94e80ca
+description: Visual Hermes Desktop control panel for profile park/wake state, activity, and an optional 8-bit Drive mode.
+maintainer: hi4c0ck
+title: Agent Parking
+tier: community
+category: desktop
+version: "0.2.0"
+image: https://raw.githubusercontent.com/hi4c0ck/agent-parking/3a1037a35a32c3aaa21e4a26258897f4c94e80ca/docs/media/catalogue-banner.jpg
+screenshots:
+  - https://raw.githubusercontent.com/hi4c0ck/agent-parking/3a1037a35a32c3aaa21e4a26258897f4c94e80ca/docs/media/parking-lot-overview.jpg
+  - https://raw.githubusercontent.com/hi4c0ck/agent-parking/3a1037a35a32c3aaa21e4a26258897f4c94e80ca/docs/media/profile-bays-detail.jpg
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -206,14 +206,15 @@ def trim_memory(
 
 
 # A gateway that has been turn-free this long has nobody waiting on it, so the full collection the busy-path
-# trims skip can run here without freezing anyone. Python 3.14's incremental collector advances only on new
-# allocations, so a quiet process otherwise keeps closed agents' reference cycles (and their pages) forever.
+# trims skip can run here without freezing anyone. The automatic collector advances only on new allocations,
+# so a quiet process otherwise keeps closed agents' reference cycles (and their pages) forever.
 IDLE_COLLECT_AFTER_SECONDS = 300.0
 _idle_collect_lock = threading.Lock()
 _idle_collected_for: float | None = None  # quiet-period stamp the last idle collection covered
 _agent_closed_since_idle_collect = False
 _late_freeze_lock = threading.Lock()
 _agent_building_began = False
+_client_code_frozen = False
 
 
 def freeze_boot_heap(*, reason: str) -> int:
@@ -232,6 +233,8 @@ def freeze_boot_heap(*, reason: str) -> int:
     frozen = gc.get_freeze_count()
     logger.info("boot heap frozen: reason=%s objects=%d duration_ms=%.1f", reason, frozen,
                 (time.perf_counter() - started) * 1000)
+    from hermes_cli.gc_pace import defer_full_collections_while_streaming
+    defer_full_collections_while_streaming()  # what is loaded from here on is walked: not in the middle of a reply
     return frozen
 
 
@@ -242,6 +245,19 @@ def freeze_late_boot_heap(*, reason: str) -> int:
     a closed agent's cycles must stay collectable."""
     with _late_freeze_lock:
         return 0 if _agent_building_began else freeze_boot_heap(reason=reason)
+
+
+def freeze_client_code() -> None:
+    """The first window brought in the session socket and its message contracts, ~80,000 objects that live as long
+    as the process: freeze them too, once, in a gateway that froze its boot heap. No collection first, so it takes
+    microseconds; skipped once an agent began building, for the reason above."""
+    global _client_code_frozen
+    if _client_code_frozen or not gc.get_freeze_count():
+        return
+    with _late_freeze_lock:
+        _client_code_frozen = True
+        if not _agent_building_began and _config_settings()[0]:
+            gc.freeze()
 
 
 def note_agent_building() -> None:

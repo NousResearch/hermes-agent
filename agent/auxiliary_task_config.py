@@ -42,6 +42,12 @@ def authoritative_auxiliary_task(task: str | None) -> str:
     return task if isinstance(task, AuthoritativeAuxiliaryTask) else AuthoritativeAuxiliaryTask(str(task or ""))
 
 
+def names_its_judge(task: str | None, provider: str | None, model: str | None) -> bool:
+    """The user picked a model to judge goals. The main model did the work being judged, so it never
+    stands in for that model: an unreachable judge is reported instead (#176718)."""
+    return task == "goal_judge" and bool(model) and (provider or "auto").lower() != "auto"
+
+
 def _get_auxiliary_task_config(task: str, _seen: frozenset = frozenset()) -> dict[str, Any]:
     """Config dict for auxiliary.<task>, or {} when unavailable. Plugin-registered tasks get their
     declared defaults layered under user config (user wins); built-in defaults live in DEFAULT_CONFIG.

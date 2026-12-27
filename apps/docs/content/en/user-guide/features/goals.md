@@ -281,6 +281,8 @@ auxiliary:
 
 The judge call is small (~200 output tokens) and runs once per turn, so a cheap fast model is usually the right call.
 
+When you name a judge model, the model doing the work never judges in its place. If the judge can't be reached, the goal carries on unconfirmed and pauses after 5 turns without a verdict. To keep judging through an outage, list other models under `auxiliary.goal_judge.fallback_chain`. Kanban goal cards differ: with no judge to ask, finishing the card [is allowed](./kanban.md).
+
 ## Example walkthrough
 
 ```

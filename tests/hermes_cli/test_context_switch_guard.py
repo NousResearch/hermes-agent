@@ -47,6 +47,25 @@ def _compressor(
 
 
 
+def test_short_history_warning_depends_on_tool_result_size(monkeypatch):
+    monkeypatch.setattr(
+        "hermes_cli.context_switch_guard.resolve_display_context_length",
+        lambda *a, **k: 32_000,
+    )
+    agent = SimpleNamespace(context_compressor=_compressor(monkeypatch))
+    call = {"id": "sample", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+    for words, expected in [(1, False), (24_000, True)]:
+        messages = [
+            {"role": "user", "content": "Read the report."},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "sample", "content": "word " * words},
+            {"role": "assistant", "content": "Done."},
+        ]
+        result = _result()
+        merge_preflight_compression_warning(result, agent=agent, messages=messages)
+        assert ("preflight compression" in (result.warning_message or "")) is expected
+
+
 def test_merge_appends_to_existing_warning(monkeypatch):
     monkeypatch.setattr(
         "hermes_cli.context_switch_guard._estimate_tokens",

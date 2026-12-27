@@ -49,8 +49,28 @@ def test_rows_that_wait_are_read_in_chunks(tmp_path, monkeypatch, name):
         _store(tmp_path / f"{size}" / "state.db", size)
     plain, _ = _statements(tmp_path / "50" / "state.db", READS[name])
     monkeypatch.setattr(packed_rows, "_WAIT_S", -1.0)
+    monkeypatch.setattr(packed_rows, "_worth_asking_again", lambda waits, *_: waits >= 1)
     waited, many = _statements(tmp_path / "50" / "state.db", READS[name])
     _, few = _statements(tmp_path / "3" / "state.db", READS[name])
     assert waited == plain
     assert any("json_group_array(json_array(position" in sql for sql in many)
     assert len(many) == len(few)  # nothing is asked once per chat or message
+
+
+@pytest.mark.parametrize("damage, damaged_id, preview", (
+    ("started_at = 'damaged'", "by_row", "first of by_row"),  # a fork by row does not need its start
+    ("id = x'ff'", b"\xff", None),
+))
+def test_a_damaged_fork_leaves_the_chat_list_whole(tmp_path, damage, damaged_id, preview):
+    path = tmp_path / "state.db"
+    with StoreHolder(path) as holder:
+        create_session(holder, "parent", "cli")
+        for name, boundary in (("by_row", {"_fork_after_row_id": 0}), ("by_time", {})):
+            create_session(holder, name, "cli", parent_session_id="parent",
+                           model_config={"_branched_from": "parent", **boundary})
+            append_messages_batch(holder, name, [{"role": "user", "content": f"first of {name}"}])
+    with closing(sqlite3.connect(path)) as raw, raw:
+        raw.execute(f"UPDATE sessions SET {damage} WHERE id = 'by_row'")
+    with StoreHolder(path, read_only=True) as holder:
+        listed = {row["id"]: row.get("first_branch_message") for row in list_sessions_rich(holder, limit=10)}
+    assert listed == {"parent": None, damaged_id: preview, "by_time": "first of by_time"}

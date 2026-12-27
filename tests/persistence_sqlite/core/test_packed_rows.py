@@ -15,8 +15,9 @@ VALUES = [None, 0, -2**63, 2**63 - 1, 2**53 + 1, 0.0, -0.0, 1.0, 5e-324, 1.79769
 
 @pytest.fixture
 def busy(monkeypatch):
-    """Every read finds its rows waiting."""
+    """Every row waits, and the first is enough to ask again."""
     monkeypatch.setattr(packed_rows, "_WAIT_S", -1.0)
+    monkeypatch.setattr(packed_rows, "_worth_asking_again", lambda waits, *_: waits >= 1)
 
 
 def _store(rows):
@@ -48,7 +49,7 @@ def test_chunks_answer_exactly_what_fetchall_answers(busy, sql):
         expected = _shape(conn.execute(sql, params).fetchall())
         conn.set_trace_callback(statements.append)
         assert _shape(fetch_rows(conn, sql, params)) == expected
-        assert len(statements) == (2 if expected else 1)  # chunks answered; the plain read was not needed again
+        assert len(statements) == (2 if len(expected) > 1 else 1)
 
 
 @pytest.mark.parametrize("bad", ("CAST(x'ff' AS TEXT)", "CAST(x'eda080' AS TEXT)"))
@@ -78,3 +79,59 @@ def test_a_chunk_ends_at_its_size_and_a_read_that_does_not_wait_stays_plain(busy
         monkeypatch.setattr(packed_rows, "_WAIT_S", 60.0)
         assert len(fetch_rows(conn, "SELECT * FROM t ORDER BY n")) == 440
         assert chunks == []
+
+
+def test_the_switch_can_come_at_any_row(monkeypatch):
+    monkeypatch.setattr(packed_rows, "_WAIT_S", -1.0)
+    for size in (0, 1, 2, 49, 50, 51, 101):
+        with _store([(VALUES[n % 10], n / 7) for n in range(size)]) as conn:
+            expected = _shape(conn.execute("SELECT * FROM t ORDER BY n DESC").fetchall())
+            for chunks_fail in (False, True):
+                if chunks_fail:
+                    monkeypatch.setattr(packed_rows, "_wrapper", lambda *_a: ("SELECT no_such_function(*) FROM (", ")"))
+                for position in range(size + 2):
+                    monkeypatch.setattr(packed_rows, "_worth_asking_again", lambda waits, *_, at=position: waits >= at)
+                    assert _shape(fetch_rows(conn, "SELECT * FROM t ORDER BY n DESC")) == expected, (size, position)
+            monkeypatch.undo()
+            monkeypatch.setattr(packed_rows, "_WAIT_S", -1.0)
+
+
+@pytest.fixture
+def read(monkeypatch):
+    """``read(rows, scan, work, wait, disk)``: how often a read is asked whose first row takes *scan* seconds, and
+    each step *work* seconds of processor and *wait* of waiting, for a disk if *disk*."""
+    clock = {"wall": 0.0, "cpu": 0.0, "disk": 0}
+
+    class Time:
+        perf_counter = staticmethod(lambda: clock["wall"])
+        thread_time = staticmethod(lambda: clock["cpu"])
+
+    monkeypatch.setattr(packed_rows, "time", Time)
+    monkeypatch.setattr(packed_rows, "_disk_reads", lambda: clock["disk"], raising=False)
+
+    def read(rows, scan=0.0, work=0.0, wait=0.007, disk=False, first_wait=0.0):
+        statements = []
+
+        def step(n):
+            clock["wall"] += work + wait + (scan + first_wait if n == 1 else 0)
+            clock["cpu"] += work + (scan if n == 1 else 0)
+            clock["disk"] += disk
+            return n
+
+        with _store([("a", 1.0)] * rows) as conn:
+            conn.create_function("step", 1, step)
+            conn.set_trace_callback(statements.append)
+            assert [row[0] for row in fetch_rows(conn, "SELECT step(n) FROM t ORDER BY n")] == list(range(1, rows + 1))
+        return len(statements)
+
+    return read
+
+
+def test_a_read_is_asked_again_only_when_that_can_pay(read):
+    assert read(200) == 2
+    assert read(200, scan=0.050) == 2  # its waits soon outweigh a scan
+    assert read(1) == read(4) == 1  # few rows: the wait on the last one gains nothing
+    assert read(50, work=0.040) == 1  # 50 hits of a slow scan: asking again repeats the scan
+    assert read(20, scan=2.0) == 1
+    assert read(200, disk=True) == 1  # a cold disk, and nobody else working
+    assert read(200, first_wait=0.5) == 2  # what the first step waited is not the query's work

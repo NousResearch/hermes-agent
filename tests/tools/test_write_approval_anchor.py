@@ -238,3 +238,135 @@ def test_apply_skill_pending_replays_a_record_carrying_anchor(hermes_home):
         {"action": "create", "name": "second", "content": DEMO_SKILL_MD, "anchor": record["anchor"]},
         origin=record["origin"]))
     assert second.get("success") is True, f"replay must ignore an anchor key in the payload: {second}"
+
+
+# --- capture correctness against dirty trees, non-default roots and batches ---
+
+def _git_skill_repo(hermes_home: Path, tmp_path: Path, repo_name: str = "repo",
+                    skill_name: str = "demo") -> Path:
+    repo = tmp_path / repo_name
+    _seed_local_skill(repo, name=skill_name)
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "core.autocrlf", "false")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", f"seed {skill_name}")
+    return repo
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git required")
+def test_skill_anchor_returns_none_for_dirty_git_worktree(hermes_home, tmp_path):
+    repo = _git_skill_repo(hermes_home, tmp_path)
+    (hermes_home / "config.yaml").write_text(
+        f"skills:\n  external_dirs:\n    - {repo / 'skills'}\n", encoding="utf-8")
+    su._external_dirs_cache_clear()
+    (repo / "skills" / "demo" / "references" / "note.md").write_text("# changed\n", encoding="utf-8")
+    anchor = smt._skill_anchor({"action": "patch", "name": "demo",
+                                "old_string": "- alpha", "new_string": "- beta"})
+    assert anchor is None, (
+        f"a tracked file modified after the commit must drop the anchor, not record HEAD: {anchor}")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git required")
+def test_skill_anchor_returns_none_for_untracked_file_in_git_worktree(hermes_home, tmp_path):
+    repo = _git_skill_repo(hermes_home, tmp_path)
+    (hermes_home / "config.yaml").write_text(
+        f"skills:\n  external_dirs:\n    - {repo / 'skills'}\n", encoding="utf-8")
+    su._external_dirs_cache_clear()
+    (repo / "skills" / "demo" / "references" / "new.md").write_text("# new\n", encoding="utf-8")
+    anchor = smt._skill_anchor({"action": "patch", "name": "demo",
+                                "old_string": "- alpha", "new_string": "- beta"})
+    assert anchor is None, (
+        f"an untracked file in a git skill must drop the anchor: {anchor}")
+
+
+def test_skill_anchor_absent_for_create_honors_category(hermes_home):
+    anchor = smt._skill_anchor({"action": "create", "name": "fresh",
+                                "category": "ops", "content": DEMO_SKILL_MD})
+    assert anchor == {"schema": 1, "repo_head": None,
+                      "targets": {"fresh": {"kind": "absent", "path": "ops/fresh"}}}, (
+        f"create in a category must anchor the category-qualified target path: {anchor}")
+
+
+def test_skill_anchor_absent_for_create_honors_create_dir(hermes_home):
+    shared = hermes_home / "shared-skills"
+    (hermes_home / "config.yaml").write_text(
+        f"skills:\n  create_dir: {shared}\n", encoding="utf-8")
+    anchor = smt._skill_anchor({"action": "create", "name": "fresh",
+                                "category": "ops", "content": DEMO_SKILL_MD})
+    assert anchor == {"schema": 1, "repo_head": None, "targets": {
+        "fresh": {"kind": "absent", "path": "ops/fresh", "root": "create_dir"}}}, (
+        f"create under skills.create_dir must name that root and a relative path: {anchor}")
+
+
+def test_skill_anchor_existing_create_dir_skill_uses_create_dir_root(hermes_home):
+    shared = hermes_home / "shared-skills"
+    skill_dir = shared / "demo"
+    (skill_dir / "references").mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(DEMO_SKILL_MD, encoding="utf-8")
+    (skill_dir / "references" / "note.md").write_text(DEMO_NOTE_MD, encoding="utf-8")
+    (hermes_home / "config.yaml").write_text(
+        f"skills:\n  create_dir: {shared}\n", encoding="utf-8")
+    anchor = smt._skill_anchor({"action": "edit", "name": "demo"})
+    assert anchor == {"schema": 1, "repo_head": None, "targets": {
+        "demo": {"kind": "sha256", "path": "demo", "value": DEMO_DIGEST,
+                 "root": "create_dir"}}}, (
+        f"an existing create_dir skill must anchor relative to create_dir: {anchor}")
+
+
+def test_skill_anchor_batch_honors_default_name(hermes_home):
+    _seed_local_skill(hermes_home)
+    anchor = smt._skill_anchor({"action": "batch", "name": "demo",
+                                "operations": [{"action": "patch",
+                                                "old_string": "- alpha", "new_string": "- beta"}]})
+    assert anchor == _sha256_anchor("demo", "demo", DEMO_DIGEST), (
+        f"a batch op without its own name must inherit the payload default name: {anchor}")
+
+
+def test_skill_anchor_batch_create_uses_operation_category(hermes_home):
+    anchor = smt._skill_anchor({"action": "batch", "name": "fresh",
+                                "operations": [{"action": "create", "category": "ops",
+                                                "content": DEMO_SKILL_MD}]})
+    assert anchor == {"schema": 1, "repo_head": None,
+                      "targets": {"fresh": {"kind": "absent", "path": "ops/fresh"}}}, (
+        f"a batch create op must anchor its category-qualified path: {anchor}")
+
+
+def test_gate_stages_batch_default_name_in_payload_and_anchor(hermes_home):
+    (hermes_home / "config.yaml").write_text("skills:\n  write_approval: true\n", encoding="utf-8")
+    _seed_local_skill(hermes_home)
+    out = json.loads(smt.skill_manage(action="batch", name="demo", operations=[
+        {"action": "patch", "old_string": "- alpha", "new_string": "- beta"}]))
+    assert out.get("staged") is True, f"batch must stage with write_approval on: {out}"
+    record = wa.get_pending("skills", out["pending_id"])
+    assert record["payload"].get("name") == "demo", (
+        f"staged batch payload must keep default_name for replay and anchoring: {record}")
+    assert record["anchor"] == _sha256_anchor("demo", "demo", DEMO_DIGEST), (
+        f"staged batch must anchor the default-name target: {record}")
+    replay = json.loads(smt.apply_skill_pending(record["payload"], origin=record["origin"]))
+    assert replay.get("success") is True, f"staged default-name batch must replay: {replay}"
+    assert "- beta" in (hermes_home / "skills" / "demo" / "SKILL.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git required")
+def test_skill_anchor_returns_none_when_batch_spans_git_repos(hermes_home, tmp_path):
+    repo1 = _git_skill_repo(hermes_home, tmp_path, "repo1", "alpha")
+    repo2 = _git_skill_repo(hermes_home, tmp_path, "repo2", "beta")
+    (hermes_home / "config.yaml").write_text(
+        f"skills:\n  external_dirs:\n    - {repo1 / 'skills'}\n    - {repo2 / 'skills'}\n",
+        encoding="utf-8")
+    su._external_dirs_cache_clear()
+    anchor = smt._skill_anchor({"action": "batch", "operations": [
+        {"action": "patch", "name": "alpha", "old_string": "- alpha", "new_string": "- beta"},
+        {"action": "patch", "name": "beta", "old_string": "- alpha", "new_string": "- beta"},
+    ]})
+    assert anchor is None, (
+        f"targets in two git repositories cannot share one repo_head; anchor must be omitted: {anchor}")
+
+
+def test_git_rev_returns_none_on_timeout(hermes_home, tmp_path, monkeypatch):
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="git", timeout=5)
+
+    monkeypatch.setattr(smt.subprocess, "run", timeout)
+    assert smt._git_rev(tmp_path, "rev-parse", "HEAD") is None, (
+        "a git timeout must return None instead of blocking staging")

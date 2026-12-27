@@ -61,7 +61,7 @@ async def abort_startup_if_shutdown_requested(runner: Any, *, check: bool = True
         return False
     stop_task = getattr(runner, "_stop_task", None)
     if stop_task is not None and stop_task is not asyncio.current_task():
-        await stop_task
+        await asyncio.shield(stop_task)
         return True
     shutdown_event = getattr(runner, "_shutdown_event", None)
     if isinstance(shutdown_event, asyncio.Event) and shutdown_event.is_set():

@@ -1,7 +1,8 @@
 import { atom } from 'nanostores'
 
-// Voice replies still consume the frame-published transcript. This is streaming
-// demand only: enabling voice must not disable normal idle-window throttling.
+// One lease per live voice conversation. Replies consume the frame-published transcript, and the
+// main process keeps the owning window unthrottled until the last lease goes, hidden or idle
+// (`electron/stream-throttle.ts`). Release it when the call ends, or that window never sleeps.
 export const $voiceStreamPaintOwners = atom(0)
 
 export function retainVoiceStreamPaint(): () => void {

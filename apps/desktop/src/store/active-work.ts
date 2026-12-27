@@ -24,7 +24,8 @@ const $activeWork = computed(
     return {
       count: workingIds.length,
       titles: workingIds.map(id => titleById.get(id) ?? '').filter(Boolean),
-      // Auto-speak waits for completed replies; only local conversations need live text.
+      // Only a live conversation in this window counts, not the auto-speak preference: main keeps
+      // the window unthrottled while this is set, hidden or idle.
       ...(voiceOwners > 0 ? { voiceActive: true } : {})
     }
   }

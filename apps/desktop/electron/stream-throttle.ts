@@ -12,7 +12,9 @@
 // visible, non-minimized chat windows get `setBackgroundThrottling(false)`.
 // Native visibility transitions reapply that policy; bounded activity holds
 // can still wake one hidden owner. All turns done → after a short trailing
-// delay, Chromium's default throttling returns.
+// delay, Chromium's default throttling returns. The exception is a window with a
+// live voice call: it stays unthrottled (hidden, minimized or between turns)
+// until the call ends, so the call keeps listening in the background.
 //
 // On native Wayland only, a fullscreen chat may be misclassified as occluded
 // after sitting idle (#94865). The caller can opt into keeping the fleet
@@ -50,14 +52,16 @@ export interface StreamThrottleOptions {
 }
 
 export interface StreamThrottle {
-  /** True while global paint demand is active; hidden windows may still throttle. */
+  /** True while fleet-wide paint demand is active. Not a per-window answer: a hidden
+   * window may still throttle, and a live call or native hold can keep one awake. */
   isUnthrottled(): boolean
   /** Track a chat window; applies the current state immediately and stops
    * tracking on close. */
   register(win: ThrottleWindowLike & { on?(event: string, fn: () => void): void }): void
   /** Keep one window's timers awake for bounded native work; release is idempotent. */
   holdWindow(win: ThrottleWindowLike): () => void
-  /** Speech output still consumes frame-published text; preserve its streaming cadence. */
+  /** A live voice call keeps its own window awake until it ends, even between turns:
+   * its listening and reply loops run on renderer timers. */
   setVoiceActive(win: ThrottleWindowLike, active: boolean): void
   /** Report whether any turn is in flight across all renderers. */
   update(busy: boolean): void
@@ -109,8 +113,8 @@ export function createStreamThrottle(
     }
 
     try {
-      const needsStreamPaint = unthrottled && ((win.isVisible() && !win.isMinimized()) || voiceWindows.has(win))
-      contents.setBackgroundThrottling(!(needsStreamPaint || windowHolds.has(win)))
+      const needsStreamPaint = unthrottled && win.isVisible() && !win.isMinimized()
+      contents.setBackgroundThrottling(!(needsStreamPaint || voiceWindows.has(win) || windowHolds.has(win)))
     } catch {
       // A window mid-teardown can throw; it's about to leave the set anyway.
     }

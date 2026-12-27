@@ -33,7 +33,18 @@ def _rewrite(schema: Any, fn: Callable[[dict], Any]) -> Any:
         return [_rewrite(item, fn) for item in schema]
     if not isinstance(schema, dict):
         return schema
-    return fn({k: _rewrite(v, fn) for k, v in schema.items()})
+    out = {}
+    for key, value in schema.items():
+        if key in _SCHEMA_CHILD_KEYS:
+            out[key] = _rewrite(value, fn)
+        elif key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
+            out[key] = {name: _rewrite(child, fn) for name, child in value.items()}
+        elif key == "dependencies" and isinstance(value, dict):
+            out[key] = {name: _rewrite(child, fn) if isinstance(child, dict) else _clone_plain(child)
+                        for name, child in value.items()}
+        else:
+            out[key] = _clone_plain(value)
+    return fn(out)
 
 
 def sanitize_property_key(key: str) -> str:
@@ -135,16 +146,51 @@ def sanitize_tool_schemas(tools: list[dict]) -> list[dict]:
     return [_sanitize_single_tool(tool) for tool in tools] if tools else tools
 
 
+_IMMUTABLE_SCHEMA_TYPES = (str, int, float, bool, type(None))
+
+
+def _clone_plain(value: Any) -> Any:
+    """Fast clone for JSON-schema plain dicts/lists/primitives; falls back to copy.deepcopy."""
+    t = type(value)
+    if t in _IMMUTABLE_SCHEMA_TYPES:
+        return value
+    if t is dict:
+        return {k: _clone_plain(v) for k, v in value.items()}
+    if t is list:
+        return [_clone_plain(v) for v in value]
+    return copy.deepcopy(value)
+
+
+def _collapse_nullable(node: dict, keep_nullable_hint: bool) -> dict:
+    """Both callers walk bottom-up, so the surviving branch is already normalized."""
+    for key in _UNION_KEYS:
+        variants = node.get(key)
+        if not isinstance(variants, list) or len(variants) < 2:
+            continue
+        non_null = [item for item in variants if not _is_null_branch(item)]
+        if len(non_null) == 1:
+            replacement = non_null[0] if isinstance(non_null[0], dict) else {}
+            if keep_nullable_hint:
+                replacement.setdefault("nullable", True)
+            _carry_union_meta(node, replacement, skip_default_on_ref=True)
+            return replacement
+    return node
+
+
 def _sanitize_single_tool(tool: dict) -> dict:
-    out = copy.deepcopy(tool)
-    fn = out.get("function") if isinstance(out, dict) else None
+    if not isinstance(tool, dict):
+        return _clone_plain(tool)
+    fn = tool.get("function")
     if not isinstance(fn, dict):
-        return out
+        return _clone_plain(tool)
+    out = {k: _clone_plain(v) for k, v in tool.items() if k != "function"}
+    new_fn = {k: _clone_plain(v) for k, v in fn.items() if k != "parameters"}
+    out["function"] = new_fn
     params = fn.get("parameters")
-    if not isinstance(params, dict):  # missing / non-dict → minimal valid shape
-        fn["parameters"] = _empty_object()
+    if not isinstance(params, dict):  # missing / non-dict -> minimal valid shape
+        new_fn["parameters"] = _empty_object()
         return out
-    name = fn.get("name", "<tool>")
+    name = new_fn.get("name", "<tool>")
     top = _sanitize_node(params, path=name)
     top = top if isinstance(top, dict) else {}  # guarantee an object with properties on top
     top["type"] = "object"
@@ -152,24 +198,11 @@ def _sanitize_single_tool(tool: dict) -> dict:
         top["properties"] = {}
     if not isinstance(top.get("required"), list):
         top["required"] = []
-    # The recursive pass only handles array-form ``type: [X, "null"]``; collapse anyOf unions
-    # here, keeping ``nullable: true`` so ``tools.arg_coercion._schema_allows_null`` still coerces.
-    top = strip_nullable_unions(top, keep_nullable_hint=True)
-    top = _strip_top_level_combinators(top, path=name)
-    fn["parameters"] = _strip_ref_siblings(top)
+    new_fn["parameters"] = _strip_top_level_combinators(top, path=name)
     return out
 
 
 _REF_FORBIDDEN_SIBLINGS = frozenset({"default"})  # strict validators reject these beside ``$ref``
-
-
-def _strip_ref_siblings(node: Any) -> Any:
-    """Recursively drop forbidden siblings of ``$ref`` (Fireworks rejects ``default`` there)."""
-    def strip(out: dict) -> dict:
-        for key in _REF_FORBIDDEN_SIBLINGS if "$ref" in out else ():
-            out.pop(key, None)
-        return out
-    return _rewrite(node, strip)
 
 
 _TOP_LEVEL_FORBIDDEN_KEYS = ("allOf", "anyOf", "oneOf", "enum", "not")
@@ -207,20 +240,7 @@ def strip_nullable_unions(schema: Any, *, keep_nullable_hint: bool = True) -> An
     non-null branch: Anthropic rejects the null branch and optionality already lives in the parent's
     ``required``. Only when a null branch was dropped AND exactly one non-null branch survives.
     ``keep_nullable_hint`` sets ``nullable: true`` for runtime ``"null"`` → ``None`` coercion."""
-    def collapse(stripped: dict) -> Any:
-        for key in _UNION_KEYS:
-            variants = stripped.get(key)
-            if not isinstance(variants, list):
-                continue
-            non_null = [item for item in variants if not _is_null_branch(item)]
-            if len(non_null) == 1 and len(non_null) != len(variants):
-                replacement = dict(non_null[0]) if isinstance(non_null[0], dict) else {}
-                if keep_nullable_hint:
-                    replacement.setdefault("nullable", True)
-                _carry_union_meta(stripped, replacement, skip_default_on_ref=True)
-                return _rewrite(replacement, collapse)  # the survivor may itself be a union
-        return stripped
-    return _rewrite(schema, collapse)
+    return _rewrite(schema, lambda node: _collapse_nullable(node, keep_nullable_hint))
 
 
 _CONST_PRIMITIVE_TYPES: dict[type, str] = {
@@ -345,7 +365,7 @@ def _sanitize_node(node: Any, path: str) -> Any:
                 for k, v in value.items()}
         elif key == "dependencies" and isinstance(value, dict):
             out[key] = {k: _sanitize_node(v, f"{path}.{key}.{k}") if isinstance(v, dict)
-                        else copy.deepcopy(v) for k, v in value.items()}
+                        else _clone_plain(v) for k, v in value.items()}
         elif key in {"items", "additionalProperties"}:
             # Bool ``additionalProperties`` is valid; bool ``items`` is non-standard but preserved.
             out[key] = value if isinstance(value, bool) else _sanitize_node(value, f"{path}.{key}")
@@ -353,14 +373,14 @@ def _sanitize_node(node: Any, path: str) -> Any:
             if key == "required" and isinstance(value, bool):
                 continue  # Legacy property flags are lifted by the parent below.
             if key == "required" and prop_renames and isinstance(value, list):
-                out[key] = [prop_renames.get(r, r) if isinstance(r, str) else r for r in value]
+                out[key] = [prop_renames.get(r, r) if isinstance(r, str) else _clone_plain(r) for r in value]
             else:
-                out[key] = copy.deepcopy(value) if isinstance(value, (list, dict)) else value
+                out[key] = _clone_plain(value) if isinstance(value, (list, dict)) else value
         elif key in _SCHEMA_CHILD_KEYS:
             out[key] = _sanitize_node(value, f"{path}.{key}")
         else:
             # Defaults, consts and extension metadata are literal data, not schemas.
-            out[key] = copy.deepcopy(value)
+            out[key] = _clone_plain(value)
     if isinstance(props_in, dict):
         lifted = [prop_renames.get(k, k) for k, v in props_in.items()
                   if isinstance(v, dict) and v.get("required") is True]
@@ -376,6 +396,11 @@ def _sanitize_node(node: Any, path: str) -> Any:
         required = out.get("required")
         out["required"] = ([r for r in required if isinstance(r, str) and r in out["properties"]]
                            if isinstance(required, list) else [])
+    # Finish each schema here. A second walk over every dict would rewrite literal arguments.
+    out = _collapse_nullable(out, keep_nullable_hint=True)
+    if "$ref" in out:
+        for key in _REF_FORBIDDEN_SIBLINGS:
+            out.pop(key, None)
     return out
 
 
@@ -385,12 +410,18 @@ _SCHEMA_MARKERS = frozenset({"type", "anyOf", "oneOf", "allOf"})  # a node with 
 
 
 def _dict_nodes(node: Any):
-    """Pre-order walk over every dict node (yielded before its values, so it may be mutated)."""
-    if isinstance(node, dict):
+    """Visit schema positions only, excluding property maps and literal data."""
+    if isinstance(node, list):
+        for child in node:
+            yield from _dict_nodes(child)
+    elif isinstance(node, dict):
         yield node
-    children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()
-    for child in children:
-        yield from _dict_nodes(child)
+        for key, value in node.items():
+            if key in _SCHEMA_CHILD_KEYS:
+                yield from _dict_nodes(value)
+            elif (key in _SCHEMA_MAP_KEYS or key == "dependencies") and isinstance(value, dict):
+                for child in value.values():
+                    yield from _dict_nodes(child)
 
 
 def _reactive_strip(

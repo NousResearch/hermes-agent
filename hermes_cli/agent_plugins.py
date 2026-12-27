@@ -500,12 +500,13 @@ def _validate_root(plugin_root: Path) -> tuple[Path, dict, list[AgentPluginDiagn
     return root, *_validate_manifest(root)
 
 
-def load_agent_plugin(plugin_root: Path, data_root: Path) -> AgentPluginPackage:
-    """Validate and translate one installed Agent Plugins v1 package."""
+def load_agent_plugin(plugin_root: Path, data_root: Path, *, create_data: bool = True) -> AgentPluginPackage:
+    """Validate and translate one Agent Plugins v1 package. *create_data* False previews a staged
+    package without creating its data directory (archive import reports before anything installs)."""
     root, manifest, diagnostics = _validate_root(plugin_root)
     resolved_data = Path(data_root).resolve(strict=False)
     skills = _discover_skills(root, diagnostics)
-    mcp_servers = _discover_mcp(root, resolved_data, diagnostics)
+    mcp_servers = _discover_mcp(root, resolved_data, diagnostics, create_data=create_data)
     for name, tier in _server_trust(manifest, mcp_servers).items():
         mcp_servers[name] = {**mcp_servers[name], "trust": tier}
     for name, timeout in _server_timeouts(manifest, mcp_servers).items():

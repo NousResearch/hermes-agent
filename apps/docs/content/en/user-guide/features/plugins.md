@@ -451,7 +451,32 @@ hermes plugins idle-tasks my-plugin --pause suggest   # stop one until --resume
 hermes plugins check-updates                 # read-only: is any installed plugin outdated?
 hermes plugins adopt my-plugin               # track a self-cloned plugin dir (read its git origin)
 hermes plugins trust-update-url my-plugin    # confirm a changed update_url after review
+hermes plugins import notes-kit.zip          # install a portable package from a .zip (report below)
 ```
+
+### Importing a plugin archive
+
+`hermes plugins import <file.zip>` installs an [Agent Plugins v1](#plugin-discovery) package (a
+`plugin.json` with skills and/or an `mcp.json`) from an archive instead of a Git repository.
+Nothing in the archive runs while it is read:
+
+- It is unpacked into a private staging folder. Entries that leave the package (`../`, absolute
+  paths), links, device files, encrypted entries, duplicates, more than 2,000 entries, a file over
+  20 MiB, or more than 100 MiB unpacked are refused before anything installs.
+- `plugin.json` must sit at the archive root or inside one top-level folder. Two manifests, a
+  native Hermes plugin (`plugin.yaml` / `__init__.py`) or another agent's layout
+  (`.claude-plugin/`, `.codex-plugin/`) are refused.
+- A compatibility report lists every skill and MCP server as `include` or `skip` (with the reason,
+  e.g. `portable sse transport is not supported`) and the package digest. Skipped components are
+  removed from the staged copy, so they never land in `~/.hermes/plugins/`. When something is
+  skipped, Hermes asks `Install only the N included component(s) of M? [y/N]`; without a terminal
+  pass `--accept-partial`.
+- The usual install-time security scan and Python dependency consent then run on that final copy,
+  and the plugin installs **disabled**. Enable it with `hermes plugins enable <name>`.
+
+`--dry-run` prints the report and digest and installs nothing. `--digest <sha256>` installs only if
+the archive still produces the digest you reviewed. Archive installs have no update source:
+`hermes plugins update` says so; import a newer archive after `hermes plugins remove <name>`.
 
 ### Update checks and provenance
 

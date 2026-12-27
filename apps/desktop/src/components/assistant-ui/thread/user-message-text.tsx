@@ -1,7 +1,7 @@
-import type { FC } from 'react'
+import type { FC, ReactNode } from 'react'
 import { Fragment, useMemo } from 'react'
 
-import { DirectiveContent } from '@/components/assistant-ui/directive-content'
+import { DirectiveBody, splitDirectiveContent } from '@/components/assistant-ui/directive-content'
 import { referenceRe } from '@/components/assistant-ui/reference-kinds'
 import { cn } from '@/lib/utils'
 import { useForcedTextDirection } from '@/store/text-direction'
@@ -12,7 +12,7 @@ import { useForcedTextDirection } from '@/store/text-direction'
 // because user input rarely contains structured docs and the heavy pipeline
 // adds a lot of runtime cost per bubble.
 //
-// Directive chips (`@file:`, `@image:`, ...) still resolve via DirectiveContent
+// Directive chips (`@file:`, `@image:`, ...) still use the directive formatter
 // inside the plain-text segments.
 
 interface FenceSegment {
@@ -120,11 +120,16 @@ interface UserMessageTextProps {
 }
 
 export const UserMessageText: FC<UserMessageTextProps> = ({ className, text }) => {
-  const top = useMemo(() => splitFences(text), [text])
+  return useMemo(() => renderUserMessageText({ className, text }).body, [text, className])
+}
 
-  return (
+// Only the editable prompt needs the media rows separately. Split them at the
+// point we render plain text so code samples never turn into attachments.
+export function renderUserMessageText({ className, separateMedia, text }: UserMessageTextProps & { separateMedia?: boolean }) {
+  const media: ReactNode[] = []
+  const body = (
     <span className={cn('block', className)} data-slot="aui_user-message-text">
-      {top.map((segment, segmentIndex) => {
+      {splitFences(text).map((segment, segmentIndex) => {
         if (segment.kind === 'fence') {
           return (
             <pre
@@ -138,17 +143,42 @@ export const UserMessageText: FC<UserMessageTextProps> = ({ className, text }) =
         }
 
         return (
-          <Fragment key={`inline-${segmentIndex}`}>
-            <InlineSegmentView text={segment.text} />
-          </Fragment>
+          <InlineSegmentView key={`inline-${segmentIndex}`}>
+            {splitInlineCode(segment.text).map((node, nodeIndex) => {
+              if (node.kind === 'inline-code') {
+                return (
+                  <code
+                    className="mx-px rounded bg-[color-mix(in_srgb,currentColor_8%,transparent)] px-1 py-px font-mono text-[0.92em]"
+                    data-slot="aui_user-inline-code"
+                    key={`code-${nodeIndex}`}
+                  >
+                    {node.code}
+                  </code>
+                )
+              }
+
+              const { segments, media: row } = splitDirectiveContent(node.text)
+
+              if (separateMedia && row) {
+                media.push(<Fragment key={`${segmentIndex}-${nodeIndex}`}>{row}</Fragment>)
+              }
+
+              return (
+                <DirectiveBody key={`text-${nodeIndex}`} segments={segments}>
+                  {!separateMedia && row}
+                </DirectiveBody>
+              )
+            })}
+          </InlineSegmentView>
         )
       })}
     </span>
   )
+
+  return { body, media }
 }
 
-const InlineSegmentView: FC<{ text: string }> = ({ text }) => {
-  const nodes = useMemo(() => splitInlineCode(text), [text])
+const InlineSegmentView: FC<{ children: ReactNode }> = ({ children }) => {
   const textDirection = useForcedTextDirection()
 
   return (
@@ -156,23 +186,7 @@ const InlineSegmentView: FC<{ text: string }> = ({ text }) => {
     // UAX#9 paragraph so it resolves direction independently — unless the
     // reader picked an explicit Text direction, which every line then follows.
     <span className="wrap-anywhere block whitespace-pre-line" data-slot="aui_user-inline-text" dir={textDirection}>
-      {nodes.map((node, nodeIndex) =>
-        node.kind === 'inline-code' ? (
-          <code
-            className="mx-px rounded bg-[color-mix(in_srgb,currentColor_8%,transparent)] px-1 py-px font-mono text-[0.92em]"
-            data-slot="aui_user-inline-code"
-            key={`code-${nodeIndex}`}
-          >
-            {node.code}
-          </code>
-        ) : (
-          // Pass plain-text bits through DirectiveContent so @file:/@url: chips
-          // still render. DirectiveContent already preserves whitespace.
-          <Fragment key={`text-${nodeIndex}`}>
-            <DirectiveContent text={node.text} />
-          </Fragment>
-        )
-      )}
+      {children}
     </span>
   )
 }

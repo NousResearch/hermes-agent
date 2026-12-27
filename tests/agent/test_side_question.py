@@ -133,6 +133,17 @@ class TestTrimSnapshotForFork:
         assert "TOOL RESULT: printed token abc123" in text
         assert render_tail_for_side_question([]) == ""
 
+    def test_tail_keeps_the_opening_request_under_a_long_tail(self):
+        """The turn-opening user request is the oldest line of the tail; a long turn full of
+        tool results (newest-biased budget) must not push it out."""
+        tail = [{"role": "user", "content": "the opening request"}]
+        for _ in range(40):
+            tail.append({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "terminal"}}]})
+            tail.append({"role": "tool", "content": "x" * 6000})
+        text = render_tail_for_side_question(tail)
+        assert "the opening request" in text
+        assert "TOOL RESULT:" in text
+
 
 class TestForkPath:
     def test_prefers_fork_when_parent_agent_given(self):
@@ -242,6 +253,8 @@ class TestForkPath:
         assert "Mid-turn tail" in calls["user_message"]
         assert "ASSISTANT [called tools: terminal]" in calls["user_message"]
         assert "TOOL RESULT: printed token abc123" in calls["user_message"]
+        # the tail sits before the question, like the one-shot transcript ("the conversation above")
+        assert calls["user_message"].index("Mid-turn tail") < calls["user_message"].index("Side question: what did it print?")
 
     def test_fork_teardown_leaves_the_sessions_terminal_environment(self):
         """The /btw fork shares the live session's id, which keys its terminal sandbox: a real

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from gateway.restart_when_idle import cancel_update_pause, request_service_restart
+from gateway.restart_when_idle import cancel_update_pause, request_restart, request_service_restart
 from gateway.session_runtime_workers import annotate_waiting_prompts
 
 
@@ -75,6 +75,33 @@ async def test_cancel_pending_restart_clears_wait_and_allows_future_restart() ->
     assert request_service_restart(runner) is True
     assert cancel_update_pause(runner) == {"cancelled": True, "plan_restored": False}
     await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_held_plugin_reload_runs_only_once_no_restart_is_left() -> None:
+    """A cancelled pause and a restart that failed before its stop both leave the gateway serving, so the
+    reload held for them runs once. A restored ``/restart`` is still pending and keeps holding it."""
+    runner = _DummyRunner(active=1)
+    replays: list[tuple] = []
+    runner._schedule_platform_reconcile = lambda *args: replays.append((*args, runner._restart_requested))
+
+    assert request_restart(runner, detached=True, via_service=False) is True
+    assert request_service_restart(runner) is True  # the update pause adopts the /restart
+    runner._deferred_plugin_reload = True
+    assert cancel_update_pause(runner) == {"cancelled": False, "plan_restored": True}
+    assert replays == [] and runner._deferred_plugin_reload is True
+    assert cancel_update_pause(runner) == {"cancelled": True, "plan_restored": False}
+    assert replays == [(None, "plugin-reloaded", False)] and runner._deferred_plugin_reload is False
+
+    def probe_fails() -> int:
+        raise RuntimeError("idle probe failed")
+
+    runner._awaitable_work_count = probe_fails
+    runner._deferred_plugin_reload = True
+    assert request_restart(runner, detached=False, via_service=True) is True
+    await asyncio.wait_for(runner._restart_task, 5.0)
+    assert replays == [(None, "plugin-reloaded", False)] * 2 and runner._deferred_plugin_reload is False
+    assert runner.stop_calls == 0
 
 
 def test_cancel_pending_restart_refuses_once_draining_or_stopping() -> None:

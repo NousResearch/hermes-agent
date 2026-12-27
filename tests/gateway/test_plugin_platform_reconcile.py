@@ -712,3 +712,77 @@ async def test_the_plugin_path_and_a_rescan_leave_a_named_profile_in_the_same_st
         {Platform(OWN), Platform(OTHER)}, {Platform(OTHER)}, *[{Platform(OWN), Platform(OTHER)}] * 2]
     assert [log for _answer, log, *_rest in scoped] == [[f"-{OWN}", f"+{OWN}"], [f"-{OWN}"], [f"+{OWN}"], []]
     assert scoped == await walk(tmp_path / "full", False)
+
+
+async def _boot_for_reload(tmp_path, monkeypatch, chats):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".env").write_text("", encoding="utf-8")
+    _write(home, ownchat=1, otherchat=1)
+    runner = await _boot(home, monkeypatch)
+    chats.clear()
+    return home, runner
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restart_seen", ["pending", "draining", "during_the_read"])
+async def test_a_plugin_reload_waits_out_a_restart_and_runs_if_it_is_cancelled(
+        tmp_path, monkeypatch, chats, restart_seen):
+    """The restart loads the new plugin code anyway, so the reload takes no live adapter down for it
+    (#174598). Calling the restart off applies the reload that was held back."""
+    from gateway.restart_when_idle import cancel_update_pause
+    home, runner = await _boot_for_reload(tmp_path, monkeypatch, chats)
+    live, seen = dict(runner.adapters), runner._primary_platform_signature
+    _write(home, ownchat=2, otherchat=1)
+    read_config = runner._load_primary_platforms_now
+
+    def restart_requested_meanwhile():
+        runner._restart_requested = True
+        return read_config()
+
+    if restart_seen == "during_the_read":
+        monkeypatch.setattr(runner, "_load_primary_platforms_now", restart_requested_meanwhile)
+    runner._restart_requested = restart_seen == "pending"
+    runner._draining = restart_seen == "draining"
+
+    answer = await runner.reconcile_profile_platforms(None, reason="reload-plugins")
+    assert (answer["applied"], answer["changed"], answer["restarted"]) == (True, False, []), answer
+    assert chats == [] and runner.adapters == live
+    assert runner._primary_platform_signature == seen
+
+    monkeypatch.setattr(runner, "_load_primary_platforms_now", read_config)
+    runner._draining, runner._restart_requested = False, True  # still pending, so it can be called off
+    assert cancel_update_pause(runner)["cancelled"] is True
+    await asyncio.gather(*runner._background_tasks)
+    assert chats == [f"-{OWN}", f"+{OWN}"]
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_config_reload_yields_to_a_restart_asked_for_while_it_reads(tmp_path, monkeypatch, chats):
+    """``--config``: the reload compares plugin code only, on its own path to retiring an adapter."""
+    _home, runner = await _boot_for_reload(tmp_path, monkeypatch, chats)
+    read_print = runner._primary_build_print
+    prints = runner._primary_build_prints
+    prints.update({platform: replace(built, plugin="old code") for platform, built in prints.items()})
+
+    def updated_plugin(platform, settings):
+        runner._restart_requested = True
+        return replace(read_print(platform, settings), plugin="new code")
+
+    monkeypatch.setattr(runner, "_primary_config_is_file_backed", lambda: False)
+    monkeypatch.setattr(runner, "_primary_build_print", updated_plugin)
+    answer = await runner.reconcile_profile_platforms(None, reason="plugin-reloaded")
+    assert answer["changed"] is False and chats == []
+    assert runner._deferred_plugin_reload is True
+
+
+@pytest.mark.asyncio
+async def test_a_config_edit_is_still_applied_while_a_restart_is_pending(tmp_path, monkeypatch, chats):
+    """Only a plugin reload waits: the edit it left unacknowledged is the watcher's to apply."""
+    home, runner = await _boot_for_reload(tmp_path, monkeypatch, chats)
+    runner._restart_requested = True
+    _write(home, ownchat=2, otherchat=1)
+    await runner.reconcile_profile_platforms(None, reason="plugin-reloaded")
+    assert chats == []
+    await runner._reconcile_primary_platforms_if_changed()
+    assert chats == [f"-{OWN}", f"+{OWN}"] and Platform(OWN) in runner.adapters

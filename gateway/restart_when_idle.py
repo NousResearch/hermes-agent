@@ -247,6 +247,13 @@ async def await_idle(runner) -> bool:
     return True
 
 
+def _replay_deferred_plugin_reload(runner) -> None:
+    """The restart a plugin reload was held for is off: apply that reload now. Loop thread only."""
+    if getattr(runner, "_deferred_plugin_reload", False):
+        runner._deferred_plugin_reload = False
+        runner._schedule_platform_reconcile(None, "plugin-reloaded")
+
+
 def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
     """Schedule the restart-when-idle task (idempotent). Admission stays open until ``stop()``."""
     if runner._restart_task_started:
@@ -294,6 +301,7 @@ def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
                 runner._restart_drain_timeout, runner._cron_drain_timeout = budgets
             if not getattr(runner, "_external_drain_active", False):  # an operator's drain still holds
                 runner._scale_to_zero_status(runner._serving_state(), "restart failure: status restore failed")
+            _replay_deferred_plugin_reload(runner)
             if chat_restart:  # nor is its notice; best-effort, after the recovery (a read-only home)
                 try:
                     (get_hermes_home() / ".restart_notify.json").unlink(missing_ok=True)
@@ -433,4 +441,5 @@ def cancel_update_pause(runner) -> dict[str, bool]:
     if not getattr(runner, "_external_drain_active", False):
         runner._scale_to_zero_status(runner._serving_state(), "restart cancel: status restore failed")
     logger.info("Cancelled pending restart-when-idle wait; gateway continues serving")
+    _replay_deferred_plugin_reload(runner)
     return {"cancelled": True, "plan_restored": False}

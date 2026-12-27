@@ -51,6 +51,38 @@ def test_windows_delivery_does_not_select_batch_shims(launchers):
     assert _delivery_argv("default", "body.txt")[0] == str(sibling)
 
 
+@pytest.mark.platforms("windows")
+def test_dm_runners_use_the_writable_copy_of_packaged_python(tmp_path, monkeypatch):
+    """Git Bash cannot start the WindowsApps interpreter that admitted the message."""
+    import shlex
+    from types import SimpleNamespace
+
+    from bots import dm_coordination, dm_delivery
+    from tests.pm.test_user_facing import _seed_sealed_and_writable_python
+
+    package, _, target, shipped, writable, name, _ = _seed_sealed_and_writable_python(
+        tmp_path, monkeypatch, shipped_bytes=b"python", writable_bytes=b"python",
+    )
+    (shipped.parent / "manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("pm.user_facing.in_package", lambda: True)
+    # The same install can also run under an interpreter outside the sealed store.
+    external = dm_delivery._delivery_command(["hermes"], "message.txt", stdin_file=False)
+    assert shlex.split(external)[0] == Path(sys.executable).as_posix()
+
+    monkeypatch.setattr(sys, "executable", str(package.binary(shipped / name, target)))
+    expected = package.binary(writable / name, target).as_posix()
+
+    direct = dm_delivery._delivery_command(["hermes"], "message.txt", stdin_file=False)
+    waiter = bot_relay.waiter_command(tmp_path, {"id": "a" * 32})
+    commands = []
+    monkeypatch.setattr(dm_delivery, "_dm_dir", lambda: tmp_path)
+    monkeypatch.setattr(dm_delivery, "_spawn_delivery", lambda command, *a, **kw: commands.append(command) or "{}")
+    entry = {"command": waiter, "label": "alice", "delivery_id": "a" * 32}
+    dm_coordination._start_combined([entry], SimpleNamespace(task_id=None, agent=None))
+
+    assert [shlex.split(cmd)[0] for cmd in (direct, waiter, *commands)] == [expected] * 3
+
+
 def test_path_then_bare_fallback_remain_available(launchers, monkeypatch):
     _, sibling = launchers
     sibling.unlink()

@@ -22,7 +22,6 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -108,7 +107,7 @@ def fan_out(targets: list[str], content: str, sender: Any, *, expects_reply: boo
 def _start_combined(collected: list[dict], sender: Any) -> dict:
     # health: allow PLC0415 -- the delivery lane loads with the first fan-out, never with this module
     from bots.dm_delivery import (
-        REPLY_COMPLETION_CHARS, _dm_dir, _spawn_delivery, _unlink_dm_file, runner_script,
+        REPLY_COMPLETION_CHARS, _dm_dir, _spawn_delivery, _unlink_dm_file, runner_command,
     )
     from tools.results import DEFAULT_TURN_BUDGET_CHARS  # health: allow PLC0415 -- the runner half of this module is stdlib only
 
@@ -116,10 +115,8 @@ def _start_combined(collected: list[dict], sender: Any) -> dict:
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         json.dump([{**{k: entry[k] for k in ("command", "label", "delivery_id")},
                     "output": _runner_output(entry["command"])} for entry in collected], stream)
-    argv = [sys.executable, runner_script(), "--fan-out", spec]
-    if sys.platform == "win32":
-        argv = [part.replace("\\", "/") for part in argv]  # Git Bash runs the tracked command (see _delivery_command)
-    started = json.loads(_spawn_delivery(shlex.join(argv), f"{len(collected)} teammates", dm_file=spec,
+    command = runner_command("--fan-out", spec)
+    started = json.loads(_spawn_delivery(command, f"{len(collected)} teammates", dm_file=spec,
                                          task_id=sender.task_id, agent=sender.agent,
                                          completion_chars=min(REPLY_COMPLETION_CHARS * len(collected),
                                                               DEFAULT_TURN_BUDGET_CHARS)))

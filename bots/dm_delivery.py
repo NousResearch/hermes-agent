@@ -644,23 +644,40 @@ def runner_script() -> str:
     return str(Path(__file__).resolve())
 
 
+def _runner_python() -> str:
+    """Git Bash cannot launch WindowsApps executables. Use PM's copy of this interpreter."""
+    if sys.platform != "win32" or not sys.executable:
+        return sys.executable
+    # health: allow PLC0415 -- only the sender needs PM, the reply waiter starts with stdlib alone
+    from pm import filesystem, user_facing
+
+    if not user_facing.in_package():
+        return sys.executable
+    python = Path(filesystem.native(sys.executable))
+    for directory in user_facing.copies([str(python.parent)]):
+        candidate = Path(directory) / python.name
+        if candidate != python and candidate.is_file():
+            return str(candidate)
+    return sys.executable
+
+
+def runner_command(action: str, *args: str, author: Optional[dict] = None) -> str:
+    """Quote a delivery, fan-out or reply waiter for the tracked local shell."""
+    argv = [_runner_python() or "python3", runner_script(), action, *args]
+    if sys.platform == "win32":
+        # Git Bash needs forward slashes in drive paths. Preserve JSON escapes below.
+        argv = [part.replace("\\", "/") for part in argv]
+    if author:
+        argv[3:3] = ["--author", json.dumps(author, separators=(",", ":"))]
+    return shlex.join(argv)
+
+
 def _delivery_command(argv: list[str], dm_file: str, *, stdin_file: bool,
                       profile_home: Path | None = None, author: Optional[dict] = None) -> str:
-    """Build an argv-safe command for the cleanup-owning background runner:
-    ``--run-delivery [--author <json>] <mode> <dm_file> [--profile-home <path>] <argv...>``."""
-    runner_argv = [sys.executable, runner_script(), "--run-delivery",
-                   "stdin" if stdin_file else "query-file", dm_file]
+    args = ["stdin" if stdin_file else "query-file", dm_file]
     if profile_home is not None:
-        runner_argv.extend(["--profile-home", str(Path(profile_home).resolve())])
-    runner_argv.extend(argv)
-    if sys.platform == "win32":
-        # The tracked local backend uses Git Bash on native Windows: forward slashes keep drive
-        # paths executable there; backslash paths are parsed as command names (exit 127).
-        runner_argv = [part.replace("\\", "/") for part in runner_argv]
-    if author:
-        # Inserted after the slash rewrite: JSON escapes are backslashes too.
-        runner_argv[3:3] = ["--author", json.dumps(author, separators=(",", ":"))]
-    return shlex.join(runner_argv)
+        args.extend(["--profile-home", str(Path(profile_home).resolve())])
+    return runner_command("--run-delivery", *args, *argv, author=author)
 
 
 def _start_delivery(argv: list[str], content: str, label: str, *, stdin_file: bool,
@@ -909,7 +926,7 @@ def _delivery_main(args: list[str]) -> int:
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised as a background process
-    # Spawned as a script with the sender's sys.executable, which under PM is the bare store
+    # Spawned as a script with the sender's interpreter, which under PM is the bare store
     # interpreter (dependencies are activated in-process, never inherited), so boot like every
     # entry point before the lazy Hermes imports. Run as a path, sys.path[0] is this file's
     # folder, where a subfolder named like an installed package would be imported in its place:

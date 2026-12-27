@@ -158,7 +158,7 @@ class GatewayKanbanWatchersMixin:
         reference only), and upload errors are logged, never raised.
 
         Returns the file names the chat still has to be told about: ``(refused, unconfirmed)``. A send
-        that raised is unconfirmed, because the platform may have taken the file before the error.
+        that raised or returned an ambiguous receipt is unconfirmed: the platform may have taken the file.
         """
         refused: list[str] = []
         unconfirmed: list[str] = []
@@ -210,7 +210,11 @@ class GatewayKanbanWatchersMixin:
             raw = getattr(result, "raw_response", None)
             told = getattr(result, "link_fallback", False) or (
                 isinstance(raw, dict) and any(raw.get(k) for k in ("failure_notice_sent", "linked", "deferred")))
-            if getattr(result, "success", True) is False:
+            # Telegram marks a lost reply successful to prevent retries. Plugins may mark it failed.
+            if isinstance(raw, dict) and raw.get("ambiguous"):
+                if not told:
+                    unconfirmed.extend(names)
+            elif getattr(result, "success", True) is False:
                 logger.warning("kanban notifier: artifact upload (%s) refused: %s", ", ".join(names),
                                getattr(result, "error", None))
                 if not told:

@@ -800,7 +800,7 @@ class _KanbanNotification:
             event_payload=None if typed else getattr(ev, "payload", None),
             task=self.task if self.d.get("result_files") else None,
         )
-        lines = [t(f"gateway.kanban.ping.{key}", head=self.head, files=", ".join(names)[:300])
+        lines = [t(f"gateway.kanban.ping.{key}", head=self.head, files=", ".join(names))
                  for key, names in (("artifact_failed", refused), ("artifact_unconfirmed", unconfirmed)) if names]
         if not lines:
             return

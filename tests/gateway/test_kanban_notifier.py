@@ -54,6 +54,8 @@ def _make_runner(adapter):
     (["ok"], [], []),
     (["told"], [], []),  # the adapter already posted its own notice
     (["refused", "raised", "ok"], ["0.csv"], ["1.csv"]),
+    (["lost", "uncertain", "ok"], [], ["0.csv", "1.csv"]),
+    (["refused"] * 40, [f"{n}.csv" for n in range(40)], []),  # the list exceeds 300 characters
 ])
 def test_files_that_do_not_arrive_are_named_once_without_replaying_the_ping(
     tmp_path, monkeypatch, outcomes, failed, unconfirmed,
@@ -82,6 +84,8 @@ def test_files_that_do_not_arrive_are_named_once_without_replaying_the_ping(
     adapter = RecordingAdapter()
     adapter.extract_local_files = BasePlatformAdapter.extract_local_files
     results = {"ok": SendResult(success=True), "refused": SendResult(success=False, error="too large"),
+               "lost": SendResult(success=True, raw_response={"ambiguous": True}),
+               "uncertain": SendResult(success=False, raw_response={"ambiguous": True}),
                "raised": OSError("reset"), "told": SendResult(success=False, raw_response={"failure_notice_sent": True})}
     adapter.send_document = AsyncMock(side_effect=[results[o] for o in outcomes])
     runner = _make_runner(adapter)

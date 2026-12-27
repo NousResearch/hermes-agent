@@ -47,6 +47,8 @@ export interface KanbanBoard {
   assignees: string[]
   latest_event_id: number
   now: number
+  /** Set when the gateway answered with drawn fields only (`body` is then a preview). */
+  cards?: 'compact'
 }
 
 /** `GET /stats`: the counts the status bar reads (archived cards excluded). */

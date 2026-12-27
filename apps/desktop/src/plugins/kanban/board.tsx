@@ -554,6 +554,42 @@ function Field({ children, label }: { children: ReactNode; label: string }) {
   )
 }
 
+/** Picks the parent card. The list is every card on the board, and a closed Select still mounts its
+ *  options, so they mount only while the field is in use: focus covers type-ahead on the closed field,
+ *  open covers the list. The chosen card stays mounted to be shown. */
+function ParentField({
+  onChange,
+  parents,
+  value
+}: {
+  onChange: (id: string) => void
+  parents: Array<{ id: string; title: string }>
+  value: string
+}) {
+  const k = useKanban()
+  const [focused, setFocused] = useState(false)
+  const [open, setOpen] = useState(false)
+  const options = focused || open ? parents : parents.filter(option => option.id === value)
+
+  return (
+    <Field label={k.parent}>
+      <Select onOpenChange={setOpen} onValueChange={v => onChange(v === NO_PARENT ? '' : v)} value={value || NO_PARENT}>
+        <SelectTrigger onBlur={() => setFocused(false)} onFocus={() => setFocused(true)}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={NO_PARENT}>{k.noParent}</SelectItem>
+          {options.map(option => (
+            <SelectItem key={option.id} value={option.id}>
+              {option.title || option.id}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  )
+}
+
 function NewTaskDialog({
   onClose,
   parents,
@@ -781,23 +817,7 @@ function NewTaskDialog({
             <span className="text-[0.625rem] text-(--ui-text-quaternary)">{k.modelHint}</span>
           </Field>
 
-          {parents.length > 0 && (
-            <Field label={k.parent}>
-              <Select onValueChange={v => setParent(v === NO_PARENT ? '' : v)} value={parent || NO_PARENT}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NO_PARENT}>{k.noParent}</SelectItem>
-                  {parents.map(option => (
-                    <SelectItem key={option.id} value={option.id}>
-                      {option.title || option.id}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-          )}
+          {parents.length > 0 && <ParentField onChange={setParent} parents={parents} value={parent} />}
 
           <label className="flex cursor-pointer items-center gap-2 text-[0.75rem] text-(--ui-text-secondary)">
             <Switch aria-label={k.goalMode} checked={goalMode} onCheckedChange={setGoalMode} size="xs" />

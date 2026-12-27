@@ -163,7 +163,8 @@ import {
   readSshInventory,
   rosterSourceErrors,
   sshInventoryAttemptedAt,
-  sshRosterCache
+  sshRosterCache,
+  startSshRead
 } from './connection-caches'
 import {
   apiRequestRegistryConnectionId,
@@ -13702,6 +13703,8 @@ async function probeSshProfileInventory(connection) {
     return
   }
 
+  const isCurrent = startSshRead(connection.id)
+
   const ssh = createSshProbeConnection(
     { host: sshConfig.host, user: sshConfig.user, port: sshConfig.port, keyPath: sshConfig.keyPath },
     { rememberLog: sshRememberLog, sshBinary: desktopSshBinary(), ...desktopSshBudgets }
@@ -13710,6 +13713,7 @@ async function probeSshProfileInventory(connection) {
   try {
     const platform = await ssh.open().then(() => detectRemotePlatform(ssh, sshConfig.remoteHermesPath || ''))
     await readSshInventory(connection.id, {
+      isCurrent,
       profiles: () => remoteLifecycle.listRemoteHermesProfiles(ssh, platform),
       installId: () => remoteLifecycle.readRemoteInstallId(ssh, platform),
       announce: announceAgentRosterChanged

@@ -2,7 +2,7 @@
 
 The aggregator request deliberately ends ``user(task), user(guidance)`` on iteration 1 of a
 turn: the guidance is its own trailing message so every earlier message stays byte-stable and
-the provider prefix cache keeps growing (``moa_loop._attach_reference_guidance``). Strict-
+the provider prefix cache keeps growing (``moa_loop._insert_guidance``). Strict-
 alternation chat templates (llama.cpp / vLLM Jinja templates, Mistral, some OpenRouter routes)
 400 on that adjacency. Merging proactively for everyone would re-introduce the divergence the
 split shape removed and only move the 400, so the merge is reactive and destination-scoped:

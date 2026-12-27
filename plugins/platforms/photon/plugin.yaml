@@ -28,17 +28,17 @@ requires_env:
     prompt: "Photon project id"
     url: "https://app.beta.photon.codes/"
     password: false
-  - name: PHOTON_PROJECT_SECRET
-    description: "Project secret paired with the Spectrum project id (set by `hermes photon setup`)"
-    prompt: "Photon project secret"
-    url: "https://app.photon.codes/"
-    password: true
-optional_env:
   - name: PHOTON_API_KEY
     description: "Photon 2.0 project API key, pho_sk_… (set by `hermes photon setup` or `hermes photon upgrade`; having one puts the profile on Photon 2.0)"
     prompt: "Photon 2.0 project API key"
     url: "https://app.beta.photon.codes/"
     password: true
+  - name: PHOTON_PROJECT_SECRET
+    description: "Spectrum only, not used on Photon 2.0: the secret paired with the Spectrum project id"
+    prompt: "Photon Spectrum project secret"
+    url: "https://app.photon.codes/"
+    password: true
+optional_env:
   - name: PHOTON_API_HOST
     description: "Photon 2.0 API host (default https://api.photon.codes)"
     prompt: "Photon 2.0 API host"

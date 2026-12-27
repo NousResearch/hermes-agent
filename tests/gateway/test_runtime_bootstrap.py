@@ -316,3 +316,89 @@ def test_client_reads_a_real_gateway_pipes_owner_dacl_and_session(tmp_path):
             _winapi.CloseHandle(handle)
     finally:
         server.close()
+
+
+def _accept_with_connect_error(monkeypatch, error):
+    """``_accept``'s verdict for a ConnectNamedPipe that reports *error* without a client."""
+    import gateway.runtime_bootstrap_windows as rbw
+
+    class _Overlapped:
+        event = None
+
+        def cancel(self):
+            pass
+
+        def GetOverlappedResult(self, wait):
+            return 0, error
+
+    class _Win:
+        WAIT_OBJECT_0 = 0
+
+        def ConnectNamedPipe(self, handle, overlapped):
+            return _Overlapped()
+
+        def WaitForSingleObject(self, event, budget_ms):
+            return 0
+
+    monkeypatch.setattr(rbw, "_native", lambda: _Win())
+    return rbw._accept(object(), 0.5)
+
+
+@pytest.mark.platforms("windows")
+def test_accept_treats_a_peer_that_left_as_idle(monkeypatch):
+    """ConnectNamedPipe reports ERROR_BROKEN_PIPE (109), ERROR_NO_DATA (232) or
+    ERROR_PIPE_NOT_CONNECTED (233) for a peer that opened the instance and left again before its
+    accept completed. The instance is still listening, so those are idle outcomes; raising them
+    sent the serve loop down the "a client is connected" path on an empty instance and recycled
+    it."""
+    for error in (109, 232, 233, 995):  # the last one is the cancelled idle accept
+        assert _accept_with_connect_error(monkeypatch, error) is False, error
+
+
+@pytest.mark.platforms("windows")
+def test_accept_reports_a_client_that_was_already_there(monkeypatch):
+    """ERROR_PIPE_CONNECTED (535) is a completed accept: the client opened the instance before the
+    accept was issued, and it must be served rather than treated as a failed accept."""
+    assert _accept_with_connect_error(monkeypatch, 535) is True
+
+
+@pytest.mark.platforms("windows")
+def test_disconnect_tolerates_a_peer_that_already_left(monkeypatch):
+    """DisconnectNamedPipe reports 232 or 109 as well as 233 once the peer is gone. Raising on
+    those escaped the serve loop's ``finally`` and killed the serving thread with the instance."""
+    import gateway.runtime_bootstrap_windows as rbw
+
+    class _Kernel32:
+        @staticmethod
+        def DisconnectNamedPipe(handle):
+            return 0
+
+    monkeypatch.setattr(rbw.ctypes, "WinDLL", lambda *args, **kwargs: _Kernel32())
+    for error in (109, 232, 233):
+        monkeypatch.setattr(rbw.ctypes, "get_last_error", lambda error=error: error)
+        rbw._disconnect_pipe(object())
+    monkeypatch.setattr(rbw.ctypes, "get_last_error", lambda: 5)  # ERROR_ACCESS_DENIED
+    with pytest.raises(OSError):
+        rbw._disconnect_pipe(object())
+
+
+@pytest.mark.platforms("windows")
+def test_a_client_that_opens_and_leaves_does_not_kill_the_control_pipe(tmp_path):
+    """A client that opens the pipe and closes again without a request is ordinary Windows
+    behaviour, not a server failure: the control surface must outlive it, because the gateway has
+    no other local control path."""
+    import _winapi
+    from gateway.control_socket import windows_pipe_name
+    from gateway.runtime_bootstrap_windows import NativeControlServer, query_runtime_control
+
+    server = NativeControlServer(tmp_path, lambda raw, subject: b'{"ok": true}\n')
+    server.start()
+    try:
+        for _ in range(25):
+            handle = _winapi.CreateFile(windows_pipe_name(tmp_path), 0xC0000000, 0, _winapi.NULL,
+                                        _winapi.OPEN_EXISTING, 0, _winapi.NULL)
+            _winapi.CloseHandle(handle)
+        assert server._thread.is_alive() and server._error is None, server._error
+        assert json.loads(query_runtime_control(tmp_path, b'after', 10)) == {'ok': True}
+    finally:
+        server.close()

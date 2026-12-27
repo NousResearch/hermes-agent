@@ -26,7 +26,7 @@ tools store, not an arbitrary latest llama.cpp download. On Windows 11 with
 Smart App Control enforced, upstream unsigned llama.cpp downloads can be
 blocked until signed Windows runtime archives are hosted.
 
-Until a runtime and a model are set up, the top of the model picker offers
+Until a local model is downloaded, the top of the model picker offers
 **Run locally** with the model recommended for your machine. If you already
 serve models another way (your own llama.cpp, vLLM, or a machine on your
 network added as a custom endpoint), click **Dismiss** under **Set up** to stop

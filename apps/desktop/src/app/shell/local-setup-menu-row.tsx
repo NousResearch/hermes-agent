@@ -44,12 +44,15 @@ export function LocalSetupMenuRow() {
         <span className="shrink-0 self-center text-(--ui-accent)">{copy.action}</span>
       </DropdownMenuItem>
       {/* Its own menu item, so the keyboard and screen readers reach it; set under "Set up".
-          preventDefault keeps the menu open, and the row it dismisses simply unmounts. */}
+          preventDefault keeps the menu open. The focused item unmounts with the row, so hand focus
+          back to the search field first, or arrows and typing stop reaching the list. */}
       <DropdownMenuItem
         className={cn(dropdownMenuRow, 'justify-end py-0.5 text-(--ui-text-tertiary)')}
         data-slot="model-menu-local-setup-dismiss"
         onSelect={event => {
           event.preventDefault()
+          const menu = (event.target as HTMLElement).closest<HTMLElement>('[role="menu"]')
+          ;(menu?.querySelector<HTMLElement>('[data-slot="dropdown-menu-search"] input') ?? menu)?.focus()
           dismissLocalSetupOffer()
         }}
       >

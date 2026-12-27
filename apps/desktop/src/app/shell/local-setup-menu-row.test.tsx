@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuSearch } from '@/components/ui/dropdown-menu'
 import type { HermesConnection } from '@/global'
 import type * as Hermes from '@/hermes'
 import { I18nProvider } from '@/i18n'
@@ -44,9 +44,10 @@ const LOCAL = { baseUrl: 'http://127.0.0.1:1', isFullscreen: false, mode: 'local
 function renderRow() {
   return render(
     <I18nProvider>
-      <DropdownMenu open>
+      <DropdownMenu modal={false} open>
         <DropdownMenuContent>
           <LocalSetupMenuRow />
+          <DropdownMenuSearch />
         </DropdownMenuContent>
       </DropdownMenu>
     </I18nProvider>
@@ -81,7 +82,7 @@ describe('LocalSetupMenuRow', () => {
     expect(routes.requestRoute).not.toHaveBeenCalled()
   })
 
-  it('dismisses from the keyboard: Enter on the Dismiss item', async () => {
+  it('dismisses from the keyboard and hands focus back to the search field', async () => {
     renderRow()
 
     const dismiss = await screen.findByRole('menuitem', { name: 'Dismiss' })
@@ -92,6 +93,10 @@ describe('LocalSetupMenuRow', () => {
     await waitFor(() => expect(screen.queryByText(/fits this machine/)).toBeNull())
     expect($localSetupOfferDismissed.get()).toBe(true)
     expect(routes.requestRoute).not.toHaveBeenCalled()
+
+    const search = screen.getByRole('textbox')
+
+    expect(search.ownerDocument.activeElement).toBe(search)
   })
 
   it('stays hidden on the next menu open once dismissed', async () => {

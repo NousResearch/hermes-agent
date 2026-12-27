@@ -111,11 +111,13 @@ def _start_continue(runner: Any, record: dict[str, Any], unit: dict[str, Any], m
     """Continue one claimed child; None once it is dispatched, else the refusal text. Runs on a worker thread in the
     profile's scope, inside a fresh context so the parent's routing binding never leaks into another task."""
     from gateway.session_context import reset_session_vars, set_session_vars
+    from gateway.session_private_reply import resumed_private_turn
     from persistence_assembly import open_persistence, profile_scope
     reset_session_vars()
     route = _session_route(unit)
     # An api_server parent has no push channel: its result is persisted for its next request, as at dispatch.
-    set_session_vars(**route, async_delivery=not unit.get("origin_session_id"), cron_session="")
+    set_session_vars(**route, async_delivery=not unit.get("origin_session_id"), cron_session="",
+                     turn_event=resumed_private_turn(route, (unit.get("task") or {}).get("private_to")))
     with open_persistence(profile_scope()) as db:  # the bound profile's store, never the launch profile's
         out = _continue_as_parent(runner, db, record, unit, route, message)
     if out.get("status") == "dispatched":

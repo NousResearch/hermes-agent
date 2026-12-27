@@ -177,14 +177,15 @@ async def test_a_private_answer_is_not_streamed_or_asked_about_in_the_channel(mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command, lane", [("/plan", "ephemeral"), ("/hermes", "public")])
+@pytest.mark.parametrize("command, marked, lane", [
+    ("/plan", False, "ephemeral"), ("/hermes", False, "public"), ("/hermes", True, "public")])
 async def test_a_plain_question_through_hermes_stays_public_and_an_earlier_versions_command_does_not(
-        monkeypatch, command, lane):
-    """``/hermes <question>`` is a public question. A row an earlier version queued does not say which it was: a
-    command without a message id is then taken for private."""
+        monkeypatch, command, marked, lane):
+    """``/hermes <question>`` is a public question. A row an earlier version queued has no mark: its text decides,
+    as it did at arrival."""
     ran = []
     old = await Gateway.start(monkeypatch, "old", ran)
-    if command == "/plan":
+    if not marked:
         monkeypatch.setattr("gateway.session_envelope.mark_private", lambda *_args: None)
     monkeypatch.setattr(old.authority, "_schedule", lambda ref: None)
     await old.command(command, "a launch")
@@ -210,3 +211,60 @@ async def test_a_private_command_is_not_run_once_no_private_way_to_its_asker_is_
     monkeypatch.setattr(new.slack, "private_reply_lane", None, raising=False)
     await new.recover()
     assert (ran, new.wire.out) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_what_a_private_turn_leaves_for_later_goes_to_its_asker_after_a_restart_too(monkeypatch, tmp_path):
+    """A process that ends and a subagent's result, started by a private turn, reach the asker's direct message. The
+    same work of the next person's public question in the same chat reaches the channel."""
+    from agent.subagents.background import _capture_routing_origin
+    from gateway.session_context import get_session_env
+    from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+    from tools.terminal_tool_background import _stamp_gateway_routing
+    report = tmp_path / "report.txt"
+    report.write_text("secret")
+    monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path))
+    left = []
+
+    async def agent(*_args, **_kwargs):
+        if not executing[0]:
+            return {"final_response": f"LATE\nMEDIA:{report}", "messages": [], "completed": True}
+        key, number = get_session_env("HERMES_SESSION_KEY"), len(left)
+        process = ProcessSession(id=f"proc_{number}", command="make", session_key=key, started_at=1.0)
+        _stamp_gateway_routing(process, get_session_env)
+        left.append({**ProcessRegistry._watch_event_base(process), "type": "completion", "exit_code": 0})
+        left.append({"type": "async_delegation", "delegation_id": f"d{number}", "session_key": key,
+                     "parent_session_id": get_session_env("HERMES_SESSION_ID"), **_capture_routing_origin()})
+        return {"final_response": "NOW", "messages": [], "completed": True}
+
+    async def start(name):
+        gateway = await Gateway.start(monkeypatch, name, [])
+        del gateway.runner.__dict__["_handle_message_with_agent"]  # the real turn binds the real session context
+        monkeypatch.setattr(gateway.runner, "_run_agent", agent)
+        return gateway
+    executing = [True]
+    old = await start("old")
+    for command, user, count in (("/plan", "U1", 2), ("/hermes", "U2", 4)):
+        await old.command(command, "a launch", user)
+        await async_wait_until(lambda: len(left) == count, what="the turn to run")
+        await old.wire.settle()
+    await old.done()
+    assert ("public", "NOW") in old.wire.out and ("url", "plan", "NOW") in old.wire.out
+
+    executing[0] = False
+    new = await start("new")
+    await recover_profile_native_sessions(new.runner, new.authority)
+    where = []
+    for event in left:
+        new.client.chat_postMessage.reset_mock()
+        new.client.files_upload_v2.reset_mock()
+        assert await new.runner._inject_watch_notification("a result", event)
+        await async_wait_until(lambda: new.client.files_upload_v2.await_count, what="the result to be sent")
+        where.append(({call.kwargs["channel"] for call in new.client.chat_postMessage.await_args_list},
+                      {call.kwargs["channel"] for call in new.client.files_upload_v2.await_args_list}))
+    new.client.chat_postMessage.reset_mock()
+    for event in (left[0], left[2]):  # the watcher's own notice, without a turn
+        await new.runner._send_watcher_message("slack", "C1", None, "make finished", event)
+    await new.done()
+    assert where == [({"D_U1"}, {"D_U1"})] * 2 + [({"C1"}, {"C1"})] * 2
+    assert [call.kwargs["channel"] for call in new.client.chat_postMessage.await_args_list] == ["D_U1", "C1"]

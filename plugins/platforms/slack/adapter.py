@@ -67,8 +67,8 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .block_kit import render_blocks, sanitize_blocks
     from .adapter_slash_lane import SlashHandoffLanes
     from .adapter_slash_reply import (
-        attach_reply_owner, bind_reply_owner, follow_up_owner_bound, later_reply_owner, private_channel_asker,
-        raw_owner_bound, reply_is_private, reply_owner_bound, slash_reply_owner)
+        answered_privately, attach_reply_owner, bind_reply_owner, follow_up_owner_bound, later_reply_owner,
+        private_channel_asker, queued_text_is_private, raw_owner_bound, reply_is_private, reply_owner_bound, slash_reply_owner)
     from .adapter_slash_payload import slash_command_text, slash_thread_id
     from .adapter_reactions_context import abandon_eyes_reaction, slack_reactions_marker
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
@@ -89,8 +89,8 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from block_kit import render_blocks, sanitize_blocks  # type: ignore
     from adapter_slash_lane import SlashHandoffLanes  # type: ignore
     from adapter_slash_reply import (  # type: ignore
-        attach_reply_owner, bind_reply_owner, follow_up_owner_bound, later_reply_owner, private_channel_asker,
-        raw_owner_bound, reply_is_private, reply_owner_bound, slash_reply_owner)
+        answered_privately, attach_reply_owner, bind_reply_owner, follow_up_owner_bound, later_reply_owner,
+        private_channel_asker, queued_text_is_private, raw_owner_bound, reply_is_private, reply_owner_bound, slash_reply_owner)
     from adapter_slash_payload import slash_command_text, slash_thread_id  # type: ignore
     from adapter_reactions_context import abandon_eyes_reaction, slack_reactions_marker  # type: ignore
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
@@ -1508,7 +1508,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     async def _post_ephemeral_fallback(
         self, chat_id: str, ctx: dict[str, Any], chunks: list[str]) -> tuple[int, str]:
         """Deliver slash-reply ``chunks`` via ``chat.postEphemeral`` (the private lane once the
-        response_url fails or is used up; no 5-POST cap, but it cannot replace the ack). Returns
+        response_url fails or is used up; no 5-POST cap, but it cannot replace the ack). A ``late``
+        result goes to the asker's direct message, and here only if that fails. Returns
         ``(chunks delivered, error)``. See #19688."""
         user_id = ctx.get("user_id", "")
         if not user_id:
@@ -1521,7 +1522,17 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 logger.warning("[Slack] no client for workspace %s; slash reply not sent", team)
                 return 0, f"no Slack client for workspace {team}"
             client = self._get_client(chat_id, team_id=team or None)
+            dm = (await self._file_target(chat_id, None))[0] if ctx.get("late") else None
             for chunk in chunks:
+                if dm is not None:
+                    try:
+                        await client.chat_postMessage(
+                            channel=dm, text=chunk, mrkdwn=True, **_slack_unfurl_kwargs(self.config.extra))
+                        delivered += 1
+                        continue
+                    except Exception:
+                        logger.warning("[Slack] late private result: direct message failed", exc_info=True)
+                        dm = None
                 result = await client.chat_postEphemeral(channel=chat_id, user=user_id, text=chunk)
                 payload = _slack_response_payload(result)
                 if not payload.get("ok"):
@@ -5561,7 +5572,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         """Clarify prompt as Block Kit buttons: one ``hermes_clarify_choice_<idx>`` per option
         (value ``clarify_id|idx``) plus "✏️ Other…" (``hermes_clarify_other``), which flips the
         entry into text-capture mode for the gateway's text-intercept. No choices → base impl."""
-        if not choices or private_channel_asker(chat_id) is not None:  # buttons would show it to the channel
+        asker = private_channel_asker(chat_id)
+        if choices and asker is not None and asker.get("late"):  # its answers go to the direct message: buttons too
+            chat_id, metadata = (await self._file_target(chat_id, None))[0], {"slack_team_id": asker["team_id"]}
+            asker = None
+        if not choices or asker is not None:  # buttons would show it to the channel
             return await super().send_clarify(
                 chat_id=chat_id, question=question, choices=choices, clarify_id=clarify_id,
                 session_key=session_key, metadata=metadata)
@@ -6286,7 +6301,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             ahead, handed_off = self._slash_lanes.reserve(lane)
         # This invocation's replies go ephemeral. COMMAND events only: free-form
         # "/hermes <question>" replies must stay public.
-        if command.get("response_url") and user_id and channel_id and text.startswith("/"):
+        if command.get("response_url") and user_id and channel_id and answered_privately(text):
             attach_reply_owner(command, user_id, channel_id, team_id)
         try:
             if lane is not None:
@@ -6319,6 +6334,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     def private_reply_lane(self, event: MessageEvent) -> Optional[dict[str, Any]]:
         # Duck-typed gateway hook: a private command queued before a restart, answered after it.
         return later_reply_owner(event, self._SLASH_URL_POSTS)
+
+    queued_text_is_private = staticmethod(queued_text_is_private)  # duck-typed gateway hook: rows without a mark
 
     def _build_thread_session_key(
         self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "", *,

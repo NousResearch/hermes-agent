@@ -4720,7 +4720,7 @@ describe('usePromptActions cancelRun', () => {
     // per-session compacting flag (and its overlay) sticks. Stop is the user's
     // only recourse and must clear it.
     setSessionCompacting(RUNTIME_SESSION_ID, true)
-    expect($compactingSessions.get()[RUNTIME_SESSION_ID]).toBe(true)
+    expect($compactingSessions.get()[RUNTIME_SESSION_ID]).toBeDefined()
 
     const requestGateway = vi.fn(async () => ({}) as never)
 

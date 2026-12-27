@@ -47,11 +47,11 @@ describe('useMessageStream compaction lifecycle', () => {
     setSessionCompacting(OTHER_SID, true)
 
     emit('status.update', { kind: 'compacting' })
-    expect($compactingSessions.get()).toEqual({ [OTHER_SID]: true, [SID]: true })
+    expect(new Set(Object.keys($compactingSessions.get()))).toEqual(new Set([OTHER_SID, SID]))
 
     emit(type, payload)
 
-    expect($compactingSessions.get()).toEqual({ [OTHER_SID]: true })
+    expect(Object.keys($compactingSessions.get())).toEqual([OTHER_SID])
   })
 
   // Manual /compress pins `compressing` (methods_session._compress_live) and
@@ -63,11 +63,11 @@ describe('useMessageStream compaction lifecycle', () => {
     setSessionCompacting(OTHER_SID, true)
 
     emit('status.update', { kind: 'compressing', text: '\u280b compressing 42 messages (~120,000 tok)\u2026' })
-    expect($compactingSessions.get()).toEqual({ [OTHER_SID]: true, [SID]: true })
+    expect(new Set(Object.keys($compactingSessions.get()))).toEqual(new Set([OTHER_SID, SID]))
 
     emit('status.update', { kind: 'ready' })
 
-    expect($compactingSessions.get()).toEqual({ [OTHER_SID]: true })
+    expect(Object.keys($compactingSessions.get())).toEqual([OTHER_SID])
   })
 
   it('clears the compaction phase on the structured completion edge', () => {
@@ -77,7 +77,7 @@ describe('useMessageStream compaction lifecycle', () => {
     emit('status.update', { kind: 'compacting' })
     emit('status.update', { kind: 'compacted' })
 
-    expect($compactingSessions.get()).toEqual({ [OTHER_SID]: true })
+    expect(Object.keys($compactingSessions.get())).toEqual([OTHER_SID])
   })
 
   // #97948: a manual /compress whose RPC answered `pending` (the compute host
@@ -155,7 +155,7 @@ describe('useMessageStream compaction lifecycle', () => {
 
     // A running heartbeat is not terminal evidence and must not hide real work.
     emit('session.info', { running: true })
-    expect($compactingSessions.get()).toEqual({ [SID]: true })
+    expect(Object.keys($compactingSessions.get())).toEqual([SID])
 
     // A server-reported terminal turn is trusted reconnect evidence.
     emit('session.info', { running: false })

@@ -1,12 +1,21 @@
 import { atom, computed } from 'nanostores'
 
-// Per-session flag while auto-compaction runs mid-turn. Without it the
-// transcript looks like it reset; per-session so a background chat can't
-// clobber the foreground view.
-const keyFor = (sessionId: string | null | undefined): string => sessionId ?? ''
-const hasSession = (sessions: Record<string, true>, key: string): boolean => Object.hasOwn(sessions, key)
+// A summary can start well into a turn. Keep its first observed start with
+// the session so repeated status frames and transcript remounts don't reset it.
+interface Compaction {
+  since: number
+}
 
-export const $compactingSessions = atom<Record<string, true>>({})
+const keyFor = (sessionId: string | null | undefined): string => sessionId ?? ''
+const hasSession = (sessions: Record<string, Compaction>, key: string): boolean => Object.hasOwn(sessions, key)
+
+export const $compactingSessions = atom<Record<string, Compaction>>({})
+
+export function sessionCompaction(sessionId: null | string) {
+  const key = keyFor(sessionId)
+
+  return computed($compactingSessions, sessions => (hasSession(sessions, key) ? sessions[key] : undefined))
+}
 
 /** Is `sessionId` compacting? Per-session because a transcript may be a tile,
  *  and a tile must never wear the primary chat's compaction state. */
@@ -23,7 +32,7 @@ export function setSessionCompacting(sessionId: string | null | undefined, activ
       return
     }
 
-    $compactingSessions.set({ ...sessions, [key]: true })
+    $compactingSessions.set({ ...sessions, [key]: { since: Date.now() } })
 
     return
   }

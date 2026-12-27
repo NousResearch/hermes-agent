@@ -113,6 +113,15 @@ export interface ApprovalRequest extends KeyedPrompt {
   why?: string
   /** What a connector call will do, read from its arguments by the backend (`tools/connectors/effects.py`). */
   effect?: ApprovalEffect
+  /** A file write: the change itself, drawn instead of `command` (which carries it as plain text). */
+  fileDiff?: ApprovalFileDiff
+}
+
+export interface ApprovalFileDiff {
+  diff: string
+  /** Too long to send whole: its middle is left out. */
+  partial: boolean
+  path: string
 }
 
 export type ApprovalEffectAction = 'send' | 'draft' | 'delete'
@@ -160,7 +169,7 @@ export interface ApprovalJob {
   summary: string
 }
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'effect' | 'jobs' | 'kind' | 'risk' | 'runsOn' | 'target'>
+type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'effect' | 'fileDiff' | 'jobs' | 'kind' | 'risk' | 'runsOn' | 'target'>
 
 /** How the backend knows a fact (approval/boundary.py): checked live, read from config, or not at all. */
 export type ApprovalFactSource = 'verified' | 'configured' | 'unknown'
@@ -263,6 +272,15 @@ export function approvalEffect(raw: unknown): ApprovalEffect | undefined {
   }
 }
 
+function approvalFileDiff(raw: unknown): ApprovalFileDiff | undefined {
+  const value = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const path = nameText(value.path)
+
+  return path && typeof value.diff === 'string' && value.diff
+    ? { diff: value.diff, partial: value.partial === true, path }
+    : undefined
+}
+
 const BACKEND_NAME = /^[A-Za-z0-9_.-]{1,64}$/
 
 const oneOf = <T extends string>(value: unknown, allowed: readonly T[]): T | undefined =>
@@ -321,7 +339,9 @@ function commandFields(raw: Record<string, unknown> | null | undefined): Approva
   const runsOn = typeof raw?.runs_on === 'string' && BACKEND_NAME.test(raw.runs_on) ? raw.runs_on : undefined
   const boundary = runsOn ? approvalBoundary(raw?.boundary) : undefined
 
-  return { ...(runsOn ? { runsOn } : {}), ...(boundary ? { boundary } : {}) }
+  const fileDiff = approvalFileDiff(raw?.file_diff)
+
+  return { ...(runsOn ? { runsOn } : {}), ...(boundary ? { boundary } : {}), ...(fileDiff ? { fileDiff } : {}) }
 }
 
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {

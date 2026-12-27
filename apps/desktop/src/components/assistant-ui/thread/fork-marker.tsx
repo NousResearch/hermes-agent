@@ -63,6 +63,35 @@ function groupDurableRowId(group: MessageGroup, messageRowIds: readonly (number 
   return undefined
 }
 
+/**
+ * True when `index` sits exactly on a durable fork boundary: the group before it is the last
+ * inherited row and the group at it is the first post-fork row. Such a boundary is real even
+ * between two standalone (widget) groups, so it must not be snapped past.
+ */
+function isExactDurableForkBoundary(
+  groups: readonly MessageGroup[],
+  messageRowIds: readonly (number | undefined)[],
+  index: number,
+  forkAfterRowId: number
+): boolean {
+  if (index <= 0 || index >= groups.length) {
+    return false
+  }
+
+  const prevRowId = groupDurableRowId(groups[index - 1], messageRowIds)
+  const nextRowId = groupDurableRowId(groups[index], messageRowIds)
+
+  // Folded `role='tool'` rows and empty closing rows can put the previous visible row below
+  // `forkAfterRowId` even when the boundary is exact; only a synthetic row with no durable id
+  // (or a next row that is still inherited) disqualifies it.
+  return (
+    typeof prevRowId === 'number' &&
+    prevRowId <= forkAfterRowId &&
+    typeof nextRowId === 'number' &&
+    nextRowId > forkAfterRowId
+  )
+}
+
 function resolveIndexByRowId(
   groups: readonly MessageGroup[],
   messageRowIds: readonly (number | undefined)[],
@@ -72,24 +101,65 @@ function resolveIndexByRowId(
     return 0
   }
 
-  let sawInherited = false
+  let lastInheritedIndex = -1
+  let firstPostForkIndex = -1
 
   for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
     const rowId = groupDurableRowId(groups[groupIndex], messageRowIds)
 
-    if (typeof rowId === 'number' && Number.isFinite(rowId)) {
-      if (rowId > forkAfterRowId) {
-        return groupIndex
-      }
+    if (typeof rowId !== 'number' || !Number.isFinite(rowId)) {
+      continue
+    }
 
-      sawInherited = true
-    } else if (sawInherited) {
-      // An unpersisted optimistic prompt following inherited persisted rows marks the fork start.
-      return groupIndex
+    if (rowId <= forkAfterRowId) {
+      lastInheritedIndex = groupIndex
+    } else if (firstPostForkIndex === -1) {
+      firstPostForkIndex = groupIndex
     }
   }
 
-  return sawInherited ? groups.length : null
+  if (lastInheritedIndex >= 0) {
+    // Everything up through `lastInheritedIndex` is inherited (ignoring synthetic/unpersisted
+    // rows with no durable rowId that sit inside inherited history). If an unpersisted
+    // optimistic user turn follows `lastInheritedIndex`, place the divider before it.
+    if (firstPostForkIndex > lastInheritedIndex) {
+      for (let idx = lastInheritedIndex + 1; idx < firstPostForkIndex; idx += 1) {
+        if (groups[idx].kind === 'turn') {
+          return idx
+        }
+      }
+
+      return firstPostForkIndex
+    }
+
+    return lastInheritedIndex + 1
+  }
+
+  return firstPostForkIndex >= 0 ? 0 : null
+}
+
+/**
+ * Never splice a branch divider between two consecutive standalone (non-user / tool-call) groups,
+ * except before a reply that starts a new turn after a hidden prompt (e.g. an inline widget action).
+ */
+function snapOutOfStandaloneRun(
+  groups: readonly MessageGroup[],
+  index: number,
+  afterHiddenPromptFlags: readonly boolean[] = []
+): number {
+  let cursor = index
+
+  while (cursor > 0 && cursor < groups.length && groups[cursor - 1].kind === 'standalone') {
+    const current = groups[cursor]
+
+    if (current.kind !== 'standalone' || afterHiddenPromptFlags[current.index] === true) {
+      break
+    }
+
+    cursor += 1
+  }
+
+  return cursor
 }
 
 /**
@@ -100,12 +170,15 @@ function resolveIndexByRowId(
  *   folded `role='tool'` rows never skew boundary placement.
  * - Falls back to projected `forkMessageCount` for optimistic pre-reload branches, then
  *   `startedAt` timestamps for legacy pre-marker rows.
+ * - Never splices mid-run between consecutive standalone assistant/tool-call groups, unless the
+ *   next group starts a turn after a hidden prompt.
  */
 export function resolveBranchForkIndex(
   groups: readonly MessageGroup[],
   messageTimestamps: readonly (number | undefined)[],
   forkInfo: Pick<BranchForkInfo, 'forkAfterRowId' | 'forkMessageCount' | 'startedAt'>,
-  messageRowIds: readonly (number | undefined)[] = []
+  messageRowIds: readonly (number | undefined)[] = [],
+  afterHiddenPromptFlags: readonly boolean[] = []
 ): number {
   if (groups.length === 0) {
     return 0
@@ -115,7 +188,14 @@ export function resolveBranchForkIndex(
     const byRowId = resolveIndexByRowId(groups, messageRowIds, forkInfo.forkAfterRowId)
 
     if (byRowId !== null) {
-      return byRowId
+      // A boundary that lands exactly between the last inherited durable row and the next
+      // durable row is a real fork point even when both sides are standalone (widget) rows;
+      // only slide past runs whose boundary has no durable row of its own.
+      if (isExactDurableForkBoundary(groups, messageRowIds, byRowId, forkInfo.forkAfterRowId)) {
+        return byRowId
+      }
+
+      return snapOutOfStandaloneRun(groups, byRowId, afterHiddenPromptFlags)
     }
   }
 
@@ -129,7 +209,7 @@ export function resolveBranchForkIndex(
       const firstIndex = group.kind === 'turn' ? group.indices[0] : group.index
 
       if (firstIndex >= forkInfo.forkMessageCount) {
-        return groupIndex
+        return snapOutOfStandaloneRun(groups, groupIndex, afterHiddenPromptFlags)
       }
     }
 
@@ -149,7 +229,7 @@ export function resolveBranchForkIndex(
       }
 
       if (ts >= forkInfo.startedAt - 0.001) {
-        return groupIndex
+        return snapOutOfStandaloneRun(groups, groupIndex, afterHiddenPromptFlags)
       }
 
       sawInheritedTimestamp = true
@@ -287,7 +367,9 @@ export function useThreadBranchFork(
     fork
       ? s.thread.messages
           .map(message => {
-            const custom = message.metadata?.custom as { rowId?: number; timelineTimestamp?: number } | undefined
+            const custom = message.metadata?.custom as
+              | { afterHiddenPrompt?: boolean; rowId?: number; timelineTimestamp?: number }
+              | undefined
             const rowId = typeof custom?.rowId === 'number' && Number.isFinite(custom.rowId) ? String(custom.rowId) : ''
             const ts =
               typeof custom?.timelineTimestamp === 'number' && Number.isFinite(custom.timelineTimestamp)
@@ -295,8 +377,9 @@ export function useThreadBranchFork(
                 : message.createdAt
                   ? String(message.createdAt.getTime() / 1000)
                   : ''
+            const afterHiddenPrompt = custom?.afterHiddenPrompt === true ? '1' : '0'
 
-            return `${rowId}:${ts}`
+            return `${rowId}:${ts}:${afterHiddenPrompt}`
           })
           .join(',')
       : ''
@@ -312,17 +395,11 @@ export function useThreadBranchFork(
     }
 
     const pairs = anchorsSig ? anchorsSig.split(',') : []
-    const rowIds = pairs.map(pair => {
-      const [rawId] = pair.split(':')
-
-      return rawId ? Number(rawId) : undefined
-    })
-    const timestamps = pairs.map(pair => {
-      const [, rawTs] = pair.split(':')
-
-      return rawTs ? Number(rawTs) : undefined
-    })
-    const absolute = resolveBranchForkIndex(groups, timestamps, fork, rowIds)
+    const fields = pairs.map(pair => pair.split(':'))
+    const rowIds = fields.map(([rawId]) => (rawId ? Number(rawId) : undefined))
+    const timestamps = fields.map(([, rawTs]) => (rawTs ? Number(rawTs) : undefined))
+    const afterHiddenPromptFlags = fields.map(([, , rawFlag]) => rawFlag === '1')
+    const absolute = resolveBranchForkIndex(groups, timestamps, fork, rowIds, afterHiddenPromptFlags)
 
     // In a windowed tail (olderAvailable === true), if every loaded turn is post-fork (absolute === 0),
     // the actual fork boundary lives above "Show earlier" — do not paint a false divider mid-branch.

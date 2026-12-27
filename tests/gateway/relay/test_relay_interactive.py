@@ -204,7 +204,7 @@ async def test_prompt_response_resolves_clarify_choice_and_other(monkeypatch):
         lambda cid, resp: resolved.append((cid, resp)) or True,
     )
     monkeypatch.setattr(
-        "approval.clarify_gateway.mark_awaiting_text", lambda cid: marked.append(cid)
+        "approval.clarify_gateway.mark_awaiting_text", lambda cid, *, literal: marked.append((cid, literal))
     )
     # Positional id maps back to the REAL choice text.
     event = _event({"prompt_id": prompt_id, "option_id": "c1"})
@@ -216,7 +216,7 @@ async def test_prompt_response_resolves_clarify_choice_and_other(monkeypatch):
     prompt_id2 = stub.sent[-1]["prompt_id"]
     event2 = _event({"prompt_id": prompt_id2, "option_id": "other"})
     assert await adapter._consume_prompt_response(event2) is True
-    assert marked == ["cl-10"]
+    assert marked == [("cl-10", True)]
 
 
 # ── Discord type-3 hp1 decode ────────────────────────────────────────────

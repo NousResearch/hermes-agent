@@ -28,7 +28,7 @@ from .sessions import append_guarded, append_result, check_rows, new_message
 __all__ = ["InMemoryWorkerCompactionVerbs"]
 
 _ARCHIVE_FIELDS = ("messages", "model_config_patch", "watermark", "lock_holder", "tail_count")
-_ARCHIVE_OPTIONAL = ("carried_messages", "covered_ids", "unresolved_held", "held_for_cas")
+_ARCHIVE_OPTIONAL = ("carried_messages", "covered_ids", "unresolved_held", "held_for_cas", "system_prompt")
 _PUBLISH_FIELDS = ("child_session_id", "source", "messages", "model", "model_config", "system_prompt", "cwd", "profile_name",
                    "compression_lock_holder", "require_compression_lease", "require_lease_refresh", "lease_ttl_seconds", "watermark", "watermark_ceiling")
 _MARKERS = ("_branched_from", "_delegate_from", "_reset_from")
@@ -72,6 +72,8 @@ def _replacement(message: Mapping[str, Any]) -> NewMessage:
 def _check_archive(step: Step, payload: dict[str, Any]) -> None:
     """The archive payload checks, in order."""
     require_fields(payload, _ARCHIVE_FIELDS, _ARCHIVE_OPTIONAL)
+    if payload.get("system_prompt") is not None and not isinstance(payload["system_prompt"], str):
+        refuse("invalid_params")
     check_rows(step, payload["messages"], HANDOFF_MESSAGE_FIELDS)
     if not _dict_list(payload.get("carried_messages") or []):
         refuse("invalid_params")
@@ -101,7 +103,8 @@ def _archive(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
         sid, [_replacement(m) for m in payload["messages"]], watermark=None if watermark is None else Watermark(MessageId(watermark) if watermark else None),
         carried_tail_count=payload["tail_count"], lock_holder=holder,
         model_config_patch=payload["model_config_patch"], carried=tuple(_held(m) for m in payload.get("carried_messages") or ()),
-        coverage=coverage, held_for_cas=None if cas is None else tuple(_held(m) for m in cas))
+        coverage=coverage, held_for_cas=None if cas is None else tuple(_held(m) for m in cas),
+        system_prompt=payload.get("system_prompt"))
     annotations = [{"_row_id": int(stamp.id), "timestamp": stamp.timestamp, "_db_row_snapshot": stamp.db_row_snapshot, "_canonical_row": None,
                     "message_uid": stamp.message_uid, "_tool_call_uids": None if stamp.tool_call_uids is None else dict(stamp.tool_call_uids),
                     "_tool_call_uid": stamp.tool_call_uid} for stamp in compacted.rows]

@@ -5,8 +5,12 @@ onto server.py's globals (method_ctx.bind_module) and reference them bare."""
 from __future__ import annotations
 
 import contextlib
+from typing import Any
 
 from .method_ctx import bind_module
+
+# Supplied by server.py when bind_module installs these functions.
+_adopt_continuation_key: Any
 
 
 def _tui_compression_config_signature(cfg: dict | None) -> tuple:
@@ -96,7 +100,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     section = cfg.get("compression")
     compression = section if isinstance(section, dict) else {}
     from agent.agent_init import config_context_length_for_runtime, set_config_context_length
-    from agent.native_compaction import apply_live_compaction_settings
+    from agent.compaction.native_compaction import apply_live_compaction_settings
     apply_live_compaction_settings(agent, compression)
     # Absence restores the agent_init/config default (0 = disabled).
     with contextlib.suppress(TypeError, ValueError):
@@ -264,15 +268,15 @@ def _compress_session_history(
     before_messages: list | None = None, history_version: int | None = None, trigger: str | None = None,
 ) -> tuple[int, dict]:
     """Single choke point for all manual-compress routes. ``focus_topic`` is the RAW argument string after
-    ``/compress``; the shared core (``agent.conversation_compression_manual``) parses boundary forms
+    ``/compress``; the shared core (``agent.compaction.conversation_compression_manual``) parses boundary forms
     (``here [N]``, ``up to here``, ``--keep N``) so a partial compress triggers on EVERY route instead of a
     FULL compress focused on the literal text. ``--preview`` returns without touching history."""
     from dataclasses import replace
 
     from agent.conversation_compression import finalize_context_engine_compression_notification
-    from agent.conversation_compression_manual import (
+    from agent.compaction.conversation_compression_manual import (
         AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args)
-    from agent.manual_compression_feedback import CompressionOutcome
+    from agent.compaction.manual_compression_feedback import CompressionOutcome
     agent = session["agent"]
     agent._last_compression_outcome = None  # callers report from it, also when no attempt runs below
     # Snapshot under the lock so the LLM-bound compression call does NOT hold history_lock for the
@@ -338,7 +342,7 @@ def _sync_session_key_after_compress(
             sid, old_key, new_session_id,
         )
     # Even if the approval module fails to import, anchor session_key on the continuation id.
-    session["session_key"] = new_session_id
+    _adopt_continuation_key(session, new_session_id)
     with contextlib.suppress(Exception):
         from approval import gate as approval
         with contextlib.suppress(Exception):

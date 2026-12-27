@@ -1,16 +1,70 @@
-"""Deliver through a plugin's ``Platform.standalone_send`` under core's standalone sender contract."""
+"""What both routes to a plugin transport share, and delivery through its ``Platform.standalone_send`` under core's
+standalone sender contract."""
 
+import asyncio
+import contextlib
+import dataclasses
+import functools
 import os
+import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from typing import Literal
+from typing import Literal, TypedDict
 
+from agent.delegation_context import is_delegated_child_process_context
 from gateway.config import PlatformConfig
 from gateway.outbound.senders import _AUDIO_EXTS, _IMAGE_EXTS, _VIDEO_EXTS, _VOICE_EXTS
 from gateway.platform_adapter import Media, Outbound, PlatformSettings, Receipt, platform_settings
-from gateway.platforms._shared import DeliveryOutcome, request_never_left
-from gateway.session_context import get_session_env
+from gateway.platforms._shared import DeliveryOutcome, request_never_left, send_error
+from gateway.session_context import bound_session_env, get_session_env, session_context_engaged
 
 Send = Callable[[Outbound, PlatformSettings], Awaitable[Receipt]]
+
+
+class SenderFacts(TypedDict):
+    origin: str | None
+    origin_session_id: str | None
+    delegated: bool
+
+
+def sender_facts() -> SenderFacts:
+    """The ``Outbound`` fields that say who is sending. Once this process binds sessions per task, its environment
+    may hold another session's values, so only a process that never did (a CLI, a child) reads them there."""
+    read = bound_session_env if session_context_engaged() else get_session_env
+    return {"origin": read("HERMES_SESSION_PLATFORM") or None, "origin_session_id": read("HERMES_SESSION_ID") or None,
+            "delegated": is_delegated_child_process_context()}
+
+
+def _is_ogg_opus(path: str) -> bool:
+    """Whether ``path`` is Ogg/Opus by name and by content: an ``.ogg`` may hold Vorbis, which no voice note plays."""
+    if os.path.splitext(path)[1].lower() not in _VOICE_EXTS:
+        return False
+    try:
+        with open(path, "rb") as file:
+            page = file.read(27 + 255 + 8)  # the first page's header, its longest segment table, the codec's magic
+    except OSError:
+        return False
+    return len(page) > 27 and page.startswith(b"OggS") and page.startswith(b"OpusHead", 27 + page[26])
+
+
+async def send_opus(media: Media, send: Callable[[Media], Awaitable[Receipt]]) -> Receipt:
+    """``send`` with a voice note converted to Ogg/Opus, or as it is when it needs no conversion or ffmpeg cannot
+    do it. The copy is in the audio cache, which the gateway prunes: a transport that took the message over
+    (``final=False``) still reads the file after ``send`` returns."""
+    if not media.is_voice or await asyncio.to_thread(_is_ogg_opus, media.source):
+        return await send(media)
+    from gateway.platforms.base import get_audio_cache_dir, transcode_to_ogg_opus
+
+    copy = str(get_audio_cache_dir() / f"voice_{uuid.uuid4().hex}.ogg")
+    taken_over = False
+    try:
+        converted = await asyncio.to_thread(transcode_to_ogg_opus, media.source, output_path=copy)
+        receipt = await send(dataclasses.replace(media, source=converted) if converted else media)
+        taken_over = not receipt.final
+        return receipt
+    finally:
+        if not taken_over:
+            with contextlib.suppress(OSError):
+                os.unlink(copy)
 
 
 def _media(path: str, is_voice: bool, force_document: bool) -> Media:
@@ -27,8 +81,9 @@ class StandaloneSender:
     """A ``PlatformEntry.standalone_sender_fn``: the text first, then each file, stopping at the first failure.
     The answer says what already landed, so a caller never repeats a message the chat shows."""
 
-    def __init__(self, send: Send) -> None:
+    def __init__(self, send: Send, *, opus_voice: bool = False) -> None:
         self._send = send
+        self._opus_voice = opus_voice
 
     async def __call__(
         self, pconfig: PlatformConfig, chat_id: str, message: str, *, thread_id: str | None = None,
@@ -41,17 +96,23 @@ class StandaloneSender:
         if not texts:
             return {"error": "Nothing to send"}
         settings = platform_settings(pconfig)
-        origin = get_session_env("HERMES_SESSION_PLATFORM") or None
+        sender = sender_facts()
         facts = {key: value for key, value in (("notify", notify), ("job_id", job_id)) if value is not None}
         outcome, message_id = DeliveryOutcome(), None
+
+        async def deliver(text: str, media: Media | None) -> Receipt:
+            return await self._send(Outbound(
+                str(chat_id), text, None, None if thread_id is None else str(thread_id), media, facts or None, **sender,
+            ), settings)
+
         for text, media in texts:
             try:
-                receipt = await self._send(Outbound(
-                    str(chat_id), text, None, None if thread_id is None else str(thread_id), media,
-                    facts or None, origin,
-                ), settings)
+                if media is not None and self._opus_voice:
+                    receipt = await send_opus(media, functools.partial(deliver, text))
+                else:
+                    receipt = await deliver(text, media)
             except Exception as exc:  # health: allow BLE001 -- plugin code; the caller needs what landed before it
-                return outcome.failure({"error": f"{type(exc).__name__}: {exc}"}, never_sent=request_never_left(exc))
+                return outcome.failure(send_error(f"{type(exc).__name__}: {exc}"), never_sent=request_never_left(exc))
             ids = [item for item in receipt.delivered_ids if item]
             # ``final=False``: the transport took the message over and delivers it itself.
             for landed in ids or ((receipt.message_id,) if receipt.success or not receipt.final else ()):
@@ -59,8 +120,12 @@ class StandaloneSender:
             if receipt.uncertain:
                 outcome.ambiguous()
             if not receipt.success and receipt.final:
-                return outcome.failure({"error": receipt.error or "The message was not sent"},
-                                       never_sent=receipt.never_sent)
+                failure = outcome.failure(send_error(receipt.error or "The message was not sent"),
+                                          never_sent=receipt.never_sent)
+                if receipt.permanent:
+                    failure.pop("retryable", None)
+                    failure["permanent"] = True  # nothing was sent, yet nobody may queue it for later either
+                return failure
             message_id = receipt.message_id or (ids[-1] if ids else message_id)  # the newest part, as ``send_result``
         media_delivered = {"media_delivered": True} if payloads else {}
         return {"success": True, "message_id": message_id, **media_delivered, **outcome.split_fields()}

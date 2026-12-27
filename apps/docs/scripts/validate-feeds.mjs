@@ -4,12 +4,20 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
+import policy from '../../../scripts/ci/skills-index-policy.json' with { type: 'json' };
+
 const text = z.string().min(1);
 const counts = z.record(text, z.int().nonnegative());
 const timestamp = z.iso.datetime({ offset: true });
 const tiers = ['official', 'verified', 'community'];
 const feeds = {
-  'skills.json': z.array(z.object({ name: text, category: text, source: text })),
+  'skills.json': z.array(z.object({
+    name: text,
+    category: text,
+    source: text,
+    identifier: z.unknown().optional(),
+    installIdentifier: z.unknown().optional(),
+  })),
   'skills-meta.json': z.object({
     totalSkills: z.int(), localSkills: z.int(), externalSkills: z.int(), bySource: counts,
     indexSkillCount: z.int().optional(), indexGeneratedAt: z.string().optional(),
@@ -28,6 +36,14 @@ const feeds = {
   'model-catalog.json': z.object({
     version: z.literal(1),
     providers: z.record(text, z.object({ models: z.array(z.object({ id: z.string().trim().min(1) })).min(1) })),
+  }),
+  // Clients refuse to load what this lists, so an entry they would skip must not publish.
+  'revoked-skills.json': z.object({
+    revoked: z.array(z.strictObject({
+      repo: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/).optional(),
+      hash: z.string().regex(/^sha256:[0-9a-f]{16}$/).optional(),
+      reason: text, action: text.optional(), date: z.iso.date(),
+    }).refine(entry => entry.repo || entry.hash, 'needs a repo or a hash')).min(1),
   }),
 };
 export const feedFiles = Object.keys(feeds);
@@ -54,8 +70,41 @@ function tally(rows, key, initial = []) {
   return Object.fromEntries([...initial, ...Object.keys(groups)].map(name => [name, groups[name]?.length ?? 0]));
 }
 
+const retiredSources = new Set(policy.retiredSources.map(source => source.trim().toLowerCase()));
+const retiredHosts = new Set(policy.retiredHosts.map(host => host.trim().toLowerCase()));
+
+function isRetiredSource(value) {
+  return typeof value === 'string' && retiredSources.has(value.trim().toLowerCase());
+}
+
+function isRetiredIdentifier(value) {
+  if (typeof value !== 'string') return false;
+  const text = value.replace(/^[/ \t\r\n]+|[/ \t\r\n]+$/g, '');
+  if (!text) return false;
+  if (text.startsWith('@')) return true;
+  const lowered = text.toLowerCase();
+  if (lowered.startsWith('http://') || lowered.startsWith('https://')) {
+    try {
+      const host = new URL(text).hostname.toLowerCase().replace(/^www\./, '');
+      return retiredHosts.has(host);
+    } catch {
+      return false;
+    }
+  }
+  const slash = lowered.indexOf('/');
+  return slash !== -1 && retiredSources.has(lowered.slice(0, slash).trim());
+}
+
+export function retiredSkill(row) {
+  if (!row || typeof row !== 'object') return false;
+  return isRetiredSource(row.source)
+    || isRetiredIdentifier(row.identifier)
+    || isRetiredIdentifier(row.installIdentifier);
+}
+
 function checkSkills(dir) {
   const skills = readFeed(dir, 'skills.json');
+  if (skills.some(retiredSkill)) throw new Error('skills.json contains a retired registry');
   const meta = readFeed(dir, 'skills-meta.json');
   if (meta.totalSkills !== skills.length || meta.localSkills + meta.externalSkills !== skills.length) {
     throw new Error('api/skills-meta.json totalSkills or local/external counts disagree with skills.json');
@@ -69,7 +118,8 @@ function checkSkills(dir) {
 const indexEntry = z.object({ source: text, identifier: text });
 
 function validateIndex(index, meta) {
-  if (index.skills.length < 1500) throw new Error('skills-index.json contains fewer than 1500 skills');
+  if (index.skills.some(retiredSkill)) throw new Error('skills-index.json contains a retired registry');
+  if (index.skills.length < policy.minTotal) throw new Error(`skills-index.json contains fewer than ${policy.minTotal} skills`);
   const invalid = index.skills.findIndex(entry => !indexEntry.safeParse(entry).success);
   if (invalid !== -1) throw new Error(`skills-index.json entry ${invalid} lacks a source or identifier`);
   if (Date.now() - Date.parse(index.generated_at) > 26 * 3600000) throw new Error('skills-index.json is older than 26 hours');
@@ -112,6 +162,7 @@ export function validateFeeds(dir) {
   checkSkills(dir);
   checkPlugins(dir);
   readFeed(dir, 'automation-blueprints-index.json');
+  readFeed(dir, 'revoked-skills.json');
   const catalog = readFeed(dir, 'model-catalog.json');
   if (!Object.keys(catalog.providers).length) throw new Error('api/model-catalog.json has no providers');
 }

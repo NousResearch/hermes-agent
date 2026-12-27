@@ -645,6 +645,8 @@ def _dispatch_skill(rid, params, session, name, arg):
                 return _ok(rid, {
                     "type": "skill", "message": msg, "name": cmds[key].get("name", name),
                     "display": _skill_scaffold_projection(msg)})
+        if notice := sc.revoked_command_notice(name):
+            return _err(rid, 5031, notice)  # ty: ignore[unresolved-reference]  # rebound from server.py
     return None
 
 
@@ -661,7 +663,8 @@ def _prompt_builtin(module: str, fn: str, kw: str = ""):
 
     def cmd(rid, params, session, name, arg):
         build = getattr(_tools_mod(module), fn)
-        return _ok(rid, {"type": "send", "message": build(**{kw: arg}) if kw else build(arg)})
+        msg = build(**{kw: arg}) if kw else build(arg)
+        return _ok(rid, {"type": "send", "message": msg, "display": _skill_scaffold_projection(msg)})  # ty: ignore[unresolved-reference]  # rebound from server.py
     return cmd
 
 
@@ -683,8 +686,8 @@ def _cmd_init(rid, params, session, name, arg):
         cwd = get_session_cwd(skey) if skey else None
     if not (cwd and os.path.isdir(cwd)):  # a deleted project/removed worktree must not win
         cwd = _session_cwd(session) if session else None
-    return _ok(rid, {"type": "send", "message": build_init_prompt_for_cwd(
-        extra=arg, cwd=cwd, session_key=skey)})
+    msg = build_init_prompt_for_cwd(extra=arg, cwd=cwd, session_key=skey)
+    return _ok(rid, {"type": "send", "message": msg, "display": _skill_scaffold_projection(msg)})  # ty: ignore[unresolved-reference]  # rebound from server.py
 
 
 def _cmd_moa(rid, params, session, name, arg):
@@ -1688,6 +1691,7 @@ def _plugin_rows_in_snapshot() -> list[dict]:
             "servers": _plugin_server_rows(_dir_path, key, portable=portable, catalog_titles=titles),
             # Tools this package's own code registered: Desktop's tool-media renderer ownership check.
             "tools": owned_tools.get(key, []),
+            **(cat.installed_source_fields(_dir_path) if _dir_path else {}),
             **provenance,
             "catalog_default": provenance.get("catalog_name") in defaults,
             **({"update_available": True, "update_target": target}

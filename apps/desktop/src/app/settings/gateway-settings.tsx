@@ -94,15 +94,18 @@ const EMPTY_STATE: GatewaySettingsState = {
 }
 
 export function normalizeGatewaySettingsState(
-  config: Partial<GatewaySettingsState> | null | undefined
+  config: Partial<GatewaySettingsState> | null | undefined,
+  remoteOnly = false
 ): GatewaySettingsState {
-  if (!config || typeof config !== 'object') {
-    return { ...EMPTY_STATE }
+  const entries = config && typeof config === 'object' ? Object.entries(config) : []
+  const defined = Object.fromEntries(entries.filter(([, value]) => value != null))
+  const state = { ...EMPTY_STATE, ...defined }
+
+  if (remoteOnly && state.mode === 'local') {
+    state.mode = 'cloud'
   }
 
-  const defined = Object.fromEntries(Object.entries(config).filter(([, value]) => value != null))
-
-  return { ...EMPTY_STATE, ...defined }
+  return state
 }
 
 export function savedCloudConnectionUrl(config: Pick<GatewaySettingsState, 'mode' | 'remoteUrl'>): string {
@@ -312,7 +315,7 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
   const keychainEncryption = useKeychainEncryption()
 
   const acceptSavedConfig = (config: GatewaySettingsState): void => {
-    const normalized = normalizeGatewaySettingsState(config)
+    const normalized = normalizeGatewaySettingsState(config, window.hermesDesktop?.remoteOnlyBackend)
 
     setState(normalized)
     remote.reset({

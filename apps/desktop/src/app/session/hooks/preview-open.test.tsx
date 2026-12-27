@@ -12,7 +12,8 @@ import {
   markBrowserTabPopped,
   noteBrowserPage,
   openPreview,
-  type PreviewTarget
+  type PreviewTarget,
+  setPreviewTabPinned
 } from '@/store/preview'
 import { $activeSessionId, $currentCwd, $messages, $selectedStoredSessionId } from '@/store/session'
 
@@ -278,6 +279,29 @@ describe('preview routing', () => {
           ['/tmp/main.html', 'stored-main']
         ])
         expect($previewTarget.get()?.path).toBe('/tmp/main.html')
+      } finally {
+        $sessionTiles.set(tiles)
+      }
+    })
+
+    it('does not let a background tile close a page another chat pinned', async () => {
+      const { $sessionTiles } = await import('@/store/session-states')
+      const tiles = $sessionTiles.get()
+
+      $selectedStoredSessionId.set('stored-main')
+      $sessionTiles.set([{ dir: 'right', runtimeId: 'tile-runtime', storedSessionId: 'stored-tile' }])
+      render(<Harness />)
+
+      try {
+        await emitPreviewOpen('/tmp/pinned.html')
+        await waitFor(() => expect($previewTabs.get()).toHaveLength(1))
+        setPreviewTabPinned($previewTabs.get()[0]!.id, true)
+
+        await emitPreviewClose('/tmp/pinned.html', 'tile-runtime')
+        expect($previewTabs.get()).toHaveLength(1)
+
+        await emitPreviewClose('/tmp/pinned.html')
+        await waitFor(() => expect($previewTabs.get()).toHaveLength(0))
       } finally {
         $sessionTiles.set(tiles)
       }

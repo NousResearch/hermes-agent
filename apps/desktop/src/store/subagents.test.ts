@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  $settledSubagentsBySession,
   $subagentsBySession,
   activeSubagentCount,
   buildSubagentTree,
@@ -460,6 +461,33 @@ describe('subagent store', () => {
       expect(first()).toMatchObject({ delegationId: 'd2', status: 'completed', summary: 'Done 2' })
     })
 
+    it.each(['live', 'list'] as const)(
+      'keeps the finished run outcome for its own card when a continued run (via=%s) reuses its id',
+      via => {
+        $settledSubagentsBySession.set({})
+        start('d1', { goal: 'Pass 1', task_index: 0 })
+        done('d1', 'completed', { summary: 'Done 1' })
+        if (via === 'live') {
+          start('d2', { goal: 'Pass 2', task_index: 0 })
+        } else {
+          snap({ delegation_id: 'd2', goal: 'Pass 2', started_at: 200, task_index: 0 })
+        }
+        expect(first()).toMatchObject({ delegationId: 'd2', status: 'running', taskIndex: 0 })
+        expect($settledSubagentsBySession.get().owner).toMatchObject([
+          { delegationId: 'd1', id: 'sa-1', status: 'completed' }
+        ])
+
+        done('d2', 'failed', { summary: 'Done 2' })
+        pruneFinishedSessionSubagents('owner')
+        expect(
+          ($settledSubagentsBySession.get().owner ?? []).map(o => [o.delegationId, o.status])
+        ).toEqual([
+          ['d1', 'completed'],
+          ['d2', 'failed']
+        ])
+      }
+    )
+
     it('handles consecutive follow-ups, stop and failure outcomes, and rejects stale frames', () => {
       start('d1')
       done('d1')
@@ -506,7 +534,8 @@ describe('subagent store', () => {
         delegationId: 'd2',
         model: 'm1',
         taskCount: 1,
-        taskIndex: 0,
+        // Run-scoped: not d1's index 2. An unindexed frame gets the "no index" sentinel.
+        taskIndex: -1,
         startedAt: 20_000,
         updatedAt: 20_000,
         filesRead: [],
@@ -530,7 +559,7 @@ describe('subagent store', () => {
       expect(first()).toMatchObject({
         delegationId: 'd3',
         taskCount: 1,
-        taskIndex: 0,
+        taskIndex: -1,
         startedAt: 5_000,
         updatedAt: 5_000
       })

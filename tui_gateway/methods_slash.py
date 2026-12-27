@@ -259,7 +259,7 @@ def _format_live_context_output(sid: str, session: dict, arg: str) -> str:
 
     breakdown_lines: list[str] = []
     if (agent := session.get("agent")) is not None:
-        # Live agent: the desktop gauge's engine (agent.context_breakdown) —
+        # Live agent: the desktop gauge's engine (agent.compaction.context_breakdown) —
         # full Cursor-style breakdown, provider-anchored, no provider calls.
         # `all` expands per-skill / per-toolset costs, matching the CLI.
         with session["history_lock"]:
@@ -269,7 +269,7 @@ def _format_live_context_output(sid: str, session: dict, arg: str) -> str:
             # prompt build inside would key its workspace pin on the backend's cwd.
             tokens = _set_session_context(session["session_key"], cwd=_session_cwd(session))
             try:
-                from agent.context_breakdown import (
+                from agent.compaction.context_breakdown import (
                     compute_context_details,
                     compute_session_context_breakdown,
                     render_context_breakdown_lines)
@@ -453,9 +453,9 @@ def _compress_live_with_feedback(sid: str, session: dict, agent, arg: str, *, sn
     ``here [N]`` / ``--keep N``). CompressionLockHeld is a clean no-op (skip note returned);
     other errors propagate to the caller, which finalizes the context-engine notification."""
     from agent.conversation_compression import finalize_context_engine_compression_notification
-    from agent.conversation_compression_manual import (
+    from agent.compaction.conversation_compression_manual import (
         AGGRESSIVE_UNSUPPORTED, compress_now, parse_compress_args, render_compress_result)
-    from agent.manual_compression_feedback import describe_compression_lock_skip, summarize_manual_compression
+    from agent.compaction.manual_compression_feedback import describe_compression_lock_skip, summarize_manual_compression
     from agent.model_metadata import estimate_request_tokens_rough
     request = parse_compress_args(arg)
     if request.aggressive:

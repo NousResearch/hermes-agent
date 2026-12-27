@@ -29,7 +29,7 @@ from .models import ModelFacts
 from .plugin import Plugin
 from .projection import Json, thaw
 from .services import (
-    Backends, Completion, CronService, CuratedMemory, HostSettings, HttpService, Image,
+    Backends, ClientInfo, ClientPresence, Completion, CronService, CuratedMemory, HostSettings, HttpService, Image,
     McpService, MediaKind, MediaService, PostedMessage, ProcessRole, Profiles,
     SessionOrigin, SessionReader, SkillInfo, ToolsService,
     NavigationDecision,
@@ -258,17 +258,82 @@ class FakeState(_Guarded):
         self._values.pop(self._key(key), None)
 
 
+class _FakeFacts:
+    """Answers `SessionService` with what the test set on its `FakeSession`."""
+
+    def __init__(self, session: FakeSession) -> None:
+        self._session = session
+
+    def _read(self) -> FakeSession:
+        self._session._check()
+        return self._session
+
+    def source(self) -> str:
+        return self._read().source
+
+    def platform(self) -> str:
+        return self._read().platform
+
+    def fork_origin(self) -> str:
+        return self._read().fork_origin
+
+    def turn_origin(self) -> str | None:
+        return self._read().turn_origin
+
+    def turn_client(self) -> ClientInfo | None:
+        return self._read().turn_client
+
+    def viewers(self) -> tuple[ClientPresence, ...]:
+        return tuple(self._read().viewers)
+
+    def webhook_delivery_platforms(self) -> tuple[str, ...] | None:
+        platforms = self._read().webhook_delivery_platforms
+        return None if platforms is None else tuple(platforms)
+
+    def in_delegated_child(self, include_subprocesses: bool) -> bool:
+        del include_subprocesses
+        return self._read().delegated_child
+
+    def kanban_task_id(self) -> str | None:
+        return self._read().kanban_task_id
+
+
 class FakeSession(_Guarded):
     """A local conversation with a transcript of posts, edits and injected turns."""
 
-    def __init__(self, session_id: str = "", *, cwd: str | Path = "", surface: str = "test",
-                 key: str = "", origin: SessionOrigin | None = None) -> None:
+    def __init__(
+        self,
+        session_id: str = "",
+        *,
+        cwd: str | Path = "",
+        surface: str = "test",
+        key: str = "",
+        origin: SessionOrigin | None = None,
+        source: str = "",
+        platform: str = "",
+        fork_origin: str = "",
+        turn_origin: str | None = None,
+        turn_client: ClientInfo | None = None,
+        viewers: Sequence[ClientPresence] = (),
+        webhook_delivery_platforms: Sequence[str] | None = None,
+        delegated_child: bool = False,
+        kanban_task_id: str | None = None,
+    ) -> None:
         super().__init__()
         self.session_id = session_id
         self.cwd = str(cwd)
         self.surface = surface
         self.key = key
         self.origin = origin
+        self.source = source
+        self.platform = platform or (origin.platform if origin is not None else "")
+        self.fork_origin = fork_origin
+        self.turn_origin = turn_origin
+        self.turn_client = turn_client
+        self.viewers = viewers
+        self.webhook_delivery_platforms = webhook_delivery_platforms
+        self.delegated_child = delegated_child
+        self.kanban_task_id = kanban_task_id
         self.posts: dict[str, str] = {}
         """Posted messages by ID, with edits applied."""
         self.injected: list[str] = []
@@ -309,7 +374,7 @@ class FakeSession(_Guarded):
         """Return a `SessionService` that records into this fake."""
         self._check()
         return SessionService(self.session_id, self._cwd, self._surface, self._cron,
-                              self._identity, self._post, self._ask, self._inject)
+                              self._identity, self._post, self._ask, self._inject, _FakeFacts(self))
 
 
 class FakeEvents(_Guarded):
@@ -696,10 +761,12 @@ class _Offline:
     """No network, scheduler, provider or tool access unless a test supplies that port."""
 
     request = call = _offline
-    list = transcript = usage = search = delete = _offline
+    list = transcript = usage = search = delete = lineage = last_messages = _offline
     providers = models = efforts = known = route = account_usage = normalize_provider = service_tier = _offline
     selected = select = section = config = update_config = _offline
     create = update = pause = resume = remove = _offline
+    ensure_named = preview_next_run = delivery_platforms = _offline
+    agent_scheduling_allowed = property(_offline)
     get = _offline
 
 
@@ -797,6 +864,10 @@ class FakeServices:
             self._check()
             return Profiles((profile,), profile)
 
+        def get_cli_prefix() -> str:
+            self._check()
+            return "hermes" if profile == "default" else f"hermes -p {profile}"
+
         def get_process_role() -> ProcessRole:
             self._check()
             return process_role
@@ -821,6 +892,7 @@ class FakeServices:
             mcp=guard(mcp), host_settings=guard(host_settings), _skills=get_skills,
             state=self.state, events=self.events,
             _legacy_directory=lambda: self.legacy_data_dir, _curated_memory=get_memory,
+            _cli_prefix=get_cli_prefix,
         )
 
     def _check(self) -> None:

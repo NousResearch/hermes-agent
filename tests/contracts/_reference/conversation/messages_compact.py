@@ -389,7 +389,7 @@ class MessageCompactMixin(MessageBase):
     def compact(self, session_id: SessionId, replacement: Sequence[NewMessage], *, watermark: Optional[Watermark] = None,
                 carried_tail_count: int = 0, lock_holder: Optional[str] = None, model_config_patch: Optional[Mapping[str, JsonValue]] = None,
                 carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None,
-                held_for_cas: Optional[Sequence[HeldMessage]] = None) -> CompactionResult:
+                held_for_cas: Optional[Sequence[HeldMessage]] = None, system_prompt: Optional[str] = None) -> CompactionResult:
         scope = self._backend.scope
         verify_lease(self._backend, scope, session_id, lock_holder)
         if model_config_patch is not None and str(session_id) not in self._sessions(scope):
@@ -410,6 +410,8 @@ class MessageCompactMixin(MessageBase):
             transcript.recount()
             if model_config_patch is not None:
                 self._merge_model_config(scope, session_id, model_config_patch)
+            if system_prompt is not None and (session := self._sessions(scope).get(str(session_id))) is not None:
+                session["system_prompt"] = system_prompt
         return CompactionResult(active_count=len(transcript.active()), rows=tuple(row_stamp(row) for row in inserted))
 
     def rewritten_held_row_ids(self, session_id: SessionId, held: Sequence[HeldMessage]) -> tuple[MessageId, ...]:

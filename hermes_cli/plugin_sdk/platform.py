@@ -154,6 +154,13 @@ def _callbacks(ctx: "Registrar", platform: Platform, services: "Services") -> di
         found["standalone_send"] = deliver
     if (parse := platform.parse_target) is not None:
         found["parse_target"] = lambda ref: parse(ref)
+    if (syntax := platform.target_ref_syntax) is not None:
+        found["target_ref_syntax"] = lambda ref: syntax(ref)
+    if (binds := platform.binds_port) is not None:
+        found["binds_port"] = lambda settings: binds(_as_settings(settings)) is True
+    if platform.config_connected is not None:
+        connected = _predicate(platform.config_connected, services)
+        found["config_connected"] = lambda settings: connected(lambda: settings)
     if platform.setup is not None:
         found["setup"] = _setup(ctx, platform, services)
     return found
@@ -186,6 +193,14 @@ def bind_platform(ctx: "Registrar", platform: Platform, services: "Services") ->
         allowlist_suppresses_pairing=platform.allowlist_suppresses_pairing,
         send_policy=platform.send_policy,
         traits=platform.traits,
+        required_env=platform.required_env,
+        install_hint=platform.install_hint,
+        dashboard=platform.dashboard,
+        env_value_rules=dict(platform.env_value_rules),
+        env_enable_credentials=platform.env_enable_credentials,
+        shared_env_prefixes=platform.shared_env_prefixes,
+        policy_matching={"case_insensitive": platform.access_policy_case_insensitive,
+                         "wildcard": platform.access_policy_wildcard},
     )
 
 

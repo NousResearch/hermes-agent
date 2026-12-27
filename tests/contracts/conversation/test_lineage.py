@@ -272,6 +272,32 @@ def test_tool_rotation_root_climbs_tool_continuations_only(backend, scope_a):
     assert store_a.lineage.tool_rotation_root(SessionId("lin-tr-missing")) == "lin-tr-missing"
 
 
+# ── rotation_lineage ──────────────────────────────────────────────────────────
+
+
+def test_rotation_lineage_joins_tool_rotations_and_matches_lineage_elsewhere(backend, scope_a):
+    store_a = backend.open(scope_a)
+    store_a.sessions.create(_new("lin-rl-a", source="tool"))
+    _continue(backend, scope_a, "lin-rl-a", "lin-rl-b", source="tool")
+    _continue(backend, scope_a, "lin-rl-b", "lin-rl-c", source="tool")
+    run = ("lin-rl-a", "lin-rl-b", "lin-rl-c")
+    # CONTRACT: a tool run's rotations are one chain, root first, whichever segment is asked.
+    for sid in run:
+        assert store_a.lineage.rotation_lineage(SessionId(sid)) == run
+    # CONTRACT: a marked child, a tool child of an open parent and a tool fork of another source stay alone.
+    store_a.sessions.create(_new(
+        "lin-rl-delegate", source="tool", parent_session_id=SessionId("lin-rl-b"), lineage_kind=SessionLineageKind.DELEGATE))
+    store_a.sessions.create(_new("lin-rl-kid", source="tool", parent_session_id=SessionId("lin-rl-c")))
+    _chain(backend, scope_a, "lin-rl-cli", "lin-rl-cli-2")
+    store_a.sessions.create(_new("lin-rl-fork", source="tool", parent_session_id=SessionId("lin-rl-cli")))
+    for sid in ("lin-rl-delegate", "lin-rl-kid", "lin-rl-fork"):
+        assert store_a.lineage.rotation_lineage(SessionId(sid)) == (sid,)
+    assert store_a.lineage.rotation_lineage(SessionId("lin-rl-c")) == run
+    # CONTRACT: any other session answers as lineage does; an unknown id has none.
+    assert store_a.lineage.rotation_lineage(SessionId("lin-rl-cli-2")) == ("lin-rl-cli", "lin-rl-cli-2")
+    assert store_a.lineage.rotation_lineage(SessionId("lin-rl-missing")) == ()
+
+
 # ── is_fork_child ─────────────────────────────────────────────────────────────
 
 

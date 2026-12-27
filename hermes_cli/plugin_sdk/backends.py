@@ -29,6 +29,10 @@ _EDIT_ATTEMPTS = 5
 # or a callback after the call that started it returned.
 no_caller: ContextVar[bool] = ContextVar("plugin_host_no_caller", default=False)
 
+# The secrets a plugin host bound when it started, in the context of a request that brought no turn of its own.
+# They miss every later change, so `owner_profile_scope` never answers from them.
+host_start_secrets: ContextVar[Mapping[str, str] | None] = ContextVar("plugin_host_start_secrets", default=None)
+
 
 @dataclass(frozen=True, slots=True)
 class _Family:

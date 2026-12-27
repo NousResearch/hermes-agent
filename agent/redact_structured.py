@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable
 from typing import Any
 
@@ -11,14 +12,27 @@ from agent.redact_vault_values import redact_registered_vault_values
 
 _MASK = "***"
 _SENTINEL = "[redaction-unverified]"
+_BASE64_RUN_RE = re.compile(r"[A-Za-z0-9+/]{1024,}={0,2}")
 
-__all__ = ["redact_structured"]
+__all__ = ["omit_base64", "redact_structured"]
 
 
 def _redact(text: str) -> str:
     from agent.redact import redact_sensitive_text
 
     return redact_sensitive_text(text, force=True)
+
+
+def omit_base64(payload: Any) -> Any:
+    """*payload* with long base64 runs (attached images, audio, video, also when an error echoes them) replaced
+    by their length: a file written for debugging must not keep a copy of the user's media."""
+    if isinstance(payload, dict):
+        return {k: omit_base64(v) for k, v in payload.items()}
+    if isinstance(payload, (list, tuple)):
+        return [omit_base64(v) for v in payload]
+    if isinstance(payload, str):
+        return _BASE64_RUN_RE.sub(lambda m: f"[{len(m[0])} base64 characters omitted]", payload)
+    return payload
 
 
 def redact_structured(payload: Any) -> Any:

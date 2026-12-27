@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
+from agent.compaction.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from agent.turn_context import build_api_messages
 from persistence.conversation.messages import ConversationRequest
 from tests.agent import test_in_place_preflight_rewind as _rewind

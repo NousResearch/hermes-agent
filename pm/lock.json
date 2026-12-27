@@ -95,6 +95,19 @@
       },
       "version": "0.87.0"
     },
+    "cua-driver-gestures": {
+      "artifacts": {
+        "linux-arm64": {
+          "sha256": "a078777839b883b2c68b47cd62100d964628effc1f5c56f83dd4e775b1e40aef",
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-linux-arm64-binary.tar.gz"
+        },
+        "linux-x64": {
+          "sha256": "0e9bdfb6d26342e5585c2fd52888de71440f123105d1356f278589f9b80caefd",
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-linux-x86_64-binary.tar.gz"
+        }
+      },
+      "version": "0.82.1"
+    },
     "dmgbuild": {
       "artifacts": {
         "darwin-arm64": {

@@ -84,6 +84,23 @@ def resolve_cua_driver_cmd(override: Optional[str] = None) -> Optional[str]:
     installed = installed_package("cua-driver")
     return str(installed.binary) if installed and installed.binary else None
 
+def legacy_gesture_driver() -> str:
+    """Absolute path of the pinned older driver that Linux held drags run on, installed on first use.
+
+    Never the main driver and never ``HERMES_CUA_DRIVER_CMD``. Raises ``pm.InstallError`` when it cannot be
+    had (another OS, offline, on-demand installs disabled). The first call may block on a download.
+    """
+    from pm import InstallError, ensure, installed_package  # health: allow PLC0415 -- on-demand, only when a Linux held drag needs it
+
+    name = "cua-driver-gestures"
+    installed = installed_package(name)
+    if installed is None:
+        ensure(name)
+        installed = installed_package(name)
+    if installed is None or installed.binary is None:
+        raise InstallError(name, "the installed driver could not be found")
+    return str(installed.binary)
+
 def cua_driver_binary_available() -> bool:
     """True if PM or an explicit override selects a local driver."""
     return resolve_cua_driver_cmd() is not None

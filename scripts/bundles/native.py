@@ -26,6 +26,7 @@ from pm.testenv import DEVELOPER_TOOLS
 # demand instead of packing every GPU backend into every desktop installer.
 _FIRST_USE_TOOLS = frozenset({
     "chromium",
+    "cua-driver-gestures",
     "llamacpp-cpu",
     "llamacpp-cuda",
     "llamacpp-hip",

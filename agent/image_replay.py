@@ -201,8 +201,7 @@ def retain_tool_image(data_url: str) -> tuple[str, Optional[str]]:
     request and every replay carry the same bytes. Bytes that are no supported image, or a store that
     cannot be written, return the URL unchanged and no hint: the row then stays text on rebuilt turns."""
     from agent.image_routing import _file_to_data_url
-    from gateway.session_ingress_media import native_inputs_root, native_inputs_store, sniff_image_mime
-    from hermes_dir_acl import make_user_dir
+    from gateway.session_ingress_media import capture_native_media, sniff_image_mime
 
     header, _, encoded = data_url.partition(",")
     try:
@@ -212,25 +211,14 @@ def retain_tool_image(data_url: str) -> tuple[str, Optional[str]]:
     ext = _TOOL_IMAGE_EXT.get(sniff_image_mime(data) or "")
     if ext is None:
         return data_url, None
-    digest = hashlib.sha256(data).hexdigest()
-    temporary = None
     try:
-        make_user_dir(native_inputs_store() / digest, mode=0o700, parents=True, exist_ok=True)
-        path = native_inputs_root() / digest / f"tool_{digest[:32]}{ext}"
-        if path.is_file() and not path.is_symlink():
-            os.utime(path)  # shown again: restart its retention age (sweep_settled_media)
-        else:
-            fd, temporary = tempfile.mkstemp(prefix=".tool-", dir=path.parent)
-            with os.fdopen(fd, "wb") as output:
-                output.write(data)
-            os.replace(temporary, path)
-            temporary = None
-    except OSError as exc:
+        with tempfile.TemporaryDirectory(prefix="hermes-tool-image-") as folder:
+            staged = Path(folder) / f"tool_{hashlib.sha256(data).hexdigest()[:32]}{ext}"
+            staged.write_bytes(data)
+            path = Path(capture_native_media([staged])[0]["path"])
+    except (OSError, ValueError) as exc:
         logger.warning("image_replay: could not keep a tool image for later turns: %s", exc)
         return data_url, None
-    finally:
-        if temporary is not None:
-            Path(temporary).unlink(missing_ok=True)
     url = _file_to_data_url(path)
     return (url, f"[Image attached at: {path}]") if url else (data_url, None)
 
@@ -410,9 +398,10 @@ def replay_recent_images(api_messages: list[dict[str, Any]], keep: int,
     return attached
 
 
-def _turn_replay_window(agent: Any) -> int:
-    """Images to replay this turn: 0 unless the model takes images natively. Resolved once per turn
-    (keyed on the turn's frozen admission clock and the model), not per tool-loop request."""
+def _turn_replay_window(agent: Any) -> tuple[int, bool]:
+    """User images to replay this turn (0 unless the model takes images natively) and whether the route
+    also takes them inside tool results. Resolved once per turn (keyed on the turn's frozen admission
+    clock and the model), not per tool-loop request."""
     provider = (getattr(agent, "provider", "") or "").strip()
     model = (getattr(agent, "model", "") or "").strip()
     key = (getattr(agent, "_current_turn_timestamp", None), provider, model)
@@ -421,26 +410,34 @@ def _turn_replay_window(agent: Any) -> int:
         return cached[1]
     from agent.image_routing import decide_image_input_mode
     from hermes_cli.config import load_config_readonly
+    from tools.vision_tools import _accepts_tool_result_images
 
     cfg = load_config_readonly()
     keep = resolve_replay_recent_images(cfg)
     if keep > 0 and decide_image_input_mode(provider, model, cfg) != "native":
         keep = 0
-    agent._image_replay_window = (key, keep)
-    return keep
+    window = (keep, keep > 0 and _accepts_tool_result_images(provider, model, cfg))
+    agent._image_replay_window = (key, window)
+    return window
 
 
 def replay_for_agent(agent: Any, api_messages: list[dict[str, Any]]) -> None:
     """``build_api_messages`` hook: replay only when this turn's model takes images natively."""
+    from agent.vision_message_prep import _provider_model_key
+
     if not any(m.get("role") in _REPLAY_ROLES and isinstance(m.get("content"), str)
                and "[screenshot" in m["content"] for m in api_messages):
         return
-    if (keep := _turn_replay_window(agent)) <= 0:
+    keep, tools = _turn_replay_window(agent)
+    if keep <= 0:
         return
+    # A route that refused list-type tool content this session would refuse the replay too.
+    tools = tools and _provider_model_key(agent) not in (getattr(agent, "_no_list_tool_content_models", None) or ())
     held = getattr(agent, "_image_replay_files", None)
     if held is None:
         held = agent._image_replay_files = {}  # dropped when the turn ends (``run_conversation``)
-    if attached := replay_recent_images(api_messages, keep, held):
+    rows = api_messages if tools else [m for m in api_messages if m.get("role") != "tool"]
+    if attached := replay_recent_images(rows, keep, held):
         logger.info("image_replay: re-attached %d earlier image(s) to the request", attached)
 
 

@@ -493,3 +493,230 @@ def test_prune_cache_preserves_downloaded_wheels_unless_ci(tmp_path, build_tools
         second = build_requirements_environment([requirement], out=out, cache=cache, env=build_tools, offline=True, explicit=True)
         assert _run([str(second), "-I", "-c", "import cached_dep; print(cached_dep.__version__)"],
                     cwd=tmp_path, env=build_tools) == "1.0"
+
+
+def test_stage_tools_avoids_redundant_tree_digests_and_refresh_digests_updates_all_entries(
+    tmp_path, client, monkeypatch, served
+):
+    import importlib.util
+    import pm
+    import pm.store as pm_store
+    from pm.lock import Facts, Lockfile
+    from pm.registry import _packages
+    from pm.store import current_target, tree_digest
+    from tests.pm._fixtures import make_tar
+
+    target = current_target()
+    source = tmp_path / "canonical"
+    lock = Lockfile(tmp_path / "lock.json")
+    definition = tmp_path / "parallel_tools_fixture.py"
+    definition.write_text(
+        "from pm.package import Package\n"
+        "class ToolA(Package):\n"
+        "    name = 'parallel-tool-a'\n"
+        "    def env(self, entry, target): return {'TOOL_A': str(entry)}\n"
+        "class ToolB(Package):\n"
+        "    name = 'parallel-tool-b'\n"
+        "    def env(self, entry, target): return {'TOOL_B': str(entry)}\n",
+        encoding="utf-8",
+    )
+    spec = importlib.util.spec_from_file_location("parallel_tools_fixture", definition)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "parallel_tools_fixture", module)
+    spec.loader.exec_module(module)
+    directory, base = served
+    for package in (module.ToolA(), module.ToolB()):
+        monkeypatch.setitem(_packages, package.name, package)
+        archive, sha = make_tar(directory, package.name + ".tgz", {"payload.txt": package.name})
+        lock.set_pin(package.name, "1.0", {target: {"url": base + "/" + archive, "sha256": sha}})
+    lock.save()
+
+    pm.prepare_tools(["parallel-tool-a", "parallel-tool-b"], out=source, target=target, cache=tmp_path / "cache")
+    destination = tmp_path / "staged"
+
+    digest_calls: list[Path] = []
+    real_tree_digest = pm_store.tree_digest
+
+    def counting_digest(root: Path) -> str:
+        digest_calls.append(root)
+        return real_tree_digest(root)
+
+    monkeypatch.setattr(pm_store, "tree_digest", counting_digest)
+    pm.stage_tools(["parallel-tool-a", "parallel-tool-b"], source_store=source, out=destination, target=target)
+
+    # At most two tree digests per tool (source admission + copied tree), never five.
+    assert len(digest_calls) <= 4
+    staged_facts = Facts(destination / "facts.json", strict=True)
+    for name in ("parallel-tool-a", "parallel-tool-b"):
+        fact = staged_facts.get(name)
+        assert fact is not None
+        entry = destination / fact["entry"]
+        (entry / "payload.txt").write_text(f"{name}-signed", encoding="utf-8")
+    monkeypatch.setattr(pm_store, "tree_digest", real_tree_digest)
+    assert staged_facts.refresh_digests(destination) == 2
+    for name in ("parallel-tool-a", "parallel-tool-b"):
+        fact = staged_facts.get(name)
+        assert fact is not None
+        entry = destination / fact["entry"]
+        assert fact["digest"] == tree_digest(entry)
+
+
+def test_prepare_tools_installs_independent_misses_concurrently_in_dependency_order(
+    tmp_path, client, monkeypatch, served
+):
+    import importlib.util
+    import pm
+    from pm.lock import Facts, Lockfile
+    from pm.registry import _packages
+    from pm.store import current_target, tree_digest
+    from tests.pm._fixtures import make_tar
+
+    target = current_target()
+    out = tmp_path / "cold-tools"
+    lock = Lockfile(tmp_path / "lock.json")
+    barrier_parties = 2 if (os.cpu_count() or 1) >= 2 else 1
+    definition = tmp_path / "parallel_prepare_fixture.py"
+    definition.write_text(
+        "import threading\n"
+        "from pm.lock import Facts\n"
+        "from pm.package import Package\n"
+        f"_BARRIER = threading.Barrier({barrier_parties}, timeout=2.0)\n"
+        "class WaveAlpha(Package):\n"
+        "    name = 'wave-alpha'\n"
+        "    def unpack(self, archive, staged, target):\n"
+        "        _BARRIER.wait()\n"
+        "        super().unpack(archive, staged, target)\n"
+        "    def env(self, entry, target): return {'WAVE_ALPHA': str(entry)}\n"
+        "class WaveBeta(Package):\n"
+        "    name = 'wave-beta'\n"
+        "    def unpack(self, archive, staged, target):\n"
+        "        _BARRIER.wait()\n"
+        "        super().unpack(archive, staged, target)\n"
+        "    def env(self, entry, target): return {'WAVE_BETA': str(entry)}\n"
+        "class WaveGamma(Package):\n"
+        "    name = 'wave-gamma'\n"
+        "    deps = ('wave-alpha',)\n"
+        "    def stage(self, store, staged, version, target):\n"
+        "        facts = Facts(store.root / 'facts.json', strict=True)\n"
+        "        alpha = facts.get('wave-alpha')\n"
+        "        if alpha is None or not (store.root / alpha['entry']).is_dir():\n"
+        "            raise RuntimeError('wave-alpha was not published before wave-gamma')\n"
+        "        super().stage(store, staged, version, target)\n"
+        "    def env(self, entry, target): return {'WAVE_GAMMA': str(entry)}\n"
+        "class WaveShared(Package):\n"
+        "    name = 'wave-shared'\n"
+        "    def env(self, entry, target): return {'WAVE_SHARED': str(entry)}\n",
+        encoding="utf-8",
+    )
+    spec = importlib.util.spec_from_file_location("parallel_prepare_fixture", definition)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "parallel_prepare_fixture", module)
+    spec.loader.exec_module(module)
+    directory, base = served
+    beta_pin: dict[str, str] | None = None
+    for package in (module.WaveAlpha(), module.WaveBeta(), module.WaveGamma(), module.WaveShared()):
+        monkeypatch.setitem(_packages, package.name, package)
+        if package.name == "wave-shared":
+            assert beta_pin is not None
+            lock.set_pin(package.name, "1.0", {target: dict(beta_pin)})
+        else:
+            archive, sha = make_tar(directory, package.name + ".tgz", {"payload.txt": package.name})
+            pin = {"url": base + "/" + archive, "sha256": sha}
+            if package.name == "wave-beta":
+                beta_pin = pin
+            lock.set_pin(package.name, "1.0", {target: pin})
+    lock.save()
+
+    from pm.build_operations import _install_waves
+    from pm.registry import walk
+
+    scheduled = [
+        [pkg.name for pkg in wave]
+        for wave in _install_waves(walk(["wave-gamma", "wave-beta", "wave-shared"]), lock, target)
+    ]
+    assert scheduled == [["wave-alpha", "wave-beta"], ["wave-gamma", "wave-shared"]]
+
+    pm.prepare_tools(["wave-gamma", "wave-beta", "wave-shared"], out=out, target=target, cache=tmp_path / "cache")
+
+    facts = Facts(out / "facts.json", strict=True)
+    for name in ("wave-alpha", "wave-beta", "wave-gamma", "wave-shared"):
+        fact = facts.get(name)
+        assert fact is not None, name
+        entry = out / fact["entry"]
+        assert entry.is_dir(), name
+        assert fact["digest"] == tree_digest(entry)
+
+
+def test_stage_tools_recomputes_digest_after_repair_staged_verification(
+    tmp_path, client, monkeypatch, served
+):
+    import importlib.util
+    import pm
+    from pm.lock import Facts, Lockfile
+    from pm.registry import _packages
+    from pm.store import current_target, tree_digest
+    from tests.pm._fixtures import make_tar
+
+    target = current_target()
+    source = tmp_path / "canonical"
+    lock = Lockfile(tmp_path / "lock.json")
+    definition = tmp_path / "repair_digest_fixture.py"
+    definition.write_text(
+        "from pm.package import Package\n"
+        "class RepairingTool(Package):\n"
+        "    name = 'repairing-tool'\n"
+        "    def env(self, entry, target): return {'REPAIR_TOOL': str(entry)}\n"
+        "    def verify(self, entry, target):\n"
+        "        if 'canonical' in entry.parts:\n"
+        "            return ''\n"
+        "        return '' if (entry / 'repaired.marker').is_file() else 'missing repaired.marker'\n"
+        "    def repair_staged_verification(self, staged, target, reason):\n"
+        "        (staged / 'repaired.marker').write_text('fixed', encoding='utf-8')\n"
+        "        return '', ''\n",
+        encoding="utf-8",
+    )
+    spec = importlib.util.spec_from_file_location("repair_digest_fixture", definition)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "repair_digest_fixture", module)
+    spec.loader.exec_module(module)
+    package = module.RepairingTool()
+    monkeypatch.setitem(_packages, package.name, package)
+    directory, base = served
+    archive, sha = make_tar(directory, "repairing-tool.tgz", {"payload.txt": "original"})
+    lock.set_pin(package.name, "1.0", {target: {"url": base + "/" + archive, "sha256": sha}})
+    lock.save()
+
+    pm.prepare_tools(["repairing-tool"], out=source, target=target, cache=tmp_path / "cache")
+    source_fact = Facts(source / "facts.json", strict=True).get("repairing-tool")
+    assert source_fact is not None
+    pre_repair_digest = source_fact["digest"]
+
+    destination = tmp_path / "staged"
+    pm.stage_tools(["repairing-tool"], source_store=source, out=destination, target=target)
+
+    staged_facts = Facts(destination / "facts.json", strict=True)
+    fact = staged_facts.get("repairing-tool")
+    assert fact is not None
+    staged_entry = destination / fact["entry"]
+    assert (staged_entry / "repaired.marker").is_file()
+    assert fact["digest"] != pre_repair_digest
+    assert fact["digest"] == tree_digest(staged_entry)
+
+
+def test_prepare_tools_accepts_real_pin_only_termux_docker_lock_row(tmp_path, client):
+    import pm
+    from pm.lock import Lockfile
+
+    out = tmp_path / "bionic-tools"
+    lock = Lockfile(tmp_path / "lock.json")
+    lock.set_pin(
+        "termux-docker",
+        "sha256:" + "0" * 64,
+        {"linux-arm64-bionic": {"url": "docker://termux/termux-docker@sha256:" + "0" * 64}},
+    )
+    lock.save()
+
+    assert pm.prepare_tools(["termux-docker"], out=out, target="linux-arm64-bionic", cache=tmp_path / "cache") == out.resolve()

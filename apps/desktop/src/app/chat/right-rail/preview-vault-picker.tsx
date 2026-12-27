@@ -346,7 +346,7 @@ export function PreviewVaultButton({ tabId, url }: PreviewVaultButtonProps) {
           <DropdownMenuTrigger asChild>
             <Button
               aria-label={copy.vaultFill}
-              className="self-center bg-transparent opacity-60 select-none hover:opacity-100 data-[state=open]:opacity-100 [-webkit-app-region:no-drag]"
+              className="self-center bg-transparent opacity-60 select-none hover:opacity-100 data-[state=open]:opacity-100 aria-[expanded=true]:opacity-100 [-webkit-app-region:no-drag]"
               data-slot="preview-vault-button"
               onPointerDown={event => event.stopPropagation()}
               size="icon-xs"

@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
 import { QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
 import type { CronJob, SessionInfo } from '@/hermes'
+import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
-import { $cronFocusJobId, $cronJobs, setCronFocusJobId, setCronJobs } from '@/store/cron'
-import { notifyCronChanged, setChangeEventsAvailable } from '@/store/live-sync'
+import { $cronJobsFailedScope, setCronFocusJobId, setCronJobs } from '@/store/cron'
+import { $cronChangeTick, notifyCronChanged, setChangeEventsAvailable } from '@/store/live-sync'
+import { $shellChoice } from '@/store/shell-variant'
+
+import { routinesCopy } from '../routines/routines-copy'
 
 import { CronView } from './index'
 
@@ -49,7 +54,9 @@ async function renderCron() {
   await act(async () => {
     result = render(
       <QueryClientProvider client={queryClient}>
-        <CronView onClose={vi.fn()} />
+        <MemoryRouter>
+          <CronView onClose={vi.fn()} />
+        </MemoryRouter>
       </QueryClientProvider>
     )
   })
@@ -71,6 +78,8 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
+  // CronView's own behaviour is classic's; the redesign renders the Routines page (src/app/routines).
+  $shellChoice.set(false)
   setCronJobs([job])
   setCronFocusJobId(null)
   setChangeEventsAvailable(false)
@@ -87,12 +96,82 @@ afterEach(() => {
   setCronJobs([])
   setCronFocusJobId(null)
   setChangeEventsAvailable(false)
+  $cronChangeTick.set(0)
   vi.clearAllMocks()
+  $shellChoice.set(null)
+})
+
+it('returns keyboard focus to New routine after closing the redesign’s routine sheet with Esc', async () => {
+  $shellChoice.set(true)
+  await renderCron()
+  await screen.findAllByText('Status report')
+  const opener = screen.getAllByRole('button', { name: en.cron.newCron })[0]
+  opener.focus()
+  fireEvent.click(opener)
+  await screen.findByText(routinesCopy('en').createTitle)
+  fireEvent.keyDown(window.document.activeElement!, { key: 'Escape' })
+  await waitFor(() => expect(window.document.activeElement).toBe(opener))
+})
+
+describe('CronView first load', () => {
+  // A profile with no jobs, opened after any earlier cron.changed event: the
+  // run-stop hook refreshes on mount and supersedes the overlay's own request.
+  const loader = () => screen.queryByRole('status', { name: 'Loading cron jobs...' })
+
+  beforeEach(() => {
+    setCronJobs([])
+    notifyCronChanged()
+  })
+
+  it('shows the empty state when the superseding request publishes the list', async () => {
+    getCronJobs.mockResolvedValue([])
+
+    await renderCron()
+
+    await screen.findByText('No scheduled jobs yet')
+    expect(loader()).toBeNull()
+  })
+
+  it('shows a retryable failure when the superseding request fails', async () => {
+    getCronJobs.mockRejectedValue(new Error('backend unavailable'))
+
+    await renderCron()
+
+    await screen.findByText('Failed to load cron jobs')
+    expect(loader()).toBeNull()
+    expect(screen.queryByText('No scheduled jobs yet')).toBeNull()
+
+    getCronJobs.mockResolvedValue([])
+    await act(async () => {
+      screen.getByRole('button', { name: 'Retry' }).click()
+    })
+
+    await screen.findByText('No scheduled jobs yet')
+  })
+
+  it('keeps the loaded empty state when a later background refresh fails', async () => {
+    getCronJobs.mockResolvedValue([])
+
+    await renderCron()
+
+    await screen.findByText('No scheduled jobs yet')
+    expect(screen.getByRole('button', { name: 'New cron' })).toBeTruthy()
+
+    getCronJobs.mockRejectedValue(new Error('transient refresh failure'))
+    await act(async () => {
+      notifyCronChanged()
+    })
+
+    await waitFor(() => expect($cronJobsFailedScope.get()).not.toBe(''))
+    expect(screen.getByText('No scheduled jobs yet')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'New cron' })).toBeTruthy()
+    expect(screen.queryByText('Failed to load cron jobs')).toBeNull()
+  })
 })
 
 describe('CronView queued trigger feedback (#70826)', () => {
   it('paints the queued run row immediately and settles it when the run appears', async () => {
-    const { container } = await renderLoadedCron()
+    await renderLoadedCron()
     const triggerButton = screen.getByRole('button', { name: 'Trigger now' })
 
     // The trigger request is still in flight — the queued row is pure
@@ -126,12 +205,11 @@ describe('CronView queued trigger feedback (#70826)', () => {
     await screen.findByText('Status report run')
     await waitFor(() => expect(queuedRow()).toBeNull())
     expect((triggerButton as HTMLButtonElement).disabled).toBe(false)
-    expect(container.querySelector('.codicon-zap')).toBeTruthy()
   })
 
   it('reconciles the queued row immediately when cron.changed publishes the run', async () => {
     setChangeEventsAvailable(true)
-    const { container } = await renderLoadedCron()
+    await renderLoadedCron()
     const triggerButton = screen.getByRole('button', { name: 'Trigger now' })
 
     getCronJobRuns.mockClear()
@@ -160,7 +238,6 @@ describe('CronView queued trigger feedback (#70826)', () => {
     await screen.findByText('Status report run')
     await waitFor(() => expect(queuedRow()).toBeNull())
     expect((triggerButton as HTMLButtonElement).disabled).toBe(false)
-    expect(container.querySelector('[data-slot="cron-run-pending"]')).toBeNull()
   })
 
   it('polls fast while the run is queued and not before', async () => {
@@ -229,7 +306,7 @@ describe('CronView queued trigger feedback (#70826)', () => {
   it('does not let pause clear the queued run while the backend is still working', async () => {
     let releaseTrigger!: (value: CronJob) => void
     triggerCronJob.mockReturnValue(new Promise<CronJob>(resolve => (releaseTrigger = resolve)))
-    const { container } = await renderLoadedCron()
+    await renderLoadedCron()
 
     await act(async () => {
       screen.getByRole('button', { name: 'Trigger now' }).click()
@@ -248,7 +325,6 @@ describe('CronView queued trigger feedback (#70826)', () => {
     })
 
     expect(queuedRow()).toBeTruthy()
-    expect(container.querySelector('[data-slot="cron-run-pending"]')).toBeTruthy()
 
     releaseTrigger(job)
   })
@@ -276,7 +352,3 @@ describe('CronView trigger duplicate-click guard (regression for f9d64b9 contrac
     })
   })
 })
-
-// Keep the atom import referenced even when no test reads it directly.
-void $cronJobs
-void $cronFocusJobId

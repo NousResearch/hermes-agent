@@ -135,7 +135,7 @@ try:
     elif CASE == "restart_child_env":
         # What the Windows restart (``gateway_windows``) builds for each relaunched gateway.
         os.environ["HERMES_BRIDGED_TELEGRAM_REACTIONS"] = "sha256:0"
-        from tools.environments.local import served_profile_child_env
+        from terminal_backends.local import served_profile_child_env
         served_profile_child_env(target_home=home, inherit_credentials=True)
     elif CASE == "shallow_count":
         plan = update_cmd._prepare_checkout_for_update(

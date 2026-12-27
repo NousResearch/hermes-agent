@@ -134,10 +134,13 @@ def list_user_modified_bundled_skills() -> list[dict]:
         return []
     bundled_dir = ss._get_bundled_dir()
     modified: list[dict] = []
+    inventory = ss.read_reference_inventory(ss._manifest_file())
     for skill_name, skill_dir in ss._discover_bundled_skills(bundled_dir):
         origin_hash = manifest.get(skill_name, "")  # empty = untracked/un-baselined v1: next sync handles it
         dest = ss._compute_relative_dest(skill_dir, bundled_dir)
-        if origin_hash and dest.exists() and not ss._matches_origin_hash(dest, origin_hash):
+        if origin_hash and dest.exists() and ss.local_reference_additions(
+            dest, skill_dir, origin_hash, inventory.get(skill_name, {})
+        ) is None:
             modified.append({"name": skill_name, "dest": dest, "bundled_src": skill_dir})
     return sorted(modified, key=lambda e: e["name"])
 

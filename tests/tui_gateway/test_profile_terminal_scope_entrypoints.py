@@ -22,7 +22,8 @@ from unittest.mock import patch
 import pytest
 
 from tools import terminal_tool as tt
-from tools.terminal_scope import get_terminal_scope
+from hermes_cli.secret_snapshot import Layer
+from terminal_backends.terminal_scope import get_terminal_scope
 from tui_gateway import launch_profile_policy as ltp
 from tui_gateway import server
 
@@ -34,7 +35,9 @@ def _launch_local_env(monkeypatch):
     monkeypatch.setattr(tt, "_terminal_config_bridge_attempted", False)
     monkeypatch.setattr(ltp, "_snapshot", None)
     monkeypatch.setattr("agent.secret_scope._MULTIPLEX_ACTIVE", False)
-    monkeypatch.setattr("agent.secret_scope.build_profile_secret_scope", lambda _h: {})
+    monkeypatch.setattr("agent.secret_scope.build_profile_secret_scope", lambda _h, **_kw: {})
+    monkeypatch.setattr("hermes_cli.secret_snapshot._layers", lambda _h, *, launch_env, **_kw: {
+        **{layer: {} for layer in Layer}, Layer.LAUNCH_ENV: dict(launch_env or {})})
 
 
 def _secondary(tmp_path):
@@ -129,7 +132,7 @@ def _launch_turn_policy(launch_home):
             assert get_terminal_scope() is not None
             return tt._get_env_config()
     finally:
-        from tools.approval_context import reset_current_session_key
+        from approval.context import reset_current_session_key
         if st.scopes.profile is not None:
             st.scopes.profile.reset()
         if st.scopes.approval is not None:

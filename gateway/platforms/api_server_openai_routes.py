@@ -6,6 +6,8 @@ api_server-internal helpers are imported lazily inside each method: the origin i
 module (top-level import = cycle), and lazy lookup keeps ``patch("...api_server.X")`` effective.
 """
 
+from __future__ import annotations
+
 import asyncio
 import copy
 import json
@@ -17,11 +19,13 @@ from contextlib import suppress
 from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
+from persistence.conversation.messages import ConversationRequest
+from session_rules.api_payloads import history_without_audio
 
 try:
     from aiohttp import web
 except ImportError:  # pragma: no cover - mirrors api_server's optional import
-    web = None  # type: ignore[assignment]
+    web: Any = None
 
 # Logger parity with the origin module (moved log records keep their name).
 logger = logging.getLogger("gateway.platforms.api_server")
@@ -373,7 +377,8 @@ class _ResponsesStream:
         return env
 
     def _history_with_user(self) -> list[dict[str, Any]]:
-        return list(self.conversation_history) + [{"role": "user", "content": self.user_message}]
+        # Only snapshots (in-progress, incomplete) read this: same no-inline-audio rule as the terminal one.
+        return history_without_audio(list(self.conversation_history) + [{"role": "user", "content": self.user_message}])
 
     async def persist_snapshot(self, response_env: dict[str, Any], *, history=None, session_id=None):
         if self.store:
@@ -709,7 +714,7 @@ class _ResponsesStream:
         await self.write_event("response.failed", {"type": "response.failed", "response": env})
 
 
-def _parse_chat_messages(messages: list[Any]) -> tuple:
+def _parse_chat_messages(messages: list[Any], *, allow_audio: bool = False) -> tuple:
     """Chat ``messages`` -> ``(system_prompt, conversation_messages, error_response_or_None)``.
 
     System messages -> ephemeral system prompt layered ON TOP of core, flattened to text
@@ -726,14 +731,14 @@ def _parse_chat_messages(messages: list[Any]) -> tuple:
             system_prompt = content if system_prompt is None else system_prompt + "\n" + content
         elif role in {"user", "assistant"}:
             try:
-                content = _normalize_multimodal_content(raw_content)
+                content = _normalize_multimodal_content(raw_content, allow_audio=allow_audio and role == "user")
             except ValueError as exc:
                 return None, None, _multimodal_validation_error(exc, param=f"messages[{idx}].content")
             conversation_messages.append({"role": role, "content": content})
     return system_prompt, conversation_messages, None
 
 
-def _parse_responses_input(raw_input: Any) -> tuple:
+def _parse_responses_input(raw_input: Any, *, allow_audio: bool = False) -> tuple:
     """Responses ``input`` (string or item array) -> ``(input_messages, error_response_or_None)``."""
     from gateway.platforms.api_server import (
         _error_response, _multimodal_validation_error, _normalize_multimodal_content)
@@ -748,7 +753,8 @@ def _parse_responses_input(raw_input: Any) -> tuple:
                 continue
             elif isinstance(item, dict):
                 try:
-                    content = _normalize_multimodal_content(item.get("content", ""))
+                    content = _normalize_multimodal_content(
+                        item.get("content", ""), allow_audio=allow_audio and item.get("role", "user") == "user")
                 except ValueError as exc:
                     return None, _multimodal_validation_error(exc, param=f"input[{idx}].content")
                 input_messages.append({"role": item.get("role", "user"), "content": content})
@@ -862,7 +868,25 @@ class OpenAICompatRoutesMixin:
         agent_task.add_done_callback(_done)
         return agent_task, agent_ref
 
-    async def _handle_chat_completions(self, request: web.Request) -> web.Response:
+    def _chat_session_header_error(self, provided_session_id: str) -> Optional[web.Response]:
+        """Why an ``X-Hermes-Session-Id`` continuation is refused, or None."""
+        from gateway.platforms.api_server import _error_response, _invalid_request
+        if not self._api_key:  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+            logger.warning(
+                "Session continuation via X-Hermes-Session-Id rejected: "
+                "no API key configured.  Set API_SERVER_KEY to enable "
+                "session continuity.")
+            return _error_response("Session continuation requires API key authentication. "
+                    "Configure API_SERVER_KEY to enable this feature.", 403)
+        # Same guard as the native gateway: ids are interpolated into on-disk filenames.
+        from gateway.session import _is_path_unsafe
+        if re.search(r'[\r\n\x00]', provided_session_id) or _is_path_unsafe(provided_session_id):
+            return _invalid_request("Invalid session ID")
+        if len(provided_session_id) > self._MAX_SESSION_HEADER_LEN:  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+            return _invalid_request("Session ID too long")
+        return None
+
+    async def _handle_chat_completions(self, request: web.Request) -> web.StreamResponse:
         """POST /v1/chat/completions — OpenAI Chat Completions format."""
         from gateway.platforms.api_server import (
             ThreadSafeAsyncQueue, _api_request_profile, _chat_usage_payload, _coerce_request_bool,
@@ -883,7 +907,7 @@ class OpenAICompatRoutesMixin:
             return _invalid_request("Missing or invalid 'messages' field")
         stream = _coerce_request_bool(body.get("stream"), default=False)
 
-        system_prompt, conversation_messages, messages_err = _parse_chat_messages(messages)
+        system_prompt, conversation_messages, messages_err = _parse_chat_messages(messages, allow_audio=True)
         if messages_err is not None:
             return messages_err
         user_message: Any = (conversation_messages[-1].get("content", "") if conversation_messages else "")
@@ -900,19 +924,8 @@ class OpenAICompatRoutesMixin:
         # requires a configured API key or any client could read history by guessing ids.
         provided_session_id = request.headers.get("X-Hermes-Session-Id", "").strip()
         if provided_session_id:
-            if not self._api_key:
-                logger.warning(
-                    "Session continuation via X-Hermes-Session-Id rejected: "
-                    "no API key configured.  Set API_SERVER_KEY to enable "
-                    "session continuity.")
-                return _error_response("Session continuation requires API key authentication. "
-                        "Configure API_SERVER_KEY to enable this feature.", 403)
-            # Same guard as the native gateway: ids are interpolated into on-disk filenames.
-            from gateway.session import _is_path_unsafe
-            if re.search(r'[\r\n\x00]', provided_session_id) or _is_path_unsafe(provided_session_id):
-                return _invalid_request("Invalid session ID")
-            if len(provided_session_id) > self._MAX_SESSION_HEADER_LEN:
-                return _invalid_request("Session ID too long")
+            if (header_error := self._chat_session_header_error(provided_session_id)) is not None:
+                return header_error
             session_id = provided_session_id
             try:
                 store = self._store_beside(await self._ensure_store_async())
@@ -924,7 +937,12 @@ class OpenAICompatRoutesMixin:
                     # the delivery writer (gateway/wake.py) and /v1/runs use; fails open.
                     from gateway.platforms.api_server_runs import _resolve_live_session_id
                     session_id = await _resolve_live_session_id(self, provided_session_id)
-                    history = [m.as_openai_message() for m in await store.aio.messages.read_conversation(session_id)]
+                    history = [
+                        m.as_openai_message()
+                        for m in await store.aio.messages.read_conversation(
+                            session_id, ConversationRequest(repair_alternation=True),
+                        )
+                    ]
             except Exception as e:
                 logger.warning("Failed to load session history for %s: %s", session_id, e)
                 history = []
@@ -945,6 +963,10 @@ class OpenAICompatRoutesMixin:
             model_alias=model_name)
         if selection_error is not None:
             return selection_error
+        from gateway.platforms.api_server_media_parts import audio_refusal
+        if (refused := await audio_refusal(self, conversation_messages, lambda: _parse_chat_messages(messages)[2],
+                route=route, overrides=agent_overrides, session_key=gateway_session_key or session_id)) is not None:
+            return refused  # today's refusal: this model does not take audio
         run_kwargs = dict(
             user_message=user_message, conversation_history=history,
             ephemeral_system_prompt=system_prompt, session_id=session_id,
@@ -994,7 +1016,7 @@ class OpenAICompatRoutesMixin:
             agent_task, agent_ref = self._spawn_stream_agent(
                 _stream_q, on_done=end_stream_run, tool_start_callback=_on_tool_start,
                 tool_complete_callback=_on_tool_complete, approval_notify_callback=approval_notify,
-                approval_session_key=completion_id, **run_kwargs)
+                approval_session_key=completion_id, stop_on_cancel=True, **run_kwargs)
             # #13437 identity contract: an explicit-header client keeps addressing the id it
             # sent; the response echoes that stable id while reads/writes adopt the live tip,
             # so a rotation mid-turn (after these headers are prepared) never changes what the
@@ -1367,7 +1389,7 @@ class OpenAICompatRoutesMixin:
                     replay['response'], headers=replay.get('headers') or {})
         return durable_key, idempotency_scope, idempotency_key, None
 
-    async def _handle_responses(self, request: web.Request) -> web.Response:
+    async def _handle_responses(self, request: web.Request) -> web.StreamResponse:
         """POST /v1/responses — OpenAI Responses API format."""
         from gateway.platforms.api_server import (
             ThreadSafeAsyncQueue, _coerce_request_bool,
@@ -1560,7 +1582,8 @@ class OpenAICompatRoutesMixin:
                 history = prior + [current_user] + agent_messages
         else:
             history = prior + [current_user, {"role": "assistant", "content": final_response}]
-        return _cap_history_tool_outputs(history, tool_output_max_chars)
+        # A stored snapshot keeps no inline audio: chaining replays the omission marker instead.
+        return _cap_history_tool_outputs(history_without_audio(history), tool_output_max_chars)
 
     @staticmethod
     def _response_messages_turn_start_index(

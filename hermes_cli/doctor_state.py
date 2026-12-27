@@ -13,6 +13,7 @@ from hermes_cli.doctor_report import (
 from hermes_cli.sizefmt import format_bytes as _human_bytes
 from hermes_platform.resolver.git import resolve_usable_git
 from persistence_assembly import open_store_admin
+from storage_space import no_space_at
 
 
 def _doctor_memory_config(hermes_home: Path | None = None) -> dict:
@@ -198,6 +199,10 @@ def _check_directory_structure(should_fix: bool, f: Finding) -> None:
     from hermes_cli.doctor import HERMES_HOME, _DHH
     hermes_home = HERMES_HOME
     ensure_dir(f, should_fix, hermes_home, f"{_DHH} directory exists", f"Created {_DHH} directory", f"{_DHH} not found")
+    if no_space_at(hermes_home):
+        # Every later finding (state.db "disk I/O error", an unwritable cron store) is this one condition.
+        _fail_and_issue(f"The disk holding {_DHH} is full", "(Hermes cannot save sessions, settings or logs)",
+                        "Free disk space: the other storage findings clear once there is room", f.issues)
     _memory_enabled, _user_profile_enabled = _memory_store_flags(hermes_home)
     memory_on = bool(_memory_enabled or _user_profile_enabled)
     # The built-in file store neither creates nor consumes memories/ when both targets are disabled.
@@ -671,6 +676,40 @@ def _check_plugins_in_both_lists(should_fix: bool, f: Finding) -> None:
         f.manual_issues.append(f"Plugin '{name}' is in both plugins.enabled and plugins.disabled, so it is off. "
                                f"Turn it on with `hermes plugins enable {name}` (a memory provider also needs "
                                f"memory.provider set), or keep it off with `hermes plugins disable {name}`")
+
+
+@doctor_check("")  # best-effort: an unreadable plugin tree is discovery's finding
+def _check_shadowed_bundled_plugins(should_fix: bool, f: Finding) -> None:
+    """Every copy that discovery accepts as overriding a bundled plugin in the ACTIVE profile (#125437 R),
+    matched by its path as discovered under the profile's plugin root (a linked checkout counts). Agent plugins
+    are loaded here, and one that fails says so with the remedy; dashboard overrides are listed neutrally."""
+    from hermes_cli import plugins_overrides
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    from hermes_constants import get_hermes_home
+
+    root = get_hermes_home() / "plugins"
+    agents = plugins_overrides.agent_overrides(root)
+    dashboards = plugins_overrides.dashboard_overrides(root)
+    if not agents and not dashboards:
+        return
+    _section("Bundled Plugins With an Override")
+    if agents:
+        try:
+            discover_plugins()  # the load is attempted here, as at a start
+        except Exception as exc:  # health: allow BLE001 -- doctor reports; a plugin loader crash must not end the run
+            check_warn("Plugin discovery failed while checking overrides", f"({exc})")
+    manager = get_plugin_manager()
+    for key, path in agents:
+        plugin = manager._plugins.get(key)
+        if plugin is not None and getattr(plugin, "load_failed", False) \
+                and os.path.normcase(os.path.abspath(str(plugin.manifest.path or ""))) == os.path.normcase(os.path.abspath(path)):
+            check_warn(f"{key}: your copy at {path} failed to load", f"({plugin.error})")
+            f.manual_issues.append(plugins_overrides.message(key, path, plugin.error or "unknown error"))
+        else:
+            check_ok(f"{key}: your copy at {path} overrides the built-in copy")
+    for name, path in dashboards:
+        check_ok(f"{name} (dashboard): your copy at {path} overrides the built-in copy",
+                 "(its load errors show in the dashboard log)")
 
 
 @doctor_check("")  # best-effort: profile enumeration must never break doctor

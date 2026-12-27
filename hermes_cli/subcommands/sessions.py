@@ -301,8 +301,9 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
     sessions_recover.add_argument("--chunk-size", type=int, default=1000,
         help="Rows committed per recovery batch (default: 1000)")
     _flag(sessions_recover, "--allow-partial",
-        help="Best-effort salvage across damaged row ranges; the output remains "
-            "separate and every skipped range is recorded")
+        help="Best-effort salvage across damaged row ranges (last-resort page-level "
+            "salvage when schemas are unreadable requires sqlite3 3.55.0+ on PATH); "
+            "the output remains separate and every skipped range is recorded")
     sessions_recover.add_argument(
         "--report", type=Path, help="JSON report path (defaults to <output>.recovery.json)")
 

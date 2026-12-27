@@ -185,3 +185,26 @@ def test_incoming_runtime_state_never_replaces_target_runtime(
             writer.writestr(".hermes/skills/../installs/key/facts.json", "foreign generation\n")
         run_import(Namespace(zipfile=str(archive), force=True))
         assert (target / "installs/key/facts.json").read_text(encoding="utf-8") == "target-owned runtime\n"
+
+
+@pytest.mark.parametrize("token_name", ["proxy_token", ".proxy_token.ab12cd.tmp", "PROXY_TOKEN"])
+def test_profile_import_never_publishes_a_proxy_token_the_archive_carries(transfer_home, tmp_path, token_name):
+    """``hermes proxy start`` reuses an owner-only ``proxy_token`` it finds in the profile home, and
+    extraction leaves the importer owning whatever the archive held there, so the import drops the
+    published token and its staging file (any case) before the profile is published."""
+    from hermes_cli.profiles import import_profile
+
+    kept = {"config.yaml": "model:\n  model: portable\n", "notes.tmp": "user note\n",
+            "skills/x/proxy_token": "skill data\n", ".proxy_token.notes": "user data\n"}
+    staged = tmp_path / "legacy"
+    _write_files(staged, kept | {token_name: "archived-proxy-token\n"})
+    (staged / token_name).chmod(0o600)
+    archive = tmp_path / "legacy.tar.gz"
+    with tarfile.open(archive, "w:gz") as writer:
+        writer.add(staged, arcname="legacy")
+
+    target = import_profile(str(archive), name="restored")
+
+    assert token_name not in {entry.name for entry in target.iterdir()}
+    for rel, content in kept.items():
+        assert (target / rel).read_text(encoding="utf-8") == content, rel

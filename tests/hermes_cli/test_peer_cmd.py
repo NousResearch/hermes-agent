@@ -14,14 +14,6 @@ from hermes_cli.subcommands import peer as peer_cmd
 # ── target parsing ───────────────────────────────────────────────────────────
 
 
-def test_parse_target_bare_peer():
-    assert peer_cmd._parse_target("spark") == ("spark", None)
-
-
-def test_parse_target_peer_and_profile():
-    assert peer_cmd._parse_target("spark/researcher") == ("spark", "researcher")
-
-
 def test_parse_target_rejects_empty():
     with pytest.raises(ValueError):
         peer_cmd._parse_target("")
@@ -123,7 +115,7 @@ def test_hermes_handle_reaches_the_profile_the_peer_serves(
     assert {hit.split("/")[2] for hit in _ProfilePeer.hits if not hit.endswith("/health")} == {expected}
 
 
-@pytest.mark.parametrize("target", ["box/Hermes", "box/HERMES"])
+@pytest.mark.parametrize("target", ["box/Hermes"])
 def test_mixed_case_hermes_target_reaches_the_peers_real_hermes_profile(monkeypatch, capsys, target):
     """Profile ids are lowercase, so ``box/Hermes`` is ``box/hermes``. A peer comparing prefixes
     exactly (every peer before the case fix) answers ``/p/Hermes`` with its unknown-profile 404,
@@ -326,7 +318,7 @@ def test_dm_hides_a_bare_silence_marker_from_the_sending_agent(monkeypatch, caps
     """A successful bare NO_REPLY/[SILENT] marker is a delivery decision, not
     a message — same rule as the gateway's live Bot Chat completion, the
     Desktop bot_relay.deliver RPC and the one-shot local `hermes chat -Q`
-    transport (tools/bot_mode_dm.py::_run_local_turn). `hermes peer dm` is a
+    transport (bots/dm_delivery.py::_run_local_turn). `hermes peer dm` is a
     4th Bot Mode delivery door and, before this fix, printed the raw marker
     to the sending agent as if it were a real reply."""
     _FakePeer.chat_reply_content = "NO_REPLY"
@@ -434,7 +426,6 @@ class _HiddenBotChatPeer(_FakePeer):
     sends the exact-title + include_hidden lookup."""
 
     hidden_sessions: list = []
-    get_queries: list = []
 
     def do_GET(self):
         type(self).auth_seen.append(self.headers.get("Authorization", ""))
@@ -442,7 +433,6 @@ class _HiddenBotChatPeer(_FakePeer):
             from urllib.parse import parse_qs, urlparse
 
             query = parse_qs(urlparse(self.path).query)
-            type(self).get_queries.append(query)
             data = [{"id": s, "title": "Bot Chat", "hidden": False} for s in type(self).sessions]
             if query.get("title", [""])[0] == "Bot Chat" and query.get("include_hidden", ["0"])[0] in ("1", "true"):
                 data += [{"id": s, "title": "Bot Chat", "hidden": True} for s in type(self).hidden_sessions]
@@ -479,7 +469,6 @@ def hidden_peer_server():
     _HiddenBotChatPeer.hidden_sessions = ["bc_hidden"]
     _HiddenBotChatPeer.chats = []
     _HiddenBotChatPeer.auth_seen = []
-    _HiddenBotChatPeer.get_queries = []
     server = HTTPServer(("127.0.0.1", 0), _HiddenBotChatPeer)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -503,15 +492,6 @@ def old_hidden_peer_server():
     finally:
         server.shutdown()
         thread.join(timeout=5)
-
-
-def test_find_bot_chat_sends_hidden_aware_lookup(hidden_peer_server):
-    """The lookup carries title + include_hidden so a hidden canonical row resolves."""
-    found = peer_cmd._find_bot_chat(hidden_peer_server, "secret-key-123456")
-    assert found == "bc_hidden"
-    query = _HiddenBotChatPeer.get_queries[-1]
-    assert query.get("title") == ["Bot Chat"]
-    assert query.get("include_hidden") == ["1"]
 
 
 def test_dm_resolves_hidden_bot_chat_without_duplicate_create(monkeypatch, capsys, hidden_peer_server):

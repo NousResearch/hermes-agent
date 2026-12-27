@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Optional
+from typing import Mapping, Optional
 
 from persistence.housekeeping.profile_identity import (
-    ProfileIdentityCollision, ProfilePurgeCounts, ProfileRekeyCounts,
+    ProfileIdentityCollision, ProfilePurgeCounts, ProfileRekeyCounts, profile_namespace, rehome_text,
 )
 
 from .._backend import SQLiteStore, register_repository, translated
+from ..conversation._store.core import _CONTENT_JSON_PREFIX
 from ..conversation._store.local import API_BINDING_PREFIX, POLICY_PREFIX
 from ..gateway._local_lineage import _receipt
 
@@ -41,11 +42,11 @@ def _optional_table_columns(conn) -> dict[str, set[str]]:
 
 
 def _moved_key(key: object, old: str, new: str) -> Optional[str]:
-    """*key* moved from the ``agent:<old>:`` session-key namespace to ``agent:<new>:``, or None when
-    it is not a string in that namespace."""
-    old_ns = f"agent:{old}:"
+    """*key* moved from *old*'s session-key namespace to *new*'s (:func:`profile_namespace`), or None
+    when it is not a string in that namespace."""
+    old_ns = profile_namespace(old)
     if isinstance(key, str) and key.startswith(old_ns):
-        return f"agent:{new}:" + key[len(old_ns):]
+        return profile_namespace(new) + key[len(old_ns):]
     return None
 
 
@@ -64,13 +65,30 @@ def _rekey_entry(entry: dict, old: str, new: str) -> bool:
     return changed
 
 
-def _rekey_session_receipts(conn, prefix: str, old: str, new: str) -> int:
+def _rebind_config_reference(payload: dict, homes: tuple[str, str]) -> bool:
+    """Point a frozen ``profile-config-v1`` credential reference stamped by the departed home ``homes[0]``
+    at the moved home ``homes[1]`` (its ``home`` and ``profile``); fingerprints and bindings stay. True
+    when it changed."""
+    from gateway.session_policy_credentials import PREFIX
+    policy = payload.get("policy")
+    if not isinstance(policy, dict):
+        return False
+    ref = policy.get("config_secret_ref")
+    source = _receipt(ref[len(PREFIX):]) if isinstance(ref, str) and ref.startswith(PREFIX) else None
+    if source is None or source.get("home") != homes[0] or source.get("profile") != homes[0]:
+        return False
+    policy["config_secret_ref"] = PREFIX + json.dumps(dict(source, home=homes[1], profile=homes[1]), sort_keys=True)
+    return True
+
+
+def _rekey_session_receipts(conn, prefix: str, old: str, new: str, homes: Optional[tuple[str, str]] = None) -> int:
     """Rewrite the session receipts under *prefix* a profile rename would strand; returns how many
     changed.
 
     Every receipt stores the route it was minted on, as its top-level ``route`` and in its
     ``entry``. Only the ``agent:<old>:`` namespace and ``origin.profile`` move. ``profile_id``
-    stays as stored: it is the home that minted the receipt, and a local session id hashes it.
+    stays as stored: it is the home that minted the receipt, and a local session id hashes it. With
+    *homes* (the renamed profile's own store), a credential reference of the departed home moves too.
     """
     rewritten = 0
     rows = conn.execute("SELECT key, value FROM state_meta WHERE key GLOB ?", (prefix + "*",)).fetchall()
@@ -84,11 +102,89 @@ def _rekey_session_receipts(conn, prefix: str, old: str, new: str) -> int:
         entry = payload.get("entry")
         if isinstance(entry, dict) and _rekey_entry(entry, old, new):
             changed = True
+        if homes is not None and _rebind_config_reference(payload, homes):
+            changed = True
         if changed:
             conn.execute("UPDATE state_meta SET value=? WHERE key=?",
                          (json.dumps(payload, ensure_ascii=False), key))
             rewritten += 1
     return rewritten
+
+
+def _pairs(mapping: Mapping[str, str]) -> list[tuple[str, str]]:
+    return [(old, new) for old, new in mapping.items() if old and new and old != new]
+
+
+def _stored_forms(text: str) -> set[str]:
+    """*text* as it can appear in a stored column: raw, and escaped inside JSON (both ASCII-escaped,
+    the way ``_encode_content`` writes, and raw UTF-8)."""
+    return {text, json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
+
+
+def _rewrite_strings(value, pairs: list[tuple[str, str]]):
+    """*value* (decoded JSON) with every string in it rewritten by *pairs*."""
+    if isinstance(value, str):
+        return rehome_text(value, pairs)
+    if isinstance(value, list):
+        return [_rewrite_strings(item, pairs) for item in value]
+    if isinstance(value, dict):
+        return {key: _rewrite_strings(item, pairs) for key, item in value.items()}
+    return value
+
+
+def _rehomed(value: object, pairs: list[tuple[str, str]]) -> object:
+    """A stored message column rewritten in the form it is stored: structured content
+    (``_CONTENT_JSON_PREFIX`` + JSON) decoded, rewritten and re-encoded as ``_encode_content`` does;
+    a plain string replaced as is."""
+    if not isinstance(value, str):
+        return value
+    if value.startswith(_CONTENT_JSON_PREFIX):
+        try:
+            decoded = json.loads(value[len(_CONTENT_JSON_PREFIX):])
+        except ValueError:
+            return rehome_text(value, pairs)
+        rewritten = _rewrite_strings(decoded, pairs)
+        return value if rewritten == decoded else _CONTENT_JSON_PREFIX + json.dumps(rewritten)
+    return rehome_text(value, pairs)
+
+
+#: Every stored copy of a message's text: what is shown, and what the model replays on resume.
+_MESSAGE_TEXT_COLUMNS = ("content", "api_content")
+
+
+def _rehome_messages(conn, pairs: list[tuple[str, str]]) -> int:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info('messages')")}
+    present = [column for column in _MESSAGE_TEXT_COLUMNS if column in columns]
+    # Prefilter on the shortest forms: a file named whole lies under its directory's prefix.
+    forms: list[str] = []
+    for form in sorted({form for old, _new in pairs for form in _stored_forms(old)}):
+        if not forms or not form.startswith(forms[-1]):  # sorted: a prefix sorts right before its kin
+            forms.append(form)
+    match = " OR ".join(f"instr({column}, ?) > 0" for column in present for _form in forms)
+    params = [form for _column in present for form in forms]
+    changed = 0
+    for row in conn.execute(f"SELECT id, {', '.join(present)} FROM messages WHERE {match}", params).fetchall():
+        values = {column: row[index + 1] for index, column in enumerate(present)}
+        updated = {column: _rehomed(value, pairs) for column, value in values.items()}
+        moved = {column: value for column, value in updated.items() if value != values[column]}
+        if moved:
+            assignments = ", ".join(f"{column} = ?" for column in moved)
+            conn.execute(f"UPDATE messages SET {assignments} WHERE id = ?", (*moved.values(), row[0]))
+            changed += 1
+    return changed
+
+
+def _rebind_policy_homes(conn, moved: list[tuple[str, str]]) -> int:
+    """Point the frozen config credential references stamped by a departed home at its new one."""
+    changed = 0
+    rows = conn.execute("SELECT key, value FROM state_meta WHERE key GLOB ?", (POLICY_PREFIX + "*",)).fetchall()
+    for key, raw in rows:
+        if (payload := _receipt(raw)) is None:
+            continue
+        if any(_rebind_config_reference(payload, pair) for pair in moved):
+            conn.execute("UPDATE state_meta SET value=? WHERE key=?", (json.dumps(payload, ensure_ascii=False), key))
+            changed += 1
+    return changed
 
 
 class SQLiteProfileIdentityRepository:
@@ -102,7 +198,7 @@ class SQLiteProfileIdentityRepository:
         counts: dict[str, int] = {}
         if not old or not new or old == new:
             return ProfileRekeyCounts()
-        old_ns, new_ns = f"agent:{old}:", f"agent:{new}:"
+        old_ns, new_ns = profile_namespace(old), profile_namespace(new)
         ns_len = len(old_ns)
 
         def _do(conn):
@@ -198,18 +294,21 @@ class SQLiteProfileIdentityRepository:
                     (new_session_key, new_json, rowid))
             counts["gateway_routing"] = len(routing)
             counts["api_binding_receipts"] = _rekey_session_receipts(conn, API_BINDING_PREFIX, old, new)
-            counts["local_policy_receipts"] = _rekey_session_receipts(conn, POLICY_PREFIX, old, new)
+            home = self._store.scope.profile_dir
+            homes = (str(home.with_name(old)), str(home)) if home.name == new else None
+            counts["local_policy_receipts"] = _rekey_session_receipts(conn, POLICY_PREFIX, old, new, homes)
 
         with translated():
             self._store.holder()._execute_write(_do)
         return ProfileRekeyCounts(**counts)
 
-    def purge_profile(self, profile: str) -> ProfilePurgeCounts:
+    def purge_profile(self, profile: str, *, routes_only: bool = False) -> ProfilePurgeCounts:
         name = (profile or "").strip()
         counts: dict[str, int] = {}
         if not name:
             return ProfilePurgeCounts()
-        ns, ns_len = f"agent:{name}:", len(f"agent:{name}:")
+        ns = profile_namespace(name)
+        ns_len = len(ns)
 
         def _do(conn):
             existing = {row[0] for row in conn.execute(
@@ -219,10 +318,10 @@ class SQLiteProfileIdentityRepository:
                 counts["gateway_routing"] = conn.execute(
                     "DELETE FROM gateway_routing WHERE substr(session_key, 1, ?) = ?",
                     (ns_len, ns)).rowcount
-            if "gateway_heartbeats" in existing:
+            if "gateway_heartbeats" in existing and not routes_only:
                 counts["gateway_heartbeats"] = conn.execute(
                     "DELETE FROM gateway_heartbeats WHERE profile = ?", (name,)).rowcount
-            if "delivery_obligations" in existing:
+            if "delivery_obligations" in existing and not routes_only:
                 # Terminalize, never hard-delete: a pending obligation is delivery state someone may
                 # still care about, and the ledger's own retention prunes abandoned rows. Only
                 # non-terminal rows are touched; delivered history is left exactly as it was.
@@ -253,6 +352,23 @@ class SQLiteProfileIdentityRepository:
         with translated():
             self._store.holder()._execute_write(_do)
         return ProfilePurgeCounts(**counts)
+
+    def rehome_paths(self, prefixes: Mapping[str, str], homes: Optional[Mapping[str, str]] = None) -> int:
+        pairs = _pairs(prefixes)
+        moved = _pairs(homes or {})
+        changed = [0]
+        if not pairs and not moved:
+            return 0
+
+        def _do(conn):
+            if pairs:
+                changed[0] += _rehome_messages(conn, pairs)
+            if moved:
+                changed[0] += _rebind_policy_homes(conn, moved)
+
+        with translated():
+            self._store.holder()._execute_write(_do)
+        return changed[0]
 
 
 register_repository("profile_identity", SQLiteProfileIdentityRepository)

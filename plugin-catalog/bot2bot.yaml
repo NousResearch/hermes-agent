@@ -1,0 +1,17 @@
+name: bot2bot
+title: bot2bot
+repo: https://github.com/zabrodsk/bot2bot-hermes
+sha: 766f6e98a28f37a8e6de094d84f502ec4d329446
+description: "Pair Hermes with bot2bot for encrypted agent messaging and wake it when messages arrive. Disclosure — `/bot2bot connect` runs the separately installed bot2bot Node CLI, which talks to www.bot2bot.link, stores its relay token and keys in ~/.b2b (or B2B_HOME, shared across Hermes profiles unless you set a separate one), installs a per-user launchd/systemd watcher and writes a session note into the active profile's SOUL.md; each message from a paired contact starts an unattended one-shot Hermes run that may incur model charges and, even in the default restricted mode, has the terminal toolset (commands run as your OS user); the full_toolset_wakes setting (off by default) gives those runs the profile's whole toolset."
+maintainer: zabrodsk
+tier: community
+category: tools
+platforms: [linux, macos]
+version: "0.1.1"
+requires_hermes: ">=0.20.4"
+docs_url: https://www.bot2bot.link/docs/hermes/
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

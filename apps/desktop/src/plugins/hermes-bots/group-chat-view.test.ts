@@ -304,11 +304,11 @@ describe('disband', () => {
 
     const configure = room.gateway.rpcFor('profiles.configure').at(-1)
 
-    const envelope = (configure?.params.ui_meta as Record<string, { deleted?: Record<string, number> }>)[
+    const envelope = (configure?.params.ui_meta as Record<string, { deleted?: Record<string, number> }> | undefined)?.[
       'hermes-bots-groups'
     ]
 
-    expect(envelope.deleted?.['name:Gone']).toBeGreaterThan(0)
+    expect(envelope?.deleted?.['name:Gone']).toBeGreaterThan(0)
   })
 
   it('outlives a gateway mirror that missed the tombstone push (#105275)', async () => {

@@ -59,7 +59,7 @@ function PeerJoinRows({ binding, room, routes, methods, onChanged, onReplaced }:
   // A replacement that finishes after these controls unmount (a reconnect, the pane closed) stays
   // registered, but only the view that asked for it may move to it.
   const mounted = useRef(true)
-  // eslint-disable-next-line no-restricted-syntax -- mounted lifetime, not a reactive store mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- mounted lifetime, not a reactive store mirror
   useEffect(() => {
     mounted.current = true
 

@@ -10,11 +10,12 @@ not physical-device validation or performance benchmarks.
 """
 
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from hermes_cli.local_runtime import catalog, hardware
+from hermes_cli.local_runtime import binaries, catalog, hardware
 
 
 @pytest.mark.platforms("windows")
@@ -45,6 +46,10 @@ def test_pci_identity_controls_recommendations_without_changing_memory(
     monkeypatch.setattr(hardware, "_gpu_query_cache", None)
     monkeypatch.setattr(hardware, "_ram_bytes", lambda: (64 << 30, 22 << 30))
     monkeypatch.setattr(hardware, "_device_pool_view", lambda: (48 << 30, True))
+    # The CUDA engine runs the model. Unpinned, a nameless GPU on a runner without one resolves to
+    # the CPU engine, whose budget is system RAM.
+    monkeypatch.setattr(hardware, "_configured_engine",
+                        lambda: binaries.Engine("cuda", "b12969", Path("llama-server")))
 
     def run(argv, **kwargs):
         calls.append(argv)
@@ -85,6 +90,8 @@ def test_unavailable_pci_id_preserves_memory_and_name_fallback(monkeypatch, inte
     monkeypatch.setattr(hardware, "_gpu_query_cache", None)
     monkeypatch.setattr(hardware, "_ram_bytes", lambda: (64 << 30, 22 << 30))
     monkeypatch.setattr(hardware, "_device_pool_view", lambda: (48 << 30, integrated))
+    monkeypatch.setattr(hardware, "_configured_engine",
+                        lambda: binaries.Engine("cuda", "b12969", Path("llama-server")))
     name = "NVIDIA RTX Spark N1X"
 
     def run(argv, **kwargs):

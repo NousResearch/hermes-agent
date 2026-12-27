@@ -73,6 +73,9 @@ async def test_secondary_boot_extends_systemd_start_timeout(tmp_path, monkeypatc
         return SimpleNamespace(platform=platform)
 
     runner._create_adapter = create
+    # The stub builds with no dependency install, so the platforms' dependencies are present (in the
+    # test env they may not be, and boot would then install them in the background instead).
+    monkeypatch.setattr("gateway.platform_registry.platform_registry.needs_install", lambda name: False)
 
     async def connect(adapter, platform):
         seen_before_connect.append(_drain(receiver))

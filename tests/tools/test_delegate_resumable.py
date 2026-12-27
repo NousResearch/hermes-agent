@@ -27,7 +27,7 @@ def _db_rows(parent):
 
 def _forget_process_state():
     """What a restart loses: the in-process registry of finished children."""
-    from tools.delegate_tool_registry import _active_subagents_lock, _recent_subagents
+    from agent.subagents.registry import _active_subagents_lock, _recent_subagents
     with _active_subagents_lock:
         _recent_subagents.clear()
 
@@ -55,7 +55,7 @@ class _FailingModel(_ScriptedModel):
 
 
 def test_a_limit_stopped_child_is_continued_after_a_restart_on_its_own_transcript():
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     resets = time.time() + 3600
     model = _FailingModel(resets_at=resets)
@@ -85,9 +85,9 @@ def test_a_limit_stopped_child_is_continued_after_a_restart_on_its_own_transcrip
 def test_a_gateway_shutdown_leaves_a_resumable_record_and_a_user_stop_does_not(cause):
     import threading
 
-    from tools.async_delegation import interrupt_all
-    from tools.delegate_tool import delegate_task
-    from tools.delegate_tool_registry import _active_subagents, _active_subagents_lock, interrupt_subagent
+    from agent.subagents.background import interrupt_all
+    from agent.subagents.spawn import delegate_task
+    from agent.subagents.registry import _active_subagents, _active_subagents_lock, interrupt_subagent
 
     started, release = threading.Event(), threading.Event()
     model = _ScriptedModel()
@@ -125,6 +125,76 @@ def test_a_gateway_shutdown_leaves_a_resumable_record_and_a_user_stop_does_not(c
         assert (state, pinned) == ("stopped", 0)
 
 
+@pytest.mark.parametrize("stop", ["session", "child"])
+def test_both_stops_keep_partial_output_but_only_a_child_stop_delivers_it(stop):
+    import queue
+    import threading
+
+    from agent.subagents import background
+    from agent.subagents.spawn import delegate_task
+    from terminal_backends.process_registry import process_registry
+    from tests.waiting import wait_until
+
+    started, interrupted, release = threading.Event(), threading.Event(), threading.Event()
+    model = _ScriptedModel()
+
+    def build(**kw):
+        child = model(**kw)
+        ok = child.run_conversation.side_effect
+
+        def run_conversation(user_message, **rest):
+            started.set()
+            release.wait(10)
+            if not interrupted.is_set():
+                return ok(user_message, **rest)
+            return {"final_response": "Operation interrupted.", "interrupted": True, "completed": False,
+                    "messages": [{"role": "user", "content": user_message},
+                                 {"role": "assistant", "content": "partial finding"},
+                                 {"role": "assistant", "content": "Operation interrupted."}]}
+
+        def stop_child(*_a, **_k):
+            interrupted.set()
+            release.set()
+        child.run_conversation.side_effect = run_conversation
+        child.hard_interrupt.side_effect = child.interrupt.side_effect = stop_child
+        return child
+
+    parent = _parent()
+    with patch.object(process_registry, "completion_queue", queue.Queue()) as completions, \
+            patch("run_agent.AIAgent", side_effect=build):
+        try:
+            out = json.loads(delegate_task(tasks=[{"goal": "long job"}], background=True, parent_agent=parent))
+            sid, unit = out["subagent_ids"][0], out["delegation_id"]
+            assert started.wait(10)
+            assert _db_rows(parent)[sid][0] == "running"
+            if stop == "session":
+                assert background.interrupt_for_session(parent_session_id=parent.session_id,
+                                                        reason="stop_command") == 1
+            else:
+                stopping = json.loads(delegate_task(action="stop", subagent_id=sid, parent_agent=parent))
+                assert stopping["status"] == "interrupt_requested", stopping
+            assert interrupted.wait(10), "the stop never reached the child"
+        finally:
+            release.set()
+            wait_until(lambda: not background.has_live_for_session(parent_session_id=parent.session_id),
+                       what="the unit to finish")
+        events = list(completions.queue)
+    stored = background.get_durable_delegation(unit)
+    assert stored is not None and stored["result"] is not None
+    kept = stored["result"]["results"][0]
+    assert (kept["status"], kept["summary"]) == ("interrupted", "partial finding"), kept
+    replayed = queue.Queue()
+    if stop == "session":
+        assert events == [] and stored["delivery_state"] == "dropped"
+        assert background.restore_undelivered_completions(replayed) == 0
+    else:
+        assert [e["delegation_id"] for e in events] == [unit], events
+        assert events[0]["results"][0]["summary"] == "partial finding"
+        assert stored["delivery_state"] == "pending"
+        assert background.restore_undelivered_completions(replayed) == 1
+        assert replayed.get_nowait()["delegation_id"] == unit
+
+
 def _git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
                    env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
@@ -135,8 +205,8 @@ def test_a_resumable_childs_isolation_worktree_survives_its_stop_and_continue_ru
     """Found live: the stop path archived and removed the worktree of a child that was about to be continued."""
     import threading
 
-    from tools.async_delegation import interrupt_all
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.background import interrupt_all
+    from agent.subagents.spawn import delegate_task
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -144,9 +214,9 @@ def test_a_resumable_childs_isolation_worktree_survives_its_stop_and_continue_ru
     (repo / "a.txt").write_text("a")
     _git("add", "a.txt", cwd=repo)
     _git("commit", "-qm", "init", cwd=repo)
-    monkeypatch.setattr("tools.delegate_tool_child_run._get_worktree_isolation", lambda: True)
-    monkeypatch.setattr("tools.delegate_tool._resolve_workspace_hint", lambda _p: str(repo))
-    monkeypatch.setattr("tools.delegate_tool_child_run._resolve_workspace_hint", lambda _p: str(repo))
+    monkeypatch.setattr("agent.subagents.child_run._get_worktree_isolation", lambda: True)
+    monkeypatch.setattr("agent.subagents.spawn._resolve_workspace_hint", lambda _p: str(repo))
+    monkeypatch.setattr("agent.subagents.child_run._resolve_workspace_hint", lambda _p: str(repo))
     started, release = threading.Event(), threading.Event()
     model = _ScriptedModel()
 
@@ -193,8 +263,8 @@ def test_crashed_childs_worktree_survives_the_sweep_until_its_record_expires(tmp
 
     from hermes_cli.worktree_sweep import plan_sweep, run_sweep, sweep_settings
     from persistence_assembly import open_persistence, profile_scope
-    from tools.async_delegation import recover_abandoned_delegations
-    from tools.delegate_tool_resumable import _upsert, _write
+    from agent.subagents.background import recover_abandoned_delegations
+    from agent.subagents.resumable import _upsert, _write
     from hermes_constants import get_hermes_home
 
     repo = tmp_path / "repo"

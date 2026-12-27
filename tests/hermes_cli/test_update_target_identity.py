@@ -58,7 +58,7 @@ def update_tree(tmp_path, monkeypatch):
     monkeypatch.setattr(cli_main, 'PROJECT_ROOT', clone)
     monkeypatch.setattr(update_receipt, '_code_identity', lambda **_: {'commit': base})
     monkeypatch.setattr(cli_main, '_run_pre_update_backup', lambda *_: 'release-snapshot')
-    monkeypatch.setattr(cli_main, '_pause_windows_gateways_for_update', lambda: None)
+    monkeypatch.setattr(cli_main, '_pause_windows_gateways_for_update', lambda *, force=False: None)
     resumed = []
     monkeypatch.setattr(cli_main, '_resume_windows_gateways_after_update', lambda state: resumed.append(state))
     monkeypatch.setattr(cli_main, '_install_hangup_protection', lambda **_: {'installed': False})
@@ -243,6 +243,7 @@ def test_stable_git_uses_remote_identity_without_moving_local_tags(update_tree, 
 
     monkeypatch.setattr(subprocess, 'run', guarded_run)
     if server == 'fetch-refused':
+        monkeypatch.setattr(cli_main, '_pause_windows_gateways_for_update', lambda *, force=False: {"resume_needed": True})
         with pytest.raises(SystemExit) as error:
             cli_main.cmd_update(t.args)
         assert error.value.code == 1
@@ -276,8 +277,12 @@ def test_stable_git_uses_remote_identity_without_moving_local_tags(update_tree, 
 @pytest.mark.parametrize('transport', ['gitless', 'no-git', 'git-error', 'dirty'])
 def test_stable_zip_consumes_the_same_commit_through_the_real_swap(update_tree, monkeypatch, tmp_path, transport):
     t = update_tree
-    monkeypatch.setattr(cli_main, '_pause_windows_gateways_for_update',
-                        lambda: {"resume_needed": True})
+
+    def pause(*, force):
+        assert force is True
+        return {"resume_needed": True}
+
+    monkeypatch.setattr(cli_main, '_pause_windows_gateways_for_update', pause)
     archive = tmp_path / 'source.zip'
     git(t.origin, 'archive', '--format=zip', '--prefix=hermes-agent-source/', f'--output={archive}', t.wanted)
     archive_bytes = archive.read_bytes()

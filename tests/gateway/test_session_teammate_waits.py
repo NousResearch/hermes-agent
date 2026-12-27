@@ -13,16 +13,16 @@ from types import SimpleNamespace
 
 import pytest
 
+from bots import live_delivery
+from bots.delivery_status import FAILED_VISIBLE_SECONDS, list_sender_deliveries
+from bots.failure_reasons import RUNTIME_OFFLINE
 from gateway.config import GatewayConfig
 from gateway.session import SessionStore
 from gateway.session_authority import initialize_session_authority
 from gateway.session_controls import AuthorityConnection
 from gateway.session_pending_controls import PendingControls
 from gateway.session_teammate_waits import bot_delivery_list
-from tools import bot_live_delivery
-from tools.bot_delivery_status import FAILED_VISIBLE_SECONDS, list_sender_deliveries
-from tools.bot_failure_reasons import RUNTIME_OFFLINE
-from tools.bot_mode_dm import message_agent_tool
+from tools.message_agent_tool import message_agent_tool
 
 
 def _profile(root: Path, name: str) -> Path:
@@ -89,9 +89,9 @@ async def test_a_sender_cancel_drops_off_the_gateway_list(tmp_path, monkeypatch,
         _receipt(root, expired, sender="scribe", status="failed", age=FAILED_VISIBLE_SECONDS + 60)
         _receipt(root, offline, sender="scribe", status="queued", admission_id=None)
         offline_error = "Live Bot Chat owner is no longer available"
-        legacy = await asyncio.to_thread(bot_live_delivery.cancel_queued_delivery, root, offline,
+        legacy = await asyncio.to_thread(live_delivery.cancel_queued_delivery, root, offline,
                                          error=offline_error, reason=RUNTIME_OFFLINE)
-        assert legacy["status"] == "cancelled"
+        assert legacy is not None and legacy["status"] == "cancelled"
         if warm_cache:
             before = await rpc(sender, "bot_delivery.list", {})
             assert {row["delivery_id"]: row["state"] for row in before["deliveries"]}[cancelled] == "queued"
@@ -106,14 +106,14 @@ async def test_a_sender_cancel_drops_off_the_gateway_list(tmp_path, monkeypatch,
             assert result == {"delivery_id": cancelled, "status": "cancelled", "receipt_status": "cancelled"}
             return result
 
-        monkeypatch.setattr(bot_live_delivery, "_authority_rpc", route_cancel)
+        monkeypatch.setattr(live_delivery, "_authority_rpc", route_cancel)
         agent = SimpleNamespace(_session_title_hint="Bot Chat",
                                 persistence=SimpleNamespace(scope=SimpleNamespace(profile_dir=scribe)))
         result = json.loads(await asyncio.to_thread(message_agent_tool, "hermes", cancel=cancelled, agent=agent))
         assert (result.get("status"), result.get("delivery_id")) == ("cancelled", cancelled), result
         row = owner.persistence.admissions.get(admission_id=delivery["admission_id"])
         assert (row.status, row.outcome) == ("terminal", "cancelled")
-        receipt = await asyncio.to_thread(bot_live_delivery.read_delivery_result, root, cancelled)
+        receipt = await asyncio.to_thread(live_delivery.read_delivery_result, root, cancelled)
         assert receipt["status"] == "cancelled"
         await asyncio.gather(*owner._bot_receipt_tasks)
 
@@ -158,7 +158,7 @@ def test_lists_only_this_senders_unsettled_deliveries_and_never_writes(tmp_path)
 
 
 def test_a_poll_reparses_only_receipts_written_since_the_last_one(tmp_path, monkeypatch):
-    import tools.bot_delivery_status as status
+    import bots.delivery_status as status
 
     root = tmp_path / "hermes"
     _profile(root, "default")

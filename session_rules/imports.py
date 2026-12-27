@@ -31,6 +31,7 @@ __all__ = [
 IMPORT_SESSION_TEXT_FIELDS = (
     "source", "user_id", "model", "system_prompt", "end_reason", "cwd", "git_branch", "git_repo_root",
     "billing_provider", "billing_base_url", "billing_mode", "cost_status", "cost_source", "pricing_version", "title",
+    "project_id",
 )
 # ``role`` is validated separately (non-empty string).
 IMPORT_MESSAGE_TEXT_FIELDS = (
@@ -219,6 +220,9 @@ def _validate_import_session(raw: Any, session_id: str, seen_ids: set, totals: d
         raise ValueError("session must be an object")
     if not session_id:
         raise ValueError("session id is required")
+    # Launchers write the id into script lines (Desktop's Open in Terminal); a line break would split one.
+    if any(ord(char) < 0x20 or 0x7F <= ord(char) <= 0x9F for char in session_id):
+        raise ValueError("session id contains control characters")
     if session_id in seen_ids:
         raise ValueError("duplicate session id")
     messages = raw.get("messages") or []

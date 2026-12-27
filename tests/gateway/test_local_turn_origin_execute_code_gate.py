@@ -23,8 +23,8 @@ async def test_only_the_viewers_own_turn_skips_the_whole_script_gate(tmp_path, m
     from gateway.session_contract import SessionActor, Submission
     from gateway.session_local import create_local_session
     from gateway.session_policy import _ACTIVE_POLICY, policy_for_source
-    from tools import approval as A
-    from tools import approval_context
+    from approval import gate as A
+    from approval import context as approval_context
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_EXEC_ASK", "1")  # start_gateway() sets it process-wide

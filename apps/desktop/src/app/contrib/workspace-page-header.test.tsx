@@ -7,9 +7,16 @@
  */
 import { act, cleanup, render, screen, within } from '@testing-library/react'
 import { type ReactNode, useEffect } from 'react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { group, split } from '@/components/pane-shell/tree/model'
+import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
+import { $layoutTree, isPaneVisible, restoreTreePane } from '@/components/pane-shell/tree/store'
+import { $overviewOpen, closeOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { $selectedStoredSessionId } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import { stubResizeObserver } from '@/test/jsdom'
 
 import { $workspaceIsPage, WORKSPACE_PAGE_HEADER_AREA } from '../routes'
@@ -33,13 +40,15 @@ const probe = (
 )
 
 const workspaceZone = (chatRoutes: ReactNode) => (
-  <ContribWiringContext.Provider value={wiring(chatRoutes)}>
-    <TreeGroup
-      leftEdge
-      node={{ active: 'workspace', id: 'main-zone', panes: ['workspace'], type: 'group' }}
-      rightEdge
-    />
-  </ContribWiringContext.Provider>
+  <MemoryRouter>
+    <ContribWiringContext.Provider value={wiring(chatRoutes)}>
+      <TreeGroup
+        leftEdge
+        node={{ active: 'workspace', id: 'main-zone', panes: ['workspace'], type: 'group' }}
+        rightEdge
+      />
+    </ContribWiringContext.Provider>
+  </MemoryRouter>
 )
 
 afterEach(() => {
@@ -47,6 +56,30 @@ afterEach(() => {
   act(() => $workspaceIsPage.set(false))
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+it('keeps Overview folded when returning from another chat with a closed panel', () => {
+  $shellChoice.set(true)
+  $selectedStoredSessionId.set('fold-b')
+  closeOverviewPane()
+  $selectedStoredSessionId.set('fold-a')
+  $layoutTree.set(split('row', [group(['workspace']), group([OVERVIEW_PANE_ID])]))
+  try {
+    restoreTreePane(OVERVIEW_PANE_ID)
+    expect(isPaneVisible(OVERVIEW_PANE_ID)).toBe(true)
+    const overview = registry.getArea('panes').find(c => c.id === OVERVIEW_PANE_ID)
+    paneChrome(overview).onDragCollapse!()
+    expect(isPaneVisible(OVERVIEW_PANE_ID)).toBe(false)
+    $selectedStoredSessionId.set('fold-b')
+    $selectedStoredSessionId.set('fold-a')
+    expect(isPaneVisible(OVERVIEW_PANE_ID)).toBe(false)
+    expect($overviewOpen.get()).toBe(false)
+  } finally {
+    closeOverviewPane()
+    $layoutTree.set(null)
+    $selectedStoredSessionId.set(null)
+    $shellChoice.set(null)
+  }
 })
 
 describe('workspace page header host', () => {

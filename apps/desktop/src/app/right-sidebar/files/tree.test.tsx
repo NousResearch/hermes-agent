@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { $revealInTreeRequest } from '@/store/layout'
 
 import { ProjectTree } from './tree'
 import type { TreeNode } from './use-project-tree'
@@ -326,5 +327,60 @@ describe('ProjectTree context-menu clicks', () => {
     } finally {
       $renamingPath.set(null)
     }
+  })
+})
+
+describe('ProjectTree reveal requests', () => {
+  beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', undefined)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => DOM_RECT)
+  })
+
+  afterEach(() => {
+    cleanup()
+    $revealInTreeRequest.set(null)
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('drops a reveal that started before the workspace switched', async () => {
+    let finishLoad: () => void = () => undefined
+    const onLoadChildren = vi.fn(() => new Promise<void>(resolve => (finishLoad = resolve)))
+    const onNodeOpenChange = vi.fn()
+
+    const { rerender } = renderTree({ onLoadChildren, onNodeOpenChange })
+
+    await waitFor(() => {
+      expect(screen.getByText('src')).toBeTruthy()
+    })
+
+    // The reveal waits on /w/src's children while the user switches session.
+    $revealInTreeRequest.set('/w/src/deep.ts')
+    await waitFor(() => {
+      expect(onLoadChildren).toHaveBeenCalledWith('/w/src')
+    })
+
+    rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ProjectTree
+          collapseNonce={0}
+          cwd="/x"
+          data={[{ id: '/x/b.ts', isDirectory: false, name: 'b.ts' }]}
+          onActivateFile={vi.fn()}
+          onActivateFolder={vi.fn()}
+          onLoadChildren={onLoadChildren}
+          onNodeOpenChange={onNodeOpenChange}
+          onPreviewFile={vi.fn()}
+          openState={{}}
+        />
+      </I18nProvider>
+    )
+
+    await act(async () => {
+      finishLoad()
+      await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)))
+    })
+
+    expect(onNodeOpenChange).not.toHaveBeenCalledWith('/w/src', true)
   })
 })

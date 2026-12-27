@@ -76,7 +76,16 @@ export function ProjectTree({
   const remoteCacheKey = desktopFsCacheKey(connection)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const treeRef = useRef<TreeApi<TreeNode> | null>(null)
+  // Bumped whenever cwd changes (session or profile switch) so an in-flight
+  // reveal for the previous workspace can tell it is stale.
+  const cwdRef = useRef(cwd)
+  const cwdGenerationRef = useRef(0)
   const [size, setSize] = useState({ height: 0, width: 0 })
+
+  if (cwdRef.current !== cwd) {
+    cwdRef.current = cwd
+    cwdGenerationRef.current += 1
+  }
 
   useEffect(() => watchCurrentRemoteFsRenameSupport(), [remoteCacheKey])
 
@@ -126,6 +135,8 @@ export function ProjectTree({
       const target = absPath.replace(/[\\/]+$/, '')
       const rel = target.startsWith(root) ? target.slice(root.length).replace(/^[\\/]+/, '') : ''
       const segments = rel.split(/[\\/]/).filter(Boolean)
+      const generation = cwdGenerationRef.current
+      const isStale = () => generation !== cwdGenerationRef.current
 
       let acc = root
 
@@ -135,11 +146,19 @@ export function ProjectTree({
 
         if (node?.data?.isDirectory && node.data.children === undefined) {
           await onLoadChildren(acc)
+
+          if (isStale()) {
+            return
+          }
         }
 
         onNodeOpenChange(acc, true)
         treeRef.current?.open(acc)
         await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)))
+
+        if (isStale()) {
+          return
+        }
       }
 
       treeRef.current?.select(target)

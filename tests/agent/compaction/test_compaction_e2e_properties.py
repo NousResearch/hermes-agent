@@ -33,12 +33,17 @@ from typing import Any
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule
+from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule, run_state_machine_as_test
 
 from agent.compaction.assembly import AFTER_SUMMARY_LABEL, BEFORE_SUMMARY_LABEL
 from agent.compaction.conversation_compression_archive import commit_compaction
 from agent.compaction.guard import GuardSnapshot, Trigger
-from agent.compaction.prepared_compaction import PreparedCompaction, forget_for_agent, maybe_prepare
+from agent.compaction.prepared_compaction import (
+    PREPARE_BAND_RATIO,
+    PreparedCompaction,
+    forget_for_agent,
+    maybe_prepare,
+)
 from agent.compaction.session import CompactionOutcome, CompactionReport, CompactionSession, ContextEngineAdapter
 from agent.compaction.stubs import _skill_pruned_marker
 from agent.context_compressor import ContextCompressor
@@ -148,7 +153,7 @@ class TurnSpec:
     ask: str
     rounds: tuple[RoundSpec, ...]
     overflow_window: int | None = None  # the provider rejects this turn's first request, stating this window
-    summarizer_down: bool = False
+    summarizer_down: bool | None = False  # None keeps whatever the summary model's state already is
     reset_after: bool = False  # the user types /new after this turn
 
 
@@ -174,6 +179,17 @@ _turns = st.builds(
 )
 conversations = st.lists(_turns, min_size=1, max_size=6)
 context_windows = st.sampled_from((32_000, 48_000, 64_000))
+# After the warm-up has a prepared pass running, the first turn neither resets nor fails the summary model
+# (either would throw the prepared summary away before any compaction could splice it); later turns draw
+# from the full strategy, overflows, outages and /new included.
+_first_prepared_turn = st.builds(
+    TurnSpec, ask=_sentences, rounds=st.lists(_rounds, min_size=1, max_size=3).map(tuple),
+)
+background_conversations = st.tuples(_first_prepared_turn, st.lists(_turns, min_size=0, max_size=3)).map(
+    lambda parts: [parts[0], *parts[1]],
+)
+# Closes every background example: three large outputs always carry the prompt over the threshold.
+_CLOSING_TURN = TurnSpec("now run the whole test suite", (RoundSpec((CallSpec("terminal", "large"),) * 3),))
 
 
 # -- invariants on a transcript ---------------------------------------------------------------------------
@@ -277,26 +293,36 @@ def check_current_asks(rows: Sequence[Mapping[str, Any]], asks: Sequence[str], *
         assert ask in everything, f"user words of the active turn lost: {ask[:80]!r}"
 
 
-def check_skill_markers(
-    rows: Sequence[Mapping[str, Any]], before: Sequence[Mapping[str, Any]], *, fallback: bool = False,
-) -> None:
-    """Invariant 6a: every skill whose every ``skill_view`` load left the transcript in this pass is named by
-    exactly one ``[SKILL_PRUNED: name]`` marker, and no row names a skill twice. A deterministic-fallback
-    summary (the summary model was down) lists one stub per pruned load, so it only has to name each skill at
-    least once; ``test_fallback_summary_marks_each_pruned_skill_once`` pins the stricter form."""
-    surviving = {cid for row in rows for cid in _call_ids(row)}
+def _skill_loads(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """``skill name -> [tool-call id, ...]`` for every ``skill_view`` call in *rows*."""
     loads: dict[str, list[str]] = {}
-    for row in before:
+    for row in rows:
         for tc in row.get("tool_calls") or []:
             fn = tc.get("function") or {}
             if fn.get("name") == "skill_view":
                 loads.setdefault(json.loads(fn.get("arguments") or "{}").get("name", ""), []).append(str(tc["id"]))
+    return loads
+
+
+def check_skill_markers(
+    rows: Sequence[Mapping[str, Any]], before: Sequence[Mapping[str, Any]], pruned_earlier: set[str], *,
+    fallback: bool = False,
+) -> None:
+    """Invariant 6a: every skill pruned from the middle in this session, in this pass or any earlier one, is
+    named by exactly one ``[SKILL_PRUNED: name]`` marker while no load of it is back in the transcript, and
+    no row names a skill twice. Updates *pruned_earlier* with the skills this pass pruned. A deterministic-
+    fallback summary (the summary model was down) lists one stub per pruned load, so it only has to name each
+    skill at least once; ``test_fallback_summary_marks_each_pruned_skill_once`` pins the stricter form."""
+    live = _skill_loads(rows)
+    pruned_now = {skill for skill in _skill_loads(before) if skill not in live}
+    pruned_earlier |= pruned_now
     output = "\n".join(_text(row) for row in rows)
-    for skill, ids in loads.items():
+    for skill in pruned_earlier | set(live):
         marker = _skill_pruned_marker(skill)
-        if not any(cid in surviving for cid in ids):
+        if skill not in live:
             count = output.count(marker)
-            assert count >= 1 if fallback else count == 1, f"skill {skill!r} pruned from the middle, marked {count}x"
+            when = "in this pass" if skill in pruned_now else "by an earlier pass"
+            assert count >= 1 if fallback else count == 1, f"skill {skill!r} pruned {when}, marked {count}x"
         # A kept load whose body the tail demoted carries its own marker; no row names a skill twice.
         for i, row in enumerate(rows):
             if not (fallback and _is_summary(row)):
@@ -304,7 +330,12 @@ def check_skill_markers(
 
 
 def _row_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
-    return (row.get("role"), _text(row).strip(), row.get("tool_call_id"), tuple(_call_ids(row)))
+    """What a stored row must keep: role, text, the result's call id, and each call's id, name and arguments."""
+    calls = tuple(
+        (str(tc.get("id")), (tc.get("function") or {}).get("name"), (tc.get("function") or {}).get("arguments"))
+        for tc in row.get("tool_calls") or [] if isinstance(tc, dict)
+    )
+    return (row.get("role"), _text(row).strip(), row.get("tool_call_id"), calls)
 
 
 # -- the harness ------------------------------------------------------------------------------------------
@@ -331,6 +362,7 @@ class Conversation:
         self.sessions = 0
         self.n_calls = 0
         self.compactions: list[CompactionReport] = []
+        self.triggers: list[Trigger] = []
         self.splices = 0
         self.windows: list[int] = [self.session.policy.context_length]
         self._start_session()
@@ -345,7 +377,7 @@ class Conversation:
         self.agent = HostAgent(self.comp, self.sid)
         self.rows: list[Row] = [{"role": "system", "content": _SYSTEM}]
         self.asks: list[str] = []
-        self.skills_marked_pruned: set[str] = set()
+        self.pruned_skills: set[str] = set()  # every skill a pass of this session pruned from the middle
 
     def close(self) -> None:
         state = self.comp.prepared_compaction
@@ -371,8 +403,25 @@ class Conversation:
     def _tokens(self) -> int:
         return estimate_messages_tokens_rough(self.rows)
 
+    def warm_to_prepare_band(self) -> None:
+        """Completed one-round turns until the prompt sits inside the prepare band, below the threshold; each
+        turn is smaller than the band, so the prompt cannot jump past it. The
+        turn-end hook of the turn that lands in the band starts the prepared pass (with prepared-compaction
+        state), over a window of earlier turns big enough for its summary to be worth splicing."""
+        threshold = self.comp.threshold_tokens
+        band_floor = int(threshold * (1 - PREPARE_BAND_RATIO))
+        # Medium outputs keep each turn (~2K tokens) under the narrowest band (12% of 27K) and give the window
+        # enough rows that it extends past the head and the 20-row recent floor.
+        medium = RoundSpec((CallSpec("search_files", "medium"),) * 3)
+        part = 0
+        while self._tokens() < band_floor:
+            part += 1
+            self.play(TurnSpec(f"read part {part} of the repository before changing anything", (medium,)))
+        assert not self.compactions and self._tokens() < threshold, "warm-up overshot the prepare band"
+
     def play(self, turn: TurnSpec) -> None:
-        self.summarizer.fail = turn.summarizer_down
+        if turn.summarizer_down is not None:
+            self.summarizer.fail = turn.summarizer_down
         user = {"role": "user", "content": turn.ask}
         self.asks = [turn.ask]
         self._append(user)
@@ -442,15 +491,18 @@ class Conversation:
         report = self.session.run(self.rows, trigger=trigger, engine=self.engine, now_monotonic=self.mono,
                                   now_wall=self.mono)
         self.compactions.append(report)
+        self.triggers.append(trigger)
         if report.changed:
             telemetry = self.comp._last_compression_telemetry or {}
             if telemetry.get("prepared_summary") or (state is not None and state.spliced_attempt_id != spliced_before):
                 self.splices += 1
-            commit_compaction(None, self.db, self.sid, report.messages)
+            # The system prompt is the host's, rebuilt per request: like production, never store it as a row.
+            commit_compaction(None, self.db, self.sid, [row for row in report.messages if row.get("role") != "system"])
             self.rows = report.messages
             check_monotonic(report, before_tokens, estimate_messages_tokens_rough(self.rows))
             check_tool_pairs(self.rows, before=before)
-            check_skill_markers(self.rows, before, fallback=report.outcome is CompactionOutcome.FALLBACK)
+            check_skill_markers(self.rows, before, self.pruned_skills,
+                                fallback=report.outcome is CompactionOutcome.FALLBACK)
         else:
             assert [_row_key(r) for r in report.messages] == [_row_key(r) for r in before], "refused pass changed rows"
         check_no_double_fire(self, report)
@@ -499,9 +551,11 @@ def check_no_double_fire(chat: Conversation, report: CompactionReport) -> None:
 
 
 def check_store_matches(chat: Conversation) -> None:
-    """Invariant 6b: the store's active rows are the live rows (the system row is the host's, not stored)."""
-    stored = [_row_key(row) for row in conversation(chat.db, chat.sid) if row.get("role") != "system"]
-    live = [_row_key(row) for row in chat.rows if row.get("role") != "system"]
+    """Invariant 6b: the store's active rows are exactly the live rows after the host's system prompt, which is
+    never stored (a stored system row is a divergence)."""
+    stored = [_row_key(row) for row in conversation(chat.db, chat.sid)]
+    live = [_row_key(row) for row in chat.rows[1:]]
+    assert chat.rows[0].get("role") == "system", "the live transcript lost its system prompt"
     assert stored == live, f"store diverged from the live transcript ({len(stored)} vs {len(live)} rows)"
 
 
@@ -545,10 +599,26 @@ def test_live_sync_compaction_holds_every_invariant(context_length: int, turns: 
     _play(context_length, turns, prepare_ahead=False)
 
 
-@_E2E_SETTINGS
-@given(context_length=context_windows, turns=conversations)
-def test_background_prepared_compaction_holds_every_invariant(context_length: int, turns: list[TurnSpec]) -> None:
-    _play(context_length, turns, prepare_ahead=True)
+def test_background_prepared_compaction_holds_every_invariant() -> None:
+    """Each example warms the chat into the prepare band (a real background pass starts), plays generated turns
+    and a closing turn that crosses the threshold, so the admitted pass can splice the prepared summary."""
+    splices: list[int] = []
+
+    @_E2E_SETTINGS
+    @given(context_length=context_windows, turns=background_conversations)
+    def run(context_length: int, turns: list[TurnSpec]) -> None:
+        chat = Conversation(context_length, prepare_ahead=True)
+        try:
+            chat.warm_to_prepare_band()
+            for turn in (*turns, _CLOSING_TURN):
+                chat.play(turn)
+        finally:
+            chat.close()
+        splices.append(chat.splices)
+
+    run()
+    spliced = sum(1 for count in splices if count)
+    assert spliced * 2 >= len(splices), f"only {spliced} of {len(splices)} examples spliced a prepared summary"
 
 
 def _heavy_turns(n: int, *, skill_first: bool = True) -> list[TurnSpec]:
@@ -582,16 +652,43 @@ def test_live_path_compacts_and_marks_the_pruned_skill() -> None:
         chat.close()
 
 
+def test_pruned_skill_marker_survives_a_second_compaction() -> None:
+    """A skill pruned by one pass, and never reloaded, keeps its single marker through the next passes."""
+    chat = Conversation(32_000, prepare_ahead=False)
+    try:
+        for turn in _heavy_turns(8):
+            chat.play(turn)
+        marker = _skill_pruned_marker(_SKILLS[0])
+        committed = [r for r in chat.compactions if r.changed]
+        assert len(committed) >= 2, [r.outcome for r in chat.compactions]
+        assert _SKILLS[0] in chat.pruned_skills and _SKILLS[0] not in _skill_loads(chat.rows)
+        first_marked = next(i for i, r in enumerate(committed) if any(marker in _text(row) for row in r.messages))
+        assert first_marked < len(committed) - 1, "the skill was not pruned before the last pass"
+        assert sum(_text(row).count(marker) for row in chat.rows) == 1
+    finally:
+        chat.close()
+
+
 def test_summary_outage_arms_cooldown_and_overflow_still_recovers() -> None:
-    """A failed summary commits behind the fallback, arms the cooldown, and only an overflow fires through it."""
-    turns = _heavy_turns(6, skill_first=False)
-    turns = [TurnSpec(t.ask, t.rounds, summarizer_down=True) for t in turns]
-    turns.append(TurnSpec("now finish the migration", (RoundSpec((CallSpec("terminal", "large"),)),),
-                          overflow_window=20_000, summarizer_down=True))
-    chat = _play(32_000, turns, prepare_ahead=False)
-    outcomes = [r.outcome for r in chat.compactions]
-    assert CompactionOutcome.FALLBACK in outcomes, outcomes
-    assert chat.windows[-1] == 20_000
+    """A failed summary commits behind the fallback and arms the cooldown; the overflow that follows fires
+    through that cooldown and itself commits a recovery pass."""
+    chat = Conversation(32_000, prepare_ahead=False)
+    try:
+        for turn in _heavy_turns(6, skill_first=False):
+            chat.play(TurnSpec(turn.ask, turn.rounds, summarizer_down=True))
+        assert CompactionOutcome.FALLBACK in [r.outcome for r in chat.compactions]
+        assert chat.session.guard_snapshot.summary_failure_cooldown_until > chat.mono + 5.0, "no cooldown armed"
+        seen = len(chat.compactions)
+        chat.play(TurnSpec("now finish the migration", (RoundSpec((_LARGE,)),), overflow_window=20_000,
+                           summarizer_down=True))
+        final = list(zip(chat.triggers[seen:], chat.compactions[seen:], strict=True))
+        assert final and final[0][0] is Trigger.OVERFLOW, final
+        recovery = final[0][1]
+        assert recovery.changed and recovery.outcome is CompactionOutcome.FALLBACK, recovery
+        assert recovery.after_tokens < recovery.before_tokens
+        assert chat.windows[-1] == 20_000
+    finally:
+        chat.close()
 
 
 _LARGE = CallSpec("terminal", "large")
@@ -634,32 +731,58 @@ def test_fallback_summary_marks_each_pruned_skill_once() -> None:
 # -- state machine ----------------------------------------------------------------------------------------
 
 
-class CompactionChatMachine(RuleBasedStateMachine):
-    """Interleaved turns, overflows, outages and ``/new`` on one chat, live or background."""
+@dataclass
+class MachineLedger:
+    """What the state-machine runs actually did, so the test can prove every path was exercised."""
 
+    rules: dict[str, int]
+    splices: dict[bool, int]
+    compactions: int = 0
+    resets_after_compaction: int = 0
+    outage_passes: int = 0
+
+
+class CompactionChatMachine(RuleBasedStateMachine):
+    """Interleaved turns, overflows, outages and ``/new`` on one chat, live or background. Every run opens on a
+    chat warmed into the prepare band, so the first turn compacts and the other rules act on real state."""
+
+    ledger = MachineLedger(rules={}, splices={})
     chat: Conversation
+
+    def _ran(self, rule_name: str) -> None:
+        self.ledger.rules[rule_name] = self.ledger.rules.get(rule_name, 0) + 1
 
     @initialize(context_length=context_windows, prepare_ahead=st.booleans())
     def open_chat(self, context_length: int, prepare_ahead: bool) -> None:
         self.chat = Conversation(context_length, prepare_ahead=prepare_ahead)
+        self.chat.warm_to_prepare_band()
 
     @rule(turn=_turns)
     def user_turn(self, turn: TurnSpec) -> None:
-        self.chat.play(TurnSpec(turn.ask, turn.rounds, turn.overflow_window, turn.summarizer_down))
+        self._ran("user_turn")
+        seen = len(self.chat.compactions)
+        self.chat.play(TurnSpec(turn.ask, turn.rounds, turn.overflow_window, summarizer_down=None))
+        if self.chat.summarizer.fail:
+            self.ledger.outage_passes += len(self.chat.compactions) - seen
 
-    @rule(stated=st.integers(min_value=8_000, max_value=160_000))
-    def provider_overflow(self, stated: int) -> None:
-        self.chat.request(stated)
-        self.chat.check()
+    @rule(ask=_sentences, stated=st.integers(min_value=8_000, max_value=160_000))
+    def provider_overflow(self, ask: str, stated: int) -> None:
+        """A new user message whose very first request the provider rejects, stating a window."""
+        self._ran("provider_overflow")
+        self.chat.play(TurnSpec(ask, (), overflow_window=stated, summarizer_down=None))
 
     @rule()
     def slash_new(self) -> None:
+        self._ran("slash_new")
+        if self.chat.compactions:
+            self.ledger.resets_after_compaction += 1
         self.chat.new_session()
         self.chat.check()
 
     @rule(down=st.booleans())
     def summary_model(self, down: bool) -> None:
-        self.chat.summarizer.fail = down
+        self._ran("summary_model")
+        self.chat.summarizer.fail = down  # held across later turns: play() keeps it (summarizer_down=None)
 
     @invariant()
     def transcript_holds(self) -> None:
@@ -669,10 +792,19 @@ class CompactionChatMachine(RuleBasedStateMachine):
     def teardown(self) -> None:
         if hasattr(self, "chat"):
             self.chat.close()
+            prepared = self.chat.comp.prepared_compaction is not None
+            self.ledger.splices[prepared] = self.ledger.splices.get(prepared, 0) + self.chat.splices
+            self.ledger.compactions += len(self.chat.compactions)
 
 
-TestCompactionChatMachine = CompactionChatMachine.TestCase
-TestCompactionChatMachine.settings = settings(
-    max_examples=6, stateful_step_count=6, deadline=None,
-    suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
-)
+def test_compaction_chat_state_machine() -> None:
+    """Run the machine, then prove each rule ran on real state and both compaction paths were exercised."""
+    CompactionChatMachine.ledger = ledger = MachineLedger(rules={}, splices={})
+    run_state_machine_as_test(CompactionChatMachine, settings=settings(
+        max_examples=8, stateful_step_count=6, deadline=None,
+        suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
+    ))
+    assert set(ledger.rules) == {"user_turn", "provider_overflow", "slash_new", "summary_model"}, ledger
+    assert ledger.compactions and ledger.resets_after_compaction and ledger.outage_passes, ledger
+    assert set(ledger.splices) == {False, True} and ledger.splices[True] >= 1, ledger
+    assert ledger.splices[False] == 0, ledger

@@ -148,9 +148,7 @@ def remote_install_root(home: str) -> str:
 
 
 def probe_remote_platform(ssh: SshConnection) -> tuple[str, str]:
-    out = ssh.exec("uname -s; uname -m").strip().split("\n")
-    os_name = out[0].strip() if out else ""
-    arch = out[1].strip() if len(out) > 1 else ""
+    os_name, arch = ssh.remote_platform()
     if os_name not in SUPPORTED_REMOTE_OS:
         raise _err("unsupported-platform",
                    f'Unsupported remote platform "{os_name or "unknown"}". Gateway SSH connections support '

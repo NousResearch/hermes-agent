@@ -74,7 +74,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from tests.e2e.core.delivery._fake_platform import GatewayProcess, read_jsonl, wait_until
+from tests.e2e.core.delivery._fake_platform import DEADLINE, GatewayProcess, read_jsonl, wait_until
 from tests.fakes.fake_llm_provider import FakeLLMServer, Response, Text, ToolCall
 
 PLATFORMS = {"fk_tg": "telegram", "fk_ne": "noedit"}
@@ -263,11 +263,20 @@ class ReplayDirector:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._queues: dict[str, list[Response]] = {}
+        self._held: dict[str, threading.Event] = {}
         self.done_t: dict[str, float] = {}
 
     def arm(self, replay: Replay) -> None:
         with self._lock:
             self._queues[replay.token] = replay.script()
+
+    def hold_answer(self, replay: Replay) -> threading.Event:
+        """Hold ``replay``'s answer request in the provider until the returned event is set (the request is
+        recorded on arrival, as always; only the response waits). Set it in a ``finally``."""
+        release = threading.Event()
+        with self._lock:
+            self._held[replay.token] = release
+        return release
 
     def __call__(self, record: dict) -> Response:
         users = [m for m in record["body"].get("messages", []) if m.get("role") == "user"]
@@ -276,8 +285,11 @@ class ReplayDirector:
             token = next((t for t in self._queues if f"[in:{t}]" in last), None)
             queue = self._queues.get(token or "")
             resp = queue.pop(0) if queue else Text("unscripted")
+            held = self._held.pop(token, None) if token and isinstance(resp, Text) else None
         if token and isinstance(resp, Text):
             record["replay_token"] = token
+        if held is not None and not held.wait(DEADLINE):
+            raise AssertionError(f"the held answer of {token} was never released")
         return resp
 
 

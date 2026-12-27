@@ -116,16 +116,39 @@ def test_a_background_review_fork_in_the_same_session_never_moves_the_turns_timi
     assert again == first, (first, again)
 
 
+def _heartbeat_after(bench: ReplayBench, chat_id: str, t: float) -> bool:
+    """A long-running heartbeat (an ``interim`` send) posted on ``chat_id`` after ``t``."""
+    return any(r["kind"] == "post" and r.get("chat_id") == chat_id and r.get("via") == "interim" and r["t"] > t
+               for r in read_jsonl(bench.gw.spool / "platform.jsonl"))
+
+
 def test_a_follow_up_queued_behind_a_slow_turn_is_timed_from_its_own_receipt(tmp_path):
     # Learned case queued-followup-total-loses-receipt: B arrives while A's 3 s tool still runs and
     # waits behind it (busy_input_mode queue). B's clock starts when the platform received B, so its
     # final answer includes the wait behind A; generation is B's own completion, never A's.
+    #
+    # A's heartbeat ticks every HEARTBEAT_SECONDS while A's executor runs. One that lands after A's answer is done
+    # but before B's run starts is refused by the timeline (B may already be live then: OwnershipUnresolved), so
+    # an unaligned schedule is ambiguous whenever A happens to finish just before a tick. The provider holds A's
+    # answer until the test has seen one of A's heartbeats, then serves it: A finishes a whole interval before
+    # its next tick and the schedule is unambiguous. (The heartbeat loop ends for good when its first tick finds
+    # no agent yet; then A has posted no heartbeat by its answer request, 3 s of tool later, and none can come.)
     with ReplayBench(tmp_path, extra_config="  busy_input_mode: queue\n") as bench:
         a = bench.send("slow-a", "fk_ne", "c-q", sleep_s=3)
-        wait_until(lambda: any(r.get("replay_token") is None and f"[in:{a.token}]" in json.dumps(r["body"])
-                               for r in list(bench.llm.requests)),
-                   "A's tool call requested", proc=bench.gw.proc, log=bench.gw.log)
-        bench.send("queued-b", "fk_ne", "c-q", sleep_s=0.2)
+        release = bench.director.hold_answer(a)
+        try:
+            wait_until(lambda: any(r.get("replay_token") is None and f"[in:{a.token}]" in json.dumps(r["body"])
+                                   for r in list(bench.llm.requests)),
+                       "A's tool call requested", proc=bench.gw.proc, log=bench.gw.log)
+            bench.send("queued-b", "fk_ne", "c-q", sleep_s=0.2)  # A's run is live: B arrives and is queued
+            asked = wait_until(lambda: next((r["t"] for r in list(bench.llm.requests)
+                                             if r.get("replay_token") == a.token), None),
+                               "A's answer requested", proc=bench.gw.proc, log=bench.gw.log)
+            if _heartbeat_after(bench, "c-q", 0.0):  # else A's heartbeat loop ended at its first tick: nothing can land
+                wait_until(lambda: _heartbeat_after(bench, "c-q", asked), "a heartbeat of A after its answer was requested",
+                           proc=bench.gw.proc, log=bench.gw.log)
+        finally:
+            release.set()
         ta, tb = bench.settle("slow-a", "queued-b")
         ops = bench.gw.ops()
         t_in = {o["message_id"]: o["t"] for o in ops if o["op"] == "inbound"}

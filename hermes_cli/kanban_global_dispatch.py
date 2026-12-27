@@ -30,23 +30,38 @@ Admission and fault policy (hardening):
   between the count and this sweep's spawns, the same bounded race every
   legacy mixed-board tick has (``count_running_tasks_other_boards`` counts
   other boards the same way).
-* **Review reservation.** One slot is held back for review only when a
-  review candidate can actually consume one this sweep (legacy
-  ``_any_spawnable_review`` parity); an unused reserved slot returns to the
-  ready lane instead of idling (work conservation).
 * **Per-board faults.** A board whose connect/reclaim/read raises is isolated:
-  recorded on ``DispatchResult.failed_boards``, logged once, skipped.
-  Corrupt-looking DBs are quarantined per fingerprint and retried after
+  recorded on ``DispatchResult.failed_boards``, logged once, skipped. A board
+  whose reclaim phase failed is ALSO excluded from candidate collection for
+  the tick (a partially reclaimed board must not dispatch), while its readable
+  running occupancy keeps counting against the host budget. Gates and dispatch
+  faults are isolated per row/candidate, never per sweep; corruption-shaped
+  faults quarantine the board like the connect path. Corrupt-looking DBs are
+  quarantined per fingerprint and retried after
   ``CORRUPT_BOARD_RETRY_AFTER_SECONDS`` or on file change, mirroring the
   legacy gateway quarantine. An unreadable board's occupancy fails open to 0
   (legacy ``count_running_tasks_other_boards`` parity), so the host cap is
   NOT unconditionally guaranteed while a board is unreadable — the documented
   conservative behavior.
+* **Lane order and the review reservation (legacy review exception).** The
+  ready lane runs first and spends at most ``budget - 1`` when a review
+  reservation is held; the review lane then spends what ready did not
+  consume; an unspent reservation returns to the ready lane (work
+  conservation) via a resume cursor past the last ATTEMPTED ready row. The
+  reservation is only held when a review candidate can actually consume one
+  this sweep — its board has ``max_spawn`` headroom AND its assignee has
+  per-profile capacity — and the ready lane is gated so it cannot spend the
+  reservation's board slot or profile capacity first: repeated ready work
+  therefore never starves review (legacy per-board ``_any_spawnable_review``
+  parity, extended to the host-wide caps this sweep aggregates). It is NOT a
+  priority bypass: within the review lane, priority ordering applies.
 * **Scope lifetime.** The whole machine flow — enumeration, locks, connect,
   reclaim, candidate collection, spawn and the aggregate tick hook — runs
   under the launch profile's secret scope and pin-first board resolution,
-  mirroring the legacy gateway tick; the hook still fires strictly after the
-  locks are released.
+  mirroring the legacy gateway tick; the hook still fires once for the
+  aggregated result strictly after the locks are released. An explicit
+  ``board`` scope (the CLI's ``--board``) ticks only that board, like the
+  legacy per-board ``dispatch_once``.
 """
 
 from __future__ import annotations
@@ -111,6 +126,7 @@ def dispatch_all_once(
     default_assignee: Optional[str] = None,
     max_in_progress_per_profile: Optional[int] = None,
     reconcile_orphans: bool = True,
+    board: Optional[str] = None,
 ) -> DispatchResult:
     """One global-priority dispatcher sweep across every active board.
 
@@ -125,6 +141,11 @@ def dispatch_all_once(
     ``board=None`` strictly after the locks are released. Per-board faults are
     isolated and recorded on ``DispatchResult.failed_boards`` — see the module
     docstring's admission and fault policy.
+
+    ``board`` scopes the sweep to one active board (the CLI's explicit
+    ``--board``): only that board is locked, reclaimed, collected and spawned
+    — legacy per-board ``dispatch_once`` parity — while the unscoped default
+    sweeps every active board.
     """
     result = _kbd().DispatchResult()
     # Dynamic attribute (not a DispatchResult field): the global sweep's
@@ -142,6 +163,7 @@ def dispatch_all_once(
             default_assignee=default_assignee,
             max_in_progress_per_profile=max_in_progress_per_profile,
             reconcile_orphans=reconcile_orphans,
+            scope=board,
         )
         # Hook after the locks are released, still inside the launch-profile
         # scope: a slow subscriber must never stall a sibling's tick, and its
@@ -164,6 +186,7 @@ def _sweep_boards(
     default_assignee: Optional[str],
     max_in_progress_per_profile: Optional[int],
     reconcile_orphans: bool,
+    scope: Optional[str] = None,
 ) -> None:
     """Lock, connect, reclaim, budget, collect, consume — under the scopes
     :func:`dispatch_all_once` installed. Never raises on a per-board fault."""
@@ -173,6 +196,8 @@ def _sweep_boards(
     targets: list[tuple[str, str]] = []
     with contextlib.ExitStack() as stack:
         for slug, resolved in boards:
+            if scope is not None and slug != scope:
+                continue  # explicit CLI board scope: unrelated boards are left alone
             if not _quarantine_allows(slug, _board_fingerprint(resolved)):
                 continue  # legacy parity: a quarantined board is skipped this tick
             targets.append((slug, resolved))
@@ -200,6 +225,7 @@ def _sweep_boards(
                 default_assignee=default_assignee,
                 max_in_progress_per_profile=max_in_progress_per_profile,
                 reconcile_orphans=reconcile_orphans,
+                scope=scope,
             )
         finally:
             for conn in conns.values():
@@ -386,9 +412,11 @@ def _run_sweep(
     default_assignee: Optional[str],
     max_in_progress_per_profile: Optional[int],
     reconcile_orphans: bool,
+    scope: Optional[str] = None,
 ) -> None:
     """Reclaim, budget, collect, order and consume — all under the board locks."""
     kbd = _kbd()
+    reclaim_failed: set[str] = set()
     for slug, _resolved in locked:
         board_res = kbd.DispatchResult()
         try:
@@ -402,41 +430,53 @@ def _run_sweep(
         except Exception as exc:  # health: allow BLE001 -- one board's reclaim fault must not abort the sweep
             _log().exception("kanban global dispatch: board %s reclaim failed", slug)
             _note_board_fault(result, slug, exc)
+            _quarantine_if_corrupt(slug, exc)
+            # A partially reclaimed board must not dispatch this tick; its
+            # readable occupancy keeps counting against the host budget.
+            reclaim_failed.add(slug)
             continue
         _merge_reclaim(result, board_res)
 
-    budget, headroom = _global_budget(conns, locked, max_spawn, max_in_progress, result)
+    budget, headroom = _global_budget(conns, locked, max_spawn, max_in_progress, result, scope)
     per_profile_cap, per_profile_running = _aggregate_profile_counts(
         conns, max_in_progress_per_profile,
     )
     candidates = _collect_candidates(
         conns, locked, default_assignee, result, dry_run,
-        per_profile_cap, per_profile_running,
+        per_profile_cap, per_profile_running, reclaim_failed,
     )
     ordered_ready, ordered_review = _order_candidates(candidates)
 
     # Review reservation (global starvation guard): hold one slot back ONLY
     # when a review candidate can actually consume one this sweep — a row the
-    # lane loop would refuse (its board at ``max_spawn`` headroom) must not
-    # pin ``ready_budget`` to 0 (legacy ``_any_spawnable_review`` parity).
-    # NOT a priority bypass — within the review lane, priority ordering
-    # applies. The two lanes share ONE budget like legacy
+    # lane loop would refuse (board headroom or profile capacity exhausted)
+    # must not pin ``ready_budget`` to 0 (legacy ``_any_spawnable_review``
+    # parity, extended to the host-wide caps this sweep aggregates). The
+    # ready lane is then gated so it cannot spend the reservation's board
+    # slot or profile capacity first: repeated ready work never starves
+    # review. NOT a priority bypass — within the review lane, priority
+    # ordering applies. The two lanes share ONE budget like legacy
     # ``_dispatch_once_locked``: ready spends at most ``budget - 1`` here,
     # review at most what ready did not consume.
     ready_budget = budget
     reserved = 0
-    if budget is not None and budget > 0 and ordered_review \
-            and _review_spendable(ordered_review, headroom):
-        ready_budget = max(budget - 1, 0)
-        reserved = budget - ready_budget
+    reservation = None
+    if ordered_review and (budget is None or budget > 0):
+        reservation = _pick_review_reservation(
+            ordered_review, headroom, per_profile_cap, per_profile_running,
+        )
+        if reservation is not None and budget is not None:
+            ready_budget = max(budget - 1, 0)
+            reserved = budget - ready_budget
 
-    ready_used = _consume(
+    ready_used, ready_cursor = _consume(
         ordered_ready, ready_budget, result, lane="ready",
         spawn_fn=spawn_fn, ttl_seconds=ttl_seconds, dry_run=dry_run,
         failure_limit=failure_limit, per_profile_cap=per_profile_cap,
         per_profile_running=per_profile_running, headroom=headroom,
+        reservation=reservation,
     )
-    review_used = _consume(
+    review_used, _review_cursor = _consume(
         ordered_review,
         None if budget is None else max(budget - ready_used, 0),
         result, lane="review",
@@ -447,9 +487,12 @@ def _run_sweep(
     if reserved and budget is not None and review_used < reserved and ready_used < budget:
         # Work conservation: review could not spend its reserved slot (claim
         # race, spawn failure) — the unused budget returns to the ready lane
-        # instead of idling. Already-claimed rows fail atomically and skip.
+        # instead of idling. Resume AFTER the last attempted candidate: a
+        # spawn count would revisit skipped/failed rows (reattempting them
+        # and double-counting dry runs); already-claimed rows fail atomically
+        # and skip.
         _consume(
-            ordered_ready[ready_used:], budget - ready_used, result, lane="ready",
+            ordered_ready[ready_cursor:], budget - ready_used, result, lane="ready",
             spawn_fn=spawn_fn, ttl_seconds=ttl_seconds, dry_run=dry_run,
             failure_limit=failure_limit, per_profile_cap=per_profile_cap,
             per_profile_running=per_profile_running, headroom=headroom,
@@ -457,22 +500,29 @@ def _run_sweep(
     _checkpoint_wals(conns, locked)
 
 
-def _review_spendable(
+def _pick_review_reservation(
     ordered_review: list,
     headroom: dict[str, Optional[int]],
-) -> bool:
-    """True when any review candidate can actually consume a slot this sweep.
+    per_profile_cap: Optional[int],
+    per_profile_running: dict[str, int],
+) -> Optional[tuple[str, str]]:
+    """``(board, assignee)`` of the first review candidate that can consume a
+    slot this sweep, else ``None``.
 
-    Mirrors the legacy ``_any_spawnable_review`` gate: a row :func:`_consume`
-    would refuse — its board at ``max_spawn`` headroom — cannot spend the
-    reservation. Profile, per-profile cap and respawn gates already ran at
-    collection time, so headroom is the only remaining refusal here.
+    Mirrors the legacy ``_any_spawnable_review`` gate extended to the caps the
+    global sweep aggregates: a row :func:`_consume` would refuse — its board
+    at ``max_spawn`` headroom, or its assignee at the per-profile cap — cannot
+    spend the reservation, so it must not withhold capacity from an otherwise
+    ready task. Profile and respawn gates already ran at collection time.
     """
-    for _key, slug, _conn, _lane, _row, _assignee in ordered_review:
+    for _key, slug, _conn, _lane, _row, assignee in ordered_review:
         room = headroom.get(slug)
-        if room is None or room > 0:
-            return True
-    return False
+        if room is not None and room <= 0:
+            continue
+        if per_profile_cap is not None and per_profile_running.get(assignee, 0) >= per_profile_cap:
+            continue
+        return (slug, assignee)
+    return None
 
 
 def _merge_reclaim(total: DispatchResult, part: DispatchResult) -> None:
@@ -492,23 +542,30 @@ def _global_budget(
     max_spawn: Optional[int],
     max_in_progress: Optional[int],
     result: DispatchResult,
+    scope: Optional[str] = None,
 ) -> tuple[Optional[int], dict[str, Optional[int]]]:
     """``(spawn_budget, per-board max_spawn headroom)``; ``None`` = uncapped.
 
     ``max_in_progress`` bounds the HOST: every CONNECTED board's running
     tasks count against it — including lock-contended boards, whose owners
     are spawning from them right now, so excluding their occupancy would
-    overspend the cap. ``max_spawn`` keeps its per-board semantics for the
-    locked boards that collect candidates. An unreadable board's occupancy
-    fails open to 0 (``count_running_tasks`` parity), so the cap is not
-    unconditionally guaranteed while a board is unreadable. The memory-
-    pressure guard applies once, globally.
+    overspend the cap. An explicitly scoped sweep (CLI ``--board``) keeps the
+    legacy host-cap semantics: running workers on boards it does NOT collect
+    from still count against the budget (``count_running_tasks_other_boards``
+    parity). ``max_spawn`` keeps its per-board semantics for the locked boards
+    that collect candidates. An unreadable board's occupancy fails open to 0
+    (``count_running_tasks`` parity), so the cap is not unconditionally
+    guaranteed while a board is unreadable. The memory-pressure guard applies
+    once, globally.
     """
     kbd = _kbd()
     running = {slug: kbd.count_running_tasks(conn) for slug, conn in conns.items()}
     budget: Optional[int] = None
     if max_in_progress is not None:
-        budget = max(max_in_progress - sum(running.values()), 0)
+        other_running = (
+            kbd.count_running_tasks_other_boards(scope) if scope is not None else 0
+        )
+        budget = max(max_in_progress - sum(running.values()) - other_running, 0)
     headroom: dict[str, Optional[int]] = {
         slug: None if max_spawn is None else max(max_spawn - running.get(slug, 0), 0)
         for slug, _ in locked
@@ -574,6 +631,7 @@ def _collect_candidates(
     dry_run: bool,
     per_profile_cap: Optional[int],
     per_profile_running: dict[str, int],
+    excluded: set[str] | frozenset[str] = frozenset(),
 ) -> list[tuple[tuple, str, sqlite3.Connection, str, sqlite3.Row, str]]:
     """Eligible ready/review rows across boards, each tagged for consumption.
 
@@ -588,6 +646,11 @@ def _collect_candidates(
     against assigned cards. Known deviation: rows beyond the consumed budget
     are filled too (legacy fills only the rows it reaches), leaving them
     assigned-but-ready for a later sweep.
+
+    A board in ``excluded`` (its reclaim phase failed this tick) contributes
+    no candidates; a fault inside one row's gates is recorded on
+    ``failed_boards`` and skips that row only — the sweep never aborts on a
+    board-local fault.
     """
     kbd = _kbd()
     kb = _kb
@@ -596,6 +659,8 @@ def _collect_candidates(
     review_on = kbd.review_dispatch_enabled()
     candidates = []
     for slug, _ in included:
+        if slug in excluded:
+            continue
         conn = conns[slug]
         try:
             lanes = (("ready", _lane_rows_ordered(conn, "ready")),)
@@ -604,39 +669,77 @@ def _collect_candidates(
         except Exception as exc:  # health: allow BLE001 -- one board's read fault must not abort the sweep
             _log().exception("kanban global dispatch: board %s candidate read failed", slug)
             _note_board_fault(result, slug, exc)
+            _quarantine_if_corrupt(slug, exc)
             continue
         for lane, rows in lanes:
             for row in rows:
-                assignee = row["assignee"]
-                if not assignee:
-                    if lane == "ready":
-                        assignee = kbd._kbda.fill_default_assignee(
-                            conn, row["id"], default_assignee, result, dry_run=dry_run,
-                        )
-                        if not assignee:
-                            continue
-                    else:
-                        result.skipped_unassigned.append(row["id"])
-                        continue
-                if profile_exists is not None and not profile_exists(assignee):
-                    result.skipped_nonspawnable.append(row["id"])
-                    if not dry_run:
-                        _record_nonspawnable_event(kb, conn, row["id"], assignee)
+                try:
+                    candidate = _gate_row(
+                        kb, kbd, conn, slug, lane, row, default_assignee,
+                        result, dry_run, profile_exists,
+                        per_profile_cap, per_profile_running,
+                    )
+                except Exception as exc:  # health: allow BLE001 -- one row's gate fault must not abort the sweep
+                    _log().exception("kanban global dispatch: board %s candidate gate failed", slug)
+                    _note_board_fault(result, slug, exc)
+                    _quarantine_if_corrupt(slug, exc)
                     continue
-                if per_profile_cap is not None:
-                    current = per_profile_running.get(assignee, 0)
-                    if current >= per_profile_cap:
-                        result.skipped_per_profile_capped.append((row["id"], assignee, current))
-                        continue
-                guard_reason = kbd.check_respawn_guard(conn, row["id"], lane=lane)
-                if guard_reason is not None:
-                    result.respawn_guarded.append((row["id"], guard_reason))
-                    if not dry_run:
-                        with kb.write_txn(conn):
-                            kb._append_event(conn, row["id"], "respawn_guarded", {"reason": guard_reason})
-                    continue
-                candidates.append((_sort_key(slug, row), slug, conn, lane, row, assignee))
+                if candidate is not None:
+                    candidates.append(candidate)
     return candidates
+
+
+def _gate_row(
+    kb: Any,
+    kbd: Any,
+    conn: sqlite3.Connection,
+    slug: str,
+    lane: str,
+    row: sqlite3.Row,
+    default_assignee: Optional[str],
+    result: DispatchResult,
+    dry_run: bool,
+    profile_exists: Optional[Any],
+    per_profile_cap: Optional[int],
+    per_profile_running: dict[str, int],
+) -> Optional[tuple[tuple, str, sqlite3.Connection, str, sqlite3.Row, str]]:
+    """One row's collection gates; ``None`` when the row is skipped or deferred.
+
+    The respawn guard runs with ``board=slug`` like the legacy
+    ``_dispatch_lane_task``/``_any_spawnable_review`` pre-checks: its
+    rate-limit worker-log fallback resolves board-specific paths when the
+    run carries no structured metadata, so an unscoped read would consult
+    the CURRENT board's log for another board's task.
+    """
+    assignee = row["assignee"]
+    if not assignee:
+        if lane == "ready":
+            assignee = kbd._kbda.fill_default_assignee(
+                conn, row["id"], default_assignee, result, dry_run=dry_run,
+            )
+            if not assignee:
+                return None
+        else:
+            result.skipped_unassigned.append(row["id"])
+            return None
+    if profile_exists is not None and not profile_exists(assignee):
+        result.skipped_nonspawnable.append(row["id"])
+        if not dry_run:
+            _record_nonspawnable_event(kb, conn, row["id"], assignee)
+        return None
+    if per_profile_cap is not None:
+        current = per_profile_running.get(assignee, 0)
+        if current >= per_profile_cap:
+            result.skipped_per_profile_capped.append((row["id"], assignee, current))
+            return None
+    guard_reason = kbd.check_respawn_guard(conn, row["id"], lane=lane, board=slug)
+    if guard_reason is not None:
+        result.respawn_guarded.append((row["id"], guard_reason))
+        if not dry_run:
+            with kb.write_txn(conn):
+                kb._append_event(conn, row["id"], "respawn_guarded", {"reason": guard_reason})
+        return None
+    return (_sort_key(slug, row), slug, conn, lane, row, assignee)
 
 
 def _lane_rows_ordered(conn: sqlite3.Connection, status: str) -> list[sqlite3.Row]:
@@ -703,35 +806,78 @@ def _consume(
     per_profile_cap: Optional[int],
     per_profile_running: dict[str, int],
     headroom: dict[str, Optional[int]],
-) -> int:
+    reservation: Optional[tuple[str, str]] = None,
+) -> tuple[int, int]:
     """Spawn candidates in global order until their budget slice is exhausted.
 
-    Returns the number of slots this lane consumed, so the caller can share
-    ONE budget across lanes (legacy ``_dispatch_once_locked`` semantics).
+    Returns ``(slots consumed, candidates attempted)`` so the caller can share
+    ONE budget across lanes (legacy ``_dispatch_once_locked`` semantics) and
+    resume the ready lane after the last ATTEMPTED row — a spawn count would
+    revisit skipped/failed prefixes in the top-up.
 
     Each candidate goes through the existing ``_dispatch_lane_task``: atomic
     claim, workspace resolution, ``spawn_fn``, PID persistence, hooks and
     failure recording are all unchanged. A board's ``max_spawn`` headroom is
     decremented only when its card actually consumed a slot.
+
+    ``reservation`` (``(board, assignee)`` of the protected review candidate)
+    gates the ready lane: a ready card on the reservation's board may not take
+    its last headroom slot, and one for the reservation's assignee may not
+    take the profile's last capacity slot while the cap is tight. A fault
+    inside one candidate is recorded on ``failed_boards`` and skips that
+    candidate only; the consumed-slot accounting survives, so exception
+    recovery cannot overspend the shared budget.
     """
     kbd = _kbd()
     spawned = 0
-    for _key, slug, conn, _lane, row, assignee in ordered:
+    attempted = 0
+    for _key, slug, conn, cand_lane, row, assignee in ordered:
         if budget is not None and spawned >= budget:
             break
+        attempted += 1
+        if reservation is not None and cand_lane == "ready":
+            res_slug, res_assignee = reservation
+            room = headroom.get(slug)
+            if slug == res_slug and room is not None and room <= 1:
+                continue  # the reservation's board slot stays for review
+            if (per_profile_cap is not None and assignee == res_assignee
+                    and per_profile_running.get(assignee, 0) >= per_profile_cap - 1):
+                continue  # the reservation's profile capacity stays for review
         board_headroom = headroom.get(slug)
         if board_headroom is not None and board_headroom <= 0:
             continue
-        if kbd._dispatch_lane_task(
-            conn, row, assignee, result,
-            lane=lane, dry_run=dry_run, ttl_seconds=ttl_seconds, board=slug,
-            failure_limit=failure_limit, spawn_fn=spawn_fn,
-            per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
-        ):
+        try:
+            consumed = kbd._dispatch_lane_task(
+                conn, row, assignee, result,
+                lane=lane, dry_run=dry_run, ttl_seconds=ttl_seconds, board=slug,
+                failure_limit=failure_limit, spawn_fn=spawn_fn,
+                per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
+            )
+        except Exception as exc:  # health: allow BLE001 -- one candidate's dispatch fault must not abort the sweep
+            _log().exception("kanban global dispatch: board %s candidate dispatch failed", slug)
+            _note_board_fault(result, slug, exc)
+            _quarantine_if_corrupt(slug, exc)
+            continue
+        if consumed:
             spawned += 1
             if board_headroom is not None:
                 headroom[slug] = board_headroom - 1
-    return spawned
+    return spawned, attempted
+
+
+def _quarantine_if_corrupt(slug: str, exc: Exception) -> None:
+    """Quarantine a board on a corruption-shaped mid-tick fault.
+
+    The same per-fingerprint policy as the connect-time quarantine: the board
+    is skipped until its file changes or the retry timer expires.
+    """
+    if not _is_corrupt_db_error(exc):
+        return
+    try:
+        resolved = str(_kb.kanban_db_path(board=slug).expanduser().resolve())
+    except Exception:  # health: allow BLE001 -- an unresolvable path still quarantines by slug
+        resolved = slug
+    _quarantine_board(slug, _board_fingerprint(resolved))
 
 
 def _checkpoint_wals(conns: dict[str, sqlite3.Connection], included: list[tuple[str, str]]) -> None:

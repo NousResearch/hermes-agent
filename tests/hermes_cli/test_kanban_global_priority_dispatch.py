@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import logging
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -883,3 +885,482 @@ def test_cli_dispatch_routes_global_strategy(kanban_home, monkeypatch):
     args = argparse.Namespace(dry_run=True, max=None, failure_limit=2, json=False)
     kanban_ops._cmd_dispatch(args)
     assert called == {"global": 1, "legacy": 0}
+
+
+# ---------------------------------------------------------------------------
+# Residual findings R1-R5 (independent follow-up review of the published
+# candidate). Each probes the reported defect; RED on the base source, GREEN
+# after the fix. No prior-fix duplication: F1-F4 above stay untouched.
+# ---------------------------------------------------------------------------
+
+
+def _corrupt(db_path: Path) -> None:
+    """Replace a board DB with garbage; drop the init cache so init re-runs."""
+    db_path.unlink()
+    db_path.write_bytes(b"not-a-sqlite-db" * 16)
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+
+
+# --- R1: failed-board exclusion + mid-tick fault isolation ------------------
+
+
+def test_reclaim_failed_board_excluded_from_candidates(
+    kanban_home, all_assignees_spawnable, monkeypatch, clean_quarantine,
+):
+    """R1a: a board whose reclaim raises is excluded from candidate collection
+    for the tick even when it holds the top-priority ready card, while its
+    readable running occupancy still counts against the host budget."""
+    kb.create_board("second")
+    with kbc.connect() as conn:
+        healthy = _ready(conn, "healthy-card", assignee="alice", priority=1)
+        busy = _ready(conn, "busy", assignee="alice", priority=2)
+        assert kb.claim_task(conn, busy) is not None  # default running=1
+    with kbc.connect(board="second") as conn:
+        ghost = _ready(conn, "ghost-card", assignee="bob", priority=10)
+    real_reclaim = kbd._run_reclaim_phase
+
+    def flaky_reclaim(conn, result, **kw):
+        if kw.get("board") == "second":
+            raise RuntimeError("reclaim exploded")
+        return real_reclaim(conn, result, **kw)
+
+    monkeypatch.setattr(kbd, "_run_reclaim_phase", flaky_reclaim)
+    spawns: list = []
+    res = kgd.dispatch_all_once(spawn_fn=_spawn(spawns), max_in_progress=3)
+    # budget = 3 - running(default)=1 = 2; ghost excluded from candidates.
+    assert [s[0] for s in res.spawned] == [healthy]
+    assert any(slug == "second" for slug, _r in res.failed_boards)
+    with kbc.connect(board="second") as conn:
+        assert _status(conn, ghost) == "ready"  # not dispatched despite P10
+
+
+def test_reclaim_failed_board_occupancy_still_caps_budget(
+    kanban_home, all_assignees_spawnable, monkeypatch, clean_quarantine,
+):
+    """R1b: the failed board's readable running occupancy counts against
+    max_in_progress even though its cards are excluded from candidates."""
+    kb.create_board("second")
+    with kbc.connect() as conn:
+        _ready(conn, "healthy-card", assignee="alice", priority=5)
+    with kbc.connect(board="second") as conn:
+        busy = _ready(conn, "busy-second", assignee="bob")
+        assert kb.claim_task(conn, busy) is not None  # second running=1
+    real_reclaim = kbd._run_reclaim_phase
+
+    def flaky_reclaim(conn, result, **kw):
+        if kw.get("board") == "second":
+            raise RuntimeError("reclaim exploded")
+        return real_reclaim(conn, result, **kw)
+
+    monkeypatch.setattr(kbd, "_run_reclaim_phase", flaky_reclaim)
+    spawns: list = []
+    res = kgd.dispatch_all_once(spawn_fn=_spawn(spawns), max_in_progress=1)
+    assert spawns == []  # budget = 1 - running(1) = 0: occupancy counted
+    assert any(slug == "second" for slug, _r in res.failed_boards)
+
+
+def test_collection_guard_fault_isolated_per_row(
+    kanban_home, all_assignees_spawnable, monkeypatch, clean_quarantine,
+):
+    """R1c: a fault inside one row's respawn guard is recorded and skipped;
+    the rest of that board's rows and the healthy board still proceed."""
+    kb.create_board("second")
+    with kbc.connect() as conn:
+        ok = _ready(conn, "healthy-card", assignee="alice", priority=5)
+    with kbc.connect(board="second") as conn:
+        bad = _ready(conn, "guard-fault", assignee="bob", priority=9)
+        other = _ready(conn, "second-ok", assignee="carol", priority=4)
+    real_guard = kbd.check_respawn_guard
+
+    def flaky_guard(conn, task_id, **kw):
+        if task_id == bad:
+            raise RuntimeError("guard exploded")
+        return real_guard(conn, task_id, **kw)
+
+    monkeypatch.setattr(kbd, "check_respawn_guard", flaky_guard)
+    spawns: list = []
+    res = kgd.dispatch_all_once(spawn_fn=_spawn(spawns), max_in_progress=5)
+    spawned = [s[0] for s in res.spawned]
+    assert ok in spawned and other in spawned
+    assert bad not in spawned
+    assert any(slug == "second" for slug, _r in res.failed_boards)
+
+
+def test_consume_fault_isolated_no_budget_overspend(
+    kanban_home, all_assignees_spawnable, monkeypatch, clean_quarantine,
+):
+    """R1d: a fault inside one candidate's dispatch is recorded and the loop
+    continues; consumed slots stay accounted so recovery cannot overspend."""
+    kb.create_board("second")
+    with kbc.connect() as conn:
+        a = _ready(conn, "a", assignee="alice", priority=9)
+        c = _ready(conn, "c", assignee="carol", priority=7)
+    with kbc.connect(board="second") as conn:
+        b = _ready(conn, "b", assignee="bob", priority=8)
+    real_lane = kbd._dispatch_lane_task
+
+    def flaky_lane(conn, row, assignee, result, **kw):
+        if row["id"] == b:
+            raise RuntimeError("lane exploded")
+        return real_lane(conn, row, assignee, result, **kw)
+
+    monkeypatch.setattr(kbd, "_dispatch_lane_task", flaky_lane)
+    spawns: list = []
+    res = kgd.dispatch_all_once(spawn_fn=_spawn(spawns), max_in_progress=2)
+    assert [s[0] for s in res.spawned] == [a, c]  # b faults; no overspend
+    assert len(spawns) == 2
+    assert any(slug == "second" for slug, _r in res.failed_boards)
+
+
+def test_corrupt_fault_mid_tick_quarantines_board(
+    kanban_home, all_assignees_spawnable, monkeypatch, clean_quarantine,
+):
+    """R1e: a corruption-shaped fault mid-tick quarantines the board (skipped
+    on later ticks until the file changes), mirroring the connect policy."""
+    kb.create_board("second")
+    with kbc.connect() as conn:
+        healthy = _ready(conn, "healthy-card", assignee="alice", priority=5)
+    with kbc.connect(board="second") as conn:
+        _ready(conn, "second-card", assignee="bob", priority=9)
+    real_lane = kbd._dispatch_lane_task
+
+    def corrupt_lane(conn, row, assignee, result, **kw):
+        if kw.get("board") == "second":
+            raise sqlite3.DatabaseError("database disk image is malformed")
+        return real_lane(conn, row, assignee, result, **kw)
+
+    monkeypatch.setattr(kbd, "_dispatch_lane_task", corrupt_lane)
+    spawns: list = []
+    first = kgd.dispatch_all_once(spawn_fn=_spawn(spawns), max_in_progress=2)
+    assert [s[0] for s in first.spawned] == [healthy]
+    assert any(slug == "second" for slug, _r in first.failed_boards)
+    # Quarantined: the next tick skips second entirely (no fault recorded).
+    # The board file is NOT mutated between ticks: a fingerprint change would
+    # legitimately lift the quarantine (the F3 recovery path).
+    second: list = []
+    again = kgd.dispatch_all_once(spawn_fn=_spawn(second), max_in_progress=2)
+    assert not any(slug == "second" for slug, _r in again.failed_boards)
+
+
+# --- R2: review reservation starvation --------------------------------------
+
+
+def test_review_reservation_survives_ready_board_contention(
+    monkeypatch, kanban_home, all_assignees_spawnable, clean_quarantine,
+):
+    """R2a: max_spawn=1, max_in_progress=2; board A holds ready+review, board B
+    ready. The review reservation must be genuinely spendable: A's ready card
+    may not consume A's sole board slot before review runs (legacy per-board
+    reservation parity), and a persistent ready backlog must not starve review
+    across successive ticks."""
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config", lambda *a, **k: {"kanban": {"review_dispatch": True}},
+    )
+    kb.create_board("second")
+    with kbc.connect() as conn:
+        ra = _ready(conn, "ready-a", assignee="alice", priority=9)
+        rv = _review(conn, "review-a", assignee="reviewer")
+    with kbc.connect(board="second") as conn:
+        rb = _ready(conn, "ready-b", assignee="bob", priority=8)
+    spawns: list = []
+    res = kgd.dispatch_all_once(spawn_fn=_spawn(spawns), max_spawn=1, max_in_progress=2)
+    spawned = [s[0] for s in res.spawned]
+    assert rv in spawned       # the reserved review is NOT starved
+    assert rb in spawned       # work conservation: B's ready spends the slot
+    assert ra not in spawned   # A's ready yields to the reservation (parity)
+    assert len(spawned) <= 2   # no total overrun
+
+    # Persistent backlog: free the review slot, add fresh ready+review on A.
+    with kbc.connect() as conn:
+        assert kb.complete_task(conn, rv, summary="done")
+        ra2 = _ready(conn, "ready-a2", assignee="alice", priority=10)
+        rv2 = _review(conn, "review-a2", assignee="reviewer")
+    with kbc.connect(board="second") as conn:
+        _ready(conn, "ready-b2", assignee="bob", priority=8)
+    spawns2: list = []
+    res2 = kgd.dispatch_all_once(spawn_fn=_spawn(spawns2), max_spawn=1, max_in_progress=2)
+    spawned2 = [s[0] for s in res2.spawned]
+    assert rv2 in spawned2     # review picked up again, never starved
+    assert ra2 not in spawned2
+    assert len(spawned2) <= 2
+
+
+def test_review_reservation_survives_profile_cap_contention(
+    monkeypatch, kanban_home, all_assignees_spawnable, clean_quarantine,
+):
+    """R2b: per-profile cap=1 with ready and review for the SAME profile across
+    boards and an unbounded host budget: the reservation protects the review's
+    profile capacity, so the ready card for that profile defers instead of
+    starving review."""
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config", lambda *a, **k: {"kanban": {"review_dispatch": True}},
+    )
+    kb.create_board("second")
+    with kbc.connect() as conn:
+        q = _ready(conn, "ready-same-profile", assignee="reviewer", priority=9)
+    with kbc.connect(board="second") as conn:
+        rv = _review(conn, "review-same-profile", assignee="reviewer")
+    spawns: list = []
+    res = kgd.dispatch_all_once(spawn_fn=_spawn(spawns), max_in_progress_per_profile=1)
+    spawned = [s[0] for s in res.spawned]
+    assert rv in spawned       # the capped-profile review is protected
+    assert q not in spawned    # the ready card for that profile defers
+    assert len(spawned) == 1
+
+
+# --- R3: respawn-guard board context ----------------------------------------
+
+
+def test_respawn_guard_receives_board_slug(
+    kanban_home, all_assignees_spawnable, monkeypatch, clean_quarantine,
+):
+    """R3a: _collect_candidates must pass board=slug to check_respawn_guard
+    (legacy _dispatch_lane_task / _any_spawnable_review parity). The FIRST
+    guard call for the task is the collection prefilter; it must carry the
+    task's own board, not the current one."""
+    kb.create_board("second")
+    with kbc.connect(board="second") as conn:
+        card = _ready(conn, "second-card", assignee="alice", priority=5)
+    seen: list = []
+    real_guard = kbd.check_respawn_guard
+
+    def spy_guard(conn, task_id, **kw):
+        seen.append((task_id, kw.get("board")))
+        return real_guard(conn, task_id, **kw)
+
+    monkeypatch.setattr(kbd, "check_respawn_guard", spy_guard)
+    kgd.dispatch_all_once(spawn_fn=_spawn([]), max_in_progress=2)
+    assert seen and seen[0] == (card, "second")
+
+
+def test_rate_limit_preffilter_uses_scoped_board_log(
+    kanban_home, all_assignees_spawnable, clean_quarantine,
+):
+    """R3b: the collection-time respawn prefilter must read the TASK'S board's
+    worker log: a reset instant recorded on the CURRENT (default) board's log
+    must not wrongly suppress an eligible task living on board 'second' whose
+    own board carries no cooldown evidence."""
+    kb.create_board("second")
+    now = int(time.time())
+    with kbc.connect(board="second") as conn:
+        tid = kb.create_task(conn, title="quota-card", assignee="alice")
+        with kb.write_txn(conn):
+            conn.execute(
+                "INSERT INTO task_runs (task_id, profile, status, outcome, "
+                "started_at, ended_at, metadata) VALUES (?, 'alice', 'done', "
+                "'rate_limited', ?, ?, NULL)",
+                (tid, now - 1000, now - 1000),
+            )
+    # The WRONG board's log (current board) carries the future reset instant.
+    default_log = kb.worker_log_path(tid, board=None)
+    default_log.parent.mkdir(parents=True, exist_ok=True)
+    default_log.write_text(
+        "429 quota: rate limit hit; window resets 9pm (in 2 hours)\n",
+        encoding="utf-8",
+    )
+    spawns: list = []
+    res = kgd.dispatch_all_once(spawn_fn=_spawn(spawns), max_in_progress=2)
+    assert [s[0] for s in spawns] == [tid]  # eligible on its own board
+    assert not any(t == tid for t, _r in res.respawn_guarded)
+
+
+def test_rate_limit_evidence_honored_for_scoped_board(
+    kanban_home, all_assignees_spawnable, clean_quarantine,
+):
+    """R3c: real rate-limit fallback — a task on non-current board 'second'
+    whose run ended past the base cooldown is held when second's own worker
+    log carries the provider's reset instant (no cross-board evidence loss)."""
+    kb.create_board("second")
+    now = int(time.time())
+    with kbc.connect(board="second") as conn:
+        tid = kb.create_task(conn, title="quota-card", assignee="alice")
+        with kb.write_txn(conn):
+            conn.execute(
+                "INSERT INTO task_runs (task_id, profile, status, outcome, "
+                "started_at, ended_at, metadata) VALUES (?, 'alice', 'done', "
+                "'rate_limited', ?, ?, NULL)",
+                (tid, now - 1000, now - 1000),
+            )
+    log_path = kb.worker_log_path(tid, board="second")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text(
+        "429 quota: rate limit hit; window resets 9pm (in 2 hours)\n",
+        encoding="utf-8",
+    )
+    spawns: list = []
+    res = kgd.dispatch_all_once(spawn_fn=_spawn(spawns), max_in_progress=2)
+    assert spawns == []  # held by the reset instant from second's log
+    assert any(t == tid for t, _r in res.respawn_guarded)
+
+
+# --- R4: top-up cursor -------------------------------------------------------
+
+
+def test_topup_does_not_retry_failed_candidate(
+    kanban_home, all_assignees_spawnable, clean_quarantine,
+):
+    """R4: the ready-lane top-up after a failed review reservation must resume
+    at the last ATTEMPTED candidate, not at ``ordered_ready[ready_used:]`` —
+    skipped/failed rows preceding a success are not re-attempted in the tick."""
+    with kbc.connect() as conn:
+        a = _ready(conn, "a", assignee="alice", priority=10)
+        b = _ready(conn, "b", assignee="bob", priority=9)
+        rv = _review(conn, "rv", assignee="reviewer")
+    calls: list = []
+
+    def flaky_spawn(task, workspace, board=None):
+        calls.append(task.id)
+        raise RuntimeError("spawn refused")
+
+    kgd.dispatch_all_once(spawn_fn=flaky_spawn, max_in_progress=2)
+    assert calls.count(a) == 1  # no re-attempt of the failed row
+    assert calls.count(b) == 1
+    assert calls.count(rv) == 1
+
+
+# --- R5: CLI scope + diagnostics --------------------------------------------
+
+
+def test_cli_explicit_board_limits_global_sweep(
+    kanban_home, all_assignees_spawnable, monkeypatch,
+):
+    """R5a: `hermes kanban --board B dispatch` under the global strategy sweeps
+    only board B (legacy board-scoped parity), not every active board."""
+    from hermes_cli import kanban as kc
+
+    kb.create_board("second")
+    with kbc.connect() as conn:
+        default_card = _ready(conn, "default-card", assignee="alice", priority=9)
+    with kbc.connect(board="second") as conn:
+        second_card = _ready(conn, "second-card", assignee="bob", priority=1)
+    cfg = {"kanban": {"dispatch_strategy": "global_priority"}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: cfg)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: cfg)
+    spawned: list = []
+    monkeypatch.setattr(
+        kbd, "_default_spawn",
+        lambda task, ws, board=None: spawned.append((task.id, board)) or 424242,
+    )
+    parser = argparse.ArgumentParser(prog="hermes", add_help=False)
+    sub = parser.add_subparsers(dest="command")
+    kc.build_parser(sub)
+    # Drive through the real kanban entry point, not a direct _cmd_dispatch mock.
+    parsed = parser.parse_args(["kanban", "--board", "second", "dispatch", "--max", "5"])
+    rc = kc.kanban_command(parsed)
+    assert rc == 0
+    assert spawned == [(second_card, "second")]
+    with kbc.connect() as conn:
+        assert _status(conn, default_card) == "ready"
+
+
+def test_cli_corrupt_current_board_does_not_abort_global_sweep(
+    kanban_home, all_assignees_spawnable, monkeypatch,
+):
+    """R5b: the entry point pre-inits the selected board's DB and must not
+    abort before the global sweep when it is corrupt; a healthy board is
+    still swept (the sweep quarantines the corrupt one)."""
+    from hermes_cli import kanban as kc
+
+    kb.create_board("second")
+    with kbc.connect(board="second") as conn:
+        card = _ready(conn, "second-card", assignee="bob", priority=5)
+    _corrupt(kb.kanban_db_path(board="default"))
+    cfg = {"kanban": {"dispatch_strategy": "global_priority"}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: cfg)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: cfg)
+    spawned: list = []
+    monkeypatch.setattr(
+        kbd, "_default_spawn",
+        lambda task, ws, board=None: spawned.append((task.id, board)) or 424242,
+    )
+    parser = argparse.ArgumentParser(prog="hermes", add_help=False)
+    sub = parser.add_subparsers(dest="command")
+    kc.build_parser(sub)
+    parsed = parser.parse_args(["kanban", "dispatch", "--max", "5"])
+    rc = kc.kanban_command(parsed)
+    assert rc == 0
+    assert spawned == [(card, "second")]
+
+
+def test_cli_scoped_dispatch_counts_other_board_occupancy(
+    kanban_home, all_assignees_spawnable, monkeypatch,
+):
+    """R5e: an explicitly board-scoped global dispatch keeps legacy host-cap
+    semantics: running workers on OTHER boards count against max_in_progress
+    even though no candidates are collected from them."""
+    from hermes_cli import kanban as kc
+
+    kb.create_board("second")
+    with kbc.connect() as conn:  # default board: one running worker
+        busy = _ready(conn, "busy-default", assignee="alice", priority=9)
+        assert kb.claim_task(conn, busy) is not None
+    with kbc.connect(board="second") as conn:
+        _ready(conn, "second-card", assignee="bob", priority=1)
+    cfg = {"kanban": {"dispatch_strategy": "global_priority", "max_in_progress": 1}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: cfg)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: cfg)
+    spawned: list = []
+    monkeypatch.setattr(
+        kbd, "_default_spawn",
+        lambda task, ws, board=None: spawned.append(task.id) or 424242,
+    )
+    parser = argparse.ArgumentParser(prog="hermes", add_help=False)
+    sub = parser.add_subparsers(dest="command")
+    kc.build_parser(sub)
+    parsed = parser.parse_args(["kanban", "--board", "second", "dispatch", "--max", "5"])
+    rc = kc.kanban_command(parsed)
+    assert rc == 0
+    # budget = 1 - running(scoped)=0 - running(other)=1 = 0 → nothing spawns.
+    assert spawned == []
+
+
+def test_dispatch_json_reports_failed_boards(
+    kanban_home, all_assignees_spawnable, monkeypatch, capsys,
+):
+    """R5c: the CLI's aggregate JSON must expose per-board faults."""
+    from hermes_cli import kanban_ops
+
+    kb.create_board("second")
+    with kbc.connect() as conn:
+        _ready(conn, "healthy-card", assignee="alice", priority=5)
+    _corrupt(kb.kanban_db_path(board="second"))
+    cfg = {"kanban": {"dispatch_strategy": "global_priority"}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: cfg)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: cfg)
+    spawned: list = []
+    monkeypatch.setattr(
+        kbd, "_default_spawn",
+        lambda task, ws, board=None: spawned.append(task.id) or 424242,
+    )
+    args = argparse.Namespace(dry_run=False, max=None, failure_limit=2, json=True, board=None)
+    rc = kanban_ops._cmd_dispatch(args)
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert any(entry["board"] == "second" for entry in payload["failed_boards"])
+    assert spawned  # the healthy board still swept
+
+
+def test_dispatch_human_output_reports_faults_and_partial_lock(
+    kanban_home, all_assignees_spawnable, monkeypatch, capsys,
+):
+    """R5d: human output names board faults, and the lock-skip line must not
+    claim the whole tick wrote nothing when other boards were swept."""
+    from hermes_cli import kanban_ops
+
+    kb.create_board("second")
+    with kbc.connect(board="second") as conn:
+        _ready(conn, "second-card", assignee="bob", priority=5)
+    _corrupt(kb.kanban_db_path(board="second"))
+    cfg = {"kanban": {"dispatch_strategy": "global_priority"}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: cfg)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: cfg)
+    monkeypatch.setattr(kbd, "_default_spawn", lambda task, ws, board=None: 424242)
+    args = argparse.Namespace(dry_run=False, max=None, failure_limit=2, json=False, board=None)
+    db_default = kb.kanban_db_path(board="default")
+    with kbc._dispatch_tick_lock(db_default) as held:
+        assert held
+        rc = kanban_ops._cmd_dispatch(args)
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "second" in out  # the board fault is surfaced
+    assert "that board saw no writes this tick" in out  # accurate partial-lock wording

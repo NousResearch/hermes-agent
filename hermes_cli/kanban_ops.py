@@ -65,9 +65,15 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
     failure_limit = int(getattr(args, "failure_limit", kbd.DEFAULT_FAILURE_LIMIT))
     if kgd.resolve_dispatch_strategy(_kanban_config()) == kgd.STRATEGY_GLOBAL_PRIORITY:
         # Parity with the embedded dispatcher: one cross-board sweep selects
-        # the highest-priority eligible cards instead of per-board order.
+        # the highest-priority eligible cards instead of per-board order. An
+        # explicit ``--board`` scopes the sweep to that board only (legacy
+        # board-scoped CLI parity); unscoped sweeps every active board.
+        try:
+            scope = kb._normalize_board_slug(getattr(args, "board", None))
+        except ValueError:
+            scope = None  # kanban_command validated it; direct callers get the unscoped sweep
         res = kgd.dispatch_all_once(
-            dry_run=dry_run, failure_limit=failure_limit, **caps,
+            dry_run=dry_run, failure_limit=failure_limit, board=scope, **caps,
         )
     else:
         with kbc.connect_closing() as conn:
@@ -96,6 +102,10 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
             "rate_limited": res.rate_limited,
             "skipped_locked": res.skipped_locked,
             "memory_pressure": res.memory_pressure,
+            "failed_boards": [
+                {"board": slug, "reason": reason}
+                for slug, reason in getattr(res, "failed_boards", [])
+            ],
         }, ascii=True)
         return 0
     print(f"Reclaimed:    {res.reclaimed}")
@@ -133,8 +143,10 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         print(f"Guarded ({reason}): {tid}")
     if res.rate_limited:
         print(f"Rate-limited (released to ready, no failure counted): {', '.join(res.rate_limited)}")
+    for slug, reason in getattr(res, "failed_boards", []):
+        print(f"Board fault (isolated, skipped this tick): {slug} — {reason}")
     if res.skipped_locked:
-        print("Skipped: another dispatcher holds this board's lock (no writes this tick)")
+        print("Skipped: another dispatcher holds a board's lock (that board saw no writes this tick)")
     if res.memory_pressure:
         print(f"Memory pressure {res.memory_pressure}: new workers restricted this tick")
     return 0

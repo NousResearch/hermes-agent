@@ -21,6 +21,7 @@ from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_db_notify as kbn
+from hermes_cli import kanban_global_dispatch as kgd
 from hermes_cli import kanban_swarm as ks
 from hermes_cli import kanban_workflow
 from hermes_cli.kanban_output import (
@@ -186,7 +187,13 @@ def kanban_command(args: argparse.Namespace) -> int:
         try:
             kb.init_db()
         except Exception as exc:
-            return _err(f"kanban: could not initialize database: {exc}")
+            # The global sweep isolates per-board connect faults itself
+            # (quarantine + failed_boards); aborting here would skip every
+            # healthy board before it ran. Only the legacy per-board tick
+            # needs the initialized DB up front.
+            if not (action == "dispatch"
+                    and kgd.resolve_dispatch_strategy() == kgd.STRATEGY_GLOBAL_PRIORITY):
+                return _err(f"kanban: could not initialize database: {exc}")
 
         handler = _HANDLERS.get(action)
         if not handler:

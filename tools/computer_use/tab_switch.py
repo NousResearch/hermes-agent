@@ -14,10 +14,11 @@ import logging
 import re
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 from tools.computer_use import observation, tool
+from tools.computer_use.atspi_tabs import TabObjects, Tabs
 from tools.computer_use.backend import UIElement
 from tools.computer_use.cua_backend_parse import _is_real_app_window, _z_index_uninformative
 from tools.computer_use.notebook import lookup
@@ -103,6 +104,14 @@ class Strip:
     titles: tuple[str, ...]   # left to right
     selected: int
     indices: tuple[int, ...]  # driver rows of this one read
+    objects: Tabs | None = None  # the tabs themselves, unchanged from before this read until after it
+
+    def still(self, before: Strip, want: int) -> bool:
+        """Same tabs, same order, same one open, and the wanted one unchanged down to its title. Pages retitle
+        themselves all the time, so another tab's title counts only where the tabs themselves cannot be told apart."""
+        return (len(self.titles) == len(before.titles) and self.selected == before.selected
+                and self.titles[want] == before.titles[want] and self.objects == before.objects
+                and (self.objects is not None or self.titles == before.titles))
 
 
 def read_strip(rows: list[UIElement]) -> Strip:
@@ -152,6 +161,7 @@ class TabSwitch:
         self.command, self.session_id, self.task_id, self.halted = command, session_id, task_id, halted
         self.sent = self.stopped = False
         self.target: dict[str, int] = {}
+        self._objects: TabObjects | None = None
 
     def run(self) -> str | None:
         """The reply, or ``None`` when nothing was sent and the agent should take the words."""
@@ -204,9 +214,23 @@ class TabSwitch:
 
     def _read(self, backend: Any, fence: Callable[[], None]) -> Strip:
         fence()
+        if self._objects is None and (env := backend.local_env()) is not None:
+            self._objects = TabObjects(self.target["pid"], env)
+        before = self._objects.read() if self._objects else None
         read = backend.read_ax(**self.target, max_depth=_STRIP_DEPTH)
+        strip = read_strip(read.capture.elements if read.capture else [])
+        if before is not None and self._objects and self._objects.read() == before:
+            strip = replace(strip, objects=before)
         fence()
-        return read_strip(read.capture.elements if read.capture else [])
+        return strip
+
+    def _require_not_in_page(self, backend: Any, fence: Callable[[], None]) -> None:
+        """A page can have a tab of that name too; one too large to check raises."""
+        fence()
+        read = backend.read_ax(**self.target, query="page tab")
+        if any(e.role == "page tab" and e.attributes.get("in_web_content") and _named(self.command.name, e.label)
+               for e in (read.capture.elements if read.capture else [])):
+            raise _Unclear("the page has such a tab")
 
     def _look(self, backend: Any, fence: Callable[[], None]) -> tuple[Strip, int]:
         fence()
@@ -217,11 +241,10 @@ class TabSwitch:
         self._require_in_front(windows, window)
         strip = self._read(backend, fence)
         want = _pick(self.command, strip)
-        if self.command.name:  # a page can have a tab of that name too; one too large to check raises
-            read = backend.read_ax(**self.target, query="page tab")
-            if any(e.role == "page tab" and e.attributes.get("in_web_content") and _named(self.command.name, e.label)
-                   for e in (read.capture.elements if read.capture else [])):
-                raise _Unclear("the page has such a tab")
+        if strip.objects is None and strip.titles.count(strip.titles[want]) > 1:
+            raise _Unclear("tabs of the same title cannot be told apart")
+        if self.command.name:
+            self._require_not_in_page(backend, fence)
         return strip, want
 
     @staticmethod
@@ -234,8 +257,12 @@ class TabSwitch:
             raise _Unclear("the browser is not in front")
 
     def _click(self, backend: Any, fence: Callable[[], None], strip: Strip, want: int) -> str | None:
-        fresh, anchor = self._read(backend, fence), lookup(observation.inventory(backend), self.target)
-        if not anchor or (fresh.titles, fresh.selected) != (strip.titles, strip.selected):
+        fresh = self._read(backend, fence)
+        if self.command.name and fresh.titles[fresh.selected] != strip.titles[strip.selected]:
+            self._require_not_in_page(backend, fence)  # the open tab may show another page by now
+            fresh = self._read(backend, fence)
+        anchor = lookup(observation.inventory(backend), self.target)
+        if not anchor or not fresh.still(strip, want) or _pick(self.command, fresh) != want:
             raise _Unclear("the tabs changed since the approval")
         # Every fence in there runs before the input, so one that raises means nothing was sent.
         receipt = json.loads(tool._do_run_steps(
@@ -250,10 +277,10 @@ class TabSwitch:
                 now = self._read(backend, fence)
             except (_Unclear, ValueError, RuntimeError):
                 now = None  # mid-switch; look again within the same budget
-            if now and now.selected == want and len(now.titles) == len(strip.titles):
+            if now and now.selected == want and len(now.titles) == len(fresh.titles) and now.objects == fresh.objects:
                 if self.command.name and not _named(self.command.name, now.titles[want]):
                     return f"I clicked {_shown(strip.titles[want])}, but that tab now shows {_shown(now.titles[want])}."
                 return f"On {_shown(now.titles[want])}."
             time.sleep(0.1)
-        return (f"I clicked {_shown(strip.titles[want])}, but the browser does not show it as the open tab. "
+        return (f"I clicked {_shown(strip.titles[want])}, but could not confirm that it is the open tab now. "
                 "I did not click again.")

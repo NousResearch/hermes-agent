@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fcntl
+import fcntl  # windows-footgun: ok -- runs between two POSIX machines
 import json
 import os
 from pathlib import Path
@@ -62,7 +62,7 @@ class FarSide:
         hermes.chmod(0o700)
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(host_key)],
                        check=True, stdin=subprocess.DEVNULL, timeout=30)
-        (self.dir / 'authorized_keys').write_text(public_key)
+        (self.dir / 'authorized_keys').write_text(public_key, encoding='utf-8')
         config.write_text('\n'.join((
             f'ListenAddress {address}', f'Port {self.port}', f'HostKey {host_key}', 'PidFile none', 'UsePAM no',
             f'AuthorizedKeysFile {self.dir}/authorized_keys', 'StrictModes no', 'PasswordAuthentication no',
@@ -118,7 +118,7 @@ class FarSide:
 def serve_far_side() -> int:
     """Obey one JSON call per stdin line. End of input means the other machine is done, or gone."""
     first = json.loads(sys.stdin.readline())
-    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):  # windows-footgun: ok -- runs between two POSIX machines over sshd
         signal.signal(sig, _stop)
     side = FarSide(**first)
     try:
@@ -130,7 +130,7 @@ def serve_far_side() -> int:
                 answer = {'error': f'{type(exc).__name__}: {exc}'}
             print('>' + json.dumps(answer), flush=True)
     finally:
-        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):  # windows-footgun: ok -- runs between two POSIX machines over sshd
             signal.signal(sig, signal.SIG_IGN)
         side.close()
     return 0
@@ -313,7 +313,7 @@ def drive(args) -> int:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise SystemExit('another room_link_check is running') from None
-    for sig in (signal.SIGHUP, signal.SIGTERM):
+    for sig in (signal.SIGHUP, signal.SIGTERM):  # windows-footgun: ok -- runs between two POSIX machines over sshd
         signal.signal(sig, _stop)
     watchdog = threading.Timer(args.minutes * 60, os.kill, (os.getpid(), signal.SIGTERM))
     watchdog.daemon = True
@@ -328,7 +328,7 @@ def drive(args) -> int:
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True,
                        stdin=subprocess.DEVNULL, timeout=30)
         home = make_home(scratch, tree)
-        far = Far(args.host, tree, address, key.with_suffix('.pub').read_text())
+        far = Far(args.host, tree, address, key.with_suffix('.pub').read_text(encoding='utf-8-sig'))
         booted = far.boot()
         require_scratch_login(scratch, address, key, booted)
         save_ssh_machine(home, address, key, booted)
@@ -341,7 +341,7 @@ def drive(args) -> int:
         return failed
     finally:
         watchdog.cancel()
-        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):  # windows-footgun: ok -- runs between two POSIX machines over sshd
             signal.signal(sig, signal.SIG_IGN)
         if far:
             far.end()

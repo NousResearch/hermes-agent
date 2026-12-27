@@ -19,6 +19,8 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -32,6 +34,21 @@ _SSH_ATTENTION = frozenset({"auth-failed", "host-key-changed", "interactive-auth
 #: this long, so the wait taken before a turn's locks is not taken again under them.
 _REUSE_SECONDS, _FAILED_REUSE_SECONDS = 10.0, 3.0
 RESOLVE_TIMEOUT_SECONDS = 30.0
+#: A Hermes Cloud machine sleeps when idle and takes this long to start for the request that wakes it.
+_WAKE_SECONDS, _WAKE_RETRY_SECONDS = 90.0, 2.0
+
+#: Upkeep nobody asked for (renewals, owed revokes) must not wake a sleeping Cloud machine; a message
+#: someone sent, and a person seating a member, must.
+_upkeep: ContextVar[bool] = ContextVar("room_link_upkeep", default=False)
+
+
+@contextmanager
+def upkeep():
+    token = _upkeep.set(True)
+    try:
+        yield
+    finally:
+        _upkeep.reset(token)
 
 
 class MachineUnreachable(RuntimeError):
@@ -126,11 +143,13 @@ def _start(key: tuple[str, str, bool], entry: dict) -> Future:
     return work
 
 
-def resolve(connection_id: str, *, rejected: str = "", background: bool = True,
+def resolve(connection_id: str, *, rejected: str = "",
             timeout: float = RESOLVE_TIMEOUT_SECONDS) -> MachineTarget:
     """Where *connection_id* is and how to sign in there; raises :class:`MachineUnreachable`. *rejected*
-    is the bearer the machine just answered 401 to. *background*: never wake a sleeping Cloud machine."""
+    is the bearer the machine just answered 401 to. Inside :func:`upkeep` a sleeping Cloud machine is
+    refused as ``asleep``; otherwise the request that follows wakes it."""
     from hermes_cli import gateway_connections as store
+    background = _upkeep.get()
     try:
         entry = store.find_connection(connection_id)
     except (store.ConnectionStoreBusy, OSError, ValueError) as exc:
@@ -221,14 +240,29 @@ def _answer(ws, method: str, params: dict[str, Any], timeout: float) -> dict[str
     raise TimeoutError("the machine's gateway did not answer")
 
 
-def rpc(connection_id: str, method: str, params: dict[str, Any], *, background: bool = True,
-        timeout: float = 20.0, reach_timeout: float = RESOLVE_TIMEOUT_SECONDS) -> dict[str, Any]:
-    """One call on the machine's own gateway socket, signed in as this home already is there."""
+def rpc(connection_id: str, method: str, params: dict[str, Any], **options: Any) -> dict[str, Any]:
+    """One call on the machine's own gateway socket, signed in as this home already is there. A Cloud
+    machine that sleeps is given the time it takes to start."""
+    from hermes_cli import gateway_connections as store
+    entry = store.find_connection(connection_id) or {}
+    wakes = entry.get("kind") == "cloud" and not _upkeep.get()
+    deadline = time.monotonic() + (_WAKE_SECONDS if wakes else 0.0)
+    while True:
+        try:
+            return _rpc(connection_id, method, params, **options)
+        except MachineUnreachable as exc:
+            if exc.reason != "unreachable" or time.monotonic() + _WAKE_RETRY_SECONDS >= deadline:
+                raise
+        time.sleep(_WAKE_RETRY_SECONDS)
+
+
+def _rpc(connection_id: str, method: str, params: dict[str, Any], *,
+         timeout: float = 20.0, reach_timeout: float = RESOLVE_TIMEOUT_SECONDS) -> dict[str, Any]:
     from websockets.exceptions import InvalidStatus
     for attempt in range(2):
-        target = resolve(connection_id, background=background, timeout=reach_timeout)
+        target = resolve(connection_id, timeout=reach_timeout)
         try:
-            with _socket(connection_id, target, background, timeout) as ws:
+            with _socket(connection_id, target, _upkeep.get(), timeout) as ws:
                 return _answer(ws, method, params, timeout)
         except MachineRefused:
             raise

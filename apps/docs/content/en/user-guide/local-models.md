@@ -181,16 +181,19 @@ local_runtime:
   detect_ports: [8081]  # extra ports to probe for a llama-server you run
                         # yourself (probe order: :8080, these ports, then
                         # :9931, llama-server's default in current builds)
-  launch_overrides: {}  # optional per-model prefill overrides (see below)
+  launch_overrides:    # optional per-model prefill overrides (see below)
+    gpt-oss-20b-MXFP4:  # default: 2x the policy batch/ubatch
+      batch-size: 8192
+      ubatch-size: 4096
 ```
 
-`launch_overrides` sets exact per-model `batch-size` / `ubatch-size` values for the
-managed runtime, for example:
+By default `gpt-oss-20b-MXFP4` uses `batch-size: 8192` / `ubatch-size: 4096`.
+Other models use the context policy's values unless you add an entry:
 
 ```yaml
 local_runtime:
   launch_overrides:
-    gpt-oss-20b-MXFP4:
+    qwen3.8-27b:
       batch-size: 16384
       ubatch-size: 8192
 ```

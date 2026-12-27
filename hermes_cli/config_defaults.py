@@ -2615,7 +2615,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "port": 0,  # Port for the managed server. 0 = pick a free port at spawn.
         # Extra ports detection probes for an external llama-server (besides 8080 and 9931).
         "detect_ports": [],
-        "launch_overrides": {},  # per-model {"batch-size": N, "ubatch-size": M}; ubatch clamps to batch
+        "launch_overrides": {"gpt-oss-20b-MXFP4": {"batch-size": 8192, "ubatch-size": 4096}},  # gpt-oss default (2x)
     },
     "_config_version": 68,  # Config schema version - bump this when adding new required fields
 }

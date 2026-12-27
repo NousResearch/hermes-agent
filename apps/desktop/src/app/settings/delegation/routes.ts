@@ -1,4 +1,7 @@
+import type { ModelOptionProvider } from '@hermes/shared'
+
 import type { DelegationModelMap, DelegationModelRoute, DelegationProfileRoutes } from '@/hermes'
+import { CONTEXT_VARIANT_SUFFIX, contextBudgetLabel } from '@/lib/context-variant'
 
 /** The fields the route dialog edits; every other key of a stored route round-trips untouched. */
 export interface ModelRouteDraft {
@@ -8,9 +11,12 @@ export interface ModelRouteDraft {
   model: string
   reasoning_effort: string
   service_tier: string
+  /** OpenAI Daybreak for this route only (advanced-delegation's `daybreak: true`); false is not stored. */
+  daybreak: boolean
 }
 
-export type RouteField = keyof ModelRouteDraft
+export type RouteField = Exclude<keyof ModelRouteDraft, 'daybreak'>
+type TextField = RouteField
 export type RouteError = 'duplicate' | 'required' | 'spaces'
 
 /** Saved as written: an explicit `normal` turns a provider's own Fast setting off; no tier leaves it alone. */
@@ -22,7 +28,8 @@ export const emptyRouteDraft = (): ModelRouteDraft => ({
   provider: '',
   model: '',
   reasoning_effort: '',
-  service_tier: ''
+  service_tier: '',
+  daybreak: false
 })
 
 export const draftFromRoute = (route: DelegationModelRoute): ModelRouteDraft => ({
@@ -31,8 +38,43 @@ export const draftFromRoute = (route: DelegationModelRoute): ModelRouteDraft => 
   provider: route.provider ?? '',
   model: route.model ?? '',
   reasoning_effort: route.reasoning_effort ?? '',
-  service_tier: route.service_tier ?? ''
+  service_tier: route.service_tier ?? '',
+  daybreak: route.daybreak === true
 })
+
+/** How a route's model shows in the dialog: the provider's models with `…-900k` siblings folded into their base
+ *  (the main picker's collapse), the base row for `model`, and its large-context sibling when there is one. */
+export interface RouteModelChoice {
+  baseId: string
+  contextId: null | string
+  extended: boolean
+  models: string[]
+  /** The sibling's budget label (`872K`, else `900K`). */
+  size: string
+}
+
+/** The route stores the `…-900k` id itself, what the child agent runs, exactly as the main picker's toggle would.
+ *  Only the context sibling folds: a `…-fast` or dated id is a model the route may name, so it stays listed. */
+export function routeModelChoice(provider: ModelOptionProvider | undefined, model: string): RouteModelChoice {
+  const models = provider?.models ?? []
+  const present = new Set(models)
+
+  const baseOf = (id: string) =>
+    id.toLowerCase().endsWith(CONTEXT_VARIANT_SUFFIX) && present.has(id.slice(0, -CONTEXT_VARIANT_SUFFIX.length))
+      ? id.slice(0, -CONTEXT_VARIANT_SUFFIX.length)
+      : null
+
+  const baseId = baseOf(model) ?? model
+  const contextId = present.has(`${baseId}${CONTEXT_VARIANT_SUFFIX}`) ? `${baseId}${CONTEXT_VARIANT_SUFFIX}` : null
+
+  return {
+    baseId,
+    contextId,
+    extended: contextId !== null && model === contextId,
+    models: models.filter(id => baseOf(id) === null),
+    size: contextBudgetLabel(contextId ? provider?.capabilities?.[contextId]?.context_window : null)
+  }
+}
 
 /** Field → problem, empty when the draft can be saved. `taken` = names of the OTHER routes.
  *  A stored route with only a base_url (hand-written YAML) keeps it and needs no provider. */
@@ -65,12 +107,21 @@ export function validateRouteDraft(
   return errors
 }
 
+const TEXT_FIELDS: readonly TextField[] = [
+  'name',
+  'description',
+  'provider',
+  'model',
+  'reasoning_effort',
+  'service_tier'
+]
+
 /** The stored route for `draft`: edited fields replace, blank optional fields drop, unknown keys stay. An edited
  *  route names the route it came from (`original_name`), so the server keeps its stored key through a rename. */
 export function routeFromDraft(draft: ModelRouteDraft, previous?: DelegationModelRoute): DelegationModelRoute {
   const next: Record<string, unknown> = { ...previous, ...(previous ? { original_name: previous.name } : {}) }
 
-  for (const field of Object.keys(draft) as RouteField[]) {
+  for (const field of TEXT_FIELDS) {
     const value = draft[field].trim()
 
     if (value) {
@@ -78,6 +129,12 @@ export function routeFromDraft(draft: ModelRouteDraft, previous?: DelegationMode
     } else {
       delete next[field]
     }
+  }
+
+  if (draft.daybreak) {
+    next.daybreak = true
+  } else {
+    delete next.daybreak
   }
 
   return next as DelegationModelRoute

@@ -10,13 +10,13 @@ import pytest
 @pytest.fixture
 def runtime(monkeypatch):
     from tui_gateway import server
-    from tools import async_delegation, delegate_tool_registry
+    from agent.subagents import background as async_delegation, registry as delegate_tool_registry
 
     transport = SimpleNamespace(write=lambda frame: True)
     owner = {"session_key": "parent", "history": [], "transport": transport}
     monkeypatch.setattr(server, "_sessions", {"ui-owner": owner})
     # Empty the shared registries IN PLACE rather than rebinding the module attributes:
-    # tools.delegate_tool_progress binds ``_active_subagents`` by name at import, so a rebound
+    # agent.subagents.progress binds ``_active_subagents`` by name at import, so a rebound
     # registry dict forks the two views whenever that module was imported by an earlier test
     # (run_agent pulls it in) — the relay then writes last_tool into the orphaned original while
     # ``_register_subagent`` and ``subagent.list`` use the replacement.
@@ -27,8 +27,30 @@ def runtime(monkeypatch):
         reg.clear()
 
     def call(method, *, via=transport, **params):
-        return server.dispatch({"id": 1, "method": method,
-                                "params": {"session_id": "ui-owner", **params}}, transport=via)
+        done = threading.Event()
+        reply = {}
+        orig_write = via.write
+        had_own_write = "write" in getattr(via, "__dict__", {})
+
+        def capture(frame):
+            if isinstance(frame, dict) and frame.get("id") == 1:
+                reply["frame"] = frame
+                done.set()
+            return orig_write(frame)
+
+        via.write = capture
+        try:
+            resp = server.dispatch({"id": 1, "method": method,
+                                    "params": {"session_id": "ui-owner", **params}}, transport=via)
+            if resp is not None:
+                return resp
+            assert done.wait(10), f"{method} did not write a response"
+            return reply["frame"]
+        finally:
+            if had_own_write:
+                via.write = orig_write
+            else:
+                del via.write
 
     yield server, owner, transport, call
     for reg, snapshot in saved:
@@ -37,10 +59,10 @@ def runtime(monkeypatch):
 
 
 def test_snapshot_projects_only_this_sessions_runtime_records(runtime):
-    from tools import async_delegation as bg
-    from tools.delegate_tool_child_run import _register_child
-    from tools.delegate_tool_registry import _unregister_subagent
-    from tools.delegate_tool_progress import _build_child_progress_callback
+    from agent.subagents import background as bg
+    from agent.subagents.child_run import _register_child
+    from agent.subagents.registry import _unregister_subagent
+    from agent.subagents.progress import _build_child_progress_callback
 
     server, owner, transport, call = runtime
     release = threading.Event()
@@ -58,7 +80,7 @@ def test_snapshot_projects_only_this_sessions_runtime_records(runtime):
         session_key="parent", origin_ui_session_id="ui-owner", runner=run)
     did = dispatch["delegation_id"]
     child = SimpleNamespace(_subagent_id="child", _delegate_depth=1, _delegation_id=did, model="test")
-    _register_child(child, None, "owned task", owner_session_id="ui-owner",
+    _register_child(child, None, "owned task", task_index=2, owner_session_id="ui-owner",
                          owner_transport=transport, owner_session_record=owner)
     foreign = SimpleNamespace(_subagent_id="foreign", _delegate_depth=1, model="test")
     _register_child(foreign, None, "foreign secret", owner_session_id="other",
@@ -71,6 +93,7 @@ def test_snapshot_projects_only_this_sessions_runtime_records(runtime):
         snapshot = call("subagent.list")["result"]
         assert [s["subagent_id"] for s in snapshot["subagents"]] == ["child"]
         assert snapshot["subagents"][0]["last_tool"] == "read_file"
+        assert snapshot["subagents"][0]["task_index"] == 2
         assert snapshot["delegations"] == []
         assert snapshot["subagents"][0]["tool_count"] == 1
         wire = json.dumps(snapshot)
@@ -89,9 +112,9 @@ def test_snapshot_projects_only_this_sessions_runtime_records(runtime):
 
 def test_live_tail_and_steer_share_exact_owner_and_end_with_child(runtime):
     from run_agent import AIAgent
-    from tools.delegate_tool_child_run import _register_child
-    from tools.delegate_tool_registry import _close_subagent_steering, _unregister_subagent
-    from tools.delegation_live_log import LiveTranscriptWriter
+    from agent.subagents.child_run import _register_child
+    from agent.subagents.registry import _close_subagent_steering, _unregister_subagent
+    from agent.subagents.live_log import LiveTranscriptWriter
 
     server, owner, transport, call = runtime
     child = object.__new__(AIAgent)
@@ -128,9 +151,21 @@ def test_live_tail_and_steer_share_exact_owner_and_end_with_child(runtime):
 
 
 
+def test_interrupt_rechecks_owner_after_claim_lookup(runtime, monkeypatch):
+    server, owner, _, call = runtime
+
+    def rotate(parent, sid):
+        server._sessions["ui-owner"] = {**owner}
+        return True
+
+    monkeypatch.setattr("agent.subagents.auto_resume.stop_unregistered_continue", rotate)
+    reply = call("subagent.interrupt", subagent_id="pending")
+    assert "error" in reply
+
+
 def test_interrupt_requires_exact_live_owner_but_direct_helper_stays_legacy(runtime):
-    from tools.delegate_tool_child_run import _register_child
-    from tools.delegate_tool_registry import interrupt_subagent, _unregister_subagent
+    from agent.subagents.child_run import _register_child
+    from agent.subagents.registry import interrupt_subagent, _unregister_subagent
 
     server, owner, transport, call = runtime
     stopped = []
@@ -162,12 +197,12 @@ def test_interrupt_requires_exact_live_owner_but_direct_helper_stays_legacy(runt
 
 
 def test_reattach_preserves_child_controls_including_late_registration(runtime, tmp_path):
-    from tools.delegate_tool_child_run import _register_child
+    from agent.subagents.child_run import _register_child
 
     server, owner, old, call = runtime
     new = type("Transport", (), {"write": lambda self, frame: True})()
     transcript = tmp_path / "child.txt"
-    transcript.write_text("live child output")
+    transcript.write_text("live child output", encoding="utf-8")
     steered, stopped = [], []
 
     def register(sid):
@@ -210,7 +245,7 @@ def test_reattach_preserves_child_controls_including_late_registration(runtime, 
 
 
 def test_reattach_does_not_adopt_foreign_or_retired_generations(runtime):
-    from tools.delegate_tool_child_run import _register_child
+    from agent.subagents.child_run import _register_child
 
     server, owner, old, call = runtime
     new = type("Transport", (), {"write": lambda self, frame: True})()
@@ -240,7 +275,7 @@ def test_any_attach_path_carries_subagent_authority_without_registry_sync(runtim
     """Authority follows the live session slot, not a per-record transport copy. Every reattach site
     (prompt.submit, queued-prompt drain, resume, activate, future ones) goes through
     _attach_session_transport; none of them may need to remember a registry sync step."""
-    from tools.delegate_tool_child_run import _register_child
+    from agent.subagents.child_run import _register_child
 
     server, owner, old, call = runtime
     new = type("Transport", (), {"write": lambda self, frame: True})()
@@ -267,18 +302,19 @@ def test_list_follows_the_conversation_across_ui_sid_and_compression_rotation(ru
     """#114909: a Desktop reconnect / resume remints the UI session id (new sid, new session record) and
     compression rotates the durable key. The read-only roster must keep showing the conversation's still-
     running children; a foreign conversation on the same transport sees nothing and control stays exact."""
-    from hermes_state import SessionDB
-    from tools.delegate_tool_child_run import _register_child
-    from tools.delegate_tool_registry import _unregister_subagent
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    from agent.subagents.child_run import _register_child
+    from agent.subagents.registry import _unregister_subagent
 
     server, owner, transport, call = runtime
-    db = SessionDB(db_path=tmp_path / "state.db")
-    db.create_session(session_id="conv", source="tui", model="test")
-    db.append_message(session_id="conv", role="user", content="hi")
-    db.end_session("conv", end_reason="compression")
-    db.create_session(session_id="conv2", source="tui", model="test", parent_session_id="conv")
-    db.append_message(session_id="conv2", role="user", content="continued")
-    owner["agent"] = parent = SimpleNamespace(session_id="conv", _session_db=db)
+    persistence = open_persistence(profile_scope(home=tmp_path))
+    seed_session(persistence, "conv", "tui", model="test")
+    seed_messages(persistence, "conv", {"role": "user", "content": "hi"})
+    persistence.sessions.end("conv", "compression")
+    seed_session(persistence, "conv2", "tui", model="test", parent_session_id="conv")
+    seed_messages(persistence, "conv2", {"role": "user", "content": "continued"})
+    owner["agent"] = parent = SimpleNamespace(session_id="conv", _session_db=persistence, persistence=persistence)
     stopped = []
     child = SimpleNamespace(_subagent_id="child", _delegate_depth=1, model="test",
                             hard_interrupt=lambda message: stopped.append(message))
@@ -287,7 +323,7 @@ def test_list_follows_the_conversation_across_ui_sid_and_compression_rotation(ru
     try:
         def live_session(key):
             return {"session_key": key, "history": [], "transport": transport,
-                    "agent": SimpleNamespace(session_id=key, _session_db=db)}
+                    "agent": SimpleNamespace(session_id=key, _session_db=persistence, persistence=persistence)}
 
         # Reminted UI sid, rebuilt session record, same durable conversation.
         server._sessions = {"ui-new": live_session("conv")}
@@ -302,7 +338,7 @@ def test_list_follows_the_conversation_across_ui_sid_and_compression_rotation(ru
         assert stopped == []
     finally:
         _unregister_subagent("child")
-        db.close()
+        persistence.close()
 
 
 def test_list_surfaces_failed_delegations_that_outlived_the_live_roster(runtime):
@@ -310,7 +346,7 @@ def test_list_surfaces_failed_delegations_that_outlived_the_live_roster(runtime)
     durable row still reaches ``delegations`` for its own session only (#97202)."""
     import time
 
-    from tools import async_delegation as bg
+    from agent.subagents import background as bg
 
     _server, _owner, _transport, call = runtime
     for did, ui in (("d-mine", "ui-owner"), ("d-foreign", "other")):
@@ -319,7 +355,58 @@ def test_list_surfaces_failed_delegations_that_outlived_the_live_roster(runtime)
         bg._persist_completion({"delegation_id": did, "status": "error", "completed_at": time.time()},
                                {"status": "error", "error": "interrupted: waiting for model response"})
 
+    # A 25-task call that finished before the process reload: every task's outcome comes back, none cut at 20.
+    bg._persist_dispatch({"delegation_id": "d-fan", "session_key": "", "origin_ui_session_id": "ui-owner",
+                          "parent_session_id": None, "dispatched_at": time.time(), "is_batch": True,
+                          "goals": [f"task {i}" for i in range(25)]})
+    bg._persist_completion({"delegation_id": "d-fan", "status": "completed", "completed_at": time.time() - 1},
+                           {"results": [{"task_index": i, "status": "failed" if i == 24 else "completed",
+                                         "summary": "x" * 500} for i in range(25)]})
+
     snapshot = call("subagent.list")["result"]
     assert snapshot["subagents"] == []
     assert [(d["delegation_id"], d["goal"], d["status"]) for d in snapshot["delegations"]] == [
-        ("d-mine", "d-mine goal", "error")]
+        ("d-mine", "d-mine goal", "error"), ("d-fan", "task 24", "failed")]
+    # Failure summaries are newest first; the renderer appends outcomes oldest first and evicts from the front.
+    assert snapshot["outcomes"] == [
+        {"delegation_id": "d-fan", "task_index": i, "status": "failed" if i == 24 else "completed"}
+        for i in range(25)] + [{"delegation_id": "d-mine", "task_index": 0, "status": "error"}]
+
+
+def test_idle_reloaded_chat_reads_its_finished_fanout_by_stored_key(runtime):
+    """#171421: a Desktop reload remounts an idle chat with no agent built yet. The gateway-run fan-out
+    stored its row under the conversation's key (no UI sid), so the card must still settle from it;
+    another conversation's row never leaks in."""
+    import time
+
+    from agent.subagents import background as bg
+
+    _server, owner, _transport, call = runtime
+    assert owner.get("agent") is None
+    for did, parent in (("d-fan", "parent"), ("d-other", "someone-else")):
+        bg._persist_dispatch({"delegation_id": did, "session_key": f"agent:main:local:dm:{parent}",
+                              "origin_ui_session_id": "", "parent_session_id": parent,
+                              "dispatched_at": time.time(), "is_batch": True, "goals": ["a", "b", "c"]})
+        bg._persist_completion({"delegation_id": did, "status": "completed", "completed_at": time.time()},
+                               {"results": [{"task_index": i, "status": "completed"} for i in range(3)]})
+
+    assert call("subagent.list")["result"]["outcomes"] == [
+        {"delegation_id": "d-fan", "task_index": i, "status": "completed"} for i in range(3)]
+
+
+def test_idle_reloaded_chat_still_lists_its_running_children(runtime):
+    """Same reload mid-run: children spawned under an earlier UI sid stay listed by the stored key alone."""
+    from agent.subagents.child_run import _register_child
+    from agent.subagents.registry import _unregister_subagent
+
+    server, owner, transport, call = runtime
+    parent = SimpleNamespace(session_id="parent")
+    child = SimpleNamespace(_subagent_id="kid", _delegate_depth=1, model="test", hard_interrupt=lambda m: None)
+    _register_child(child, parent, "task", owner_session_id="ui-before-reload", owner_transport=transport,
+                    owner_session_record={"session_key": "parent"})
+    try:
+        assert [r["subagent_id"] for r in call("subagent.list")["result"]["subagents"]] == ["kid"]
+        server._sessions = {"ui-owner": {**owner, "session_key": "unrelated"}}
+        assert call("subagent.list")["result"]["subagents"] == []
+    finally:
+        _unregister_subagent("kid")

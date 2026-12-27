@@ -39,7 +39,6 @@ def _make_runner() -> GatewayRunner:
     # Attrs touched by _resolve_session_agent_runtime on a bare test runner
     # (mirrors tests/gateway/test_empty_model_recovery.py).
     runner._session_model_overrides = {}
-    runner._last_resolved_model = {}
     runner._service_tier = None
     runner._agent_cache = {}
     runner._agent_cache_lock = threading.Lock()
@@ -97,13 +96,14 @@ async def test_at_reference_reaches_preprocessor_with_real_context_length(
 
     captured: dict = {}
 
-    async def _fake_preprocess(message, *, cwd, context_length, url_fetcher=None, allowed_root=None):
+    async def _fake_preprocess(message, *, cwd, context_length, url_fetcher=None, allowed_root=None, **_):
         captured["message"] = message
         captured["cwd"] = cwd
         captured["context_length"] = context_length
         captured["allowed_root"] = allowed_root
+        # As the real preprocessor does: the message as typed, then what it attached.
         return ContextReferenceResult(
-            message="[expanded body]",
+            message=f"{message}\n\n[expanded body]",
             original_message=message,
             expanded=True,
         )
@@ -138,7 +138,8 @@ async def test_at_reference_reaches_preprocessor_with_real_context_length(
 
     # The expanded result from the (stubbed) preprocessor must have been
     # adopted as the final message text.
-    assert result == "[expanded body]"
+    assert captured["message"] == "please look at @file:notes.txt"
+    assert result == "please look at @file:notes.txt\n\n[expanded body]"
 
 
 @pytest.mark.asyncio

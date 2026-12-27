@@ -1,0 +1,17 @@
+name: tapline
+title: Tapline
+repo: https://github.com/TaplineData/tapline-hermes-plugin
+sha: e38e3f1fb05812fd8c56a8960b693ca8414719b6
+description: "Public data from YouTube, Google Maps, TikTok, Instagram, X, LinkedIn, Facebook, Airbnb, Zillow, Indeed and Brave, Bing or DuckDuckGo web search as JSON, through Tapline's hosted MCP server, with a skill that finds an endpoint, reads its parameters and calls it. Requires TAPLINE_API_KEY; without it Hermes does not start the server and the plugin adds no tools. Disclosure — connects to Tapline's hosted MCP server at `api.tapline.sh` and sends it the endpoint paths and parameters the agent picks (search queries, video IDs, usernames, place names, URLs), authenticated with `TAPLINE_API_KEY` and labelled with `User-Agent: tapline-hermes-plugin/1.0.0`. Each call spends credits."
+maintainer: TaplineData
+tier: community
+category: web
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/TaplineData/tapline-hermes-plugin#readme
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [TAPLINE_API_KEY]

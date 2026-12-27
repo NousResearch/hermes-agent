@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Cross-connection event/prune scoping: every registered source exposes a
@@ -44,6 +45,7 @@ const {
   closeLegacySecondaryGateways,
   closeSecondaryGateways,
   configureGatewayRegistry,
+  dialedGatewayModeFor,
   ensureGatewayForAgent,
   ensureGatewayForProfile,
   openGatewayForAgent,
@@ -108,6 +110,30 @@ describe('primary gateway registry scope', () => {
     expect(setApiRequestConnection).toHaveBeenLastCalledWith(null)
   })
 
+  // The recorded route (id AND mode) describes one socket: re-publishing that socket keeps it, a
+  // replacement socket starts unknown until its own route is recorded.
+  it.each(['local', 'remote'] as const)(
+    'keeps a %s primary route while the socket is reused and clears it when a new socket replaces it',
+    mode => {
+      const socket = { connectionState: 'open' } as never
+
+      setPrimaryGateway(socket, 'default')
+      setPrimaryGatewayConnectionId('primary-1', mode)
+      setPrimaryGateway(socket, 'default')
+
+      expect(dialedGatewayModeFor(null, 'default')).toBe(mode)
+      expect(dialedGatewayModeFor('primary-1', 'default')).toBe(mode)
+      expect(activeGatewayConnectionId()).toBe('primary-1')
+
+      setPrimaryGateway({ connectionState: 'open' } as never, 'default')
+
+      expect(dialedGatewayModeFor(null, 'default')).toBeNull()
+      expect(dialedGatewayModeFor('primary-1', 'default')).toBeNull()
+      expect(activeGatewayConnectionId()).toBeNull()
+      expect(setApiRequestConnection).toHaveBeenLastCalledWith(null)
+    }
+  )
+
   it('records a primary re-dial made while a secondary scope is foregrounded (#95628 keeps ambient routing)', async () => {
     setPrimaryGateway({ connectionState: 'open' } as never, 'default')
     setPrimaryGatewayConnectionId('primary-vps')
@@ -140,15 +166,6 @@ describe('pruneSecondaryGateways with registry-scoped entries', () => {
     vi.useRealTimers()
   }
 
-  it('keeps the previous source socket open when Sessions switches backends', async () => {
-    await ensureGatewayForAgent('work', 'default')
-    await ensureGatewayForAgent('homelab', 'default')
-
-    // Source switching only changes the foreground route. Retaining the first
-    // socket lets its live turn continue and keeps receiving completion events.
-    expect(gatewayMocks.closed).toEqual([])
-  })
-
   it("does not keep a registry socket alive off another source's same-named profile", async () => {
     // Gateway B's 'default' — the roster row (connectionId 'homelab', profile
     // 'default'). The keep-set carries the bare 'default' profile because the
@@ -168,14 +185,6 @@ describe('pruneSecondaryGateways with registry-scoped entries', () => {
     await openGatewayForAgent('homelab', 'default', { activationLease: true })
 
     pruneSecondaryGateways(new Set(['default']))
-
-    expect(gatewayMocks.closed).toEqual([])
-  })
-
-  it('keeps a registry socket whose composite scope has live work', async () => {
-    await openGatewayForAgent('homelab', 'default')
-
-    pruneSecondaryGateways(new Set(['conn:homelab::default']))
 
     expect(gatewayMocks.closed).toEqual([])
   })

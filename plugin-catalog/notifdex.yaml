@@ -1,0 +1,21 @@
+name: notifdex
+title: Notifdex
+repo: https://github.com/notifdex/notifdex
+subdir: integrations/hermes
+sha: 36ad251ecd4f8217982c0595e78e47b6118ca77b
+description: "Local-first macOS + iOS notification archive, Today follow-ups, and People notebook via Notifdex's strictly read-only local stdio MCP server (notifdex-mcp). Portable Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure — runs the `notifdex-mcp` binary installed by the Notifdex Homebrew cask (not part of the pinned package) and, once you enable Local Agent Access in Notifdex, reads your local notification archive (~/Library/Application Support/Notifdex/capture.db) read-only; notification text, follow-ups and contact details the tools return are sent to your model provider."
+maintainer: Notifdex
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/notifdex/notifdex/blob/main/docs/agent-integrations.md
+version: "0.4.0"
+platforms:
+  - macos
+known_issues:
+  - "Requires macOS with Notifdex v0.4.0+ installed (brew install --cask notifdex/tap/notifdex) and Local Agent Access enabled in App Center -> Recovery."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

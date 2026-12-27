@@ -79,6 +79,36 @@ export function botCanonicalSessionId(bot: null | RosterRow | undefined): null |
   return bot?.canonical_session?.resolved_id ?? bot?.canonical_session?.id ?? null
 }
 
+/** Match a bare or synthetic RosterRow (from Portal agent cards or Agent
+ *  Settings) against the live roster and merge its canonical_session,
+ *  last_session, and description while keeping the caller's explicit route
+ *  fields intact. Single resolver home shared by SimplifiedBotChatRow and
+ *  openRosterBot. */
+export function hydrateRosterBot(bot: RosterRow, roster: readonly RosterRow[]): RosterRow {
+  const key = botRosterKey(bot)
+  const isLocal = !bot.connectionId || bot.connectionId === 'local'
+
+  const matched =
+    roster.find(row => botRosterKey(row) === key) ??
+    (isLocal
+      ? roster.find(
+          row => (!row.connectionId || row.connectionId === 'local') && !row.remoteSource && row.name === bot.name
+        )
+      : undefined)
+
+  if (!matched) {
+    return bot
+  }
+
+  return {
+    ...matched,
+    ...bot,
+    canonical_session: bot.canonical_session ?? matched.canonical_session,
+    description: bot.description ?? matched.description,
+    last_session: bot.last_session ?? matched.last_session
+  }
+}
+
 /** Worker liveness window: kanban/tool workers heartbeat last_activity_at
  *  at least every 60s while running (agent/session_activity.py), so a
  *  worker whose stamp is older than this is finished or stalled. Wider

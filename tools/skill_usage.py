@@ -7,6 +7,8 @@ out of auto transitions, orthogonal to state."""
 
 from __future__ import annotations
 
+from hermes_cli.skill_catalog import provenance as catalog_provenance
+
 import json
 import logging
 import os
@@ -17,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from hermes_constants import get_hermes_home
-from agent.skill_utils import is_excluded_skill_path, is_external_skill_path
+from agent.skill_utils import is_excluded_skill_path, is_external_skill_path, iter_installed_skill_mds
 from utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -59,8 +61,12 @@ def _archive_dir() -> Path:
 def _flock(fd, lock: bool) -> None:
     if fcntl:
         return fcntl.flock(fd, fcntl.LOCK_EX if lock else fcntl.LOCK_UN)
-    fd.seek(0)
-    msvcrt.locking(fd.fileno(), msvcrt.LK_LOCK if lock else msvcrt.LK_UNLCK, 1)
+    if msvcrt is not None:
+        fd.seek(0)
+        locking = getattr(msvcrt, "locking", None)
+        if callable(locking):
+            mode = getattr(msvcrt, "LK_LOCK" if lock else "LK_UNLCK", 0)
+            locking(fd.fileno(), mode, 1)
 
 
 _held_locks = threading.local()  # per thread: flock is NOT re-entrant across separate fds
@@ -130,7 +136,7 @@ def latest_activity_at(record: dict[str, Any]) -> Optional[str]:
 def _int_or_zero(value: Any) -> int:
     try:
         return int(value or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -215,8 +221,8 @@ def _toggle_suppressed_name(skill_name: str, *, add: bool) -> None:
 def _iter_skill_mds(base: Path, *, local_only: bool) -> Iterator[tuple[str, Path]]:
     """``(frontmatter name, SKILL.md)`` under *base* minus metadata/VCS/venv/cache dirs; *local_only* also skips
     external skill dirs mounted below the tree (curation must not touch them)."""
-    for skill_md in base.rglob("SKILL.md"):
-        if not (is_excluded_skill_path(skill_md) or (local_only and is_external_skill_path(skill_md))):
+    for skill_md in iter_installed_skill_mds(base):
+        if not (local_only and is_external_skill_path(skill_md)):
             yield read_skill_name(skill_md, fallback=skill_md.parent.name), skill_md
 
 
@@ -366,22 +372,31 @@ def _report_row(name: str, raw: Any, **extra: Any) -> dict[str, Any]:
     return row
 
 
+def _load_usage_strict() -> dict[str, dict[str, Any]]:
+    """The map, raising on an UNREADABLE sidecar (a missing file is still {}); non-dict values dropped.
+    A top-level value that is not an object is damage too, not "no records"."""
+    path = _usage_file()
+    data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} holds a JSON {type(data).__name__}, not an object")
+    return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+
+
 def load_usage() -> dict[str, dict[str, Any]]:
     """The whole .usage.json map (non-dict values dropped); {} on missing/corrupt."""
-    path = _usage_file()
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
-    except (OSError, json.JSONDecodeError) as e:
-        logger.debug("Failed to read %s: %s", path, e)
+        return _load_usage_strict()
+    except (OSError, ValueError) as e:  # json.JSONDecodeError subclasses ValueError
+        logger.debug("Failed to read %s: %s", _usage_file(), e)
         return {}
-    return {str(k): v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
 
 
 def save_usage(data: dict[str, dict[str, Any]]) -> bool:
     """Write the usage map atomically; True when it committed."""
     path = _usage_file()
     try:
-        atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False), tmp_prefix=".usage_")
+        atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False),
+                          tmp_prefix=".usage_", create_mode=0o600)
         return True
     except Exception as e:
         logger.debug("Failed to write %s: %s", path, e, exc_info=True)
@@ -396,12 +411,13 @@ def get_record(skill_name: str) -> dict[str, Any]:
 def _locked_update(skill_name: str, op: Callable[[dict[str, dict[str, Any]]], tuple[Any, bool]], fail_log: str,
                    guard: Optional[Callable[[], bool]] = None) -> Any:
     """*op(data) -> (result, dirty)* under the file lock, saving only when dirty; *guard* runs before locking.
-    None when the guard failed, the save did not land, or anything raised (DEBUG-logged via *fail_log*)."""
+    None when the guard failed, the save did not land, or anything raised (DEBUG-logged via *fail_log*).
+    The read is strict: saving over a damaged record would erase the user's locks with it (#147986)."""
     try:
         if guard is not None and not guard():
             return None
         with _usage_file_lock():
-            data = load_usage()
+            data = _load_usage_strict()
             result, dirty = op(data)
             return None if dirty and not save_usage(data) else result
     except Exception as e:
@@ -412,7 +428,7 @@ def _locked_update(skill_name: str, op: Callable[[dict[str, dict[str, Any]]], tu
 def seed_record_if_missing(skill_name: str) -> None:
     """Baseline record for a curation-eligible skill so its inactivity clock starts at first sight, not epoch."""
     if skill_name and is_curation_eligible(skill_name):
-        # load_usage() already dropped non-dict values, so "missing" == key absent; dirty only when inserted.
+        # The load already dropped non-dict values, so "missing" == key absent; dirty only when inserted.
         def _seed(data):
             return None, skill_name not in data and data.setdefault(skill_name, {**_empty_record(), "first_seen_at": _now_iso()}) is not None
         _locked_update(skill_name, _seed, "skill_usage.seed_record_if_missing(%s) failed: %s")
@@ -494,9 +510,13 @@ def bump_view(skill_name: str) -> None:
     _mutate(skill_name, lambda rec: _bump(rec, "view_count", "last_viewed_at"))
 
 
-def bump_use(skill_name: str, *, task_id: Optional[str] = None, session_id: Optional[str] = None) -> None:
-    """Skill actively used (loaded into the prompt path / referenced from an assistant turn)."""
+def bump_use(skill_name: str, *, viewed: bool = False, task_id: Optional[str] = None,
+             session_id: Optional[str] = None) -> None:
+    """Skill actively used (loaded into the prompt path / referenced from an assistant turn).
+    *viewed* also counts a view in the same locked write, instead of a separate :func:`bump_view`."""
     def _apply(rec: dict[str, Any]) -> dict[str, Any]:
+        if viewed:
+            _bump(rec, "view_count", "last_viewed_at")
         uses = _non_negative_int(rec.get("use_count"))
         gen = _non_negative_int(rec.get("patch_generation"))
         last_reused = min(_non_negative_int(rec.get("last_reused_patch_generation")), gen)
@@ -577,6 +597,29 @@ def set_pinned(skill_name: str, pinned: bool) -> bool:
     return _set_field(skill_name, "pinned", bool(pinned))
 
 
+def set_locked(skill_name: str, locked: bool) -> bool:
+    """User declaration (``hermes curator lock``) that the autonomous passes — background review and
+    curator — must not change this skill's content. NOT curation-gated: hand-written, bundled and
+    hub skills can all be locked; archival eligibility is the separate ``pinned`` axis. True when
+    the write landed."""
+    return bool(_mutate(skill_name, lambda rec: rec.update({"locked": bool(locked)}) or True))
+
+
+def is_locked(skill_name: str) -> bool:
+    """``locked`` flag of *skill_name*. Strict on purpose: a corrupt or unreadable sidecar RAISES
+    instead of reading as "unlocked" (``load_usage`` returns {} there), so the write guard can fail
+    closed rather than silently relax a lock the user set."""
+    return bool(_load_usage_strict().get(skill_name, {}).get("locked"))
+
+
+def locked_skill_names(strict: bool = False) -> list[str]:
+    """Names carrying ``locked: true``. Best-effort by default (a corrupt sidecar reads as []), because
+    listings and curator rows must not break; *strict* re-raises instead, for the write guards, which
+    cannot read an unknown lock set as "nothing is locked" (#147986)."""
+    data = _load_usage_strict() if strict else load_usage()
+    return sorted(name for name, rec in data.items() if rec.get("locked"))
+
+
 def forget(skill_name: str) -> None:
     if skill_name:
         _locked_update(skill_name, lambda d: (None, d.pop(skill_name, None) is not None), "skill_usage.forget(%s) failed: %s")
@@ -592,13 +635,20 @@ def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwa
     except Exception:
         _ledger = _ledger_before = None  # type: ignore[assignment]
     try:
-        src.rename(dest)
-    except OSError:
-        import shutil
-        try:
-            shutil.move(str(src), str(dest))
-        except Exception as e:
-            return False, f"failed to {action}: {e}"
+        with skill_file_lock(catalog_provenance.lock_path()):
+            catalog_provenance.refuse(src, dest)
+            if dest.exists():
+                return False, f"destination already exists: {dest}"
+            try:
+                src.rename(dest)
+            except OSError:
+                import shutil
+                try:
+                    shutil.move(str(src), str(dest))
+                except Exception as e:
+                    return False, f"failed to {action}: {e}"
+    except catalog_provenance.CatalogError as exc:
+        return False, str(exc)
     archiving = action == "archive"
     if archiving:
         # `curator purge` ages archives by mtime; a move keeps the skill's last-edit mtime, so an
@@ -740,9 +790,16 @@ def provenance(skill_name: str) -> str:
 
 
 def usage_report() -> list[dict[str, Any]]:
-    """Usage rows for EVERY skill on disk (built-ins and hub included); ``curated_report()`` is the managed subset."""
-    if not (base := _skills_dir()).exists():
-        return []
+    """Usage rows for EVERY skill on disk (built-ins and hub included) plus the enabled plugins' skills;
+    ``curated_report()`` is the managed subset."""
     data = load_usage()
-    return [_report_row(n, data.get(n), provenance=provenance(n), _persisted=n in data)
-            for n in sorted({name for name, _md in _iter_skill_mds(base, local_only=False)})]
+    names = ({name for name, _md in _iter_skill_mds(base, local_only=False)}
+             if (base := _skills_dir()).exists() else set())
+    rows = [_report_row(n, data.get(n), provenance=provenance(n), _persisted=n in data) for n in names]
+    # Plugin skills live in the plugin's own directory and are counted under their qualified name
+    # ("meshy:meshy-3d"), so a walk of the skills directory never sees them.
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    discover_plugins()
+    rows += [_report_row(n, data.get(n), provenance="plugin", _persisted=n in data)
+             for n in (meta["name"] for meta in get_plugin_manager().list_plugin_skill_metadata()) if n not in names]
+    return sorted(rows, key=lambda r: r["name"])

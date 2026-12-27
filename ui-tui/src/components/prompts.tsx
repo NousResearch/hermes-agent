@@ -1,8 +1,11 @@
-import { Box, Text, useInput, wrapAnsi } from '@hermes/ink'
-import { useEffect, useState } from 'react'
+import { Box, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
+import { useStore } from '@nanostores/react'
+import { useEffect, useRef, useState } from 'react'
 
+import { $writingPastCard } from '../app/overlayStore.js'
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
+import { approvalInclude } from '../lib/approvalJobs.js'
 import { clarifyAnswerText, clarifyRevisitState } from '../lib/text.js'
 import type { Theme } from '../theme.js'
 import type { ApprovalReq, ClarifyReq, ConfirmReq } from '../types.js'
@@ -15,15 +18,67 @@ const APPROVAL_OPTS = ['once', 'session', 'always', 'deny'] as const
 const APPROVAL_OPTS_NO_ALWAYS = APPROVAL_OPTS.filter(o => o !== 'always')
 const APPROVAL_OPTS_SMART_DENY = ['once', 'deny'] as const
 
-const approvalLabels = (): Record<ApprovalChoice, string> => {
-  const p = messages().prompt.approval
-
-  return { always: p.always, deny: p.deny, once: p.once, session: p.session }
+interface ApprovalCard {
+  body: string
+  labels: Record<ApprovalChoice, string>
+  title: string
 }
+
+// The card per approval kind; an unknown kind draws the command card.
+const APPROVAL_CARDS: Record<string, (req: ApprovalReq) => ApprovalCard> = {
+  command: req => {
+    const p = messages().prompt.approval
+
+    return {
+      body: req.command,
+      labels: { always: p.always, deny: p.deny, once: p.once, session: p.session, tell: p.tell },
+      title: `${p.title} · ${req.description}`
+    }
+  },
+  // A new scheduled job: the description says what runs and when; its command is a synthetic placeholder.
+  schedule: req => {
+    const p = messages().prompt.approval
+    const s = p.schedule
+
+    return {
+      body: req.description,
+      labels: { always: s.always, deny: p.deny, once: s.once, session: s.session, tell: p.tell },
+      title: req.jobs ? s.batchTitle : s.title
+    }
+  },
+  // An edit of an existing job: the description lists each change; only allow / deny are offered.
+  schedule_edit: req => {
+    const p = messages().prompt.approval
+    const s = p.schedule
+
+    return {
+      body: req.description,
+      labels: { always: s.always, deny: p.deny, once: s.once, session: s.session, tell: p.tell },
+      title: s.editTitle
+    }
+  }
+}
+
+export const approvalCard = (req: ApprovalReq): ApprovalCard =>
+  (req.kind && Object.hasOwn(APPROVAL_CARDS, req.kind) ? APPROVAL_CARDS[req.kind]! : APPROVAL_CARDS.command!)(req)
 
 const CMD_PREVIEW_LINES = 10
 
-type ApprovalChoice = 'always' | 'deny' | 'once' | 'session'
+/**
+ * The page of wrapped command lines on screen. A command longer than one page
+ * is paged with `v` (wrapping back to the top), so every line of what will run
+ * can be read in the panel before a choice is made.
+ */
+export function commandPage(total: number, page: number, size = CMD_PREVIEW_LINES) {
+  const pages = Math.max(1, Math.ceil(total / size))
+  const start = (page % pages) * size
+
+  return { end: Math.min(total, start + size), pages, start }
+}
+
+// `tell` is local to this prompt: it answers the gateway with a plain deny, after steering the typed
+// instruction into the running turn (#25693).
+type ApprovalChoice = 'always' | 'deny' | 'once' | 'session' | 'tell'
 
 export function approvalOptions(req: ApprovalReq): readonly ApprovalChoice[] {
   if (req.choices) {
@@ -38,6 +93,13 @@ export function approvalOptions(req: ApprovalReq): readonly ApprovalChoice[] {
   return req.allowPermanent === false ? APPROVAL_OPTS_NO_ALWAYS : APPROVAL_OPTS
 }
 
+/** The rows the prompt shows: the gateway's choices, plus "No, and tell Hermes…" wherever Deny is one. */
+export function approvalRows(req: ApprovalReq): readonly ApprovalChoice[] {
+  const opts = approvalOptions(req)
+
+  return opts.includes('deny') ? [...opts, 'tell'] : opts
+}
+
 type ApprovalKey = {
   downArrow?: boolean
   escape?: boolean
@@ -45,7 +107,8 @@ type ApprovalKey = {
   upArrow?: boolean
 }
 
-type ApprovalAction = { kind: 'choose'; choice: ApprovalChoice } | { kind: 'move'; delta: -1 | 1 } | { kind: 'noop' }
+type ApprovalAction =
+  { kind: 'choose'; choice: ApprovalChoice } | { kind: 'move'; delta: -1 | 1 } | { kind: 'noop' } | { kind: 'page' }
 
 /**
  * Pure key-dispatch for the approval prompt — exported so the regression
@@ -57,6 +120,7 @@ type ApprovalAction = { kind: 'choose'; choice: ApprovalChoice } | { kind: 'move
  * with the global Ctrl+C handler that already calls cancelOverlayFromCtrlC
  * for approvals).  Numbers 1..opts.length pick the labelled choice.  Enter
  * confirms the current selection.  ↑/↓ moves the selection within bounds.
+ * `v` pages a long command (a no-op when it fits on one page).
  */
 export function approvalAction(
   ch: string,
@@ -78,6 +142,10 @@ export function approvalAction(
     return { kind: 'choose', choice: opts[sel]! }
   }
 
+  if (ch === 'v' || ch === 'V') {
+    return { kind: 'page' }
+  }
+
   if (key.upArrow && sel > 0) {
     return { kind: 'move', delta: -1 }
   }
@@ -89,37 +157,246 @@ export function approvalAction(
   return { kind: 'noop' }
 }
 
-export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptProps) {
+type BatchApprovalAction = ApprovalAction | { kind: 'toggle'; job: number }
+
+/**
+ * Key dispatch for a batched schedule card: the cursor runs over the job rows (`0..jobCount-1`)
+ * then the choice rows. Number keys and Space (or Enter on a job row) toggle a job, so choices are
+ * picked with ↑/↓ + Enter; Esc still denies and `v` still pages.
+ */
+export function batchApprovalAction(
+  ch: string,
+  key: ApprovalKey,
+  cursor: number,
+  jobCount: number,
+  opts: readonly ApprovalChoice[]
+): BatchApprovalAction {
+  if (key.escape) {
+    return { kind: 'choose', choice: 'deny' }
+  }
+
+  const n = parseInt(ch, 10)
+
+  if (n >= 1 && n <= jobCount) {
+    return { kind: 'toggle', job: n - 1 }
+  }
+
+  if ((ch === ' ' || key.return) && cursor < jobCount) {
+    return { kind: 'toggle', job: cursor }
+  }
+
+  if (key.return) {
+    return { kind: 'choose', choice: opts[cursor - jobCount]! }
+  }
+
+  if (ch === 'v' || ch === 'V') {
+    return { kind: 'page' }
+  }
+
+  if (key.upArrow && cursor > 0) {
+    return { kind: 'move', delta: -1 }
+  }
+
+  if (key.downArrow && cursor < jobCount + opts.length - 1) {
+    return { kind: 'move', delta: 1 }
+  }
+
+  return { kind: 'noop' }
+}
+
+/** Rows the app keeps outside a prompt (status bar, composer edge). */
+const APPROVAL_OUTSIDE_ROWS = 4
+
+/**
+ * How a batched card fits `rows` terminal rows: a window of job rows that keeps the cursor on screen
+ * (`jobStart..jobEnd`, with "more" markers when it scrolls) and the body page size. The title, the
+ * count line, every choice and the hint always render, so a short terminal never hides Allow/Deny;
+ * whatever is cut stays reachable (↑/↓ scrolls the jobs, `v` pages the text).
+ */
+export function batchApprovalLayout(rows: number, jobCount: number, optCount: number, cursor: number, hintRows = 1) {
+  // border 2 + title 1 + count line 1 + job margin 1 + blank 1 + every choice + the hint
+  const fixed = 6 + optCount + hintRows
+  // What is left holds the body (>= 1 line + its pager line), the job rows and their "more" markers.
+  const room = Math.max(4, rows - APPROVAL_OUTSIDE_ROWS - fixed)
+  const scrolls = jobCount + 2 > room
+  const window = scrolls ? Math.max(1, room - 4) : jobCount
+  const bodyLines = Math.max(1, Math.min(CMD_PREVIEW_LINES, room - window - (scrolls ? 2 : 0) - 1))
+  const centered = cursor < jobCount ? cursor - Math.floor((window - 1) / 2) : jobCount - window
+  const jobStart = Math.max(0, Math.min(jobCount - window, centered))
+
+  return { bodyLines, jobEnd: jobStart + window, jobStart }
+}
+
+/** A batched card's job rows: the window `fit` keeps on screen, its "more" markers and the count line. */
+function BatchJobRows({ fit, jobs, kept, sel, t }: {
+  fit: ReturnType<typeof batchApprovalLayout>
+  jobs: NonNullable<ApprovalReq['jobs']>
+  kept: ReadonlySet<number>
+  sel: number
+  t: Theme
+}) {
   const T = useT()
-  const [sel, setSel] = useState(0)
-  const opts = approvalOptions(req)
+
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      {fit.jobStart > 0 ? <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsAbove(fit.jobStart)}</Text> : null}
+      {jobs.slice(fit.jobStart, fit.jobEnd).map((job, offset) => {
+        const i = fit.jobStart + offset
+
+        return (
+          <Text key={job.index} wrap="truncate-end">
+            <Text color={t.color.text} {...chipRowProps(t, sel === i)}>
+              {sel === i ? '▸ ' : '  '}
+              {kept.has(job.index) ? '[x]' : '[ ]'} {i + 1}. {job.name || job.summary}
+            </Text>
+          </Text>
+        )
+      })}
+      {fit.jobEnd < jobs.length ? (
+        <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsBelow(jobs.length - fit.jobEnd)}</Text>
+      ) : null}
+      <Text color={kept.size ? t.color.muted : t.color.warn}>
+        {kept.size ? T.prompt.approval.schedule.batchCount(kept.size, jobs.length) : T.prompt.approval.schedule.batchNone}
+      </Text>
+    </Box>
+  )
+}
+
+function approvalHint(T: ReturnType<typeof useT>, telling: boolean, jobCount: number, optCount: number) {
+  if (telling) {
+    return T.prompt.approval.tellHint
+  }
+
+  return jobCount
+    ? T.prompt.approval.schedule.batchHint(Math.min(9, jobCount))
+    : `↑/↓ select · Enter confirm · 1-${optCount} quick pick · Esc/Ctrl+C deny`
+}
+
+/** Keys that start a message over a job suggestion: any text but a lone digit or `v`, which answer and page it. */
+export const startsMessage = (ch: string, paged: boolean): boolean =>
+  /[^\s\p{Cc}]/u.test(ch) && (ch.length > 1 || !(/\d/.test(ch) || (paged && /v/i.test(ch))))
+
+// An Enter this soon after a message was sent past the card is a second press of the one that sent it.
+const REPEAT_ENTER_MS = 1000
+
+export function ApprovalPrompt({ cols = 80, onChoice, onTell, onType, req, t }: ApprovalPromptProps) {
+  const T = useT()
+  const jobs = req.jobs ?? []
+  // The cursor starts on the first choice; on a batched card the job rows sit above it.
+  const [sel, setSel] = useState(jobs.length)
+  const [page, setPage] = useState(0)
+  const [telling, setTelling] = useState(false)
+  const [instruction, setInstruction] = useState('')
+  const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set(jobs.map(j => j.index)))
+  const opts = approvalRows(req)
+  const writing = useStore($writingPastCard)
+  const wroteAt = useRef(-REPEAT_ENTER_MS)
+  // Keys that share a read with the first typed one arrive here before the composer takes the keyboard.
+  const passing = useRef(false)
+  const termRows = useStdout().stdout?.rows ?? 24
+
+  useEffect(() => {
+    setPage(0)
+    setSel(req.jobs?.length ?? 0)
+    setKept(new Set(req.jobs?.map(j => j.index)))
+  }, [req])
+
+  useEffect(() => {
+    passing.current = false
+
+    return writing ? () => void (wroteAt.current = performance.now()) : undefined
+  }, [writing])
+
+  const toggle = (index: number) =>
+    setKept(prev => {
+      const next = new Set(prev)
+
+      next.has(index) ? next.delete(index) : next.add(index)
+
+      return next
+    })
+
+  const choose = (choice: ApprovalChoice) => {
+    const include = approvalInclude(req.jobs, kept, choice)
+
+    // An allow that keeps no job answers Deny, so the agent hears a refusal rather than an allow that saved
+    // nothing (the backend keeps none for an empty `include`, every job for an absent one).
+    if (include?.length === 0) {
+      return onChoice('deny')
+    }
+
+    return include ? onChoice(choice, include) : onChoice(choice)
+  }
 
   useInput((ch, key) => {
-    const action = approvalAction(ch, key, sel, opts)
+    if (telling) {
+      // The command stays held while the user types; Esc returns to the choices without answering.
+      if (key.escape) {
+        setTelling(false)
+      }
 
-    if (action.kind === 'choose') {
-      onChoice(action.choice)
+      return
+    }
+
+    if (req.optional) {
+      if (key.return && (passing.current || performance.now() - wroteAt.current < REPEAT_ENTER_MS)) {
+        return
+      }
+
+      if (!key.ctrl && !key.meta && !key.escape && (passing.current || startsMessage(ch, pages > 1))) {
+        passing.current = true
+
+        return onType?.(ch)
+      }
+    }
+
+    const action = jobs.length
+      ? batchApprovalAction(ch, key, sel, jobs.length, opts)
+      : approvalAction(ch, key, sel, opts)
+
+    if (action.kind === 'toggle') {
+      toggle(jobs[action.job]!.index)
+    } else if (action.kind === 'choose' && action.choice === 'tell') {
+      setSel(jobs.length + opts.indexOf('tell'))
+      setTelling(true)
+    } else if (action.kind === 'choose') {
+      choose(action.choice)
     } else if (action.kind === 'move') {
       setSel(s => s + action.delta)
+      setPage(0) // a job's own text starts at its top
+    } else if (action.kind === 'page') {
+      setPage(p => p + 1)
     }
-  })
+  }, { isActive: !writing })
 
   // Wrap long single-line commands to the panel width instead of clipping the
   // tail (mirrors the CLI approval panel fix — the full command must be
   // reviewable before approving). Border + paddingX + inner padding ≈ 8 cols.
   const innerWidth = Math.max(20, cols - 8)
 
-  const rawLines = req.command
+  const card = approvalCard(req)
+  const hint = approvalHint(T, telling, jobs.length, opts.length)
+
+  const fit = jobs.length
+    ? batchApprovalLayout(termRows, jobs.length, opts.length, sel, Math.ceil(hint.length / Math.max(1, cols - 4)))
+    : null
+
+  // On a job row the body is that job's whole text (the row itself is cut to one line); elsewhere the card's.
+  const selectedJob = sel < jobs.length ? jobs[sel] : undefined
+  const bodyText = selectedJob ? `${sel + 1}. ${selectedJob.summary || selectedJob.name}` : card.body
+
+  const rawLines = bodyText
     .split('\n')
     .flatMap(line => wrapAnsi(line, innerWidth, { hard: true, trim: false }).split('\n'))
 
-  const shown = rawLines.slice(0, CMD_PREVIEW_LINES)
-  const overflow = rawLines.length - shown.length
+  const { end, pages, start } = commandPage(rawLines.length, page, fit?.bodyLines ?? CMD_PREVIEW_LINES)
+  const shown = rawLines.slice(start, end)
+  const pager = end < rawLines.length ? T.prompt.approval.pageMore : T.prompt.approval.pageEnd
 
   return (
     <Box borderColor={t.color.warn} borderStyle="double" flexDirection="column" paddingX={1}>
       <Text bold color={t.color.warn}>
-        {T.prompt.approval.title} · {req.description}
+        {card.title}
       </Text>
 
       <Box flexDirection="column" paddingLeft={1}>
@@ -129,21 +406,45 @@ export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptPr
           </Text>
         ))}
 
-        {overflow > 0 ? <Text color={t.color.muted}>{T.prompt.approval.moreLines(overflow)}</Text> : null}
+        {pages > 1 ? <Text color={t.color.warn}>{pager(start + 1, end, rawLines.length)}</Text> : null}
       </Box>
+
+      {req.why ? (
+        <Box paddingLeft={1}>
+          <Text color={t.color.muted} wrap="wrap">
+            {req.why}
+          </Text>
+        </Box>
+      ) : null}
+
+      {fit ? <BatchJobRows fit={fit} jobs={jobs} kept={kept} sel={sel} t={t} /> : null}
 
       <Text />
 
       {opts.map((o, i) => (
         <Text key={o}>
-          <Text color={t.color.muted} {...chipRowProps(t, sel === i)}>
-            {sel === i ? '▸ ' : '  '}
-            {i + 1}. {approvalLabels()[o]}
+          <Text color={t.color.muted} {...chipRowProps(t, sel === jobs.length + i)}>
+            {sel === jobs.length + i ? '▸ ' : '  '}
+            {jobs.length ? '' : `${i + 1}. `}
+            {card.labels[o]}
           </Text>
         </Text>
       ))}
 
-      <Text color={t.color.muted}>↑/↓ select · Enter confirm · 1-{opts.length} quick pick · Esc/Ctrl+C deny</Text>
+      {telling ? (
+        <Box paddingLeft={2}>
+          <Text color={t.color.label}>{'> '}</Text>
+          <TextInput
+            color={t.color.text}
+            columns={Math.max(20, cols - 10)}
+            onChange={setInstruction}
+            onSubmit={value => (value.trim() ? onTell(value.trim()) : setTelling(false))}
+            value={instruction}
+          />
+        </Box>
+      ) : null}
+
+      {writing ? null : <Text color={t.color.muted}>{hint}</Text>}
     </Box>
   )
 }
@@ -447,7 +748,11 @@ export function ConfirmPrompt({ onCancel, onConfirm, req, t }: ConfirmPromptProp
 
 interface ApprovalPromptProps {
   cols?: number
-  onChoice: (s: string) => void
+  /** `include`: the kept jobs (1-based) when a batched schedule card is allowed. */
+  onChoice: (s: string, include?: number[]) => void
+  onTell: (instruction: string) => void
+  /** Text typed over a job suggestion, for the composer. */
+  onType?: (text: string) => void
   req: ApprovalReq
   t: Theme
 }

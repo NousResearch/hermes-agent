@@ -3,17 +3,17 @@
  *
  * The root ``package.json`` is installed by ``hermes update`` on every user,
  * including users who never opted into a given browser backend. Anything
- * listed in ``dependencies`` therefore runs its npm postinstall script for
- * everyone, and — per #43564 — is also part of the npm workspace install
+ * listed in ``dependencies`` therefore runs its postinstall script for
+ * everyone, and — per #43564 — was also part of the npm workspace install
  * graph, where a workspace-scoped ``npm ci`` (``--workspace ui-tui
- * --workspace web``) can silently prune it right back out on the next
+ * --workspace web``) could silently prune it right back out on the next
  * ``hermes update``.
  *
  * The contract:
  *
  * - ``@streamdown/math`` is NOT a root dependency. It's imported only
  *   by desktop's own TS code (``apps/desktop/src/...``), so it belongs in
- *   ``apps/desktop/package.json`` (alongside its sibling ``@streamdown/code``)
+ *   ``apps/desktop/package.json``
  *   — not root, where it was subject to the exact same pruning risk.
  *
  * - ``@askjo/camofox-browser`` is NOT eager. Camofox is an opt-in browser

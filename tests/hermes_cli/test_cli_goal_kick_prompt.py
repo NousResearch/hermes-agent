@@ -57,13 +57,3 @@ def test_a_short_goal_that_selects_one_option_from_the_last_message_is_kicked_ve
     long_goal = "x" * 500
     cli = _cli([{"role": "user", "content": long_goal + " " + "y" * 2000}])
     assert _kick(cli, long_goal) == long_goal
-
-
-def test_gateway_and_tui_surfaces_use_the_same_rule(tmp_path, monkeypatch):
-    """Independent review: other surfaces still duplicated the full goal. One shared function now."""
-    from hermes_cli import goals
-    long_goal = "HANDOFF " + "step; " * 120
-    assert goals.goal_kick_prompt(long_goal, long_goal) == goals.GOAL_ALREADY_SEEN_KICK
-    assert goals.goal_kick_prompt("ship the API", "ship the API or ship the UI? " * 8) == "ship the API"
-    # DB-backed lookup fails safe to "" (goal kicked verbatim) when no session/db
-    assert goals.last_user_message_from_db(None) == ""

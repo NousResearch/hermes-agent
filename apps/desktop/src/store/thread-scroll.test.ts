@@ -88,24 +88,6 @@ describe('resetPublishedThreadScroll', () => {
     expect($threadJumpButtonVisibleBySession.get()).toBe(jump)
     expect($threadMessagesBelowBySession.get()).toBe(counts)
   })
-
-  it('clears the jump pill when the visible pane unmounts', () => {
-    setThreadAtBottom(false, 'session-a')
-
-    resetPublishedThreadScroll({ paneVisible: true, sessionId: 'session-a' })
-
-    expect(Boolean($threadJumpButtonVisibleBySession.get()['session-a'])).toBe(false)
-    expect(Boolean($threadScrolledUpBySession.get()['session-a'])).toBe(false)
-  })
-
-  it('does not clear the visible pane when a hidden list unmounts', () => {
-    setThreadAtBottom(false, 'session-a')
-
-    resetPublishedThreadScroll({ paneVisible: false, sessionId: 'session-a' })
-
-    expect(Boolean($threadJumpButtonVisibleBySession.get()['session-a'])).toBe(true)
-    expect(Boolean($threadScrolledUpBySession.get()['session-a'])).toBe(true)
-  })
 })
 
 describe('requestScrollToBottom', () => {

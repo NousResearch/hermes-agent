@@ -112,7 +112,7 @@ def test_local_session_settings_run_the_messaging_handlers_and_read_back_through
         _exec('voice on', 'voice on'), _exec('voice status', 'voice status'), _exec('voice off', 'voice off'),
         _exec('approvals smart', 'approvals smart'), _get('get approvals', 'approvals.mode'),
         _exec('personality', 'personality'), _exec('personality concise', 'personality concise'),
-        _exec('codex-runtime', 'codex-runtime'), _exec('fast', 'fast'),
+        _exec('codex-runtime', 'model --runtime'), _exec('fast', 'fast'),
     ]
     out, home, config = _run(tmp_path, steps)
     saved = _yaml(home)

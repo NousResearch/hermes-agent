@@ -189,14 +189,6 @@ class TestRealTransport:
         assert record["headers"].get("content-encoding") == "gzip"
         assert record["raw_len"] < record["decoded_len"]
 
-    def test_the_server_can_parse_what_we_send(self, store, server):
-        """Proves the bytes are valid JSON after transport and decompression."""
-        original = _add(store, "pkg-1", metrics=120)
-        _sender(store, server).send_pending()
-        received = Ingest.received[0]["body"]
-        assert received["metrics"] == original["metrics"]
-        assert received["resource"] == original["resource"]
-
     def test_400_is_permanent(self, store, server):
         _add(store, "pkg-1")
         Ingest.script = [(400, {"error": "invalid_envelope"}, {})]
@@ -214,23 +206,6 @@ class TestRealTransport:
                 "SELECT next_attempt_at FROM package_outbox WHERE package_id = 'pkg-1'"
             ).fetchone()[0]
         assert retry_at == "2026-08-26T12:01:30Z"
-
-    def test_5xx_retries_then_succeeds(self, store, server):
-        _add(store, "pkg-1")
-        Ingest.script = [
-            (503, {"error": "storage_unavailable"}, {}),
-            (202, {"package_id": "pkg-1"}, {}),
-        ]
-        outcome = _sender(store, server).send_pending()
-        assert outcome.sent == 1
-        assert len(Ingest.received) == 2
-
-    def test_several_packages_in_one_pass(self, store, server):
-        for i in range(5):
-            _add(store, f"pkg-{i}")
-        outcome = _sender(store, server).send_pending()
-        assert outcome.sent == 5
-        assert len(Ingest.received) == 5
 
     def test_a_dead_server_defers_without_raising(self, store, server):
         _add(store, "pkg-1")

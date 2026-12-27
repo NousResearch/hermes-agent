@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Optional
 from agent.monitoring import emitter
 from agent.monitoring.events import GatewayDiagnosticEvent, GatewayHealthEvent
 from agent.monitoring.redaction import redact_bounded
+from hermes_logging import canonical_logger_name
 
 logger = logging.getLogger(__name__)
 
@@ -294,8 +295,12 @@ def emit_runtime_status_transition(previous: Optional[dict[str, Any]], current: 
     """Emit immediate content-free gateway events for runtime status changes.  Called by
     gateway.status.write_runtime_status after persisting; fully fail-open."""
     try:
-        ctx = dict(profile=_safe_profile(), version=_safe_version())
-        for ev in _lifecycle_events(previous, current, **ctx) + _platform_events(previous, current, **ctx):
+        def events(profile: str, version: str) -> list[GatewayHealthEvent | GatewayDiagnosticEvent]:
+            return [*_lifecycle_events(previous, current, profile=profile, version=version),
+                    *_platform_events(previous, current, profile=profile, version=version)]
+        if not events("", ""):
+            return  # every turn's count update: no transition, so no profile lookup (it resolves paths)
+        for ev in events(_safe_profile(), _safe_version()):
             emitter.emit(ev)
     except Exception:
         logger.debug("gateway runtime status transition emit failed", exc_info=True)
@@ -311,13 +316,14 @@ class GatewayDiagnosticLogHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            if record.levelno < logging.WARNING or not (record.name == "gateway" or record.name.startswith("gateway.")):
+            name = canonical_logger_name(record.name)
+            if record.levelno < logging.WARNING or not (name == "gateway" or name.startswith("gateway.")):
                 return
-            subsystem = subsystem_for_logger(record.name)
+            subsystem = subsystem_for_logger(name)
             error_class = classify_gateway_error(record.getMessage())
             emitter.get_emitter().emit(GatewayDiagnosticEvent(
                 name=f"gateway.log.{record.levelname.lower()}", subsystem=subsystem,
-                source_logger=source_logger_for_export(record.name), platform=platform_for_subsystem(subsystem),
+                source_logger=source_logger_for_export(name), platform=platform_for_subsystem(subsystem),
                 error_class=error_class, error_code=error_class, profile=self.profile, version=self.version,
                 severity=record.levelname.lower(),
             ))

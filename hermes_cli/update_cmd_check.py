@@ -72,16 +72,24 @@ def _refuses(git_cmd: list[str], root: Path, target: str, repository: str) -> bo
     from hermes_cli.source_check import _github_predates_runtime
     from hermes_constants import get_hermes_home
 
-    def git(*args: str) -> int:
+    def run(args: list[str]) -> subprocess.CompletedProcess[str] | None:
         try:
-            return _git(git_cmd, root, list(args), env={**noninteractive_git_env(), **NO_LAZY_FETCH_ENV},
-                        timeout=20).returncode
+            return _git(git_cmd, root, args, env={**noninteractive_git_env(), **NO_LAZY_FETCH_ENV}, timeout=20)
         except (OSError, subprocess.SubprocessError):
-            return -1
+            return None
+
+    def git(*args: str) -> int:
+        result = run(list(args))
+        return -1 if result is None else result.returncode
+
+    def read(args: list[str]) -> str | None:
+        result = run(args)
+        return result.stdout if result is not None and result.returncode == 0 else None
 
     def remote(sha: str):
         return _github_predates_runtime(repository, sha, get_hermes_home() / "source-checks" / "release-runtime.json")
-    return would_refuse(root, target, git=git, remote=remote)
+    # read: what is local is asked without the promisor walk a missing-object lookup costs (#148759).
+    return would_refuse(root, target, git=git, remote=remote, read=read)
 
 
 def channel_compare_branch(selected_channel: str, git_cmd: list[str], root: Path) -> str | None:
@@ -90,12 +98,11 @@ def channel_compare_branch(selected_channel: str, git_cmd: list[str], root: Path
     ``None`` means the verdict is printed (the channel pins a commit); exits 1 when the channel
     cannot be resolved. An install riding its default channel only ever moves forward.
     """
-    from hermes_cli.config import get_config_path, require_readable_config_before_write
-    from hermes_cli.source_releases import resolve_source_target
-    from hermes_cli.update_channel import channel_record, rides_default_channel
+    from hermes_cli.source_releases import _commit_is_local, resolve_source_target
+    from hermes_cli.update_channel import channel_record, read_channel_config, rides_default_channel
 
     print(f"→ Update channel: {selected_channel}")
-    record = channel_record(require_readable_config_before_write(get_config_path()), root)
+    record = channel_record(read_channel_config(), root)
     forward_only = rides_default_channel(record, selected_channel, root)
     try:
         target = resolve_source_target(selected_channel, git_cmd, root, forward_only=forward_only)
@@ -115,7 +122,8 @@ def channel_compare_branch(selected_channel: str, git_cmd: list[str], root: Path
         print(f"→ Holding at this build: {target.label} predates the gateway runtime your sessions use.")
         print("  `hermes update` stays on this build; the next release that includes the runtime"
               " installs normally (`hermes update --set-channel main` follows every commit).")
-    elif _git(git_cmd, root, ["merge-base", "--is-ancestor", target.commit, "HEAD"]).returncode == 0:
+    elif _commit_is_local(git_cmd, root, target.commit) and _git(
+            git_cmd, root, ["merge-base", "--is-ancestor", target.commit, "HEAD"]).returncode == 0:
         print(f"→ This checkout is newer than the selected release: {target.label}.")
         print("  `hermes update` moves it back to that release"
               " (`hermes update --set-channel main` follows every commit).")
@@ -237,18 +245,16 @@ def select_apply_target(args, branch: str, request: dict, *, git_cmd, stop) -> t
     """
     from copy import deepcopy
 
-    from hermes_cli.config import require_readable_config_before_write
     from hermes_cli.release_channels import retrying_reads
     from hermes_cli.source_releases import resolve_source_target
-    from hermes_cli.update_channel import channel_record, rides_default_channel
+    from hermes_cli.update_channel import channel_record, read_channel_config, rides_default_channel
     from hermes_cli.update_cmd_common import _record_stop
 
     if getattr(args, "branch", None):
         return f"origin/{branch}", None, False, None
     root = _uc()._m().PROJECT_ROOT
     selected = _uc()._update_run_channel(args)
-    original = deepcopy(channel_record(require_readable_config_before_write(
-        Path(request["home"]) / "config.yaml"), root))
+    original = deepcopy(channel_record(read_channel_config(Path(request["home"])), root))
     print(f"→ Update channel: {selected}")
     try:
         with retrying_reads():
@@ -256,8 +262,8 @@ def select_apply_target(args, branch: str, request: dict, *, git_cmd, stop) -> t
                                            forward_only=rides_default_channel(original, selected, root))
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"✗ Could not resolve the {selected} source channel: {exc}. No update was applied.")
-        stop()
         _record_stop("channel_unresolved")
+        stop()
         sys.exit(1)
     if target.retired:
         print(f"→ {selected} retired; source destination: {target.channel}")

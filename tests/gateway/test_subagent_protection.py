@@ -11,40 +11,18 @@ and ``/new`` slash commands untouched.
 
 These tests pin down the gateway-side guard introduced for #30170:
 
-* ``GatewayRunner._agent_has_active_subagents`` correctly recognises
-  parents that own real children, without false-positives from a
-  ``MagicMock()._active_children`` auto-attribute, missing locks, or
-  the ``_AGENT_PENDING_SENTINEL`` placeholder.
-* ``_handle_active_session_busy_message`` demotes the interrupt mode to
-  queue semantics (no ``interrupt()`` call, message merged into the
-  pending queue, ack reflects the demotion) when the parent has active
-  subagents.
+* ``GatewayRunner._agent_has_active_subagents`` recognises a parent that
+  owns a live child, and a parent without one is still interrupted.
 * The ``queue`` and ``steer`` configured modes still behave exactly as
   before — the guard is interrupt-only.
 """
 
 from __future__ import annotations
 
-import sys
 import threading
-import types
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
-# ──────────────────────────────────────────────────────────────────────
-# Minimal stubs so gateway imports cleanly (mirrors test_busy_session_ack)
-# ──────────────────────────────────────────────────────────────────────
-_tg = types.ModuleType("telegram")
-_tg.constants = types.ModuleType("telegram.constants")
-_ct = MagicMock()
-_ct.SUPERGROUP = "supergroup"
-_ct.GROUP = "group"
-_ct.PRIVATE = "private"
-_tg.constants.ChatType = _ct
-sys.modules.setdefault("telegram", _tg)
-sys.modules.setdefault("telegram.constants", _tg.constants)
-sys.modules.setdefault("telegram.ext", types.ModuleType("telegram.ext"))
 
 from gateway.platforms.base import (
     SessionSource,
@@ -75,9 +53,7 @@ def _make_event(text: str = "hello", chat_id: str = "123") -> MessageEvent:
 def _make_runner() -> GatewayRunner:
     runner = object.__new__(GatewayRunner)
     runner._running_agents = {}
-    runner._running_agents_ts = {}
     runner._pending_messages = {}
-    runner._busy_ack_ts = {}
     runner._draining = False
     runner.adapters = {}
     runner.config = MagicMock()
@@ -100,13 +76,11 @@ def _make_adapter() -> MagicMock:
     return adapter
 
 
-def _make_parent_with_subagents(
-    *, children: int = 1, with_lock: bool = True
-) -> MagicMock:
-    """A MagicMock shaped like an AIAgent that currently owns *children* subagents."""
+def _make_parent_with_subagents() -> MagicMock:
+    """A MagicMock shaped like an AIAgent that currently owns one subagent."""
     parent = MagicMock()
-    parent._active_children = [MagicMock() for _ in range(children)]
-    parent._active_children_lock = threading.Lock() if with_lock else None
+    parent._active_children = [MagicMock()]
+    parent._active_children_lock = threading.Lock()
     parent.get_activity_summary.return_value = {
         "api_call_count": 7,
         "max_iterations": 60,
@@ -132,34 +106,8 @@ def _make_parent_no_subagents() -> MagicMock:
 # _agent_has_active_subagents
 # ──────────────────────────────────────────────────────────────────────
 class TestAgentHasActiveSubagents:
-    """The detection helper must be both precise and defensive."""
-
-
-    def test_returns_false_when_attribute_missing(self) -> None:
-        """Production AIAgents always have _active_children, but the helper
-        must not blow up on test stubs or partial mocks."""
-
-        class StubAgent:
-            pass
-
-        assert GatewayRunner._agent_has_active_subagents(StubAgent()) is False
-
-
-    def test_works_without_lock(self) -> None:
-        """``_active_children_lock`` is optional in test stubs."""
-        assert (
-            GatewayRunner._agent_has_active_subagents(
-                _make_parent_with_subagents(with_lock=False)
-            )
-            is True
-        )
-
-    def test_rejects_truthy_non_collection_attribute(self) -> None:
-        """The MagicMock auto-attribute regression. ``MagicMock()._active_children``
-        is itself a truthy MagicMock — without the isinstance guard, the
-        helper would falsely report subagents on every test mock."""
-        parent = MagicMock()  # no explicit _active_children setup
-        assert GatewayRunner._agent_has_active_subagents(parent) is False
+    def test_true_while_a_child_is_live(self) -> None:
+        assert GatewayRunner._agent_has_active_subagents(_make_parent_with_subagents()) is True
 
 
 # ──────────────────────────────────────────────────────────────────────

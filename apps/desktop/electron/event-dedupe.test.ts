@@ -27,6 +27,16 @@ test('re-fires once the window elapses', () => {
   assert.equal(isDup('turnDone:s1', 1000), false, 'window elapsed → fires again')
 })
 
+test('a coalesce key holds for its own longer TTL, independently of other keys', () => {
+  const isDup = createEventDeduper(1000)
+
+  assert.equal(isDup('disk-full:local:default', 0, 30_000), false, 'first failing chat speaks')
+  assert.equal(isDup('disk-full:local:default', 10_000, 30_000), true, 'a later chat shares it')
+  assert.equal(isDup('disk-full:local:default', 29_999, 30_000), true, 'still inside the long window')
+  assert.equal(isDup('turnDone:s1', 5_000), false, 'a tick-window key is unaffected')
+  assert.equal(isDup('disk-full:local:default', 30_000, 30_000), false, 'long window elapsed → fires again')
+})
+
 // #99717: the hidden app window under an open HUD claims the same reply late.
 test('a spoken reply stays claimed long after the tick window, a beep does not', () => {
   const owns = createAmbientClaimArbiter(1000)

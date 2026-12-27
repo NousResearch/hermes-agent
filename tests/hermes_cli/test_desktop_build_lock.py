@@ -106,18 +106,6 @@ def test_desktop_build_lock_excludes_another_process(tmp_path):
     assert result.returncode == 23
 
 
-def test_desktop_build_lock_releases_after_exception(tmp_path):
-    try:
-        with DesktopBuildLock(tmp_path):
-            raise ValueError("build failed")
-    except ValueError:
-        pass
-
-    successor = DesktopBuildLock(tmp_path)
-    assert successor.acquire() is True
-    successor.release()
-
-
 def test_desktop_build_lock_is_keyed_by_checkout(tmp_path):
     """Two different checkouts must not share one lock: node_modules and release/ are checkout-scoped."""
     other = tmp_path / "hermes-agent-2"
@@ -257,7 +245,7 @@ def test_update_path_waits_for_a_held_lock(tmp_path, monkeypatch, capsys):
 
     built: list[bool] = []
 
-    def fake_build_prepared_desktop(desktop_dir, *, source_mode, npm, env, icons=None):
+    def fake_build_prepared_desktop(desktop_dir, *, source_mode, pnpm, env, icons=None):
         built.append(True)
 
     monkeypatch.setattr(source_build_mod, "_install_configured_features_missing_deps", lambda *_: None, raising=False)

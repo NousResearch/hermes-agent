@@ -1,5 +1,11 @@
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
-import { assistantTextPart, type ChatMessage, chatMessageText, textPart } from '@/lib/chat-messages'
+import {
+  assistantTextPart,
+  type ChatMessage,
+  chatMessageText,
+  keepWaitingToolCallsRunning,
+  textPart
+} from '@/lib/chat-messages'
 import { withoutCoveredAssistantPrefix } from '@/lib/chat-messages/coverage'
 import { parseErrorSurface } from '@/lib/error-surface'
 import type { SessionMessage, SessionResumeResult } from '@/types/hermes'
@@ -43,13 +49,13 @@ function candidateTurn(
 
   for (const row of rows.slice(start + 1)) {
     if (row.role === 'user') {
-      if (userText(String(row.content ?? '')) !== userText(corrections[intervals.length - 1] ?? '')) {
-        return null
-      }
-
       const id = rowId(row)
-
-      if (id === undefined || !turnMessages.some(message => message.role === 'user' && message.rowId === id)) {
+      // REST keeps the provider envelope in content. Compare the actual
+      // displayed occurrence, just as we do for the cached correction below.
+      const steer = id === undefined
+        ? undefined
+        : turnMessages.find(message => message.role === 'user' && message.rowId === id)
+      if (!steer || userText(chatMessageText(steer)) !== userText(corrections[intervals.length - 1] ?? '')) {
         return null
       }
 
@@ -206,7 +212,22 @@ export function reconcilePersistedLiveTurn(
     return null
   }
 
-  const turn = locateTurn(rows, messages, inflight)
+  // A redirect with no visible output inserts a hidden assistant checkpoint
+  // before the correction for model alternation. It is neither a final reply
+  // nor a tool round. Both the backward scan and candidate validation must
+  // see the same boundaries; the user row still needs an exact match.
+  const source = rows.filter((row, index) => {
+    const next = rows[index + 1]
+    if (row.role !== 'assistant' || row.display_kind !== 'hidden' || hasTools(row) || next?.role !== 'user') {
+      return true
+    }
+    // _apply_active_turn_redirect writes an empty checkpoint and an untagged
+    // correction. Never cross a possible new opening prompt on that evidence.
+    const plainRedirect = row.content === '' && next.display_kind == null &&
+      userText(String(next.content ?? '')) !== userText(inflight.user ?? '')
+    return next.display_kind !== 'steer' && !plainRedirect
+  })
+  const turn = locateTurn(source, messages, inflight)
 
   if (!turn) {
     return null
@@ -326,5 +347,5 @@ export function reconcilePersistedLiveTurn(
     }
   }
 
-  return result
+  return keepWaitingToolCallsRunning(result, previous)
 }

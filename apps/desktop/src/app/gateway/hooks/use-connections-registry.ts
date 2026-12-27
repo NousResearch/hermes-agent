@@ -3,7 +3,10 @@ import { useEffect } from 'react'
 
 import { $desktopBoot } from '@/store/boot'
 import { initializeConnectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
+import { keepGatewaysConnected } from '@/store/gateway-persistence'
 import { isAuxiliaryWindow, isPeerInstanceWindow } from '@/store/windows'
+
+import { followSavedGateways } from './follow-saved-gateways'
 
 const RETRY_DELAYS_MS = [1_000, 2_000]
 
@@ -62,6 +65,7 @@ export function useConnectionsRegistry(): void {
     }
 
     const off = window.hermesDesktop?.connections?.onChanged?.(() => void refresh())
+    const unfollow = followSavedGateways()
     window.addEventListener('focus', onFocus)
     void refresh()
 
@@ -70,6 +74,7 @@ export function useConnectionsRegistry(): void {
       clearTimeout(timer)
       window.removeEventListener('focus', onFocus)
       off?.()
+      unfollow()
     }
   }, [])
 
@@ -79,6 +84,9 @@ export function useConnectionsRegistry(): void {
     // auxiliary windows already have an explicit destination of their own.
     if (!boot.running && !isAuxiliaryWindow() && !isPeerInstanceWindow()) {
       void initializeConnectionsRegistry().catch(() => undefined)
+      // Idempotent: a later re-boot (a connection-mode apply) keeps the other
+      // gateways' sockets instead of dropping and redialing them.
+      keepGatewaysConnected()
     }
   }, [boot.running])
 }

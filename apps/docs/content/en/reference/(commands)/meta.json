@@ -1,0 +1,9 @@
+{
+  "title": "Command Reference",
+  "pages": [
+    "../cli-commands",
+    "../package-management",
+    "../slash-commands",
+    "../profile-commands"
+  ]
+}

@@ -132,6 +132,42 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
     expect(previousAppImage()).toBe(at('H-0.25.0-previous.AppImage'))
   })
 
+  it('is also a version from before the record, which leaves no trace of having worked', () => {
+    const old = put('Hermes.AppImage', 'old')
+    connects(path.basename(put('H-0.25.0.AppImage', 'ran beside it')))
+    updateInApp('new', old)
+
+    expect(images()).toMatchObject({ 'Hermes-previous.AppImage': 'old', 'Hermes.AppImage': 'new' })
+  })
+
+  it('is the installed one when a copy beside it never connected and updates itself', () => {
+    connects(path.basename(put('Hermes.AppImage', 'works')))
+    starts(path.basename(put('H-0.25.0.AppImage', 'never connected')))
+    updateInApp('new', at('H-0.25.0.AppImage'), at('H-0.26.0.AppImage'))
+    upgradeFromDownload('new', at('H-0.26.0.AppImage'), at('Hermes.AppImage'))
+
+    expect(images()).toEqual({ 'Hermes-previous.AppImage': 'works', 'Hermes.AppImage': 'new' })
+  })
+
+  it('is not a copy that never connected, even when nothing else was known to work', () => {
+    put('Hermes.AppImage', 'from before the record')
+    starts(path.basename(put('H-0.25.0.AppImage', 'never connected')))
+    updateInApp('new', at('H-0.25.0.AppImage'), at('H-0.26.0.AppImage'))
+    upgradeFromDownload('new', at('H-0.26.0.AppImage'), at('Hermes.AppImage'))
+
+    starts('Hermes.AppImage')
+    expect(read(previousAppImage()!)).toBe('from before the record')
+  })
+
+  it('still counts as having connected after it was opened again', () => {
+    connects(path.basename(put('Hermes.AppImage', 'works')))
+    connects(path.basename(put('H-0.25.0.AppImage', 'works too')))
+    starts('Hermes.AppImage')
+    updateInApp('new', at('Hermes.AppImage'))
+
+    expect(images()).toMatchObject({ 'Hermes-previous.AppImage': 'works', 'Hermes.AppImage': 'new' })
+  })
+
   it('is followed to where it is installed again', () => {
     const older = put('Hermes.AppImage', 'older')
     connects(path.basename(put('H-0.25.0.AppImage', 'works')))

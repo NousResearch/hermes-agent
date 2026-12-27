@@ -108,7 +108,7 @@ function missingAssetsList(missingAssets?: string[]): string {
 
 function previousAppImageHelp(file?: string | null): string {
   return file
-    ? `<p>The last version that worked is still at <code>${escapeHtml(file)}</code>. To go back, quit Hermes and ` +
+    ? `<p>The version you had is still at <code>${escapeHtml(file)}</code>. To go back, quit Hermes and ` +
         'open that file. To quit, choose <b>Quit Hermes</b> in its tray menu, or press Alt+F4 if it has no tray ' +
         'icon. If it says a newer version is already installed, choose <b>Continue without changing links</b>.</p>'
     : ''

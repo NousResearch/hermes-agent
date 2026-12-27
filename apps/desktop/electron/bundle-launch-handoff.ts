@@ -1006,6 +1006,22 @@ export function adoptUpdaterBackup(
   )
 }
 
+/** The guards let this AppImage start: keep the version it replaced until a window of this one connects. */
+function followAppImageStart(
+  deps: BundleLaunchGuardsDeps,
+  userDataDir: string,
+  guard: LinuxAppImageGuardResult | null
+): void {
+  const build = payloadCopyKey(deps.installStamp)
+  const moved = guard?.action === 'continue' ? guard.activeAppImage : undefined
+  const running = moved ?? ownAppImage(process.execPath, process.env)
+  adoptUpdaterBackup(userDataDir, build)
+
+  if (running) {
+    ipcMain.once('hermes:gateway:connected', startAppImage({ userDataDir, build, running }, deps.log))
+  }
+}
+
 /**
  * Full primary-instance startup guard sequence (ordered strictly AFTER macOS relocation
  * and BEFORE ensureLocalGateway / window creation):
@@ -1224,14 +1240,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
       }
     }
 
-    const build = payloadCopyKey(deps.installStamp)
-    const running = ownAppImage(process.execPath, process.env)
-    adoptUpdaterBackup(userDataDir, build)
-
-    if (running) {
-      ipcMain.once('hermes:gateway:connected', startAppImage({ userDataDir, build, running }, deps.log))
-    }
-
+    followAppImageStart(deps, userDataDir, linuxGuardResult)
     delete process.env[APPIMAGE_IN_APP_UPDATE_ENV]
   }
 

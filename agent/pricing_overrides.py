@@ -45,23 +45,27 @@ def _model_matches(declared: str, model: str) -> bool:
 
 
 def _provider_matches(declared: str, route: BillingRoute) -> bool:
-    """*declared* names the billed provider (any alias), or the configured endpoint the call went to: a named
-    custom provider is billed as plain ``custom``, so its name is recovered from the endpoint URL."""
-    from hermes_cli.route_identity import normalize_route_base_url
-    from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+    """*declared* names the billed provider (any alias), or the endpoint the call went to. Every custom endpoint
+    is billed as plain ``custom``: that word covers them all, any other name only the URL configured for it."""
+    from hermes_cli import runtime_provider_custom as custom
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.runtime_provider import _config_base_url_for_provider
     from providers import get_provider_profile
 
     def canonical(name: str) -> str:
         profile = get_provider_profile(name)
         return profile.name if profile else name
 
-    if declared == route.provider:
+    billed = canonical(route.provider)
+    if declared in {route.provider, billed} or (
+            billed != "custom" and canonical(resolve_billing_route(route.model, provider=declared).provider) == billed):
         return True
-    if not declared.startswith("custom:") and (
-            canonical(resolve_billing_route(route.model, provider=declared).provider) == canonical(route.provider)):
-        return True
-    named = _get_named_custom_provider(declared, resolve_credentials=False) if declared and route.base_url else None
-    return bool(named) and normalize_route_base_url(named["base_url"]) == normalize_route_base_url(route.base_url)
+    if not declared or not route.base_url:
+        return False
+    named, model = custom._get_named_custom_provider(declared, resolve_credentials=False), load_config_readonly().get("model")
+    urls = (named and named["base_url"], isinstance(model, dict) and _config_base_url_for_provider(model, declared))
+    return custom._route_key(route.base_url) in {custom._route_key(url) for url in urls if url} or (
+        declared in custom._LLAMACPP_ALIASES and custom._endpoint_identity(route.base_url) == "llamacpp")  # managed server
 
 
 def declared_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:

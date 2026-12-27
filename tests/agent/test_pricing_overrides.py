@@ -45,6 +45,33 @@ def test_declared_rate_prices_the_route_it_names(provider, base_url, model, expe
     assert (cost.source == "user_override") is (expected is not None)
 
 
+@pytest.mark.parametrize(("declared", "model_block", "own_url"), [
+    ("corp", "{}", "https://relay.example/v1"),
+    ("local", "{}", "http://local.lan:1234/v1"),
+    # The endpoint of a local alias may be written only under ``model:``.
+    ("ollama", "{provider: ollama, default: m1, base_url: 'http://ollama.lan:11434/v1'}", "http://ollama.lan:11434/v1"),
+    ("vllm", "{provider: vllm, default: m1, base_url: 'http://gpu.lan:8000/v1/'}", "http://gpu.lan:8000/v1"),
+    ("llamacpp", "{provider: llamacpp, default: m1, base_url: 'http://gpu.lan:8080/v1'}", "http://gpu.lan:8080/v1"),
+    ("custom", "{}", None),
+])
+def test_only_the_word_custom_prices_every_custom_endpoint(declared, model_block, own_url):
+    (get_hermes_home() / "config.yaml").write_text(f"""
+model: {model_block}
+providers:
+  corp: {{base_url: https://relay.example/v1, api_key: x}}
+  local: {{base_url: http://local.lan:1234/v1, api_key: x}}
+  other: {{base_url: https://other.example/v1, api_key: x}}
+pricing_overrides:
+  - {{provider: {declared}, model: m1, input_per_million: 2, output_per_million: 8}}
+""", encoding="utf-8")
+
+    def cost(url):
+        return estimate_usage_cost("m1", _USAGE, provider="custom", base_url=url).amount_usd
+
+    assert cost(own_url or "https://relay.example/v1") == 12
+    assert cost("https://other.example/v1") == (None if own_url else 12)
+
+
 def _decisions(monkeypatch):
     """What the retry guard and one real keep-alive decide, and the dollars the session reports for it."""
     empty = SimpleNamespace(usage={"input_tokens": 1_000_000, "output_tokens": 0})

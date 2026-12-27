@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, NamedTuple
 if TYPE_CHECKING:  # annotations only; the real import is per-call in apply_v4a_operations
     from tools.builtin.files.models import PatchResult
 
+from tools.builtin.files.fuzzy import LANDED_ERROR, boundary_note, fuzzy_find_and_replace, is_already_applied
 from tools.builtin.files.models import PatchResult, _ending_of_line_at
 
 
@@ -245,7 +246,6 @@ def _entry_refusal(op: PatchOperation, file_ops: Any) -> Optional[str]:
 def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> list[str]:
     """Dry-run every operation -> error strings (empty = safe). UPDATE hunks are simulated in
     order so later hunks see post-earlier-hunk content, exactly as apply will."""
-    from tools.builtin.files.fuzzy import fuzzy_find_and_replace, is_already_applied
     errors: list[str] = []
     real_change_count = 0
     # Overlay so inter-op state validates (a MOVE creating the path a later UPDATE targets),
@@ -539,7 +539,6 @@ def _insert_addition_only(new_content: str, hunk: Hunk, lines: list[str]) -> tup
 
 def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
     """Apply each hunk via fuzzy replace, then write once."""
-    from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace, is_already_applied
     read_result = file_ops.read_file_raw(op.file_path)  # raw: no line numbers / truncation
     if read_result.error or read_result.content is None:
         return _fail(f"Cannot read file: {read_result.error or 'file content unavailable'}")
@@ -565,8 +564,8 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             if count > 0 and strategy is not None:
                 strategies.append(strategy)
             continue
-        # Retry inside a window around the context hint, if any.
-        hint_pos = new_content.find(hunk.context_hint) if hunk.context_hint else -1
+        # Retry inside a window around the context hint, if any. A landed edit must not move to another block there.
+        hint_pos = new_content.find(hunk.context_hint) if hunk.context_hint and error != LANDED_ERROR else -1
         if hint_pos != -1:
             window_start = max(0, hint_pos - 500)
             window_end = min(len(new_content), hint_pos + 2000)

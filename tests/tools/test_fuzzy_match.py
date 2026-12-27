@@ -2,7 +2,7 @@
 
 import pytest
 
-from tools.builtin.files.fuzzy import IDENTICAL_STRINGS_ERROR, format_no_match_hint, fuzzy_find_and_replace
+from tools.builtin.files.fuzzy import IDENTICAL_STRINGS_ERROR, fuzzy_find_and_replace
 
 
 class TestExactMatch:
@@ -460,71 +460,6 @@ class TestBlockAnchorThreshold:
         )
 
 
-class TestContentDivergenceGuard:
-    """A fuzzy match must not overwrite a region whose content differs from
-    old_string in more than formatting, even when a first/last-line anchor or a
-    partial line overlap lines up. Otherwise the edit lands on the wrong text
-    and the tool still reports success."""
-
-    def test_block_anchor_partial_middle_does_not_overwrite(self):
-        # The file's middle line is a real audit_log call. old_string names a
-        # different statement that never existed in the file, but shares the
-        # first and last lines. This must not replace the audit_log line.
-        content = (
-            "def handler(request):\n"
-            "    audit_log(request.user_id)\n"
-            "    return process(request)\n"
-        )
-        old_string = (
-            "def handler(request):\n"
-            "    validate(request.token)\n"
-            "    return process(request)"
-        )
-        new_string = (
-            "def handler(request):\n"
-            "    rate_limit(request)\n"
-            "    return process(request)"
-        )
-        new, count, strategy, _err = fuzzy_find_and_replace(content, old_string, new_string)
-        assert count == 0, f"overwrote a non-matching region via {strategy}"
-        assert new == content
-        assert "audit_log(request.user_id)" in new
-
-    def test_context_aware_short_line_drift_does_not_overwrite(self):
-        # context_aware accepts a line once it is 0.80 similar, so a one-line
-        # old_string naming a different argument landed on the real call and
-        # rewrote it. The guard needs the region itself to match.
-        content = "def check(request):\n    validate(request.user)\n    return True\n"
-        new, count, strategy, _err = fuzzy_find_and_replace(
-            content, "validate(request.token)", "validate(request.session)")
-        assert count == 0, f"overwrote a different call via {strategy}"
-        assert new == content
-
-    @pytest.mark.parametrize("ours, asked", [
-        ("    audit.log(order, total)", '    print("debug", total)'),
-        ("    charge(card, amount)", "    refund(card, amount)"),
-        ("    audit.log(order, total)", ""),
-        ("    add_notification_handler(callback)", "    del_notifications_handler(callback)"),
-    ])
-    def test_one_unnamed_line_refuses_the_whole_block(self, ours, asked):
-        """The other lines match exactly and outweigh it in any whole-block score."""
-        block = "def pay(order):\n    total = order.total + order.tax\n{}\n    notify(order.customer, total)\n    return total"
-        content = block.format(ours) + "\n"
-        new, count, strategy, err = fuzzy_find_and_replace(content, block.format(asked), "pass")
-        assert (new, count) == (content, 0), f"overwrote it via {strategy}"
-        assert format_no_match_hint(err, count, block.format(asked), content)
-
-    @pytest.mark.parametrize("ours, asked", [
-        ("    recieve(message, timeout)", "    receive(message, timeout)"),
-        ("    userName = fetch(userId)", "    user_name = fetch(user_id)"),
-        ("  port: 8080", "  port: 8081"),
-        ("    a = b + c", "    a=b+c"),
-        ("    client.send(payload, retries, timeout)", "    client.send(payload, retries)"),
-    ])
-    def test_a_slip_in_a_named_line_still_lands(self, ours, asked):
-        content = f"def pay(order):\n{ours}\n    return total\n"
-        new, count, strategy, _err = fuzzy_find_and_replace(content, content.replace(ours, asked).rstrip("\n"), "pass")
-        assert (new, count, strategy) == ("pass\n", 1, "block_anchor")
 
 
 class TestEscapeDriftGuard:

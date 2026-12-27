@@ -411,6 +411,10 @@ _WHOLE_LINE_STRATEGIES = [entry for entry in STRATEGIES if entry[0] == "line_tri
 _LINE_FLOOR = 0.70
 _WORD_FLOOR = 0.80
 LOOKALIKE_ERROR = "Could not find a match for old_string in the file (the closest block has a different line in it)"
+LANDED_ERROR = "Could not find a match for old_string in the file (new_string is already in its place)"
+# Comparisons, logic, and arithmetic after an operand (so not a list bullet or ``*args``).
+_OPERATOR = re.compile(r"[=!]==?|[<>]=?|&&?|\|\|?|!(?=[\w(!])|(?<=[\w)\]]) *[-+*/%](?!>)")
+_DECISIVE = frozenset({"==", "!=", "<=", ">=", "&&", "||", "!", "not", "and", "or", "no", "never", "return", "raise"})
 
 
 def _alike(a: str, b: str, floor: float) -> bool:
@@ -422,6 +426,14 @@ def _words(line: str) -> list[str]:
     return re.findall(r"[^\W\d_]+", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", line).lower())
 
 
+def _same_logic(ours: str, asked: str) -> bool:
+    """No operator swapped for another, no decisive operator or word added or dropped (a dropped argument is a slip)."""
+    old, new = ([op.strip()[:2] for op in _OPERATOR.findall(line)] for line in (ours, asked))
+    if len(old) == len(new) and old != new:
+        return False
+    return ([t for t in old + _words(ours) if t in _DECISIVE] == [t for t in new + _words(asked) if t in _DECISIVE])
+
+
 def _same_line(ours: str, asked: str) -> bool:
     """Whether ``asked`` is the file line ``ours`` with a slip in it, not a different line.
 
@@ -430,7 +442,7 @@ def _same_line(ours: str, asked: str) -> bool:
     ours, asked = _unicode_normalize(ours).strip(), _unicode_normalize(asked).strip()
     if "".join(ours.split()) == "".join(asked.split()):
         return True  # only the spacing differs
-    if not _alike(ours, asked, _LINE_FLOOR):
+    if not _alike(ours, asked, _LINE_FLOOR) or not _same_logic(ours, asked):
         return False
     old, new = _words(ours), _words(asked)
     for tag, i, j, k, l in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
@@ -469,6 +481,8 @@ def is_already_applied(content: str, old_string: str, new_string: str, error: Op
     Conservative: new_string non-trivial (>= 8 chars) and present EXACTLY; old_string gone.
     ``error``: a match refused over its blank lines, or over a line old_string does not name, was
     found and does not hold new_string, so new_string elsewhere in the file says nothing about it."""
+    if error == LANDED_ERROR:
+        return True
     if error in (OMITTED_BLANK_LINE_ERROR, LOOKALIKE_ERROR):
         return False
     if not new_string or len(new_string.strip()) < 8 or new_string not in content:
@@ -564,7 +578,6 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
                         strategies: list[tuple[str, Callable[[str, str], list[Span]]]],
                         keep_line_endings: KeepEndings = False) -> Optional[tuple]:
     """Apply the first strategy in ``strategies`` that matches; None when none does."""
-    lookalike = False
     for strategy_name, strategy_fn in strategies:
         matches = strategy_fn(content, old_string)
         if not matches:
@@ -608,9 +621,12 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
         if strategy_name in SIMILARITY_STRATEGIES and not all(
                 _same_line(ours, asked) for start, end in matches
                 for ours, asked in zip(content[start:end].split("\n"), old_string.split("\n"))):
-            landed = _strategy_exact(content, new_string) if new_string else []  # a re-sent edit is no lookalike
-            lookalike |= not any(s < end and start < e for start, end in matches for s, e in landed)
-            continue
+            # Stop here: a weaker strategy would move the edit to another block.
+            start, end = matches[0]
+            start, end = start + len(content[start:end]) - len(content[start:end].lstrip()), len(content[:end].rstrip())
+            landed = _strategy_exact(content, new_string) if new_string else []  # a re-sent edit covers the block
+            _note_edit_match(None, "no_match")
+            return content, 0, None, LANDED_ERROR if any(s <= start and end <= e for s, e in landed) else LOOKALIKE_ERROR
 
         effective_new = _maybe_unescape_new_string(new_string, content, matches, old_string)
         new_content = _apply_replacements(
@@ -621,9 +637,6 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
             keep_line_endings=keep_line_endings)
         _note_edit_match(strategy_name)
         return new_content, len(matches), strategy_name, None
-    if lookalike:
-        _note_edit_match(None, "no_match")
-        return content, 0, None, LOOKALIKE_ERROR
     return None
 
 

@@ -1352,9 +1352,12 @@ class _CodexResponseAssembler:
             first_call = next((i for i, item in enumerate(output)
                                if "function_call" in str(_event_field(item, "type", ""))), len(output))
             output.insert(first_call, message)
-        # No terminal frame AND no usable content = truncated / rejected stream.
-        if not self.saw_terminal and not output:
-            raise RuntimeError("Codex Responses stream did not emit a terminal response")
+        if not self.saw_terminal:
+            # A reasoning item can finish before the answer starts. Without an answer
+            # item, the normalizer would use the partial output_text as the final reply.
+            reasoning_only = all(_event_field(item, "type", "") == "reasoning" for item in output)
+            if not output or (self.saw_answer_item_added and reasoning_only):
+                raise RuntimeError("Codex Responses stream did not emit a terminal response")
         return SimpleNamespace(
             output=output, output_text="".join(self.text_deltas), usage=self.terminal_usage, status=self.terminal_status,
             id=self.terminal_response_id, model=self.model, incomplete_details=self.terminal_incomplete_details,

@@ -22,7 +22,9 @@ const CHOICES = [{ agent: { displayName: '', name: 'work' }, name: 'work' }]
 describe('profile transfer ownership', () => {
   const original = window.hermesDesktop
   const source = { connectionId: 'one', profile: 'work' }
-  const connections = { list: async () => ({ connections: [{ id: 'one', kind: 'remote', url: 'https://source.example' }] }) }
+  const connections = {
+    list: async () => ({ connections: [{ id: 'one', kind: 'remote', url: 'https://source.example' }] })
+  }
   beforeEach(() => {
     window.hermesDesktop = { connections } as unknown as Window['hermesDesktop']
   })
@@ -33,7 +35,14 @@ describe('profile transfer ownership', () => {
     dashboardUrl: 'https://one.example',
     status: 'running'
   }
-  const result = { actionId: '/one.zip', created: ['work'], failed: [], messagingOff: {}, routinesPaused: {}, signIns: {} }
+  const result = {
+    actionId: '/one.zip',
+    created: ['work'],
+    failed: [],
+    messagingOff: {},
+    routinesPaused: {},
+    signIns: {}
+  }
   afterEach(() => {
     window.hermesDesktop = original
     setApiRequestConnection(null)
@@ -42,7 +51,10 @@ describe('profile transfer ownership', () => {
   })
 
   it.each(['rename', 'delete', 'unqualified remote'])('matches explicit local ownership on %s', async action => {
-    window.hermesDesktop = { connections, api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
+    window.hermesDesktop = {
+      connections,
+      api: async () => ({ ok: true, name: 'renamed' })
+    } as unknown as Window['hermesDesktop']
     const local = { connectionId: 'local', profile: 'work' }
     const ambient = { connectionId: null, profile: 'work' }
     setApiRequestLocalMode(action !== 'unqualified remote')
@@ -67,7 +79,10 @@ describe('profile transfer ownership', () => {
   })
 
   it.each(['rename', 'delete'])('keeps the target reserved during Undo across %s', async action => {
-    window.hermesDesktop = { connections, api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
+    window.hermesDesktop = {
+      connections,
+      api: async () => ({ ok: true, name: 'renamed' })
+    } as unknown as Window['hermesDesktop']
     vi.mocked(transferAgent).mockResolvedValueOnce(result)
     startTransfer(source, agent, CHOICES)
     await vi.waitFor(() => expect($agentTransfers.get()[transferKey(source)].status.kind).toBe('done'))
@@ -98,7 +113,10 @@ describe('profile transfer ownership', () => {
         action === 'pending rename' ? 'working' : 'done'
       )
     )
-    window.hermesDesktop = { connections, api: async () => ({ ok: true, name: 'renamed' }) } as unknown as Window['hermesDesktop']
+    window.hermesDesktop = {
+      connections,
+      api: async () => ({ ok: true, name: 'renamed' })
+    } as unknown as Window['hermesDesktop']
     setApiRequestConnection(action === 'other connection' ? 'two' : 'one')
     const change = action === 'delete' ? deleteProfile('work') : renameProfile('work', 'renamed')
     setApiRequestConnection('two')

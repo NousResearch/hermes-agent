@@ -224,18 +224,21 @@ def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
 # the local gateway, and it ensures no other profile's.
 _EXIT_WAIT_SECONDS = 15.0
 _RESTART_TIMEOUT_SECONDS = 30.0
+# A gateway busy with a long turn can answer late. Desktop gives this whole command five seconds.
+_ACTIVE_WORK_TIMEOUT_SECONDS = 3.0
 
 
 def active_work() -> dict:
     """What the gateways ``pause`` would wait for are doing now. Only asks: nothing is paused or started."""
     from hermes_cli.gateway import find_profile_gateway_processes
-    from hermes_cli.web_routers.update_wait import collect_update_active_work
+    from hermes_cli.web_routers.update_wait import collect_gateway_active_work
 
     own_package = package_full_name(sys.executable, os.environ)
     if own_package is None:
         return {"active_work": []}
     gateways = package_gateways(find_profile_gateway_processes(), own_package, _process_exe, os.environ)
-    return {"active_work": collect_update_active_work([gateway.home for gateway in gateways])}
+    return {"active_work": collect_gateway_active_work([gateway.home for gateway in gateways],
+                                                       timeout=_ACTIVE_WORK_TIMEOUT_SECONDS)}
 
 
 def _restart_exited(pid: int, started: float | None, home: Path, *, idle_exit: bool = False,

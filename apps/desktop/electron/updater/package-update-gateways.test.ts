@@ -242,10 +242,10 @@ test('names what the package gateways are doing without pausing or stopping anyt
   })
 
   assert.deepEqual(await activeWork(), [{ kind: 'chat' }])
-  assert.deepEqual(calls, [{ args: ['active-work'], timeoutMs: 10_000, home: 'home' }])
+  assert.deepEqual(calls, [{ args: ['active-work'], timeoutMs: 5_000, home: 'home' }])
 
   // The deadline, a crash and a runtime without the command all answer without a list.
-  for (stdout of [JSON.stringify({ available: null, error: 'checker timed out after 10000ms' }), '', 'null']) {
+  for (stdout of [JSON.stringify({ available: null, error: 'checker timed out after 5000ms' }), '', 'null']) {
     assert.deepEqual(await activeWork(), [])
   }
 })

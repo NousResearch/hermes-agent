@@ -131,6 +131,22 @@ export class ChannelStrategy implements UpdaterStrategy {
     }
   }
 
+  async activeWork(): Promise<readonly unknown[]> {
+    this.enter()
+
+    try {
+      if (!this.selection) {
+        await this.select()
+      }
+
+      const selected = this.selection
+
+      return selected?.kind === 'native' && selected.available ? ((await selected.strategy.activeWork?.()) ?? []) : []
+    } finally {
+      this.busy = false
+    }
+  }
+
   async apply(): Promise<UpdaterApplyResultWire> {
     this.enter()
 

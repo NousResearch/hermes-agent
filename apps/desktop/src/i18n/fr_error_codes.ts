@@ -30,5 +30,9 @@ export const frErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: 'Cette conversation nécessite un modèle qui ne s’entraîne pas sur vos données',
     body: (provider, model) =>
       `Cette conversation contient un résultat provenant d’une application connectée. ${model || 'Ce modèle'} sur ${provider} peut s’entraîner sur vos données, donc Hermes ne l’a pas envoyée. Choisissez un modèle qui ne le fait pas, ou démarrez une nouvelle conversation.`
+  },
+  compression_auth_failure: {
+    title: 'Impossible de compresser cette conversation',
+    body: 'Le modèle de compression a renvoyé une erreur d’identifiants, de quota ou d’accès. Choisissez un autre modèle de compression ou démarrez une nouvelle conversation.'
   }
 }

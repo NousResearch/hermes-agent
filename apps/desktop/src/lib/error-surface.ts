@@ -44,6 +44,7 @@ export const ERROR_CODE_KEYS = [
   'upstream_blocked',
   'context_overflow',
   'payload_too_large',
+  'compression_auth_failure',
   'model_not_found',
   'provider_policy_blocked',
   'data_policy_denied',
@@ -492,6 +493,7 @@ export type ErrorActionId =
   | 'connect_provider'
   | 'switch_provider'
   | 'choose_model'
+  | 'choose_compression_model'
   | 'compress'
   | 'start_new_session'
   | 'edit_message'
@@ -532,6 +534,7 @@ const CODE_ACTIONS: Partial<Record<ErrorCodeKey, ErrorCardActions>> = {
   billing: { primary: 'open_billing', secondary: 'switch_provider' },
   content_policy_blocked: { primary: 'edit_message' },
   context_overflow: { primary: 'compress', secondary: 'start_new_session' },
+  compression_auth_failure: { primary: 'choose_compression_model', secondary: 'start_new_session' },
   data_policy_denied: { primary: 'choose_model', secondary: 'start_new_session' },
   disk_full: { primary: 'open_hermes_folder', secondary: 'retry' },
   free_tier_at_capacity: { primary: 'sign_in_free_tier', secondary: 'retry' },

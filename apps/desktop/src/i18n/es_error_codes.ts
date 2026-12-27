@@ -30,5 +30,9 @@ export const esErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: 'Este chat necesita un modelo que no se entrene con tus datos',
     body: (provider, model) =>
       `Este chat contiene un resultado de una app conectada. ${model || 'Este modelo'} en ${provider} puede entrenarse con tus datos, así que Hermes no lo envió. Elige un modelo que no lo haga o empieza un chat nuevo.`
+  },
+  compression_auth_failure: {
+    title: 'No se pudo comprimir este chat',
+    body: 'El modelo de compresión devolvió un error de credenciales, cuota o acceso. Elige otro modelo de compresión o empieza un chat nuevo.'
   }
 }

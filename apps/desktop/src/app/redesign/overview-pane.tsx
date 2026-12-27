@@ -28,7 +28,7 @@ import { type CronJob, pauseCronJob, resumeCronJob, type SessionInfo } from '@/h
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { Plus } from '@/lib/icons'
-import { localPreviewTarget } from '@/lib/local-preview'
+import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
@@ -487,11 +487,12 @@ function OverviewPaneContent() {
     void navigate(CRON_ROUTE)
   }
 
-  const openItem = (item: { value: string }) => {
-    const target = localPreviewTarget(item.value)
+  const openItem = async (item: { value: string }) => {
+    // A browser-hosted window has no local disk, so remote HTML is read through the gateway first.
+    const target = await normalizeOrLocalPreviewTarget(item.value, undefined, { sessionId: focusedId })
 
     if (target) {
-      openPreview(target)
+      openPreview(target, focusedId)
     }
   }
 
@@ -509,7 +510,7 @@ function OverviewPaneContent() {
       key: `item:${item.id}`,
       kind: 'files' as const,
       meta: itemType(item),
-      onOpen: () => openItem(item),
+      onOpen: () => void openItem(item),
       title: item.label
     })),
     ...items.links.map(item => ({

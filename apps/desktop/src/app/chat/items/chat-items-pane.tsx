@@ -13,7 +13,7 @@ import { PixelIcon } from '@/components/ui/pixel-icon'
 import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ExternalLink, hostPathLabel, urlSlugTitleLabel, useLinkTitle } from '@/lib/external-link'
-import { localPreviewTarget } from '@/lib/local-preview'
+import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
 import { artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 import { closeChatItems } from '@/store/chat-items'
@@ -90,11 +90,12 @@ function ArtifactRow({ artifact, onOpen }: { artifact: ArtifactRecord; onOpen: (
 }
 
 function FileRow({ chat, item }: { chat: IndexedChat | undefined; item: IndexedItem }) {
-  const open = () => {
-    const target = localPreviewTarget(item.value)
+  const open = async () => {
+    const sessionId = $focusedStoredSessionId.get()
+    const target = await normalizeOrLocalPreviewTarget(item.value, undefined, { sessionId })
 
     if (target) {
-      openPreview(target)
+      openPreview(target, sessionId)
     }
   }
 
@@ -108,7 +109,7 @@ function FileRow({ chat, item }: { chat: IndexedChat | undefined; item: IndexedI
         )
       }
       meta={`${itemTypeTag(item).toUpperCase()} · ${formatItemTime(item.timestamp)}`}
-      onOpen={open}
+      onOpen={() => void open()}
       title={item.label}
       trailing={<PixelIcon name="chevron-right" />}
     />

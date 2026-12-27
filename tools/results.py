@@ -35,6 +35,7 @@ import math
 import os
 import re
 import shlex
+import stat
 import tempfile
 import threading
 import time
@@ -324,23 +325,31 @@ _ARCHIVE_MANIFEST_MAX_BYTES = 4 * 1024 * 1024
 _ARCHIVE_MANIFEST_RE = re.compile(r"^cache/pruned/manifest-[0-9a-f]{16}\.txt$")
 
 
-def _expand_archive_manifests(home, refs: set) -> set | None:
+def _expand_archive_manifests(home, refs: set, *, retiring: bool = False) -> set | None:
     """Include every archive named by a referenced compaction manifest, so a capped list still
     keeps its older files alive. Return None rather than sweep with partial references."""
+    # A tool result can itself quote a previous full-index path. Visit each index once.
     expanded = set(refs)
-    for ref in list(refs):
-        if not isinstance(ref, str) or not _ARCHIVE_MANIFEST_RE.match(ref):
-            continue
+    pending = [ref for ref in refs if isinstance(ref, str) and _ARCHIVE_MANIFEST_RE.fullmatch(ref)]
+    while pending:
+        ref = pending.pop()
         try:
             path = Path(home) / ref
-            if not path.is_file() or path.stat().st_size > _ARCHIVE_MANIFEST_MAX_BYTES:
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _ARCHIVE_MANIFEST_MAX_BYTES:
                 return None
             payload = path.read_text(encoding="utf-8-sig")
             # A contended replace can fall back to an in-place write. Never trust a partial index.
             if path.name != _manifest_name(payload.encode("utf-8")):
                 return None
-            for line in payload.splitlines():
-                expanded.update(archive_refs_in_text(line))
+            children = archive_refs_in_text(payload) - expanded
+            pending.extend(child for child in children if _ARCHIVE_MANIFEST_RE.fullmatch(child))
+            expanded.update(children)
+        except FileNotFoundError:
+            # A sibling retirement or earlier unlink attempt may already have removed
+            # this index. A live scan must defer cleanup if any index is missing.
+            if not retiring:
+                return None
         except (OSError, UnicodeDecodeError):
             return None
     return expanded
@@ -353,11 +362,13 @@ def retired_archive_names(archive_dir, name: str, referenced: set[str]) -> list[
     ref = f"cache/{archive_dir.name}/{name}"
     if not _ARCHIVE_MANIFEST_RE.fullmatch(ref):
         return [name]
-    refs = _expand_archive_manifests(archive_dir.parent.parent, {ref})
+    refs = _expand_archive_manifests(archive_dir.parent.parent, {ref}, retiring=True)
     if refs is None:
         return None
     prefix = PRUNED_SUBDIR + "/"
     members = [r[len(prefix):] for r in refs - {ref} if r.startswith(prefix)]
+    # Keep every index until its originals are gone, even if an unlink has to be retried.
+    members.sort(key=lambda member: bool(_ARCHIVE_MANIFEST_RE.fullmatch(prefix + member)))
     return [member for member in members if member not in referenced] + [name]
 
 

@@ -173,3 +173,70 @@ def test_last_manifest_owner_releases_only_unshared_originals(home, retry):
         delete("other")
         assert not (home / shared).exists()
         assert not list(db.admissions.retired_candidates("spillover"))
+
+
+@pytest.mark.parametrize("action", ["sweep", "retire", "incomplete", "missing", "retry", "both"])
+def test_summary_referencing_an_earlier_index_keeps_its_originals(home, action, monkeypatch):
+    """A later tool result can quote a previous summary's full-index path."""
+    import os
+    import time
+
+    from persistence_assembly import open_persistence, profile_scope
+    from session_retention import collect_retired_media
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    from tools.results import cleanup_spillover_cache, pruned_archive_refs
+
+    earlier = _refs(ARCHIVE_LIST_MAX_ENTRIES + 2, "old")
+    later = _refs(ARCHIVE_LIST_MAX_ENTRIES + 2, "new")
+    for ref in earlier | later:
+        path = home / ref
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(ref, encoding="utf-8")
+    first = archive_list_for_summary(earlier, [])
+    index = _MANIFEST_RE.search(first).group(0)
+    rows = [{"role": "tool", "content": f"See {index}"}]
+    second = archive_list_for_summary(later | pruned_archive_refs(rows), [])
+    assert index not in second  # only reachable through the second index
+    orphan = home / "cache/pruned/orphan.txt"
+    orphan.write_text("unused", encoding="utf-8")
+    old = time.time() - 7200
+    for path in orphan.parent.iterdir():
+        os.utime(path, (old, old))
+
+    with open_persistence(profile_scope(home=home), eager=True) as db:
+        seed_session(db, "branch", "cli")
+        if action == "both":
+            # The inner index has its own retirement candidate as well.
+            seed_messages(db, "branch", {"role": "user", "content": first})
+        seed_messages(db, "branch", {"role": "user", "content": second})
+        if action in {"incomplete", "missing"}:
+            inner = home / index
+            data = inner.read_bytes()
+            if action == "missing":
+                inner.unlink()
+            else:
+                inner.write_bytes(data[:-1])
+            assert cleanup_spillover_cache(max_age_hours=1) == 0
+            inner.write_bytes(data)
+        if action != "retire":
+            assert cleanup_spillover_cache(max_age_hours=1) == 1
+            assert not orphan.exists()
+            assert all((home / ref).is_file() for ref in earlier | later)
+        outer = home / _MANIFEST_RE.search(second).group(0)
+        unlink = type(outer).unlink
+
+        def fail_parent(path, *args, **kwargs):
+            if path == outer:
+                raise OSError("busy index")
+            return unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            if action == "retry":
+                mp.setattr(type(outer), "unlink", fail_parent)
+            db.sessions.delete("branch", media_root=str(home / "media"))
+            collect_retired_media(db, home)
+        if action == "retry":
+            assert outer.exists() and not (home / index).exists()
+            collect_retired_media(db, home)
+        assert not [path for path in orphan.parent.iterdir() if path != orphan]
+        assert not list(db.admissions.retired_candidates("spillover"))

@@ -879,15 +879,14 @@ _FENCE_RUN_RE = re.compile(r"`{3,}")
 
 def fence_step(line: str, opener: Optional[str]) -> Optional[str]:
     """Fence state after *line*: the open fence (backtick run + language tag) or None outside one.
-    CommonMark closing rule: only a backtick run at least as long as the opener's, followed by
-    nothing but whitespace, closes it, so a ```bash line inside a ````markdown block is content."""
+    Only a backtick run at least as long as the opener's closes it, so a ```bash line inside a ````markdown block
+    is content. Text after the closing run is allowed (a model's "``` done", our cursor or "(1/2)" marker)."""
     run = _FENCE_RUN_RE.match(line)
     if not run:
         return opener
-    rest = line[run.end():]
     if opener is None:
-        return run.group() + (rest.split() or [""])[0] if is_fence_delimiter(line) else None
-    return None if len(run.group()) >= len(fence_run(opener)) and not rest.strip() else opener
+        return run.group() + (line[run.end():].split() or [""])[0] if is_fence_delimiter(line) else None
+    return None if len(run.group()) >= len(fence_run(opener)) and is_fence_delimiter(line) else opener
 
 
 def fence_run(opener: str) -> str:

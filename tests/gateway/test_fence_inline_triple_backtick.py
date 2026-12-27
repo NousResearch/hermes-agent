@@ -51,3 +51,12 @@ def test_long_fence_chunks_stay_within_the_limit():
                 for chunks in (BasePlatformAdapter.truncate_message(text, 300),
                                split_text_fence_aware(text, 300, prefer_paragraphs=False, balance_fences=True)):
                     assert max(map(len, chunks)) <= 300, (len(run), size, [len(c) for c in chunks])
+
+
+def test_text_after_a_closing_fence_does_not_turn_later_prose_into_code():
+    """Models write "``` done", and the gateway itself appends a cursor or an "(N/M)" marker."""
+    text = "```python\nx = 1\n``` done\n\n" + ("Ordinary words follow the block here. " * 5 + "\n\n") * 8
+    chunks = BasePlatformAdapter.truncate_message(text, 300)
+    assert len(chunks) > 2 and not any(chunk.startswith("```") for chunk in chunks[1:])
+    for closed in ("````md\n```py\nx\n```\n```` \u2589", "```py\nx\n``` (1/2)"):
+        assert ensure_closed_code_fences(closed) == closed

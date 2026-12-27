@@ -93,6 +93,29 @@ async def test_the_gateway_keeps_running_while_a_completion_is_masked(exited):
 
 
 @pytest.mark.asyncio
+async def test_completions_of_one_chat_masked_at_once_are_ready_together():
+    """A short output waits for a long one of its chat, or the agent runs an extra turn; other chats do not wait."""
+    from agent.completion_notices.offload import built_with_siblings
+    from tests.waiting import async_wait_until
+    builds, release, ready = {}, threading.Event(), []
+
+    def build(name):
+        assert name != "long" or release.wait(30)
+        return {"name": name}
+
+    async def masked(name, chat):
+        ready.append((await built_with_siblings(builds, chat, build, name))["name"])
+
+    async with asyncio.TaskGroup() as group:
+        for name, chat in (("long", "c1"), ("short", "c1"), ("other chat", "c2")):
+            group.create_task(masked(name, chat))
+        await async_wait_until(lambda: ready and len(builds) == 1, what="only the long output still being masked")
+        assert ready == ["other chat"]
+        release.set()
+    assert sorted(ready[1:]) == ["long", "short"] and not builds
+
+
+@pytest.mark.asyncio
 async def test_a_result_the_agent_reads_while_it_is_masked_is_not_delivered_again(exited):
     runner = _runner()
 

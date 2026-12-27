@@ -1882,6 +1882,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         if exit != 0) / off."""
         from terminal_backends.process_registry import process_registry
         from agent.completion_notices.rendering import format_process_notification, should_surface_notification
+        from agent.completion_notices.offload import built_with_siblings
         from gateway.session_finite import held_for_finite_turn
         session_id = watcher["session_id"]
         interval = watcher["check_interval"]
@@ -1924,8 +1925,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 # Agent-notify: inject a synthetic message unless the agent already consumed the result via
                 # wait/log (poll() is read-only and deliberately does NOT mark consumed).
                 if agent_notify and not process_registry.is_completion_consumed(session_id):
-                    # On a worker: masking 200,000 characters here stalls every chat. The agent may read them meanwhile.
-                    completion_evt = await asyncio.to_thread(self._build_process_completion_event, watcher, session, session_id)
+                    completion_evt = await built_with_siblings(
+                        self.__dict__.setdefault("_completion_builds", {}), [watcher.get(k) for k in _WATCHER_ROUTE_FIELDS],
+                        self._build_process_completion_event, watcher, session, session_id)
                     synth_text = format_process_notification(completion_evt)
                     if not synth_text or process_registry.is_completion_consumed(session_id):
                         break

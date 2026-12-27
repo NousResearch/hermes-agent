@@ -180,6 +180,34 @@ def test_idle_rooms_take_no_worker_slot_from_a_room_with_a_message(tmp_path, mon
         assert worker_pass() == ["room-1"]
 
 
+@pytest.mark.parametrize("slots", [1, 4])
+def test_turns_that_never_start_hold_up_no_other_room(tmp_path, monkeypatch, slots):
+    """Rooms whose turn keeps retrying an offline gateway stay queued: every other room still gets its visit."""
+    with _store(tmp_path) as store:
+        service = _service(store)
+        members = [{"member_id": "default", "profile": "default", "handle": "hermes"},
+                   {"member_id": "ops", "profile": "ops", "handle": "ops"}]
+        for i in range(5):
+            service.create_room(room_id=f"offline-{i}", name="Offline", members=members)
+            service.send(room_id=f"offline-{i}", event_id="u", payload={"text": "@ops check", "thread_id": "t"})
+        for i in range(3):
+            service.create_room(room_id=f"other-{i}", name="Other", members=members)
+        for binding in service.bindings():
+            if binding.room_id.startswith("offline"):
+                service.prepare_room(binding)
+                assert driver.list_tasks(store, placement="profile", room_id=binding.room_id, status="queued")
+        visited = []
+        monkeypatch.setattr(service.runtime, "_run_room_once", lambda binding: visited.append(binding.room_id))
+        service.runtime.max_concurrent_rooms = slots
+        rooms = {binding.room_id for binding in service.bindings()}
+        for _ in range(2 * len(rooms)):
+            service.runtime._thread = threading.current_thread()
+            service.runtime._run_cycle()
+            for thread in list(service.runtime._room_threads.values()):
+                thread.join()
+        assert set(visited) == rooms
+
+
 @pytest.mark.parametrize("change", ["stop", "members", "message"])
 def test_a_change_makes_an_idle_room_due(tmp_path, change):
     with _store(tmp_path) as store:

@@ -232,12 +232,6 @@ def _published_task_events(tables: HostedTables, *, room_id: str, task_id: str |
     return events
 
 
-def _latest_user_message(tables: HostedTables, room_id: str, thread_id: str) -> Row | None:
-    """The newest ``message.user`` row whose payload ``thread_id`` is ``thread_id``."""
-    rows = [row for row in room_events(tables, room_id) if row["kind"] == "message.user"]
-    return next((row for row in reversed(rows) if (payload := json.loads(row["payload_json"])) and isinstance(payload, dict) and payload.get("thread_id") == thread_id), None)
-
-
 class InMemoryHostedRoomPolicyRepository:
     """The room policy checkpoint on either placement."""
 
@@ -340,9 +334,11 @@ class InMemoryHostedRoomPolicyRepository:
             thread_id = _text(source["payload"], "thread_id")
             if source["kind"] != "message.user" or not thread_id:
                 raise PolicyProjectionError("admitted task source is not a user discussion")
-            latest = _latest_user_message(tables, room_id, thread_id)
-            if latest is not None:
-                events[int(latest["seq"])] = event_from_row(latest)
+            for row in room_events(tables, room_id):
+                if row["kind"] == "message.user" and int(row["seq"]) >= source_event_seq:
+                    later = event_from_row(row)
+                    if later["payload"].get("thread_id") == thread_id:
+                        events[int(later["seq"])] = later
             for event in published:
                 events[int(event["seq"])] = event
             return tuple(events[seq] for seq in sorted(events))

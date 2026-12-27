@@ -539,11 +539,11 @@ class SQLiteHostedRoomPolicyRepository:
                 if source_event["kind"] != "message.user" or not thread_id:
                     raise PolicyProjectionError("admitted task source is not a user discussion")
                 # Supersession remains authoritative after the display projection compacts.
-                latest = conn.execute("""SELECT * FROM hosted_room_events
-                    WHERE room_id=? AND kind='message.user' AND json_extract(payload_json, '$.thread_id')=?
-                    ORDER BY seq DESC LIMIT 1""", (room_id, thread_id)).fetchone()
-                if latest is not None:
-                    events[int(latest["seq"])] = _event_from_room_row(latest)
+                # Each may be for another member, so the latest alone cannot say.
+                for later in conn.execute("""SELECT * FROM hosted_room_events
+                        WHERE room_id=? AND kind='message.user' AND json_extract(payload_json, '$.thread_id')=?
+                        AND seq>=? ORDER BY seq DESC LIMIT ?""", (room_id, thread_id, source_event_seq, capacity)):
+                    events[int(later["seq"])] = _event_from_room_row(later)
                 for event in published:
                     events[int(event["seq"])] = event
                 return _with_historical_rosters(conn, room_id, [events[seq] for seq in sorted(events)])

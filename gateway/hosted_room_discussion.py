@@ -817,6 +817,17 @@ def _first_round_responders(discussion: _ValidatedEvent, room: DiscussionRoom) -
     return resolve_mentions((str(discussion.payload["text"]),), room.members, default_all=scheduled is None)
 
 
+def addressees(room_value: Mapping[str, Any], event: Mapping[str, Any]) -> frozenset[str] | None:
+    """The members a user message asks to answer, by id; None when it cannot be told (then: anyone)."""
+    try:
+        members = room_value["members"]
+        room = validate_room(room_value, local_profiles=[str(member["profile"]) for member in members])
+        validated, = _validated_events([event], room=room)
+        return frozenset(member.member_id for member in _first_round_responders(validated, room))
+    except (DiscussionPolicyError, KeyError, TypeError, ValueError):
+        return None
+
+
 @dataclass(frozen=True)
 class _LeadRound:
     """Lead routing for one discussion: the routing turn still to run, or who the lead gave it to."""
@@ -1105,8 +1116,9 @@ def plan_publication(
     result: Any = None, execution_generation: int | None = None, local_profiles: Iterable[str]) -> PublicationPlan:
     """Plan idempotent room effects for one terminal driver task.
 
-    A newer user event in the same thread supersedes a late result: the task stays terminal in driver state,
-    but only a deterministic cancellation is published so stale prose and its watermark cannot hide it.
+    A newer user message to this member in the same thread supersedes a late result: the task stays terminal
+    in driver state, but only a deterministic cancellation is published so stale prose and its watermark cannot
+    hide it. A message to other members leaves this reply wanted.
     """
     room = validate_room(room_value, local_profiles=local_profiles)
     validated = _validated_events(events, room=room)
@@ -1120,7 +1132,8 @@ def plan_publication(
         _bounded_int(execution_generation, message="deferred publication requires an execution generation", low=1)
     newer_same_thread = any(
         event.kind == "message.user" and event.seq > int(task.payload["source_event_seq"])
-        and event.payload.get("thread_id") == task.identity.thread_id for event in validated)
+        and event.payload.get("thread_id") == task.identity.thread_id
+        and task.member in _first_round_responders(event, room) for event in validated)
     effective_status: TerminalKind = ("cancelled" if newer_same_thread and status != "deferred" else status)
     source = next((event for event in validated if event.event_id == task.discussion_event_id), None)
     if (effective_status == "settled" and _requires_direct_reply(room, source, task.member, task.round_index)

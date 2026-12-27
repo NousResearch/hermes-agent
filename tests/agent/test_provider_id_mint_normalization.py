@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from agent.compaction.turn.compaction_guard import TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 import copy
 from types import SimpleNamespace
 

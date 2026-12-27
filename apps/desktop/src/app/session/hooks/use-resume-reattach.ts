@@ -213,7 +213,11 @@ export function useResumeStallReattach({
     const sessionId = routedSessionId
 
     const timer = setTimeout(() => {
-      if (creatingSessionRef.current || selectedStoredSessionIdRef.current !== sessionId || activeSessionIdRef.current) {
+      if (
+        creatingSessionRef.current ||
+        selectedStoredSessionIdRef.current !== sessionId ||
+        activeSessionIdRef.current
+      ) {
         return
       }
 

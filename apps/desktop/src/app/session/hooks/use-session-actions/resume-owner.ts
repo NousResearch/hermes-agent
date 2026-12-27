@@ -230,7 +230,8 @@ export function warmActivationProof(
   const hasValidProvenance = Boolean(
     hit && expectedProvenance && hasPersistedDisplayTranscriptProvenance(hit.state, expectedProvenance)
   )
-  const canActivate = !keepsPaintedTranscript || !paintedMessageCount || hit?.runtimeId === viewRuntimeId || hasValidProvenance
+  const canActivate =
+    !keepsPaintedTranscript || !paintedMessageCount || hit?.runtimeId === viewRuntimeId || hasValidProvenance
 
   return { canActivate, expectedProvenance, hasValidProvenance }
 }
@@ -303,10 +304,7 @@ export function keepsPaintedResume(
     return false
   }
 
-  return (
-    resumedSameSelectedSession ||
-    (selectedStoredSessionIdAtEntry === storedSessionId && paintedMessageCount > 0)
-  )
+  return resumedSameSelectedSession || (selectedStoredSessionIdAtEntry === storedSessionId && paintedMessageCount > 0)
 }
 
 export function closeSettingsRoute(

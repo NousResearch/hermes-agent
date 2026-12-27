@@ -150,6 +150,7 @@ export const $sessionStates = atom<Record<string, ClientSessionState>>({})
 // or secondary marker and record nothing, so single-source behavior is untouched.
 // ---------------------------------------------------------------------------
 
+export { $parkedTileStoredIds, setZoneParkedTiles } from './parked-tiles'
 export { frontMainIfSelected } from './session-focus'
 export { forgetProfileOnlyRuntimeOwners, runtimeSessionOwner, sessionEventScopeFor }
 
@@ -1268,34 +1269,6 @@ let visibleTileScope = tileScopeKey()
 // atom hydrates from the stored (runtime-less) tiles for the active profile.
 // A secondary window (single-chat pop-out) shows ONLY its routed session — no
 // tiles, and no repopulation on a profile switch.
-/** Stored ids of session tiles whose pane is PARKED (unmounted by the zone's
- *  bounded keep-alive, pane-lifecycle.ts). A parked tile still exists, so it
- *  used to count as "referenced" and its full transcript stayed pinned in the
- *  warm cache forever — the retained-`$messages` leak of #77311. Parked tiles
- *  are unreferenced for eviction; the tile's resume path re-hydrates from the
- *  backend on unpark exactly as a cold mount does. */
-export const $parkedTileStoredIds = atom<ReadonlySet<string>>(new Set())
-
-const parkedTilesByZone = new Map<string, readonly string[]>()
-
-/** Each pane zone reports its own parked session tiles; the atom is the union. */
-export function setZoneParkedTiles(zoneKey: string, storedSessionIds: readonly string[]): void {
-  if (storedSessionIds.length === 0) {
-    parkedTilesByZone.delete(zoneKey)
-  } else {
-    parkedTilesByZone.set(zoneKey, storedSessionIds)
-  }
-
-  const next = new Set([...parkedTilesByZone.values()].flat())
-  const prev = $parkedTileStoredIds.get()
-
-  if (next.size === prev.size && [...next].every(id => prev.has(id))) {
-    return
-  }
-
-  $parkedTileStoredIds.set(next)
-}
-
 export const $sessionTiles = atom<SessionTile[]>(
   isSecondaryWindow() || isBrowserWindow()
     ? []
@@ -2361,6 +2334,13 @@ export function focusedSessionWorkspaceScope(): SessionTileWorkspaceScope {
   }
 
   return { workspaceMode: 'sessions' }
+}
+
+/** Whether the chat has a tab, in the agent on screen or in one the user switched away from. */
+export function hasSessionTile(storedSessionId: string): boolean {
+  return [$sessionTiles.get(), ...Object.values(tilesByProfile)].some(tiles =>
+    tiles.some(tile => tile.storedSessionId === storedSessionId)
+  )
 }
 
 /** The open tab that's still an empty "New session" draft, if there is one.

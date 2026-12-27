@@ -30,7 +30,9 @@ import type { HermesConnection } from '@/global'
 import { sshTargetKey } from '@/lib/connection-scoped'
 import { readKey, writeKey } from '@/lib/storage'
 import { $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from '@/store/profile'
-import { $connection, $sessions, setSessions, setSessionsLoading } from '@/store/session'
+import { $connection, $sessions, $unlistedSessionOwnerRows, setSessions, setSessionsLoading } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
+import { rowsToSave } from '@/store/sidebar-draft-rows'
 import { launchesOnThisMachine } from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -619,6 +621,11 @@ export function isSidebarSnapshotLive(scopeKey: string): boolean {
   return painted.source === 'live' && painted.key === scopeKey
 }
 
+/** Whether the list on screen is a gateway's answer yet, for whichever scope it shows. */
+export function isSidebarListLive(): boolean {
+  return painted.source === 'live'
+}
+
 /** Reset painted live/snapshot provenance when a gateway switch wipes the sidebar
  *  lists so the incoming gateway's initial refresh raises skeletons cleanly. */
 export function resetSidebarSnapshotLiveState(): void {
@@ -685,7 +692,7 @@ export function markSidebarSnapshotLive(scopeKey: string, rows: null | readonly 
   cancelSnapshotPersist()
   painted = { key: scopeKey, source: 'live' }
   $sidebarSnapshotRefreshing.set(false)
-  saveSidebarSnapshot(scopeKey, rows ?? $sessions.get())
+  saveSidebarSnapshot(scopeKey, rowsToSave(rows ?? $sessions.get()))
 }
 
 /** Finish a refresh that painted from the cache, including failures: the
@@ -742,7 +749,7 @@ function scheduleSnapshotPersist(): void {
   persistTimer = window.setTimeout(() => {
     persistTimer = undefined
 
-    const rows = $sessions.get()
+    const rows = rowsToSave($sessions.get())
 
     // The scope (or provenance) may have moved during the debounce.
     if (painted.source !== 'live' || rows.length === 0 || painted.key === null) {
@@ -831,6 +838,9 @@ export function installSidebarSnapshotBoot(): void {
   // Renames, optimistic removals and activity bumps mutate $sessions directly;
   // the debounce coalesces a burst of per-turn updates into one write.
   $sessions.subscribe(() => scheduleSnapshotPersist())
+  // Opening or closing an unsent chat's tab changes the list on screen without touching $sessions.
+  $unlistedSessionOwnerRows.listen(() => scheduleSnapshotPersist())
+  $sessionTiles.listen(() => scheduleSnapshotPersist())
 }
 
 /** Test-only: reset module bookkeeping without touching storage. */

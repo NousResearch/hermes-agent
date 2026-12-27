@@ -451,7 +451,8 @@ def test_prefill_overrides_can_raise_or_lower_policy_batch():
     keys = {"batch-size": "4096", "ubatch-size": "2048"}
     _apply_prefill_overrides(keys, "other", {"other": {"batch-size": 1024}})
     assert keys["batch-size"] == "1024"
-    assert keys["ubatch-size"] == "2048"
+    # Lowering batch below the policy ubatch clamps ubatch to the new batch.
+    assert keys["ubatch-size"] == "1024"
 
 
 def test_prefill_overrides_clamp_ubatch_and_ignore_invalid_values():
@@ -462,9 +463,16 @@ def test_prefill_overrides_clamp_ubatch_and_ignore_invalid_values():
     assert keys == {"batch-size": "4096", "ubatch-size": "4096"}
 
     keys = {"batch-size": "2048", "ubatch-size": "2048"}
+    _apply_prefill_overrides(keys, "m", {"m": {"ubatch-size": 8192}})
+    assert keys == {"batch-size": "2048", "ubatch-size": "2048"}
+
+    keys = {"batch-size": "2048", "ubatch-size": "2048"}
     _apply_prefill_overrides(keys, "m", {"m": {"batch-size": True, "ubatch-size": -1}})
     assert keys == {"batch-size": "2048", "ubatch-size": "2048"}
     _apply_prefill_overrides(keys, "m", {"m": {"batch-size": "not-an-int"}})
+    assert keys == {"batch-size": "2048", "ubatch-size": "2048"}
+    # Floats must not silently truncate into an int.
+    _apply_prefill_overrides(keys, "m", {"m": {"batch-size": 4096.9, "ubatch-size": 2048.5}})
     assert keys == {"batch-size": "2048", "ubatch-size": "2048"}
 
 

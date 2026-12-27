@@ -49,19 +49,13 @@ def _args_to_keys(args: list[str]) -> dict[str, str]:
 
 def _prefill_override_int(value: object, model_id: str, key: str) -> int | None:
     """Positive integer from local_runtime.launch_overrides.<model>.<key>, else None."""
-    if isinstance(value, bool):
+    # Booleans are ints at runtime and floats would silently truncate; require a
+    # real positive int so YAML values such as 4096.9 or true are rejected.
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         logger.warning("ignoring invalid local_runtime.launch_overrides.%s.%s=%r",
                        model_id, key, value)
         return None
-    try:
-        parsed = int(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        parsed = 0
-    if parsed <= 0:
-        logger.warning("ignoring invalid local_runtime.launch_overrides.%s.%s=%r",
-                       model_id, key, value)
-        return None
-    return parsed
+    return value
 
 
 def _apply_prefill_overrides(keys: dict[str, str], model_id: str,

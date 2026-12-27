@@ -128,7 +128,13 @@ def maybe_grow_window(model_id: str, *, base_url: str, session_tokens: int,
     drafting = running is not None and (running.keys or {}).get("spec-type") == "draft-dflash"
     own_bytes = resident_footprint(gguf, budget, current_window, drafting=drafting) or 0
     live = _launch_budget(budget, own_bytes=own_bytes)
-    plan = preset_for_model(gguf, budget, set(), requested_window=decision.next_window, live=live)
+    launch_overrides = None
+    with suppress(Exception):
+        from hermes_cli.config import load_config_readonly
+        section = load_config_readonly().get("local_runtime") or {}
+        launch_overrides = section.get("launch_overrides") if isinstance(section, dict) else None
+    plan = preset_for_model(gguf, budget, set(), requested_window=decision.next_window, live=live,
+                            launch_overrides=launch_overrides)
     if plan is None or plan.refusal or plan.window < decision.next_window:
         logger.debug("growth %s: the next rung does not fit beside other programs' GPU memory",
                      model_id)

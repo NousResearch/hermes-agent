@@ -263,6 +263,26 @@ def test_idle_router_gets_windows_for_the_current_desktop(hermes_home, monkeypat
     assert bootstrap.refit_idle_presets(router) is False and router.reloads == 1
 
 
+def test_boot_and_idle_refit_keep_prefill_overrides(hermes_home, monkeypatch, capacity_probe):
+    """Boot writes exact overrides and an idle refit must not rewrite them away."""
+    from hermes_cli.local_runtime import bootstrap, presets
+
+    mdir, _gguf = _stage_27b(hermes_home, monkeypatch)
+    _card(monkeypatch, 6.5)
+    path = hermes_home / "presets.ini"
+    overrides = {MODEL_ID: {"batch-size": 16384, "ubatch-size": 8192}}
+    assert bootstrap._generate_presets(mdir, path, launch_overrides=overrides) == path
+    keys = presets.read_preset_decisions(path)[MODEL_ID].keys
+    assert keys["batch-size"] == "16384" and keys["ubatch-size"] == "8192"
+
+    router = _Router(path, {MODEL_ID: "unloaded"})
+    _card(monkeypatch, 2.0)  # the user closed the heavy apps; window grows, overrides stay
+    assert bootstrap.refit_idle_presets(router, launch_overrides=overrides) is True
+    assert router.reloads == 1
+    keys = presets.read_preset_decisions(path)[MODEL_ID].keys
+    assert keys["batch-size"] == "16384" and keys["ubatch-size"] == "8192"
+
+
 @pytest.mark.parametrize("drop", [11 * GIB, 128 << 20])
 def test_idle_cache_tracks_commit_room_at_fixed_device_capacity(hermes_home, monkeypatch, drop):
     from hermes_cli.local_runtime import bootstrap, presets
@@ -364,6 +384,39 @@ def test_growth_counts_the_growing_model_as_free(hermes_home, monkeypatch, capac
     grown = growth.maybe_grow_window(MODEL_ID, base_url="http://127.0.0.1:1/v1",
                                      session_tokens=140 * 1024, current_window=144 * 1024)
     assert grown == 216 * 1024
+
+
+def test_growth_probe_passes_launch_overrides_from_config(hermes_home, monkeypatch, capacity_probe):
+    """The growth feasibility probe must price the same prefill overrides as boot."""
+    from hermes_cli import config as config_mod
+    from hermes_cli.local_runtime import bootstrap, estimator, gguf as gguf_mod, growth, presets
+
+    mdir, gguf = _stage_27b(hermes_home, monkeypatch)
+    monkeypatch.setattr(bootstrap, "get_supervisor", lambda: SimpleNamespace(is_idle=lambda m: True))
+    monkeypatch.setattr(growth, "is_managed_endpoint", lambda url: True)
+    monkeypatch.setattr(gguf_mod, "read_gguf_header", presets.read_gguf_header)
+    monkeypatch.setattr(estimator, "profile_from_gguf", presets.profile_from_gguf)
+    own = presets.resident_footprint(gguf, CARD_CAPACITY, 144 * 1024)
+    _card(monkeypatch, 2.0 + own / GIB)
+    path = hermes_home / "presets.ini"
+    monkeypatch.setattr(bootstrap, "refresh_local_runtime", lambda: presets.generate_presets(
+        mdir, CARD_CAPACITY, path) is not None)
+    real_read = presets.read_preset_decisions
+    monkeypatch.setattr(presets, "read_preset_decisions", lambda p=None: real_read(path))
+    overrides = {MODEL_ID: {"batch-size": 16384, "ubatch-size": 8192}}
+    monkeypatch.setattr(config_mod, "load_config_readonly",
+                        lambda: {"local_runtime": {"launch_overrides": overrides}})
+    seen = []
+    real_preset = presets.preset_for_model
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs)
+        return real_preset(*args, **kwargs)
+
+    monkeypatch.setattr(presets, "preset_for_model", spy)
+    growth.maybe_grow_window(MODEL_ID, base_url="http://127.0.0.1:1/v1",
+                             session_tokens=140 * 1024, current_window=144 * 1024)
+    assert any(call.get("launch_overrides") == overrides for call in seen)
 
 
 def test_growth_refuses_a_rung_other_programs_leave_no_room_for(hermes_home, monkeypatch, capacity_probe):

@@ -1,6 +1,7 @@
 """V4A patch parser/applier (codex, cline). ``*** Begin Patch``/``*** End Patch`` wrap ops:
 ``*** Update File: p`` + hunks (``@@ hint @@``, `` ctx``, ``-old``, ``+new``); ``*** Add File: n``
-+ ``+`` lines; ``*** Delete File: o``; ``*** Move File: a -> b``. Entry points:
++ ``+`` lines; ``*** Delete File: o``; ``*** Move File: a -> b``. Codex's own spellings are read too:
+``@@ hint`` left open, ``*** End of File``, and ``*** Move to: b`` under an Update. Entry points:
 ``parse_v4a_patch(text) -> (ops, error)`` and ``apply_v4a_operations(ops, file_ops)``."""
 
 import contextlib
@@ -69,6 +70,7 @@ class HunkLine:
 class Hunk:
     context_hint: Optional[str] = None
     lines: list[HunkLine] = field(default_factory=list)
+    at_eof: bool = False  # closed by ``*** End of File``
 
 
 @dataclass
@@ -94,10 +96,31 @@ _EOF_MARKER = re.compile(r'^\*\*\*\s*End\s+of\s+File\s*$')
 _MOVE_TO_MARKER = re.compile(r'^\*\*\*\s*Move\s+to:\s*(.*)$')
 
 
+def expand_move_to(patch: str) -> str:
+    """Spell Codex's edit-and-rename (``*** Move to: b`` right under ``*** Update File: a``, then hunks) as
+    that Update followed by ``*** Move File: a -> b``. Everything that reads paths out of a patch calls this
+    first, so the rename meets every check, lock and prompt a written-out Move File does. Any other
+    ``Move to`` line stays as it is and the parser refuses it."""
+    out: list[str] = []
+    move: Optional[str] = None
+    lines = patch.split('\n')
+    for prev, line, following in zip(['', *lines], lines, [*lines[1:], '']):
+        text = line.removesuffix('\r')
+        if move and (_BEGIN_MARKER.match(text) or _END_MARKER.match(text) or any(rx.match(text) for _, rx in _OP_MARKERS)):
+            out.append(move)
+            move = None
+        update, dst = _OP_MARKERS[0][1].match(prev), _MOVE_TO_MARKER.match(text)
+        if update and dst and dst.group(1).strip() and following.startswith(('@@', '+', '-', ' ')):
+            move = f"*** Move File: {update.group(1).strip()} -> {dst.group(1).strip()}"
+        else:
+            out.append(line)
+    return '\n'.join([*out, move] if move else out)
+
+
 def parse_v4a_patch(patch_content: str) -> tuple[list[PatchOperation], Optional[str]]:
     """-> ``(operations, None)`` (empty patch = ``[]``, no error) or ``([], "Parse error: …")``."""
     # Tolerate CRLF: a stray ``\r`` would land in every HunkLine.content and defeat the markers.
-    lines = [ln.removesuffix('\r') for ln in patch_content.split('\n')]
+    lines = [ln.removesuffix('\r') for ln in expand_move_to(patch_content).split('\n')]
     start_idx = -1  # parse from the top when no Begin marker is present
     end_idx = len(lines)
     for i, line in enumerate(lines):
@@ -136,12 +159,13 @@ def parse_v4a_patch(patch_content: str) -> tuple[list[PatchOperation], Optional[
                 operations.append(current_op)
                 current_op = None
         elif _EOF_MARKER.match(line):
-            continue
+            if current_hunk:
+                current_hunk.at_eof = True
         elif move_to := _MOVE_TO_MARKER.match(line):
             src, dst = current_op.file_path if current_op else "<src>", move_to.group(1).strip()
             parse_errors.append(
-                f"'*** Move to: {dst}' is not supported; rename with '*** Move File: {src} -> {dst}' "
-                "and put any edits in their own '*** Update File:' block")
+                f"'*** Move to: {dst}' only works right under '*** Update File:' with hunks below it; "
+                f"to rename without edits use '*** Move File: {src} -> {dst}'")
         elif line.startswith('@@'):
             if current_op:
                 _flush_hunk()
@@ -535,7 +559,7 @@ def _insert_addition_only(new_content: str, hunk: Hunk, lines: list[str]) -> tup
             new_content, hunk.context_hint, " — provide a more unique hint")
         if ambiguous:
             return None, f"Addition-only hunk: {ambiguous}"
-        if occurrences == 1:
+        if occurrences == 1 and not hunk.at_eof:
             hint_at = new_content.find(hunk.context_hint)
             eol = new_content.find('\n', hint_at)
             ending = _ending_of_line_at(new_content, hint_at) or '\n'
@@ -543,7 +567,7 @@ def _insert_addition_only(new_content: str, hunk: Hunk, lines: list[str]) -> tup
                 return new_content + ending + ending.join(lines), None
             return (new_content[:eol + 1] + ending.join(lines) + ending
                     + new_content[eol + 1:]), None
-    # No hint / hint not found — append at end as a safe fallback.
+    # No hint / hint not found / closed by End of File — append at end.
     ending = _ending_of_line_at(new_content, len(new_content)) or '\n'
     separator = '' if not new_content or new_content.endswith('\n') else ending
     return new_content + separator + ending.join(lines) + ending, None

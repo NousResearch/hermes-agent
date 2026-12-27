@@ -18,7 +18,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Callable
 
-from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
+from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, expand_move_to, patch_shape
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +110,7 @@ def _proposal_for_patch_replace(arguments: dict[str, Any], local: bool) -> EditP
 
 
 def _extract_v4a_patch_paths(patch_body: str) -> list[str]:
+    patch_body = expand_move_to(patch_body)
     paths = [m.group(1).strip() for m in _V4A_FILE_RE.finditer(patch_body)]
     for match in _V4A_MOVE_RE.finditer(patch_body):
         paths.extend(match.group(i).strip() for i in (1, 2))

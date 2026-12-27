@@ -1591,7 +1591,9 @@ class ShellFileOperations(FileOperations):
                 return WriteResult(error=denied)
         src = self._expand_path(src)
         dst = self._expand_path(dst)
-        result = self._exec(f"mv {self._escape_shell_arg(src)} {self._escape_shell_arg(dst)}")
+        # A missing destination folder is created, as every other patch write does.
+        parent = self._escape_shell_arg(os.path.dirname(dst) or ".")
+        result = self._exec(f"mkdir -p {parent} && mv {self._escape_shell_arg(src)} {self._escape_shell_arg(dst)}")
         if result.exit_code != 0:
             return WriteResult(error=f"Failed to move {src} -> {dst}: {result.stdout}")
         return WriteResult()

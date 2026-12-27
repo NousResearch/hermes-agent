@@ -25,7 +25,7 @@ from agent.file_safety import (
 from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.fuzzy import fuzzy_find_and_replace
-from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
+from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, expand_move_to, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
@@ -1200,6 +1200,7 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
     if shape is PatchShape.V4A:
         if patch is None:
             return tool_error(PATCH_SHAPE_ERROR)
+        patch = expand_move_to(patch)
         collected = _collect_v4a_header_paths(patch)
         if isinstance(collected, str):
             return collected

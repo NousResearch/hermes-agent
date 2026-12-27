@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+from acp_adapter.edit_approval import build_edit_proposal, should_auto_approve_edit
+from agent.tool_dispatch_helpers import _extract_file_mutation_targets
 from tools.builtin.files.tool import patch_tool
 
 _CLASSES = "class Reader:\n    x = 1\n\n\nclass Writer:\n    y = 2\n"
@@ -61,3 +63,38 @@ def test_a_move_to_line_that_cannot_be_honoured_is_refused_with_the_form_to_use(
 def test_marker_text_inside_content_is_untouched(run, tmp_path):
     assert not run("*** Add File: @D@/n.md\n+*** End of File\n+*** Move to: elsewhere").get("error")
     assert (tmp_path / "n.md").read_text() == "*** End of File\n*** Move to: elsewhere"
+
+
+_RENAME = "*** Update File: @D@/a.txt\n*** Move to: {dst}\n@@\n-x\n+z"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf-body", "crlf-body"])
+def test_move_to_under_an_update_edits_and_renames(run, tmp_path, newline):
+    (tmp_path / "a.txt").write_text("x\n")
+    (tmp_path / "c.txt").write_text("x\n")
+    body = _RENAME.format(dst="@D@/sub/b.txt") + "\n*** Update File: @D@/c.txt\n@@\n-x\n+y"
+    result = run(body.replace("\n", newline))
+    assert not result.get("error"), result
+    assert not (tmp_path / "a.txt").exists()
+    assert (tmp_path / "sub/b.txt").read_text() == "z\n" and (tmp_path / "c.txt").read_text() == "y\n"
+
+
+@pytest.mark.parametrize("dst", ["@D@/taken.txt", "@D@/../out.txt", "~/.ssh/id_ed25519"])
+def test_move_to_meets_the_same_refusals_as_move_file_and_edits_nothing(run, tmp_path, dst):
+    (tmp_path / "a.txt").write_text("x\n")
+    (tmp_path / "taken.txt").write_text("keep\n")
+    move_file = run("*** Update File: @D@/a.txt\n@@\n-x\n+z\n*** Move File: @D@/a.txt -> " + dst)
+    assert run(_RENAME.format(dst=dst))["error"] == move_file["error"]
+    assert (tmp_path / "a.txt").read_text() == "x\n" and (tmp_path / "taken.txt").read_text() == "keep\n"
+
+
+def test_move_to_destination_is_seen_by_edit_approval_and_overlap_checks(tmp_path):
+    args = {"patch": _RENAME.format(dst="@D@/.env").replace("@D@", str(tmp_path))}
+    assert not should_auto_approve_edit(build_edit_proposal("patch", args), "session", str(tmp_path))
+    assert str(tmp_path / ".env") in _extract_file_mutation_targets("patch", args)
+
+
+def test_end_of_file_marker_beats_the_anchor_for_added_lines(run, tmp_path):
+    (tmp_path / "io.py").write_text(_CLASSES)
+    assert not run("*** Update File: @D@/io.py\n@@ class Reader:\n+z = 3\n*** End of File").get("error")
+    assert (tmp_path / "io.py").read_text() == _CLASSES + "z = 3\n"

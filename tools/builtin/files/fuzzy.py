@@ -435,8 +435,12 @@ def _find_spans(strategy: Callable[[str, str], list[Span]], content: str, old_st
                 if end < size or not terminated]
     if terminated:
         return strategy(content, old_string)
-    return [(start, min(end, size)) for start, end in strategy(content + "\n", old_string)
-            if end <= size or not content[content.rfind("\n", 0, start) + 1:start].strip()]
+    spans = [(start, min(end, size)) for start, end in strategy(content + "\n", old_string)
+             if end <= size or not content[content.rfind("\n", 0, start) + 1:start].strip()]
+    if strategy is _strategy_exact and len(spans) == 1 and spans[0][1] == size and content[:spans[0][0]].endswith(
+            (" ", "\t")):
+        return []  # the only copy, sent without its indentation: line_trimmed also re-indents added lines
+    return spans
 
 
 def boundary_note(strategies: Iterable[Optional[str]], target: str = "old_string's",

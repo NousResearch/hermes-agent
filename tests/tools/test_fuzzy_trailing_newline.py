@@ -17,6 +17,8 @@ class TestTrailingNewlineIsALineEnd:
          "class A:\n    def foo():\n        return 42\n    def bar():\n"),
         # unterminated final line: matches, and no newline is invented
         ("a\n  b  ", "b\n", "B\n", "a\n  B"),
+        # an indented last line sent without its indentation: added lines are indented too
+        ("def f():\n    return 1", "return 1\n", "x = 2\nreturn x\n", "def f():\n    x = 2\n    return x"),
         # last lines of a file with no final newline, copied as whole lines
         ("import os\n\ndef main():\n    print('hi')", "def main():\n    print('hi')\n",
          "def main():\n    print('bye')\n", "import os\n\ndef main():\n    print('bye')"),

@@ -5,7 +5,7 @@ the ``compaction`` vs ``compaction.attempt`` name rule, and that publishing can 
 compaction returns.
 """
 
-from agent.compaction.turn.compaction_guard import TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 import json
 import logging
 import os
@@ -301,7 +301,7 @@ def test_codex_native_compaction_observed_by_hermes_is_an_unofficial_provider_co
 
 def _prune_after_tool_results(persist_disabled):
     """Drive the post-tool caller with the attempt budget spent, so it takes the proactive prune branch."""
-    from agent.compaction.turn.preflight import compress_after_tool_results
+    from agent.compaction.turn.preflight_flow import compress_after_tool_results
 
     compressor = _compressor(
         proactive_prune_tokens=48_000, proactive_prune_min_result_chars=8_000, proactive_prune_min_reclaim_tokens=4096,

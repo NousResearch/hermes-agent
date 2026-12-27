@@ -17,6 +17,8 @@ export interface PendingVoiceResponse {
   corrections: number
   id: string
   pending: boolean
+  /** The user stopped the turn from the chat (Desktop Stop): nothing more of it is said. */
+  stopped?: boolean
   text: string
 }
 

@@ -1,15 +1,15 @@
 name: qflex
 title: QFlex
 repo: https://github.com/whackur/qflex
-sha: "378d6b1ce764330e7e1b36f07e7f738b13a4dc72"
+sha: "89ee5b8d850a0d5c741c83dcc4c8afc56fd0a769"
 subdir: hermes
-description: "Browse local Chrome with QFlex. Pause for manual sign-in, then resume and inspect the page again. Portable MCP plugin and skill. Requires Node.js 26.7.0 and the separately installed proprietary QFlex runtime. The launcher starts the current local runtime, which can run a persistent Broker and Chrome, access browser state, interact with websites and upload selected files. Page content may reach model providers. Write-capable calls request approval. The plugin does not fetch updates; other clients can change the shared runtime. Disclosure — The separately installed proprietary runtime at ~/.qflex/current is outside this pin and can change through other clients. It can persist a broker and Chrome, access shared signed-in browser state, interact with sites and upload files. Page data and screenshots can reach your model provider. Use a private single-user setup."
+description: "Browse local Chrome with QFlex. Pause for manual sign-in, then resume and inspect the page again. Portable MCP plugin and skill. Requires Node.js 26.7.0 and the separately installed proprietary QFlex runtime. The launcher starts the current local runtime, which can run a persistent Broker and Chrome, access browser state, interact with websites and upload selected files. Page content may reach model providers. Write-capable calls request approval. The plugin does not fetch updates; other clients can change the shared runtime. Disclosure — The separately installed proprietary runtime at ~/.qflex/current is outside this pin and can change through other clients. It can persist a broker and Chrome, access shared signed-in browser state, interact with sites and upload files. With the extension relay, it can read the text of a tab already open in your Chrome when you ask about that page, without a separate click in the browser. Page data and screenshots can reach your model provider. Use a private single-user setup."
 maintainer: whackur
 tier: community
 category: web
 requires_hermes: ">=1.0.7"
-version: "0.1.23"
-docs_url: https://github.com/whackur/qflex/tree/378d6b1ce764330e7e1b36f07e7f738b13a4dc72/hermes
+version: "0.1.24"
+docs_url: https://github.com/whackur/qflex/tree/89ee5b8d850a0d5c741c83dcc4c8afc56fd0a769/hermes
 readme: true
 known_issues:
   - "Manual handoff needs access to visible Chrome on the Hermes host. The plugin does not provide remote display control."

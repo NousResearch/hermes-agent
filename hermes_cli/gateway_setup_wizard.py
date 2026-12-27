@@ -114,7 +114,12 @@ def _platform_status(platform: dict) -> str:
         try:
             if entry.is_connected is not None:
                 from gateway.config import PlatformConfig
-                configured = bool(entry.is_connected(PlatformConfig(enabled=True)))
+                view = PlatformConfig(enabled=True)
+                if entry.is_connected_reads_config:
+                    from gateway.config_env import saved_platform_config, seeded_platform_config
+                    from hermes_constants import get_hermes_home
+                    view = seeded_platform_config(entry, saved_platform_config(get_hermes_home(), entry.name))
+                configured = bool(entry.is_connected(view))
             else:
                 configured = bool(entry.check_fn())
         except Exception:

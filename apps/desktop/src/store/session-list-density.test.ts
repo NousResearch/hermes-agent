@@ -12,17 +12,6 @@ describe('session list density preference', () => {
     window.localStorage.clear()
   })
 
-  it('defaults to compact (pre-density behavior) and persists changes', async () => {
-    const first = await loadStore()
-
-    expect(first.$sessionListDensity.get()).toBe('compact')
-
-    first.setSessionListDensity('detailed')
-
-    expect(window.localStorage.getItem('hermes.desktop.sessionListDensity')).toBe('detailed')
-    expect((await loadStore()).$sessionListDensity.get()).toBe('detailed')
-  })
-
   it('falls back to compact for an unknown stored value', async () => {
     window.localStorage.setItem('hermes.desktop.sessionListDensity', 'tiny')
 

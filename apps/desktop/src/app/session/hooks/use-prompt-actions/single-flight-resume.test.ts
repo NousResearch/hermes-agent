@@ -1,4 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  _resetSettledTurnsForTests,
+  captureSettleWatermark,
+  noteTurnSettled,
+  settledRunning,
+  turnSettledSinceAnyView
+} from '../use-session-actions/settled-turns'
 
 import {
   clearSingleFlightSessionResumeState,
@@ -7,6 +15,10 @@ import {
   takeRecoveredRuntime
 } from './single-flight-resume'
 import { resumeStoredRuntimeSession, SessionRecoveryAborted, withSessionNotFoundResume } from './utils'
+
+beforeEach(() => {
+  _resetSettledTurnsForTests()
+})
 
 afterEach(() => {
   clearSingleFlightSessionResumeState()
@@ -119,6 +131,60 @@ describe('singleFlightSessionResume', () => {
     await expect(singleFlightSessionResume('stored-a', run)).rejects.toThrow('boom')
     await expect(singleFlightSessionResume('stored-a', run)).resolves.toEqual({ session_id: 'rt-second' })
     expect(run).toHaveBeenCalledTimes(2)
+  })
+
+  it('shares the flight start watermark with a joiner so a mid-RPC settle keeps the turn idle', async () => {
+    const { promise: response, resolve: release } = Promise.withResolvers<{
+      running: boolean
+      session_id: string
+    }>()
+    const first = singleFlightSessionResume('stored-coalesce', () => response)
+    const flightWatermark = first.settleWatermark
+
+    expect(first.settleWatermark).toBe(captureSettleWatermark())
+
+    // The turn completes while F1 is still reading its snapshot.
+    noteTurnSettled('rt-coalesce', false)
+
+    const joinedRun = vi.fn(async () => ({ running: false, session_id: 'rt-coalesce' }))
+    const second = singleFlightSessionResume('stored-coalesce', joinedRun)
+
+    expect(second.settleWatermark).toBe(flightWatermark)
+    expect(joinedRun).not.toHaveBeenCalled()
+
+    // F1 answers with the pre-settle `running: true` snapshot.
+    release({ running: true, session_id: 'rt-coalesce' })
+    const resumed = await second
+    const completed = () => turnSettledSinceAnyView(resumed.session_id, second.settleWatermark)
+
+    expect(completed()).toBe(true)
+    expect(settledRunning(completed, false, resumed.running)).toBe(false)
+  })
+
+  it('preserves the earlier flight watermark when a fresh retry races an in-flight resume', async () => {
+    const { promise: firstResponse, resolve: releaseFirst } = Promise.withResolvers<{
+      running: boolean
+      session_id: string
+    }>()
+    const { promise: retryResponse } = Promise.withResolvers<{
+      running: boolean
+      session_id: string
+    }>()
+    const first = singleFlightSessionResume('stored-fresh-race', () => firstResponse)
+    const firstWatermark = first.settleWatermark
+
+    noteTurnSettled('rt-fresh-race', false)
+
+    const fresh = singleFlightSessionResume('stored-fresh-race', () => retryResponse, { fresh: true })
+
+    expect(fresh.settleWatermark).toBe(firstWatermark)
+
+    releaseFirst({ running: true, session_id: 'rt-fresh-race' })
+    const resumed = await fresh
+    const completed = () => turnSettledSinceAnyView(resumed.session_id, fresh.settleWatermark)
+
+    expect(completed()).toBe(true)
+    expect(settledRunning(completed, false, resumed.running)).toBe(false)
   })
 })
 

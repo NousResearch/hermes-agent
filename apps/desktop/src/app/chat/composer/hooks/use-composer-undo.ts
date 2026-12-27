@@ -88,15 +88,20 @@ export function useComposerUndo({ editorRef, syncDraftFromEditor }: UseComposerU
   )
 
   /** Run a conditional edit, banking its pre-edit state only if it actually
-   *  ran. The snapshot has to be taken first (the edit destroys the state we'd
-   *  be saving), but recording unconditionally would clear the redo stack on
-   *  every Backspace that falls through to the native path. */
+   *  ran: recording unconditionally would clear the redo stack on every
+   *  Backspace that falls through to the native path. `edit` calls
+   *  `beforeEdit` once it knows it will change the editor and before it does.
+   *  Most keys decline first, and the snapshot reads the whole draft, so a
+   *  declining edit must not pay for one. */
   const withUndoPoint = useCallback(
-    (edit: () => boolean) => {
-      const before = snapshot()
-      const ran = edit()
+    (edit: (beforeEdit: () => void) => boolean) => {
+      let before: ComposerSnapshot | null = null
 
-      if (ran) {
+      const ran = edit(() => {
+        before ??= snapshot()
+      })
+
+      if (ran && before) {
         history.record(before)
       }
 

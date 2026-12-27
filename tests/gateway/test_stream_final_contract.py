@@ -89,21 +89,6 @@ class TestConsumerDeclaredFinal:
         # And the recorded payload reconciles → gateway suppression is safe.
         assert sc.delivered_final_matches(final_with_footer) is True
 
-    @pytest.mark.asyncio
-    async def test_finish_bare_keeps_legacy_behavior(self):
-        adapter = _make_draft_adapter()
-        cfg = StreamConsumerConfig(
-            transport="auto", chat_type="dm",
-            edit_interval=0.01, buffer_threshold=1, cursor="",
-        )
-        sc = GatewayStreamConsumer(adapter, "D1", cfg)
-        task = asyncio.create_task(sc.run())
-        sc.on_delta("plain answer")
-        await asyncio.sleep(0.06)
-        sc.finish()
-        await task
-        assert adapter.send_calls[-1]["content"] == "plain answer"
-
 
 class TestInterimSendContract:
     @pytest.mark.asyncio

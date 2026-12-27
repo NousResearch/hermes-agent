@@ -37,9 +37,10 @@ def implicit_non_stream_stale_timeout(agent: Any, uses_implicit_default: bool) -
     blocked writing a prompt to a child that stopped reading never reaches its own deadline (ACP).
     """
     from hermes_cli.runtime_provider_backends import _is_external_process_provider
+    from hermes_cli.timeouts import get_provider_default_stale_timeout
 
     if _is_external_process_provider(str(agent.provider or "")):
-        if agent._stale_timeout_is_explicit():
+        if agent._stale_timeout_is_explicit() or get_provider_default_stale_timeout(str(agent.provider or "")):
             return None
         from agent.chat_completion_helpers import cap_to_run_budget
 

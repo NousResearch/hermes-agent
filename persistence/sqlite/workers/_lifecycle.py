@@ -119,28 +119,26 @@ def worker_next_title(holder, conn, session_id, payload):
 
 def worker_activity(holder, conn, session_id, payload):
     import math
-    from session_rules.activity import bound_activity_description, normalize_activity_provenance
-    if (set(payload) != {'ts', 'description', 'provenance'}
+    from ..conversation._store.turn_clock import stamp_activity
+    # ``turn_started_at`` is absent from a worker started by an earlier release and from a stamp outside a turn.
+    if (set(payload) - {'turn_started_at'} != {'ts', 'description', 'provenance'}
             or any(payload[k] is not None and not isinstance(payload[k], str)
                    for k in ('description', 'provenance'))):
         raise AuthorityRefusal('invalid_params')
-    when = payload['ts']
-    if when is not None and (type(when) not in (float, int) or not math.isfinite(when)):
+    when, turn_started_at = payload['ts'], payload.get('turn_started_at')
+    if any(value is not None and (type(value) not in (float, int) or not math.isfinite(value))
+           for value in (when, turn_started_at)):
         raise AuthorityRefusal('invalid_params')
-    when = time.time() if when is None else float(when)
-    conn.execute('UPDATE sessions SET last_activity_at=?,last_activity_description=?,last_activity_provenance=? '
-                 'WHERE id=? AND (last_activity_at IS NULL OR last_activity_at<?)',
-                 (when, bound_activity_description(payload['description']),
-                  normalize_activity_provenance(payload['provenance']).value, session_id, when))
+    stamp_activity(conn, session_id, time.time() if when is None else float(when), payload['description'],
+                   payload['provenance'], turn_started_at)
     return {'value': None}
 
 
 def worker_activity_clear(holder, conn, session_id, payload):
-    from session_rules.activity import ActivityProvenance
+    from ..conversation._store.turn_clock import clear_activity
     if payload:
         raise AuthorityRefusal('invalid_params')
-    conn.execute('UPDATE sessions SET last_activity_description=?,last_activity_provenance=? WHERE id=?',
-                 ('', ActivityProvenance.UNKNOWN.value, session_id))
+    clear_activity(conn, session_id)
     return {'value': None}
 
 

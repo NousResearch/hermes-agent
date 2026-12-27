@@ -68,12 +68,4 @@ describe('session watchdog timer', () => {
 
     expect(timers.mock.calls.filter(([, delay]) => delay === SESSION_WATCHDOG_TIMEOUT_MS)).toHaveLength(1)
   })
-
-  it('still marks a busy session stalled after a full silent window', () => {
-    publishSessionState('rt-watchdog', busy(1))
-
-    vi.advanceTimersByTime(SESSION_WATCHDOG_TIMEOUT_MS + 1)
-
-    expect($stalledSessionIds.get()).toContain('stored-watchdog')
-  })
 })

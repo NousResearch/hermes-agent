@@ -700,6 +700,38 @@ async def test_the_setting_is_per_agent_off_profiles_withdraws_only_that_agent(d
         await _close(chat)
 
 
+@pytest.mark.asyncio
+async def test_opt_in_only_offers_and_withdraws_the_saved_connections_named_profiles(device_chat, tmp_path):
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    loop = asyncio.get_running_loop()
+    chat = await device_chat(_DesktopDevice(loop))
+    try:
+        chat.client.has_session_authority = True
+        tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower", "on_profiles": ["default"]}
+        caps = apply_client_capabilities(chat.client, {"device": tower})
+        assert caps["device_bridge_allowlist"] is True
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        assert route is not None
+        route.grants.keep_session("chat-grant", 3600)
+        off = {"device_id": tower["device_id"], "mode": "off", "connection_id": "spark"}
+        apply_client_capabilities(_DesktopDevice(loop), {"device": off})
+        assert not route.withdrawn and route.grants.session_grant() == "chat-grant"
+
+        apply_client_capabilities(chat.client, {"device": {**tower, "on_profiles": ["other"]}})
+        assert route.withdrawn and not route.grants.session_grant()
+        user_device_bridge.note_connection(chat.authority, "fresh", chat.client)
+        assert user_device_bridge.session_route(chat.authority, "fresh") is None
+        apply_client_capabilities(chat.client, {"device": tower})
+        assert not route.withdrawn
+        apply_client_capabilities(chat.client, {"device": {**off, "connection_id": "tower"}})
+        assert route.withdrawn
+        apply_client_capabilities(_DesktopDevice(loop), {"device": {**tower, "connection_id": "spark"}})
+        assert route.withdrawn
+    finally:
+        await _close(chat)
+
+
 @pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_an_agents_setting_follows_its_saved_connection_across_sockets(device_chat, tmp_path):

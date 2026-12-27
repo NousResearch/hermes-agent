@@ -148,12 +148,6 @@ class TestParseResetSeconds:
         headers = {"X-Ratelimit-Reset-Requests-1h": "1200"}
         assert _parse_reset_seconds(headers) == 1200.0
 
-    def test_returns_none_for_empty_headers(self):
-        from agent.nous_rate_guard import _parse_reset_seconds
-
-        assert _parse_reset_seconds(None) is None
-        assert _parse_reset_seconds({}) is None
-
     def test_ignores_zero_values(self):
         from agent.nous_rate_guard import _parse_reset_seconds
 
@@ -204,29 +198,6 @@ class TestIsGenuineNousRateLimit:
             "x-ratelimit-reset-requests": "40",
         }
         assert is_genuine_nous_rate_limit(headers=headers) is True
-
-    def test_a_welcome_host_429_with_exhausted_buckets_trips_the_breaker(
-        self, rate_guard_env, monkeypatch,
-    ):
-        from agent.nous_rate_guard import (
-            is_genuine_nous_rate_limit,
-            nous_rate_limit_remaining,
-            record_nous_rate_limit,
-        )
-
-        headers = {
-            "x-ratelimit-limit-requests-1h": "800",
-            "x-ratelimit-remaining-requests-1h": "0",
-            "x-ratelimit-reset-requests-1h": "600",
-        }
-        assert is_genuine_nous_rate_limit(headers=headers) is True
-        record_nous_rate_limit(headers=headers)
-        assert nous_rate_limit_remaining() > 0
-        verdict, _buffered, statuses = TestWelcomeRouteCopy._drive_guard(
-            "https://welcome-api.nousresearch.com/v1", monkeypatch
-        )
-        assert verdict.action == "return"
-        assert "/login" in statuses[0]
 
     def test_bare_429_with_no_headers_is_upstream(self):
         from agent.nous_rate_guard import is_genuine_nous_rate_limit

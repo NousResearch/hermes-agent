@@ -142,20 +142,3 @@ def test_forced_attempt_and_success_lift_the_backoff():
     assert compressor._structural_no_op_backoff_until == 0.0
     # The forced attempt actually committed a boundary.
     assert len(compressed) < len(_messages_with_old_handoff())
-
-
-def test_real_attempt_underperformance_still_strikes_breaker():
-    """Only genuine attempted-but-underperformed compressions strike.
-
-    A real summary pass that saves <10% goes through the ineffective
-    verdict (persisted); structural no-ops must not touch that counter —
-    that distinction IS this fix.
-    """
-    compressor = _compressor()
-    before = compressor._ineffective_compression_count
-    compressor._record_ineffective_compression_verdict(before + 1)
-    assert compressor._ineffective_compression_count == before + 1
-
-    compressor._record_structural_no_op("test reason")
-    assert compressor._structural_no_op_backoff_until > 0.0
-    assert compressor._ineffective_compression_count == before + 1

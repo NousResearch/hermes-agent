@@ -38,7 +38,7 @@ from tools.toolsets import (
     CONFIGURABLE_TOOLSETS, PLATFORMS, UNLISTED_TOOLSETS, _DEFAULT_OFF_TOOLSETS, _coerce_platform_toolsets_value,
     _configurable_keys, _get_platform_tools, _get_plugin_toolset_keys, _platform_default_keys, _projected_plugin_toolsets)
 # A pinned catalog plugin imports the first name from this file; processes that started on a release up to
-# v0.23.5 import the other two inside functions. Remove at v0.27.0.
+# v0.23.5 import the other two inside functions. Remove at v1.3.0.
 from tools.toolsets import _platform_default_toolset, _xai_credentials_present, enabled_mcp_server_names
 
 

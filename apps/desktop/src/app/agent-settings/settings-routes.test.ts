@@ -50,7 +50,7 @@ describe('agent settings routes', () => {
     ['providers', 'panel=settings&tab=providers'],
     ['limits', 'panel=settings&tab=config:advanced&page=terminal'],
     ['tools-advanced', 'panel=settings&tab=config:advanced&page=tools'],
-    ['tools-advanced', 'panel=settings&tab=keys&kview=tools'],
+    ['tools', 'panel=settings&tab=keys&kview=tools'],
     ['browser', 'panel=settings&tab=vault&page=sources']
   ])('opens %s from the link shape app Settings and Capabilities write', (section, link) => {
     expect(resolveAgentSettingsSection(new URLSearchParams(`agentProfile=research&${link}`))).toBe(section)

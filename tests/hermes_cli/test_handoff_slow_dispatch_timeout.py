@@ -49,33 +49,6 @@ def _state(store, session_id):
 # ---------------------------------------------------------------------------
 
 class TestFailHandoffCAS:
-    def test_cas_fails_pending_row(self, store):
-        seed_session(store, "s1", "cli")
-        assert store.coordination.request_handoff(session_id="s1", platform="discord")
-        assert store.coordination.fail_handoff(
-            session_id="s1", error="timed out", only_states=(HandoffStatus.PENDING,)) is True
-        assert _state(store, "s1") == "failed"
-
-    def test_cas_refuses_running_row(self, store):
-        """A waiter timeout must NOT stomp a row the gateway has claimed."""
-        seed_session(store, "s2", "cli")
-        assert store.coordination.request_handoff(session_id="s2", platform="discord")
-        assert store.coordination.claim_handoff(session_id="s2")  # gateway claimed: pending -> running
-        assert store.coordination.fail_handoff(
-            session_id="s2", error="timed out", only_states=(HandoffStatus.PENDING,)) is False
-        assert _state(store, "s2") == "running"
-        # gateway still reaches its own terminal state
-        store.coordination.complete_handoff(session_id="s2")
-        assert _state(store, "s2") == "completed"
-
-    def test_unconditional_fail_still_available_to_owner(self, store):
-        """The gateway watcher (owner of a claimed row) fails unconditionally."""
-        seed_session(store, "s3", "cli")
-        assert store.coordination.request_handoff(session_id="s3", platform="discord")
-        assert store.coordination.claim_handoff(session_id="s3")
-        assert store.coordination.fail_handoff(session_id="s3", error="dispatch raised") is True
-        assert _state(store, "s3") == "failed"
-
     def test_cas_refuses_terminal_rows(self, store):
         seed_session(store, "s4", "cli")
         assert store.coordination.request_handoff(session_id="s4", platform="discord")

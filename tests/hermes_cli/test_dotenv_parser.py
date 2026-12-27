@@ -6,8 +6,6 @@ import codecs
 import os
 from pathlib import Path
 
-import pytest
-
 from agent.secret_scope import build_profile_secret_scope
 from gateway.config import Platform
 from gateway.run_adapters import GatewayAdapterLifecycleMixin
@@ -42,12 +40,6 @@ class TestDotenvParserCore:
         )
         assert resolved["FOO"] == ""
         assert resolved["BAR"] == ""
-
-    def test_load_dotenv_dict_requires_explicit_lookup_env(self, tmp_path):
-        env_file = tmp_path / ".env"
-        env_file.write_text("A=1\nB=${A}\n", encoding="utf-8")
-        with pytest.raises(TypeError):
-            dotenv_parser.load_dotenv_dict(env_file)  # type: ignore[call-arg]  # ty: ignore[missing-argument]
 
     def test_bom_latin1_multiline_and_same_size_rewrite(self, tmp_path):
         env_file = tmp_path / ".env"

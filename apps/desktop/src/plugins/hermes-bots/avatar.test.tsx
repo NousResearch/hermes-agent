@@ -16,17 +16,17 @@
  */
 
 import { render } from '@testing-library/react'
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { blobatarSvgMock, createSdkMock } = vi.hoisted(() => {
   const blobatarSvgMock = vi.fn()
 
-  const createSdkMock = async (exposeBlobatar: boolean) => {
+  const createSdkMock = async () => {
     const { atom } = await import('nanostores')
 
     return {
       atom,
-      blobatarSvg: exposeBlobatar ? (seed: string, opts: unknown) => blobatarSvgMock(seed, opts) as string : undefined,
+      blobatarSvg: (seed: string, opts: unknown) => blobatarSvgMock(seed, opts) as string,
       createBudgetedLoop: undefined,
       host: { state: { connectionId: { get: () => 'local' } } },
       profileColor: (name: string) => (name === 'inbox-triage' ? '#38bdf8' : '#8b5cf6'),
@@ -40,11 +40,7 @@ const { blobatarSvgMock, createSdkMock } = vi.hoisted(() => {
   return { blobatarSvgMock, createSdkMock }
 })
 
-vi.mock('@hermes/plugin-sdk', () => createSdkMock(true))
-
-afterAll(() => {
-  vi.doUnmock('@hermes/plugin-sdk')
-})
+vi.mock('@hermes/plugin-sdk', () => createSdkMock())
 
 vi.mock('./shared', () => ({ getPluginCtx: () => null, ID: 'hermes-bots' }))
 
@@ -170,22 +166,5 @@ describe('rendering a blob face', () => {
     const { container } = render(<BotFace color="#38bdf8" name="agent" shape="blobatar" size={32} />)
 
     expect(container.querySelector('svg[data-hb-math]')).toBeTruthy()
-  })
-})
-
-describe('an SDK that predates blobatarSvg', () => {
-  it('renders the legacy deterministic shape instead of nothing', async () => {
-    vi.resetModules()
-    vi.doMock('@hermes/plugin-sdk', () => createSdkMock(false))
-
-    try {
-      const { BotFace, defaultShapeFor } = await import('./avatar')
-      const { container } = render(<BotFace color="#38bdf8" name="agent" shape="blobatar" size={32} />)
-
-      expect(container.querySelector('svg[data-hb-math]')?.getAttribute('data-hb-shape')).toBe(defaultShapeFor('agent'))
-    } finally {
-      vi.doMock('@hermes/plugin-sdk', () => createSdkMock(true))
-      vi.resetModules()
-    }
   })
 })

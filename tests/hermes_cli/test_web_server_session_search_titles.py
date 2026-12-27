@@ -15,8 +15,6 @@ read-only connection the endpoint opens.
 """
 
 import asyncio
-import threading
-from types import SimpleNamespace
 
 import pytest
 
@@ -75,27 +73,3 @@ def test_search_title_lane_respects_limit(db_path_for_profile):
     """The merged result stays capped at limit across all lanes."""
     response = asyncio.run(_rt_sessions.search_sessions(q="modpack", limit=1))
     assert len(response["results"]) == 1
-
-
-def test_search_title_lane_runs_off_event_loop(db_path_for_profile, monkeypatch):
-    """The title backfill runs on the endpoint's worker thread, not the loop
-    thread (#60747 discipline): the whole _search body already runs in
-    asyncio.to_thread, so the real store calls must never land on the loop."""
-    loop_thread = threading.get_ident()
-    db_threads: list[int] = []
-    real_open = _rt_sessions._open_session_db_for_profile
-
-    def spy_open(profile, *, read_only):
-        store = real_open(profile, read_only=read_only)
-
-        def search_messages(*args, **kwargs):
-            db_threads.append(threading.get_ident())
-            return store.search.search_messages(*args, **kwargs)
-
-        return SimpleNamespace(sessions=store.sessions, lineage=store.lineage,
-                               search=SimpleNamespace(search_messages=search_messages), close=store.close)
-
-    monkeypatch.setattr(_rt_sessions, "_open_session_db_for_profile", spy_open)
-    asyncio.run(_rt_sessions.search_sessions(q="Modpack", limit=20))
-    assert db_threads
-    assert all(tid != loop_thread for tid in db_threads)

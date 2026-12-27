@@ -17,6 +17,7 @@ export interface QueueIfBusyInput {
   foregroundBusy?: boolean
   text: string
   displayText?: string
+  goalResume?: string
   /** The slash invocation's attachments: they ride the parked entry and send on its drain. */
   attachments?: readonly ComposerAttachment[]
 }
@@ -39,6 +40,7 @@ export function queueKickoffIfSessionBusy({
   attachments = [],
   displayText,
   foregroundBusy = false,
+  goalResume,
   id,
   sessionId,
   storedSessionId,
@@ -55,5 +57,7 @@ export function queueKickoffIfSessionBusy({
     return 'idle'
   }
 
-  return enqueueQueuedPrompt(queueKey, { attachments: [...attachments], displayText, id, text }) ? 'queued' : 'busy'
+  const entry = enqueueQueuedPrompt(queueKey, { attachments: [...attachments], displayText, goalResume, id, text })
+
+  return entry ? 'queued' : 'busy'
 }

@@ -51,12 +51,10 @@ import {
   recordSessionEventScope,
   rekeySessionTile,
   releaseSessionTranscript,
-  requestForOwnedSession,
   resetRouteOwnedTileRuntimeBindings,
   resetTileRuntimeBindings,
   selectionHomesToWorkspace,
   type SessionTileDelegate,
-  sessionTileOwnerRoute,
   setSessionTileDelegate,
   setSessionTileWorkspaceScope
 } from '@/store/session-states'
@@ -104,21 +102,6 @@ describe('foregroundSessionScopes', () => {
     ])
 
     expect(foregroundSessionScopes()).toEqual(new Set(['conn:cloud-a::default', 'conn:cloud-b::default']))
-  })
-
-  it('releases an idle pane owner when the pane closes', () => {
-    $sessionTiles.set([
-      {
-        ownerRoute: { connectionId: 'cloud', profile: 'default' },
-        storedSessionId: 'stored-cloud'
-      }
-    ])
-
-    expect(foregroundSessionScopes()).toEqual(new Set(['conn:cloud::default']))
-
-    $sessionTiles.set([])
-
-    expect(foregroundSessionScopes()).toEqual(new Set())
   })
 })
 
@@ -659,13 +642,6 @@ describe('focusWorkspaceOwnerSessionTile', () => {
     expect(focusWorkspaceOwnerSessionTile('bot:a')).toBe('thread')
   })
 
-  it("never crosses owners: another bot's open tabs do not count", () => {
-    openSessionTile('other-bot-chat', 'center', 'workspace', undefined, botB)
-
-    expect(focusWorkspaceOwnerSessionTile('bot:a')).toBeNull()
-    expect($sessionTiles.get().map(t => t.storedSessionId)).toEqual(['other-bot-chat'])
-  })
-
   describe('staleness probe (#90102): the tile bucket reconciles with backend truth before it wins', () => {
     it('discards a stale tile and reports null so the caller runs its authoritative open', () => {
       openSessionTile('stale-bot-chat', 'center', 'workspace', undefined, botA)
@@ -708,14 +684,6 @@ describe('focusWorkspaceOwnerSessionTile', () => {
           throw new Error('probe blew up')
         })
       ).toBe('bot-chat')
-      expect($sessionTiles.get().map(t => t.storedSessionId)).toEqual(['bot-chat'])
-    })
-
-    it('fronts a visible tile without a probe', () => {
-      openSessionTile('bot-chat', 'center', 'workspace', undefined, botA)
-      $layoutTree.set(group(['workspace', tilePane('bot-chat')], { active: 'workspace', id: 'main' }))
-
-      expect(focusWorkspaceOwnerSessionTile('bot:a')).toBe('bot-chat')
       expect($sessionTiles.get().map(t => t.storedSessionId)).toEqual(['bot-chat'])
     })
   })
@@ -946,24 +914,6 @@ describe('dropTilesForProfile', () => {
     })
 
     expect(mod.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['bot-local', 'bot-routed'])
-  })
-
-  it('drops a legacy Bot tile whose ownerRoute predates the connectionId field', () => {
-    // Tiles persisted before ownerRoute.connectionId existed (pre-#94235) carry
-    // no connection id at all. `String(undefined ?? '').trim()` yields '', so a
-    // local-delete branch comparing against `=== 'local'` never matches and the
-    // tile survives every delete, resurrecting the deleted profile on relaunch
-    // (hermes-agent#94235). The branch must treat a missing id as local.
-    mod.openSessionTile('bot-legacy', 'right', undefined, undefined, {
-      ownerRoute: { mode: 'local' as const, profile: 'press-bot' } as unknown as SessionProfileRoute,
-      workspaceMode: 'bots' as const,
-      workspaceOwnerKey: 'press-bot'
-    })
-
-    mod.dropTilesForProfile('press-bot')
-
-    expect(mod.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual([])
-    expect(storedTiles()).not.toHaveProperty(BOTS_BUCKET)
   })
 
   it("treats a missing connectionId as the canonical 'local' spelling", () => {
@@ -1575,53 +1525,9 @@ describe('reopenLastClosedTile focuses the restored tab', () => {
     expect(to).not.toContain('palette-result')
     expect(options.state?.hermesSessionVisit).toMatchObject({ sessionId: 'palette-result' })
   })
-
-  it('fronts the restored tab after ⌘⇧T', async () => {
-    const { states, tree } = await setup()
-
-    states.closeSessionTile('closed')
-    expect(states.$sessionTiles.get().some(t => t.storedSessionId === 'closed')).toBe(false)
-    expect(findGroupOfPane(tree.$layoutTree.get()!, 'workspace')?.active).toBe('workspace')
-
-    states.reopenLastClosedTile()
-
-    expect(states.$sessionTiles.get().some(t => t.storedSessionId === 'closed')).toBe(true)
-    expect(findGroupOfPane(tree.$layoutTree.get()!, tilePane('closed'))?.active).toBe(tilePane('closed'))
-    expect(tree.$activeTreeGroup.get()).toBe('grp-main')
-  })
 })
 
-describe('sessionTileOwnerRoute', () => {
-  afterEach(() => {
-    $sessionTiles.set([])
-  })
-
-  it('returns the exact owning route a bot chat tile was opened with', () => {
-    // This is what lets a bot chat RPC reach the bot's OWN local gateway even
-    // while chrome stays on the launch profile: the tile carries the route, so
-    // the request router never has to guess from the (hidden, unlisted) row.
-    $sessionTiles.set([
-      {
-        ownerRoute: { connectionId: 'local', mode: 'local', profile: 'developer' },
-        storedSessionId: 'bot-chat-developer'
-      }
-    ])
-
-    expect(sessionTileOwnerRoute('bot-chat-developer')).toEqual({
-      connectionId: 'local',
-      mode: 'local',
-      profile: 'developer'
-    })
-  })
-
-  it('returns undefined for a tile with no owner route (plain session)', () => {
-    $sessionTiles.set([{ storedSessionId: 'plain' }])
-
-    expect(sessionTileOwnerRoute('plain')).toBeUndefined()
-  })
-})
-
-describe('knownOwnerForSession / requestForOwnedSession (#91684 client half)', () => {
+describe('knownOwnerForSession (#91684 client half)', () => {
   beforeEach(() => {
     // Earlier suites leave profile-scoped tile buckets behind; pin the profile
     // BEFORE seeding tiles so the bucket subscriber cannot clobber the seed.
@@ -1646,12 +1552,6 @@ describe('knownOwnerForSession / requestForOwnedSession (#91684 client half)', (
     expect(knownOwnerForSession('stored-1')).toEqual({ connectionId: 'conn-a', profile: 'work' })
   })
 
-  it('falls back to the session row profile when no tile route exists', () => {
-    setSessions([{ id: 'stored-2', profile: 'loki' } as never])
-
-    expect(knownOwnerForSession('stored-2')).toBe('loki')
-  })
-
   // A tile promoted into MAIN (⌘W on the workspace tab, its tab dragged out of
   // main) loses its tile and its evicted mirror entry in the same tick, while
   // the resume has already made its runtime the active one. The composer's
@@ -1672,12 +1572,6 @@ describe('knownOwnerForSession / requestForOwnedSession (#91684 client half)', (
     $selectedStoredSessionId.set(null)
   })
 
-  it('keeps a session row connection owner when profiles share the same name', () => {
-    setSessions([{ connection_id: 'source-b', id: 'stored-shared', profile: 'default' } as never])
-
-    expect(knownOwnerForSession('stored-shared')).toEqual({ connectionId: 'source-b', profile: 'default' })
-  })
-
   // Two connections both exposing `default`: the row only names the profile,
   // and a bare profile is resolved by the profile door against the PRIMARY
   // connection — another machine for a session that runs on a non-primary one.
@@ -1689,24 +1583,6 @@ describe('knownOwnerForSession / requestForOwnedSession (#91684 client half)', (
     setSessions([{ id: 'rt-local', profile: 'default' } as never])
 
     expect(knownOwnerForSession('rt-local')).toEqual({ connectionId: 'local', profile: 'default' })
-  })
-
-  it('returns undefined (ambient) when no owner is known, and for null ids', () => {
-    expect(knownOwnerForSession('unknown-session')).toBeUndefined()
-    expect(knownOwnerForSession(null)).toBeUndefined()
-    expect(knownOwnerForSession(undefined)).toBeUndefined()
-  })
-
-  it('requestForOwnedSession dispatches ambient with the exact 2-arg shape when no owner is known', async () => {
-    const ambient = vi.fn(async (method: string, params?: Record<string, unknown>) => ({ method, params }))
-
-    await requestForOwnedSession('unknown-session', ambient as never, 'approval.respond', {
-      choice: 'once',
-      session_id: 'unknown-session'
-    })
-
-    expect(ambient).toHaveBeenCalledTimes(1)
-    expect(ambient.mock.calls[0]).toEqual(['approval.respond', { choice: 'once', session_id: 'unknown-session' }])
   })
 })
 

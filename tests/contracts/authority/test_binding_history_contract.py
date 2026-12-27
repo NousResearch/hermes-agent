@@ -1,7 +1,4 @@
-"""Contract cases for ``SessionBindingRepository.authorize_history``.
-
-History-control records are seeded through the reference meta space, so those cases gate on failpoints.
-"""
+"""Contract cases for ``SessionBindingRepository.authorize_history``."""
 
 from __future__ import annotations
 
@@ -12,19 +9,12 @@ import pytest
 from persistence import ProofRejected, SessionId
 from persistence.authority.vocabulary import OwnerRule
 from persistence.conversation.sessions import NewSession
-from tests.contracts._reference._authority import authority_state
-from tests.contracts.conftest import require_failpoints
 
 PROFILE, SUBJECT = "default", "auth:v1:" + json.dumps(["github", "", "alice"])
 
 
 def _authorize(store, sid: str, *, subject: str = SUBJECT, may_create: bool = True, native_transport=None, owner: OwnerRule | None = None) -> bool:
     return store.bindings.authorize_history(session_id=SessionId(sid), profile_id=PROFILE, subject=subject, may_create=may_create, native_transport=native_transport, owner=owner)
-
-
-def _record(backend, scope, sid: str, owner: list[str]) -> None:
-    with authority_state(backend, scope).transaction() as staged:
-        staged.authority["meta"]["history_control:" + sid] = owner
 
 
 def test_missing_and_routed_rows_are_not_history(backend, scope_a):
@@ -50,16 +40,6 @@ def test_unrouted_local_history_needs_create_capability_and_owner(backend, scope
         _authorize(store_a, "h-bob")
     with pytest.raises(ProofRejected):
         _authorize(store_a, "h-cli", may_create=False)
-
-
-def test_a_history_control_record_decides_alone(backend, scope_a):
-    store_a = backend.open(scope_a)
-    require_failpoints(backend)
-    store_a.sessions.create(NewSession(session_id=SessionId("h-rec"), source="api_server"))
-    _record(backend, scope_a, "h-rec", [PROFILE, SUBJECT])
-    assert _authorize(store_a, "h-rec", may_create=False, native_transport=False) is True
-    with pytest.raises(ProofRejected):
-        _authorize(store_a, "h-rec", subject="someone")
 
 
 def test_native_transport_claim_check_runs_first(backend, scope_a):

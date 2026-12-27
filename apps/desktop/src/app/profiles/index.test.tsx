@@ -154,7 +154,7 @@ describe('ProfilesView', () => {
     expect(screen.getByText(missing)).toBeTruthy()
 
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save SOUL.md' })))
-    expect(updateProfileSoul).toHaveBeenLastCalledWith('default', '# My instructions')
+    expect(updateProfileSoul).toHaveBeenLastCalledWith('default', '# My instructions', undefined)
     expect(screen.queryByText(missing)).toBeNull()
 
     // An existing empty file is not a missing file. Selecting a row remounts

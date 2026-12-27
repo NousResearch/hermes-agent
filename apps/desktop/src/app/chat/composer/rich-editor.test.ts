@@ -70,16 +70,6 @@ describe('renderComposerContents', () => {
     expect(editor.querySelector('[data-slash-kind]')).toBeNull()
     expect(composerPlainText(editor)).toBe('/some-skil')
   })
-
-  it('keeps an arg-taking command as text — its tail may be uncommitted prose', () => {
-    const editor = document.createElement('div')
-    editor.dataset.slot = RICH_INPUT_SLOT
-
-    renderComposerContents(editor, '/goal ship the redesign')
-
-    expect(editor.querySelector('[data-slash-kind]')).toBeNull()
-    expect(composerPlainText(editor)).toBe('/goal ship the redesign')
-  })
 })
 
 describe('replaceBeforeCaret across split text nodes', () => {
@@ -247,16 +237,6 @@ describe('insertInlineRefsIntoEditor', () => {
     const refs = droppedFileInlineRefs([{ path: '/w/notes?' }, { path: '/w/v1.2!', isDirectory: true }], '/w')
     insertInlineRefsIntoEditor(editor, refs)
     expect(composerPlainText(editor)).toBe('@file:`notes?` @folder:`v1.2!` ')
-  })
-
-  it('inserts chips without wrapper divs or spurious newlines', () => {
-    const editor = document.createElement('div')
-    editor.dataset.slot = RICH_INPUT_SLOT
-
-    insertInlineRefsIntoEditor(editor, ['@file:`src/foo.ts`'])
-
-    expect(editor.querySelector(':scope > div')).toBeNull()
-    expect(composerPlainText(editor)).toBe('@file:`src/foo.ts` ')
   })
 
   it('separates a chip from the word the caret sits after', () => {

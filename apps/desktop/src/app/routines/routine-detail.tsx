@@ -23,6 +23,7 @@ import { RoutineBanner, StatusChip, useAgentLabel } from './routine-parts'
 import { RoutineRuns } from './routine-runs'
 import { capitalized, describeSchedule, formatMoment } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
+import { RoutineWebhooks } from './routine-webhooks'
 import { useRoutinesCopy } from './routines-copy'
 import { openRoutineSheet, refOf } from './routines-store'
 import type { RoutineActions } from './use-routine-actions'
@@ -89,6 +90,7 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
       <div className="routines-detail-body">
         <RoutineBanner busy={actions.isBusy(job) || live} job={job} onRetry={() => void actions.runNow(job)} />
         <RoutineSummary job={job} />
+        <RoutineWebhooks job={job} source={source} />
         <RoutineRuns job={job} live={live} onOpenSession={onOpenSession} source={source} />
       </div>
     </div>

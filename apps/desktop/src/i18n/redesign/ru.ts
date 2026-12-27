@@ -452,7 +452,18 @@ export const ruRedesign: RedesignOverlay = {
     restartNeeded: 'Вебхуки включены, но Hermes всё ещё нужно перезапустить, чтобы приёмник заработал.',
     restartGateway: 'Перезапустить Hermes',
     restartFailed: detail => `Не удалось перезапустить Hermes${detail}`,
-    enabledRestarting: 'Вебхуки включены; Hermes перезапускается...'
+    enabledRestarting: 'Вебхуки включены; Hermes перезапускается...',
+    routine: {
+      destinationRoutine: 'Запустить существующую рутину',
+      routine: 'Рутина',
+      routinePlaceholder: 'Выберите рутину',
+      noRoutines: 'У этого агента пока нет рутин.',
+      routineRequired: 'Выберите рутину для запуска',
+      routineHint: 'Действуют собственные инструкции, навыки и доставка рутины. Каждое событие запускает её один раз, помимо расписания.',
+      eventContextPlaceholder: 'Добавляется к инструкциям рутины для этого запуска (необязательно)',
+      runsRoutine: 'Запускает рутину',
+      missingRoutine: (id: string) => `Рутина не найдена (${id})`
+    }
   },
   profiles: {
     close: 'Закрыть агентов',

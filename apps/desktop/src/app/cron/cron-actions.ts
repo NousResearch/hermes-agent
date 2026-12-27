@@ -1,4 +1,5 @@
 import { type CronJob, getApiRequestConnection, getCronJobs, triggerCronJob } from '@/hermes'
+import { queryClient } from '@/lib/query-client'
 import { $desktopBoot } from '@/store/boot'
 import {
   beginCronJobsAction,
@@ -10,6 +11,8 @@ import {
 } from '@/store/cron'
 import { activeGateway } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
+
+import { WEBHOOK_ROUTINES_QUERY_ROOT } from '../webhooks/webhook-queries'
 
 export interface CronTriggerRefreshResult {
   jobs: CronJob[] | null
@@ -85,6 +88,8 @@ export async function mutateAndRefreshCronJobs<T>(
     return { jobs: null, refreshError: null, stale: true, value: null }
   }
 
+  // The webhook routine picker reads routines through its own query; a write makes it re-read.
+  void queryClient.invalidateQueries({ queryKey: WEBHOOK_ROUTINES_QUERY_ROOT })
   const refreshed = await refreshCronJobs(profile)
 
   if (!isCurrent()) {

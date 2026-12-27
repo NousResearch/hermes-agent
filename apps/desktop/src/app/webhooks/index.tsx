@@ -6,33 +6,17 @@ import { PageLoader } from '@/components/page-loader'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { CopyButton } from '@/components/ui/copy-button'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle
-} from '@/components/ui/dialog'
-import { Field, FieldHint } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
-import {
-  createWebhook,
+  type CronJob,
   deleteWebhook,
   enableWebhooks,
   getWebhooks,
   setWebhookEnabled,
   type WebhookRoute,
-  type WebhookSignature,
   type WebhooksResponse
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { AlertTriangle, Globe, Plus, RefreshCw } from '@/lib/icons'
-import { cn } from '@/lib/utils'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { runGatewayRestart } from '@/store/system-actions'
@@ -53,28 +37,11 @@ import {
   PanelPill,
   PanelSectionLabel
 } from '../overlays/panel'
-import { ListRow } from '../settings/primitives'
+import { routineTitle } from '../routines/routine-model'
 
-const DELIVER_OPTIONS: readonly string[] = ['log', 'telegram', 'discord', 'slack', 'email', 'github_comment']
-const SIGNATURE_OPTIONS: readonly WebhookSignature[] = ['generic', 'github', 'gitlab', 'linear']
-
-interface CreatedWebhook {
-  secret: string
-  url: string
-}
-
-// One affordance for "value + CopyButton": flat, token-backed (no border, no
-// raw literals). DESIGN.md Principle 1 (flat, not boxed) + 4 (tokens, not
-// literals). Reused by the detail URL row and the create-result URL/secret so
-// there is a single copyable-value chrome in this file.
-function CopyValueRow({ copyLabel, mono = true, value }: { copyLabel: string; mono?: boolean; value: string }) {
-  return (
-    <div className="flex items-center gap-1 rounded bg-foreground/5 px-2.5 py-1.5 text-[0.7rem]">
-      <span className={cn('min-w-0 flex-1 truncate text-foreground/80', mono && 'font-mono')}>{value}</span>
-      <CopyButton appearance="icon" buttonSize="icon-sm" label={copyLabel} text={value} />
-    </div>
-  )
-}
+import { CopyValueRow } from './copy-value-row'
+import { CreateWebhookDialog, type ProfileRoutines, useProfileRoutines } from './create-webhook-dialog'
+import { WEBHOOKS_QUERY_ROOT } from './webhook-queries'
 
 interface WebhooksViewProps {
   onClose: () => void
@@ -100,7 +67,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
   const w = t.webhooks
   const frame = usePageFrameCopy()
   const queryClient = useQueryClient()
-  const queryKey = useMemo(() => ['webhooks', backendProfile] as const, [backendProfile])
+  const queryKey = useMemo(() => [...WEBHOOKS_QUERY_ROOT, backendProfile] as const, [backendProfile])
   const ownerActive = useRef(true)
 
   // StrictMode rehearses this effect as mount → cleanup → mount; setting the
@@ -125,16 +92,6 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
   const [selectedName, setSelectedName] = useState<null | string>(null)
 
   const [createOpen, setCreateOpen] = useState(false)
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
-  const [events, setEvents] = useState('')
-  const [deliver, setDeliver] = useState('log')
-  const [deliverOnly, setDeliverOnly] = useState(false)
-  const [signature, setSignature] = useState<WebhookSignature>('generic')
-  const [prompt, setPrompt] = useState('')
-  const [skills, setSkills] = useState('')
-  const [creating, setCreating] = useState(false)
-  const [created, setCreated] = useState<CreatedWebhook | null>(null)
 
   const [pendingDelete, setPendingDelete] = useState<null | string>(null)
 
@@ -158,20 +115,26 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
 
   const enabled = data?.enabled ?? false
   const subscriptions = useMemo(() => data?.subscriptions ?? [], [data])
+  // Names for routes that run a routine; read only when one does.
+  const routines = useProfileRoutines(
+    backendProfile,
+    subscriptions.some(sub => sub.cron_job)
+  )
 
   // Pull fresh backend truth into the cache. `silent` swallows the error toast
   // for post-mutation reconciles (the mutation already reported success/failure).
   const reload = useCallback(
     async (silent = false) => {
       try {
-        await queryClient.invalidateQueries({ queryKey })
+        // Every webhook list (this page and each routine's Incoming webhooks) re-reads after a write.
+        await queryClient.invalidateQueries({ queryKey: WEBHOOKS_QUERY_ROOT })
       } catch (err) {
         if (!silent && ownerActive.current) {
           notifyError(err, w.loadFailed)
         }
       }
     },
-    [queryClient, queryKey, w.loadFailed]
+    [queryClient, w.loadFailed]
   )
 
   useRefreshHotkey(() => void refetch())
@@ -241,78 +204,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
     }
   }, [backendProfile, reload, w])
 
-  const resetForm = useCallback(() => {
-    setName('')
-    setDescription('')
-    setEvents('')
-    setDeliver('log')
-    setDeliverOnly(false)
-    setSignature('generic')
-    setPrompt('')
-    setSkills('')
-  }, [])
-
-  const closeCreate = useCallback(() => {
-    if (creating) {
-      return
-    }
-
-    setCreateOpen(false)
-    setCreated(null)
-  }, [creating])
-
-  const handleCreate = useCallback(async () => {
-    if (!name.trim()) {
-      notify({ kind: 'error', message: w.nameRequired })
-
-      return
-    }
-
-    setCreating(true)
-
-    try {
-      const eventsList = events
-        .split(',')
-        .map(e => e.trim())
-        .filter(Boolean)
-
-      const skillsList = skills
-        .split(',')
-        .map(s => s.trim())
-        .filter(Boolean)
-
-      const res = await createWebhook(
-        {
-          deliver,
-          deliver_only: deliverOnly,
-          description: description.trim() || undefined,
-          events: eventsList.length ? eventsList : undefined,
-          name: name.trim(),
-          prompt: prompt.trim() || undefined,
-          signature,
-          skills: skillsList.length ? skillsList : undefined
-        },
-        backendProfile
-      )
-
-      if (!ownerActive.current) {
-        return
-      }
-
-      notify({ kind: 'success', message: w.created })
-      setCreated({ secret: res.secret, url: res.url })
-      resetForm()
-      void reload(true)
-    } catch (err) {
-      if (ownerActive.current) {
-        notifyError(err, w.createFailed(''))
-      }
-    } finally {
-      if (ownerActive.current) {
-        setCreating(false)
-      }
-    }
-  }, [backendProfile, deliver, deliverOnly, description, events, name, prompt, reload, resetForm, signature, skills, w])
+  const isOwnerActive = useCallback(() => ownerActive.current, [])
 
   const handleToggle = useCallback(
     async (subName: string, nextEnabled: boolean) => {
@@ -446,14 +338,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
           {banners}
           <PanelEmpty
             action={
-              <Button
-                disabled={!enabled || enabling}
-                onClick={() => {
-                  setCreated(null)
-                  setCreateOpen(true)
-                }}
-                size="sm"
-              >
+              <Button disabled={!enabled || enabling} onClick={() => setCreateOpen(true)} size="sm">
                 <Plus />
                 {w.newSubscription}
               </Button>
@@ -490,142 +375,26 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
                 />
               ))}
               {visible.length === 0 && <p className="px-2 py-4 text-center text-xs text-muted-foreground">{w.empty}</p>}
-              <PanelAddButton
-                label={w.newSubscription}
-                onClick={() => {
-                  setCreated(null)
-                  setCreateOpen(true)
-                }}
-              />
+              <PanelAddButton label={w.newSubscription} onClick={() => setCreateOpen(true)} />
             </PanelList>
 
-            {selectedSub ? <WebhookDetail sub={selectedSub} /> : <PanelEmpty description={w.empty} icon="search" />}
+            {selectedSub ? (
+              <WebhookDetail routines={routines} sub={selectedSub} />
+            ) : (
+              <PanelEmpty description={w.empty} icon="search" />
+            )}
           </PanelBody>
         </>
       )}
 
-      {/* Create subscription dialog */}
-      <Dialog onOpenChange={open => !open && closeCreate()} open={createOpen}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{created ? w.createdTitle : w.newSubscription}</DialogTitle>
-            {created && <DialogDescription>{w.createdSecretHint}</DialogDescription>}
-          </DialogHeader>
-
-          {created ? (
-            <div className="grid gap-2">
-              <ListRow action={<CopyValueRow copyLabel={w.copy} value={created.url} />} title={w.webhookUrl} wide />
-              <ListRow action={<CopyValueRow copyLabel={w.copy} value={created.secret} />} title={w.secretOnce} wide />
-              <DialogFooter>
-                <Button onClick={closeCreate} size="sm">
-                  {w.done}
-                </Button>
-              </DialogFooter>
-            </div>
-          ) : (
-            <form
-              className="grid gap-4"
-              onSubmit={e => {
-                e.preventDefault()
-                void handleCreate()
-              }}
-            >
-              <div className="grid items-start gap-4 sm:grid-cols-2">
-                <Field htmlFor="webhook-name" label={w.fieldName}>
-                  <Input
-                    autoFocus
-                    id="webhook-name"
-                    onChange={e => setName(e.target.value)}
-                    placeholder={w.fieldNamePlaceholder}
-                    value={name}
-                  />
-                </Field>
-                <Field htmlFor="webhook-description" label={w.fieldDescription}>
-                  <Input
-                    id="webhook-description"
-                    onChange={e => setDescription(e.target.value)}
-                    placeholder={w.fieldDescriptionPlaceholder}
-                    value={description}
-                  />
-                </Field>
-              </div>
-
-              <Field htmlFor="webhook-prompt" label={w.fieldPrompt}>
-                <Textarea
-                  className="min-h-24"
-                  id="webhook-prompt"
-                  onChange={e => setPrompt(e.target.value)}
-                  placeholder={w.fieldPromptPlaceholder}
-                  value={prompt}
-                />
-              </Field>
-
-              <div className="grid items-start gap-4 sm:grid-cols-2">
-                <Field htmlFor="webhook-events" label={w.fieldEvents}>
-                  <Input
-                    id="webhook-events"
-                    onChange={e => setEvents(e.target.value)}
-                    placeholder={w.fieldEventsPlaceholder}
-                    value={events}
-                  />
-                </Field>
-                <Field htmlFor="webhook-skills" label={w.fieldSkills}>
-                  <Input
-                    id="webhook-skills"
-                    onChange={e => setSkills(e.target.value)}
-                    placeholder={w.fieldSkillsPlaceholder}
-                    value={skills}
-                  />
-                </Field>
-              </div>
-
-              <div className="grid items-start gap-4 sm:grid-cols-2">
-                <Field htmlFor="webhook-deliver" label={w.fieldDeliver}>
-                  <Select onValueChange={setDeliver} value={deliver}>
-                    <SelectTrigger className="h-9 rounded-md" id="webhook-deliver">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {DELIVER_OPTIONS.map(opt => (
-                        <SelectItem key={opt} value={opt}>
-                          {w.deliverOptions[opt] ?? opt}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <Field htmlFor="webhook-deliver-only" label={w.fieldDeliverOnly}>
-                  <div className="flex h-9 items-center">
-                    <Switch checked={deliverOnly} id="webhook-deliver-only" onCheckedChange={setDeliverOnly} />
-                  </div>
-                </Field>
-              </div>
-
-              <Field htmlFor="webhook-signature" label={w.fieldSignature}>
-                <Select onValueChange={value => setSignature(value as WebhookSignature)} value={signature}>
-                  <SelectTrigger className="h-9 rounded-md" id="webhook-signature">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {SIGNATURE_OPTIONS.map(opt => (
-                      <SelectItem key={opt} value={opt}>
-                        {w.signatureOptions[opt] ?? opt}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <FieldHint>{w.fieldSignatureHint}</FieldHint>
-              </Field>
-
-              <DialogFooter>
-                <Button disabled={creating} size="sm" type="submit">
-                  {creating ? w.creating : w.create}
-                </Button>
-              </DialogFooter>
-            </form>
-          )}
-        </DialogContent>
-      </Dialog>
+      <CreateWebhookDialog
+        backendProfile={backendProfile}
+        isActive={isOwnerActive}
+        onClose={() => setCreateOpen(false)}
+        onCreated={() => void reload(true)}
+        open={createOpen}
+        routineRoutesSupported={data?.cron_job_routes === true}
+      />
 
       <ConfirmDialog
         busyLabel={w.deleting}
@@ -650,9 +419,30 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
   )
 }
 
-function WebhookDetail({ sub }: { sub: WebhookRoute }) {
+/** The routine a route runs, as the detail row names it: only a successful read may call it missing. */
+function routineTargetLabel(routines: ProfileRoutines, routineId: string, t: ReturnType<typeof useI18n>['t']): string {
+  if (routines.isError) {
+    return t.webhooks.routine.listFailed
+  }
+
+  if (!routines.data) {
+    return t.common.loading
+  }
+
+  const routine = routines.data.find((job: CronJob) => job.id === routineId)
+
+  return routine ? routineTitle(routine) : t.webhooks.routine.missingRoutine(routineId)
+}
+
+function WebhookDetail({ routines, sub }: { routines: ProfileRoutines; sub: WebhookRoute }) {
   const { t } = useI18n()
   const w = t.webhooks
+  const routineId = sub.cron_job
+
+  // A route that runs a routine has no delivery of its own: the routine's applies.
+  const target = routineId
+    ? { label: w.routine.runsRoutine, value: routineTargetLabel(routines, routineId, t) }
+    : { label: w.fieldDeliver, value: w.deliverOptions[sub.deliver] ?? sub.deliver }
 
   return (
     <PanelDetail>
@@ -664,7 +454,7 @@ function WebhookDetail({ sub }: { sub: WebhookRoute }) {
 
         <PanelMeta
           rows={[
-            { label: w.fieldDeliver, value: w.deliverOptions[sub.deliver] ?? sub.deliver },
+            target,
             {
               label: w.fieldEvents,
               value:
@@ -694,6 +484,11 @@ function WebhookDetail({ sub }: { sub: WebhookRoute }) {
               : [])
           ]}
         />
+        {routineId && routines.isError && (
+          <Button onClick={() => void routines.refetch()} size="xs" variant="secondary">
+            {t.common.retry}
+          </Button>
+        )}
 
         <CopyValueRow copyLabel={w.copy} value={sub.url} />
       </header>
@@ -707,7 +502,7 @@ function WebhookDetail({ sub }: { sub: WebhookRoute }) {
 
       {sub.prompt ? (
         <div className="space-y-1.5">
-          <PanelSectionLabel>{w.fieldPrompt}</PanelSectionLabel>
+          <PanelSectionLabel>{routineId ? w.routine.eventContext : w.fieldPrompt}</PanelSectionLabel>
           <PanelBlock>{sub.prompt}</PanelBlock>
         </div>
       ) : null}

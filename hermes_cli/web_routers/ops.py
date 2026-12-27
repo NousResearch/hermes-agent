@@ -154,6 +154,7 @@ def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> d
         "url": f"{base_url}/webhooks/{name}",
         "signature": route.get("signature"),
         "secret_set": bool(route.get("secret")),
+        "cron_job": route.get("cron_job") or None,
         # Default-enabled; only an explicit enabled:false turns a route off.
         "enabled": route.get("enabled", True) is not False,
     }
@@ -168,6 +169,9 @@ async def list_webhooks(profile: Optional[str] = None):
         return {
             "enabled": wh._is_webhook_enabled(),
             "base_url": base_url,
+            # Capability: a create with ``cron_job`` binds the route to that routine. Older
+            # backends omit this and silently save a plain agent route, so clients gate on it.
+            "cron_job_routes": True,
             "subscriptions": [
                 _webhook_route_summary(name, route, base_url)
                 for name, route in wh._load_subscriptions().items()
@@ -211,6 +215,7 @@ def _dashboard_route_signature(requested: Optional[str], expected: object) -> di
 @router.post("/api/webhooks")
 async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
     import hermes_cli.webhook as wh
+    from cron.jobs import get_job
 
     def _enabled():
         return wh._is_webhook_enabled()
@@ -224,6 +229,11 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         raise HTTPException(
             status_code=400, detail="Invalid name. Use lowercase alphanumeric with hyphens/underscores.",
         )
+    cron_job = (body.cron_job or "").strip()
+    if body.deliver_only and cron_job:
+        raise HTTPException(
+            status_code=400, detail="A route either delivers directly or fires a routine, not both.",
+        )
     if body.deliver_only and body.deliver == "log":
         raise HTTPException(
             status_code=400, detail="Direct delivery requires a real target (telegram, discord, …), not 'log'.",
@@ -231,6 +241,10 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
 
     def _snapshot():
         subscriptions = wh._load_subscriptions()
+        # By stable id inside the request's own profile store: a name could retarget the route
+        # after a rename, and another profile's id simply does not exist here.
+        if cron_job and get_job(cron_job) is None:
+            raise HTTPException(status_code=400, detail="No routine with that id in this profile.")
         return subscriptions.get(name, wh._MISSING_SUBSCRIPTION)
 
     expected = await config_scoped_to_thread(profile, _snapshot)
@@ -252,6 +266,11 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         route["deliver_only"] = True
     if body.deliver_chat_id:
         route["deliver_extra"] = {"chat_id": body.deliver_chat_id}
+    if cron_job:
+        # The routine's own delivery and skills apply (the gateway ignores the route's); store the
+        # route as the CLI does so nothing on disk claims otherwise.
+        route.update(cron_job=cron_job, deliver="log", skills=[])
+        route.pop("deliver_extra", None)
 
     def _save():
         try:

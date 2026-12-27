@@ -387,6 +387,19 @@ export const arRedesign: RedesignOverlay = {
       }
     }
   },
+  webhooks: {
+    routine: {
+      destinationRoutine: 'تشغيل روتين موجود',
+      routine: 'الروتين',
+      routinePlaceholder: 'اختر روتينًا',
+      noRoutines: 'لا توجد روتينات لهذا الوكيل بعد.',
+      routineRequired: 'اختر روتينًا لتشغيله',
+      routineHint: 'تُطبَّق تعليمات الروتين ومهاراته وطريقة تسليمه. كل حدث يشغّله مرة واحدة، إلى جانب جدوله.',
+      eventContextPlaceholder: 'يُضاف إلى تعليمات الروتين في هذا التشغيل (اختياري)',
+      runsRoutine: 'يشغّل الروتين',
+      missingRoutine: (id: string) => `روتين مفقود (${id})`
+    }
+  },
   profiles: {
     nameHint: 'اسم الوكيل',
     title: 'الوكلاء',

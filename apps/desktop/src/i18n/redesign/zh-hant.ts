@@ -492,6 +492,19 @@ export const zhHantRedesign: RedesignOverlay = {
       }
     }
   },
+  webhooks: {
+    routine: {
+      destinationRoutine: '執行現有例行程序',
+      routine: '例行程序',
+      routinePlaceholder: '選擇例行程序',
+      noRoutines: '此智慧體還沒有例行程序。',
+      routineRequired: '請選擇要執行的例行程序',
+      routineHint: '套用例行程序自身的指示、技能與傳送設定。每個事件執行一次，與其排程並行。',
+      eventContextPlaceholder: '本次執行時附加到例行程序的指示（選填）',
+      runsRoutine: '執行例行程序',
+      missingRoutine: (id: string) => `找不到例行程序（${id}）`
+    }
+  },
   profiles: {
     close: '關閉智慧體',
     title: '智慧體',

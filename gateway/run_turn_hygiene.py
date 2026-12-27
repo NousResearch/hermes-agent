@@ -209,9 +209,8 @@ class GatewayTurnHygieneMixin:
         """``(tokens, source)`` without a provider reading at hand: the anchor persisted on the session row
         (real count + delta of what was appended since, survives gateway restarts), else the rough estimate
         (runs 30-50% high, which only fires hygiene early — safe). Do NOT compensate with a threshold multiplier."""
-        from agent.compaction.image_token_cost import image_cost_context, learned_image_token_cost
+        from agent.compaction.context_accounting import image_cost_context, learned_image_token_cost, persisted_anchor_tokens
         from agent.model_metadata import estimate_messages_tokens_rough
-        from agent.compaction.usage_anchor import persisted_anchor_tokens
         store = getattr(self, "persistence", None)
         # Images in any local delta/estimate are priced at the cost learned from this model's usage.
         with image_cost_context(learned_image_token_cost(hs.model, hs.base_url)):

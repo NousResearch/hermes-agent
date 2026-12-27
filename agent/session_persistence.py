@@ -638,6 +638,9 @@ def _db_flush_failed(agent, e: Exception, batch_rows: list[dict[str, Any]], adop
 class SessionPersistenceMixin:
     """Session DB flush and trajectory persistence (see module docstring)."""
 
+    # None: no cut-off route handed over this turn; else the text it had shown, once an ending settled it.
+    _truncation_handoff: Optional[str] = None
+
     def _apply_persist_user_message_override(self, messages: list[dict]) -> None:
         """Rewrite the current-turn user message in place: some paths send an API-only variant that must not
         leak into transcripts or resumed history."""
@@ -674,11 +677,13 @@ class SessionPersistenceMixin:
         """
         from agent.agent_init_session import agent_interface
         from agent.agent_runtime_helpers import note_turn_persisted
+        from agent.turn_truncation import settle_handed_over_text
         with _persist_lock(self):
             # Only the scaffolding goes here. Closing a tool tail this uncovers is the exit
             # owner's job (``_close_transcript_tail``, ``abort_turn_on_interrupt``): only it knows
             # the reason to record.
             self._drop_trailing_empty_response_scaffolding(messages)
+            settle_handed_over_text(self, messages)
             self._session_messages = messages
             saved = self._flush_messages_to_session_db(messages, conversation_history)
             # Drain async token-accounting deltas at every persist point; cheap no-op when nothing queued.

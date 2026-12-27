@@ -143,6 +143,7 @@ The fallback activates automatically when the primary model fails with:
 - **Auth failures** (HTTP 401, 403) — immediately (no point retrying)
 - **Not found** (HTTP 404) — immediately
 - **Invalid responses** — when the API returns malformed or empty responses repeatedly. An HTTP-200 body whose only assistant text is a router's `Connect timeout, please try again later.` with zero completion tokens counts as invalid too (streamed or not, in the main loop, the iteration-limit summary and auxiliary calls), so it is retried instead of shown as the answer. A streamed refusal (the model declining with an explanation on the refusal channel) is a terminal `content_filter` result, not an empty response, so it is surfaced rather than retried. On the native Anthropic wire a `stop_reason: refusal` arrives with an empty body; Hermes reports the reason from the response's `stop_details` (category and, when present, explanation) in the refusal message and in the log line (`native_stop_reason=… stop_details=…`).
+- **Replies that keep getting cut off** — when every continuation attempt (or every retry of a cut-off tool call) hits the output limit again or loses its stream. The fallback continues the text already shown instead of starting over. A prompt that fills the context window, a detected repetition loop and a turn you stop do not trigger it.
 
 When triggered, Hermes:
 

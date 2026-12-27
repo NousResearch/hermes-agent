@@ -577,7 +577,8 @@ def apply_retry_restarts(
         return _verdict("continue")
 
     if _retry.restart_with_rebuilt_messages:
-        restart_count += 1
+        # A cut-off reply is a response too: a chain whose every route truncates is bounded by its length.
+        restart_count = 1 if response is not None else restart_count + 1
         if restart_count > max_retries:
             # A stall/failure keeps re-escalating to the fallback chain: stop refunding the
             # iteration budget and re-issuing, or a runaway turn holds the turn lease

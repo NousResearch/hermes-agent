@@ -35,6 +35,8 @@ from tools.code_execution_rpc import (
     RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, in_flight_fields,
     tool_errors_since,
 )
+from agent.redact import redact_code_output
+from agent.redaction.cut import clean_cut
 from tools.results import head_tail_split, truncation_notice
 from tools.code_output_advice import saved_output_advice
 
@@ -97,7 +99,8 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
         from utils.spill_safety import ensure_spill_dir, write_text_exclusive
         from tools.results import _persist_hosted
         if len(stdout_text) > MAX_SPILLED_STDOUT_BYTES:
-            stdout_text = (stdout_text[:MAX_SPILLED_STDOUT_BYTES]
+            end = clean_cut(stdout_text, MAX_SPILLED_STDOUT_BYTES, redact_code_output, keep="head")
+            stdout_text = (stdout_text[:end]
                            + f"\n\n[... spill capped at {MAX_SPILLED_STDOUT_BYTES:,} bytes ...]")
         stdout_text = _sanitize_output_text(stdout_text)
         digest = hashlib.sha256(stdout_text.encode("utf-8", errors="replace")).hexdigest()[:12]
@@ -522,7 +525,6 @@ def _sanitize_output_text(text: str) -> str:
     """ANSI strip + secret redaction for tool-bound output text. Output often echoes source/config,
     so redact_code_output keeps code_file=True except on env-dump-shaped lines."""
     from utils.text import strip_ansi
-    from agent.redact import redact_code_output
     return redact_code_output(strip_ansi(text))
 
 
@@ -595,7 +597,6 @@ def _finish_remote_kernel_result(kernel_result: dict[str, Any], *,
         _apply_timeout(result, f"Cell timed out after {timeout}s; the remote session kernel was "
                                "killed and its state was lost. The next call starts fresh.")
     elif result["status"] == "error" and kernel_result.get("error"):
-        from agent.redact import redact_code_output
         result["error"] = redact_code_output(kernel_result["error"])  # raw last line of the remote traceback
     return json.dumps(result, ensure_ascii=False)
 

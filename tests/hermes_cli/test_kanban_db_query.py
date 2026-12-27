@@ -1096,6 +1096,58 @@ def test_query_keeps_one_board_snapshot_during_unlink(kb_env, monkeypatch, graph
     assert child not in {node["id"] for node in after["nodes"]}
 
 
+def test_search_count_and_ids_share_snapshot_during_unlink(kb_env, monkeypatch):
+    """A COUNT/ID race must not yield total=1, returned=0, truncated=true."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_query as kq
+
+    parent, child = "t_00000001", "t_00000002"
+    _board("alpha")
+    real_connect = kq._connect_ro
+    state = {"unlinked": False}
+
+    class TriggerConnection:
+        """Run a writer commit between the COUNT and ID SELECTs of _search."""
+
+        def __init__(self, conn, writer):
+            self._conn = conn
+            self._writer = writer
+            self._executes = 0
+
+        def execute(self, sql, *args, **kwargs):
+            self._executes += 1
+            if self._executes == 2:
+                assert not state["unlinked"]
+                assert kb.unlink_tasks(self._writer, parent, child)
+                state["unlinked"] = True
+            return self._conn.execute(sql, *args, **kwargs)
+
+        def close(self):
+            self._conn.close()
+
+    with _connect("alpha") as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        _chain(writer, [parent, child])
+
+        def connect_with_concurrent_unlink(path):
+            return TriggerConnection(real_connect(path), writer)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(kq, "_connect_ro", connect_with_concurrent_unlink)
+            during = kq.query_kanban({"boards": "alpha", "has_unsatisfied_parents": True})
+        assert state["unlinked"]
+
+    assert during["ok"], during
+    assert during["counts"] == {"total": 1, "returned": 1, "truncated": False}, during
+    assert during["truncated"] is False
+    assert during["next_offset"] is None
+    assert [(node["id"], node["parents"]) for node in during["nodes"]] == [(child, [parent])], during
+    after = kq.query_kanban({"boards": "alpha", "has_unsatisfied_parents": True})
+    assert after["ok"], after
+    assert after["nodes"] == []
+    assert after["counts"]["total"] == 0
+
+
 def test_query_is_strictly_read_only(kb_env):
     """G50: search then graph leave files, schema, table counts and the todo row untouched."""
     from hermes_cli import kanban_db as kb

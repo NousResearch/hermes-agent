@@ -54,8 +54,9 @@ function packageBasename(spec: string): string {
   return cleanupName(bare.split('/').pop() ?? bare)
 }
 
-// Shell-ish tokenizer: whitespace-split with single/double quotes (and
-// backslash escapes inside double quotes). Null on an unterminated quote.
+// Shell-ish tokenizer: whitespace-split with single/double quotes. Inside double
+// quotes a backslash is an escape only before `$` or in a run that ends at a `"`,
+// so `C:\dir` and `\\server\share` stay intact. Null on an unterminated quote.
 function tokenize(line: string): null | string[] {
   const tokens: string[] = []
   let current = ''
@@ -68,7 +69,7 @@ function tokenize(line: string): null | string[] {
     if (quote) {
       if (ch === quote) {
         quote = null
-      } else if (ch === '\\' && quote === '"' && i + 1 < line.length) {
+      } else if (ch === '\\' && quote === '"' && /^(\$|\\*")/.test(line.slice(i + 1))) {
         current += line[++i]
       } else {
         current += ch

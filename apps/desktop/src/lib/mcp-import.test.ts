@@ -84,6 +84,19 @@ describe('parseMcpImport', () => {
       ])
     })
 
+    it.each([
+      ['"C:\\Users\\me\\My Files"', 'C:\\Users\\me\\My Files'],
+      ['"\\\\server\\share\\My Files"', '\\\\server\\share\\My Files'],
+      ['"C:\\My Files\\\\"', 'C:\\My Files\\'],
+      ['"say \\"hi\\""', 'say "hi"'],
+      ['"a\\\\\\"b"', 'a\\"b'],
+      ['"Bearer \\${TOKEN}"', 'Bearer ${TOKEN}']
+    ])('reads the double-quoted argument %s as %s', (pasted, argument) => {
+      expect(parseMcpImport(`npx server ${pasted}`)).toEqual([
+        { config: { args: ['server', argument], command: 'npx' }, name: 'server' }
+      ])
+    })
+
     it('parses multiple command lines into multiple entries', () => {
       expect(parseMcpImport('uvx mcp-server-fetch\nnpx -y @modelcontextprotocol/server-memory')).toEqual([
         { config: { args: ['mcp-server-fetch'], command: 'uvx' }, name: 'fetch' },

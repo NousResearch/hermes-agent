@@ -120,6 +120,7 @@ def _run_check() -> None:
 def _run_setup() -> None:
     from hermes_cli.main import main as hermes_main
 
+    _discover_plugin_secret_sources()
     old_argv = sys.argv[:]
     try:
         sys.argv = [old_argv[0] if old_argv else "hermes", "model"]
@@ -150,6 +151,19 @@ def _run_setup_browser(assume_yes: bool = False) -> int:
         print(f"Browser setup failed: {exc}", file=sys.stderr)
         return 1
     return 0
+
+
+def _discover_plugin_secret_sources() -> None:
+    """The gateway loads the profile's plugins and runs them. This process still needs the keys of a plugin's secret
+    source: the model picker lists the providers it has a key for, and ``--setup`` asks for a key it does not have.
+    They get here only through plugin discovery."""
+    from hermes_cli.config import read_raw_config
+    from hermes_cli.plugins import start_background_plugin_discovery
+
+    # ``env_loader`` applies no source until some section is enabled. Whose section it is shows only after discovery.
+    secrets = read_raw_config().get("secrets")
+    if isinstance(secrets, dict) and any(isinstance(s, dict) and s.get("enabled") is True for s in secrets.values()):
+        start_background_plugin_discovery()
 
 
 def _warm_memory_provider_import(logger: logging.Logger) -> None:
@@ -193,6 +207,7 @@ def main(argv: list[str] | None = None) -> None:
     from agent.ssl_verify import install_truststore
 
     install_truststore()
+    _discover_plugin_secret_sources()
 
     import acp
     from .gateway_server import GatewayACPAgent

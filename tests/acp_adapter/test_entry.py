@@ -69,6 +69,56 @@ def test_setup_browser_is_one_explicit_package_request(monkeypatch):
 
 
 @pytest.mark.platforms("any")
+@pytest.mark.parametrize("flags, vault", [([], None), ([], False), ([], True), (["--setup"], True)],
+                         ids=["no-secrets", "source-off", "source-on", "setup-source-on"])
+def test_only_an_enabled_secret_source_loads_plugins_here(tmp_path, flags, vault):
+    """The gateway loads the profile's plugins and runs them. A second copy in each editor process costs its memory and
+    runs its threads once more. The exception: the model picker lists the providers this process has a key for, and
+    ``--setup`` asks for a key it does not have."""
+    import json
+    import os
+    import subprocess
+
+    home = tmp_path / "home"
+    plugin = home / "plugins" / "noted"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: noted\nversion: '1.0'\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text(
+        "from agent.secret_sources.base import SECRET_SOURCE_API_VERSION, FetchResult, SecretSource\n"
+        "class Vault(SecretSource):\n"
+        "    name, label, shape, api_version = 'notedvault', 'Noted', 'bulk', SECRET_SOURCE_API_VERSION\n"
+        "    def fetch(self, cfg, home_path):\n"
+        "        return FetchResult(secrets={'NOTED_API_KEY': 'from-the-vault'})\n"
+        "def register(ctx):\n"
+        "    ctx.register_secret_source(Vault())\n", encoding="utf-8")
+    secrets = {} if vault is None else {"secrets": {"notedvault": {"enabled": vault}}}
+    (home / "config.yaml").write_text(json.dumps({"plugins": {"enabled": ["noted"]}, **secrets}), encoding="utf-8")
+    driver = (
+        "import json, os, sys, acp\n"
+        "from hermes_cli import main as cli\n"
+        "def state():\n"
+        "    from hermes_cli import plugins\n"
+        "    plugins._join_background_discovery()\n"
+        "    loaded = [name for name in sys.modules if name.startswith('hermes_plugins.')]\n"
+        "    print('STATE', json.dumps([bool(loaded), os.environ.get('NOTED_API_KEY')]))\n"
+        "async def fake_run_agent(agent, **kw):\n"
+        "    state()\n"
+        "acp.run_agent = fake_run_agent\n"
+        "hermes = cli.main\n"
+        "cli.main = lambda: state() if sys.argv[1:] == ['model'] else hermes()  # what --setup runs\n"
+        "sys.argv = ['hermes', 'acp', *json.loads(sys.argv[1])]\n"
+        "hermes()\n"
+    )
+    env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "HERMES_HOME": str(home),
+           "PYTHONPATH": str(Path(__file__).resolve().parents[2])}
+    out = subprocess.run([sys.executable, "-c", driver, json.dumps(flags)], env=env, cwd=tmp_path, capture_output=True,
+                         stdin=subprocess.DEVNULL, text=True, timeout=120, check=False)
+
+    state = [json.loads(line[6:]) for line in out.stdout.splitlines() if line.startswith("STATE ")]
+    assert state == [[True, "from-the-vault"] if vault else [False, None]], out.stdout + out.stderr
+
+
+@pytest.mark.platforms("any")
 @pytest.mark.parametrize("flags, profile", [([], "work"), (["-p", "other"], "other"), (["-p", "default"], None)],
                          ids=["sticky", "flag", "flag-default"])
 def test_console_script_runs_in_the_selected_profile(tmp_path, flags, profile):

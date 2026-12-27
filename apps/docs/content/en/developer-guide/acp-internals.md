@@ -29,11 +29,24 @@ hermes acp / hermes-acp / python -m acp_adapter
   -> parse --version / --check / --setup before server startup
   -> load ~/.hermes/.env
   -> configure stderr logging
+  -> discover plugins, only if `secrets:` enables a source
   -> construct GatewayACPAgent
   -> acp.run_agent(agent, use_unstable_protocol=True)
 ```
 
 Stdout is reserved for ACP JSON-RPC transport. Human-readable logs go to stderr.
+
+The ACP process normally does not run plugin discovery. The gateway loads the profile's plugins, and their
+commands, hooks and tools run there for an editor's turns too. The model picker is still built in this process:
+
+- It lists a [model provider plugin](./model-provider-plugin.md) that its manifest declares
+  (`kind: model-provider`, or a package under `provides_model_providers`). A provider that a plugin only
+  registers at run time is not listed.
+- It lists the providers this process has a key for, and the keys of a plugin's
+  [secret source](./secret-source-plugin.md) arrive only through plugin discovery. A profile that enables
+  a secret source therefore still runs it here, for the server and for `--setup`. In any other profile a
+  plugin that supplies a key by patching `CredentialPool` at run time has no effect in this process. Keys
+  stored in the pool are read as usual.
 
 ### Gateway terminal projection
 

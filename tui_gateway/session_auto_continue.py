@@ -569,6 +569,7 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
         method, status = {"steer": ("steer", "steered"), "interrupt": ("redirect", "redirected")}.get(mode, (None, None))
         if (method and supported[mode]
                 and (resp := _ac_try_correction(rid, session, agent, method, plain_text, status)) is not None):
+            session.pop("hud_turn", None)  # it joined the running turn: the next turn is not its own
             return resp
     # Queue before asking the live turn to stop. Never call a provider/compute-host method under history_lock: an
     # interrupt can wait behind the op it cancels.

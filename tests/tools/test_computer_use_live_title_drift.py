@@ -303,3 +303,25 @@ def test_a_live_program_without_shot_needs_the_captured_page(window, code, page,
     if page is None:
         assert "shot()" in result["error"]
         assert call("live(function*(){" + code + "})")["ok"]  # that refusal took its own shot
+
+
+REFRESH_FIRST = {"plain": "yield refresh();", "wait": "wait(1); yield refresh();", "label": "yield refresh('Ready');",
+                 "twice": "yield refresh(); yield refresh();"}
+
+
+@pytest.mark.parametrize("reads", REFRESH_FIRST.values(), ids=REFRESH_FIRST)
+def test_a_refresh_before_any_input_must_still_show_the_page_from_shot(window, reads):
+    """Otherwise the refresh takes in the other page, and the click is then compared with that one."""
+    window.page = "page 1"
+    call("shot()")
+    window.on["wait 1" if "Ready" in reads else f"capture {window.captures + reads.count('refresh')}"] = load(window, "page 2")
+    result = call("live(function*(){" + reads + "emit(1); click(1,1)})", capture_after=False)
+    assert "page changed" in result["error"] and "output" not in result
+    assert act(CLICK)["code"] == "stale_page" and window.clicks == 0
+
+
+def test_a_live_program_may_load_another_page_itself(window):
+    window.page = "page 1"
+    call("shot()")
+    window.on["click 1"] = load(window, "page 2")
+    assert call("live(function*(){yield refresh(); click(1,1); yield refresh(); click(1,1)})")["ok"] and window.clicks == 2

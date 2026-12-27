@@ -1109,7 +1109,7 @@ def _execute_live(backend, args, target, plan, fence, session_id):
     """Only the suspended generator resumes. Each segment needs fresh admission."""
     book = backend.notebook
     anchor = established(book, target)
-    page = None if book.observed else book.page  # to be compared before the first input or read
+    page = book.page  # what the model saw; until this program sends input, every read must still show it
     runtime = book.runtime
     prior_dialog = book.dialog
     receipts = []
@@ -1147,7 +1147,7 @@ def _execute_live(backend, args, target, plan, fence, session_id):
             fence()
             if book.runtime is not runtime:
                 raise ValueError("Notebook reset during input")
-            if any(s["action"] != "wait" for s in steps) or report["live_ax_reads"]:
+            if any(s["action"] != "wait" for s in steps):
                 page = None
             # Output is cumulative. A wait-only or empty segment did not check the window.
             confirmed_prefix = confirmed_prefix and any(s["action"] != "wait" for s in steps)
@@ -1157,9 +1157,11 @@ def _execute_live(backend, args, target, plan, fence, session_id):
                 book.state = state
                 report.update(ok=True, output=output)
                 break
-            if page and _page_changed(backend, target, page, fence):
-                raise ValueError(_PAGE_CHANGED)
             target = _live_ax(backend, target, anchor, fence)
+            # Compared after the read, which can wait for a label: a change before or during it counts.
+            if page and _page_changed(backend, target, page, fence):
+                book.page = page  # that read must not vouch for the next input either
+                raise ValueError(_PAGE_CHANGED)
             report["live_ax_reads"] += 1
             plan = runtime.resume(book.elements, state, windows=book.windows, target=binding(backend))
     except Exception as exc:  # health: allow BLE001 -- preserve delivered prefix, fence takeover below

@@ -124,8 +124,11 @@ export async function savedMachineTargets(home: CanonicalGroupRoute, snapshot: u
     profiles[route.connectionId] = [...new Set([...profiles[route.connectionId] ?? [], route.targetProfile])]
   }
 
-  const machines = await canonicalGroupRequest<Record<string, ReachableMachine | undefined>>(home, 'groups.peer.reachable',
-    { connection_ids: Object.keys(profiles), profiles })
+  const ids = Object.keys(profiles)
+
+  // Nothing to ask about (the gateway refuses an empty list), or no answer: no saved machine was found.
+  const machines = ids.length ? await canonicalGroupRequest<Record<string, ReachableMachine | undefined>>(home, 'groups.peer.reachable',
+    { connection_ids: ids, profiles }).catch(() => ({} as Record<string, ReachableMachine | undefined>)) : {}
 
   return new Map(wanted.map(({ route, installation }) => {
     const found = installation ? Object.entries(machines).find(([, machine]) => machine?.installation_id === installation) : undefined
@@ -418,7 +421,7 @@ async function findSavedSeat(home: CanonicalGroupRoute, member: CanonicalRoomMem
   methods: GroupMethods): Promise<PeerSeat | undefined> {
   const pin = pinned(member)
   const bots = roster.filter(bot => pin && `install:${bot.installId}` === pin.installation_id && peerRoute(bot, home.connectionId)?.targetProfile === pin.profile)
-  const targets = await savedMachineTargets(home, { methods: methods ? [...methods] : [] }, bots).catch(() => new Map<string, PeerTargetState>())
+  const targets = await savedMachineTargets(home, { methods: methods ? [...methods] : [] }, bots)
 
   for (const bot of bots) {
     const route = peerRoute(bot, home.connectionId)!

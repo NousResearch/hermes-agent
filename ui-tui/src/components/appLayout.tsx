@@ -462,6 +462,7 @@ const ComposerPane = memo(function ComposerPane({
   const endInputDrag = () => inputMouseRef.current?.end()
 
   const floatingOverlayProps = {
+    canCloseLiveSession: actions.canCloseLiveSession,
     cols: composer.cols,
     compIdx: composer.compIdx,
     completions: composer.completions,

@@ -38,6 +38,7 @@ it('canonical sessions render and select owner rows using only the canonical lis
 
   const instance = renderSync(
     <ActiveSessionSwitcher
+      canClose={() => true}
       currentSessionId="owner"
       gw={{ isCanonical: true, request } as any}
       onCancel={vi.fn()}
@@ -55,6 +56,7 @@ it('canonical sessions render and select owner rows using only the canonical lis
     await new Promise(resolve => setImmediate(resolve))
     instance.rerender(
       <ActiveSessionSwitcher
+        canClose={() => true}
         currentSessionId="owner"
         gw={{ isCanonical: true, request } as any}
         onCancel={vi.fn()}

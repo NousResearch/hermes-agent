@@ -269,6 +269,7 @@ export function PromptZone({
 }
 
 export function FloatingOverlays({
+  canCloseLiveSession,
   cols,
   compIdx,
   completions,
@@ -286,6 +287,7 @@ export function FloatingOverlays({
   | 'compIdx'
   | 'completions'
   | 'onActiveSessionSelect'
+  | 'canCloseLiveSession'
   | 'onActiveSessionClose'
   | 'onModelSelect'
   | 'onNewLiveSession'
@@ -324,6 +326,7 @@ export function FloatingOverlays({
       render: width => (
         <FloatBox color={theme.color.border}>
           <ActiveSessionSwitcher
+            canClose={canCloseLiveSession}
             currentSessionId={sid}
             gw={gw}
             maxWidth={width}

@@ -113,10 +113,10 @@ export interface OrchestratorHintSegment {
   text: string
 }
 
-export const orchestratorContextHintSegments = (newSelected: boolean): OrchestratorHintSegment[] => {
+export const orchestratorContextHintSegments = (newSelected: boolean, canClose = true): OrchestratorHintSegment[] => {
   const h = messages().pickers.session.hint
 
-  return newSelected
+  const segments: OrchestratorHintSegment[] = newSelected
     ? [
         { role: 'label', text: h.newRowLabel },
         { role: 'text', text: h.typePrompt },
@@ -129,10 +129,14 @@ export const orchestratorContextHintSegments = (newSelected: boolean): Orchestra
         { role: 'label', text: h.sessionRowLabel },
         { role: 'text', text: ' ' },
         { role: 'hotkey', text: 'Enter' },
-        { role: 'text', text: h.switch },
-        { role: 'hotkey', text: 'Ctrl+D' },
-        { role: 'text', text: h.close }
+        { role: 'text', text: canClose ? h.switch : h.switch.replace(/ · $/, '') }
       ]
+
+  if (!newSelected && canClose) {
+    segments.push({ role: 'hotkey', text: 'Ctrl+D' }, { role: 'text', text: h.close })
+  }
+
+  return segments
 }
 
 export const orchestratorGlobalHotkeyHintSegments = (): OrchestratorHintSegment[] => {
@@ -299,6 +303,7 @@ function OrchestratorHintText({ segments, t }: OrchestratorHintTextProps) {
 }
 
 export function ActiveSessionSwitcher({
+  canClose,
   currentSessionId,
   gw,
   maxWidth,
@@ -586,6 +591,7 @@ export function ActiveSessionSwitcher({
 
   const selectedKind = rowKind(sel)
   const newSelected = selectedKind === 'new'
+  const selectedLive = items[sel - 1]
   const draftHasText = Boolean(draft.trim())
 
   useInput((ch, key) => {
@@ -907,7 +913,9 @@ export function ActiveSessionSwitcher({
         <Box flexDirection="column" marginTop={1}>
           <OrchestratorHintText
             segments={
-              selectedKind === 'history' ? resumeRowContextHintSegments() : orchestratorContextHintSegments(false)
+              selectedLive
+                ? orchestratorContextHintSegments(false, canClose(selectedLive.id))
+                : resumeRowContextHintSegments()
             }
             t={t}
           />
@@ -930,6 +938,7 @@ interface OrchestratorHintTextProps {
 }
 
 interface ActiveSessionSwitcherProps {
+  canClose: (id: string) => boolean
   currentSessionId: null | string
   gw: GatewayClient
   maxWidth?: number

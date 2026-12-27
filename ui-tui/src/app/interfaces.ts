@@ -670,6 +670,7 @@ export interface AppLayoutActions {
   cancelClarify: () => void
   clearSelection: () => void
   activateLiveSession: (id: string) => void
+  canCloseLiveSession: (id: string) => boolean
   closeLiveSession: (id: string) => Promise<null | SessionCloseResponse>
   newLiveSession: () => void
   newPromptSession: (prompt: string, modelArg?: string) => void
@@ -744,6 +745,7 @@ export interface AppOverlaysProps {
   onClarifyCancel: () => void
   onClarifyQuestionAnswer: (qid: string, value: string) => void
   onActiveSessionSelect: (sessionId: string) => void
+  canCloseLiveSession: (id: string) => boolean
   onActiveSessionClose: (sessionId: string) => Promise<null | SessionCloseResponse>
   onModelSelect: (value: string) => void
   onNewLiveSession: () => void

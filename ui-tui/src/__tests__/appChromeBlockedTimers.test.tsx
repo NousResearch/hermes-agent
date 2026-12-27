@@ -141,6 +141,7 @@ const layoutProps: AppLayoutProps = {
     answerVaultUnlock: () => {},
     cancelClarify: () => {},
     clearSelection: () => {},
+    canCloseLiveSession: () => true,
     closeLiveSession: () => Promise.resolve(null),
     newLiveSession: () => {},
     newPromptSession: () => {},

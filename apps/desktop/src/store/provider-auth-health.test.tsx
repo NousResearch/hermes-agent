@@ -65,8 +65,9 @@ it.each([
   expect(screen.queryByText('Codex sign-in expired')).toBeNull()
 
   // The owning gateway can still report a real rejection. Only an explicit dismissal silences it.
-  status.mockResolvedValue({ providers: [stale] })
+  status.mockResolvedValue({ providers: [{ ...stale, checked_at: 3 }] })
   await act(() => hydrateProviderAuthHealth('work', 'lab'))
+  expect(screen.getByText('Codex sign-in expired')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: /Dismiss/ }))
   await waitFor(() => expect(screen.queryByText('Codex sign-in expired')).toBeNull())
   await act(() => hydrateProviderAuthHealth('work', 'lab'))

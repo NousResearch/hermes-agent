@@ -135,10 +135,14 @@ def _is_env_var_persisted(var_name: str, env_snapshot: dict[str, str]) -> bool:
     The snapshot keeps the existing ``.env`` precedence.  A miss must use
     ``get_secret`` rather than reading ``os.environ`` directly so an active
     multiplex worker can see its hydrated external secrets without seeing a
-    different profile's process environment.
+    different profile's process environment.  An EMPTY ``.env`` entry is a
+    placeholder, not a value: it falls through to ``get_secret`` so a credential
+    supplied by an external secret source (Bitwarden Secrets Manager, ``op run``,
+    systemd ``Environment=``) or hydrated into the profile scope still satisfies
+    the requirement instead of being shadowed by the blank line.
     """
-    if var_name in env_snapshot:
-        return bool(env_snapshot[var_name])
+    if env_snapshot.get(var_name):
+        return True
     try:
         from agent.secret_scope import UnscopedSecretError, get_secret
         return bool(get_secret(var_name))

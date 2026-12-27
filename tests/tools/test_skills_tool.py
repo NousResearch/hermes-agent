@@ -178,6 +178,33 @@ class TestRequiredEnvironmentVariablesNormalization:
         finally:
             secret_scope.set_multiplex_active(False)
 
+    def test_blank_env_placeholder_does_not_shadow_process_env_value(self, monkeypatch):
+        """An empty ``.env`` line is a placeholder (``KEY=``), not a value: a key
+        injected into the process env (Bitwarden, ``op run``, systemd) must still
+        satisfy the requirement instead of being shadowed by the blank entry."""
+        monkeypatch.setenv("BWS_INJECTED_KEY", "bws-value")
+        from tools.skills_tool import _is_env_var_persisted
+
+        assert _is_env_var_persisted("BWS_INJECTED_KEY", {"BWS_INJECTED_KEY": ""}) is True
+        # A blank entry with no source anywhere else stays missing.
+        monkeypatch.delenv("BWS_INJECTED_KEY", raising=False)
+        assert _is_env_var_persisted("BWS_INJECTED_KEY", {"BWS_INJECTED_KEY": ""}) is False
+
+    def test_blank_env_placeholder_does_not_shadow_profile_scope_value(self):
+        """Under multiplexing, a name hydrated into the profile scope satisfies the
+        requirement even when the profile's ``.env`` carries a blank placeholder."""
+        from agent import secret_scope
+        from tools.skills_tool import _is_env_var_persisted
+
+        secret_scope.set_multiplex_active(True)
+        token = secret_scope.set_secret_scope({"VAULT_SKILL_API_KEY": "vault-value"})
+        try:
+            assert _is_env_var_persisted(
+                "VAULT_SKILL_API_KEY", {"VAULT_SKILL_API_KEY": ""}) is True
+        finally:
+            secret_scope.reset_secret_scope(token)
+            secret_scope.set_multiplex_active(False)
+
 
 # ---------------------------------------------------------------------------
 # _get_category_from_path

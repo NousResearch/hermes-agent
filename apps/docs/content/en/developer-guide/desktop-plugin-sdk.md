@@ -2519,6 +2519,9 @@ remote backend the install dialog clones the desktop half separately into
 was installed on the remote host without that clone shows its Desktop half as
 **unavailable (remote backend)** on the Plugins page — not as a pending copy —
 and the tooltip points at **Install from Git** with the Desktop target checked.
+Once cloned, that half follows the agent it was installed for: when the plugin is
+updated on the other machine, the app moves its copy to the same commit on connect,
+hourly, or right after an update made in the app.
 :::
 
 ### Distributing with an install link [#install-link]

@@ -11,15 +11,17 @@ import { Thread } from '../thread'
 stubThreadEnvironment()
 stubThreadViewportSize()
 
-type Step = 'call' | 'card' | 'note' | 'thought'
+type Step = 'call' | 'card' | 'file' | 'note' | 'thought'
 type Part = Record<string, unknown>
 
 /** Step `n` ran from 100 + 10n to 104 + 10n. */
 const part = (step: Step, n: number, timed = true): Part => {
   const times = timed ? { timestamp: 100 + n * 10, completedAt: 104 + n * 10 } : {}
 
-  if (step === 'note') {
-    return { type: 'text', text: `Note ${n}.`, ...times }
+  if (step === 'note' || step === 'file') {
+    const file = step === 'file' ? '\n\n[build.log](#media:%2Ftmp%2Fbuild.log)' : ''
+
+    return { type: 'text', text: `Note ${n}.${file}`, ...times }
   }
 
   if (step === 'thought') {
@@ -85,24 +87,31 @@ const seen = (container: HTMLElement) =>
     )
   ]
     .filter(el => !el.closest('[data-message-id]')?.querySelector('[data-slot="aui_work-folded-message"]'))
-    .map(el => (el.matches(LINE) ? 'work' : el.matches(CARD) ? 'card' : el.matches('[data-reply-content]') ? el.textContent! : 'thought'))
+    .map(el => (el.matches(LINE) ? 'work' : el.matches(CARD) ? 'card' : el.matches('[data-reply-content]') ? el.textContent!.match(/Note \d+\./)![0] : 'thought'))
 
-/** The steps in the order they happened, each run of steps that made a call as one line. */
+/**
+ * The steps in the order they happened, each run of steps that made a call as one line. A note folds with
+ * its run when a later call follows it; the turn's last text, a file handed over and a card never do.
+ */
 function happened(steps: readonly Step[]): string[] {
   const order: string[] = []
-  let run: Step[] = []
+  const lastText = steps.findLastIndex(step => step === 'note' || step === 'file')
+  const lastCall = steps.findLastIndex(step => step === 'call' || step === 'card')
+  let run: { shown: string; step: Step }[] = []
 
   const close = () => {
-    order.push(...(run.includes('call') ? ['work'] : run.length ? ['thought'] : []))
+    order.push(...(run.some(({ step }) => step === 'call') ? ['work'] : run.map(({ shown }) => shown)))
     run = []
   }
 
   steps.forEach((step, n) => {
-    if (step === 'call' || step === 'thought') {
-      run.push(step)
-    } else {
+    const shown = step === 'note' || step === 'file' ? `Note ${n}.` : step
+
+    if (step === 'card' || step === 'file' || (step === 'note' && (n === lastText || n > lastCall))) {
       close()
-      order.push(step === 'note' ? `Note ${n}.` : 'card')
+      order.push(shown)
+    } else {
+      run.push({ shown, step })
     }
   })
   close()
@@ -119,7 +128,9 @@ const ALL_TURNS: Step[][] = [
   ...KINDS.flatMap(a => KINDS.flatMap(b => KINDS.map(c => [a, b, c]))),
   ['note', 'call', 'note', 'call', 'note'],
   ['thought', 'note', 'thought', 'call', 'call', 'thought', 'note', 'call'],
-  ['call', 'call', 'card', 'call', 'note']
+  ['call', 'call', 'card', 'call', 'note'],
+  ['note', 'call', 'file', 'note', 'call', 'note'],
+  ['card', 'note', 'call', 'note', 'call']
 ]
 
 // Back-to-back thoughts read as one row in one bubble and two in two: not what is asked here.
@@ -151,24 +162,29 @@ describe('a finished turn keeps the order it happened in', () => {
     }
   })
 
-  it('gives each line its own rows and length, and keeps an opened one open when the turn is re-read', async () => {
+  it('folds notes and calls into one line of the turn’s length, and keeps it open when the turn is re-read', async () => {
     const steps: Step[] = ['note', 'call', 'call', 'note', 'call', 'call', 'call', 'note']
     const parts = (timed: boolean) => steps.map((step, n) => part(step, n, timed))
-    // The turn took 90s; its two runs took 14s and 24s.
     const live = bubblePerNote(parts(true)).map((message, index, all) =>
       index === all.length - 1 ? bubble(message.id, message.content as unknown as Part[], { durationS: 90, rowId: 7 }) : message
     )
     const { container, rerender } = render(tree(live))
-    const rows = () => [...container.querySelectorAll('[data-tool-row]')].map(row => row.textContent?.match(/build \d/)?.[0])
 
-    await waitFor(() => expect(lines(container).map(line => line.textContent)).toEqual(['Worked for 14s', 'Worked for 24s']))
-    fireEvent.click(lines(container)[1]!.querySelector('button')!)
-    expect(rows()).toEqual(['build 4', 'build 5', 'build 6'])
+    const opened = () =>
+      [...container.querySelectorAll('[data-reply-content], [data-tool-row]')].map(
+        el => el.textContent?.match(/build \d|Note \d/)?.[0]
+      )
 
-    // Read back as one bubble whose rows carry no times: no length is better than a wrong one.
+    const inOrder = ['Note 0', 'build 1', 'build 2', 'Note 3', 'build 4', 'build 5', 'build 6', 'Note 7']
+
+    await waitFor(() => expect(lines(container).map(line => line.textContent)).toEqual(['Worked for 1m 30s']))
+    expect(seen(container)).toEqual(['work', 'Note 7.'])
+    fireEvent.click(lines(container)[0]!.querySelector('button')!)
+    expect(opened()).toEqual(inOrder)
+
     rerender(tree([bubble('stored', parts(false), { durationS: 90, rowId: 7 })]))
-    await waitFor(() => expect(lines(container).map(line => line.textContent)).toEqual(['Worked', 'Worked']))
-    expect(rows()).toEqual(['build 4', 'build 5', 'build 6'])
-    expect(seen(container)).toEqual(happened(steps))
+    await waitFor(() => expect(container.querySelectorAll('[data-message-id="stored"]')).toHaveLength(1))
+    expect(lines(container).map(line => line.textContent)).toEqual(['Worked for 1m 30s'])
+    expect(opened()).toEqual(inOrder)
   })
 })

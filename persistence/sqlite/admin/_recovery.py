@@ -947,7 +947,7 @@ def _repair_out_of_window_timestamps(destination: sqlite3.Connection) -> int:
     verbatim, and one such row pins the session's recency and breaks every renderer that turns it into
     a date. A message takes its nearest valid neighbour's time in the same session (keeps the
     order), then its session's start, then now; ``started_at`` takes the earliest valid message; the
-    nullable ``ended_at``/``last_activity_at`` become NULL.
+    nullable ``ended_at``/``last_activity_at``/``turn_started_at`` become NULL.
     """
     message_columns, session_columns = _table_columns(destination, "messages"), _table_columns(destination, "sessions")
     ok = f"BETWEEN {EPOCH_MIN!r} AND {EPOCH_MAX!r}"
@@ -970,7 +970,7 @@ def _repair_out_of_window_timestamps(destination: sqlite3.Connection) -> int:
                 "UPDATE sessions SET started_at = COALESCE((SELECT MIN(m.timestamp) FROM messages m"
                 f" WHERE m.session_id = sessions.id AND m.timestamp {ok}), {now})",
             )
-        for column in ("ended_at", "last_activity_at"):
+        for column in ("ended_at", "last_activity_at", "turn_started_at"):
             if column in session_columns:
                 repaired += _reconcile(
                     destination, "sessions", f"NOT ({column} {ok})", f"UPDATE sessions SET {column} = NULL")

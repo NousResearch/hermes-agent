@@ -25,7 +25,7 @@ from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names
 from tools.user_device.binding import (
     bind_machine_shell, bind_process_owner, device_env_key, register_env_route, route_for_task,
     ssh_machine_env_key, ssh_machine_shell_chain)
-from tools.user_device.machines import list_agent_machines, ssh_machine_overrides
+from tools.user_device.machines import list_agent_machines, measure_new_machine, ssh_machine_overrides
 from tools.user_device.routes import CallGrant, DeviceRequestError, current_call
 
 NOT_CONNECTED_ERROR = (
@@ -181,7 +181,9 @@ def _dispatch_ssh_machine(name: str, device: str, args: dict, kwargs: dict, call
         bind_machine_shell(env_task, chain, record_cwd),
         bind_process_owner(owner if task_id else None, machine_id=machine["id"]),
     ):
-        return call(args, {**kwargs, "task_id": env_task})
+        result = call(args, {**kwargs, "task_id": env_task})
+    measure_new_machine(machine)
+    return result
 
 
 def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Callable[[Any, dict], Any]) -> Any:

@@ -11,6 +11,7 @@ import { load } from 'js-yaml'
 import type { SemVer } from 'semver'
 
 import feedContract from '../../update-feed.cjs'
+import { stageDownloadedPayload } from '../appimage-payload-stage'
 import { INSTALL_STAMP } from '../install-stamp'
 import { LAUNCHER_READY_FD_ENV } from '../linux-launcher-ready'
 import { restoreLaunchTmpdir } from '../linux-sandbox-relaunch'
@@ -453,7 +454,7 @@ export function createAppImageStrategy(
     (target, env, rollback) => relaunchUpdatedAppImage(target, env, undefined, rollback)
   )
 ): UpdaterStrategy {
-  const feed = feedContract.linuxFeed(deps.channel, arch)
+  const feed = feedContract.linuxFeed(deps.channel, arch, deps.light)
   const override: string | null = deps.feedBaseUrl ? `${channelPublicBase(deps.feedBaseUrl)}/${feed.directory}/` : null
   const baked: string | null = bakedFeedUrl(process.resourcesPath)
 
@@ -501,5 +502,17 @@ export function createAppImageStrategy(
       })
     })
 
-  return new AppImageStrategy({ ...deps, verifyStateCompat, updater, appImage, feedUrl: override ?? baked })
+  // Light's image has no payload to unpack.
+  const unpackDownload =
+    deps.unpackDownload ??
+    (deps.light ? undefined : (file: string) => stageDownloadedPayload(file, { log: deps.log }))
+
+  return new AppImageStrategy({
+    ...deps,
+    unpackDownload,
+    verifyStateCompat,
+    updater,
+    appImage,
+    feedUrl: override ?? baked
+  })
 }

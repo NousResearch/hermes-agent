@@ -121,6 +121,60 @@ def test_probe_ssh_machine_classifies_success_and_auth_failure(monkeypatch):
     assert "BatchMode" in fail["error"]
 
 
+_SPARK_PROBE = (
+    "Linux\naarch64\nspark2\nHERMES_FACT username=teknium\nHERMES_FACT home=/home/teknium\n"
+    "HERMES_FACT cpu=Cortex-X925 + Cortex-A725\nHERMES_FACT cores=20\nHERMES_FACT memory_kb=127600748\n"
+    "HERMES_FACT gpu=NVIDIA GB10, [N/A]\n")
+
+
+def test_probed_facts_and_description_survive_edits_but_facts_never_follow_the_row_to_another_host(
+        monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("hermes_cli.machines_cmd.resolve_ssh_binary", lambda **_kw: "/usr/bin/ssh")
+    answers = [SshResult(0, _SPARK_PROBE, ""), SshResult(255, "", "Connection refused")]
+    monkeypatch.setattr("hermes_cli.machines_cmd.run_ssh", lambda *_a, **_kw: answers.pop(0))
+
+    rc, out, _ = _run_cli(["add", "spark2", "teknium@10.0.0.2", "--description", "heavy\n\nbuilds", "--json"], capsys)
+    assert rc == 0 and json.loads(out)["probe"]["hermes_installed"] is False
+    facts = {"os": "Linux", "arch": "arm64", "hostname": "spark2", "username": "teknium", "home": "/home/teknium",
+             "cpu": "Cortex-X925 + Cortex-A725", "cores": 20, "memory_gb": 122, "gpus": ["NVIDIA GB10 (shared memory)"]}
+    row = store.find_connection("spark2")
+    assert row["facts"] == facts and row["description"] == "heavy builds"
+
+    assert _run_cli(["test", "spark2"], capsys)[0] == 1  # unreachable now: the last known facts stay
+    assert _run_cli(["deny", "spark2"], capsys)[0] == 0
+    assert _run_cli(["describe", "spark2", "night jobs"], capsys)[0] == 0
+    row = store.find_connection("spark2")
+    assert row["facts"] == facts and row["description"] == "night jobs"
+
+    store.save_connection({"id": "spark2", "kind": "ssh", "label": "spark2", "host": "other@10.0.0.9"})
+    row = store.find_connection("spark2")
+    assert "facts" not in row and row["description"] == "night jobs"
+    store.save_machine_facts({**row, "host": "10.0.0.2"}, facts)  # a probe of the old host landing late
+    assert "facts" not in store.find_connection("spark2")
+
+
+def test_notes_survive_an_older_apps_save_and_never_reach_the_next_machine_of_that_name(monkeypatch, tmp_path, capsys):
+    """An older Desktop or Webapp rewrites the registry from the fields it knows, so nothing it would drop may
+    live there; and a machine added again under a recycled name starts with no note."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    assert _run_cli(["add", "farm", "me@farm.lan", "--description", "nights only", "--no-test"], capsys)[0] == 0
+    store.save_machine_facts(store.find_connection("farm"), {"os": "Linux", "cores": 8})
+    on_disk = json.loads(store.store_path().read_text())
+    assert not {"description", "facts"} & set(next(c for c in on_disk["connections"] if c["id"] == "farm"))
+    store.save_connection({"kind": "ssh", "label": "Other", "host": "other.lan"})
+    row = store.find_connection("farm")
+    assert (row["description"], row["facts"]["cores"]) == ("nights only", 8)
+    # The Webapp edits from whichever answer came last, and sends its description back.
+    for answer in (store.set_primary("farm"), store.set_last_used("farm"), store.set_launch_mode("last-used")):
+        assert next(c for c in answer["connections"] if c["id"] == "farm")["description"] == "nights only"
+
+    assert _run_cli(["remove", "farm"], capsys)[0] == 0
+    assert _run_cli(["add", "farm", "me@farm.lan", "--no-test"], capsys)[0] == 0
+    row = store.find_connection("farm")
+    assert "description" not in row and "facts" not in row
+
+
 def test_cli_entrypoint_saves_remote_profile_without_global_profile_collision(monkeypatch, tmp_path, capsys):
     from hermes_cli import main as cli_main
 

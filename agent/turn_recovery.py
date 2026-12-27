@@ -24,7 +24,7 @@ from agent.native_video import recover_video_refused
 from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
-from agent.native_compaction import is_native_compaction_rejection, native_compaction_enabled
+from agent.compaction.native_compaction import is_native_compaction_rejection, native_compaction_enabled
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
 from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error
 from agent.error_surface import auth_kind
@@ -43,6 +43,7 @@ from agent.turn_failure_copy import (
 from agent.route_verdicts import route_visit
 from agent.turn_interrupt_exit import end_turn_on_compression_interrupt, is_interrupt_requested, restart_after_compression
 from agent.turn_retry_state import TurnRetryState
+from agent.turn_surface_tools import request_tools
 from agent.turn_recovery_codex import (
     _codex_soft_failure_error, _is_codex_token_expired, _is_xai_bad_credentials_403, _recover_stale_codex_reasoning,
 )
@@ -496,7 +497,7 @@ def _recover_format_errors(
         _retry.llama_cpp_grammar_retry_attempted = True
         try:
             from tools.schema_sanitizer import strip_pattern_and_format
-            _, _stripped = strip_pattern_and_format(agent.tools)
+            _, _stripped = strip_pattern_and_format(request_tools(agent, agent.tools))
         except Exception as _strip_exc:  # pragma: no cover — defensive
             logger.warning("%sllama.cpp grammar recovery: strip helper failed: %s", agent.log_prefix, _strip_exc)
             _stripped = 0
@@ -600,6 +601,18 @@ def _pool_error_context(agent, classified: Any, error_context: Any) -> Any:
         return error_context
     return {**(error_context if isinstance(error_context, dict) else {}), "usage_window": True,
             **_usage_window_reset_context(agent)}
+
+
+def _fallback_on_usage_window() -> bool:
+    """Whether the user opted in to switching providers on a usage-window 402."""
+    try:
+        from hermes_cli.config_schema import FallbackSection
+        from hermes_cli.config_store import ConfigStore, OnReadError
+        config = ConfigStore.active().read(on_error=OnReadError.RAISE, readonly=True)
+        return FallbackSection.from_config(config).on_usage_window
+    except Exception:
+        logger.debug("Could not read usage-window fallback setting; keeping fallback off", exc_info=True)
+        return False
 
 
 def _usage_window_reset_context(agent) -> dict[str, float]:
@@ -750,7 +763,7 @@ def recover_after_classification(
     # Shrink oversized native image parts in-place and retry once.
     if classified.reason == FailoverReason.image_too_large and not _retry.image_shrink_retry_attempted:
         _retry.image_shrink_retry_attempted = True
-        from agent.conversation_compression_image_shrink import shrink_and_cache_image_parts
+        from agent.compaction.media import shrink_and_cache_image_parts
         if shrink_and_cache_image_parts(agent, api_messages, max_dimension=_image_error_max_dimension(api_error) or 8000):
             _vlines(agent, "📐 Image(s) exceeded provider size limit — shrank and retrying...")
             return True, recovered_with_pool
@@ -1756,7 +1769,9 @@ def _is_genuine_nous_rate_limit(agent: Any, api_error: Exception, error_context:
     _genuine = False
     try:
         from agent.nous_rate_guard import (
-            is_genuine_nous_rate_limit, is_long_welcome_rate_limit, record_turn_rate_limit)
+            is_genuine_nous_rate_limit, is_long_welcome_rate_limit, on_chatgpt_plan, record_turn_rate_limit)
+        if on_chatgpt_plan(agent.api_key, agent.model):
+            return False  # OpenAI's limit; last-known state may be another model's
         _err_resp = getattr(api_error, "response", None)
         _err_hdrs = getattr(_err_resp, "headers", None)
         from hermes_cli.anon_auth import is_anonymous_agent
@@ -1869,7 +1884,7 @@ def route_classified_error(
                 # last_prompt_tokens — which is 0 in the no-usage fallback, hiding the true request size
                 # from the engine's overflow guard (upstream PR #77169 review).
                 messages, system_message,
-                approx_tokens=estimate_request_tokens_rough(api_messages, tools=agent.tools or None),
+                approx_tokens=estimate_request_tokens_rough(api_messages, tools=request_tools(agent, agent.tools) or None),
                 task_id=effective_task_id, bypass_cooldown=True, trigger="overflow",
                 overflow_reason=classified.reason.value,
             )
@@ -1921,7 +1936,9 @@ def route_classified_error(
     _should_fallback = (
         (is_rate_limited and _wrapped_output_cap_budget is None)
         or (_is_transport_failure and retry_count >= 2)
-    ) and not _err_ctx.get("usage_window") and not _err_ctx.get("hook_declines_fallback")  # never switch models on a plan limit or hook opt-out
+    ) and not _err_ctx.get("hook_declines_fallback") and (
+        not _err_ctx.get("usage_window") or _fallback_on_usage_window()
+    )
     if _should_fallback and agent._fallback_index < len(agent._fallback_chain):
         # No eager fallback while credential pool rotation may recover. Exception: an
         # upstream-aggregator 429 — the pool can't help, always fall back.
@@ -1933,6 +1950,9 @@ def route_classified_error(
         if not pool_may_recover:
             agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))
             reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
+            if reset_at is None and _err_ctx.get("usage_window"):
+                # Bench the refused model until the plan resets, not just the default cooldown.
+                reset_at = _usage_window_reset_context(agent).get("reset_at")
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 return _fallback_break()
 

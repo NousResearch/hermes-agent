@@ -16,10 +16,12 @@ import {
   preparePayloadCopy,
   removeSupersededPayloadCopy,
   runnablePayloadResources,
+  setCompletedBuildStaged,
   tallyTree,
   updateCompletedAppImagePath
 } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
+import { detectInstalledLinuxStableBundle } from './linux-appimage-guard'
 
 const posix = test.runIf(process.platform !== 'win32')
 const linux = test.runIf(process.platform === 'linux')
@@ -464,6 +466,30 @@ posix(
   }
 )
 
+posix('cleanup keeps an update waiting for its restart beside the previous build', async (): Promise<void> => {
+  const root: string = scratch()
+  const host: PayloadCopyHost = copyHost(root, mountedResources(root))
+  const waiting: string = path.join(root, 'waiting.AppImage')
+  fs.writeFileSync(waiting, '')
+
+  for (const [name, age, marker] of [
+    ['waiting', 1, { staged: true, prestaged: true, appImagePath: waiting }],
+    ['replaced', 2, { staged: true, prestaged: true, appImagePath: path.join(root, 'gone.AppImage') }],
+    ['previous', 10, {}],
+    ['old', 30, {}]
+  ] as const) {
+    const dir: string = path.join(host.plan.root, name)
+    fs.mkdirSync(path.join(dir, 'agent-payload'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'complete.json'), JSON.stringify({ key: name, ...marker }))
+    const used = new Date(Date.now() - age * 60_000)
+    fs.utimesSync(path.join(dir, 'complete.json'), used, used)
+  }
+
+  await collectStalePayloadCopies(host, true)
+
+  assert.deepEqual(fs.readdirSync(host.plan.root).sort(), ['previous', 'waiting'])
+})
+
 posix(
   'cleanup keeps the current and previous builds and any build a process or gateway unit runs from',
   async (): Promise<void> => {
@@ -626,6 +652,57 @@ posix('a copy removed while the app runs is prepared again, not handed out', asy
   assert.equal(extractions(root).length, 2)
   assert.match(lines.join('\n'), /is gone; preparing this build's copy again/)
 })
+
+linux(
+  'a background copy counts as the installed version once the app keeps running from it',
+  async (): Promise<void> => {
+    const root: string = scratch()
+    const host: PayloadCopyHost = copyHost(root, mountedResources(root))
+    const plan = { ...host.plan, version: '0.26.0', channel: 'stable' }
+    const active: string = path.join(root, 'Hermes.AppImage')
+    const old: string = path.join(plan.root, 'older')
+    fs.mkdirSync(old, { recursive: true })
+    fs.writeFileSync(
+      path.join(old, 'complete.json'),
+      JSON.stringify({ key: 'older', version: '0.25.0', appImagePath: active })
+    )
+    fs.utimesSync(path.join(old, 'complete.json'), 1, 1)
+    fs.writeFileSync(active, '')
+
+    const installed = async (): Promise<string | undefined> =>
+      (
+        await detectInstalledLinuxStableBundle({
+          homeDir: path.join(root, 'home'),
+          env: { XDG_DATA_HOME: path.join(root, 'data') }
+        })
+      )?.version
+
+    await preparePayloadCopy({ ...host, plan, staged: true, background: true })
+    assert.equal(await installed(), '0.25.0')
+
+    // The update is swapped in, and Keep running here skips the guard's upgrade.
+    fs.renameSync(plan.appimage, active)
+    await preparePayloadCopy({ ...host, plan: { ...plan, appimage: active } })
+    assert.equal(await installed(), '0.26.0')
+    assert.equal(extractions(root).length, 1)
+  }
+)
+
+posix(
+  'a background copy the launch guard took over stays staged until its upgrade finishes',
+  async (): Promise<void> => {
+    const root: string = scratch()
+    const host: PayloadCopyHost = copyHost(root, mountedResources(root))
+    const build: string | null = await preparePayloadCopy({ ...host, staged: true, background: true })
+    assert.ok(build)
+    await setCompletedBuildStaged(build, true, { previousBuildKey: 'older', previousPayloadDir: null })
+
+    // The old app could not be stopped, so this version runs on without the upgrade.
+    await preparePayloadCopy({ ...host })
+
+    assert.equal((await listCompletedAppImageBuilds(host.plan.root))[0]?.staged, true)
+  }
+)
 
 posix('staged payload copies stay marked staged until activated', async (): Promise<void> => {
   const root: string = scratch()

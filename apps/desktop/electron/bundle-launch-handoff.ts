@@ -7,7 +7,7 @@
  *   launched while an older or newer Stable copy already holds SingletonLock)
  * - In-whenReady guard chain: macOS relocation/upgrade -> Linux AppImage
  *   upgrade/downgrade -> cross-platform source-to-bundle migration
- * - OS process/service helpers (macOS osascript graceful quit, Linux SIGTERM +
+ * - OS process/service helpers (macOS osascript graceful quit, Linux SIGINT +
  *   gateway stop + systemd unit refresh, bundled Python bundle_migration runner)
  */
 import fs from 'node:fs'
@@ -41,7 +41,7 @@ import {
   type LinuxAppImageGuardDeps,
   type LinuxAppImageGuardResult,
   readChromiumSingletonLockPid,
-  readLinuxProcessAppImage
+  readLinuxProcessInstallStamp
 } from './linux-appimage-guard'
 import {
   classifyMacBundleLocation,
@@ -53,14 +53,13 @@ import {
 } from './mac-applications-guard'
 import { resolveMacAppBundle } from './mac-bundle-location'
 import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
-import { bundledPayload, type PayloadInfo, payloadPycacheEnv, runnableBundledPayload } from './payload-backend'
+import { bundledPayload, type PayloadInfo, runnableBundledPayload } from './payload-backend'
 import { hasClosePreviewFlag } from './preview-guest-escape'
 import {
   APPIMAGE_IN_APP_UPDATE_ENV,
   APPIMAGE_ROLLBACK_BACKUP_ENV,
   cleanupPendingAppImageRollback,
   markPendingAppImageRollbackRequested,
-  mountFreeEnv,
   ownAppImage,
   pausePendingAppImageRollbackTimeout
 } from './relaunch-target'
@@ -71,10 +70,10 @@ import {
   type SourceMigrationExecutionResult,
   type SourceMigrationGuardResult
 } from './source-migration-guard'
-import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guard'
+import { bundleStampVersion, isStableBundledDesktop, isStableBundledStamp } from './stable-bundle-guard'
 import {
   checkBundledPayloadStateCompat,
-  checkStateCompat,
+  checkPayloadStateCompat,
   formatStateCompatBlockDetail,
   formatStateCompatBlockSummary,
   STATE_COMPAT_BLOCKED_EXIT,
@@ -105,7 +104,7 @@ export interface SecondaryBundleHandoffCheck {
   exists?: (file: string) => boolean
   readBundleVersion?: (bundlePath: string) => string | null
   readLockPid?: (userDataDir: string) => number | null
-  readProcessAppImage?: (pid: number) => string | null
+  readProcessInstallStamp?: (pid: number) => Readonly<InstallStamp> | null
 }
 
 export interface ProvisionBundledCliLinksOptions {
@@ -115,7 +114,7 @@ export interface ProvisionBundledCliLinksOptions {
 }
 
 export async function maybeProvisionBundledCliLinks(
-  payload: Pick<PayloadInfo, 'root' | 'commands' | 'shim' | 'toolsDir'>,
+  payload: PayloadInfo,
   suppressed: boolean,
   log: (message: string) => void,
   opts?: ProvisionBundledCliLinksOptions
@@ -133,15 +132,7 @@ export async function maybeProvisionBundledCliLinks(
       if (opts?.checkStateCompat) {
         compat = await opts.checkStateCompat()
       } else if (opts?.hermesHome) {
-        compat = await checkStateCompat({
-          command: payload.shim,
-          hermesHome: opts.hermesHome,
-          baseEnv: mountFreeEnv(process.env, payload.shim),
-          extraEnv: {
-            HERMES_RUNTIME_DIR: payload.toolsDir,
-            ...payloadPycacheEnv(process.env, process.platform)
-          }
-        })
+        compat = await checkPayloadStateCompat(payload, { hermesHome: opts.hermesHome })
       } else {
         compat = unverifiedStateCompat('HERMES_HOME is unavailable before replacing bundled CLI links')
       }
@@ -165,7 +156,7 @@ export async function maybeProvisionBundledCliLinks(
 
 /** `maybeProvisionBundledCliLinks` plus throwing a clear D7b refusal when a live link switch is blocked. */
 export async function ensureBundledCliLinks(
-  payload: Pick<PayloadInfo, 'root' | 'commands' | 'shim' | 'toolsDir'>,
+  payload: PayloadInfo,
   suppressed: boolean,
   log: (message: string) => void,
   hermesHome: string
@@ -209,9 +200,7 @@ function shouldHandoffMacSecondary(check: SecondaryBundleHandoffCheck): boolean 
 }
 
 function shouldHandoffLinuxSecondary(check: SecondaryBundleHandoffCheck, env: NodeJS.ProcessEnv): boolean {
-  const runningAppImage = ownAppImage(check.execPath, env)
-
-  if (!runningAppImage) {
+  if (!ownAppImage(check.execPath, env)) {
     return false
   }
 
@@ -221,14 +210,17 @@ function shouldHandoffLinuxSecondary(check: SecondaryBundleHandoffCheck, env: No
     return false
   }
 
-  const ownerAppImage = (check.readProcessAppImage ?? readLinuxProcessAppImage)(lockPid)
+  // A Desktop built from source holds the same lock; it has no AppImage to update.
+  const owner = (check.readProcessInstallStamp ?? readLinuxProcessInstallStamp)(lockPid)
 
-  return Boolean(ownerAppImage && path.resolve(ownerAppImage) !== path.resolve(runningAppImage))
+  const ownerBuild = isStableBundledStamp(owner) ? payloadCopyKey(owner) : null
+
+  return ownerBuild !== null && ownerBuild !== payloadCopyKey(check.installStamp)
 }
 
 /**
  * Check Stable bundle eligibility before requesting the lock on macOS (different installed
- * version) or after losing it on Linux (different AppImage from the lock owner).
+ * version) or after losing it on Linux (different build from the lock owner's).
  */
 export function shouldAttemptSecondaryBundleHandoff(check: SecondaryBundleHandoffCheck): boolean {
   const env = check.env ?? process.env
@@ -436,13 +428,16 @@ export function isDurablePayloadForPlan(
 
 type PayloadCopyNoticeDeps = Pick<SecondaryBundleHandoffDeps, 'app' | 'appName' | 'dialog' | 'installStamp' | 'log'>
 
+const STATE_COMPAT_NOTICE_DELAY_MS = 3_000
+
 /**
- * Unpacking can take a minute, and here no window exists yet to say so. The rollback supervisor stops
+ * Unpacking or checking can take a minute, and here no window exists yet to say so. The rollback supervisor stops
  * watching at about that age too, so its clock waits; it still restores the old image if this launch dies.
  */
-async function withPayloadCopyNotice<T>(
+async function withStartupNotice<T>(
   deps: PayloadCopyNoticeDeps,
-  copy: (progress: BootProgress) => Promise<T>
+  text: { message: string; detail: string },
+  work: (show: () => void) => Promise<T>
 ): Promise<T> {
   const notice = new AbortController()
   const resumeRollbackTimeout = pausePendingAppImageRollbackTimeout(process.execPath, process.env, process.platform)
@@ -452,24 +447,56 @@ async function withPayloadCopyNotice<T>(
       await deps.dialog.showMessageBox({
         type: 'info',
         title: deps.appName,
-        message: `Preparing ${deps.appName} ${bundleStampVersion(deps.installStamp, deps.app.getVersion())}…`,
-        detail: 'This can take a minute. The app opens when it is ready.',
+        ...text,
         buttons: ['Hide'],
         noLink: true,
         signal: notice.signal
       })
     } catch (error) {
-      deps.log(`[payload] could not show the unpacking notice: ${String(error)}`)
+      deps.log(`[payload] could not show the startup notice: ${String(error)}`)
     }
   }
 
   try {
-    // Not awaited: the box stays open until the copy is done or the user hides it.
-    return await copy(() => void show())
+    // Not awaited: the box stays open until the work is done or the user hides it.
+    return await work(() => void show())
   } finally {
     notice.abort()
     resumeRollbackTimeout()
   }
+}
+
+function withPayloadCopyNotice<T>(
+  deps: PayloadCopyNoticeDeps,
+  copy: (progress: BootProgress) => Promise<T>
+): Promise<T> {
+  return withStartupNotice(
+    deps,
+    {
+      message: `Preparing ${deps.appName} ${bundleStampVersion(deps.installStamp, deps.app.getVersion())}…`,
+      detail: 'This can take a minute. The app opens when it is ready.'
+    },
+    copy
+  )
+}
+
+function withStateCompatNotice<T>(deps: PayloadCopyNoticeDeps, check: () => Promise<T>): Promise<T> {
+  return withStartupNotice(
+    deps,
+    {
+      message: 'Checking your saved chats…',
+      detail: `This can take a few minutes on a slow computer. ${deps.appName} opens when it is done.`
+    },
+    async show => {
+      const timer = setTimeout(show, STATE_COMPAT_NOTICE_DELAY_MS)
+
+      try {
+        return await check()
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+  )
 }
 
 async function prepareDurableBundledPayload(
@@ -503,19 +530,20 @@ async function prepareDurableBundledPayload(
 }
 
 function buildPayloadStateCompatChecker(
-  deps: Pick<SecondaryBundleHandoffDeps, 'resourcesPath' | 'installStamp' | 'hermesHome' | 'checkStateCompat'>
+  deps: PayloadCopyNoticeDeps & Pick<SecondaryBundleHandoffDeps, 'resourcesPath' | 'hermesHome' | 'checkStateCompat'>
 ): (payloadRoot?: string | null) => Promise<StateCompatCheckResult> {
-  if (deps.checkStateCompat) {
-    return deps.checkStateCompat
-  }
+  const check =
+    deps.checkStateCompat ??
+    ((payloadRoot?: string | null) =>
+      checkBundledPayloadStateCompat({
+        resourcesPath: payloadRoot ? undefined : deps.resourcesPath,
+        payloadRoot: payloadRoot ?? undefined,
+        installStamp: deps.installStamp,
+        hermesHome: deps.hermesHome
+      }))
 
-  return (payloadRoot?: string | null) =>
-    checkBundledPayloadStateCompat({
-      resourcesPath: payloadRoot ? undefined : deps.resourcesPath,
-      payloadRoot: payloadRoot ?? undefined,
-      installStamp: deps.installStamp,
-      hermesHome: deps.hermesHome
-    })
+  // On macOS a box without a parent window blocks the app and ignores its close signal.
+  return process.platform === 'darwin' ? check : payloadRoot => withStateCompatNotice(deps, () => check(payloadRoot))
 }
 
 function createMacGuardOptions(

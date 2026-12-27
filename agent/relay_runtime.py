@@ -20,6 +20,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, TypedDict, cast
 
+from home_retirement import per_home
 from hermes_constants import get_hermes_home
 from hermes_cli.relay_plugin_cutover import (RELAY_PLUGINS_CONFIG_ENV, configured_legacy_relay_env_vars)
 
@@ -901,13 +902,15 @@ class RelayHostRegistry:
     def shutdown_all(self) -> tuple[threading.Event, ...]:
         """Start closing every host and expose completion for callers about to hard-exit."""
         with self._lock:
-            hosts, self._hosts = list(self._hosts.values()), {}
+            hosts = list(self._hosts.values())
+            self._hosts.clear()
         for host in hosts:
             host.shutdown()
         return tuple(host._shutdown_complete for host in hosts if isinstance(host, RelayRuntime))
 
 
 HOST_REGISTRY = RelayHostRegistry()
+per_home(HOST_REGISTRY._hosts, HOST_REGISTRY._lock, lambda host: host.shutdown())
 
 
 @dataclass

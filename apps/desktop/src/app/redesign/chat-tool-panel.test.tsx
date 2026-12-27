@@ -23,12 +23,7 @@ import { $shellChoice } from '@/store/shell-variant'
 
 import { $terminalTakeover } from '../right-sidebar/store'
 
-import {
-  $chatToolPanels,
-  adoptDraftToolPanel,
-  bindChatToolPanels,
-  bindChatToolRouteCollapse
-} from './chat-tool-panel'
+import { $chatToolPanels, adoptDraftToolPanel, bindChatToolPanels, bindChatToolRouteCollapse } from './chat-tool-panel'
 
 const tools = { files: $fileBrowserOpen, review: $reviewOpen, terminal: $terminalTakeover }
 
@@ -228,7 +223,9 @@ describe('each chat keeps its own tool panel (redesign)', () => {
 
     // Once the split closes back to a single visible chat pane, per-chat restoration resumes cleanly.
     act(() => {
-      $layoutTree.set(split('row', [group(['workspace'], { id: 'grp-left' }), group(['terminal'], { id: 'grp-tools' })]))
+      $layoutTree.set(
+        split('row', [group(['workspace'], { id: 'grp-left' }), group(['terminal'], { id: 'grp-tools' })])
+      )
       noteActiveTreeGroup('grp-left')
     })
     focus('chat-b')

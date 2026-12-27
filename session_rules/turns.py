@@ -20,7 +20,9 @@ from session_rules.prompt_commands import typed_prompt_command
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
 )
-from session_rules.summary_markers import after_marker, before_marker
+from session_rules.summary_markers import (
+    _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER, after_marker, before_marker, live_text_start,
+)
 from session_rules.replay_blocks import (
     ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, drop_replayed_reasoning, resync_ordered_sidecar,
 )
@@ -385,15 +387,6 @@ _BACKGROUND_PROCESS_NOTIFICATION_PREFIX = "[IMPORTANT: Background process "
 # The one source for every check that must never read the hook's text as words the user typed.
 HOOK_WAKE_PREFIX = "[IMPORTANT: Shell hook wake."
 
-
-# Explicit end boundary: weak models otherwise read quoted headers as fresh
-# user input or replay an assistant-role summary as their own output.
-_SUMMARY_END_MARKER = "--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---"
-
-# Merged-into-tail case: prior tail content is kept BEFORE the summary inside
-# these delimiters, so the summary prefix is not at content start.
-_MERGED_PRIOR_CONTEXT_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
-_MERGED_SUMMARY_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
 
 # Prefixes the copy of a still-running request that compaction re-states after the handoff boundary
 # (#100818): SUMMARY_PREFIX tells the model to do nothing when no user message follows the summary.
@@ -914,17 +907,14 @@ _COMPACTION_INTERNAL_FIELDS = (
 
 
 def carrier_restates_inflight_request(message: Any) -> bool:
-    """A compaction carrier whose text after its LAST end marker is a framed in-flight request.
-
-    The last marker is the real handoff boundary: a merged-into-tail carrier can embed an older carrier
-    (marker + replay) in its prior context; a request quoted inside the summary does not count."""
+    """A compaction carrier whose text behind its own summary (``live_text_start``) is a framed in-flight request;
+    a request quoted inside the summary, or in an older carrier kept as prior context, does not count."""
     if not _is_context_summary_message(message):
         return False
-    # The writer puts the boundary on its own line. The restated request can quote it inline.
     text = _content_text_for_contains(message.get("content"))
-    _, boundary, remainder = text.rpartition("\n" + _SUMMARY_END_MARKER)
-    rest = remainder.lstrip()
-    return bool(boundary and rest.startswith(_INFLIGHT_TASK_REPLAY_HEADER)
+    start = live_text_start(text)
+    rest = "" if start is None else text[start:].lstrip()
+    return bool(rest.startswith(_INFLIGHT_TASK_REPLAY_HEADER)
                 and rest.removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).strip())
 
 

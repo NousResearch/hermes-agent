@@ -128,3 +128,63 @@ it('does not hold the board back for slow counts', async () => {
   stops.forEach(stop => stop())
   dispose()
 })
+
+// Away from the board page nothing but the status bar's own read is running, and it is on every page.
+it('keeps the status bar count moving while events arrive faster than it can be read, and stops when disabled', async () => {
+  vi.useFakeTimers()
+
+  let running = 0
+  let reads = 0
+
+  const rest = async <T>(path: string, _opts?: PluginRestOptions): Promise<T> => {
+    if (!path.startsWith('/stats')) {
+      return (path.startsWith('/board?') ? { columns: [], latest_event_id: 1 } : { boards: [], current: 'ops' }) as T
+    }
+
+    reads += 1
+    const answer = running
+    await new Promise(resolve => setTimeout(resolve, 1_000))
+
+    return { by_status: { running: answer } } as T
+  }
+
+  let frame: (data: unknown) => void = () => undefined
+
+  const dispose = bindApi(rest, storage, (_path, onMessage) => {
+    frame = onMessage
+
+    return vi.fn()
+  })
+
+  await vi.advanceTimersByTimeAsync(0)
+
+  const bar = new QueryObserver<{ by_status: { running: number } }>(queryClient, {
+    queryFn: () => fetchStats('ops') as Promise<{ by_status: { running: number } }>,
+    queryKey: statsKey('local', 'ops')
+  })
+
+  const stop = bar.subscribe(() => undefined)
+
+  await vi.advanceTimersByTimeAsync(1_100)
+
+  for (let i = 1; i <= 30; i += 1) {
+    running = i
+    frame({ cursor: 1 + i, events: [{ id: 1 + i, kind: 'edited', task_id: 't_1' }] })
+    await vi.advanceTimersByTimeAsync(300)
+  }
+
+  expect(bar.getCurrentResult().data?.by_status.running).toBeGreaterThan(20)
+  expect(reads).toBeLessThanOrEqual(7)
+
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(bar.getCurrentResult().data?.by_status.running).toBe(30)
+
+  // Disabled while a read is open and another is due: nothing more is read.
+  frame({ cursor: 40, events: [{ id: 40, kind: 'edited', task_id: 't_1' }] })
+  frame({ cursor: 41, events: [{ id: 41, kind: 'edited', task_id: 't_1' }] })
+  dispose()
+  reads = 0
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(reads).toBe(0)
+  stop()
+})

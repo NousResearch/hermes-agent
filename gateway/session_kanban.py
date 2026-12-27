@@ -221,10 +221,13 @@ _TURNS_DONE = threading.Event()
 def _watch_submitter(db, run_id):
     """The dispatcher's spawned worker is this attempt's handle: killing it (an operator, a
     timeout, an OOM kill) must end the attempt, as it did when the worker ran the agent itself.
+    What the attempt started goes with it, or it runs on beside the retry (#77862).
     Exiting hard leaves no ``worker_result``, so the dead-worker sweep books this run's crash.
     The run row is re-read each tick: the dispatcher records the pid only after its spawn returns."""
     import os
+    from agent.turn_lineage import bind_attempt
     from hermes_cli.kanban_db_dispatch import _worker_alive
+    bind_attempt()
 
     def watch():
         with closing(sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True)) as conn:
@@ -234,8 +237,20 @@ def _watch_submitter(db, run_id):
                 except sqlite3.Error:
                     continue
                 if row and row[0] and row[0] != os.getpid() and not _worker_alive(row[0], row[1]):
-                    os._exit(1)
+                    _end_attempt()
     threading.Thread(target=watch, name='kanban-submitter-watch', daemon=True).start()
+
+
+def _end_attempt():
+    from agent.managed_worker import exit_with_group
+    from agent.turn_lineage import end_attempt_processes
+    try:
+        end_attempt_processes()
+    except Exception:  # health: allow BLE001 -- the attempt is over either way
+        import logging
+        logging.getLogger(__name__).exception('kanban attempt cleanup failed')
+    finally:
+        exit_with_group()
 
 
 def run_worker_turns(agent, frame, history):

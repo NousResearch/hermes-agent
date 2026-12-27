@@ -265,6 +265,14 @@ def _drain_background_delegations(budget):
         time.sleep(0.2)
 
 
+def exit_with_group():
+    """End this worker now and, on POSIX, everything still in the process group it leads."""
+    if os.name != 'nt' and os.getpgrp() == os.getpid():
+        import signal
+        os.killpg(os.getpid(), signal.SIGKILL)  # windows-footgun: ok — POSIX only
+    os._exit(1)
+
+
 def _die_with_owner(delay=ORPHAN_GRACE_SECONDS, before=None):
     """Then end this worker and, on POSIX, every descendant still in its process group: the owner
     spawns it as a group leader (``start_new_session``). Tools that open their own session (the
@@ -273,10 +281,7 @@ def _die_with_owner(delay=ORPHAN_GRACE_SECONDS, before=None):
     def kill():
         if before is not None:
             before()
-        if os.name != 'nt' and os.getpgrp() == os.getpid():
-            import signal
-            os.killpg(os.getpid(), signal.SIGKILL)  # windows-footgun: ok — POSIX only
-        os._exit(1)
+        exit_with_group()
     timer = threading.Timer(delay, kill)  # non-daemon: an exiting main thread still lets it fire
     timer.start()
     return timer

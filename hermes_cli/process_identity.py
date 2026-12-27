@@ -372,8 +372,11 @@ def register_self(purpose: str, *, project_root: Optional[Path] = None, detail: 
     pipeline can relaunch a manually-started serve with its real bind address, and ``isolated``
     so attach-first discovery skips a backend that opted out of the host singleton.
     """
+    from agent.turn_lineage import outlive_attempt
     from hermes_constants import hermes_home_key
 
+    if purpose in _BACKEND_OWNER_PURPOSES:
+        outlive_attempt(os.environ)  # what a host service starts is not the attempt's that started it
     tag = parse_spawn_tag(os.environ.get(SPAWN_ENV_VAR))
     spawner_pid, spawner_create = (tag.spawner_pid, tag.spawner_create) if tag else _desktop_spawner_identity()
     entry = _new_entry(os.getpid(), _process_create_time(), purpose, project_root, spawner_pid, spawner_create)
@@ -577,6 +580,11 @@ def ledger_entries(
         and (_pid_alive_matches(e["pid"], e.get("create_time"), strict=True) is True
              if verified_only else _pid_alive_matches(e["pid"], e.get("create_time"), boot=_entry_boot(e, "boot_start")) is not False)
     ]
+
+
+def host_service_pids() -> set[int]:
+    """Live gateways and dashboard backends in this machine's ledger, any install."""
+    return {e["pid"] for e in ledger_entries(all_installs=True) if e.get("purpose") in _BACKEND_OWNER_PURPOSES}
 
 
 def entry_still_running(entry: dict) -> bool:

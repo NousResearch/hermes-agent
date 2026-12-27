@@ -2600,12 +2600,12 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
     # Board slug — defense-in-depth pin if a path is resolved without the
     # DB / workspaces env vars.
     env["HERMES_KANBAN_BOARD"] = _kb._normalize_board_slug(board) or _kb.get_current_board()
-    # kanban_comment reads HERMES_PROFILE for its default author; `-p` alone
-    # doesn't set the env var.
+    # kanban_comment reads HERMES_PROFILE for its default author; `-p` alone doesn't set it.
     env["HERMES_PROFILE"] = profile_arg
     # This is the grant boundary: the dispatcher assigned this new worker's task. HERMES_TUI: older
     # hermes builds on PATH predate `--cli`'s precedence.
-    from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
+    from agent.turn_lineage import DELEGATED_CHILD_ENV_MARKER, outlive_attempt
+    outlive_attempt(env)
     env.pop(DELEGATED_CHILD_ENV_MARKER, None)
     env.pop("HERMES_TUI", None)
 

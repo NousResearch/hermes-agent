@@ -2,10 +2,10 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 395
+   "undecided": 396
   },
   "rpc": {
-   "authority": 128,
+   "authority": 130,
    "keep-host-wide": 1,
    "undecided": 184
   },
@@ -49,6 +49,7 @@
   {"current_path": "hermes_cli.web_server_dashboard:_PluginApiHotMount", "decision": "undecided", "handler": "DELETE GET HEAD OPTIONS PATCH POST PUT /api/plugins/{name}/{path:path}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.webapp_relay_proxy:relay_http", "decision": "undecided", "handler": "DELETE GET HEAD OPTIONS PATCH POST PUT /api/relay/{connection_id}/{path:path}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.peer:peer_forward", "decision": "undecided", "handler": "DELETE GET PATCH POST /api/peer/{path:path}", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.room_link:room_link_forward", "decision": "undecided", "handler": "DELETE GET PATCH POST PUT /api/room-link/{path:path}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.actions:get_action_status", "decision": "undecided", "handler": "GET /api/actions/{name}/status", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.analytics:get_models_analytics", "decision": "undecided", "handler": "GET /api/analytics/models", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.analytics:get_usage_analytics", "decision": "undecided", "handler": "GET /api/analytics/usage", "kind": "http", "ref": ""},
@@ -515,8 +516,10 @@
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.log", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.members.update", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.peer.invite", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.peer.reachable", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.peer.register", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.peer.revoke", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.peer.seat", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "groups.promote", "kind": "rpc", "ref": "D3"},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "groups.rename", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "groups.replica_state", "kind": "rpc", "ref": "D3"},

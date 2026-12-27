@@ -755,7 +755,7 @@ class HostedRoomService:
                 catalog.installation_id != route.target_install_id
                 or catalog.execution_policy.target_profile != route.target_profile
                 or PROTOCOL_VERSION not in catalog.protocol_versions
-                or "direct" not in catalog.link_modes or not catalog.text
+                or not stored.connection_id and "direct" not in catalog.link_modes or not catalog.text
                 or catalog.execution_policy.policy_digest != route.execution_policy_digest):
                 self._set_route_status(room_id, member_id, "needs_reauthorization")
                 raise RuntimeError(
@@ -769,13 +769,18 @@ class HostedRoomService:
             cancellation_scope_id=stored.cancellation_scope_id, trace_id=stored.trace_id)
         self._publish_route(key, replace(route, grant=grant, **digests))
 
+    def _saved_machine(self, key: tuple[str, str]) -> str:
+        """The saved machine this member is reached over; empty for a RoomLink address."""
+        return saved_machine_target(str(getattr(self.peer_clients.get(key), "base_url", "")))[0]
+
     def _route_statuses(self, room_id: str | None = None) -> list[dict[str, Any]]:
         with self._state_lock:
             rows = [(key, status, self._peer_route_reasons.get(key))
                     for key, status in sorted(self._peer_route_status.items())]
         return [
-            self.outages.overlay({"room_id": key[0], "member_id": key[1], "status": status,
-                                  **({"reason": reason} if reason else {})})
+            self.outages.overlay({
+                "room_id": key[0], "member_id": key[1], "status": status, **({"reason": reason} if reason else {}),
+                **({"connection_id": machine} if (machine := self._saved_machine(key)) else {})})
             for key, status, reason in rows if room_id is None or key[0] == room_id]
 
     def _events(self, room_id: str) -> list[dict[str, Any]]:

@@ -100,7 +100,8 @@ def execution_policy_mapping(*, target_profile: str, config: Mapping[str, Any] |
     from approval.context import _normalize_approval_mode
     toolsets = sorted({*_get_platform_tools(dict(config), "api_server"), "bot_room"})
     agent = config.get("agent") if isinstance(config.get("agent"), Mapping) else {}
-    approvals = config.get("approvals") if isinstance(config.get("approvals"), Mapping) else {}
+    raw_approvals = config.get("approvals")
+    approvals = raw_approvals if isinstance(raw_approvals, Mapping) else {}
     mode = _normalize_approval_mode(approvals.get("mode", "manual"))
     unsigned = {
         "version": POLICY_VERSION, "target_profile": _identifier(target_profile, field="target_profile"),

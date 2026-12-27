@@ -21,7 +21,7 @@ from typing import Any, Callable
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import HostedPlacement, PolicyProjectionError, PolicySnapshot, RoomNotFoundError
 from session_rules.hosted_rooms import MAX_LOG_LIMIT, compact_json
-from session_rules.hosted_tasks import validate_task_input
+from session_rules.hosted_tasks import seen_through, validate_task_input
 
 from .._backend import SQLiteStore, register_repository, translated
 from ._hosted_rooms_common import fenced_update
@@ -280,7 +280,7 @@ def _apply_discussion_event(conn: sqlite3.Connection, event: Mapping[str, Any], 
                ) VALUES (?, ?, ?, ?, ?)""",
             (room_id, task_id, kind, execution_generation, seq))
     member_id = _text(payload, "member_id")
-    seen_through_seq = int(payload.get("seen_through_seq") or 0)
+    seen_through_seq = seen_through(str(kind), payload)
     if kind == "turn.settled" and payload.get("message_event_id"):
         committed = _settled_message(conn, room_id, discussion_event_id, payload["message_event_id"])
         if committed is not None:

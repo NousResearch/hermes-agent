@@ -167,6 +167,7 @@ export interface CanonicalGroupMessages extends GroupReasonMessages {
   peerConnecting: string
   peerOffline: string
   peerOfflineUnnamed: string
+  peerBack: string
   peerWaiting: string
   peerRetryFailed: string
   peerJoinConnect: string
@@ -343,6 +344,7 @@ export const CANONICAL_GROUP_LOCALES = {
     peerConnecting: 'Connecting to {name}…',
     peerOffline: '{name} on {machine} is offline. It will answer when {machine} is back.',
     peerOfflineUnnamed: '{name} is offline. It will answer when its computer is back.',
+    peerBack: '{name} is back online. Waiting messages will be answered.',
     peerWaiting: 'Messages waiting: {count}.',
     peerRetryFailed: 'We couldn’t reconnect {name}. Check that Hermes is running on its computer, then try again.',
     peerJoinConnect: '{name} hasn’t joined: connect to the computer it runs on, then choose Retry.',
@@ -517,6 +519,7 @@ export const CANONICAL_GROUP_LOCALES = {
     peerConnecting: '{name} に接続しています…',
     peerOffline: '{machine} の {name} はオフラインです。{machine} が復帰すると応答します。',
     peerOfflineUnnamed: '{name} はオフラインです。コンピューターが復帰すると応答します。',
+    peerBack: '{name} がオンラインに戻りました。待機中のメッセージに応答します。',
     peerWaiting: '待機中のメッセージ: {count}。',
     peerRetryFailed: '{name} に再接続できませんでした。そのコンピューターで Hermes が起動していることを確認してから、もう一度お試しください。',
     peerJoinConnect: '{name} はまだ参加していません。それが動いているコンピューターに接続してから、「再試行」を選んでください。',
@@ -691,6 +694,7 @@ export const CANONICAL_GROUP_LOCALES = {
     peerConnecting: '正在连接 {name}…',
     peerOffline: '{machine} 上的 {name} 已离线。{machine} 恢复后它会回复。',
     peerOfflineUnnamed: '{name} 已离线。它的电脑恢复后它会回复。',
+    peerBack: '{name} 已重新上线，将回复等待中的消息。',
     peerWaiting: '等待中的消息：{count}。',
     peerRetryFailed: '未能重新连接 {name}。请确认 Hermes 正在其电脑上运行，然后重试。',
     peerJoinConnect: '{name} 尚未加入：请连接到它所在的电脑，然后选择“重试”。',
@@ -865,6 +869,7 @@ export const CANONICAL_GROUP_LOCALES = {
     peerConnecting: '正在連線至 {name}…',
     peerOffline: '{machine} 上的 {name} 已離線。{machine} 恢復後它會回覆。',
     peerOfflineUnnamed: '{name} 已離線。它的電腦恢復後它會回覆。',
+    peerBack: '{name} 已重新上線，將回覆等待中的訊息。',
     peerWaiting: '等待中的訊息：{count}。',
     peerRetryFailed: '未能重新連線至 {name}。請確認 Hermes 正在其電腦上執行，然後再試一次。',
     peerJoinConnect: '{name} 尚未加入：請連線到它所在的電腦，然後選擇「重試」。',
@@ -1039,6 +1044,7 @@ export const CANONICAL_GROUP_LOCALES = {
     peerConnecting: 'جارٍ الاتصال بـ {name}…',
     peerOffline: '{name} على {machine} غير متصل. سيرد عند عودة {machine}.',
     peerOfflineUnnamed: '{name} غير متصل. سيرد عند عودة جهازه.',
+    peerBack: 'عاد {name} إلى الاتصال. سيرد على الرسائل المنتظرة.',
     peerWaiting: 'الرسائل المنتظرة: {count}.',
     peerRetryFailed: 'تعذّر إعادة الاتصال بـ {name}. تأكد من تشغيل Hermes على جهازه، ثم حاول مجددًا.',
     peerJoinConnect: 'لم ينضم {name} بعد: اتصل بالجهاز الذي يعمل عليه، ثم اختر إعادة المحاولة.',
@@ -1216,6 +1222,7 @@ export const CANONICAL_GROUP_LOCALES = {
     peerConnecting: 'Подключаемся к {name}…',
     peerOffline: '{name} на {machine} не в сети. Ответ придёт, когда {machine} снова будет в сети.',
     peerOfflineUnnamed: '{name} не в сети. Ответ придёт, когда его компьютер снова будет в сети.',
+    peerBack: '{name} снова в сети и ответит на ожидающие сообщения.',
     peerWaiting: 'Сообщений в ожидании: {count}.',
     peerRetryFailed: 'Не удалось восстановить подключение к {name}. Убедитесь, что на его компьютере работает Hermes, и попробуйте снова.',
     peerJoinConnect: '{name} ещё не присоединился: подключитесь к компьютеру, на котором он работает, и выберите «Повторить».',
@@ -1392,6 +1399,7 @@ export const CANONICAL_GROUP_LOCALES = {
     peerConnecting: 'Connexion à {name}…',
     peerOffline: '{name} sur {machine} est hors ligne. La réponse arrivera au retour de {machine}.',
     peerOfflineUnnamed: '{name} est hors ligne. La réponse arrivera au retour de son ordinateur.',
+    peerBack: '{name} est de nouveau en ligne. Les messages en attente recevront une réponse.',
     peerWaiting: 'Messages en attente : {count}.',
     peerRetryFailed: 'Impossible de reconnecter {name}. Vérifiez que Hermes fonctionne sur son ordinateur, puis réessayez.',
     peerJoinConnect: '{name} n’a pas encore rejoint la discussion de groupe : connectez-vous à l’ordinateur où il fonctionne, puis choisissez Réessayer.',
@@ -1569,6 +1577,7 @@ export const CANONICAL_GROUP_LOCALES = {
     peerConnecting: 'Verbindung zu {name} wird hergestellt…',
     peerOffline: '{name} auf {machine} ist offline. Die Antwort kommt, sobald {machine} wieder da ist.',
     peerOfflineUnnamed: '{name} ist offline. Die Antwort kommt, sobald der zugehörige Computer wieder da ist.',
+    peerBack: '{name} ist wieder online. Wartende Nachrichten werden beantwortet.',
     peerWaiting: 'Wartende Nachrichten: {count}.',
     peerRetryFailed: 'Die Verbindung zu {name} konnte nicht wiederhergestellt werden. Prüfen Sie, ob Hermes auf seinem Computer läuft, und versuchen Sie es erneut.',
     peerJoinConnect: '{name} ist noch nicht beigetreten: Verbinden Sie sich mit dem Computer, auf dem er läuft, und wählen Sie dann Erneut versuchen.',
@@ -1745,6 +1754,7 @@ export const CANONICAL_GROUP_LOCALES = {
     peerConnecting: 'Conectando con {name}…',
     peerOffline: '{name} en {machine} está sin conexión. Responderá cuando {machine} vuelva.',
     peerOfflineUnnamed: '{name} está sin conexión. Responderá cuando su equipo vuelva.',
+    peerBack: '{name} vuelve a estar en línea. Responderá a los mensajes en espera.',
     peerWaiting: 'Mensajes en espera: {count}.',
     peerRetryFailed: 'No se pudo reconectar a {name}. Comprueba que Hermes se esté ejecutando en su equipo y vuelve a intentarlo.',
     peerJoinConnect: '{name} aún no se ha unido: conéctate al equipo donde funciona y elige Reintentar.',

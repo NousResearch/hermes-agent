@@ -45,7 +45,8 @@ ROOM_LINK_ROUTES = frozenset({
     ("GET", "/v1/room-members/capabilities"), ("POST", "/v1/room-members/grants/refresh"),
     ("POST", "/v1/room-members/grants/revoke"), ("POST", "/v1/room-members/runs/close"),
     ("POST", "/v1/runs"), ("GET", "/v1/runs/{run_id}"),
-    ("POST", "/v1/runs/{run_id}/stop"), ("POST", "/v1/runs/{run_id}/approval")})
+    ("POST", "/v1/runs/{run_id}/stop"), ("POST", "/v1/runs/{run_id}/approval"),
+    ("POST", "/v1/runs/{run_id}/resolve-unknown")})
 
 
 class HostedRoomPeerError(ValueError): """Base error for malformed or unauthorized peer-room input."""

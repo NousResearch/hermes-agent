@@ -194,6 +194,17 @@ def _list_all_groups(authority, actor, params, *, host_scope=False):
             'unread_profiles': unread}
 
 
+def _join_peer(service, actor, method, params):
+    if method == 'groups.peer.seat':
+        if set(params) != _FIELDS[method] or not all(isinstance(v, str) and v for v in params.values()):
+            raise AuthorityRefusal('invalid_params')
+        return service.saved_routes.seat(**params)
+    if params.get('connection_id') is not None and 'session:operator' not in actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
+    from gateway.session_group_peers import register
+    return register(service, params)
+
+
 def _group(authority, actor, method, params, *, host_scope=False):
     from gateway import hosted_rooms as rooms
     from gateway.hosted_room_context import groups_state_result, set_room_context
@@ -252,14 +263,7 @@ def _group(authority, actor, method, params, *, host_scope=False):
     if method in {'groups.peer.register', 'groups.peer.seat'}:
         if service is None:
             raise AuthorityRefusal('runtime_coordination_required')
-        if method == 'groups.peer.seat':
-            if set(params) != _FIELDS[method] or not all(isinstance(v, str) and v for v in params.values()):
-                raise AuthorityRefusal('invalid_params')
-            return service.saved_routes.seat(**params)
-        if params.get('connection_id') is not None and 'session:operator' not in actor.capabilities:
-            raise AuthorityRefusal('permission_denied')
-        from gateway.session_group_peers import register
-        return register(service, params)
+        return _join_peer(service, actor, method, params)
 
     def capabilities():
         from gateway.session_group_peers import room_link

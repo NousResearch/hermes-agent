@@ -238,12 +238,13 @@ def test_a_member_with_approvals_off_asks_before_it_runs(up):
 
 @saved_machine_only
 def test_a_revoke_by_the_members_owner_stays_revoked(up):
-    home, laptop = up('home', 'laptop')
-    room = Room(home, 'revoked', rev=(laptop, 'default')).seat()
+    home, laptop, studio = up('home', 'laptop', 'studio')
+    room = Room(home, 'revoked', rev=(laptop, 'default'), art=(studio, 'default')).seat()
     room.answer(room.say('ALLOWED'))
     assert laptop.call('groups.peer.revoke', grant=room.grant())['revoked'] is True
     room.say('REFUSED-ONE')
     room.route('needs_attention', timeout=90)
+    assert room.answer(room.say('STILL-HERE', to='art'), timeout=90) == 'STUDIO'  # one closed door is not the room's
     # The home signs in to that machine as its operator: a restart must not talk it into a new grant.
     home.kill()
     home.start()

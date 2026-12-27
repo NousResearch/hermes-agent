@@ -20,6 +20,8 @@ interface KeptAppImage {
   file: string
   /** The build that replaced it and may delete it, or null while it is in its own place. */
   replacedBy: string | null
+  /** Others the same update replaced, to delete along with it. */
+  others?: Array<{ file: string; id: string | null }>
 }
 
 interface AppImageRecord {
@@ -44,9 +46,9 @@ function fileId(file: string): string | null {
 
 function readRecord(userDataDir: string): AppImageRecord {
   try {
-    const { file, id, replacedBy, connected } = JSON.parse(fs.readFileSync(recordPath(userDataDir), 'utf8'))
+    const { id, connected, ...kept } = JSON.parse(fs.readFileSync(recordPath(userDataDir), 'utf8'))
 
-    return { wayBack: id && id === fileId(file) ? { file, replacedBy } : null, id, connected: connected ?? {} }
+    return { wayBack: id && id === fileId(kept.file) ? kept : null, id, connected: connected ?? {} }
   } catch {
     return { wayBack: null, id: null, connected: {} }
   }
@@ -171,7 +173,8 @@ export function replaceAppImage(
   if (again) {
     writeRecord(userDataDir, { file: result.activeAppImage, replacedBy: null }, next)
   } else if (result.previous) {
-    writeRecord(userDataDir, { file: result.previous, replacedBy: build }, next)
+    const others = wayBack && wayBack.replacedBy === build ? [{ file: wayBack.file, id }, ...(wayBack.others ?? [])] : []
+    writeRecord(userDataDir, { file: result.previous, replacedBy: build, others }, next)
   } else {
     writeRecord(userDataDir, wayBack?.replacedBy ? { ...wayBack, replacedBy: build } : wayBack, next)
   }
@@ -190,6 +193,19 @@ export function startAppImage({ userDataDir, build, running }: RunningAppImage, 
   }
 
   return () => connects({ userDataDir, build, running }, runningId, log)
+}
+
+function removeReplaced({ file, id }: { file: string; id: string | null }, log: (message: string) => void): void {
+  if (!id || id !== fileId(file)) {
+    return
+  }
+
+  try {
+    fs.rmSync(file, { force: true })
+    log(`[install] this version opened; removed the previous AppImage ${file}`)
+  } catch (error) {
+    log(`[install] could not remove the previous AppImage ${file}: ${String(error)}`)
+  }
 }
 
 function connects({ userDataDir, build, running }: RunningAppImage, runningId: string | null, log: (message: string) => void): void {
@@ -211,11 +227,10 @@ function connects({ userDataDir, build, running }: RunningAppImage, runningId: s
   }
 
   if (wayBack?.replacedBy && wayBack.replacedBy === build) {
-    try {
-      fs.rmSync(wayBack.file, { force: true })
-      log(`[install] this version opened; removed the previous AppImage ${wayBack.file}`)
-    } catch (error) {
-      log(`[install] could not remove the previous AppImage ${wayBack.file}: ${String(error)}`)
+    for (const old of [{ file: wayBack.file, id }, ...(wayBack.others ?? [])]) {
+      if (old.id !== runningId) {
+        removeReplaced(old, log)
+      }
     }
   }
 

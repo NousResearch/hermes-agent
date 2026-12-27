@@ -154,6 +154,13 @@ def test_a_home_waits_for_the_recall_list_however_its_plugin_is_laid_out(fleet, 
     assert fleet.downloads == [1] and _copy(home).exists()
 
 
+def test_a_profile_waits_when_only_the_root_has_a_plugin_its_dashboard_would_show(fleet):
+    _install(fleet.homes[0], "recalled")
+    _write_copy(fleet.homes[0], _document(), hours_old=1)
+    asyncio.run(_boot(fleet))
+    assert fleet.downloads == [1] and all(_copy(home).exists() for home in fleet.homes[1:])
+
+
 def test_a_home_without_a_copy_gets_the_published_catalog_not_another_homes_older_one(fleet):
     old, fleet.published = _document(sha="a"), _document(recalled=["recalled"])
     _write_copy(fleet.homes[0], old, hours_old=1)

@@ -30,7 +30,7 @@ from tools.computer_use import observation, program
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
-from tools.computer_use.notebook import Dialog, Notebook, binding, lookup
+from tools.computer_use.notebook import Dialog, Notebook, binding, established, lookup
 
 if TYPE_CHECKING:
     from tools.computer_use.backend import InputTarget
@@ -901,7 +901,7 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
             event = "dialog_followed" if dialog else "dialog_returned"
             report = {**report, event: {"from": original, "to": target}}
         book.dialog = dialog
-        book.windows = windows
+        book.windows, book.observed = windows, True
         receipt = report if bind_state is None else {**report, "completed": 1, "bound": target}
         if bind_state is not None and not receipt["raised"]:
             receipt["hint"] = "Bound only, not raised. To leave visible use bind with foreground permission."
@@ -954,7 +954,7 @@ _WINDOW_IDENTITY = ("pid", "window_id", "app")
 
 def _run_bound_press(backend, args, target, step, fence, session_id):
     """Resolve only after approval. Never redirect a saved binding to another window."""
-    anchor = lookup(backend.notebook.windows, target)
+    anchor = established(backend.notebook, target)
     label, role = step.get("label"), step.get("role")
     result = {"ok": False, "completed": 0, "binding": "live_ax"}
     # bindApp() froze its observed window. Titles drift (unsaved markers, page titles), so compare only the
@@ -1016,7 +1016,8 @@ def _execute_plan(backend, args, target, steps, state, output, fence, session_id
     elif steps:
         batch["capture_after"] = False  # one observation below, including after partial delivery
         report = json.loads(_do_run_steps(backend, batch, fence, session_id, expected_target=target,
-                                          anchor=lookup(book.windows, target)))
+                                          anchor=lookup(book.windows, target),
+                                          first_only=bool(book.page and not book.observed)))
     fence()
     if report.get("completed") == len(steps) and report.get("ok", True):
         book.state = state
@@ -1100,13 +1101,15 @@ def _live_ax(backend, target, anchor, fence):
             backend._clear_active_target()
             raise ValueError("No fresh AX rows on the original window")
     _remember_capture(backend, cap, windows)
+    book.observed = True
     return book.target
 
 
 def _execute_live(backend, args, target, plan, fence, session_id):
     """Only the suspended generator resumes. Each segment needs fresh admission."""
     book = backend.notebook
-    anchor = lookup(book.windows, target)
+    anchor = established(book, target)
+    page = None if book.observed else book.page  # to be compared before the first input or read
     runtime = book.runtime
     prior_dialog = book.dialog
     receipts = []
@@ -1144,6 +1147,8 @@ def _execute_live(backend, args, target, plan, fence, session_id):
             fence()
             if book.runtime is not runtime:
                 raise ValueError("Notebook reset during input")
+            if any(s["action"] != "wait" for s in steps) or report["live_ax_reads"]:
+                page = None
             # Output is cumulative. A wait-only or empty segment did not check the window.
             confirmed_prefix = confirmed_prefix and any(s["action"] != "wait" for s in steps)
             if confirmed_prefix:
@@ -1152,6 +1157,8 @@ def _execute_live(backend, args, target, plan, fence, session_id):
                 book.state = state
                 report.update(ok=True, output=output)
                 break
+            if page and _page_changed(backend, target, page, fence):
+                raise ValueError(_PAGE_CHANGED)
             target = _live_ax(backend, target, anchor, fence)
             report["live_ax_reads"] += 1
             plan = runtime.resume(book.elements, state, windows=book.windows, target=binding(backend))
@@ -1264,7 +1271,8 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
     """Run the batch's steps in order through the single-action dispatch; stop at the first step that does not
     land. ``fence`` runs before EVERY step, so a Bot Desktop takeover between inputs raises ``HumanHasControl``
     (handled by the caller) and no later step is sent. Only the last step may take the batch's ``capture_after``.
-    ``first_only`` compares the title before the first input alone: a batch may switch tabs or save on purpose.
+    ``first_only`` compares the title before the first input alone: a batch may switch tabs or save on purpose. It does
+    not where the page is known, which may retitle itself.
     ``page``, by default the capture's, is compared before the first input of every sequence for the same reason."""
     # health: allow PLC0415 -- same lazy lease import as handle_computer_use (keeps computer_use import light)
     from bots.desktop.lease import HumanHasControl as _HumanHasControl
@@ -1276,7 +1284,7 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
                            "steps": done, **fields})
     hidden = getattr(getattr(backend, "notebook", None), "hidden", None)  # the first input clears it
     page = page or getattr(getattr(backend, "notebook", None), "page", None)
-    compare = bool(expected_target and (anchor or hidden))
+    compare = bool(expected_target and (anchor or hidden)) and not (first_only and page)
     for i, step in enumerate(steps):
         last = i == len(steps) - 1
         fence()

@@ -56,7 +56,9 @@ with `busctl` (part of systemd), it recognizes the loaded page itself in Chrome
 and Chromium, so two tabs with the same title are told apart, for single inputs
 and sequences. Elsewhere only `run_steps` and programs are checked, by window
 title. The check runs once per capture: pages the agent opens itself do not stop
-it, and a page that rewrites its own contents is not noticed.
+it, and a page that rewrites its own contents is not noticed. Where the page
+itself cannot be recognized, a live program starts with `shot()`, not with
+another kind of capture.
 
 ### Desktop notebook
 

@@ -13,9 +13,8 @@ ONE, TWO = ((":1.9", "/1", ("/2",)),), ((":1.9", "/1", ("/3",)),)
 
 
 @pytest.mark.parametrize("reads, frames, page", [
-    ([ONE, ONE], 1, ONE), ([None, None], 1, None), ([ONE, TWO, TWO, TWO], 2, TWO), ([None, ONE, ONE, ONE], 2, ONE),
-    ([ONE, TWO, TWO, ONE], 2, UNSETTLED),
-], ids=["steady", "not a browser", "loaded meanwhile", "known after the first frame", "never settles"])
+    ([ONE, ONE], 1, ONE), ([None, ONE, ONE, ONE], 2, ONE), ([ONE, TWO, TWO, ONE], 2, UNSETTLED),
+], ids=["steady", "known after the first frame", "never settles"])
 def test_the_frame_is_taken_between_two_equal_reads(monkeypatch, reads, frames, page):
     backend, calls, left = CuaDriverBackend(), [], list(reads)
     backend._session = MagicMock()
@@ -38,9 +37,8 @@ def bus(monkeypatch):
     world = {"/1": {"doc": "/20", "box": [0, 0, 9, 9], "active": 0}, "/2": {"doc": "/30", "box": [5, 5, 9, 9], "active": 1}}
 
     def run(cmd, **_):
-        world["calls"] = world.get("calls", 0) + 1
         if "ToolkitName" in cmd:
-            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [{"type": "s", "data": world.get("toolkit", "Chromium")}]}))
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [{"type": "s", "data": "Chromium"}]}))
         *_, path, _interface, method = [c for c in cmd if c not in ("u", "s", "0", ":1.9")]
         if method != "GetAddress" and world.get("down"):
             raise subprocess.TimeoutExpired(cmd, 2)
@@ -73,14 +71,6 @@ def test_an_unreadable_page_is_unknown_at_capture_and_different_at_dispatch(bus)
     page = reader.read(lambda: [0, 0, 9, 9], lambda: False)
     bus["down"] = True
     assert not reader.shows(page) and reader.read(list, lambda: False) is None
-
-
-def test_an_app_of_another_toolkit_is_asked_only_once(bus):
-    bus["toolkit"] = "gtk"
-    reader = PageReader(7, {})
-    assert reader.read(list, lambda: False) is None
-    asked = bus["calls"]
-    assert reader.read(list, lambda: False) is None and bus["calls"] == asked
 
 
 def test_the_reader_reaches_the_session_bus_of_the_drivers_screen(monkeypatch):

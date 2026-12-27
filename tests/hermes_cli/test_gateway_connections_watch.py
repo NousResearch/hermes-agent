@@ -117,11 +117,13 @@ def test_the_webapp_lifespan_ending_closes_every_ssh_tunnel_it_opened(tmp_path, 
 
     monkeypatch.setattr(ssh, "disconnect_remote", lambda _ssh, oid: torn.append(f"serve {oid}"))
     connected = SimpleNamespace(local_port=41000, remote_port=9119)
-    monkeypatch.setitem(ssh._tunnels, "box", ssh._Tunnel(Master(), "oid", connected, "box.lan", ()))
+    pool = ssh._new_probe_pool()
+    monkeypatch.setitem(ssh._tunnels, "box", ssh._Tunnel(Master(), "oid", connected, "box.lan", (), pool))
 
     app = FastAPI(lifespan=http_lifespan)
     app.state.ui_surface = "webapp"
     with TestClient(app):
         assert torn == []
     assert torn == ["forward 41000->9119", "serve oid", "master"]
+    assert pool.is_closed  # the tunnel's probe pool closes with it
     assert "box" not in ssh._tunnels

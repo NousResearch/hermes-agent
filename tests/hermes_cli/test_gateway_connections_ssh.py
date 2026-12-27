@@ -20,6 +20,7 @@ import pytest
 from hermes_cli import gateway_connections_ssh as facade
 from hermes_cli.gateway_connections_ssh_remote import (
     READY_RE,
+    Connected,
     LockfileSkew,
     SpawnPlan,
     backend_profile_arg,
@@ -461,3 +462,146 @@ def test_reuse_proof_requires_our_nonce_protocol_and_intact_runtime(proof, verdi
 ])
 def test_only_slug_profiles_cross_into_the_spawn_argv(value, expected):
     assert backend_profile_arg(value) == expected
+
+
+# ---------------------------------------------------------------------------
+# Probe pooling: one keep-alive pool per tunnel; a dead pooled verdict is
+# confirmed on fresh sockets before the teardown/redial path runs.
+# ---------------------------------------------------------------------------
+
+
+class _FakeSsh:
+    """A tunnel's SSH half: alive, and forwards cancel/close without touching ssh."""
+
+    def __init__(self):
+        self.cancelled = []
+        self.closed = False
+
+    def is_alive(self):
+        return True
+
+    def cancel_forward(self, local_port, remote_port, remote_host="127.0.0.1"):
+        self.cancelled.append((local_port, remote_port, remote_host))
+
+    def close(self):
+        self.closed = True
+
+
+def _tunnel(ssh=None, pool=None, fingerprint=()):
+    connected = Connected(base_url="http://127.0.0.1:5555", token="t", local_port=15555, remote_port=5555,
+                          pid=4242, reused=False, hermes_version="1.0.4", hermes_path="~/bin/hermes",
+                          hermes_home="~/.hermes", spawn_nonce=NONCE, platform=("Darwin", "arm64"))
+    return facade._Tunnel(ssh or _FakeSsh(), OID, connected, "box.example", fingerprint,
+                          facade._new_probe_pool() if pool is None else pool)
+
+
+def test_live_reuse_probes_ride_the_tunnels_pool(monkeypatch):
+    probes = []
+    monkeypatch.setattr(facade, "_health_ok",
+                        lambda base_url, *, pool=None: probes.append(("health", pool)) or True)
+    monkeypatch.setattr(facade, "_probe_reuse_proof",
+                        lambda base_url, token, nonce, *, pool=None: probes.append(("ownership", pool))
+                        or "authenticated-ok")
+    tunnel = _tunnel()
+    try:
+        assert facade._live_reuse(tunnel) is True
+    finally:
+        tunnel.probe_pool.close()
+    assert probes == [("health", tunnel.probe_pool), ("ownership", tunnel.probe_pool)]
+
+
+def test_a_failed_pooled_verdict_is_confirmed_on_a_fresh_socket_before_teardown(monkeypatch):
+    attempts = []
+
+    def health(base_url, *, pool=None):
+        attempts.append(pool)
+        return pool is None  # the pooled entry is the failure, the tunnel itself answers fresh
+
+    monkeypatch.setattr(facade, "_health_ok", health)
+    monkeypatch.setattr(facade, "_probe_reuse_proof",
+                        lambda base_url, token, nonce, *, pool=None: "authenticated-ok")
+    tunnel = _tunnel()
+    try:
+        assert facade._live_reuse(tunnel) is True
+    finally:
+        tunnel.probe_pool.close()
+    assert attempts == [tunnel.probe_pool, None]
+
+
+def test_a_tunnel_dead_on_fresh_sockets_too_is_not_reused(monkeypatch):
+    attempts = []
+    monkeypatch.setattr(facade, "_health_ok",
+                        lambda base_url, *, pool=None: attempts.append(pool) or False)
+    tunnel = _tunnel()
+    try:
+        assert facade._live_reuse(tunnel) is False
+    finally:
+        tunnel.probe_pool.close()
+    assert attempts == [tunnel.probe_pool, None]
+
+
+def test_teardown_closes_the_tunnels_probe_pool(monkeypatch):
+    monkeypatch.setattr(facade, "disconnect_remote", lambda ssh, oid: None)
+    tunnel = _tunnel()
+    facade._teardown(tunnel)
+    assert tunnel.ssh.closed is True
+    assert tunnel.ssh.cancelled == [(15555, 5555, "127.0.0.1")]
+    assert tunnel.probe_pool.is_closed is True
+
+
+def test_failed_liveness_eviction_closes_the_popped_tunnels_pool(monkeypatch, tmp_path):
+    connection = {"id": "evicted", "host": "box.example", "user": "me", "port": 22,
+                  "keyPath": "", "remoteHermesPath": "", "remoteProfile": ""}
+    tunnel = _tunnel(fingerprint=facade._fingerprint(connection))
+    facade._tunnels[connection["id"]] = tunnel
+    monkeypatch.setattr(facade, "_live_reuse", lambda t: False)
+
+    def redial_fails(connection, root, previous):
+        raise SshReachError("unknown", "redial refused")
+
+    monkeypatch.setattr(facade, "_bootstrap", redial_fails)
+    try:
+        with pytest.raises(SshReachError):
+            facade.ensure_tunnel(connection, root=tmp_path)
+    finally:
+        facade._tunnels.pop(connection["id"], None)
+    assert tunnel.ssh.cancelled == [(15555, 5555, "127.0.0.1")]
+    assert tunnel.probe_pool.is_closed is True
+
+
+def test_bootstrap_wires_the_pools_probes_into_the_lifecycle(monkeypatch, tmp_path):
+    probes = []
+    monkeypatch.setattr(facade, "_wait_for_health",
+                        lambda base_url, *, pool=None: probes.append(("health", pool)))
+    monkeypatch.setattr(facade, "_probe_reuse_proof",
+                        lambda base_url, token, nonce, *, pool=None: probes.append(("ownership", pool))
+                        or "authenticated-ok")
+
+    def fake_connect(deps):
+        deps.wait_for_health("http://127.0.0.1:5555")
+        deps.probe_reuse_proof("http://127.0.0.1:5555", "t", NONCE)
+        return Connected(base_url="http://127.0.0.1:5555", token="t", local_port=15555, remote_port=5555,
+                         pid=4242, reused=True, hermes_version="1.0.4", hermes_path="~/bin/hermes",
+                         hermes_home="~/.hermes", spawn_nonce=NONCE, platform=("Darwin", "arm64"))
+
+    monkeypatch.setattr(facade, "connect", fake_connect)
+    monkeypatch.setattr(facade, "resolve_ssh_binary", lambda: "/usr/bin/ssh")
+
+    class _OpenedSsh:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def open(self):
+            pass
+
+    monkeypatch.setattr(facade, "SshConnection", _OpenedSsh)
+    connection = {"id": "wireup", "host": "box.example"}
+    tunnel = None
+    try:
+        facade.ensure_tunnel(connection, root=tmp_path)
+        tunnel = facade._tunnels.pop(connection["id"])
+        assert probes == [("health", tunnel.probe_pool), ("ownership", tunnel.probe_pool)]
+    finally:
+        facade._tunnels.pop(connection["id"], None)
+        if tunnel is not None:
+            tunnel.probe_pool.close()

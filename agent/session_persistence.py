@@ -383,6 +383,18 @@ def _reloaded_row(agent, msg: dict) -> bool:
             and not (token is not None and msg.get(TURN_TOKEN) == token))
 
 
+def stamp_loaded_history(agent, messages: list[dict], conversation_history: Optional[list[dict]]) -> None:
+    """Mark the loaded history rows in *messages* durable ahead of the turn-start flush, by its rule, for a step
+    that replaces the dicts first: the flush knows an unmarked history row only by object identity."""
+    if (getattr(agent, "_persist_disabled", False)
+            or getattr(agent, "_session_row_replay_pending", None) == getattr(agent, "session_id", None)):
+        return
+    history_ids = {id(item) for item in conversation_history or [] if isinstance(item, dict)}
+    for msg in messages:
+        if id(msg) in history_ids and not msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT):
+            msg[_DB_PERSISTED_MARKER] = True
+
+
 def _db_flush_collect(agent, messages: list[dict], conversation_history: Optional[list[dict]],
                       replay_history: bool = False):
     """Scan for un-flushed messages; returns ``(rows, msgs)`` to write in one transaction. ``replay_history``

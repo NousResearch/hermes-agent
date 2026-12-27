@@ -1418,7 +1418,10 @@ def turn_start_cold_prune(agent: Any, out: Any, effective_task_id: Any) -> None:
         return
     from agent import turn_context as _tc
 
+    from agent.session_persistence import stamp_loaded_history
+
     prefix = out.messages[:idx]
+    stamp_loaded_history(agent, prefix, out.conversation_history)  # the prune copies rows; the flush runs after it
     tokens = _tc._preflight_request_tokens(agent, out.messages, out.active_system_prompt or "")
     pruned = run_proactive_prune(agent, prefix, tokens, effective_task_id)
     if pruned is not prefix and len(pruned) == len(prefix):

@@ -771,3 +771,32 @@ def test_a_failed_watermark_read_leaves_history_unchanged(store) -> None:
 
     assert result is held
     assert [m["content"] for m in conversation(store, session_id)] == before
+
+
+@pytest.mark.parametrize("private_fields", [True, False], ids=["as-loaded", "wire-stripped"])
+def test_turn_start_trim_after_a_restart_adds_no_second_copy(store, private_fields) -> None:
+    """The cold-cache trim replaces the loaded dicts before the turn-start flush sees them. History that lost its
+    durability marker (a reply and a message delivered after it, merged on load; a wire handoff) was then saved again."""
+    from agent.compaction.stubs import turn_start_cold_prune
+    from agent.compaction.turn.preflight_flow import CompactionOutcome
+
+    session_id = "COLD_TRIM_RESTART"
+    seed_session(store, session_id, "telegram")
+    seed_messages(store, session_id, *_history(), {"role": "assistant", "content": "the answer"},
+                  {"role": "assistant", "content": "a delivered notice"})
+    before = [(r["role"], r["message_uid"]) for r in transcript_rows(store, session_id)]
+    history = conversation(store, session_id, ConversationRequest(repair_alternation=True))
+    if not private_fields:
+        history = [{k: v for k, v in m.items() if not k.startswith("_")} for m in history]
+    agent = _build_agent(store, session_id)
+    _configure_pruning(agent)
+    out = CompactionOutcome(messages=[*history, {"role": "user", "content": "next"}], active_system_prompt="",
+                            conversation_history=history, current_turn_user_idx=len(history))
+    with patch("agent.prompt_cache_clock.prompt_cache_is_cold", return_value=True):
+        turn_start_cold_prune(agent, out, "t")
+    assert len(out.messages[2]["content"]) < 24_000, "the trim did not run"
+    assert agent._flush_messages_to_session_db(out.messages, out.conversation_history) is True
+
+    rows = transcript_rows(store, session_id)
+    assert [(r["role"], r["message_uid"]) for r in rows[:-1]] == before
+    assert [r["content"] for r in rows[-3:]] == ["the answer", "a delivered notice", "next"]

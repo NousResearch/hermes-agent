@@ -55,12 +55,29 @@ def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: 
         maybe_prepare(agent, messages, origin="tool-batch")
 
 
-def _settle_continuation_rows(messages: Any) -> None:
-    """Unmark length-continuation rows: they are ordinary history once a tool round completed after them."""
+def _is_reply_side_work(tool_calls: Any) -> bool:
+    """Only bookkeeping beside a reply still being written (a todo update): the cut text is part of the answer."""
+    return all(tc.function.name in _LINE_IS_REPLY_TOOLS for tc in tool_calls)
+
+
+def _show_cut_commentary(agent: Any, tool_calls: Any, parts: Any) -> None:
+    """Text cut before real tool work is commentary: it leaves the final answer, so without a live stream
+    this is its only way to the user."""
+    if parts and not _is_reply_side_work(tool_calls) and not agent._has_stream_consumers():
+        from agent.conversation_loop import _join_truncated_parts
+        agent._emit_interim_assistant_message({"role": "assistant", "content": _join_truncated_parts(parts)})
+
+
+def _settle_continuation(tool_calls: Any, messages: Any, retries: int, parts: Any) -> tuple[int, Any]:
+    """``(retries, parts)`` after an executed round. Real tool work settles the text continuation: the next
+    response gets its own ceiling, and the earlier rows become ordinary history."""
+    if _is_reply_side_work(tool_calls):
+        return retries, parts
     for row in messages:
         if isinstance(row, dict):
             row.pop("_length_continuation_fragment", None)
             row.pop("_length_continuation_nudge", None)
+    return 0, []
 
 
 def run_tool_round(
@@ -182,6 +199,7 @@ def run_tool_round(
 
     # A UI must never observe an assistant/tool-call row that is only an in-memory
     # projection: emit interim commentary after the DB append.
+    _show_cut_commentary(agent, assistant_message.tool_calls, truncated_response_parts)
     if not duplicate_previous_interim:
         agent._emit_interim_assistant_message(assistant_msg)
 
@@ -237,10 +255,8 @@ def run_tool_round(
 
     # Reset per-turn retry counters so one truncation can't poison the turn.
     truncated_tool_call_retries = 0
-    # A validated, executed tool response settles the text continuation. The next
-    # response gets its own ceiling and must not inherit earlier commentary parts.
-    length_continue_retries, truncated_response_parts = 0, []
-    _settle_continuation_rows(messages)
+    length_continue_retries, truncated_response_parts = _settle_continuation(
+        assistant_message.tool_calls, messages, length_continue_retries, truncated_response_parts)
     # Defer the paragraph break: _fire_stream_delta() prepends one "\n\n" when real
     # text arrives, so tool iterations don't stack blank lines.
     agent._stream_needs_break = True

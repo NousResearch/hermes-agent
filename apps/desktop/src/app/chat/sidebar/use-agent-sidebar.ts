@@ -417,22 +417,30 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     },
     onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => {
       void updateRow(row, field, value)
-    }
+    },
+    onLoadMore: loadMore
   })
 
-  const shared = {
-    contextSessions: all,
-    searching: Boolean(query.trim()),
-    markArchived: !showArchived,
-    pinnedIds,
-    pinPending: pinWrites.pending,
-    ambiguousIds,
-    onArchiveSession: rowHandlers.onArchiveSession,
-    onBranchSession: rowHandlers.onBranchSession,
-    onDeleteSession: rowHandlers.onDeleteSession,
-    onResumeSession: rowHandlers.onResumeSession,
-    onUpdate: rowHandlers.onUpdate
-  }
+  // Handed to every list. Only a search draws from the whole pool, so only a search hands it over:
+  // it is new on every message anywhere.
+  const contextSessions = isSearching ? all : undefined
+  const pinPending = pinWrites.pending
+  const shared = useMemo(
+    () => ({
+      contextSessions,
+      searching: isSearching,
+      markArchived: !showArchived,
+      pinnedIds,
+      pinPending,
+      ambiguousIds,
+      onArchiveSession: rowHandlers.onArchiveSession,
+      onBranchSession: rowHandlers.onBranchSession,
+      onDeleteSession: rowHandlers.onDeleteSession,
+      onResumeSession: rowHandlers.onResumeSession,
+      onUpdate: rowHandlers.onUpdate
+    }),
+    [ambiguousIds, contextSessions, isSearching, pinPending, pinnedIds, rowHandlers, showArchived]
+  )
 
   async function updateRow(row: SessionInfo, field: 'pinned' | 'unread', value: boolean) {
     try {
@@ -580,7 +588,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     loading: loading || (showArchived && archivedLoading),
     error,
     loadingMore,
-    loadMore,
+    loadMore: rowHandlers.onLoadMore,
     resumePinned: rowHandlers.onResumePinned,
     ordering,
     turnActivity,

@@ -178,7 +178,9 @@ def test_a_gateway_still_working_past_the_wait_is_left_running_with_its_restart_
     monkeypatch.setattr(m, "_left_running", lambda units, jobs: (units, jobs, []))
     monkeypatch.setattr(m, "_discover_bare", lambda service_pids: ([dict(bare)], []))
     monkeypatch.setattr(m, "_ask_to_drain", lambda entry: True)
-    monkeypatch.setattr(m, "_drain_budget", lambda: 0.5)
+    monkeypatch.setattr(m, "_drain_budget", lambda: 3.0)
+    stages = []
+    monkeypatch.setattr("hermes_cli.update_stage.publish_stage", stages.append)
     for name in ("_stop_unit", "_stop_job", "_start_unit", "_start_job", "_relaunch_bare"):
         monkeypatch.setattr(m, name, lambda *a, _n=name, **k: touched.append(_n) or 0)
     try:
@@ -191,6 +193,8 @@ def test_a_gateway_still_working_past_the_wait_is_left_running_with_its_restart_
     assert touched == [], f"a busy gateway was stopped or a second copy started: {touched}"
     out = capsys.readouterr().out
     assert out.count("still running live work (chat turn agent:main:telegram:dm:1") == 2, out
+    # The watching update panel names the wait, then moves on (#176640).
+    assert stages == ["Waiting for 2 telegram chats to finish", "Applying the update"]
     assert "`hermes update --force` stops it now" in out
 
 

@@ -1,6 +1,7 @@
 """Windows pause protocol on the host's real control transport, without stopping any processes."""
 
 import asyncio
+import json
 import os
 from types import SimpleNamespace
 
@@ -427,47 +428,31 @@ def test_infinite_ack_does_not_extend_unanswered_socket_exit_wait(tmp_path, acti
         assert str(pid) in owed["stop_prepared"] and str(pid) not in owed["stop_sent"]
 
 
-def test_windows_wait_details_name_the_holding_work_units(tmp_path, monkeypatch, capsys):
-    """The Windows drain wait used to print gateway PIDs only; it must name the holding units
-    (like POSIX's drain report) while leaving restart-safe external cron out of the holding set."""
-    home = tmp_path / "home"
-    home.mkdir()
+def test_the_wait_names_its_work_in_the_log_and_the_update_panel(tmp_path, monkeypatch, capsys, action):
+    """The panel said "Downloading updates" for the whole wait and the log named PIDs only (#176640).
+    A restart-safe external cron run survives the stop, so neither lists it."""
+    chat = {"kind": "chat", "session": "agent:main:telegram:dm:1", "pid": 11, "elapsed_s": 95.0}
     replies = {
-        11: {"pid": 11, "active_agents": 2, "active_work": [
-            {"kind": "chat", "session": "telegram:dm:1", "pid": 11, "elapsed_s": 95.0,
-             "model": "test/model", "current_tool": "terminal", "waiting_for_user": True},
-            {"kind": "cron", "job_id": "job-safe", "pid": 4242, "external": True, "restart_safe": True},
-        ]},
-        12: {"pid": 12, "active_agents": 1, "active_work": [
-            {"kind": "delegation", "delegation_id": "del-1", "pid": 12, "elapsed_s": 300.0,
-             "goal": "background research"},
-        ]},
+        11: [chat, {"kind": "cron", "job_id": "job-safe", "external": True, "restart_safe": True}],
+        12: [{"kind": "delegation", "delegation_id": "del-1", "pid": 12, "elapsed_s": 300.0}],
+        13: [],  # busy without naming its work
     }
+    status, seen, polls = tmp_path / "status", [], []
+    monkeypatch.setenv("HERMES_UPDATE_STATUS_FILE", str(status))
 
-    def exchange(path, verb, **kwargs):
-        for pid, reply in replies.items():
-            if path.name == str(pid):
-                return reply, True
-        raise AssertionError(f"unexpected home {path}")
+    def exchange(home, verb, **kwargs):
+        pid = int(home.name)
+        polls.append(pid)
+        if status.exists():
+            seen.append(json.loads(status.read_text(encoding="utf-8"))["message"])
+        done = len(polls) > 9
+        work = [] if done else replies[pid]
+        return {"pid": pid, "active_agents": 0 if done else max(len(work), 1), "active_work": work}, True
 
     monkeypatch.setattr("gateway.control_socket.query_gateway_control_checked", exchange)
-    listeners = {pid: home / str(pid) for pid in replies}
-    for listener in listeners.values():
-        listener.mkdir()
-    busy, details = windows._windows_wait_details(listeners)
-    assert busy == ["11", "12"]
-    windows._print_windows_drain_units(details, 1885.0)
+    assert windows._wait_before_windows_stop({pid: tmp_path / str(pid) for pid in replies})
     out = capsys.readouterr().out
-    assert "chat turn telegram:dm:1" in out and "tool terminal" in out
-    assert "background delegation del-1" in out and "background research" in out
-    assert "approval or clarify" in out
-    assert "job-safe" not in out  # restart-safe external cron survives the stop, so it is not holding
-
-
-def test_windows_wait_details_fall_back_to_count_without_unit_details(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setattr("gateway.control_socket.query_gateway_control_checked",
-                        lambda path, verb, **kw: ({"pid": 11, "active_agents": 1, "active_work": []}, True))
-    busy, details = windows._windows_wait_details({11: home})
-    assert busy == ["11"] and details == [(11, home, 1, [])]
+    assert "chat turn agent:main:telegram:dm:1" in out and "background delegation del-1" in out
+    assert "job-safe" not in out
+    assert seen and seen[0] == "Waiting for 1 telegram chat, 1 background agent to finish"
+    assert json.loads(status.read_text(encoding="utf-8"))["message"] == "Downloading updates"

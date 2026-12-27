@@ -195,3 +195,23 @@ def test_prune_still_rolls_back_when_user_reflogs_pin_the_graft(tmp_path):
     assert removed == 0  # the fail-safe still rolls the prune back
     assert len(_shallow_lines(clone)) == 3
     assert _git(clone, "reflog", "show", "--format=%H", "HEAD").split() == head_reflog
+
+
+def test_prune_reads_reflogs_once_however_many_remote_refs(tmp_path, monkeypatch):
+    """One git process per remote-tracking ref took minutes on a checkout with thousands (#176640)."""
+    from hermes_cli import gitlock
+
+    def git_calls(refs: int) -> int:
+        root = tmp_path / str(refs)
+        root.mkdir()
+        clone = _mk_sparse_shallow_scenario(root)
+        for i in range(refs):
+            _git(clone, "update-ref", "--create-reflog", f"refs/remotes/origin/topic-{i}", "HEAD")
+        calls = []
+        real = gitlock.run_git
+        with monkeypatch.context() as m:
+            m.setattr(gitlock, "run_git", lambda *a, **k: calls.append(a) or real(*a, **k))
+            assert prune_stale_shallow_grafts(clone) == 1
+        return len(calls)
+
+    assert git_calls(12) == git_calls(1)

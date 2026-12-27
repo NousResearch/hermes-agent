@@ -127,6 +127,44 @@ def _tui_command(home: Optional[Path]) -> str:
     return f"hermes -p {name} --tui" if name and name != "default" else "hermes --tui"
 
 
+_WAIT_NOUNS = {"chat": "chat", "session": "chat", "cron": "scheduled job", "delegation": "background agent",
+               "side_agent": "background agent", "process": "background process", "api": "API request"}
+
+
+def waited_for(work: Optional[list]) -> list:
+    """The units that hold the wait: a cron run in its own restart-safe unit survives the stop."""
+    return [u for u in work or () if isinstance(u, dict)
+            and not (u.get("kind") == "cron" and u.get("restart_safe") is True)]
+
+
+def wait_stage(work: Optional[list]) -> str:
+    """The update panel's one line for this wait, e.g. ``Waiting for 1 telegram chat, 2 scheduled jobs to
+    finish``. Kinds only: the log names each unit."""
+    counts: dict[str, int] = {}
+    for unit in waited_for(work):
+        noun = _WAIT_NOUNS.get(str(unit.get("kind")), "task")
+        key = str(unit.get("session") or "").split(":")
+        if noun == "chat" and key[0] == "agent" and len(key) > 3:
+            noun = f"{_single_line(key[2]).replace('_', ' ')} chat"
+        counts[noun] = counts.get(noun, 0) + 1
+    what = ", ".join(f"{n} {noun}{'s' if n > 1 else ''}" for noun, n in counts.items())
+    return f"Waiting for {what or 'running work'} to finish"
+
+
+def work_lines(work: list, home: Optional[Path] = None) -> list[str]:
+    """What the wait is for, and how to end it."""
+    lines = [f"     waiting on {len(work)} active work unit(s):"]
+    lines.extend(f"       • {describe_active_work_unit(u, home)}" for u in work)
+    if any(isinstance(u, dict) and u.get("kind") == "chat" for u in work):
+        # The draining gateway stays reachable for this (#139041): a chat turn parked on an
+        # approval/clarify is answered from a client, not waited out.
+        lines.append("     a chat turn waiting on an approval or clarify question can be answered now: "
+                     f"open it with `{_tui_command(home)}` (resume the session)")
+    lines.append("     finish or kill the work above to restart now, or `hermes update --force` "
+                 "to stop it now")
+    return lines
+
+
 def format_drain_report(work: Optional[list], *, remaining_s: float, home: Optional[Path] = None) -> str:
     """Multi-line progress block: what the gateway is waiting on plus how to stop waiting."""
     lines = [f"  ⏳ still waiting for idle — {max(remaining_s, 0):.0f}s left of this wait "
@@ -136,15 +174,7 @@ def format_drain_report(work: Optional[list], *, remaining_s: float, home: Optio
     elif not work:
         lines.append("     (no active work reported; the gateway should exit momentarily)")
     else:
-        lines.append(f"     waiting on {len(work)} active work unit(s):")
-        lines.extend(f"       • {describe_active_work_unit(u, home)}" for u in work)
-        if any(isinstance(u, dict) and u.get("kind") == "chat" for u in work):
-            # The draining gateway stays reachable for this (#139041): a chat turn parked on an
-            # approval/clarify is answered from a client, not waited out.
-            lines.append("     a chat turn waiting on an approval or clarify question can be answered now: "
-                         f"open it with `{_tui_command(home)}` (resume the session)")
-        lines.append("     finish or kill the work above to restart now, or `hermes update --force` "
-                     "to stop it now")
+        lines.extend(work_lines(work, home))
     return "\n".join(lines)
 
 

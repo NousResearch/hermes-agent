@@ -826,7 +826,7 @@ class _KanbanNotification:
                     wake_payloads.append((self.synth, self.wake_diagnostic, self.wake_kinds))
             self.d = {**self.d, "events": original_events}
         is_push = self.is_push_adapter
-        from gateway.wake import WakeNotAccepted
+        from gateway.wake import PERMANENT_REFUSAL_REASONS, WakeNotAccepted
 
         # A requested wake is required even when its passive ping already landed.
         if wake_payloads:
@@ -834,9 +834,18 @@ class _KanbanNotification:
                 for self.synth, self.wake_diagnostic, self.wake_kinds in wake_payloads:
                     await self.wake()
                 self.clear_failures()
-            except WakeNotAccepted:
-                # Startup / full queue is not a dead destination. Keep the durable
-                # subscription alive regardless of how long admission takes.
+            except WakeNotAccepted as exc:
+                if exc.permanent or exc.reason in PERMANENT_REFUSAL_REASONS:
+                    # Proven gone (e.g. a LOCAL session with no creation receipt, or a deleted
+                    # route): re-claiming this subscription every tick can never admit it.
+                    logger.warning(
+                        "kanban notifier: dropping subscription %s on %s after permanent wake refusal: %s",
+                        self.task_id, self.platform_str, exc)
+                    await self.unsub()
+                    self.clear_failures()
+                    return
+                # Startup / full queue / transient storage refusal is not a dead destination.
+                # Keep the durable subscription alive regardless of how long admission takes.
                 await self.rewind()
                 return
             except Exception as _wk_err:

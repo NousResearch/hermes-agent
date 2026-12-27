@@ -234,3 +234,115 @@ async def test_cron_result_for_a_local_origin_without_its_owner_is_an_error(tmp_
                                     loop=asyncio.get_running_loop())
     assert error and 'local' in error
     assert not _admissions(authority, ref, 'CRON_RESULT_j1')
+
+
+async def _local_notifier_rig(tmp_path, monkeypatch, *, chat_id=None, **sub_kwargs):
+    from hermes_cli import kanban_db as kb
+    from tests.gateway.test_kanban_wake_scope import _completed_subscription
+
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    live = authority.sessions[ref.session_id]
+    live.subscribers['cli'] = actor
+    runner._kanban_dispatcher_lock_handle = object()
+    runner._kanban_sub_fail_counts = {}
+    runner._running = True
+    monkeypatch.setenv('HERMES_KANBAN_DB', str(tmp_path / 'local-notify.db'))
+    kb.init_db()
+    task_id = _completed_subscription(
+        platform='local',
+        chat_id=chat_id or live.source.chat_id,
+        chat_type=sub_kwargs.pop('chat_type', live.source.chat_type),
+        user_id=sub_kwargs.pop('user_id', live.source.user_id),
+        notifier_profile='default',
+        **sub_kwargs,
+    )
+    return runner, authority, ref, live, task_id
+
+
+def _local_sub_state(task_id, chat_id):
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+
+    conn = kbc.connect()
+    try:
+        subs = kbn.list_notify_subs(conn, task_id)
+        unseen = kbn.unseen_events_for_sub(
+            conn, task_id=task_id, platform='local', chat_id=chat_id, kinds=['completed'])[1]
+        return subs, unseen
+    finally:
+        conn.close()
+
+
+@pytest.mark.asyncio
+async def test_dead_local_kanban_subscription_is_dropped_not_rewound(tmp_path, monkeypatch):
+    """A local sub with no creation receipt can never be restored: drop instead of the 5s rewind loop."""
+    from gateway.kanban_watchers_notifier import _KanbanNotification
+    from tests.gateway.test_kanban_wake_scope import _one_notifier_tick
+
+    dead_chat_id = 'local-' + 'a' * 64
+    runner, _authority, _ref, _live, task_id = await _local_notifier_rig(
+        tmp_path, monkeypatch, chat_id=dead_chat_id, chat_type='dm', user_id='uid:1000',
+        delivery_mode='notify+wake')
+    rewinds = []
+    real_rewind = _KanbanNotification.rewind
+
+    async def record_rewind(self):
+        rewinds.append(self.task_id)
+        await real_rewind(self)
+
+    monkeypatch.setattr(_KanbanNotification, 'rewind', record_rewind)
+    with pytest.MonkeyPatch.context() as tick:
+        await _one_notifier_tick(tick, runner)
+
+    subs, _unseen = _local_sub_state(task_id, dead_chat_id)
+    assert subs == [], 'a permanently unrestorable local subscription must be dropped'
+    assert rewinds == [], 'the dead target must not be re-claimed through rewind every tick'
+    assert runner._kanban_sub_fail_counts == {}
+
+
+@pytest.mark.asyncio
+async def test_healthy_local_kanban_subscription_still_delivers(tmp_path, monkeypatch):
+    from tests.gateway.test_kanban_wake_scope import _one_notifier_tick
+
+    runner, authority, ref, live, task_id = await _local_notifier_rig(
+        tmp_path, monkeypatch, delivery_mode='notify+wake')
+    with pytest.MonkeyPatch.context() as tick:
+        await _one_notifier_tick(tick, runner)
+
+    subs, unseen = _local_sub_state(task_id, live.source.chat_id)
+    assert len(subs) == 1, 'a healthy local subscription must stay registered'
+    assert unseen == [], 'the delivered event cursor must advance'
+    assert len(_admissions(authority, ref, task_id)) == 1, 'healthy local wake must still be admitted'
+
+
+@pytest.mark.asyncio
+async def test_transient_local_wake_refusal_rewinds_and_retries(tmp_path, monkeypatch):
+    """A transient storage refusal keeps the subscription and retries the claimed event."""
+    from gateway.wake import WakeNotAccepted
+    import gateway.wake as wake_mod
+    from tests.gateway.test_kanban_wake_scope import _one_notifier_tick
+
+    runner, _authority, _ref, live, task_id = await _local_notifier_rig(
+        tmp_path, monkeypatch, delivery_mode='notify+wake')
+    calls = []
+    real_deliver = wake_mod.deliver_wake
+
+    async def flaky_deliver(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise WakeNotAccepted('local policy publication pending', reason='storage_unavailable')
+        return await real_deliver(*args, **kwargs)
+
+    monkeypatch.setattr(wake_mod, 'deliver_wake', flaky_deliver)
+    with pytest.MonkeyPatch.context() as tick:
+        await _one_notifier_tick(tick, runner)
+    subs, unseen = _local_sub_state(task_id, live.source.chat_id)
+    assert len(subs) == 1, 'transient storage refusal must keep the subscription'
+    assert len(unseen) == 1, 'the claimed event must be rewound for retry'
+
+    runner._running = True
+    with pytest.MonkeyPatch.context() as tick:
+        await _one_notifier_tick(tick, runner)
+    subs, unseen = _local_sub_state(task_id, live.source.chat_id)
+    assert calls == [1, 1], 'the second tick retries the wake'
+    assert len(subs) == 1 and unseen == [], 'the retried wake delivers and advances the cursor'

@@ -1,7 +1,14 @@
-"""Extract and rank exact identifiers for lean compaction summaries."""
+"""Extract and rank exact identifiers for lean compaction summaries.
 
+Also re-exports the transcript anchors (``agent.compaction.transcript_anchors``) and the context accounting
+helpers (``agent.compaction.context_accounting``) under the compaction anchor surface.
+"""
+
+import heapq
+import importlib
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import Any
 
 _FILE = re.compile(r"\b[\w./-]+/[\w.-]+\.(?:py|ts|tsx|js|rs|md|yaml|yml|json|toml|sh)\b")
 _PATH_RUN = re.compile(r"[\w./-]+")
@@ -27,6 +34,54 @@ def _file_matches(text: str) -> Iterator[re.Match[str]]:
             yield match
 
 
+_BRANCH_KINDS = ("fix", "feat", "docs", "refactor", "chore", "salvage", "ent")
+_BRANCH = re.compile(rf"\b(?:{'|'.join(_BRANCH_KINDS)})/[A-Za-z0-9._/-]{{3,60}}")
+_ERROR_WORDS = ("Exception", "ENOSPC", "EACCES", "SIGKILL", "Traceback")
+_ERROR = re.compile(rf"\b(?:[A-Z][a-zA-Z]*Error|{'|'.join(_ERROR_WORDS)})\b[^\n]{{0,90}}")
+
+
+def _occurrences(text: str, literal: str) -> Iterator[int]:
+    at = text.find(literal)
+    while at >= 0:
+        yield at
+        at = text.find(literal, at + 1)
+
+
+def _error_name_starts(text: str) -> Iterator[int]:
+    """Where the ASCII-letter run holding each ``Error`` begins, once per run."""
+    seen = 0
+    for at in _occurrences(text, "Error"):
+        start = at
+        while start > seen and text[start - 1].isascii() and text[start - 1].isalpha():
+            start -= 1
+        if start > seen or not seen:
+            yield start
+        seen = at + 1
+
+
+def _matches_at(text: str, pattern: re.Pattern[str], *starts: Iterator[int]) -> Iterator[re.Match[str]]:
+    """``pattern.finditer(text)`` when every match begins at one of *starts* (each ascending). A leading
+    ``\\b`` makes the regex engine stop at every character; ``str.find`` skips to the few candidates."""
+    end = 0
+    for start in heapq.merge(*starts):
+        if start >= end and (match := pattern.match(text, start)):
+            yield match
+            end = match.end()
+
+
+def _branch_matches(text: str) -> Iterator[re.Match[str]]:
+    return _matches_at(text, _BRANCH, *(_occurrences(text, f"{kind}/") for kind in _BRANCH_KINDS))
+
+
+def _error_matches(text: str) -> Iterator[re.Match[str]]:
+    return _matches_at(text, _ERROR, _error_name_starts(text), *(_occurrences(text, word) for word in _ERROR_WORDS))
+
+
+# Same matches as the pattern's own ``finditer``, without its scan of every position.
+_SCANNERS: dict[re.Pattern[str], Callable[[str], Iterator[re.Match[str]]]] = {
+    _FILE: _file_matches, _BRANCH: _branch_matches, _ERROR: _error_matches}
+
+
 # Anchor ledger: mechanically harvested exact identifiers, no LLM, so needle facts
 # (SHAs, ids, error strings) cannot be paraphrased away; also a session_search map.
 _LEAN_ANCHOR_HEADING = "## Anchor Index (mechanically extracted, exact)"
@@ -34,9 +89,9 @@ _LEAN_ANCHOR_BUDGET_CHARS = 7_000
 _ANCHOR_PATTERNS: list[tuple[str, re.Pattern[str], int]] = [
     ("PRs/issues", re.compile(r"#\d{3,6}\b"), 120),
     ("commits", re.compile(r"\b[0-9a-f]{9,40}\b"), 40),
-    ("branches", re.compile(r"\b(?:fix|feat|docs|refactor|chore|salvage|ent)/[A-Za-z0-9._/-]{3,60}"), 40),
+    ("branches", _BRANCH, 40),
     ("files", _FILE, 80),
-    ("errors", re.compile(r"\b(?:[A-Z][a-zA-Z]*Error|Exception|ENOSPC|EACCES|SIGKILL|Traceback)\b[^\n]{0,90}"), 40),
+    ("errors", _ERROR, 40),
     ("handles", re.compile(r"@[A-Za-z0-9-]{3,30}\b"), 40),
     ("urls", re.compile(r"https?://[^\s)\"']{10,110}"), 30),
 ]
@@ -52,7 +107,7 @@ def build_anchor_index(text: str) -> str:
     for label, pattern, cap in _ANCHOR_PATTERNS:
         counts: dict[str, int] = {}
         last_seen: dict[str, int] = {}
-        matches = _file_matches(text) if pattern is _FILE else pattern.finditer(text)
+        matches = _SCANNERS.get(pattern, pattern.finditer)(text)
         for n, m in enumerate(matches):
             val = m.group(0).strip().rstrip(".,;:")
             if val.lower() in _ANCHOR_NOISE:
@@ -75,3 +130,42 @@ def build_anchor_index(text: str) -> str:
         + "\n(Exact identifiers from the compacted region — use these verbatim, "
         "and as session_search query anchors to recover their full context.)"
     )
+
+
+# Re-exports, resolved on first use so importing the index stays light. In-repo callers import these names
+# from their defining module: a process that outlived the update may hold a copy of this module from before
+# the re-exports existed, and a name imported through it would fail there.
+_REEXPORTS: dict[str, str] = {
+    "CompressedUserTurnOutcome": "agent.compaction.transcript_anchors",
+    "UsageAnchor": "agent.compaction.context_accounting",
+    "agent_context_marker": "agent.compaction.context_accounting",
+    "agent_context_suffix": "agent.compaction.context_accounting",
+    "anchored_context_tokens": "agent.compaction.context_accounting",
+    "anchored_reading": "agent.compaction.context_accounting",
+    "capture_usage_anchor": "agent.compaction.context_accounting",
+    "configured_context_length_for_runtime": "agent.compaction.context_accounting",
+    "context_pin_suffix": "agent.compaction.context_accounting",
+    "context_window_marker": "agent.compaction.context_accounting",
+    "context_window_suffix": "agent.compaction.context_accounting",
+    "conversation_history_after_compression": "agent.compaction.transcript_anchors",
+    "is_context_pinned": "agent.compaction.context_accounting",
+    "is_fallback_context_length": "agent.compaction.context_accounting",
+    "message_fingerprint": "agent.compaction.context_accounting",
+    "persist_usage_anchor": "agent.compaction.context_accounting",
+    "persisted_anchor_tokens": "agent.compaction.context_accounting",
+    "release_discarded_reply": "agent.compaction.context_accounting",
+    "repriced_usage_anchor": "agent.compaction.context_accounting",
+    "restore_usage_anchor": "agent.compaction.context_accounting",
+    "set_usage_anchor": "agent.compaction.context_accounting",
+    "unpriced_delta": "agent.compaction.context_accounting",
+    "warn_once_on_pin_disagreement": "agent.compaction.context_accounting",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module = _REEXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value

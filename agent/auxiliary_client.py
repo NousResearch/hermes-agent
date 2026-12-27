@@ -2286,7 +2286,7 @@ def _describe_openrouter_unavailable(model: str | None = None) -> str:
     return "no usable OpenRouter credentials found"
 
 
-def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
+def _try_nous(vision: bool = False, model: Optional[str] = None) -> tuple[Optional[OpenAI], Optional[str]]:
     nous = _read_nous_auth()
     runtime = _resolve_nous_runtime_api(force_refresh=False)
     if runtime is None and not nous:
@@ -2310,18 +2310,18 @@ def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
             (nous or {}).get("inference_base_url") or _scoped_key_env("NOUS_INFERENCE_BASE_URL") or _NOUS_DEFAULT_BASE_URL
         ).rstrip("/")
     with contextlib.suppress(Exception):
-        from agent.nous_rate_guard import nous_rate_limit_remaining
+        from agent.nous_rate_guard import nous_rate_limit_remaining, on_chatgpt_plan
         from hermes_cli.anon_auth import is_anonymous_request
         anonymous = is_anonymous_request("nous", api_key)
         remaining = nous_rate_limit_remaining(anonymous=anonymous)
-        if remaining is not None and remaining > 0:
+        if remaining and remaining > 0 and not on_chatgpt_plan(api_key, _normalize_resolved_model(model, "nous")):
             logger.debug("Auxiliary: skipping Nous Portal (rate-limited, resets in %.0fs)", remaining)
             # The health marker is provider-wide, so a full-length anonymous cooldown would
             # outlive signing in mid-cooldown; bound it instead of re-resolving credentials
             # (auth store lock, pool read) on every auxiliary call for the cooldown's duration.
-            _mark_provider_unhealthy(
-                "nous", ttl=min(remaining, 60.0) if anonymous else remaining,
-                reason="Nous Portal rate-limited", level=logging.INFO)
+            if not on_chatgpt_plan(api_key, "openai/"):  # it would hide the user's plan models too
+                _mark_provider_unhealthy("nous", ttl=min(remaining, 60.0) if anonymous else remaining,
+                                         reason="Nous Portal rate-limited", level=logging.INFO)
             return None, None
     lane = "vision" if vision else "text"
     # The free tier's host serves exactly one model, for every lane: asking it for the Portal's
@@ -4750,7 +4750,7 @@ def _resolve_nous_branch(req: _ResolveRequest) -> _ResolveResult:
     model = req.model
     # Vision: caller flag, _PROVIDER_VISION_MODELS override, or a known vision id.
     client, default = _try_nous(vision=(req.is_vision or model in _PROVIDER_VISION_MODELS.values()
-                                        or (model or "").strip().lower() == "mimo-v2-omni"))
+                                        or (model or "").strip().lower() == "mimo-v2-omni"), model=model)
     if client is None:
         logger.debug("resolve_provider_client: nous requested but Nous Portal not configured (run: hermes auth)")
         return None, None

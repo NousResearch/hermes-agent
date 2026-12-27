@@ -361,7 +361,7 @@ class CLIStatusBarMixin:
             # Anchor on the turn's FIRST response plus a delta estimate of appended messages.
             # The compression trigger keeps using real last-request usage.
             try:
-                from agent.compaction.usage_anchor import anchored_context_tokens, unpriced_delta
+                from agent.compaction.context_accounting import anchored_context_tokens, unpriced_delta
 
                 _msgs = getattr(agent, "_session_messages", None)
                 _msgs = _msgs if isinstance(_msgs, list) else []
@@ -379,7 +379,7 @@ class CLIStatusBarMixin:
                 context_tokens = min(context_tokens, context_length)
             snapshot["context_tokens"] = context_tokens
             snapshot["context_length"] = context_length or None
-            from agent.compaction.context_pin import agent_context_marker
+            from agent.compaction.context_accounting import agent_context_marker
             marker = agent_context_marker(agent)
             snapshot["context_pinned"] = marker == "pinned"
             snapshot["context_fallback"] = marker == "fallback"

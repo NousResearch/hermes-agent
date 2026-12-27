@@ -57,7 +57,7 @@ def recover_left_core_in(home: Path, *, hydrate_secrets: bool = True) -> list[st
     runtime scope (its config, secrets and allow_lazy_installs); once per process per home and settings
     fingerprint. Returns the installed plugin names. Blocking: call it off the event loop."""
     from gateway.run import _profile_runtime_scope
-    from hermes_cli.catalog_platforms import recover_in
+    from gateway.run_catalog_recovery import recover_in
     from hermes_cli.left_core_migration import defer_startup_notice, recover_at_startup
     with _profile_runtime_scope(Path(home), hydrate_secrets=hydrate_secrets):
         return recover_at_startup(gateway_start=True) + recover_in(Path(home), report=defer_startup_notice)
@@ -344,7 +344,7 @@ class GatewayStartupMixin:
                 logger.log(level, message, exc_info=(type(exc), exc, exc.__traceback__))
         return _report
 
-    async def _await_startup_boot_sends(self, *, planned_restart_notification_pending: bool) -> None:
+    async def _await_startup_boot_sends(self, *, planned_restart_notification_pending: bool, settle: bool = False) -> None:
         """Run boot-path sends without letting them pin the inbound restore gate (one Telegram
         flood-control sleep must not freeze inbound on every platform): same bounded wait as the
         resume gate, sends finish in the background on timeout. The ledger claim + ``resume_pending``
@@ -355,6 +355,9 @@ class GatewayStartupMixin:
         *before* ``_finish_startup_restore`` released the gate. See #91969.
         """
         from gateway.run import _startup_restore_drain_timeout_secs
+        from gateway.run_restored_delivery import boot_owes_a_message
+        if settle and (planned_restart_notification_pending or await boot_owes_a_message(self)):
+            await asyncio.sleep(1.0)  # let fresh adapters settle first (helps Discord thread deliveries)
         claimed = await self._claim_pending_obligations()
 
         async def _boot_sends() -> None:
@@ -1577,9 +1580,6 @@ class GatewayStartupMixin:
         await self._start_post_connect_services(connected_count)
         from hermes_cli.mem_trim import freeze_boot_heap  # later idle full collections skip the boot heap (#153727)
         freeze_boot_heap(reason="gateway boot")
-        # Let fresh adapters settle before lifecycle sends (helps Discord thread deliveries).
-        if connected_count > 0:
-            await asyncio.sleep(1.0)
         # Before _send_restart_notification() unlinks the marker: did we boot from a chat /restart?
         # One-shot signal for _is_stale_restart_redelivery.
         if _restart_notification_pending():
@@ -1589,7 +1589,7 @@ class GatewayStartupMixin:
         # Restart notification, home-channel startup notice, and obligation redelivery all call
         # adapter.send(). Bound them the same way _finish_startup_restore bounds resume turns. See #91969.
         await self._await_startup_boot_sends(
-            planned_restart_notification_pending=_planned_restart_notification_pending(),
+            planned_restart_notification_pending=_planned_restart_notification_pending(), settle=connected_count > 0,
         )
         # Replay the previous run's pending spool before resume turns and queued inbound write live
         # rows: only this pass tells the store which sessions have spooled rows, and a live row

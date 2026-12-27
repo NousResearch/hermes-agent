@@ -248,14 +248,17 @@ async def claim_ready(authority, store, ref, live, prepared, batch):
             try:
                 authority._require_admission_open()
             except AuthorityRefusal:
-                await authority._return_claim(store, claimed)
-                raise
+                from gateway.session_claim_return import return_unstamped
+                if await return_unstamped(authority, ref, live, claimed):
+                    raise
             if session_queue_hold.is_held(live, claimed.request_id) or any(
                     session_queue_hold.is_held(live, r['request_id']) for r in batch):
                 await authority._return_claim(store, claimed)
                 # The Stop's hold may have published this row as started: show it queued (held).
                 authority._publish_pending(ref)
                 return 'held'
+            # A stop that was called off can claim the returned message again, under the same generation.
+            live.claim, live.returned_generation = claimed, None
         row = admission_row(claimed) if claimed else claimed
         if row and resumes and not batch:
             row['payload'] = prepared['payload']

@@ -74,6 +74,7 @@ def _make_agent(client, compressor: _FakeCompressor | None = None, *, model: str
         _session_db_created=True,
         _ensure_db_session=MagicMock(),
         session_api_calls=0,
+        _usage_anchor=None,
         session_prompt_tokens=0,
         session_completion_tokens=0,
         session_total_tokens=0,

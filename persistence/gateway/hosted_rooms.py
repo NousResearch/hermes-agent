@@ -506,7 +506,7 @@ class HostedRoomRepository(Protocol):
     """
 
     def claim_owner(self, *, epoch: int, room_id: str, actor: str, owner: OwnerRule | None) -> None:
-        """One write on the bound profile's store: the epoch fence (:class:`persistence.FenceStale`), then the stored owner must belong to ``actor`` under ``owner`` (``session_rules.legacy_local.same_owner``; without a rule only the equal stamp), else ``AuthorityRefusal('permission_denied')``. Writes nothing."""
+        """One read of the bound profile's store: the epoch fence (:class:`persistence.FenceStale`), then the stored owner must belong to ``actor`` under ``owner`` (``session_rules.legacy_local.same_owner``; without a rule only the equal stamp), else ``AuthorityRefusal('permission_denied')``. Writes nothing."""
         ...
 
     def create_room(self, *, placement: HostedPlacement, room_id: str, name: str, members: Sequence[Mapping[str, JsonValue]], authority_gateway_id: str, owner: HostedOwnerClaim | None = None, now: float | None = None) -> Mapping[str, JsonValue]:
@@ -517,7 +517,7 @@ class HostedRoomRepository(Protocol):
         ...
 
     def bind_transport(self, *, epoch: int, session_id: str, binding: str) -> None:
-        """One write on the bound profile's store: the epoch fence, then insert-if-absent of the caller-encoded ``binding`` for ``session_id``; a different stored text (byte-exact) refuses ``AuthorityRefusal('permission_denied')`` and an identical one is a no-op."""
+        """The epoch fence on the bound profile's store, then insert-if-absent of the caller-encoded ``binding`` for ``session_id``; a different stored text (byte-exact) refuses ``AuthorityRefusal('permission_denied')`` and an identical one is a no-op that takes no write transaction."""
         ...
 
     def label_room_session(self, *, epoch: int, session_id: str, title: str) -> None:
@@ -862,12 +862,21 @@ class HostedRoomDriverRepository(Protocol):
         """The room's tasks in ``(source_event_seq, created_at, task_id)`` order, optionally of one status."""
         ...
 
+    def task_by_id(self, *, placement: HostedPlacement, room_id: str, task_id: str) -> Mapping[str, JsonValue] | None:
+        """The room's task with this id, whichever turn it is bound to, or None. ``get_task`` checks the whole identity."""
+        ...
+
+    def unpublished_tasks(self, *, placement: HostedPlacement, room_id: str) -> tuple[Mapping[str, JsonValue], ...]:
+        """Deferred and terminal tasks in admission order without a matching publication in this room.
+        Deferrals match only their execution generation. Any terminal receipt covers every terminal status."""
+        ...
+
     def room_task_summary(self, *, placement: HostedPlacement, room_id: str, statuses: Collection[str]) -> tuple[Mapping[str, int], tuple[Mapping[str, JsonValue], ...]]:
         """``({status: count}, the tasks in ``statuses`` in ``list_tasks`` order)`` for one room from one read: every status is counted, only the asked ones are read as task views."""
         ...
 
-    def room_change_rows(self, *, placement: HostedPlacement, statuses: Collection[str] = SHOWN_TASK_STATUSES) -> Mapping[str, RoomChangeRows]:
-        """Each live room of the placement by ``room_id``, with its ``RoomChangeRows`` over the tasks in ``statuses``; disbanded rooms are left out, and a placement holding no rooms answers no rows."""
+    def room_change_rows(self, *, placement: HostedPlacement, statuses: Collection[str] = SHOWN_TASK_STATUSES, room_id: str | None = None) -> Mapping[str, RoomChangeRows]:
+        """Each live room of the placement by ``room_id``, with its ``RoomChangeRows`` over the tasks in ``statuses``; disbanded rooms are left out, and a placement holding no rooms answers no rows. ``room_id`` reads only that room."""
         ...
 
     def get_task_for_turn(self, identity: HostedTaskIdentity, *, placement: HostedPlacement) -> Mapping[str, JsonValue] | None:

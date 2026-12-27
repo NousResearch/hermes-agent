@@ -699,10 +699,6 @@ button.portal-section-title:hover {
   );
 }
 
-.portal-sidebar [data-slot='agent-section'] .portal-section-scroll::-webkit-scrollbar {
-  display: none;
-}
-
 /* ── Rows: pinned chats, group chats and machines (item 16292:15532 / 16292:15572) ────────────── */
 
 .portal-session-list {

@@ -172,3 +172,19 @@ def test_worker_handoff_n1_gate_matches_only_first_run_tool_executor_import_cras
     )
     assert not re.search(pattern, worker_handoff_verdict(make_outcome(log_run2, matching_trace)))
     assert not re.search(pattern, worker_handoff_verdict(make_outcome(log_run1, matching_trace, "terminated")))
+
+
+def test_gateway_warmup_parses_the_text_catalog_before_the_first_turn_needs_it(monkeypatch, tmp_path):
+    """The first model call reads the spinner's words; parsing the catalog there delayed the first reply ~30 ms."""
+    from agent import i18n, turn_preload
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("agent.process_bootstrap.warm_openai_sdk", lambda: None)
+    monkeypatch.setattr("agent.skill_commands.warm_auto_load_lookup", lambda: None)
+    i18n.reset_language_cache()
+    turn_preload.finish_boot_warmup()
+
+    def parsed_late(lang):
+        raise AssertionError(f"catalog {lang} parsed after the warm-up")
+    monkeypatch.setattr(i18n, "_load_bundled", parsed_late)
+    assert i18n.t("display.thinking_verbs") != "display.thinking_verbs"

@@ -115,8 +115,9 @@ def test_a_later_update_without_elevation_can_replace_the_command(publish, tmp_p
     _protected_root(tmp_path / "bin", [(system, inherit, 0x001F01FF), (admins, inherit, 0x001F01FF),
                                        (users, inherit, 0x001301BF)])
     exe = publish()
-    delete = 0x00010000
+    delete, file_write_data = 0x00010000, 0x2
     assert standard_user_access([exe], delete)[exe] == ""
+    assert standard_user_access([exe], file_write_data)[exe] != ""
 
 
 def test_an_unusable_command_is_replaced_without_distlib(publish, monkeypatch):

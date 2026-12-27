@@ -662,6 +662,8 @@ def format_process_notification(evt: dict) -> str | None:
             "...(output trimmed — subagent-owned process; see the "
             "delegation's live transcript for full output)\n"
             + _out[-600:])
+    elif evt.get("output_dropped_note"):
+        _out = f"...(first {evt['output_cut']} characters cut. {evt['output_dropped_note']})\n{_out}"
     elif evt.get("output_cut"):
         # Say so where the output is the payload (a teammate's reply): a silent tail reads as whole.
         _out = (f"...(first {evt['output_cut']} characters cut — process(action=\"log\", "

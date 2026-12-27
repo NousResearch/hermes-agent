@@ -39,6 +39,33 @@ def output_tail(session, n: int) -> str:
     return strip_ansi(session.output_buffer[-n:])
 
 
+def dropped_output(session) -> dict:
+    """How much early output has left the rolling buffer for good, and what to do about it; ``{}`` when
+    none has. Every view that would otherwise pass the kept tail off as the whole output carries it."""
+    kept = len(session.output_buffer)
+    dropped = session.total_output_chars - kept
+    if dropped <= 0:
+        return {}
+    return {"output_dropped": dropped, "output_dropped_note": (
+        f"The first {dropped:,} characters of output were not kept; process_manage(action=\"log\") has only the "
+        f"last {kept:,}. To keep all of it next time, redirect the command's output to a file.")}
+
+
+def completion_output(session) -> dict:
+    """``output`` sized by the session's ``completion_output_chars`` plus ``output_cut`` when trimmed.
+
+    Shared by the completion notification AND the wait/poll/kill snapshots: a bot in an api_server
+    or one-shot session cannot receive notifications and polls instead, so the polled result must
+    carry the same whole reply and the same cut marker (#115334). ``output_cut`` counts every character
+    not shown, ``dropped_output``'s included."""
+    from terminal_backends.process_registry import COMPLETION_OUTPUT_CHARS
+
+    limit = session.completion_output_chars or COMPLETION_OUTPUT_CHARS
+    dropped = dropped_output(session)
+    cut = max(0, len(session.output_buffer) - limit) + dropped.get("output_dropped", 0)
+    return {"output": output_tail(session, limit), **({"output_cut": cut} if cut > 0 else {}), **dropped}
+
+
 def _completion_routes(db, owner: str, route: str):
     """A job can start on the chat and finish detached after /new, or the reverse after /resume."""
     yield route

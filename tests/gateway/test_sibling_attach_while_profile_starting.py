@@ -359,7 +359,7 @@ async def test_held_frames_run_only_when_their_start_ended_before_the_disconnect
         sock.inbound.put_nowait({'jsonrpc': '2.0', 'id': f'held-{n}', 'method': 'ping', 'params': {'profile': 'beta'}})
     sock.inbound.put_nowait({'jsonrpc': '2.0', 'id': 'probe', 'method': 'ping', 'params': {}})
     await sock.reply('probe', timeout=10)  # both beta frames were set aside before it
-    _, started = rig.runner.session_authorities.starting('beta')
+    _, started = rig.runner.session_authorities.starting(lambda home: Path(home).name == 'beta')
     if start_ends == 'just_after_the_disconnect':
         _on_disconnect_path(monkeypatch, sock, started.set)
     else:

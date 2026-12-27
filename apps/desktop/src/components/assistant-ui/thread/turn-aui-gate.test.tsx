@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { AssistantRuntimeProvider, type ThreadMessage, useAuiState } from '@assistant-ui/react'
 import { act, cleanup, render } from '@testing-library/react'
-import { memo } from 'react'
+import { memo, useState } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
@@ -27,13 +27,14 @@ const Probe = memo(function Probe({
   label,
   onSelect
 }: {
-  id: string
+  /** Absent: the thread's last message. */
+  id?: string
   label: string
   onSelect: (label: string) => void
 }) {
   const text = useAuiState(s => {
     onSelect(label)
-    const found = s.thread.messages.find(m => m.id === id)
+    const found = id ? s.thread.messages.find(m => m.id === id) : s.thread.messages.at(-1)
     const first = found?.content[0]
 
     return first && first.type === 'text' ? first.text : ''
@@ -41,6 +42,20 @@ const Probe = memo(function Probe({
 
   return <span data-probe={label}>{text}</span>
 })
+
+let renameTurn: (ids: readonly string[]) => void
+
+/** A turn whose ids change by themselves: nothing else renders, and the runtime sends no update of its own. */
+function RenamedTurn({ onSelect }: { onSelect: (label: string) => void }) {
+  const [ids, setIds] = useState<readonly string[]>(TURN1_IDS)
+  renameTurn = setIds
+
+  return (
+    <SettledTurnAuiGate ids={ids}>
+      <Probe label="renamed" onSelect={onSelect} />
+    </SettledTurnAuiGate>
+  )
+}
 
 function Harness({
   isRunning,
@@ -66,6 +81,7 @@ function Harness({
       <SettledTurnAuiGate ids={turn1Ids}>
         <Probe id={turn1Ids[1]!} label="a1" onSelect={onSelect} />
       </SettledTurnAuiGate>
+      <RenamedTurn onSelect={onSelect} />
       <SettledTurnAuiGate ids={TURN2_IDS}>
         <Probe id="a2" label="a2" onSelect={onSelect} />
       </SettledTurnAuiGate>
@@ -178,7 +194,12 @@ describe('SettledTurnAuiGate', () => {
     expect(counts.a1).toBe(0)
     expect(counts.a2).toBe(0)
 
-    // A surviving turn whose messages were renamed reads the thread again.
+    // A surviving turn whose messages were renamed reads the thread again, woken by nothing but its new ids.
+    const renamed = () => container.querySelector('[data-probe="renamed"]')?.textContent
+    expect(renamed()).toBe('two')
+    await act(async () => renameTurn(['u9', 'a9']))
+    expect(renamed()).toBe('nine')
+
     await act(async () =>
       rerender(<Harness isRunning={false} messages={other} onSelect={onSelect} turn1Ids={['u9', 'a9']} />)
     )

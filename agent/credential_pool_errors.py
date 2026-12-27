@@ -30,6 +30,7 @@ TRANSIENT_STREAK_RESET_SECONDS = 15 * 60
 _FAILURE_REASON_BILLING = "billing"
 _FAILURE_REASON_BILLING_UNVERIFIED = "billing_unverified"
 _FAILURE_REASON_USAGE_WINDOW = "usage_window"
+_FAILURE_REASON_MODEL_CREDIT_UNAVAILABLE = "model_credit_unavailable"
 _THROTTLE_FAILURE_REASONS = frozenset({"rate_limit", "overloaded"})
 
 # Shorter values are too likely to collide with ordinary words in the error text.
@@ -94,7 +95,10 @@ def bench_kind(
         return COOLDOWN_KIND_WINDOW
     if failure_reason == _FAILURE_REASON_BILLING_UNVERIFIED:
         return None  # an ambiguous body keeps its own short cooldown (#82154)
-    if status_code == 402 or failure_reason in (_FAILURE_REASON_BILLING, _FAILURE_REASON_USAGE_WINDOW):
+    if status_code == 402 or failure_reason in (
+        _FAILURE_REASON_BILLING, _FAILURE_REASON_USAGE_WINDOW,
+        _FAILURE_REASON_MODEL_CREDIT_UNAVAILABLE,
+    ):
         return COOLDOWN_KIND_QUOTA
     if status_code != 429 and failure_reason not in _THROTTLE_FAILURE_REASONS:
         return None

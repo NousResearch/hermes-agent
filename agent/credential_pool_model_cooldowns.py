@@ -109,6 +109,10 @@ MODEL_USAGE_WINDOW_CAP_SECONDS = 32 * 24 * 60 * 60
 # A usage-window plan limit: this model is refused until the allowance resets; every other model
 # (a Free one, or any while another allowance has room) stays usable on the same credential.
 FAILURE_REASON_USAGE_WINDOW = "usage_window"
+# Paid model on a credential with no credit (Nous 404
+# ``insufficient_credits_for_paid_model``): only that model is refused, a :free model
+# on the same key keeps serving, so bench the (credential, model) pair only.
+FAILURE_REASON_MODEL_CREDIT_UNAVAILABLE = "model_credit_unavailable"
 # Kind of a per-model cooldown, stored beside it in ``model_cooldown_kinds`` (#156399): the
 # ``credential_pool_errors`` kinds, the same vocabulary a credential-wide bench records (#18697).
 
@@ -119,6 +123,10 @@ def pool_failure_reason(reason: Any, error_context: Optional[dict[str, Any]], bi
     from agent.error_classifier import FailoverReason
     if reason == FailoverReason.billing and (error_context or {}).get("usage_window"):
         return FAILURE_REASON_USAGE_WINDOW
+    if reason == FailoverReason.billing and (error_context or {}).get(
+        "model_credit_unavailable"
+    ):
+        return FAILURE_REASON_MODEL_CREDIT_UNAVAILABLE
     if reason == FailoverReason.billing and billing_unverified:
         from agent.credential_pool import FAILURE_REASON_BILLING_UNVERIFIED
         return FAILURE_REASON_BILLING_UNVERIFIED
@@ -249,7 +257,10 @@ class CredentialPoolModelCooldownMixin:
 
         if not model or account_window_spent(error_context):
             return False
-        if failure_reason in ("model_entitlement", FAILURE_REASON_USAGE_WINDOW):
+        if failure_reason in (
+            "model_entitlement", FAILURE_REASON_USAGE_WINDOW,
+            FAILURE_REASON_MODEL_CREDIT_UNAVAILABLE,
+        ):
             return True
         return (
             self.provider == "anthropic" and status_code == 429

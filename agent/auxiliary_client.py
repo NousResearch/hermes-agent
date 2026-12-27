@@ -3474,7 +3474,13 @@ def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str
         next_entry = pool.mark_exhausted_and_rotate(
             status_code=fallback_status if status_code is None else status_code,
             # The whole exception text as message: a wait in ``detail`` still sizes the bench (#131360).
-            error_context={**extract_api_error_context(exc), "message": str(exc), "status_code": status_code},
+            error_context={
+                **extract_api_error_context(exc), "message": str(exc),
+                "status_code": status_code,
+                **({"model_credit_unavailable": True}
+                   if (verdict.error_context or {}).get("model_credit_unavailable")
+                   else {}),
+            },
             failure_reason=pool_failure_reason(verdict.reason, verdict.error_context, verdict.billing_unverified),
             api_key_hint=failed_api_key or None, model=verdict.model or None,
         )

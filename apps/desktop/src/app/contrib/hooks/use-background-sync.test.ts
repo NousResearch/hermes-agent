@@ -50,6 +50,7 @@ import {
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal()),
+  getSession: vi.fn(),
   getLatestSessionMessages: vi.fn(),
   getOlderSessionMessages: vi.fn()
 }))
@@ -60,7 +61,7 @@ vi.mock('@/store/projects', async importOriginal => ({
   refreshProjects: vi.fn(async () => undefined)
 }))
 
-const { getLatestSessionMessages, getOlderSessionMessages } = await import('@/hermes')
+const { getSession, getLatestSessionMessages, getOlderSessionMessages } = await import('@/hermes')
 const { refreshProjectTree, refreshProjects } = await import('@/store/projects')
 
 const ACTIVE_RUNTIME_ID = 'runtime-active'
@@ -104,8 +105,9 @@ function makeRefresh(resolveSession: ActiveTranscriptRefreshDeps['resolveSession
 
   const { updateSessionState } = updateSessionStateRef
 
-  const refresh = () =>
+  const refresh = (cronWatch?: ActiveTranscriptRefreshDeps['cronWatch']) =>
     reconcileActiveTranscript({
+      cronWatch,
       activeSessionIdRef,
       busyRef,
       requestSequenceRef,
@@ -543,6 +545,88 @@ describe('active transcript refresh', () => {
     })
 
     expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('follows an adopted cron without change events until its final persisted page', async () => {
+    vi.useFakeTimers()
+    $changeEventsAvailable.set(true)
+    $activeSessionId.set(ACTIVE_RUNTIME_ID)
+    $selectedStoredSessionId.set(ACTIVE_STORED_ID)
+    const row = makeSessionInfo({ id: ACTIVE_STORED_ID, profile: 'worker', source: 'cron', scheduler_owned: true })
+    setCronSessions([row])
+    const fixture = makeRefresh(resolveActiveTranscriptSession)
+    const running = {
+      ...fixture.state,
+      adoptedRunningTurn: true,
+      busy: true,
+      turnLive: true,
+      awaitingResponse: true,
+      messages: toChatMessages(transcript('first').messages)
+    }
+    fixture.states.set(ACTIVE_RUNTIME_ID, running)
+    publishSessionState(ACTIVE_RUNTIME_ID, running)
+    setBusy(true)
+    fixture.busyRef.current = true
+    vi.mocked(getSession).mockResolvedValue(row)
+    vi.mocked(getLatestSessionMessages).mockResolvedValue(transcript('progress'))
+    renderSync(fixture.refresh)
+    const tick = () =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000)
+      })
+
+    await tick()
+    expect(getSession).toHaveBeenCalledWith(ACTIVE_STORED_ID, 'worker')
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, 'worker', TAIL_CAPTURE_OPT)
+    const current = () => fixture.states.get(ACTIVE_RUNTIME_ID)
+    expect(current()?.messages.at(-1)?.parts[0]).toMatchObject({ text: 'progress' })
+    expect(current()?.busy).toBe(true)
+    await tick()
+    expect(getLatestSessionMessages).toHaveBeenCalledTimes(1)
+
+    vi.mocked(getSession).mockResolvedValue({ ...row, message_count: 7 })
+    vi.mocked(getLatestSessionMessages).mockResolvedValue(transcript('more progress'))
+    vi.mocked(document.hasFocus).mockReturnValue(false)
+    await tick()
+    expect(getSession).toHaveBeenCalledTimes(2)
+    vi.mocked(document.hasFocus).mockReturnValue(true)
+    await tick()
+    expect(current()?.messages.at(-1)?.parts[0]).toMatchObject({ text: 'more progress' })
+
+    vi.mocked(getSession).mockResolvedValue({ ...row, message_count: 7, ended_at: 4, scheduler_owned: false })
+    vi.mocked(getLatestSessionMessages).mockResolvedValue(transcript('done'))
+    await tick()
+    expect(current()?.messages.at(-1)?.parts[0]).toMatchObject({ text: 'done' })
+    await tick()
+    expect(getSession).toHaveBeenCalledTimes(4)
+  })
+
+  it('discards cron reads if a local turn takes over while the tail is in flight', async () => {
+    vi.useFakeTimers()
+    $activeSessionId.set(ACTIVE_RUNTIME_ID)
+    $selectedStoredSessionId.set(ACTIVE_STORED_ID)
+    const row = makeSessionInfo({ id: ACTIVE_STORED_ID, source: 'cron', scheduler_owned: true })
+    setCronSessions([row])
+    const fixture = makeRefresh(resolveActiveTranscriptSession)
+    const running = { ...fixture.state, busy: true, adoptedRunningTurn: true, turnLive: true }
+    publishSessionState(ACTIVE_RUNTIME_ID, running)
+    setBusy(true)
+    fixture.busyRef.current = true
+    vi.mocked(getSession).mockResolvedValue(row)
+    const page = Promise.withResolvers<ReturnType<typeof transcript>>()
+    vi.mocked(getLatestSessionMessages).mockReturnValue(page.promise)
+    renderSync(fixture.refresh)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000)
+    })
+    expect(getLatestSessionMessages).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      publishSessionState(ACTIVE_RUNTIME_ID, { ...running, adoptedRunningTurn: false, streamId: 'local' })
+      page.resolve(transcript('stale'))
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+    expect(fixture.updateSessionState).not.toHaveBeenCalled()
+    expect(getLatestSessionMessages).toHaveBeenCalledTimes(1)
   })
 
   it('retains the existing periodic backstop for messaging sessions', async () => {

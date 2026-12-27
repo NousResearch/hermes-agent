@@ -4,6 +4,7 @@ import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { graftRefreshedTailOntoBackfill, olderPageReader } from '@/app/chat/transcript-backfill'
 import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
+import { cronRunWriteGateApplies } from '@/app/cron/open-cron-run'
 import {
   isSessionRecentlyInterrupted,
   recentInterruptRemainingMs
@@ -97,6 +98,7 @@ import type { ClientSessionState } from '../../types'
 import { type DispatchedSessionRpcOwner, dispatchedSessionRpcOwner, sessionRpcOwner } from '../session-rpc-dispatcher'
 import type { GatewayRequester } from '../types'
 
+import { attachCronTranscriptBackstop, type CronTranscriptWatch } from './background-sync-cron'
 import { attachReturnAndSessionBackstop } from './background-sync-return'
 import { useLiveWorkRoster } from './use-live-work-roster'
 import { useScopedSessionsChangeSync } from './use-scoped-sessions-change-sync'
@@ -160,6 +162,7 @@ export function resolveActiveTranscriptSession(
 }
 
 export interface ActiveTranscriptRefreshDeps {
+  cronWatch?: CronTranscriptWatch
   activeSessionIdRef: MutableRefObject<string | null>
   busyRef: MutableRefObject<boolean>
   requestSequenceRef: MutableRefObject<number>
@@ -674,6 +677,7 @@ export async function hydrateStoredSessionTranscript({
 export async function reconcileActiveTranscript({
   activeSessionIdRef,
   busyRef,
+  cronWatch,
   requestSequenceRef,
   resolveSession,
   selectedStoredSessionIdRef,
@@ -694,13 +698,19 @@ export async function reconcileActiveTranscript({
     return Boolean(hosted && hosted !== storedSessionId)
   }
 
-  if (
-    !storedSessionId ||
-    !runtimeSessionId ||
-    busyRef.current ||
-    tileRuntimeOwnsLiveState(runtimeSessionId) ||
-    hostsOtherSession()
-  ) {
+  if (!storedSessionId || !runtimeSessionId) {
+    return
+  }
+
+  const blocked = () => {
+    if (!cronWatch) {
+      return busyRef.current || tileRuntimeOwnsLiveState(runtimeSessionId)
+    }
+
+    return !cronWatch.current(runtimeSessionId, storedSessionId, busyRef.current)
+  }
+
+  if (blocked() || hostsOtherSession()) {
     return
   }
 
@@ -720,8 +730,7 @@ export async function reconcileActiveTranscript({
 
   if (
     requestId !== requestSequenceRef.current ||
-    busyRef.current ||
-    tileRuntimeOwnsLiveState(runtimeSessionId) ||
+    blocked() ||
     selectedStoredSessionIdRef.current !== storedSessionId ||
     activeSessionIdRef.current !== runtimeSessionId
   ) {
@@ -754,8 +763,7 @@ export async function reconcileActiveTranscript({
     // Re-checked after every await: reads the fresh store each time.
     const stale = () =>
       requestId !== requestSequenceRef.current ||
-      busyRef.current ||
-      tileRuntimeOwnsLiveState(runtimeSessionId) ||
+      blocked() ||
       transcriptChangedDuringRead(messagesAtRequest, $sessionStates.get()[runtimeSessionId]?.messages) ||
       selectedStoredSessionIdRef.current !== storedSessionId ||
       activeSessionIdRef.current !== runtimeSessionId ||
@@ -783,6 +791,7 @@ export async function reconcileActiveTranscript({
       // Restore any LRU-evicted paging entry without overwriting an active
       // backfill or retention-rewind boundary.
       tailRefresh.seedIfMissing()
+      cronWatch?.synced()
 
       return
     }
@@ -823,6 +832,7 @@ export async function reconcileActiveTranscript({
       storedSessionId
     )
     tailRefresh.commit(messagesAtRequest, graftedMessages)
+    cronWatch?.synced()
   } catch {
     // Non-fatal: the next change event or manual resume can hydrate the view.
   } finally {
@@ -1236,7 +1246,7 @@ interface BackgroundSyncParams {
   activeStoredSessionId: null | string
   freshDraftReady: boolean
   gatewayState: string
-  refreshActiveTranscript: () => Promise<unknown> | unknown
+  refreshActiveTranscript: (cronWatch?: CronTranscriptWatch) => Promise<unknown> | unknown
   refreshCronJobs: () => Promise<unknown> | unknown
   refreshCurrentModel: (force?: boolean) => Promise<unknown> | unknown
   refreshHermesConfig: () => Promise<unknown> | unknown
@@ -1872,6 +1882,44 @@ export function useBackgroundSync({
       }
     })
   }, [activeConnectionId, activeGatewayProfile, gatewayState])
+
+  useEffect(() => {
+    if (
+      gatewayState !== 'open' ||
+      !activeSessionId ||
+      !activeStoredSessionId ||
+      !cronRunWriteGateApplies(activeStoredSessionId)
+    ) {
+      return
+    }
+
+    return attachCronTranscriptBackstop({
+      runtimeSessionId: activeSessionId,
+      storedSessionId: activeStoredSessionId,
+      resolveOwner: () => {
+        const owner = resolveActiveTranscriptSession(activeStoredSessionId, activeSessionId)
+
+        if (!owner) {
+          return
+        }
+
+        return {
+          key: transcriptSignatureKey(owner, activeStoredSessionId),
+          scope: profileScopeForTranscriptSession(owner)
+        }
+      },
+      refreshActiveTranscript,
+      tileRuntimeOwnsLiveState,
+      visiblePoll
+    })
+  }, [
+    activeConnectionId,
+    activeGatewayProfile,
+    activeSessionId,
+    activeStoredSessionId,
+    gatewayState,
+    refreshActiveTranscript
+  ])
 
   // Preserve the pre-existing messaging behavior: refresh once when a
   // messaging transcript opens, then keep its visibility backstop. Desktop

@@ -1,3 +1,5 @@
+import pytest
+
 from speech.synthesis.text_normalize import prepare_spoken_text
 
 
@@ -62,3 +64,23 @@ def test_prepare_spoken_text_closes_colon_on_single_line():
     assert prepare_spoken_text("Here is the list:") == "Here is the list."
     # ...but a digit-preceded colon is a ratio and must stay intact.
     assert prepare_spoken_text("Final score 3:2") == "Final score 3:2"
+
+
+@pytest.mark.parametrize(("opening", "closing", "code"), [
+    ("```", "```", "print('not spoken')"),
+    ("~~~", "~~~", "print('not spoken')"),
+    ("~~~~", "~~~~", "~~~\nnot spoken\n~~~"),
+    ("~~~", "~~~~", "print('not spoken')"),
+    ("   ~~~", "   ~~~", "print('not spoken')"),
+])
+def test_prepare_spoken_text_omits_fenced_code_for_supported_markdown_fences(opening, closing, code):
+    spoken = prepare_spoken_text(
+        f"Before\n{opening}python\n{code}\n{closing}\nAfter"
+    )
+
+    assert "Before" in spoken and "After" in spoken
+    assert "not spoken" not in spoken
+
+
+def test_inline_tilde_runs_do_not_hide_spoken_prose():
+    assert "keep these words" in prepare_spoken_text("Before ~~~keep these words~~~ After")

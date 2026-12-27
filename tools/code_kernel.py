@@ -39,11 +39,13 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
+from agent.redaction.cut import CONTEXT_CHARS, seal
 from hermes_cli._subprocess_compat import agent_job_prefix
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call, in_flight_fields, tool_errors_since
 from tools.context import prompt_callback_accessors
 from tools.results import truncation_notice
 from tools.code_output_advice import saved_output_advice
+from tools.clean_truncation import capped_spill, captured_stream
 from tools.terminal_tool_result import _cwd_fallback_note
 
 logger = logging.getLogger(__name__)
@@ -138,6 +140,10 @@ def _clip(text):
     return (text, False) if len(text) <= _CAPTURE_LIMIT else (text[:_CAPTURE_LIMIT], True)
 
 
+def _after_clip(text):
+    return text[_CAPTURE_LIMIT:_CAPTURE_LIMIT + 8192]
+
+
 _MODULE_RECORDS = {}
 _STDLIB_PREFIX = os.path.dirname(os.__file__) + os.sep
 _INSTALLED_MARKERS = (os.sep + "site-packages" + os.sep, os.sep + "dist-packages" + os.sep)
@@ -216,6 +222,7 @@ def run_cell(request, execution_count):
         "id": request.get("id", ""), "status": status,
         "stdout": stdout_text, "stderr": stderr_text,
         "stdout_clipped": stdout_clipped, "stderr_clipped": stderr_clipped,
+        "stdout_after": _after_clip(out.getvalue()), "stderr_after": _after_clip(err.getvalue()),
         "traceback": trace, "execution_count": execution_count, "cwd": started_in,
     }, out.getvalue()
 '''
@@ -346,6 +353,7 @@ def main():
             _spill(full_stdout, "cell_%06d_stdout.txt" % execution_count)
             if payload["stdout_clipped"] else ""
         )
+        payload["stdout_spill_after"] = full_stdout[_SPILL_CAP:_SPILL_CAP + 8192]  # for the host, never in the file
         _reply(payload)
         if payload["status"] == "exit":
             break
@@ -423,24 +431,31 @@ class CellAuthority:
 
 class _BoundedBuffer:
     """Raw fd bytes: the first *cap*, then a notice counting the rest. Head only: these bytes are redacted
-    after ``drain``, and a kept tail could start inside a secret whose recognizable prefix was dropped."""
+    after ``drain``, and a kept tail could start inside a secret whose recognizable prefix was dropped. A
+    secret the end of the head goes through is left out."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.head, self.omitted = bytearray(), 0
+        self.head, self.omitted, self.after = bytearray(), 0, bytearray()
 
     def append(self, data: bytes, cap: int) -> None:
         with self.lock:
             kept = data[:max(0, cap - len(self.head))]
             self.head += kept
             self.omitted += len(data) - len(kept)
+            self.after += data[len(kept):][:CONTEXT_CHARS - len(self.after)]
 
     def drain(self) -> str:
         with self.lock:
-            head, omitted = self.head, self.omitted
-            self.head, self.omitted = bytearray(), 0
-        notice = truncation_notice(omitted, omitted + len(head), unit="bytes") if omitted else ""
-        return head.decode("utf-8", errors="replace") + notice
+            head, omitted, after = self.head, self.omitted, self.after
+            self.head, self.omitted, self.after = bytearray(), 0, bytearray()
+        text = head.decode("utf-8", errors="replace")
+        if not omitted:
+            return text
+        from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+        shown = seal("", text, after.decode("utf-8", errors="replace"), redact_code_output)
+        total, omitted = omitted + len(head), omitted + len(text[len(shown):].encode("utf-8"))
+        return shown + truncation_notice(omitted, total, unit="bytes")
 
 
 def _kill_process_group(proc) -> None:
@@ -1034,7 +1049,7 @@ def _with_stderr(stdout_text: str, stderr_text: str) -> str:
     return stdout_text + "\n--- stderr ---\n" + stderr_text
 
 
-def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str) -> str:
+def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str, after: str = "") -> str:
     """Re-publish a runner-side stdout spill through the host spill writer: read the raw
     file (confined to the kernel tmpdir, non-blocking, regular files only, size-capped),
     hand it to ``_spill_full_stdout`` for the same ANSI-strip + redaction the inline
@@ -1076,6 +1091,8 @@ def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str) -> str:
                 if fd >= 0:
                     os.close(fd)
             from tools.code_execution_tool import _spill_full_stdout
+            from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+            raw = capped_spill(raw, after, "\n\n[... spill capped ...]", redact_code_output)
             return _spill_full_stdout(raw) or ""
         finally:
             # Drop the raw tmpdir copy either way; through dir_fd when we have one so
@@ -1111,8 +1128,8 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     duration = round(time.monotonic() - exec_start, 2)
     kernel.execution_count = int(payload.get("execution_count", kernel.execution_count + 1))
     stderr_raw = kernel.stderr.drain()
-    stdout_text, stdout_metadata = _truncate_stdout_text(clean(str(payload.get("stdout", "")) + kernel.raw.drain()))
-    cell_stderr = clean(str(payload.get("stderr", "")) + stderr_raw)
+    stdout_text, stdout_metadata = _truncate_stdout_text(clean(captured_stream(payload, "stdout") + kernel.raw.drain()))
+    cell_stderr = clean(captured_stream(payload, "stderr") + stderr_raw)
     cell_status = payload.get("status", "")
     result: dict[str, Any] = {
         "status": status, "output": stdout_text, "exit_code": 0,
@@ -1133,7 +1150,7 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     # leaving a path the warning never mentions.
     cell_spill = str(payload.get("stdout_spill_path", "") or "")
     if cell_spill and payload.get("stdout_clipped"):
-        published = _sanitize_cell_spill(kernel, cell_spill)
+        published = _sanitize_cell_spill(kernel, cell_spill, str(payload.get("stdout_spill_after") or ""))
         if published:
             result["stdout_spill_path"] = published
             result["warning"] = (

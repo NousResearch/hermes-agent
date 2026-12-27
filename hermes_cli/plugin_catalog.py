@@ -436,8 +436,27 @@ def resolved_removed_entries() -> list[RemovedEntry]:
 def cached_removed_entries() -> list[RemovedEntry]:
     """In-tree list UNION the last fetched live copy, with NO network round-trip — for the load-time and
     ``enable`` checks that run in every process and must never block on a dead catalog host."""
-    cached = _stale_live_cache(_live_cache_path()) or {}
-    return load_removed_list() + _removed_from_list(cached.get("removed"))
+    return load_removed_list() + _cached_live_removals(_live_cache_path())
+
+
+_LIVE_REMOVALS: dict[Path, tuple[tuple, list[RemovedEntry]]] = {}
+
+
+def _cached_live_removals(cache: Path) -> list[RemovedEntry]:
+    """The removals of the cached live copy, parsed once per version of the file: a profile's plugin load asks
+    once per installed plugin, and the document holds every catalog entry (megabytes) for a short list."""
+    from utils import file_cache_version
+    try:
+        version = file_cache_version(cache)
+    except OSError:
+        return []
+    held = _LIVE_REMOVALS.get(cache)
+    if held is None or held[0] != version:
+        data = _stale_live_cache(cache)
+        if data is None:  # unreadable now: never remembered, or a recalled plugin would load until the file changes
+            return []
+        held = _LIVE_REMOVALS[cache] = (version, _removed_from_list(data.get("removed")))
+    return list(held[1])
 
 
 def match_removed(

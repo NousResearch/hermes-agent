@@ -166,7 +166,11 @@ module.exports = {
   // Vite copies public/** into dist/** during the renderer build, extraResources
   // ships assets/icon.ico to resources/icon.ico, and all other assets/ files
   // are read from the source tree at packaging time, never from app.asar.
-  files: ['dist/**', 'package.json'],
+  // product-identity.cjs is the runtime fallback for the bundled
+  // __OPENVERSE_PRODUCT_IDENTITY__ define (product-identity.ts) and is also
+  // required by build/packaging tooling; keep it inside app.asar so the
+  // fallback never resolves to a missing file.
+  files: ['dist/**', 'package.json', 'product-identity.cjs'],
   beforeBuild: channelRequest ? async () => {
     await require(path.join(__dirname, 'scripts/before-build.mjs')).default()
     stageChannelManifest(__dirname, channelRequest)

@@ -66,8 +66,13 @@ export async function bundleElectronMain({ source, out, stamp, dev = false }) {
     // after this point would report a restamp the output never saw.
     bakedStamp = metadata.builtAt ?? null
     define['process.env.HERMES_DESKTOP_IS_PACKAGED'] = JSON.stringify(true)
-    define.__HERMES_INSTALL_STAMP__ = raw
-    define.__HERMES_PRODUCT_IDENTITY__ = productIdentity(source, metadata)
+    // These names must match the declarations in electron/install-stamp.ts
+    // (__OPENVERSE_INSTALL_STAMP__) and electron/product-identity.ts
+    // (__OPENVERSE_PRODUCT_IDENTITY__). A mismatched define silently falls
+    // through to the ../product-identity.cjs require, which crashes a packaged
+    // app when that file is not inside app.asar.
+    define.__OPENVERSE_INSTALL_STAMP__ = raw
+    define.__OPENVERSE_PRODUCT_IDENTITY__ = productIdentity(source, metadata)
   }
   mkdirSync(out, { recursive: true })
   if (existsSync(out)) {

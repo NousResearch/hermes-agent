@@ -1,12 +1,13 @@
 # Secrets
 
-Hermes can pull API keys from external secret managers at process startup instead of storing them in `~/.hermes/.env`. The bootstrap token for the secret manager lives in `.env`; every other provider key (OpenAI, Anthropic, OpenRouter, etc.) can stay in the manager and rotate centrally.
+Hermes has a built-in encrypted secret store for credentials agents can use without seeing them, and can also pull API keys from external secret managers at process startup instead of storing them in `~/.hermes/.env`.
 
-Supported:
-
+- [Built-in secret store](./builtin) — `hermes secrets set/list/rm`; encrypted at rest, profile-scoped, and referenced by agents as `$HERMES_SECRET_<NAME>` in `terminal` and `execute_code` without the value entering model context.
 - [Bitwarden Secrets Manager](./bitwarden) — `bws` CLI, lazy-installed, free tier works.
 - [1Password](./onepassword) — `op://` references via the official `op` CLI; service-account or desktop session auth.
 - [Command helper](./command) — any CLI vault (`keepassxc-cli`, `secret-tool`, `pass`, custom scripts) via a user-configured helper that prints `KEY=VALUE` lines.
+
+External secret managers use a bootstrap token in `.env`; every other provider key (OpenAI, Anthropic, OpenRouter, etc.) can stay in the manager and rotate centrally.
 
 ## Multiple sources at once
 

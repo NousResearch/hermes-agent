@@ -217,6 +217,10 @@ class HomeLayout:
         return self.home / "vault"
 
     @property
+    def secrets_dir(self) -> Path:
+        return self.home / "secrets"
+
+    @property
     def mcp_tokens_dir(self) -> Path:
         return self.home / "mcp-tokens"
 

@@ -166,10 +166,11 @@ class SandboxedShell(_GuardedServices, LocalEnvironment):
         return (used, fallback) if visible == used else (visible, {"requested": cwd, "used": visible})
 
     def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
-                  stdin_data: str | None = None) -> subprocess.Popen:
+                  stdin_data: str | None = None, extra_env: dict[str, str] | None = None) -> subprocess.Popen:
         run = super()._run_bash
         return self._foreground.start(
-            lambda: run(cmd_string, login=login, timeout=timeout, stdin_data=stdin_data), self._kill_process)
+            lambda: run(cmd_string, login=login, timeout=timeout, stdin_data=stdin_data,
+                        extra_env=extra_env), self._kill_process)
 
     def _launch_prefix(self, launch: HostLaunch) -> tuple[str, ...]:
         prefix = self._sandbox.prefix(launch)

@@ -342,14 +342,18 @@ def _acquire_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
     return kernel, reused, state_reset, lost_why
 
 
-def _run_remote_cell(kernel: RemoteKernel, code: str, timeout: int) -> tuple[str, dict[str, Any]]:
+def _run_remote_cell(kernel: RemoteKernel, code: str, timeout: int,
+                     extra_env: dict[str, str] | None = None) -> tuple[str, dict[str, Any]]:
     """Ship one cell request and poll for its result: (cell status, payload)."""
     kernel.cell_seq += 1
     seq = f"{kernel.cell_seq:06d}"
     q_cells, q_res = shlex.quote(f"{kernel.kernel_dir}/cells"), shlex.quote(f"cell_res_{seq}.json")
+    request = {"id": seq, "code": code}
+    if extra_env:
+        request["env"] = extra_env
     # One round-trip: tmp write + rename publishes the request atomically.
     _remote_write(kernel.env, f"{kernel.kernel_dir}/cells/cell_req_{seq}.json",
-                  json.dumps({"id": seq, "code": code}, ensure_ascii=False), atomic=True, check=True)
+                  json.dumps(request, ensure_ascii=False), atomic=True, check=True)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -379,6 +383,7 @@ def execute_in_remote_kernel(
     code: str, *, env, env_type: str, task_env_id: str, sandbox_tools: frozenset,
     timeout: int, max_tool_calls: int, reset: bool, idle_exit: int = 1800,
     session_id: str | None = None, turn_id: str | None = None, conversation_id: str | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> Optional[dict[str, Any]]:
     """Run one cell in the owner's remote kernel. Returns the raw cell result dict (caller
     post-processes output), or ``None`` when no kernel could be spawned (caller falls open to
@@ -400,7 +405,8 @@ def execute_in_remote_kernel(
         return _run_attached_cell(kernel, key, code, env=env, task_env_id=task_env_id,
                                   sandbox_tools=sandbox_tools, timeout=timeout, max_tool_calls=max_tool_calls,
                                   reused=reused, state_reset=state_reset, lost_why=lost_why,
-                                  session_id=session_id, turn_id=turn_id, conversation_id=conversation_id)
+                                  session_id=session_id, turn_id=turn_id, conversation_id=conversation_id,
+                                  extra_env=extra_env)
     finally:
         with _REGISTRY.lock:
             kernel.attached -= 1
@@ -411,7 +417,8 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
                        sandbox_tools: frozenset, timeout: int, max_tool_calls: int,
                        reused: bool, state_reset: bool, lost_why: str,
                        session_id: str | None = None, turn_id: str | None = None,
-                       conversation_id: str | None = None) -> dict[str, Any]:
+                       conversation_id: str | None = None,
+                       extra_env: dict[str, str] | None = None) -> dict[str, Any]:
     from tools.code_execution_tool import _rpc_poll_loop
     from tools.context import propagate_context_to_thread
     # Clean stale tool-RPC requests from a previous cell before arming this cell's poll loop, so
@@ -432,7 +439,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
     rpc_thread.start()
     cell_status, cell_payload = "no-result", {}
     try:
-        cell_status, cell_payload = _run_remote_cell(kernel, code, timeout)
+        cell_status, cell_payload = _run_remote_cell(kernel, code, timeout, extra_env=extra_env)
     except Exception:
         # The atomic ship is the only remote call here that can raise (the poll
         # and result cleanup are best-effort), so the request never reached the runner and the

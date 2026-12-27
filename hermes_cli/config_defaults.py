@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- new config key default (secret_store.key_storage); DEFAULT_CONFIG is a data table with no function/class to move.
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -2350,6 +2351,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "timeout_seconds": 180,  # Request timeout in seconds (minimum 30); complex queries take 60-120s.
         "retries": 2,  # Retries on 5xx / ReadTimeout / ConnectionError (backoff 1.5x attempt s, cap 5s).
     },
+    "secret_store": {"key_storage": "file"},  # encrypted store for agent-usable credentials; see docs
     # External secret sources — pull credentials from secret managers at startup instead of storing
     # them in ~/.hermes/.env.
     # Browser credential vault: which login sources browser_vault may draw from. The local

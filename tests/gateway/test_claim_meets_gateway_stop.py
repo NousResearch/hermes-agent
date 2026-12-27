@@ -78,6 +78,37 @@ async def test_a_message_claimed_just_before_a_stop_runs_once_unless_the_person_
 
 
 @pytest.mark.asyncio
+async def test_a_message_claimed_again_after_the_stop_was_called_off_takes_a_stop(monkeypatch, tmp_path):
+    """A restart whose helper fails to launch leaves this gateway serving, and the row comes back to it."""
+    from gateway.session_authority import admission_row
+    from gateway.session_claim_return import ClaimReturned, claim_outlives_drain, release_returned
+    from gateway.session_queue_batch import claim_ready
+    from tests.gateway.test_prompt_queued_controls import interactive
+    from tests.gateway.test_session_authority_cancel_settlement import ACTOR, REF, _authority, _submit
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(db)
+    live, authority._schedule = authority.sessions["s"], lambda ref: None
+    authority.runner._cached_agent_for = lambda *_a, **_kw: None
+    receipt = await _submit(authority, "m1")
+
+    async def claim():
+        return await claim_ready(authority, db, REF, live, admission_row(
+            db.admissions.get(admission_id=receipt.admission_id)), [])
+    event = MessageEvent(text="m1")
+    event._drain_claim = (authority, REF, await claim())
+    authority.runner._draining = True
+    with pytest.raises(ClaimReturned):
+        await claim_outlives_drain(event)
+    authority.executing.clear()
+    release_returned(authority, REF, live)
+    authority.runner._draining = False
+
+    again = await claim()
+    await authority.interrupt(ACTOR, REF, again["generation"])
+    assert authority.pending_stops.get("s") == again["generation"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("seed", range(8))
 async def test_a_stop_at_any_moment_keeps_every_accepted_message_exactly_once(monkeypatch, seed):
     rng, executed = random.Random(seed), []

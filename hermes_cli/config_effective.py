@@ -24,6 +24,7 @@ import copy
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+from home_retirement import per_home
 from agent.safe_worker_policy import worker_config_snapshot
 from hermes_cli import config as _config
 from hermes_cli import managed_scope
@@ -34,10 +35,10 @@ from hermes_cli.config_read_errors import FailedConfigRead, _warn_config_parse_f
 
 # path -> raw user mapping from the last successful parse in this process; served (through the
 # normal pipeline) when the file is later found mid-edit as broken YAML.
-_LAST_GOOD_USER_RAW: dict[str, dict[str, Any]] = {}
+_LAST_GOOD_USER_RAW: dict[str, dict[str, Any]] = per_home({})
 # path -> (*user_signature, *managed_signature, effective, env_snapshot, root_is_mapping);
 # see utils.file_signature.
-_EFFECTIVE_CACHE: dict[str, tuple[Any, ...]] = {}
+_EFFECTIVE_CACHE: dict[str, tuple[Any, ...]] = per_home({})
 # path -> (failed_file_signature, recovered_raw); caches parse-failure recovery for
 # load_user_config_raw_last_good so a broken file isn't re-parsed / re-globbed on every read.
 _RAW_RECOVERED: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}

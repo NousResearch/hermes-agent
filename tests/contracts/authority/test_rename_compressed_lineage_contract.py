@@ -1,4 +1,4 @@
-"""Contract cases for a rename through a compressed conversation: the title lands on the live tip of the compression chain, a committed write advances every segment's revision, a clear clears the whole lineage under the title rules, and a rotating compress moves the name to the new segment."""
+"""Contract cases for a rename through a compressed conversation: the title lands on the live tip of the compression chain, a committed write advances every segment's revision, a clear clears the whole lineage under the title rules, and a compress (in place) keeps the name on the session."""
 
 from __future__ import annotations
 
@@ -104,7 +104,7 @@ def test_clearing_through_a_canonical_bot_chat_ancestor_keeps_its_name(backend, 
     assert store.sessions.get_by_title(CANONICAL_BOT_CHAT_TITLE) is not None
 
 
-def test_a_rotating_compress_moves_the_name_to_the_new_segment(backend, scope_a):
+def test_a_compress_keeps_the_name_on_the_session(backend, scope_a):
     store = backend.open(scope_a)
     epoch = store.runtime.begin_epoch(instance_id="owner")
     sid = str(local_session_id(store.owner_profile, "p", "create-1"))
@@ -117,14 +117,15 @@ def test_a_rotating_compress_moves_the_name_to_the_new_segment(backend, scope_a)
     row = store.sessions.get(sid)
     fence = dict(principal_id="p", session_id=sid, request_id="c", expected_revision=row.runtime_revision, expected_generation=row.runtime_generation, command=rt.Compress())
     snapshot = store.runtime.prepare_mutation(epoch, **fence)
-    values = {"in_place": False, "messages": [{"role": "user", "content": "hi"}], "summary": "s"}
+    values = {"messages": [{"role": "user", "content": "hi"}], "summary": "s"}
     compress = dict(fence, prepared=rt.PreparedMutation(snapshot, values), owner=None)
     if getattr(backend, "refuses_rotating_publication", False):
-        # Reference limit: past its fence the reference refuses the publication itself (module docstring of mutation_commands).
+        # Reference limit: past its fence the reference refuses the compress publication itself (module docstring of mutation_commands).
         with pytest.raises(CapabilityUnsupported):
             store.runtime.mutate(epoch, **compress)
-        pytest.skip("backend does not declare rotating publications: the fence ran, the publication refused CapabilityUnsupported")
-    child = store.runtime.mutate(epoch, **compress).result["target_session_id"]
-    # CONTRACT: a rotation moves the conversation's name onto its live segment.
-    assert (store.sessions.get(child).title, store.sessions.get(sid).title) == ("Named chat", None)
-    assert store.sessions.get_by_title("Named chat").session_id == child
+        pytest.skip("backend does not publish compressions: the fence ran, the publication refused CapabilityUnsupported")
+    result = store.runtime.mutate(epoch, **compress).result
+    # CONTRACT: a compress archives in place, so the conversation keeps its id and its name.
+    assert result["target_session_id"] == sid
+    assert store.sessions.get(sid).title == "Named chat"
+    assert store.sessions.get_by_title("Named chat").session_id == sid

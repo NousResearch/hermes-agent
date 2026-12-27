@@ -90,3 +90,25 @@ class TestToolCallStripping:
             assert "Use <function> in JS. The arg_key field maps to arg_value." in out
             assert out.rstrip().endswith("Done.")
             assert "<tool_call>" not in out
+
+
+def test_text_without_a_tag_opener_runs_no_pattern(monkeypatch):
+    """Plain text (no ``<``) comes back as is without a regex pass; any ``<`` still runs all of them."""
+    from agent import agent_runtime_helpers as helpers
+
+    ran = []
+
+    class Spy:
+        def sub(self, _repl, text):
+            ran.append(text)
+            return text
+
+    plain = ["", "answer — done", "&lt;THINK&gt; ＜think＞", "```py\nx = 1\n```", "a > b"]
+    for text in plain:  # the skipped patterns would not have changed it
+        for pattern in helpers._THINK_STRIP_PATTERNS:
+            assert pattern.sub("", text) == text
+    monkeypatch.setattr(helpers, "_THINK_STRIP_PATTERNS", (Spy(), Spy()))
+    assert [helpers.strip_think_blocks(None, text) for text in plain] == plain
+    assert ran == []
+    helpers.strip_think_blocks(None, "a <THINK> b")
+    assert len(ran) == 2

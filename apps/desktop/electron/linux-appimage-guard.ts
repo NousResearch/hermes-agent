@@ -30,14 +30,21 @@ import {
 } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
 import { compareBundleVersions } from './mac-applications-guard'
-import { APPIMAGE_IN_APP_UPDATE_ENV, markPendingAppImageRollbackRequested, ownAppImage } from './relaunch-target'
+import {
+  APPIMAGE_IN_APP_UPDATE_ENV,
+  ownAppImage,
+  pausePendingAppImageRollbackTimeout,
+  pendingAppImageRollback
+} from './relaunch-target'
 import { bundleStampVersion, isStableBundledDesktop, isStableBundledStamp } from './stable-bundle-guard'
 import {
   formatStateCompatBlockDetail,
+  type StateCompatBlocked,
   type StateCompatCheckResult,
   type StateCompatStopClass,
   unverifiedStateCompat
 } from './state-compat-guard'
+import { ROLLBACK_GUIDE } from './update-stop-remedy'
 
 export interface ExistingLinuxBundleInfo {
   version: string
@@ -674,57 +681,138 @@ async function confirmLinuxUpgrade(
   return response === 0
 }
 
-async function verifyLinuxStateCompat(
-  deps: Pick<
-    LinuxAppImageGuardDeps,
-    'appName' | 'dialog' | 'checkStateCompat' | 'execPath' | 'env' | 'platform' | 'log'
-  >,
-  payloadRoot?: string | null
-): Promise<LinuxAppImageGuardResult | null> {
-  let result: StateCompatCheckResult
+type StateCompatGateDeps = Pick<
+  LinuxAppImageGuardDeps,
+  'appName' | 'dialog' | 'checkStateCompat' | 'execPath' | 'env' | 'platform' | 'log'
+>
 
+/** Where the previous AppImage is now. Updaters before 1.1.1 delete it before this launch can refuse (#176269). */
+function previousAppImageNotice(deps: StateCompatGateDeps, existing: ExistingLinuxBundleInfo | null): string {
+  const env = deps.env ?? process.env
+
+  if (pendingAppImageRollback(deps.execPath, env)) {
+    return ' Quit to go back to the version you had.'
+  }
+
+  if (!existing?.appImagePath) {
+    return ''
+  }
+
+  const previous = existing.appImagePath
+
+  if (sameResolvedFile(previous, ownAppImage(deps.execPath, env) ?? '')) {
+    return ' This version replaced the previous AppImage.'
+  }
+
+  return fs.existsSync(previous)
+    ? ` ${deps.appName} ${existing.version} is still installed at ${previous}.`
+    : ` The previous AppImage is no longer at ${previous}.`
+}
+
+function stateCompatBlockCopy(
+  appName: string,
+  blocked: StateCompatBlocked,
+  previous: string
+): { message: string; detail: string } {
+  const explanation =
+    blocked.stopClass === 'state_compat_unverified'
+      ? {
+          message: `${appName} could not check your saved chats`,
+          detail:
+            'A new version checks that it can read your saved chats before it opens, and this check did not finish. ' +
+            'If the computer is busy, wait a moment and try again.'
+        }
+      : {
+          message: `This version of ${appName} cannot read your saved chats`,
+          detail:
+            'At least one agent has saved work this version does not support. Open it with the version that saved it, ' +
+            `then finish or clear that work, or restore a snapshot.\n\n${ROLLBACK_GUIDE}`
+        }
+
+  return {
+    message: explanation.message,
+    detail: formatStateCompatBlockDetail(
+      { ...blocked, explanation },
+      `${appName} stayed closed, and your chats and settings were not changed.${previous}`
+    )
+  }
+}
+
+async function runStateCompatCheck(
+  deps: StateCompatGateDeps,
+  payloadRoot?: string | null
+): Promise<StateCompatCheckResult> {
   try {
-    result = deps.checkStateCompat
+    return deps.checkStateCompat
       ? await deps.checkStateCompat(payloadRoot)
       : unverifiedStateCompat('saved-state compatibility check is not configured')
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
 
-    result = unverifiedStateCompat(`saved-state compatibility check failed: ${message}`)
+    return unverifiedStateCompat(`saved-state compatibility check failed: ${message}`)
   }
+}
 
-  if (result.ok) {
-    return null
-  }
-
-  deps.log(`[install] Linux AppImage activation blocked (${result.stopClass}): ${result.reason}`)
-  markPendingAppImageRollbackRequested(deps.execPath, deps.env ?? process.env, deps.platform ?? process.platform)
+/** True when the user asked for another try, which only an unfinished check offers. */
+async function askAfterBlockedStateCompat(
+  deps: StateCompatGateDeps,
+  existing: ExistingLinuxBundleInfo | null,
+  blocked: StateCompatBlocked
+): Promise<boolean> {
+  const canRetry = blocked.stopClass === 'state_compat_unverified'
 
   try {
-    await deps.dialog.showMessageBox({
+    const { response } = await deps.dialog.showMessageBox({
       type: 'warning',
       title: deps.appName,
-      message: result.explanation.message,
-      detail: formatStateCompatBlockDetail(
-        result,
-        `Automatic activation paused. Your existing ${deps.appName} AppImage, CLI links, and background service were left active.`
-      ),
-      buttons: ['Quit'],
+      ...stateCompatBlockCopy(deps.appName, blocked, previousAppImageNotice(deps, existing)),
+      buttons: canRetry ? ['Try again', 'Quit'] : ['Quit'],
       defaultId: 0,
-      cancelId: 0,
+      cancelId: canRetry ? 1 : 0,
       noLink: true
     })
+
+    return canRetry && response === 0
   } catch (dialogError) {
     const message = dialogError instanceof Error ? dialogError.message : String(dialogError)
 
     deps.log(`[install] could not display state-compat refusal dialog: ${message}`)
-  }
 
-  return {
-    action: 'exit',
-    reason: 'state-compat-blocked',
-    stopClass: result.stopClass,
-    error: result.reason
+    return false
+  }
+}
+
+async function verifyLinuxStateCompat(
+  deps: StateCompatGateDeps,
+  existing: ExistingLinuxBundleInfo | null,
+  payloadRoot?: string | null
+): Promise<LinuxAppImageGuardResult | null> {
+  for (;;) {
+    const result = await runStateCompatCheck(deps, payloadRoot)
+
+    if (result.ok) {
+      return null
+    }
+
+    deps.log(`[install] Linux AppImage activation blocked (${result.stopClass}): ${result.reason}`)
+
+    // Kept on refusal: the launch supervisor restores the previous AppImage once this process exits.
+    const resumeRollbackTimeout = pausePendingAppImageRollbackTimeout(
+      deps.execPath,
+      deps.env ?? process.env,
+      deps.platform ?? process.platform
+    )
+
+    if (!(await askAfterBlockedStateCompat(deps, existing, result))) {
+      return {
+        action: 'exit',
+        reason: 'state-compat-blocked',
+        stopClass: result.stopClass,
+        error: result.reason
+      }
+    }
+
+    resumeRollbackTimeout()
   }
 }
 
@@ -800,7 +888,7 @@ async function performLinuxUpgrade(
     }
   }
 
-  const preSwapBlocked = await verifyLinuxStateCompat(deps, prepared?.payloadRoot)
+  const preSwapBlocked = await verifyLinuxStateCompat(deps, existing, prepared?.payloadRoot)
 
   if (preSwapBlocked) {
     return preSwapBlocked
@@ -879,7 +967,7 @@ async function adoptStagedSoleInstall(
   }
 
   // Gate every staged marker (with or without stagedUpgrade metadata) before clearing staged or refreshing services.
-  const stagedBlocked = await verifyLinuxStateCompat(deps, payloadRoot)
+  const stagedBlocked = await verifyLinuxStateCompat(deps, null, payloadRoot)
 
   if (stagedBlocked) {
     return stagedBlocked
@@ -945,7 +1033,7 @@ async function dispatchLinuxBundleComparison(
   runningVersion: string,
   env: NodeJS.ProcessEnv
 ): Promise<LinuxAppImageGuardResult> {
-  const blocked = await verifyLinuxStateCompat(deps)
+  const blocked = await verifyLinuxStateCompat(deps, existing)
 
   if (blocked) {
     return blocked

@@ -11,7 +11,7 @@ import {
 } from '@assistant-ui/react'
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type FC, type ReactNode, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type FC, type ReactNode, use, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useInRouterContext, useNavigate } from 'react-router'
 
 import {
@@ -40,7 +40,7 @@ import { useResponseHover } from '@/components/assistant-ui/thread/response-hove
 import { ResponseLoadingIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
 import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { FoldedMessageMark } from '@/components/assistant-ui/thread/turn-work-fold'
+import { FoldedMessageMark, noteFolded, TurnWorkFoldContext } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useMessageReactions, useTapbackDoubleClick } from '@/components/assistant-ui/thread/use-message-reactions'
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
 import { startReplyToMessage } from '@/components/assistant-ui/thread/user-reply-header'
@@ -115,7 +115,7 @@ import { isWatchWindow } from '@/store/windows'
 
 // Stable empty identity for the settled-parts selector — a fresh [] per render
 // would re-derive the changed-files card on every message re-render.
-const EMPTY_PARTS: readonly unknown[] = []
+const EMPTY_PARTS: readonly never[] = []
 
 // PERF: hoisted to module scope so the element OBJECT is identical on every
 // render of every assistant message. React bails out of re-rendering a child
@@ -528,8 +528,13 @@ const AssistantStatusSlot: FC = () => {
  * of its own, so unlike StreamingMarker this needs no placement care.
  */
 const AssistantPreviewEmbeds: FC = () => {
+  const fold = use(TurnWorkFoldContext)
+
+  // A folded note takes its links' previews with it, in a bubble of its own or in history's one.
   const completedText = useAuiState(s =>
-    s.message.status?.type === 'running' ? '' : messageContentText(s.message.content)
+    s.message.status?.type === 'running'
+      ? ''
+      : messageContentText(s.message.content.filter((_, index) => !noteFolded(fold, s.message.id, index)))
   )
 
   const previewTargets = useMemo(() => {
@@ -573,9 +578,19 @@ const AssistantPreviewEmbeds: FC = () => {
  */
 /** Undo for each job this reply saved without a card, under its text: the tool rows fold away. */
 const ReplyCronUndo: FC = () => {
-  const parts = useAuiState(s => s.message.content)
+  // Keep `EMPTY_PARTS` referentially stable while text streams so replies
+  // without cron tool calls do not re-render `CronUndoOnReply` on every flush.
+  const parts = useAuiState(s =>
+    s.message.content.some(
+      part =>
+        part.type === 'tool-call' &&
+        (part.toolName === 'cronjob' || part.toolName === 'cronjob_manage' || part.toolName === 'tool_call')
+    )
+      ? s.message.content
+      : EMPTY_PARTS
+  )
 
-  return <CronUndoOnReply parts={parts} />
+  return parts.length ? <CronUndoOnReply parts={parts} /> : null
 }
 
 const SettledChangedFiles: FC = () => {

@@ -145,6 +145,29 @@ describe('linkifyUrls', () => {
     )
   })
 
+  // 150k spans: quadratic pairing took over ten seconds here, then the ranges overflowed the call stack.
+  it('rewrites a link after a very long run of code spans', () => {
+    const spans = '`a` '.repeat(150_000)
+
+    expect(linkifyUrls(`${spans}https://a.dev`)).toBe(`${spans}@url:\`https://a.dev\``)
+  })
+
+  it('pairs backtick runs by length across escapes, fences and links in one draft', () => {
+    const text = [
+      '``a ` https://in.dev`` \\` https://out.dev/é漢🙂',
+      '```sh',
+      'curl `https://fence.dev',
+      '```',
+      '[l](https://dest.dev/a_(b)) ``` https://run.dev ``` HTTP://UP.dev and `https://open.dev'
+    ].join('\n')
+
+    expect(linkifyUrls(text)).toBe(
+      text
+        .replace('https://out.dev/é漢🙂', '@url:`https://out.dev/é漢🙂`')
+        .replace('HTTP://UP.dev', '@url:`HTTP://UP.dev`')
+    )
+  })
+
   it('leaves text without a scheme alone', () => {
     expect(linkifyUrls('example.dev/a and src/foo.ts')).toBe('example.dev/a and src/foo.ts')
   })

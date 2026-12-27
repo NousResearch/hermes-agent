@@ -31,7 +31,7 @@ def _sync_agent_to_session(cli, session_id: str, *, parent_session_id: str, reas
         return
     # Leaving a chat is not ending it: keep its prepared summary for when the user comes back. Saved while
     # the compressor is still bound to the chat being left (reset_session_state rebinds it).
-    from agent.prepared_compaction import save_for_agent
+    from agent.compaction.prepared_compaction import save_for_agent
     save_for_agent(cli.agent)
     cli.agent.session_id = session_id
     cli.agent.reset_session_state()

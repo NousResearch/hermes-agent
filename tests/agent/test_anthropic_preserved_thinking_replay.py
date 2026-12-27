@@ -9,8 +9,6 @@ import pytest
 from agent.anthropic_message_convert import convert_messages_to_anthropic
 from agent.message_sanitization import stale_thinking_reaches_wire
 from agent.model_metadata import estimate_tokens_rough
-from persistence.conversation.lineage import CompressionChild
-from persistence.conversation.messages import NewMessage
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
@@ -130,6 +128,17 @@ def _patch_assembly_loop(monkeypatch, selector=None):
         loop, "_midturn_request_pressure_tokens", lambda agent, messages, system, approx: approx
     )
     monkeypatch.setattr(loop, "_pressure_with_real_floor", lambda compressor, value: value)
+
+
+def _compact_in_place(store, session_id, retained):
+    """The in-place compaction commit: same session id, transcript replaced, the commit's model_config patch."""
+    from agent.compaction.conversation_compression_archive import commit_compaction
+    from agent.context_compressor import PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR
+
+    commit_compaction(
+        store, store, session_id, copy.deepcopy(retained),
+        model_config_patch=dict(PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR),
+    )
 
 
 def _select_canonical_clone(agent, api, canonical, incoming, logger=None):
@@ -301,7 +310,7 @@ def test_estimates_charge_exactly_the_thinking_the_wire_replays(tmp_path, monkey
 
 @pytest.mark.parametrize(
     "boundary",
-    ["same_agent", "rebuild", "session_switch", "compression_child", "context_selection",
+    ["same_agent", "rebuild", "session_switch", "compaction", "context_selection",
      "carrier", "unfingerprintable", "kimi_route", "future_family"],
 )
 def test_rejected_thinking_never_returns_and_nothing_else_is_suppressed(
@@ -311,8 +320,6 @@ def test_rejected_thinking_never_returns_and_nothing_else_is_suppressed(
     replays exactly the never-rejected signed thinking, whatever lifetime boundary it crosses;
     the rejection drops the stale usage anchor. Routes Anthropic does not sign for keep their
     own replay contract."""
-    from agent.conversation_compression import _carry_session_state_to_child
-
     db = _session_db(tmp_path, "s1", "s2")
     agent = (
         _agent(db, route=KIMI, model="kimi-k2.5") if boundary == "kimi_route"
@@ -346,16 +353,11 @@ def test_rejected_thinking_never_returns_and_nothing_else_is_suppressed(
         + _signed_turn("Q4", "A4", "sig_new")
         + [{"role": "user", "content": "continue"}]
     )
-    if boundary == "compression_child":
-        # Rotation publishes the child with the session's initial model_config, then carries
-        # per-session state; the child's retained tail still holds the rejected rows.
-        db.lineage.publish_compression_child(
-            "s1", CompressionChild("s1-child", "cli", model=agent.model, model_config={}),
-            [NewMessage.from_live(message) for message in later[2:]], require_compression_lease=False,
-        )
-        agent.session_id = "s1-child"
-        _carry_session_state_to_child(agent, "s1", None)
-        reader = _agent(db, "s1-child")  # resume the child in a fresh process
+    if boundary == "compaction":
+        # In-place compaction rewrites s1's transcript and merges its model_config patch; the
+        # retained tail still holds the rejected rows.
+        _compact_in_place(db, "s1", later[2:])
+        reader = _agent(db, "s1")  # resume the compacted session in a fresh process
         later = later[2:]
 
     _, wire = _assemble_and_wire(reader, later)
@@ -368,12 +370,11 @@ def test_rejected_thinking_never_returns_and_nothing_else_is_suppressed(
     assert "secret chain" not in repr(wire)
 
 
-@pytest.mark.parametrize("boundary", ["rebuild", "compression_child"])
+@pytest.mark.parametrize("boundary", ["rebuild", "compaction"])
 def test_rejected_thinking_is_stored_and_read_through_the_writer_handle(tmp_path, monkeypatch, boundary):
     """An agent with a writer's storage handle beside its store persists and restores the rejection
-    through the handle, across a rebuild and onto a compression child."""
+    through the handle, across a rebuild and an in-place compaction."""
     import persistence_assembly
-    from agent.conversation_compression import _carry_session_state_to_child
 
     db = _session_db(tmp_path, "s1")
     _patch_assembly_loop(monkeypatch)
@@ -383,13 +384,8 @@ def test_rejected_thinking_is_stored_and_read_through_the_writer_handle(tmp_path
         rejected = _signed_turn("Q1", "A1", "sig_rejected_1")
         _reject_signatures(agent, rejected)
         later = rejected + _signed_turn("Q3", "A3", "sig_kept") + [{"role": "user", "content": "continue"}]
-        if boundary == "compression_child":
-            db.lineage.publish_compression_child(
-                "s1", CompressionChild("s1-child", "cli", model=agent.model, model_config={}),
-                [NewMessage.from_live(message) for message in later[2:]], require_compression_lease=False,
-            )
-            agent.session_id = "s1-child"
-            _carry_session_state_to_child(agent, "s1", None)
+        if boundary == "compaction":
+            _compact_in_place(handle, "s1", later[2:])
             later = later[2:]
         reader = _agent(db, agent.session_id)
         reader.persistence = handle

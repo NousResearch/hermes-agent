@@ -19,6 +19,11 @@ on:
         description: 'Target Linux architecture (x64 or arm64).'
         required: true
         type: string
+      variant:
+        description: 'Desktop variant to build: bundled, or light (canary only).'
+        required: false
+        default: bundled
+        type: string
       skip-tests:
         description: 'Skip the diagnostic Linux AppImage install-and-chat smoke.'
         required: false
@@ -81,6 +86,7 @@ jobs:
           RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}
           RELEASE_CLAIM_OBJECT: ${{ inputs.claim-object }}
           ARCH: ${{ inputs.arch }}
+          VARIANT: ${{ inputs.variant }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
         run: |
@@ -93,6 +99,10 @@ jobs:
             echo "::error::diagnostic Linux builds never run on commit or channel claims"
             exit 1
           fi
+          case "$VARIANT:$RELEASE_TAG" in
+            bundled:*|light:canary.*) ;;
+            *) echo "::error::cannot build the $VARIANT variant for $RELEASE_TAG"; exit 1 ;;
+          esac
           python3 -m scripts.releases.stable verify
           public_root="${CLOUDFLARE_R2_PUBLIC_URL%/}"
           {
@@ -132,7 +142,7 @@ jobs:
     env: &linux-env
       LINUX_BUNDLE_TARGET: ${{ matrix.target.label }}
       DEBIAN_FRONTEND: noninteractive
-      HERMES_DESKTOP_VARIANT: bundled
+      HERMES_DESKTOP_VARIANT: ${{ inputs.variant || 'bundled' }}
       HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
       RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}
       HERMES_ARCHIVE_TAG: ${{ needs.validate.outputs.archive-tag }}
@@ -204,12 +214,14 @@ jobs:
         run: |
           args=(--tag "$HERMES_PAYLOAD_TAG")
           if [ -n "$HERMES_RELEASE_COMMIT" ]; then args+=(--release-commit "$HERMES_RELEASE_COMMIT"); fi
-          python3 scripts/bundles/desktop.py "${args[@]}" --variant bundled --prepare-only \
+          python3 scripts/bundles/desktop.py "${args[@]}" --variant "$HERMES_DESKTOP_VARIANT" --prepare-only \
             --work "$GITHUB_WORKSPACE/.build/desktop-job" --cache "$GITHUB_WORKSPACE/.cache/desktop-inputs"
           python3 -m scripts.ci.desktop_commands "$GITHUB_WORKSPACE/.build/desktop-job/prepared.json"
 
+      # Light prepares a subset of these inputs; saved under the shared key it would starve
+      # full Desktop's next build.
       - name: Save dependency inputs before building
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && inputs.variant != 'light' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') }}
         uses: ./.github/actions/desktop-build-cache
         with:
           phase: save
@@ -225,7 +237,7 @@ jobs:
         env:
           PYTHONUTF8: '1'
         run: |
-          python scripts/bundles/desktop.py --prepared "$GITHUB_WORKSPACE/.build/desktop-job/prepared.json" --variant bundled
+          python scripts/bundles/desktop.py --prepared "$GITHUB_WORKSPACE/.build/desktop-job/prepared.json" --variant "$HERMES_DESKTOP_VARIANT"
           shopt -s nullglob
           apps=(apps/desktop/release/linux*-unpacked)
           if [ ${#apps[@]} -ne 1 ]; then
@@ -249,12 +261,12 @@ jobs:
           python -m scripts.bundles.glibc_floor --arch "${MATRIX_LABEL##*-}" "$LINUX_APP"
 
       - name: Smoke test the packaged payload (network disabled)
-        if: matrix.target.label == 'linux-arm64'
+        if: matrix.target.label == 'linux-arm64' && inputs.variant != 'light'
         shell: bash
         run: unshare --net bash scripts/smoke-payload.sh "$LINUX_APP/resources/agent-payload"
 
       - name: Test the same x64 AppImage offline on Ubuntu 22.04 and 24.04
-        if: matrix.target.label == 'linux-x64'
+        if: matrix.target.label == 'linux-x64' && inputs.variant != 'light'
         shell: bash
         timeout-minutes: 15
         run: bash scripts/ci/linux_x64_userland.sh accept
@@ -273,6 +285,12 @@ jobs:
         # yml when CLOUDFLARE_R2_PUBLIC_URL is set on tagged non-commit, non-channel
         # bundled builds (electron-builder.config.cjs). Fail closed when missing.
         run: |
+          if [ "${HERMES_DESKTOP_VARIANT:-bundled}" = light ]; then
+            # The Light module reads feeds with hermes_yaml (ruamel); bootstrap Python has none.
+            python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.light --tag "$HERMES_PAYLOAD_TAG" --archive "$HERMES_ARCHIVE_TAG" --commit "$RELEASE_COMMIT" \
+              stage --target "$TARGET" --root apps/desktop/release
+            exit 0
+          fi
           shopt -s nullglob
           args=(--include '*.AppImage')
           expected_feed=""
@@ -297,6 +315,10 @@ jobs:
             feeds=(apps/desktop/release/*-linux*.yml)
             if [ ${#feeds[@]} -gt 0 ]; then args+=(--include '*-linux*.yml'); fi
           fi
+          # A retry of a red smoke rebuilds with other bytes: keep the staged ones and smoke those again.
+          # This checkout is the release commit, which may predate the flag.
+          usage="$(python -m scripts.releases.handoff --help)"
+          if [[ "$usage" == *--keep-staged* ]]; then args+=(--keep-staged); fi
           python -m scripts.releases.handoff stage --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
             --name "$TARGET" --root apps/desktop/release "${args[@]}"
 
@@ -345,6 +367,7 @@ jobs:
       platform: linux
       arch: x64
       format: appimage
+      variant: ${{ inputs.variant || 'bundled' }}
       sha: ${{ needs.validate.outputs.sha }}
       tag: ${{ inputs.tag }}
       archive-tag: ${{ needs.validate.outputs.archive-tag }}
@@ -375,6 +398,7 @@ jobs:
       platform: linux
       arch: arm64
       format: appimage
+      variant: ${{ inputs.variant || 'bundled' }}
       sha: ${{ needs.validate.outputs.sha }}
       tag: ${{ inputs.tag }}
       archive-tag: ${{ needs.validate.outputs.archive-tag }}

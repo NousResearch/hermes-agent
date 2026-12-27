@@ -16,6 +16,8 @@ import {
 import { notify } from '@/store/notifications'
 import type { PluginInstallRequest } from '@/store/plugin-install-request'
 
+import { type PluginSignIn, pluginSignIns } from './plugin-install-oauth'
+
 export type ProbeResult = Awaited<ReturnType<NonNullable<NonNullable<Window['hermesDesktop']>['probePluginRepo']>>> &
   Pick<AgentPluginInspection, 'capabilities'>
 
@@ -142,7 +144,7 @@ export type InstallOutcome =
   | { canForce?: boolean; error: string; status: 'failed' }
   | { error: string; status: 'partial' }
   | { error: string; status: 'stale' }
-  | { status: 'done' }
+  | { status: 'done'; signIns?: PluginSignIn[] }
   | { status: 'needsConfirm' }
   | { status: 'uncertain' }
 
@@ -425,12 +427,21 @@ export async function runPluginInstall(plan: InstallPlan, unguarded: InstallDeps
     return failedOutcome(plan, deps, report, Boolean(agentResult?.ok))
   }
 
-  // Open chats of the profile already have the plugin's MCP tools and skills; say which servers did not connect.
-  if (agentResult?.ok && plan.enable) {
-    for (const server of agentResult.live.mcpServers.filter(s => !s.connected)) {
+  if (!agentResult?.ok || !plan.enable) {
+    return { status: 'done' }
+  }
+
+  const failed = agentResult.live.mcpServers.filter(server => !server.connected)
+  const signIns =
+    plan.request.catalogName && agentResult.pluginName && agentResult.enabled !== false && deps.onMachine()
+      ? await pluginSignIns(plan.profile, agentResult.pluginName, failed)
+      : []
+
+  for (const server of failed) {
+    if (!signIns.some(entry => entry.name === server.name)) {
       notify({ kind: 'warning', message: deps.copy.serverNotConnected(server.name, server.error || '') })
     }
   }
 
-  return { status: 'done' }
+  return signIns.length ? { status: 'done', signIns } : { status: 'done' }
 }

@@ -414,10 +414,9 @@ def collect_paths(args: list[str]) -> list[Path]:
     for arg in args:
         p = Path(arg)
         if p.is_dir():
-            paths.extend(sorted(p.glob("*.yaml")))
-            # Runtime and docs load only *.yaml; collect *.yml so validate_file
-            # fails the gate instead of a stray entry passing CI and never loading.
-            paths.extend(sorted(p.glob("*.yml")))
+            # Runtime and docs load only *.yaml; collect *.yml and other letter cases (Windows loads
+            # x.YAML) so validate_file fails the gate instead of a stray entry passing CI unread.
+            paths.extend(sorted(f for f in p.iterdir() if f.suffix.lower() in (".yaml", ".yml")))
         else:
             paths.append(p)
     return paths

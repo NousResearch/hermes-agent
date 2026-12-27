@@ -264,8 +264,10 @@ the plugin integrates into Hermes, and that company is well known or reputable.
 `verified`; a contributor PR that sets either is changed to `community` in
 review. The required `Plugin catalog trusted-tier approval` check
 (`.github/workflows/plugin-catalog-trusted-tier.yml`) blocks any PR that adds an
-entry at `official` or `verified`, moves an entry onto one of them, newly sets
-`default: true`, or leaves an entry carrying `reviewed_scan_findings` with any
+entry at `official` or `verified`, moves an entry onto one of them, points such
+an entry at another `repo` or `subdir`, sets or changes `default` (`true` or a
+version spec), takes a plugin off `removed.yaml`, or leaves an entry carrying
+`reviewed_scan_findings` with any
 change beyond its display-only keys (`description`, `title`, `category`,
 `docs_url`, `image`, `screenshots`, `readme`, `known_issues`), until @teknium1 or @unsupportedpastels approves it; pin bumps of
 an entry already at its tier are not gated.

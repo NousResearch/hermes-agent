@@ -4,7 +4,9 @@
 ``tier: official`` and ``tier: verified`` are a trust claim Hermes shows at install time (and the
 only tiers that may set ``default: true``, which installs an entry in every home), so only Nous
 may grant them. A PR needs an approval from one of ``APPROVERS`` when it grants that trust: adds
-an entry at a trusted tier, moves an entry onto one, or newly sets ``default: true``. The same holds
+an entry at a trusted tier, moves an entry onto one, points an entry at a trusted tier at another
+``repo`` or ``subdir``, sets or changes ``default`` (``true`` or a version spec like ``">=0.24.0"``),
+or takes a plugin off ``removed.yaml``. The same holds
 for ``reviewed_scan_findings`` (scanner findings a maintainer read and let through at the pin): a PR
 that leaves an entry carrying the list and changes anything in it beyond display-only keys (the
 list itself, repo, sha, subdir, ...) is a maintainer's review statement about that content, so a
@@ -106,24 +108,29 @@ def _entry(fetch: Fetch, repo: str, path: str, ref: str) -> dict | str | None:
         return None
     if status != 200 or not isinstance(data, dict) or data.get("encoding") != "base64":
         return _UNREADABLE
+    reader = YAML(typ="safe")
+    reader.version = (1, 1)  # as Hermes reads the catalog: ``default: yes`` is true
     try:
-        entry = YAML(typ="safe").load(base64.b64decode(data["content"]).decode("utf-8"))
+        entry = reader.load(base64.b64decode(data["content"]).decode("utf-8"))
     except (YAMLError, UnicodeDecodeError, ValueError):
         return _UNREADABLE
     return entry if isinstance(entry, dict) else _UNREADABLE
 
 
 def _grant(old: dict | str | None, new: dict | str) -> str | None:
-    """What trust the change grants: a move onto a trusted tier, or ``default: true`` (installed
-    in every home) newly set. None when it grants neither."""
+    """What trust the change grants: a move onto a trusted tier, a trusted entry pointed at another
+    source, or ``default`` (installed in every home) set or changed. None when it grants none."""
     if not isinstance(new, dict):
         return f"{_UNREADABLE} entry"
     before = old if isinstance(old, dict) else {}
     tier, old_tier = str(new.get("tier", "community")), before.get("tier", "community")
     if tier in TRUSTED_TIERS and (tier != old_tier or not before):
         return f"{old_tier if before else 'new entry'} -> {tier}"
-    if new.get("default") is True and before.get("default") is not True:
-        return "default: true newly set"
+    if tier in TRUSTED_TIERS and any((before.get(key) or "") != (new.get(key) or "") for key in ("repo", "subdir")):
+        return f"{tier} entry points at another repo or subdir"
+    default = new.get("default")
+    if default not in (None, False) and default != before.get("default"):
+        return "default: true newly set" if default is True else "default: version spec set or changed"
     if new.get("reviewed_scan_findings") and _beyond_display(before, new):
         return "reviewed_scan_findings applied at this pin"
     return None
@@ -143,16 +150,28 @@ def _beyond_display(before: dict, new: dict) -> bool:
     return any(before.get(key) != new.get(key) for key in (set(before) | set(new)) - DISPLAY_ONLY_KEYS)
 
 
+_REMOVED_LIST = "plugin-catalog/removed.yaml"
+
+
 def _is_entry(path: str) -> bool:
-    return (path.startswith("plugin-catalog/") and path.count("/") == 1
-            and path.endswith((".yaml", ".yml")) and path != "plugin-catalog/removed.yaml")
+    lowered = path.lower()  # Windows loads ``x.YAML`` too
+    return (lowered.startswith("plugin-catalog/") and path.count("/") == 1
+            and lowered.endswith((".yaml", ".yml")) and path != _REMOVED_LIST)
+
+
+def _blocked(removed_list: dict | str | None) -> set[str]:
+    """The names and repos ``removed.yaml`` refuses, each on its own as Hermes matches them. A missing
+    or broken list refuses nothing."""
+    rows = removed_list.get("removed") if isinstance(removed_list, dict) else None
+    return {str(row[key]) for row in (rows if isinstance(rows, list) else [])
+            if isinstance(row, dict) and row.get("name") for key in ("name", "repo") if row.get(key)}
 
 
 MAX_ENTRIES_READ = 300
 
 
 def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
-    """``path: grant`` for each entry the PR grants trust to (``_grant``)."""
+    """``path: grant`` for each entry the PR grants trust to (``_grant``) or takes off the removal list."""
     head = pr["head"]["sha"]
     compare = _get(fetch, f"/repos/{repo}/compare/{pr['base']['sha']}...{head}")
     base = compare["merge_base_commit"]["sha"]
@@ -161,6 +180,9 @@ def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
     # read as ungated, so an incomplete list is gated as a whole (fail closed).
     gated = [] if len(files) >= pr["changed_files"] else [
         f"the PR file list stops at {len(files)} of {pr['changed_files']} files"]
+    if any(_REMOVED_LIST in (c["filename"], c.get("previous_filename")) for c in files):
+        lifted = _blocked(_entry(fetch, repo, _REMOVED_LIST, base)) - _blocked(_entry(fetch, repo, _REMOVED_LIST, head))
+        gated += [f"{_REMOVED_LIST}: no longer blocks {item}" for item in sorted(lifted)]
     entries = [c["filename"] for c in files if c["status"] != "removed" and _is_entry(c["filename"])]
     # Each entry costs two API reads from the repository's shared hourly budget; a PR changing
     # more is gated as a whole rather than read (fail closed, bounded cost).

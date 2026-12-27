@@ -222,6 +222,74 @@ def test_a_reviewed_entry_needs_approval_for_any_change_beyond_display_keys(chan
     assert (gate._grant(reviewed, {**reviewed, **change}) is not None) is gated
 
 
+@pytest.mark.parametrize(("was", "now", "gated"), [
+    (None, '">=0.24.0"', True),  # a default from that Hermes on; an unknown version passes it
+    (None, "yes", True),  # Hermes reads YAML 1.1, where these are true
+    (None, "on", True),
+    ('">=99.0.0"', '">=0.1.0"', True),
+    ("true", '">=0.24.0"', True),
+    ('">=0.24.0"', '">=0.24.0"', False),
+    ("yes", "true", False),
+    (None, "false", False),
+    ('">=0.24.0"', None, False),
+])
+def test_every_form_of_default_needs_a_named_approval_when_set_or_changed(monkeypatch, was, now, gated):
+    """The change also bumps the pin, so an entry that keeps its default still takes updates freely."""
+    def entry(sha, default):
+        return ENTRY.format(name="p", sha=sha * 40) + "tier: official\n" + (f"default: {default}\n" if default else "")
+
+    path = "plugin-catalog/p.yaml"
+    fetch, posted = _github({path: entry("a", was)}, {path: entry("b", now)},
+                            [_pr(7, [{"filename": path, "status": "modified"}], [])])
+    assert _status(monkeypatch, fetch, posted) == ("failure" if gated else "success")
+
+
+@pytest.mark.parametrize(("tier", "change", "gated"), [
+    ("official", {"repo": "https://github.com/someone-else/p"}, True),
+    ("verified", {"subdir": "plugins/other"}, True),
+    ("verified", {"subdir": None}, True),
+    ("official", {"sha": "b" * 40, "version": "1.1.0"}, False),
+    ("community", {"repo": "https://github.com/someone-else/p"}, False),
+])
+def test_a_trusted_entry_needs_approval_to_point_at_another_repo_or_directory(tier, change, gated):
+    old = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "subdir": "plugins/p", "tier": tier}
+    assert (gate._grant(old, {**old, **change}) is not None) is gated
+    # No subdir and an empty one are both the repository root.
+    root = {key: value for key, value in old.items() if key != "subdir"}
+    assert gate._grant(root, {**root, "subdir": ""}) is None
+
+
+@pytest.mark.parametrize("path", ["plugin-catalog/p.YAML", "plugin-catalog/p.Yml", "Plugin-Catalog/p.yaml"])
+def test_an_entry_in_another_letter_case_is_still_an_entry(monkeypatch, path):
+    """Windows matches ``*.yaml`` without case, so Hermes there loads the file."""
+    fetch, posted = _github({}, {path: ENTRY.format(name="p", sha="a" * 40) + "tier: official\n"},
+                            [_pr(7, [{"filename": path, "status": "added"}], [])])
+    assert _status(monkeypatch, fetch, posted) == "failure"
+
+
+REMOVED = "plugin-catalog/removed.yaml"
+TWO_ROWS = "removed:\n- name: bad\n  repo: https://github.com/o/bad\n  reason: r\n- name: worse\n"
+
+
+@pytest.mark.parametrize(("head", "gated"), [
+    ("removed:\n- name: worse\n", ["bad", "https://github.com/o/bad"]),
+    ("removed:\n- name: bad\n- name: worse\n", ["https://github.com/o/bad"]),
+    ("removed: []\n", ["bad", "https://github.com/o/bad", "worse"]),
+    (None, ["bad", "https://github.com/o/bad", "worse"]),  # renamed away
+    ("removed: [\n", ["bad", "https://github.com/o/bad", "worse"]),  # Hermes reads a broken list as empty
+    (TWO_ROWS + "- name: third\n", []),
+    (TWO_ROWS.replace("reason: r", "reason: reworded"), []),
+])
+def test_taking_a_plugin_off_the_removal_list_needs_a_named_approval(monkeypatch, head, gated):
+    """The list is what stops an install of a pulled plugin; adding to it stays open to everyone."""
+    change = ({"filename": REMOVED, "status": "modified"} if head is not None else
+              {"filename": "plugin-catalog/old.txt", "previous_filename": REMOVED, "status": "renamed"})
+    pr = _pr(7, [change], [])
+    fetch, posted = _github({REMOVED: TWO_ROWS}, {} if head is None else {REMOVED: head}, [pr])
+    assert gate.gated_entries(fetch, "o/r", pr) == [f"{REMOVED}: no longer blocks {item}" for item in gated]
+    assert _status(monkeypatch, fetch, posted) == ("failure" if gated else "success")
+
+
 @pytest.mark.parametrize("method,error", [
     ("GET", http.client.RemoteDisconnected("Remote end closed connection without response")),
     ("POST", urllib.error.HTTPError("url", 502, "Bad Gateway", Message(), None)),

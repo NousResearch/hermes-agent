@@ -643,9 +643,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Absolute server compaction trigger (input tokens). None follows the local trigger with a
         # safety margin; explicit values only clamp downward so the server goes first.
         "codex_responses_compact_threshold": None,
-        # Compaction always rewrites the message list and system prompt on the same session id;
-        # pre-compaction turns are soft-archived (active=0, compacted=1) and stay session_search-able.
-        # The retired `in_place` key is ignored (a legacy `false` logs a one-time deprecation warning).
+        # Compaction stays in place. Earlier turns remain searchable; legacy in_place: false only warns.
         # Per-model threshold overrides: keys substring-match the model name (longest wins), values
         # replace the global `threshold`, e.g. {"glm-5.2": 0.40}. Prefix a key with "<provider>:" to
         # scope it to one route ({"openai-codex:astra": 0.85} leaves Astra on OpenRouter/Nous at the
@@ -657,6 +655,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "idle_compact_after_seconds": 0,
         # Write the next summary in the background near the trigger (false: write each one when compaction runs).
         "prepare_ahead": True,
+        # Tool jumps: overlap on warm, mostly cached input. latency-first also permits cold input.
+        "post_tool_compaction": "cost-aware",
     },
     # Anthropic prompt caching (Claude via OpenRouter or native API). cache_ttl: "auto" (default) | "5m" | "1h"
     # (auto = 1h for human-paced sessions — cli/tui/desktop/messaging — and 5m for subagent, cron,

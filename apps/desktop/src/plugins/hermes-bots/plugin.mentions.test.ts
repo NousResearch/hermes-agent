@@ -592,7 +592,7 @@ describe('@-mention completion wording (HADESK-642)', () => {
 
     expect(provide('john')[0]).toMatchObject({
       insert: '@john',
-      meta: 'Agent · John · Girt Aesthetics'
+      meta: 'Agent · @john · Girt Aesthetics'
     })
   })
 })

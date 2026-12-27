@@ -89,6 +89,12 @@ describe('renamed bots stay taggable', () => {
     expect(mentionNameForms('')).toEqual([])
   })
 
+  it('keeps a non-ASCII friendly name as a tag form', () => {
+    expect(mentionNameForms('이재명')).toEqual(['이재명'])
+    // A space still slugs to a token an @-mention can carry.
+    expect(mentionNameForms('리서치 버디')).toEqual(['리서치-버디', '리서치버디'])
+  })
+
   it('inserts the renamed slug, falling back to the profile handle', () => {
     $botMeta.set({ writer: { title: 'Research Buddy' } })
 
@@ -116,7 +122,8 @@ describe('renamed bots stay taggable', () => {
     const roster = [
       row({ name: 'default' }),
       row({ name: 'writer' }),
-      row({ display_name: 'Deal Finder', name: 'scout' })
+      row({ display_name: 'Deal Finder', name: 'scout' }),
+      row({ name: 'lee', display_name: '이재명' })
     ]
 
     const live = { connectionId: 'local', name: 'default' }
@@ -125,6 +132,9 @@ describe('renamed bots stay taggable', () => {
     expect(names('hey @research-buddy check this')).toEqual(['writer'])
     expect(names('ping @dealfinder please')).toEqual(['scout'])
     expect(names('hey @writer')).toEqual(['writer'])
+    // A Korean display name is typed as-is and must answer like any alias.
+    expect(names('@이재명 이거 봐')).toEqual(['lee'])
+    expect(names('@lee 이거 봐')).toEqual(['lee'])
   })
 })
 

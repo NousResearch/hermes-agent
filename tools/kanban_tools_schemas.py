@@ -100,8 +100,7 @@ KANBAN_QUERY_SCHEMA: dict[str, Any] = {
         "its own board (depth 0-3, direction parents|children|both). boards: "
         "'current' (default), a slug, a list of slugs, or 'all'. Returns "
         "{ok,pattern,nodes,edges,counts,boards,truncated,next_offset,errors}; "
-        "each node carries id and board, each edge board, parent and child. "
-        "Orchestrator-only."
+        "each node carries id and board, each edge board, parent and child."
     ),
     "parameters": {
         "type": "object",

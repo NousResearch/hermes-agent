@@ -247,8 +247,12 @@ class GatewayInboundTranscriptionMixin:
             return
         if not any(row.get("observed") and "[audio '" in str(row.get("content")) for row in history or ()):
             return
-        from speech.transcription.transcriber import is_stt_enabled
-        if not await asyncio.to_thread(is_stt_enabled):
+        try:
+            from speech.transcription.transcriber import is_stt_enabled
+            if not await asyncio.to_thread(is_stt_enabled):
+                return
+        except Exception as exc:  # health: allow BLE001 -- the clip is context; the turn runs without it
+            logger.warning("Observed voice message skipped, speech-to-text is unavailable: %s", exc)
             return
         store = self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if (voice := await store.latest_observed_voice(session_key)) is None:
@@ -258,9 +262,8 @@ class GatewayInboundTranscriptionMixin:
         if not await asyncio.to_thread(lambda: _clip_digest(voice.path) in {_clip_digest(own) for own in audio_paths}):
             try:
                 transcript, _note = await transcribe_one_clip(voice.path)
-            except Exception as exc:  # health: allow BLE001 -- the clip is context; the turn runs without it
+            except Exception as exc:  # health: allow BLE001 -- as above; recorded below as tried, like any failed clip
                 logger.warning("Observed voice message could not be transcribed: %s", exc)
-                return
         if transcript:
             _add_observed_transcript(history, voice.note, transcript)
         await store.record_observed_transcript(voice, transcript or "")

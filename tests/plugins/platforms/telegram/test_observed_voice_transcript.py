@@ -1,6 +1,7 @@
 """A voice message the bot only observed reaches the next addressed turn as words in the observed
 context: no agent tool can hear the cached file its observed line points at."""
 
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -99,3 +100,30 @@ async def test_music_files_and_disabled_stt_spend_no_transcription(tmp_path, mon
     await group.observe("clip.ogg", voice=voice)
     message, context = await group.address()
     assert group.heard == [] and "words of" not in message + context
+
+
+@pytest.mark.asyncio
+async def test_a_raising_backend_costs_one_attempt_and_never_the_turn(tmp_path, monkeypatch):
+    group = _Group(tmp_path, monkeypatch)
+    await group.observe("ana.ogg")
+
+    def _raise(path, *_args, **_kwargs):
+        group.heard.append(path)
+        raise TimeoutError("backend timed out")
+
+    monkeypatch.setattr("speech.transcription.transcriber.transcribe_audio", _raise)
+    for _turn in range(2):
+        message, _context = await group.address("what time is it?")
+        assert "what time is it?" in message
+        group.say("user", message)
+        group.say("assistant", "Noon.")
+    assert len(group.heard) == 1
+
+
+@pytest.mark.asyncio
+async def test_unavailable_speech_setup_never_costs_the_turn(tmp_path, monkeypatch):
+    group = _Group(tmp_path, monkeypatch)
+    await group.observe("ana.ogg")
+    monkeypatch.setitem(sys.modules, "speech.transcription.transcriber", None)  # its import now fails
+    message, _context = await group.address("what time is it?")
+    assert "what time is it?" in message

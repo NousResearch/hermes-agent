@@ -200,11 +200,14 @@ export default {
 
             const qualified = (tagCounts.get(tag.toLowerCase()) || 0) > 1 && profile.connectionId
             const insert = qualified ? `@${tag}@${profile.connectionId}` : `@${tag}`
-            const source = profile.connectionLabel && display !== profile.connectionLabel ? ` · ${profile.connectionLabel}` : ''
+            // The row leads with the friendly tag; the subtitle names the
+            // routable handle (@lee) instead of repeating the name,
+            // and only a remote connection's device label is appended.
+            const source = profile.remoteSource && profile.connectionLabel ? ` · ${profile.connectionLabel}` : ''
             items.push({
               insert,
               display: insert,
-              meta: `${botsText().screen.holderAgent} · ${display}${source}`,
+              meta: `${botsText().screen.holderAgent} · @${handle}${source}`,
               // The live gateway's own `@` rows list this backend's profiles
               // by raw name; claim ours so the popover drops that twin row.
               // Remote rows are NOT ours to claim — the local gateway's
@@ -885,7 +888,7 @@ export default {
 
           // A message that already carries a note (one stored before the note stayed agent-only, or by a
           // backend that predates api_text) is resent as it is: a second note would only repeat it.
-          if (!/(^|\s)@[a-z0-9][a-z0-9_-]*/i.test(text) || text.includes(MENTION_NOTE_LEAD)) {
+          if (!/(^|\s)@[\p{L}\p{N}][\p{L}\p{N}_-]*/u.test(text) || text.includes(MENTION_NOTE_LEAD)) {
             return draft
           }
 

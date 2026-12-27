@@ -2,6 +2,7 @@
 
 from persistence.sqlite.conversation._store.messages import append_messages_batch
 from persistence.sqlite.conversation._store.sessions import create_session
+from persistence.sqlite.housekeeping._portability import _EXPORT_DEFAULTS
 from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 
@@ -31,3 +32,14 @@ def test_unmigrated_store_exports_the_rows_its_migration_would_give(tmp_path):
         assert every == migrated.maintenance.export_all()
         assert one == migrated.maintenance.export_session("old-chat")
     assert [message.content for message in one.messages] == ["hi"]
+
+
+def test_export_defaults_are_the_ones_the_schema_declares(tmp_path):
+    """The defaults come from the export record's types; a column declared with any other default must not drift."""
+    with open_persistence(profile_scope(home=tmp_path)) as writer, raw_holder(writer)._read_ctx() as conn:
+        declared = {
+            name: conn.execute(f"SELECT {default or 'NULL'}").fetchone()[0]
+            for _, name, _, not_null, default, primary_key in conn.execute("PRAGMA table_info(sessions)").fetchall()
+            if not primary_key and not (not_null and default is None)
+        }
+    assert _EXPORT_DEFAULTS == declared

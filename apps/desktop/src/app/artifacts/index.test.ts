@@ -211,6 +211,55 @@ describe('collectArtifactsForSession', () => {
     ])
   })
 
+  it('keeps the Windows paths a producer tool reported, not their JSON-escaped spelling (#175973)', () => {
+    const artifacts = collectArtifactsForSession(makeSession({ id: 'windows-producer-session' }), [
+      {
+        content: JSON.stringify({
+          bytes_written: 7,
+          files_modified: ['C:\\work\\report.md'],
+          hint: 'Saved C:\\work\\summary.pdf as well',
+          resolved_path: 'C:\\work\\report.md'
+        }),
+        role: 'tool',
+        timestamp: 1_781_774_001,
+        tool_name: 'write_file'
+      },
+      {
+        content: JSON.stringify({
+          files_modified: ['C:\\work\\my report.md'],
+          resolved_path: 'C:\\work\\my report.md'
+        }),
+        role: 'tool',
+        timestamp: 1_781_774_002,
+        tool_name: 'write_file'
+      },
+      {
+        content: JSON.stringify({
+          file_path: 'D:\\out\\voice.ogg',
+          media_tag: 'MEDIA:D:\\out\\voice.ogg',
+          success: true
+        }),
+        role: 'tool',
+        timestamp: 1_781_774_003,
+        tool_name: 'text_to_speech'
+      },
+      {
+        content: JSON.stringify({ image: '\\\\host\\share\\cat.png', success: true }),
+        role: 'tool',
+        timestamp: 1_781_774_004,
+        tool_name: 'image_generate'
+      }
+    ])
+
+    expect(artifacts.map(artifact => artifact.value)).toEqual([
+      'C:\\work\\report.md',
+      'C:\\work\\summary.pdf',
+      'C:\\work\\my report.md',
+      'D:\\out\\voice.ogg',
+      '\\\\host\\share\\cat.png'
+    ])
+  })
+
   it('keeps an explicit browser screenshot but ignores page assets', () => {
     const payload = JSON.stringify({
       images: ['https://cdn.example.com/advertising/banner.gif'],

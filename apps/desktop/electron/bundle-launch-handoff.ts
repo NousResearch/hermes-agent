@@ -213,7 +213,9 @@ function shouldHandoffLinuxSecondary(check: SecondaryBundleHandoffCheck, env: No
   // A Desktop built from source holds the same lock; it has no AppImage to update.
   const owner = (check.readProcessInstallStamp ?? readLinuxProcessInstallStamp)(lockPid)
 
-  return isStableBundledStamp(owner) && payloadCopyKey(owner) !== payloadCopyKey(check.installStamp)
+  const ownerBuild = isStableBundledStamp(owner) ? payloadCopyKey(owner) : null
+
+  return ownerBuild !== null && ownerBuild !== payloadCopyKey(check.installStamp)
 }
 
 /**

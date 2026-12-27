@@ -7,13 +7,7 @@ import pytest
 
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
 from tools.mcp.manager import discover_mcp_tools
-from tools.mcp.schema import (
-    config_fingerprint,
-    get_cached_entry,
-    mcp_prefixed_tool_name,
-    utility_tools_from_cache_entry,
-    write_cache_entry,
-)
+from tools.mcp.schema import config_fingerprint, mcp_prefixed_tool_name, write_cache_entry
 from tools.registry import registry
 
 
@@ -31,3 +25,29 @@ def test_unicode_names_keep_distinct_stable_provider_valid_identities(pairs):
     assert len(set(names)) == len(pairs)
     assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) for name in names)
     assert names == [mcp_prefixed_tool_name(*pair) for pair in pairs]
+
+
+def test_unicode_tools_stay_callable_live_and_from_an_older_schema_cache(hermes_home):
+    """Each tool reaches the server under its original name; a lazy server whose cache predates the
+    suffix shows the model the utility names its first live connection will publish."""
+    server_name, raw_names = "天气", ("天气实况", "生活指数")
+    toolset, utilities = f"mcp-{server_name}", ("list_resources", "read_resource", "list_prompts", "get_prompt")
+    with reset_mcp_state(), RunningFakeHttpMcpServer() as srv:
+        for raw in raw_names:
+            srv._mcp.tool(name=raw)(lambda raw=raw: f"reply from {raw}")
+        config = {"url": srv.url, "trust": "full"}
+        hermes_home.write_config({"mcp_servers": {server_name: config}})
+        discover_mcp_tools()
+        for raw in raw_names:
+            assert f"reply from {raw}" in json.loads(
+                registry.dispatch(mcp_prefixed_tool_name(server_name, raw), {}))["result"]
+        live = set(registry.get_tool_names_for_toolset(toolset))
+
+    with reset_mcp_state():
+        write_cache_entry(server_name, config_fingerprint(config), tools=[], utility_tools=[
+            {"schema": {"name": f"mcp______{key}", "description": "", "parameters": {}}, "handler_key": key}
+            for key in utilities])
+        hermes_home.write_config({"mcp_servers": {server_name: {**config, "lazy": True}}})
+        discover_mcp_tools()
+        cached = set(registry.get_tool_names_for_toolset(toolset))
+    assert len(cached) == len(utilities) and cached <= live

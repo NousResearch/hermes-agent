@@ -380,12 +380,16 @@ def test_invalid_slug_isolated_error_and_no_side_effect(kb_env):
     from hermes_cli import kanban_db_query as kq
     _only_board("alpha", ["t_0000000a"])
     root = kb.boards_root()
-    before = sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+    # D-06: a mode=ro open of a WAL database creates the empty -wal/-shm sidecars
+    # (G50 documents them); nothing else may appear under boards/.
+    before = sorted(str(p.relative_to(root)) for p in root.rglob("*")
+                    if not p.name.endswith(("-wal", "-shm")))
     resp = kq.query_kanban({"boards": ["../etc", "alpha"]})
     assert resp["ok"] is True, resp
     assert resp["errors"] == [{"board": "../etc", "error": "invalid board slug"}], resp["errors"]
     assert [n["board"] for n in resp["nodes"]] == ["alpha"], resp["nodes"]
-    after = sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+    after = sorted(str(p.relative_to(root)) for p in root.rglob("*")
+                   if not p.name.endswith(("-wal", "-shm")))
     assert after == before, (before, after)
 
 
@@ -427,7 +431,8 @@ def test_search_filters_combine(kb_env):
         _task(conn, "t_00000005", status="ready", assignee="factory", tenant="t-one", title="b1")
         _task(conn, "t_00000006", status="todo", assignee="reviewer", tenant="t-one", title="b2")
     resp = kq.query_kanban({"boards": "all", "status": ["ready", "todo"],
-                            "assignee": "factory", "tenant": "t-one"})
+                            "assignee": "factory", "tenant": "t-one",
+                            "fields": [*DEFAULT_FIELDS, "tenant"]})
     assert resp["ok"] is True, resp
     assert {n["id"] for n in resp["nodes"]} == {"t_00000001", "t_00000002", "t_00000005"}, resp["nodes"]
     assert resp["counts"]["total"] == 3, resp["counts"]
@@ -522,7 +527,8 @@ def test_has_unsatisfied_parents_false(kb_env):
     _board("alpha")
     with _connect("alpha") as conn:
         parents, children, standalone, orphan = _build_unsatisfied(conn)
-    resp = kq.query_kanban({"boards": "alpha", "has_unsatisfied_parents": False})
+    resp = kq.query_kanban({"boards": "alpha", "has_unsatisfied_parents": False,
+                            "include_archived": True})
     assert resp["ok"] is True, resp
     expected = set(parents) | {children[4], children[5], standalone, orphan}
     assert {n["id"] for n in resp["nodes"]} == expected, resp["nodes"]
@@ -806,7 +812,7 @@ def test_graph_edges_page_only_but_neighbour_lists_complete(kb_env):
     node = resp["nodes"][0]
     assert node["parents"] == ["t_00000002"], node
     assert node["children"] == ["t_00000004"], node
-    assert resp["counts"] == {"total": 5, "returned": 1, "truncated": True}, resp["counts"]
+    assert resp["counts"] == {"total": 3, "returned": 1, "truncated": True}, resp["counts"]
     assert resp["next_offset"] == 1, resp
 
 

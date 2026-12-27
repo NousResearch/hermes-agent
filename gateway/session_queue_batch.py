@@ -256,7 +256,8 @@ async def claim_ready(authority, store, ref, live, prepared, batch):
                 # The Stop's hold may have published this row as started: show it queued (held).
                 authority._publish_pending(ref)
                 return 'held'
-            live.claim = claimed
+            # A stop that was called off can claim the returned message again, under the same generation.
+            live.claim, live.returned_generation = claimed, None
         row = admission_row(claimed) if claimed else claimed
         if row and resumes and not batch:
             row['payload'] = prepared['payload']

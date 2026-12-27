@@ -1192,12 +1192,18 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
 def _collect_pre_llm_call_context(
     agent: Any, *, effective_task_id: str, turn_id: str, original_user_message: Any,
     messages: list[Any], conversation_history: Optional[list[Any]], blocks: Optional[list[str]] = None,
+    display_metadata: Optional[dict[str, Any]] = None,
 ) -> str:
     """Run ``pre_llm_call`` plugins; their context is injected into the user message
     (never the system prompt). Oversized per-hook context is spilled to disk so a
     runaway plugin can't inflate every subsequent turn's prompt. Each
     ``{"action": "block", "message": ...}`` veto is appended to ``blocks`` (#57364); one
-    without a message is ignored, as for ``pre_tool_call``."""
+    without a message is ignored, as for ``pre_tool_call``.
+
+    A result dict may also carry a ``display_metadata`` mapping: the sanctioned
+    persist-time channel for plugin-contributed row metadata. When ``display_metadata``
+    is passed, those mappings are collected into it in hook order (later hooks win
+    among themselves) for the caller to merge into the turn's user row."""
     if getattr(agent, "_persist_disabled", False):
         return ""
     try:
@@ -1239,6 +1245,10 @@ def _collect_pre_llm_call_context(
             _spill_config_cached = None
         _ctx_parts: list[str] = []
         for r in _pre_results:
+            if display_metadata is not None and isinstance(r, dict):
+                _md = r.get("display_metadata")
+                if isinstance(_md, dict) and _md:
+                    display_metadata.update(_md)
             if isinstance(r, dict) and r.get("action") == "block":
                 _msg = r.get("message")
                 if blocks is not None and isinstance(_msg, str) and _msg.strip():
@@ -1815,10 +1825,12 @@ def build_turn_context(
     # Before turn-start compaction: its summary request quotes recent user turns, this one included,
     # so a vetoed prompt skips it (the turn makes no model call at all).
     _blocks: list[str] = []
+    _plugin_display_metadata: dict[str, Any] = {}
     plugin_user_context = _collect_pre_llm_call_context(
         agent, effective_task_id=effective_task_id, turn_id=turn_id,
         original_user_message=original_user_message, messages=messages,
         conversation_history=conversation_history, blocks=_blocks,
+        display_metadata=_plugin_display_metadata,
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
     turn_start_session_id = _str_attr(agent, "session_id")  # compaction may rotate it
@@ -1841,6 +1853,19 @@ def build_turn_context(
     active_system_prompt = compaction.active_system_prompt
     conversation_history = compaction.conversation_history
     current_turn_user_idx = compaction.current_turn_user_idx
+    # Plugin-contributed display_metadata (pre_llm_call return) rides the same live row the
+    # flush writes. Merged UNDER what the row already carries: derived attribution and a
+    # caller-supplied payload win, so a plugin fills gaps but cannot overwrite what the
+    # platform resolved.
+    if _plugin_display_metadata and 0 <= current_turn_user_idx < len(messages):
+        _turn_user_row = messages[current_turn_user_idx]
+        if isinstance(_turn_user_row, dict) and _turn_user_row.get("role") == "user":
+            _existing_meta = _turn_user_row.get("display_metadata")
+            _turn_user_row["display_metadata"] = (
+                {**_plugin_display_metadata, **_existing_meta}
+                if isinstance(_existing_meta, dict)
+                else dict(_plugin_display_metadata)
+            )
     # Check what will actually reach the model: compaction may have dropped a notice
     # seen during restore, or retained it across a rotation that reset the flush history.
     stage_turn_reply_surface(agent, active_system_prompt, messages)

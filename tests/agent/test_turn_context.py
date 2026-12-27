@@ -1130,3 +1130,86 @@ def test_pre_llm_call_source_metadata_distinguishes_dm_vs_group():
     group_calls = _captured_pre_llm_call(group_agent)
     assert group_calls[0]["chat_type"] == "group"
     assert group_calls[0]["chat_id"] == "-100200300"
+
+
+# ── plugin-supplied display_metadata (the persist-time channel) ──────────────
+#
+# A pre_llm_call result may carry a "display_metadata" mapping: the sanctioned
+# way for a plugin to contribute per-message metadata to the persisted row
+# (attribution-adjacent plugins, no core patch). The mapping merges into the
+# turn's user row UNDER what the row already carries — derived attribution and
+# a caller-supplied payload win, so a plugin fills gaps but cannot overwrite
+# what the platform resolved.
+
+
+def _build_with_plugin_metadata(agent, results, **overrides):
+    def _fake_invoke_hook(hook_name, **kwargs):
+        return list(results) if hook_name == "pre_llm_call" else []
+
+    with patch("hermes_cli.lifecycle.invoke_hook", side_effect=_fake_invoke_hook):
+        return _build(agent, **overrides)
+
+
+def test_plugin_display_metadata_merges_with_derived_attribution():
+    ctx = _build_with_plugin_metadata(
+        _gateway_agent(),
+        [{"display_metadata": {"plugin_tag": "room-lobby", "note": "custom"}}],
+        user_message="hello from the group",
+        persist_user_display_metadata=_gateway_payload(),
+    )
+    meta = ctx.messages[-1]["display_metadata"]
+    assert meta["plugin_tag"] == "room-lobby"
+    assert meta["note"] == "custom"
+    # the derived attribution and the caller payload ride along untouched
+    assert meta["platform"] == "telegram"
+    assert meta["chat_id"] == "100000001"
+    assert meta["gateway_input_owner"] == "agent"
+
+
+def test_plugin_display_metadata_cannot_overwrite_existing_keys():
+    ctx = _build_with_plugin_metadata(
+        _gateway_agent(),
+        [{"display_metadata": {"chat_id": "spoofed", "platform": "sneaky", "plugin_tag": "x"}}],
+        user_message="hello",
+        persist_user_display_metadata=_gateway_payload(),
+    )
+    meta = ctx.messages[-1]["display_metadata"]
+    assert meta["chat_id"] == "100000001"
+    assert meta["platform"] == "telegram"
+    assert meta["plugin_tag"] == "x"
+
+
+def test_plugin_display_metadata_later_hook_wins_among_plugins():
+    ctx = _build_with_plugin_metadata(
+        _gateway_agent(),
+        [
+            {"display_metadata": {"tag": "first", "only_first": 1}},
+            {"context": "some context", "display_metadata": {"tag": "second"}},
+        ],
+        user_message="hello",
+        persist_user_display_metadata=_gateway_payload(),
+    )
+    meta = ctx.messages[-1]["display_metadata"]
+    assert meta["tag"] == "second"
+    assert meta["only_first"] == 1
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        ["plain string"],
+        [None],
+        [{"display_metadata": "not a dict"}],
+        [{"display_metadata": []}],
+        [{"display_metadata": {}}],
+        [{"context": "context only"}],
+    ],
+)
+def test_plugin_display_metadata_non_mapping_ignored(results):
+    ctx = _build_with_plugin_metadata(
+        _gateway_agent(), results, user_message="hello",
+        persist_user_display_metadata=_gateway_payload(),
+    )
+    meta = ctx.messages[-1]["display_metadata"]
+    assert meta["platform"] == "telegram"
+    assert meta["gateway_input_owner"] == "agent"

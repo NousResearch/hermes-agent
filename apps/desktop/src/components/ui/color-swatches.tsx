@@ -20,8 +20,8 @@ export function ColorSwatches({
   swatchLabel
 }: ColorSwatchesProps) {
   return (
-    <div>
-      <div className="grid grid-cols-6 gap-1.5">
+    <div data-slot="color-swatches">
+      <div className="grid grid-cols-6 justify-items-center gap-1.5">
         {swatches.map(swatch => (
           <button
             aria-label={swatchLabel?.(swatch) ?? swatch}

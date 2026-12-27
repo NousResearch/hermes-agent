@@ -552,6 +552,16 @@
   overflow-y: auto;
 }
 
+/* A color picker submenu is not a list of rows: its swatches have no inset of their own, so the
+   menu's 4px reads as cramped, and the row width floor only stretches the grid. */
+:root[data-shell='portal']
+  :is([data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-sub-content']):has(
+    [data-slot='color-swatches']
+  ) {
+  min-width: 0;
+  padding: 0.5rem;
+}
+
 :root[data-shell='portal'] [data-slot='popover-content'] {
   max-width: calc(var(--radix-popover-content-available-width, 100vw) - 1rem);
   max-height: calc(var(--radix-popover-content-available-height, 100dvh) - 1rem);

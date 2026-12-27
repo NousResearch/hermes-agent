@@ -343,6 +343,8 @@ With **Group by → Projects**, each project row previews its three most recent 
 
 To reorder projects, drag a project row onto another, or use **Move up** / **Move down** in the project's menu. The order is saved per agent.
 
+To file a chat in a project, drag it onto the project, open or closed, or use **Move to project** in the chat's menu. Both offer **Undo**. A chat can only go to a project of its own agent.
+
 #### Choosing a model
 
 The model picker lives in the **composer**, just left of the microphone. Click it to switch the model; hover a model row for its options (thinking, effort, fast). Next to it, a **reasoning pill** shows the active model's effort level (`Med`, `High`, …) and opens the same options directly, so you can change effort without finding the model's row. The pill is hidden for models whose catalog reports no reasoning control. When the route clamps a Hermes-internal step (`ultra` is sent as the route's strongest level, e.g. `max`), the pill shows both ends (`Ultra→Max`) and its tooltip spells out the same wording as the CLI, `Ultra (sends Max on this route)`, so the level you see is the level that is sent. When the gateway flags a switch as risky (a large cached context, an expensive model, a data-training tier), the app asks first in a dialog: **Switch anyway** applies it, **Keep current model** (or Esc) leaves everything as it was.

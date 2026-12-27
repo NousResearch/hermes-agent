@@ -201,6 +201,9 @@ export interface DragSessionSpec {
    *  Returns the hint to publish; `null` = deny area (no-drop cursor, a
    *  release commits nothing). */
   resolveMove(x: number, y: number, shift: boolean): DropHint | null
+  /** Whether the last resolved point takes a drop no hint describes (a sidebar row, which marks
+   *  itself), so the cursor does not deny it. */
+  takesDrop?(): boolean
   /** Release over the final published hint (already flushed to the exact
    *  release position). Only called for engaged drags. */
   onCommit(hint: DropHint | null): void
@@ -327,7 +330,7 @@ export function startDragSession(e: ReactPointerEvent<HTMLElement>, spec: DragSe
 
     // Over a deny area (no target — titlebar / statusbar / gutters /
     // off-window) the release cancels; the cursor says so up front.
-    setCursor(hint ? 'grabbing' : 'no-drop')
+    setCursor(hint || spec.takesDrop?.() ? 'grabbing' : 'no-drop')
     publishHint(hint)
   }
 

@@ -82,6 +82,7 @@ import type { SimplifiedAgent } from '../use-simplified-agents'
 
 import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
 import { useCollapsedLiveSummary } from './portal-live-mark'
+import { portalProjectDropProps } from './portal-project-drop'
 import { buildProjectWorktreeTags, type PortalWorktreeTags } from './portal-project-worktree-tags'
 import { usePortalProjectsCopy } from './portal-projects-copy'
 import { agentsOnMachine, backendProfileOf, isSharedProject, ShareAgentsDialog } from './portal-share-agents'
@@ -762,7 +763,12 @@ function PortalProjectRow({
   }
 
   return (
-    <div className="portal-project-group" data-open={open || undefined} data-slot="portal-project-group">
+    <div
+      className="portal-project-group"
+      data-open={open || undefined}
+      data-slot="portal-project-group"
+      {...portalProjectDropProps(agentSidebarKey(owner), project.id)}
+    >
       <ActionsContextMenu
         ariaLabel={copy.projectActions(project.name)}
         disabled={renaming}

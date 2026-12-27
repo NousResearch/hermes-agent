@@ -804,7 +804,8 @@ it('passes git_repo_root to the Portal project submenu so deeper repo-owned work
   expect(moveSessionToPortalProjectSynced).toHaveBeenCalledWith(
     owner,
     'wt-chat',
-    expect.objectContaining({ id: 'p_wt' })
+    expect.objectContaining({ id: 'p_wt' }),
+    undefined
   )
   const toast = vi.mocked(notify).mock.calls.at(-1)?.[0] as { action: { onClick: () => void }; message: string }
   expect(toast.message).toBe('Moved to Worktree Folder.')

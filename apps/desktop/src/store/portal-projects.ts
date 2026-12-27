@@ -1776,7 +1776,7 @@ export function moveSessionToPortalProject(
   owner: AgentSidebarOwner,
   sessionId: string,
   projectId: string | null,
-  options?: { detach?: boolean }
+  options?: { detach?: boolean; reveal?: boolean }
 ): string | undefined {
   const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
   const rawPrevious = entry.sessionProject[sessionId]
@@ -1814,7 +1814,10 @@ export function moveSessionToPortalProject(
     ...entry,
     sessionProject: { ...entry.sessionProject, [sessionId]: projectId }
   })
-  setPortalProjectExpanded(projectId, true)
+
+  if (options?.reveal !== false) {
+    setPortalProjectExpanded(projectId, true)
+  }
 
   return previousProjectId
 }

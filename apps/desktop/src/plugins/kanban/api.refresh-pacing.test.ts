@@ -68,8 +68,9 @@ it('keeps showing changes while events arrive faster than the board can be read'
   }
 
   expect(page.getCurrentResult().data?.latest_event_id).toBeGreaterThan(30)
+  // One after the other: at most as many as fit into the time.
   expect(mostOpen).toBe(1)
-  expect(reads).toBeLessThanOrEqual(6)
+  expect(reads).toBeLessThanOrEqual(10)
 
   // And the last write is shown once they stop.
   await vi.advanceTimersByTimeAsync(5_000)
@@ -174,7 +175,7 @@ it('keeps the status bar count moving while events arrive faster than it can be 
   }
 
   expect(bar.getCurrentResult().data?.by_status.running).toBeGreaterThan(20)
-  expect(reads).toBeLessThanOrEqual(7)
+  expect(reads).toBeLessThanOrEqual(11)
 
   await vi.advanceTimersByTimeAsync(5_000)
   expect(bar.getCurrentResult().data?.by_status.running).toBe(30)

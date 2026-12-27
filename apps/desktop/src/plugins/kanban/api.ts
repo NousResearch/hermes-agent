@@ -185,49 +185,42 @@ const routedScope = (): string => host.activeConnectionId() ?? LOCAL_SCOPE
  *  `bindApi`; sites with their own `enabled` compose it. */
 export const routedToScope = (query: { queryKey: readonly unknown[] }): boolean => query.queryKey[2] === routedScope()
 
-/** What to re-read after an events frame. */
-type Read = NonNullable<Parameters<typeof queryClient.isFetching>[0]>
+/** A board view, the status-bar counts of a board (they share the board key prefix), or the switcher's boards. */
+type View = ReturnType<ReturnType<typeof queryClient.getQueryCache>['findAll']>[number]
 
-/** What the current socket is re-reading (board views, counts) → whether another frame landed since. A new
- *  socket starts a new map, so a refresh that outlived its own can neither hold back nor end a newer one. */
-let boardRefresh = new Map<string, boolean>()
-
-/** The longest pause between two such reads, however slow the last one was (it may have timed out). */
-const MAX_BOARD_PAUSE_MS = 2_000
-
-type KeyedQuery = { queryKey: readonly unknown[] }
-
-/** The board itself, and the counts that share its key prefix: nothing may wait for the counts. */
-export const boardReads = (scope: string) => ({
-  predicate: ({ queryKey }: KeyedQuery) => queryKey.at(-1) !== 'stats',
-  queryKey: boardKeyPrefix(scope)
-})
-export const countReads = (scope: string) => ({
-  predicate: ({ queryKey }: KeyedQuery) => queryKey.at(-1) === 'stats',
-  queryKey: boardKeyPrefix(scope)
-})
+/** Views whose next read has not started yet; that read will show every change made until it does. */
+const owed = new WeakSet<View>()
 
 /** Key of the mutations that paint their own optimistic version of one view (its `boardKey`) and re-read it
  *  when they settle. It names the view, so an edit still being saved says nothing about any other. */
 export const boardEditKey = (view: readonly unknown[]) => ['kanban', 'board-edit', ...view.slice(2)] as const
 
-const pendingEdits = (view: readonly unknown[]) => queryClient.isMutating({ mutationKey: boardEditKey(view) })
+const pendingEdits = (view: readonly unknown[]) =>
+  queryClient.isMutating({ exact: true, mutationKey: boardEditKey(view) })
 
 /**
  * Re-read a connection's boards after a change made here. A view with an optimistic edit still being saved is
  * left out: the gateway does not have that edit yet, so its card would jump back; the edit re-reads the view
  * when it settles. `settling` is the view of the edit that calls this, which itself still counts as pending.
  */
-export function rereadBoards(scope: string, settling?: readonly unknown[]): Promise<void> {
+export async function rereadBoards(scope: string, settling?: readonly unknown[]): Promise<void> {
   const own = settling && JSON.stringify(settling)
 
-  void queryClient.invalidateQueries(countReads(scope))
-
-  return queryClient.invalidateQueries({
-    predicate: ({ queryKey }) =>
-      boardReads(scope).predicate({ queryKey }) && pendingEdits(queryKey) <= (JSON.stringify(queryKey) === own ? 1 : 0),
+  const views = queryClient.getQueryCache().findAll({
+    predicate: ({ queryKey }) => pendingEdits(queryKey) <= (JSON.stringify(queryKey) === own ? 1 : 0),
     queryKey: boardKeyPrefix(scope)
   })
+
+  const reads = views.map(({ queryKey }) => ({
+    done: queryClient.invalidateQueries({ exact: true, queryKey }),
+    isBoard: queryKey.at(-1) !== 'stats'
+  }))
+
+  // The gateway joins identical reads, so these may be answered by one from before the change.
+  views.forEach(view => void readAgain(view))
+
+  // Nothing may wait for the counts.
+  await Promise.all(reads.filter(read => read.isBoard).map(read => read.done))
 }
 
 /** Put back the board from before a refused edit, unless a later edit of the view is still being saved: that
@@ -238,82 +231,42 @@ export function undoEdit(view: readonly unknown[], previous: KanbanBoard | undef
   }
 }
 
-/** Any event can change a board's card count: keep the switcher badge and the status bar honest. Not waited
- *  for: a slow count must not hold back the board. */
-function refreshCounts(scope: string): void {
-  void reread('boards', { queryKey: boardsKey(scope) })
-  void reread('counts', countReads(scope))
-}
-
-/** Re-read the boards on screen after an events frame; the rest are re-read when they are next shown, or by
- *  the edit still being saved on them. */
-function refreshBoard(scope: string): void {
-  const reads = boardReads(scope)
-
-  void queryClient.invalidateQueries({
-    predicate: query => reads.predicate(query) && pendingEdits(query.queryKey) === 0,
-    queryKey: reads.queryKey,
-    refetchType: 'none'
-  })
-
-  const views = queryClient.getQueryCache().findAll({ ...reads, type: 'active' })
-
-  refreshCounts(scope)
-
-  for (const { queryKey } of views) {
-    void reread(JSON.stringify(queryKey), { exact: true, queryKey }, () => pendingEdits(queryKey) > 0)
-  }
-}
-
 /**
- * Re-read what `id` names, unless `held`: one read at a time, and one more after it when frames landed meanwhile. Restarting the
- * read on every frame meant that while agents wrote faster than a large board could be built, no read ever
- * finished and the page stood still until they paused. The pause between reads is as long as the last read
- * took, so a busy board never keeps the gateway building it full time.
+ * Read `view` once more after the read it is busy with, which may predate the change just reported. That one is
+ * never restarted: agents write faster than a large board is read, so no read would ever finish. The next one
+ * is owed to the view, whatever happens to the socket, board or gateway that reported the change. It starts as
+ * the other ends, on no timer: a page busy drawing a large board can hold a timer back for 20 seconds.
  */
-async function reread(id: string, read: Read, held = () => false): Promise<void> {
-  const mine = boardRefresh
-
-  if (mine.has(id)) {
-    mine.set(id, true)
-
+async function readAgain(view: View): Promise<void> {
+  if (owed.has(view)) {
     return
   }
 
-  for (;;) {
-    // An optimistic edit re-reads its view itself once the gateway has it; reading now would paint the
-    // board from before the edit.
-    if (held()) {
-      break
-    }
+  owed.add(view)
 
-    const startedAt = performance.now()
-
-    // A read already in flight is not ours and may predate the event: replace it, and read once more after,
-    // because the gateway joins identical reads and may answer this one with that one's board.
-    mine.set(id, queryClient.isFetching(read) > 0)
-    await Promise.allSettled([queryClient.invalidateQueries(read)])
-
-    if (mine === boardRefresh && mine.get(id) && !held()) {
-      await new Promise(resolve => setTimeout(resolve, Math.min(performance.now() - startedAt, MAX_BOARD_PAUSE_MS)))
-    }
-
-    if (mine !== boardRefresh) {
-      // The socket is gone, and the next one resumes after the frames this one saw: leave it marked
-      // (an edit still being saved re-reads its view anyway).
-      if (mine.get(id) && !held()) {
-        void queryClient.invalidateQueries({ ...read, refetchType: 'none' })
-      }
-
-      return
-    }
-
-    if (!mine.get(id)) {
-      break
-    }
+  // Until it is idle; a query thrown away while reading keeps its status, but starts no other read.
+  for (let read: View['promise']; view.state.fetchStatus === 'fetching' && view.promise !== read; ) {
+    read = view.promise
+    await Promise.allSettled([read])
   }
 
-  mine.delete(id)
+  owed.delete(view)
+
+  // An optimistic edit re-reads its view itself once the gateway has it; reading now would paint the board
+  // from before the edit. A view that is not on screen is only marked, and read when it is next shown.
+  if (pendingEdits(view.queryKey) === 0) {
+    void queryClient.invalidateQueries({ exact: true, queryKey: view.queryKey })
+  }
+}
+
+/** Re-read what is on screen under `queryKey`. A view already owed a read shows this change with it, and one with
+ *  an edit still being saved is re-read by the edit. */
+function changed(queryKey: readonly unknown[]): void {
+  const views = { predicate: (view: View) => !owed.has(view) && pendingEdits(view.queryKey) === 0, queryKey }
+  const running = queryClient.getQueryCache().findAll({ ...views, fetchStatus: 'fetching' })
+
+  void queryClient.invalidateQueries(views, { cancelRefetch: false })
+  running.forEach(view => void readAgain(view))
 }
 
 /** One live `task_events` frame → precise cache invalidation: the board, plus
@@ -332,7 +285,9 @@ function onEventsFrame(scope: string, slug: string, data: unknown, selectedSlug 
   const events = frame?.events?.filter(event => event.kind !== 'heartbeat')
 
   if (events?.length) {
-    refreshBoard(scope)
+    changed(boardKeyPrefix(scope))
+    // Any event can change a board's card count — keep the switcher badge honest.
+    changed(boardsKey(scope))
 
     for (const taskId of new Set(events.map(event => event.task_id).filter(Boolean))) {
       void queryClient.invalidateQueries({ queryKey: taskKey(scope, slug, taskId!) })
@@ -387,6 +342,8 @@ export function bindApi(
   persist($collapsedLanes, COLLAPSED_KEY, {})
 
   eventCursorByBoard.clear()
+  // Nothing was followed while the plugin was off: what it had read is read again when shown.
+  void queryClient.invalidateQueries({ queryKey: KANBAN_KEY_ROOT, refetchType: 'none' })
 
   let close: (() => void) | null = null
   let socketGeneration = 0
@@ -405,8 +362,6 @@ export function bindApi(
   const open = (selectedSlug: string) => {
     const generation = ++socketGeneration
     const scope = kanbanConnectionScope()
-
-    boardRefresh = new Map()
 
     close?.()
     close = null
@@ -514,7 +469,6 @@ export function bindApi(
 
   return () => {
     socketGeneration += 1
-    boardRefresh = new Map()
     eventCursorByBoard.clear()
     unsubs.forEach(unsub => unsub())
     close?.()

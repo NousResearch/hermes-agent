@@ -151,7 +151,8 @@ def _estimate_attempt_cost(agent: Any, response: Any) -> Optional[Decimal]:
     except Exception:
         logger.debug("empty-guard: cost estimation failed", exc_info=True)
         return None
-    return getattr(result, "amount_usd", None)
+    # A rate the user declared (``pricing_overrides``) is for reports; it must not cost them retries.
+    return None if getattr(result, "source", None) == "user_override" else getattr(result, "amount_usd", None)
 
 
 def _zero_output(agent: Any, response: Any) -> tuple:

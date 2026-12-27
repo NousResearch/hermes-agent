@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 
-from pm.environments import install_state_dir, runtime_facts_path
+from pm.environments import install_state_dir, runtime_facts_path, site_packages
 from pm.lock import Facts
 import pytest
 
@@ -32,9 +32,10 @@ def _committed(root, *anchors, recorded):
     shutil.rmtree(root / "venv")  # past the migration: only PM generations remain
     (root / "pyproject.toml").write_text(PYPROJECT, encoding="utf-8")
     venv = install_state_dir(root) / "environments" / "previous" / "venv"
-    site = venv / "lib" / "python3.11" / "site-packages"
-    site.mkdir(parents=True)
+    venv.mkdir(parents=True)
     (venv / "pyvenv.cfg").write_text("home = fixture\n")
+    site = site_packages(venv)
+    site.mkdir(parents=True)
     for anchor in anchors:
         (site / anchor).mkdir()
     Facts(runtime_facts_path(root)).record_state("venv", "stamp:old", recorded, environment=venv)
@@ -106,18 +107,12 @@ def test_windows_sync_carries_plain_matrix_from_an_incomplete_ledger(legacy_tree
     assert "matrix-e2ee" not in recorded
 
 
-def test_an_update_keeps_matrix_e2ee_for_a_generation_holding_python_olm(legacy_tree, monkeypatch):
+def test_an_update_keeps_matrix_e2ee_for_a_generation_holding_python_olm(legacy_tree):
     """#139398 moved E2EE out of [matrix]: a ledger recording only [matrix] must not drop python-olm."""
     import tomllib
     from pathlib import Path
 
     import pm
-    from pm import extras as extras_mod
-
-    # pm caches the gates it read from whichever pyproject asked first; on a host where
-    # [matrix-e2ee]'s gate excludes it (darwin), a cached linux gate silently drops the carry this
-    # test is about. Let the fixture's own pyproject decide.
-    monkeypatch.setattr(extras_mod, "_PLATFORM_GATES", None)
 
     real = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8-sig"))
     matrix = {name: real["project"]["optional-dependencies"][name] for name in ("matrix", "matrix-e2ee")}

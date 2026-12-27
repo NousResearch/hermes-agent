@@ -813,11 +813,9 @@ class TestMatrixE2EEHardFail:
     async def test_connect_fails_when_encryption_true_but_no_e2ee_deps(self, installable):
         from plugins.platforms.matrix.adapter import MatrixAdapter
 
-        config = PlatformConfig(
+        adapter = MatrixAdapter(PlatformConfig(
             enabled=True, token="syt_test_access_token",
-            extra={"homeserver": "https://matrix.example.org", "user_id": "@bot:example.org", "encryption": True},
-        )
-        adapter = MatrixAdapter(config)
+            extra={"homeserver": "https://matrix.example.org", "user_id": "@bot:example.org", "encryption": True}))
 
         fake_mautrix_mods = _make_fake_mautrix()
 
@@ -841,9 +839,10 @@ class TestMatrixE2EEHardFail:
                     result = await adapter.connect()
 
         assert result is False
-        # Where python-olm can never install, reconnecting cannot help: Matrix is parked, not retried.
-        assert adapter.has_fatal_error is not installable
-        assert adapter.fatal_error_retryable is installable
+        # Where python-olm can never install, Matrix is parked before it logs in: a login failure is retried.
+        assert (adapter.has_fatal_error, adapter.fatal_error_retryable) == (not installable, installable)
+        assert mock_client.whoami.called is installable
+        assert ("platforms.matrix.e2ee_mode" in (adapter.fatal_error_message or "")) is not installable
 
     @pytest.mark.asyncio
     async def test_connect_continues_when_e2ee_optional_but_no_deps(self):

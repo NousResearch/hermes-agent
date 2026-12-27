@@ -1,0 +1,20 @@
+name: commonquant
+title: CommonQuant
+repo: https://github.com/Replikate-Labs/commonquant-plugins
+sha: b329fcc77c32a859f99ce737e82a27dbc85b5a97
+subdir: plugins/commonquant
+description: Research stocks with dated sources and test rules with virtual cash in a CommonQuant account (18+).
+maintainer: Nasdin
+tier: community
+category: tools
+requires_hermes: ">=1.1.1"
+version: "1.4.0"
+docs_url: https://github.com/Replikate-Labs/commonquant-plugins#hermes-agent
+known_issues:
+  - Sign in through Hermes with device OAuth before using the MCP tools. See the setup guide for the public client ID and permissions.
+  - Additional research can use credits with separate permissions. Sandbox availability depends on the account and market data.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

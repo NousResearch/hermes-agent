@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Database,
   ListFilter,
@@ -42,8 +43,7 @@ import type {
   SessionStoreStats,
   StatusResponse,
 } from "@/lib/api";
-import { isoTimeAgo, timeAgo } from "@/lib/utils";
-import { pollWhileVisible } from "@/lib/visible-poll";
+import { timeAgo } from "@/lib/utils";
 import { Markdown } from "@/components/Markdown";
 import {
   AUTOMATION_SESSION_SOURCES,
@@ -57,7 +57,6 @@ import {
 } from "./SessionsPage_sources";
 import { StructuredReasoning } from "@/components/StructuredReasoning";
 import { PlatformsCard } from "@/components/PlatformsCard";
-import { PAGE_SIZE, SessionsPagination } from "@/components/SessionsPagination";
 import { shouldRenderStructuredReasoning } from "@/lib/reasoning-markup";
 import { Toast } from "@nous-research/ui/ui/components/toast";
 import { Button } from "@nous-research/ui/ui/components/button";
@@ -85,6 +84,7 @@ import { usePageHeader } from "@/contexts/usePageHeader";
 import { PluginSlot } from "@/plugins";
 import { isDashboardEmbeddedChatEnabled } from "@/lib/dashboard-flags";
 import { apiErrorFromResponse, errorMessage } from "@/lib/api-error";
+
 
 /** Render an FTS5 snippet with highlighted matches.
  *  The backend wraps matches in >>> and <<< delimiters. */
@@ -209,6 +209,7 @@ function splitCompactionContent(content: string): CompactionSplit | null {
       .replace(/^\s+/, ""),
   };
 }
+
 
 function MessageBubble({
   msg,
@@ -686,6 +687,56 @@ function SessionRow({
 
 type SessionsView = "list" | "overview";
 
+const PAGE_SIZE = 20;
+
+function SessionsPagination({
+  className,
+  compact = false,
+  onPageChange,
+  page,
+  total,
+}: SessionsPaginationProps) {
+  const { t } = useI18n();
+  const pageCount = Math.ceil(total / PAGE_SIZE);
+
+  return (
+    <div
+      className={`flex items-center ${compact ? "gap-1" : "justify-between pt-2"}${className ? ` ${className}` : ""}`}
+    >
+      {!compact && (
+        <span className="text-xs text-muted-foreground">
+          {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, total)}{" "}
+          {t.common.of} {total}
+        </span>
+      )}
+
+      <div className="flex items-center gap-1">
+        <Button
+          outlined
+          size="icon"
+          disabled={page === 0}
+          onClick={() => onPageChange(page - 1)}
+          aria-label={t.sessions.previousPage}
+        >
+          <ChevronLeft />
+        </Button>
+        <span className="px-2 text-xs text-muted-foreground">
+          {t.common.page} {page + 1} {t.common.of} {pageCount}
+        </span>
+        <Button
+          outlined
+          size="icon"
+          disabled={(page + 1) * PAGE_SIZE >= total}
+          onClick={() => onPageChange(page + 1)}
+          aria-label={t.sessions.nextPage}
+        >
+          <ChevronRight />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export default function SessionsPage() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [total, setTotal] = useState(0);
@@ -701,7 +752,7 @@ export default function SessionsPage() {
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const logScrollRef = useRef<HTMLPreElement | null>(null);
   const [status, setStatus] = useState<StatusResponse | null>(null);
-  const [recentSessions, setRecentSessions] = useState<SessionInfo[]>([]);
+  const [overviewSessions, setOverviewSessions] = useState<SessionInfo[]>([]);
   const [view, setView] = useState<SessionsView>("overview");
   const [sessionCategory, setSessionCategory] =
     useState<SessionFilterCategory>("chats");
@@ -778,7 +829,7 @@ export default function SessionsPage() {
     [allSourceOptions],
   );
 
-  const queryOptions = useMemo(() => {
+  const sessionQueryOptions = useMemo(() => {
     if (selectedSources !== null) {
       if (selectedSources.length === 0) {
         return allSourceNames.length > 0
@@ -807,9 +858,6 @@ export default function SessionsPage() {
     }
     return {};
   }, [selectedSources, sessionCategory, allSourceNames]);
-  // Same filter, same object: refreshed counts must not reload the list and its spinner.
-  const queryKey = JSON.stringify(queryOptions);
-  const sessionQueryOptions = useMemo<typeof queryOptions>(() => JSON.parse(queryKey), [queryKey]);
 
   const categoryDefaultSources = useMemo(() => {
     return allSourceNames.filter((source) =>
@@ -920,25 +968,22 @@ export default function SessionsPage() {
     // (triggered when the overview poll detects a new session from
     // another process) don't flicker the whole page or drop the user's
     // scroll position.
-    // Only the newest request may show its rows. Resolves false when it failed.
-    const requestId = ++sessionsRequestRef.current;
+    const requestId = silent
+      ? sessionsRequestRef.current
+      : sessionsRequestRef.current + 1;
+    if (!silent) sessionsRequestRef.current = requestId;
     if (!silent) setLoading(true);
-    return api
+    api
       .getSessions(PAGE_SIZE, p * PAGE_SIZE, sessionQueryOptions)
       .then((resp) => {
-        if (requestId !== sessionsRequestRef.current) return true;
-        if (p > 0 && !resp.sessions.length) {
-          // The page no longer exists: chats were deleted elsewhere.
-          setPage(Math.max(0, Math.ceil(resp.total / PAGE_SIZE) - 1));
-          return true;
-        }
+        if (requestId !== sessionsRequestRef.current) return;
         setSessions(resp.sessions);
         setTotal(resp.total);
-        return true;
       })
-      .catch(() => false)
+      .catch(() => {})
       .finally(() => {
-        if (requestId === sessionsRequestRef.current) setLoading(false);
+        if (requestId !== sessionsRequestRef.current) return;
+        if (!silent) setLoading(false);
       });
   }, [sessionQueryOptions]);
 
@@ -960,7 +1005,7 @@ export default function SessionsPage() {
         const result = await api.importSessions(importedSessions);
         showToast(`Import complete: ${importSummary(result)}`, "success");
         clearSelection();
-        void loadSessions(page, true);
+        loadSessions(page, true);
         loadStats();
         refreshEmptyCount();
       } catch (error) {
@@ -984,21 +1029,23 @@ export default function SessionsPage() {
     loadStats();
   }, [loadStats]);
 
-  // The poll effect below is mounted once with stable deps, so it reads the
-  // current page and search through refs instead of capturing stale values.
+  // Refs for the overview poll's new-session detection. The poll effect
+  // below is mounted once with stable deps, so it reads the current page
+  // and the last-seen newest session id through refs instead of capturing
+  // stale values. ``newestSeenRef`` starts null so the first poll sets a
+  // baseline without triggering a redundant reload (mount already loads).
+  const newestSeenRef = useRef<string | null>(null);
   const pageRef = useRef(page);
-  const searchRef = useRef("");
 
   useEffect(() => {
     pageRef.current = page;
-    searchRef.current = search.trim();
-  }, [page, search]);
+  }, [page]);
 
   useEffect(() => {
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
-      void loadSessions(page);
+      loadSessions(page);
       refreshEmptyCount();
     });
     return () => {
@@ -1007,61 +1054,41 @@ export default function SessionsPage() {
   }, [loadSessions, page, refreshEmptyCount]);
 
   useEffect(() => {
-    let lastStatus: string | undefined;
-    let lastRecent: string | undefined;
-    // No baseline before the first answer: mount already loads the list.
-    let newestSeen: string | null | undefined;
-    let listStale = false;
-    return pollWhileVisible(5000, [
-      (signal) => api.getStatus().then((next) => {
-        if (signal.aborted) return;
-        // Other status fields (e.g. heartbeat age) change even on an idle dashboard.
-        const key = JSON.stringify([
-          next.gateway_state,
-          next.gateway_exit_reason,
-          Object.entries(next.gateway_platforms ?? {}).map(([name, info]) => [
-            name, info.state, info.error_message, info.updated_at && isoTimeAgo(info.updated_at),
-          ]),
-        ]);
-        if (key === lastStatus) return;
-        lastStatus = key;
-        setStatus(next);
-      }).catch(() => {}),
-      (signal, shown) => {
-        if (shown) {
-          listStale = true;
-          loadStats();
-          refreshEmptyCount();
-          const query = searchRef.current;
-          if (query) {
-            void api.searchSessions(query, sessionQueryOptions).then(({ results }) => {
-              if (!signal.aborted && searchRef.current === query) setSearchResults(results);
-            }).catch(() => {});
+    let cancelled = false;
+    const loadOverview = () => {
+      api
+        .getStatus()
+        .then((nextStatus) => {
+          if (!cancelled) setStatus(nextStatus);
+        })
+        .catch(() => {});
+      api
+        .getSessions(50, 0, sessionQueryOptions)
+        .then((r) => {
+          if (cancelled) return;
+          setOverviewSessions(r.sessions);
+          // The dashboard server and a terminal CLI are separate
+          // processes sharing one session DB — there is no push channel,
+          // so we detect sessions created in another process here. The
+          // overview poll already fetches the 50 newest sessions, so we
+          // reuse its head id as a cheap change signal: when it changes,
+          // silently refresh the paginated list so the new session shows
+          // up in real time without a visible loading flicker.
+          const newest = r.sessions[0]?.id ?? null;
+          if (shouldRefreshSessions(newestSeenRef.current, newest)) {
+            loadSessions(pageRef.current, true);
           }
-        }
-        return api.getSessions(50, 0, sessionQueryOptions).then(({ sessions }) => {
-          if (signal.aborted) return;
-          // A new active session can move the list head without changing any recent card.
-          const newest = sessions[0]?.id ?? null;
-          if (shouldRefreshSessions(newestSeen, newest)) listStale = true;
-          newestSeen = newest;
-          if (listStale) {
-            listStale = false;
-            // A failed read stays due, or the list would keep its old rows until the next new session.
-            void loadSessions(pageRef.current, true).then((ok) => { listStale ||= !ok; });
-          }
-
-          const recent = sessions.filter((s) => !s.is_active).slice(0, 5);
-          const key = JSON.stringify(recent.map((s) => [
-            s.id, s.title, s.preview, s.model, s.message_count, s.source, timeAgo(s.last_active),
-          ]));
-          if (key === lastRecent) return;
-          lastRecent = key;
-          setRecentSessions(recent);
-        }).catch(() => {});
-      },
-    ]);
-  }, [loadSessions, loadStats, refreshEmptyCount, sessionQueryOptions]);
+          newestSeenRef.current = newest;
+        })
+        .catch(() => {});
+    };
+    loadOverview();
+    const id = setInterval(loadOverview, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [loadSessions, sessionQueryOptions]);
 
   useEffect(() => {
     const el = logScrollRef.current;
@@ -1320,7 +1347,7 @@ export default function SessionsPage() {
       setTotal((prev) => Math.max(0, prev - resp.deleted));
       if (expandedId && deletedSet.has(expandedId)) setExpandedId(null);
       clearSelection();
-      void loadSessions(page);
+      loadSessions(page);
       refreshEmptyCount();
     } catch {
       showToast(t.sessions.failedToDeleteSelected, "error");
@@ -1360,7 +1387,7 @@ export default function SessionsPage() {
       // Reload the current page so any newly-vanished empty sessions
       // drop out of the visible list, and re-fetch the empty count so
       // the button hides itself.
-      void loadSessions(page);
+      loadSessions(page);
       refreshEmptyCount();
     } catch {
       showToast(t.sessions.failedToDeleteEmpty, "error");
@@ -1384,7 +1411,7 @@ export default function SessionsPage() {
         setSessions((prev) =>
           prev.map((s) => (s.id === id ? { ...s, title } : s)),
         );
-        setRecentSessions((prev) =>
+        setOverviewSessions((prev) =>
           prev.map((s) => (s.id === id ? { ...s, title } : s)),
         );
         showToast("Session renamed", "success");
@@ -1435,7 +1462,7 @@ export default function SessionsPage() {
       const resp = await api.pruneSessions(days);
       showToast(formatSessionPruneResult(resp), "success");
       setPruneOpen(false);
-      void loadSessions(0);
+      loadSessions(0);
       setPage(0);
       loadStats();
     } catch {
@@ -1463,6 +1490,10 @@ export default function SessionsPage() {
   const platformEntries = status
     ? Object.entries(status.gateway_platforms ?? {})
     : [];
+  const recentSessions = overviewSessions
+    .filter((s) => !s.is_active)
+    .slice(0, 5);
+
   const isSearching = Boolean(search.trim());
   const showOverviewTab =
     platformEntries.length > 0 || recentSessions.length > 0;
@@ -2118,3 +2149,10 @@ interface SessionRowProps {
   snippet?: string;
 }
 
+interface SessionsPaginationProps {
+  className?: string;
+  compact?: boolean;
+  onPageChange: (page: number) => void;
+  page: number;
+  total: number;
+}

@@ -1,0 +1,259 @@
+"""One explicit browser tab switch ("switch to the budget tab") without a model request.
+
+``gateway/hud_tab_turn.py`` hands over the user's own words. They are taken only when every one of them is understood
+and the chat already controls a Chrome or Chromium window; anything else returns ``None`` before any input, and the
+words go to the agent. The click is an ordinary computer_use click: same screen lease, call lock and approval scope.
+Success is claimed only from a new read in which the browser reports that tab as selected. A click whose result is
+unknown is reported, never repeated.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+import unicodedata
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from tools.computer_use import observation, tool
+from tools.computer_use.backend import UIElement
+from tools.computer_use.cua_backend_parse import _is_real_app_window, _z_index_uninformative
+from tools.computer_use.notebook import lookup
+
+logger = logging.getLogger(__name__)
+
+_CONFIRM_SECONDS = 2.0
+_STRIP_DEPTH = 7  # the browser's own tabs; page contents mostly lie deeper, and walking them can take seconds
+
+# ── The words ───────────────────────────────────────────────────────────────
+
+_NUMBERS = {w: n for n, w in enumerate("one two three four five six seven eight nine ten".split(), 1)}
+_ORDINALS = {w: n for n, w in enumerate("first second third fourth fifth sixth seventh eighth ninth tenth".split(), 1)}
+_EDGES = {"leftmost": 0, "rightmost": -1}
+_COURTESY = r"(?:please|hey|ok|okay|now|hermes|thanks|thank you)"
+_VERB = r"(?:(?:switch|go|change|jump|move) to|select|activate|focus(?: on)?|show(?: me)?)"
+_TAB = r"(?:(?:browser|chrome) )?tab"
+_SENTENCE = re.compile(rf"(?:{_COURTESY},? )*(?:(?P<verb>{_VERB}) )?(?:(?:the|my) )?(?P<what>.+?)(?:,? {_COURTESY})*")
+_STEP = re.compile(rf"(next|previous) {_TAB}")
+_PLACE = re.compile(rf"(?:(?P<word>{'|'.join([*_ORDINALS, *_EDGES])})|(?P<nth>[1-9]\d?)(?:st|nd|rd|th)) {_TAB}"
+                    rf"|tab (?:number )?(?P<number>{'|'.join(_NUMBERS)}|[1-9]\d?)")
+_NAME = re.compile(rf"{_TAB} (?:called|named|titled) (?P<after>.+)|(?P<before>.+?) {_TAB}")
+# In a "name" any of these says more than a name: a second request, a correction, a position, another kind of tab.
+_NOT_A_NAME = frozenset(
+    "a an and or then but not no don't never if when all every both any this that these those it other another new "
+    "current last next previous right left leftmost rightmost open close drag pin mute reload duplicate wait actually "
+    "sorry mean stop cancel instead window incognito tab tabs i you".split()) | _ORDINALS.keys()
+
+
+@dataclass(frozen=True)
+class Command:
+    """Exactly one is set: ``step`` from the open tab, ``place`` in the strip (-1 is the last), or a ``name``."""
+    step: int = 0
+    place: int | None = None
+    name: tuple[str, ...] = ()
+
+
+def _words(text: str) -> tuple[str, ...]:
+    text = unicodedata.normalize("NFKC", text).casefold().replace("\u2019", "'")
+    return tuple(re.findall(r"\w+(?:'\w+)*", text))
+
+
+def parse(text: str) -> Command | None:
+    """The one tab switch these words are, or ``None``. Punctuation inside them means a second clause or a question."""
+    text = unicodedata.normalize("NFKC", text).casefold().replace("\u2019", "'").strip()
+    said = _SENTENCE.fullmatch(re.sub(r'["\u201c\u201d]', "", text).rstrip(".!"))
+    if said is None or len(text) > 200 or re.search(r"[?,;:!\n\u2026\u2014]|\.\s", said["what"]) or "?" in text:
+        return None
+    what = said["what"]
+    if m := _STEP.fullmatch(what):
+        return Command(step=1 if m[1] == "next" else -1)
+    if not said["verb"]:
+        return None  # "the budget tab" alone is only a mention
+    if m := _PLACE.fullmatch(what):
+        if m["word"] in _EDGES:
+            return Command(place=_EDGES[m["word"]])
+        number = m["nth"] or m["number"] or m["word"]
+        return Command(place=(_NUMBERS.get(number) or _ORDINALS.get(number) or int(number)) - 1)
+    m = _NAME.fullmatch(what)
+    name = _words(m["after"] or m["before"]) if m else ()
+    return Command(name=name) if name and not _NOT_A_NAME & set(name) else None
+
+
+def _named(name: tuple[str, ...], title: str) -> bool:
+    """Every word of the name is in the title, or it is there spaced differently ("git hub", "GitHub")."""
+    there, joined = _words(title), "".join(name)
+    return set(name) <= set(there) or any(
+        "".join(there[i:j]) == joined for i in range(len(there)) for j in range(i + 1, len(there) + 1))
+
+
+# ── The browser's tab strip ─────────────────────────────────────────────────
+
+class _Unclear(Exception):
+    """The agent has to look at the screen instead. Raised only while nothing was sent."""
+
+
+class _Stopped(Exception):
+    """The turn was stopped, or newer words arrived."""
+
+
+@dataclass(frozen=True)
+class Strip:
+    titles: tuple[str, ...]   # left to right
+    selected: int
+    indices: tuple[int, ...]  # driver rows of this one read
+
+
+def read_strip(rows: list[UIElement]) -> Strip:
+    """Order comes from the screen and has to agree with the browser's own order (not so in RTL or vertical strips)."""
+    tabs = [e for e in rows if e.role == "page tab" and not e.attributes.get("in_web_content")]
+    strips = {e.index for e in rows if e.role == "page tab list" and not e.attributes.get("in_web_content")}
+    if any(e.role != "page tab" and e.attributes.get("parent_index") in strips for e in rows):
+        raise _Unclear("tab group")  # some tabs may be folded away or listed deeper
+    left = [e.bounds[0] for e in tabs]
+    selected = [i for i, e in enumerate(tabs) if e.attributes.get("selected") is True]
+    if (not tabs or len(selected) != 1 or len({e.attributes.get("parent_index") for e in tabs}) != 1
+            or any(e.bounds[2] <= 0 or not e.label.strip() for e in tabs) or left != sorted(set(left))):
+        raise _Unclear(f"{len(tabs)} tabs, {len(selected)} selected")
+    # Chrome appends a figure that changes by itself to a tab's accessible name.
+    titles = tuple(re.sub(r" - Memory usage - [\d.,]+ .?B$", "", e.label).strip() for e in tabs)
+    return Strip(titles, selected[0], tuple(e.index for e in tabs))
+
+
+def _pick(command: Command, strip: Strip) -> int:
+    if command.name:
+        hits = [i for i, title in enumerate(strip.titles) if _named(command.name, title)]
+    else:
+        place = command.place if command.place is not None else strip.selected + command.step
+        hits = [len(strip.titles) - 1 if command.place == -1 else place]
+    if len(hits) != 1 or not 0 <= hits[0] < len(strip.titles):
+        raise _Unclear(f"{len(hits)} tabs fit")
+    return hits[0]
+
+
+def _shown(title: str) -> str:
+    """A title is the page's own text: one short quoted line wherever it is repeated."""
+    title = " ".join("".join(c if c.isprintable() else " " for c in title).split())
+    return f"“{title if len(title) <= 80 else title[:79] + '…'}”"
+
+
+# ── The switch ──────────────────────────────────────────────────────────────
+
+def bound(session_id: str, task_id: str | None) -> bool:
+    """Peek only: a chat that never used the desktop must not start a driver over the word "tab"."""
+    with tool._backend_lock:
+        backend = tool._backends.get(tool._scoped_sid(session_id, tool._device_task(task_id)))
+    return bool(getattr(backend, "_last_target", None)) and callable(getattr(backend, "read_ax", None))
+
+
+class TabSwitch:
+    def __init__(self, command: Command, session_id: str, task_id: str | None, halted: Callable[[], bool]):
+        self.command, self.session_id, self.task_id, self.halted = command, session_id, task_id, halted
+        self.sent = self.stopped = False
+        self.target: dict[str, int] = {}
+
+    def run(self) -> str | None:
+        """The reply, or ``None`` when nothing was sent and the agent should take the words."""
+        found = self._on_screen(self._look)
+        if self.stopped or found is None:
+            return self._unfinished()
+        strip, want = found
+        title = _shown(strip.titles[want])
+        if want == strip.selected:
+            return f"Already on {title}."
+        # Asked outside the call lock, like any other click. Consent can take minutes: ``_click`` looks again.
+        if tool._preflight("click", {**self._click_args(), "bound_label": strip.titles[want]}) is not None:
+            self.stopped = self.halted()
+            return self._unfinished() or "I did not switch tabs: the click was not approved."
+        return self._on_screen(lambda backend, fence: self._click(backend, fence, strip, want)) or self._unfinished()
+
+    def _unfinished(self) -> str | None:
+        if self.sent:
+            return "I clicked the tab but could not check the result. I did not click again."
+        return "Stopped before anything was clicked." if self.stopped else None
+
+    def _click_args(self) -> dict[str, Any]:
+        return {**self.target, "delivery_mode": "background"}
+
+    def _on_screen(self, step: Callable[[Any, Callable[[], None]], Any]) -> Any:
+        """``step``'s result from inside computer_use's own lease, lock and fence; ``None`` when it did not finish."""
+        done: list[Any] = []
+
+        def call(backend: Any, fence: Callable[[], None], _session_id: str | None) -> dict[str, bool]:
+            def live() -> None:
+                fence()
+                if self.halted():
+                    self.stopped = True
+                    raise _Stopped
+            target, app = dict(getattr(backend, "_last_target", None) or {}), getattr(backend, "_last_app", None)
+            if not target or target != (self.target or target):
+                return {"done": False}
+            self.target = target
+            try:
+                done.append(step(backend, live))
+            except (_Unclear, _Stopped, ValueError, RuntimeError) as exc:
+                logger.info("tab switch not finished: %s", type(exc).__name__)
+            finally:  # keep the window, but none of its row numbers: the agent has to look again
+                backend._set_active_target(target)
+                backend._last_app = app
+            return {"done": True}
+
+        result = tool.handle_computer_use({"action": "host_call", "run": call}, session_id=self.session_id, task_id=self.task_id)
+        return done[0] if done and isinstance(result, dict) else None  # a refusal is text and voids what was read
+
+    def _read(self, backend: Any, fence: Callable[[], None]) -> Strip:
+        fence()
+        read = backend.read_ax(**self.target, max_depth=_STRIP_DEPTH)
+        fence()
+        return read_strip(read.capture.elements if read.capture else [])
+
+    def _look(self, backend: Any, fence: Callable[[], None]) -> tuple[Strip, int]:
+        fence()
+        windows = backend.list_windows()
+        window = lookup(windows, self.target)
+        if not window or not re.search(r"chrom(?:e|ium)", str(window.get("app_name") or ""), re.IGNORECASE):
+            raise _Unclear("not a Chrome window")
+        self._require_in_front(windows, window)
+        strip = self._read(backend, fence)
+        want = _pick(self.command, strip)
+        if self.command.name:  # a page can have a tab of that name too; one too large to check raises
+            read = backend.read_ax(**self.target, query="page tab")
+            if any(e.role == "page tab" and e.attributes.get("in_web_content") and _named(self.command.name, e.label)
+                   for e in (read.capture.elements if read.capture else [])):
+                raise _Unclear("the page has such a tab")
+        return strip, want
+
+    @staticmethod
+    def _require_in_front(windows: list[dict[str, Any]], window: dict[str, Any]) -> None:
+        """With another app over the browser, "next tab" may well mean that app's. The HUD itself is always on top."""
+        real = [w for w in windows if not w.get("off_screen") and _is_real_app_window(w)
+                and "hermes" not in str(w.get("app_name") or "").casefold()]
+        if window not in real or (len(real) > 1 and _z_index_uninformative(real)) or max(
+                real, key=lambda w: w["z_index"]) is not window:
+            raise _Unclear("the browser is not in front")
+
+    def _click(self, backend: Any, fence: Callable[[], None], strip: Strip, want: int) -> str | None:
+        fresh, anchor = self._read(backend, fence), lookup(observation.inventory(backend), self.target)
+        if not anchor or (fresh.titles, fresh.selected) != (strip.titles, strip.selected):
+            raise _Unclear("the tabs changed since the approval")
+        # Every fence in there runs before the input, so one that raises means nothing was sent.
+        receipt = json.loads(tool._do_run_steps(
+            backend, {**self._click_args(), "steps": [{"action": "click", "element": fresh.indices[want]}]}, fence,
+            self.session_id, expected_target=self.target, anchor=anchor))
+        if self.stopped or not (receipt.get("completed") or receipt.get("steps") or " raised " in str(receipt.get("error"))):
+            return None
+        self.sent = True  # possibly: from here on only the screen can say what happened
+        end = time.monotonic() + _CONFIRM_SECONDS
+        while time.monotonic() < end:
+            try:
+                now = self._read(backend, fence)
+            except (_Unclear, ValueError, RuntimeError):
+                now = None  # mid-switch; look again within the same budget
+            if now and now.selected == want and len(now.titles) == len(strip.titles):
+                if self.command.name and not _named(self.command.name, now.titles[want]):
+                    return f"I clicked {_shown(strip.titles[want])}, but that tab now shows {_shown(now.titles[want])}."
+                return f"On {_shown(now.titles[want])}."
+            time.sleep(0.1)
+        return (f"I clicked {_shown(strip.titles[want])}, but the browser does not show it as the open tab. "
+                "I did not click again.")

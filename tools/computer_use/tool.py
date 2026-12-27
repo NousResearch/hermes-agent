@@ -414,6 +414,12 @@ def _idle_sweep_loop() -> None:
         except Exception:
             logger.debug("computer_use idle sweep failed", exc_info=True)
 
+def _device_task(task_id: Any) -> Optional[str]:
+    """The task key of a ``device="user"`` call, which drives the user's own screen; None for this machine's."""
+    # health: allow PLC0415 -- the device binding reaches terminal_tool's POSIX-only chain; computer_use import stays light
+    from tools.user_device.binding import device_task_for
+    return device_task_for(task_id)
+
 def _scoped_sid(session_id: str, device_task: Optional[str] = None) -> str:
     """Cache key for one Hermes session's backend. Outside a served-profile scope it is the bare id
     (legacy keys byte-identical); under a multiplexed turn the routed profile's home key is appended
@@ -543,10 +549,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         warning = (" Some inputs may already have landed. Re-capture after handback; do not replay the sequence."
                    if action in ("program", "run_steps") else "")
         return json.dumps({"ok": False, "action": action, "code": "human_has_control", "error": warning.strip() + " " + str(e) if warning else str(e)})
-    # health: allow PLC0415 -- the device binding reaches terminal_tool's POSIX-only chain; computer_use import stays light
-    from tools.user_device.binding import device_task_for
     # device="user" drives the user's own screen: this machine's Bot Desktop lease and screen say nothing about it.
-    device_task = device_task_for(kwargs.get("task_id"))
+    device_task = _device_task(kwargs.get("task_id"))
     try:
         admitted = None if device_task else _bd_lease.assert_agent_may_act()
     except _bd_lease.HumanHasControl as e:
@@ -1210,6 +1214,13 @@ def _do_program(backend, action, args, fence, session_id):
 def _do_listing(backend, action, args, key, **_):
     return json.dumps({key: (items := getattr(backend, action)()), "count": len(items)})
 
+def _do_host_call(backend, action, args, fence, session_id):
+    """In-process hosts only (``tab_switch``): run a callable inside this tool's lease, lock and fence. JSON tool
+    arguments cannot carry a callable, so for a model this is an unknown action."""
+    if not callable(run := args.get("run")):
+        return json.dumps({"error": f"unknown action {action!r}"})
+    return run(backend, fence, session_id)
+
 def _step_stops(payload: dict[str, Any]) -> bool:
     """A step that did not land, or whose verdict asks to escalate (suspected no-op), ends the batch: the single
     action would have handed that verdict to the model before any further input."""
@@ -1386,6 +1397,7 @@ _ACTIONS: dict[str, _ActionSpec] = {
         summarize=lambda a, args, fg: f"focus {args.get('app', '')!r}" + (" (raise)" if args.get("raise_window") else "")),
     "run_steps": _ActionSpec(_do_batch),
     "program": _ActionSpec(_do_program),
+    "host_call": _ActionSpec(_do_host_call),
     "capture": _ActionSpec(_do_capture),
     "wait": _ActionSpec(lambda backend, action, args, **_: backend.wait(float(args.get("seconds", 1.0)))),
     "list_apps": _ActionSpec(partial(_do_listing, key="apps")),

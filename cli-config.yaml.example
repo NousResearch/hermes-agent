@@ -2459,6 +2459,17 @@ updates:
 #       #   client_secret: ""
 
 # =============================================================================
+# Built-in secret store
+# =============================================================================
+# Encrypted, profile-scoped store for credentials agents can use without seeing
+# them (`hermes secrets set/list/rm`; referenced as $HERMES_SECRET_<NAME> in
+# terminal and execute_code). Docs: https://hermes-agent.nousresearch.com/docs/user-guide/secrets/builtin
+#
+# secret_store:
+#   # Where a NEW store's key is kept: file (0600 store.key) | keychain (OS keychain; file if none).
+#   key_storage: file
+
+# =============================================================================
 # External secret sources
 # =============================================================================
 # Pull provider credentials from external secret managers at process startup

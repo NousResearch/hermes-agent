@@ -19,6 +19,7 @@ import copy
 import dataclasses
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -594,6 +595,62 @@ def _read_capped(resp: Any, deadline: float, budget_seconds: float = _DOWNLOAD_D
     return bytes(body)
 
 
+def _fetch_document() -> dict[str, Any]:
+    import httpx
+    data = json.loads(_download_live_catalog(httpx))
+    if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
+        raise ValueError("unexpected live catalog payload")
+    return data
+
+
+class SharedCatalogDownload:
+    """At most one request, made by whoever needs it first. Everyone else waits for it and gets the same
+    document, or the same failure."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._outcome: Optional[tuple[Optional[dict[str, Any]], float, str]] = None
+
+    def document(self) -> tuple[dict[str, Any], float]:
+        """``(document, when it was asked for)``; raises when the request failed."""
+        with self._lock:
+            if self._outcome is None:
+                asked_at = time.time()
+                try:
+                    self._outcome = (_fetch_document(), asked_at, "")
+                except Exception as exc:  # health: allow BLE001 -- every failure is one outcome for the caller
+                    self._outcome = (None, asked_at, str(exc) or type(exc).__name__)
+            data, asked_at, failure = self._outcome
+        if data is None:
+            raise RuntimeError(failure)
+        return data, asked_at
+
+
+_shared_download: ContextVar[Optional[SharedCatalogDownload]] = ContextVar("plugin_catalog_download", default=None)
+
+
+@contextmanager
+def share_catalog_download(download: SharedCatalogDownload) -> Iterator[None]:
+    """Inside, a :func:`fetch_live_catalog` that needs the network takes *download* instead of making its
+    own request. Whether a home needs it is still decided by that home's cached copy alone."""
+    token = _shared_download.set(download)
+    try:
+        yield
+    finally:
+        _shared_download.reset(token)
+
+
+def _copy_newer_than(cache: Path, asked_at: float) -> Optional[dict[str, Any]]:
+    """A readable copy another process wrote after *asked_at*: a shared document must not replace it."""
+    try:
+        if cache.stat().st_mtime > asked_at:
+            data = json.loads(cache.read_text(encoding="utf-8-sig"))
+            return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
     """The published ``plugin-catalog.json`` (``{"entries": [...], "removed": [...]}``), cached under
     ``HERMES_HOME/cache`` for :data:`LIVE_CATALOG_TTL_SECONDS`. ``None`` on ANY failure — callers fall
@@ -612,17 +669,19 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
     if not force and time.time() < _live_fetch_failed_until:
         return _stale_live_cache(cache)
     try:
-        import httpx
         from hermes_constants import mkdir_under_hermes_home
         from utils import atomic_write_text
 
-        data = json.loads(_download_live_catalog(httpx))
-        if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
-            raise ValueError("unexpected live catalog payload")
+        shared = None if force else _shared_download.get()
+        data, asked_at = shared.document() if shared is not None else (_fetch_document(), None)
+        if asked_at is not None and (newer := _copy_newer_than(cache, asked_at)) is not None:
+            return newer
         mkdir_under_hermes_home(cache.parent)
         # Atomic: a concurrent reader (gateway, TUI, a second CLI) must never see a half-written
         # document, which would read as a fetch failure and start its own 60 s failure window.
         atomic_write_text(cache, json.dumps(data), tmp_prefix=f"{cache.name}.tmp-")
+        if asked_at is not None:  # each home's copy is as old as the request, not as its own write
+            os.utime(cache, (asked_at, asked_at))
         _live_fetch_failed_until = 0.0
         return data
     except Exception as exc:
@@ -755,6 +814,14 @@ def load_catalog_cached(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[l
     except (OSError, ValueError):
         return None
     return entries_from_live_payload(data)
+
+
+def cached_raw_entries() -> list[dict[str, Any]]:
+    """The last download's entries, unmerged, while a start may still serve them
+    (:data:`LIVE_CATALOG_MAX_STALE_SECONDS`), else none. Zero network I/O."""
+    data = _stale_live_cache(_live_cache_path())
+    entries = data.get("entries") if data else None
+    return [raw for raw in entries if isinstance(raw, dict)] if isinstance(entries, list) else []
 
 
 # One snapshot for the kill list, pin checks and re-pins in a manual operation.

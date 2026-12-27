@@ -538,6 +538,35 @@ class TestPythonReprFields:
         text = "CONFIG = {'BRAVE_API_KEY': 'fixture-value-1234567890'}"
         assert redact_sensitive_text(text, force=True, code_file=True) == text
 
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "A" * 250_000,
+            "A'" * 125_000,
+        ],
+        ids=["single-quoted", "double-quoted"],
+    )
+    def test_large_repr_value_redacts_without_backtracking_spike(self, value):
+        """Regression for #177229: possessive quantifiers avoid per-char backtracking state."""
+        import tracemalloc
+
+        secret = "opaque-secret-value-1234567890"
+        text = repr({"type": "input_audio", "token": secret, "data": value})
+
+        tracemalloc.start()
+        try:
+            result = redact_sensitive_text(text, force=True)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        assert secret not in result
+        assert "'token': '***'" in result
+        assert value in result
+        # Before the possessive rewrite, re stored ~240 B/char of backtracking state (~60 MB for 250 KB).
+        text_len = len(text)
+        assert peak < 20 * text_len
+
 
 class TestAuthHeaders:
 

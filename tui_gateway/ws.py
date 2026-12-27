@@ -15,13 +15,14 @@ import logging
 import socket
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from tui_gateway import server
 from agent.message_sanitization import _sanitize_surrogates
 from gateway.session_presence import INPUT_METHODS, ClientPresence, receipt_time as presence_receipt_time
 from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
-from tui_gateway.transport import FanoutBatch, accepts_encoded, serialize_frame
+from tui_gateway.transport import MAX_PENDING_BYTES, FanoutBatch, accepts_encoded, serialize_frame
 from tui_gateway.ws_legacy_fallback import dispatch_legacy, legacy_fallback_allowed
 
 _log = logging.getLogger(__name__)
@@ -91,7 +92,7 @@ _WS_WRITE_TIMEOUT_S = 10.0
 # backpressure parks it, so a GIL/loop stall cannot start this clock. Deliberately 3x the worker wait
 # above and under the client's 45s heartbeat deadline (apps/shared json-rpc-gateway): a peer that
 # cannot drain ~48 KiB in 30s is gone, and closing here starts its reconnect instead of leaving every
-# later frame and RPC reply parked behind the writer lock (#106369).
+# later frame and RPC reply parked behind it (#106369).
 _WS_SEND_DEADLINE_S = 30.0
 _WS_LOG_PAYLOAD_PREVIEW = 240
 # Frames read ahead of a busy dispatcher. RPCs still dispatch one at a time in arrival order, but on a
@@ -205,6 +206,15 @@ except ImportError:  # pragma: no cover - starlette is a required install path
     _WebSocketDisconnect = Exception  # type: ignore[assignment]
 
 
+@dataclass(eq=False)
+class _Outgoing:
+    """Frames that leave together, and who waits for them."""
+    lines: list[str]
+    is_current: Callable[[], bool] | None = None
+    sent: asyncio.Future[None] | concurrent.futures.Future[None] | None = None
+    posted_bytes: int = 0
+
+
 class WSTransport:
     """Per-connection WS transport. ``write`` is safe from any thread *other than* the loop thread owning the
     socket (pool workers marshal onto the loop and block on the future); from the loop thread itself it would
@@ -236,15 +246,15 @@ class WSTransport:
         #: The served profile home whose skin this peer follows (None = the launch home); see change_watcher.
         self.skin_home: str | None = None
         self._closed = False
-        # Token-coalescing buffer. The lock guards the buffer + "armed" flag against worker threads
-        # calling write(); the timer handle is only ever touched on the loop thread.
-        self._token_lock = threading.Lock()
-        self._pending_tokens: list[str] = []
+        # Everything this client is still to be sent, oldest first, and the one task sending it. The lock guards
+        # them and the "armed" flag against worker threads; the timer handle is only touched on the loop thread.
+        self._queue_lock = threading.Lock()
+        self._queue: collections.deque[_Outgoing] = collections.deque()
+        self._sending = False
+        self._posted_bytes = 0  # what ``post`` has waiting here
         self._token_flush_handle: asyncio.TimerHandle | None = None
         self._token_flush_armed = False
         self._last_token_flush = float("-inf")
-        # Socket writes need an async boundary: several batches can queue on the loop during a stall.
-        self._send_lock = asyncio.Lock()
         self._abort_requested = False
         # One socket close per transport: the send-deadline path and abort() both reach for a 1011,
         # and under load both fire — latched on the loop thread so the peer gets a single close frame.
@@ -261,62 +271,94 @@ class WSTransport:
         if self._closed:
             return False
         line = encoded or serialize_frame(obj, self._peer, _log)
-        on_loop = self._on_loop()
-        # Streamed token: buffer it and arm the flush timer; the worker returns immediately.
-        # call_soon_threadsafe is safe from a worker or the loop.
         params = obj.get("params") if isinstance(obj, dict) else None
         if isinstance(params, dict) and params.get("type") in STREAMING_EVENT_TYPES:
-            with self._token_lock:
-                self._pending_tokens.append(line)
-                if not self._token_flush_armed:
-                    self._token_flush_armed = True
-                    # Leading edge: the first token after a quiet window (a turn's first token)
-                    # flushes on the next loop tick; only the tokens right behind it wait.
-                    quiet = time.monotonic() - self._last_token_flush >= _TOKEN_COALESCE_S
-                    self._loop.call_soon_threadsafe(self._arm_token_flush, 0.0 if quiet else _TOKEN_COALESCE_S)
-            return not self._closed
-        # Non-streaming frame: append behind any buffered tokens and flush the whole batch NOW so it
-        # can never overtake them. The send is scheduled INSIDE the lock so wire order matches buffer
-        # order even if the coalesce timer fires on the loop at the same moment.
-        from agent.async_utils import safe_schedule_threadsafe
-        with self._token_lock:
-            self._pending_tokens.append(line)
-            batch, self._pending_tokens = self._pending_tokens, []
-            if on_loop:
-                self._loop.create_task(self._safe_send_many(batch))
-                return True
-            fut = safe_schedule_threadsafe(self._safe_send_many(batch), self._loop)
-            if fut is None:
-                self._closed = True
-                return False
-        try:
-            fut.result(timeout=_WS_WRITE_TIMEOUT_S)
-            return not self._closed
-        except concurrent.futures.TimeoutError:  # builtin TimeoutError on 3.11+
-            # The loop is stalled (GIL-heavy turn, delegation), NOT the socket dead: the send is already
-            # scheduled and flushes once the loop breathes. Latching _closed here permanently silenced
-            # live windows after one slow write; _safe_send_many latches on a real error.
-            _log.warning("ws write slow (loop stalled >%ss) peer=%s — frame left in flight", _WS_WRITE_TIMEOUT_S, self._peer)
-            return not self._closed
-        except Exception as exc:
-            self._closed = True
-            _log.warning("ws write failed peer=%s error_type=%s error=%s", self._peer, type(exc).__name__, exc)
+            return self._enqueue(_Outgoing([line]), coalesce=True)  # streamed token: the worker returns immediately
+        if self._on_loop():
+            self._enqueue(_Outgoing([line]))
+            return True
+        sent: concurrent.futures.Future[None] = concurrent.futures.Future()
+        if not self._enqueue(_Outgoing([line], sent=sent)):
             return False
+        try:
+            sent.result(timeout=_WS_WRITE_TIMEOUT_S)
+        except concurrent.futures.TimeoutError:  # builtin TimeoutError on 3.11+
+            # The loop is stalled (GIL-heavy turn, delegation), NOT the socket dead: the frame is already
+            # queued and goes out once the loop breathes. Latching _closed here permanently silenced
+            # live windows after one slow write; the sender latches on a real error.
+            _log.warning("ws write slow (loop stalled >%ss) peer=%s — frame left in flight", _WS_WRITE_TIMEOUT_S, self._peer)
+        return not self._closed
+
+    def post(self, obj: dict) -> bool:
+        """``write`` for a frame every client gets: queue it and return, from any thread. A client that stopped
+        reading (asleep, no signal) then delays nobody else. What waits is bounded; past the bound the socket
+        closes, as for session events (``FanoutTransport``), and the client reconnects and resyncs."""
+        line = serialize_frame(obj, self._peer, _log)
+        if self._enqueue(_Outgoing([line], posted_bytes=len(line.encode("utf-8", errors="surrogatepass")))):
+            return True
+        if not self._closed:
+            _log.warning("ws broadcast backlog full peer=%s bytes=%d — closing", self._peer, self._posted_bytes)
+            self.abort()
+        return False
+
+    def _enqueue(self, batch: _Outgoing, *, coalesce: bool = False) -> bool:
+        """The one way out to this client, from any thread: frames reach the socket in the order they got here.
+        False when the batch was not taken (closed, or a post past its bound). *coalesce* leaves waking the sender
+        to the token timer; whatever is queued behind the token wakes it at once and goes out after it."""
+        with self._queue_lock:
+            if self._closed or (batch.posted_bytes and self._posted_bytes
+                                and self._posted_bytes + batch.posted_bytes > MAX_PENDING_BYTES):
+                return False
+            self._queue.append(batch)
+            self._posted_bytes += batch.posted_bytes
+            if not coalesce:
+                self._start_sender_locked()
+            elif not self._token_flush_armed:
+                self._token_flush_armed = True
+                # Leading edge: the first token after a quiet window (a turn's first token)
+                # flushes on the next loop tick; only the tokens right behind it wait.
+                quiet = time.monotonic() - self._last_token_flush >= _TOKEN_COALESCE_S
+                self._loop.call_soon_threadsafe(self._arm_token_flush, 0.0 if quiet else _TOKEN_COALESCE_S)
+            return not self._closed
+
+    def _start_sender_locked(self) -> None:
+        from agent.async_utils import safe_schedule_threadsafe
+        if self._sending or not self._queue:
+            return
+        self._sending = True
+        if self._on_loop():
+            self._loop.create_task(self._send_queued())
+        elif safe_schedule_threadsafe(self._send_queued(), self._loop) is None:
+            self._closed = True
+
+    async def _send_queued(self) -> None:
+        """The client's only sender; ends when the queue is empty. Once closed it only releases who waits."""
+        while True:
+            with self._queue_lock:
+                if not self._queue:
+                    self._sending = False
+                    return
+                batch = self._queue.popleft()
+                self._posted_bytes -= batch.posted_bytes
+            try:
+                await self._send_batch(batch)
+            except asyncio.CancelledError:  # the loop is shutting down
+                self._closed = True
+            finally:
+                if batch.sent is not None and not batch.sent.done():
+                    batch.sent.set_result(None)
 
     def _arm_token_flush(self, delay: float) -> None:  # loop thread
         if not self._closed:
             self._token_flush_handle = self._loop.call_later(delay, self._flush_tokens)
 
     def _flush_tokens(self) -> None:
-        """Timer callback (loop thread): send buffered tokens as one batch, scheduled under the lock so
-        wire order is fixed relative to a concurrent ``write``."""
-        with self._token_lock:
+        """Timer callback (loop thread): send what the token timer held back."""
+        with self._queue_lock:
             self._token_flush_handle = None
             self._token_flush_armed = False
             self._last_token_flush = time.monotonic()
-            batch, self._pending_tokens = self._pending_tokens, []
-            if batch and not self._closed:
-                self._loop.create_task(self._safe_send_many(batch))
+            self._start_sender_locked()
 
     @property
     def closed(self) -> bool:
@@ -328,68 +370,60 @@ class WSTransport:
         return self._ws
 
     async def write_async(self, obj: dict) -> bool:
-        """Send from the owning loop; awaits until the frame is on the wire. Buffered tokens are flushed
-        ahead of it in the SAME batch so nothing slips between."""
+        """Send from the owning loop; awaits until the frame is on the wire, behind everything queued before it."""
         if self._closed:
             return False
-        with self._token_lock:
-            batch, self._pending_tokens = self._pending_tokens, []
-            batch.append(serialize_frame(obj, self._peer, _log))
-        await self._safe_send_many(batch)
+        await self._safe_send_many([serialize_frame(obj, self._peer, _log)])
         return not self._closed
 
     async def write_many_async(self, frames: list[dict]) -> bool:
-        """``write_async`` for an ordered batch: buffered tokens, then *frames*, in one send batch."""
+        """``write_async`` for an ordered batch: nothing slips between its frames."""
         return await self.write_many_if_current_async(frames, None)
 
     async def write_many_if_current_async(self, frames: list[dict] | FanoutBatch,
                                           is_current: Callable[[], bool] | None) -> bool:
-        """Recheck the batch's owner at each send without gating other producers' buffered tokens."""
+        """Recheck the batch's owner at each send."""
         if self._closed:
             return False
-        with self._token_lock:
-            batch, self._pending_tokens = self._pending_tokens, []
-            unguarded_prefix = len(batch)
-            if isinstance(frames, FanoutBatch):
-                batch.extend(frames.lines)
-            else:
-                batch.extend(serialize_frame(frame, self._peer, _log) for frame in frames)
-        await self._safe_send_many(batch, is_current=is_current, unguarded_prefix=unguarded_prefix)
+        lines = frames.lines if isinstance(frames, FanoutBatch) else [
+            serialize_frame(frame, self._peer, _log) for frame in frames]
+        await self._safe_send_many(lines, is_current=is_current)
         return not self._closed
 
-    async def _safe_send_many(self, lines: list[str], *, is_current: Callable[[], bool] | None = None,
-                              unguarded_prefix: int = 0) -> None:
-        """Send one indivisible batch of pre-serialized frames in wire order."""
-        async with self._send_lock:
-            if self._closed:
+    async def _safe_send_many(self, lines: list[str], *, is_current: Callable[[], bool] | None = None) -> None:
+        """Queue one indivisible batch of pre-serialized frames and wait until it is sent or dropped. A caller
+        cancelled meanwhile takes its unsent frames back."""
+        sent = self._loop.create_future()
+        if self._enqueue(_Outgoing(lines, is_current=is_current, sent=sent)):
+            await sent
+
+    async def _send_batch(self, batch: _Outgoing) -> None:
+        for line in batch.lines:
+            if self._closed or (batch.sent is not None and batch.sent.cancelled()) or (
+                    batch.is_current is not None and not batch.is_current()):
                 return
-            for index, line in enumerate(lines):
-                if self._closed:
-                    return
-                if is_current is not None and index >= unguarded_prefix and not is_current():
-                    return
-                payload = _sanitize_ws_text(line)
-                try:
-                    await asyncio.wait_for(self._ws.send_text(payload), timeout=_WS_SEND_DEADLINE_S)
-                except TimeoutError:
-                    # The loop is responsive (the timer fired) but the socket never drained: unlike the
-                    # loop-stall wait in write(), this is a dead peer. Latch under the writer lock so queued
-                    # batches bail, and close the socket so handle_ws's read loop ends and its teardown
-                    # (session detach/reap, client reconnect) runs. See #106369.
-                    self._closed = True
-                    _log.warning("ws send deadline exceeded (socket stalled, loop responsive) peer=%s deadline=%ss — closing",
-                                 self._peer, _WS_SEND_DEADLINE_S)
-                    self._loop.create_task(self._close_socket(1011, "send deadline"))
-                    return
-                except UnicodeEncodeError as exc:
-                    # A single illegal UTF-8 frame (lone surrogate) must not tear down the socket.
-                    _log.warning("ws send skipped invalid utf-8 frame peer=%s error=%s", self._peer, exc)
-                    continue
-                except Exception as exc:
-                    # Latch while holding the writer lock so queued batches observe the failure first.
-                    self._closed = True
-                    _log.warning("ws send failed peer=%s error_type=%s error=%s", self._peer, type(exc).__name__, exc)
-                    return
+            payload = _sanitize_ws_text(line)
+            try:
+                await asyncio.wait_for(self._ws.send_text(payload), timeout=_WS_SEND_DEADLINE_S)
+            except TimeoutError:
+                # The loop is responsive (the timer fired) but the socket never drained: unlike the
+                # loop-stall wait in write(), this is a dead peer. Latch so queued batches bail,
+                # and close the socket so handle_ws's read loop ends and its teardown (session
+                # detach/reap, client reconnect) runs. See #106369.
+                self._closed = True
+                _log.warning("ws send deadline exceeded (socket stalled, loop responsive) peer=%s deadline=%ss — closing",
+                             self._peer, _WS_SEND_DEADLINE_S)
+                self._loop.create_task(self._close_socket(1011, "send deadline"))
+                return
+            except UnicodeEncodeError as exc:
+                # A single illegal UTF-8 frame (lone surrogate) must not tear down the socket.
+                _log.warning("ws send skipped invalid utf-8 frame peer=%s error=%s", self._peer, exc)
+                continue
+            except Exception as exc:  # health: allow BLE001 -- whatever a send raises, this socket is done
+                # Latch before the next batch is taken, so it observes the failure.
+                self._closed = True
+                _log.warning("ws send failed peer=%s error_type=%s error=%s", self._peer, type(exc).__name__, exc)
+                return
 
     def close(self) -> None:  # loop thread (handle_ws finally), so the TimerHandle is safe
         self._closed = True
@@ -401,7 +435,7 @@ class WSTransport:
         """Close from any thread and drop the socket with 1011 so the client reconnects and replays
         (fanout overflow). One-shot: N mirrored sessions overflowing on this socket schedule one close."""
         self._closed = True
-        with self._token_lock:
+        with self._queue_lock:
             if self._abort_requested:
                 return
             self._abort_requested = True
@@ -1049,7 +1083,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         # answers client.hello, the capabilities call and every session's replay in ONE round trip.
         ready_payload: dict = {
             "skin": skin_payload, "skin_etag": transport.skin_etag, "change_events": True, "heartbeat": True,
-            "replay_epoch": replay_epoch(), "resumed_handshake": transport.has_session_authority,
+            "replay_epoch": replay_epoch(), "hud_origin": True, "resumed_handshake": transport.has_session_authority,
             **({"session_authority": True, "reply_surface": True, "replay_paging": True}
                if authority_connection is not None else {}),
             **({"observe_computer": True} if getattr(authority_connection, "native_owner", False) is True else {}),

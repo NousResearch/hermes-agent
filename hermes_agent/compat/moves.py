@@ -119,7 +119,7 @@ MOVES: dict[str, str] = {
     # Moved into agent/compaction by the compaction package move; processes that outlived the update
     # import these lazily from code they had already loaded (required_names.py pins the callers).
     "agent.compression_automation": "agent.compaction.turn.automation",
-    "agent.conversation_compression_reply_anchor": "agent.compaction.conversation_compression_reply_anchor",
+    "agent.conversation_compression_reply_anchor": "agent.compaction.transcript_anchors",
     "agent.replay_cleanup": "agent.compaction.assembly",
     "agent.context_compressor_handoff_drive": "agent.compaction.assembly",
     "agent.relay_compaction": "agent.compaction.compaction_events",
@@ -144,6 +144,14 @@ MOVES: dict[str, str] = {
     "agent.conversation_compression_image_shrink": "agent.compaction.media",
     # Collapsed into agent.compaction.media; a canary process that outlived an update imports it lazily.
     "agent.compaction.conversation_compression_image_shrink": "agent.compaction.media",
+    # Collapsed into modules no earlier release had: a process that outlived the update may hold the old
+    # agent.compaction.anchors / media, so pointing these at either would hand it a copy without the names.
+    # Canary processes import all but conversation_compression_anchors lazily (required_names.py pins them).
+    "agent.compaction.context_pin": "agent.compaction.context_accounting",
+    "agent.compaction.conversation_compression_anchors": "agent.compaction.transcript_anchors",
+    "agent.compaction.conversation_compression_reply_anchor": "agent.compaction.transcript_anchors",
+    "agent.compaction.image_token_cost": "agent.compaction.context_accounting",
+    "agent.compaction.usage_anchor": "agent.compaction.context_accounting",
     # Collapsed into agent.compaction.assembly; a canary process that outlived an update imports it lazily.
     "agent.compaction.context_compressor_handoff_drive": "agent.compaction.assembly",
     # Same collapse; a process on main since the compaction package move imports it lazily (agent/turn_context.py).
@@ -170,9 +178,9 @@ MOVES: dict[str, str] = {
     # Same move; agent.turn_preload names agent.context_pin in its warm-import table and
     # processes that outlived an update import these lazily.
     "agent.anchors": "agent.compaction.anchors",
-    "agent.image_token_cost": "agent.compaction.image_token_cost",
-    "agent.usage_anchor": "agent.compaction.usage_anchor",
-    "agent.context_pin": "agent.compaction.context_pin",
+    "agent.image_token_cost": "agent.compaction.context_accounting",
+    "agent.usage_anchor": "agent.compaction.context_accounting",
+    "agent.context_pin": "agent.compaction.context_accounting",
     "agent.context_breakdown": "agent.compaction.context_breakdown",
     # Regrouped into agent.compaction.turn; canary processes that outlived an update import some of
     # these lazily from code they had already loaded (required_names.py pins the callers).

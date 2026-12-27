@@ -147,6 +147,32 @@ class TestCreateAndRead:
         assert rev["has_tracked_changes"] is False
         assert rev["comments"] is False
 
+    @pytest.mark.parametrize(("tag", "key"), [
+        ("moveFrom", "moves"), ("moveTo", "moves"),
+        ("pPrChange", "format_changes"), ("tblPrChange", "format_changes"),
+    ])
+    def test_revisions_detects_moves_and_property_changes(
+            self, tmp_path: Path, tag: str, key: str):
+        from lxml import etree
+        doc = Document()
+        para = doc.add_paragraph("text")
+        parent = {"moveFrom": para._p, "moveTo": para._p,
+                  "pPrChange": para._p.get_or_add_pPr(),
+                  "tblPrChange": doc.add_table(rows=1, cols=1)._tbl.tblPr}[tag]
+        mark = etree.SubElement(parent, q(tag))
+        mark.set(q("id"), "1")
+        mark.set(q("author"), "Editor")
+        if tag.startswith("move"):
+            etree.SubElement(etree.SubElement(mark, q("r")), q("t")).text = "moved"
+        else:
+            etree.SubElement(mark, q(tag.removesuffix("Change")))
+        path = tmp_path / f"{tag}.docx"
+        doc.save(str(path))
+
+        rev = run("docx_read.py", str(path), "--revisions")
+        assert rev["has_tracked_changes"] is True
+        assert rev[key] is True
+
     def test_text_includes_nested_tables_and_header_variants(self, workdir: Path):
         path = workdir / "nested-and-headers.docx"
         doc = Document()

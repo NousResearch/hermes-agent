@@ -18,10 +18,29 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import zipfile
 
 from docx import Document
+
+# Tracked-change elements (ECMA-376 Part 1, 17.13.5) by the key --revisions
+# reports them under. Paragraph-mark and table-row revisions are w:ins/w:del
+# inside w:rPr/w:trPr, so they count as insertions/deletions.
+REVISION_TAGS = {
+    "insertions": ("ins", "cellIns"),
+    "deletions": ("del", "cellDel"),
+    "moves": ("moveFrom", "moveTo"),
+    "format_changes": ("rPrChange", "pPrChange", "sectPrChange", "tblPrChange",
+                       "tblPrExChange", "trPrChange", "tcPrChange",
+                       "tblGridChange"),
+}
+_REVISION_KIND = {tag.encode(): kind
+                  for kind, tags in REVISION_TAGS.items() for tag in tags}
+# The tag name ends at whitespace, "/" or ">", so w:ins does not match
+# w:insideH and w:moveFrom does not match w:moveFromRangeStart.
+_REVISION_RE = re.compile(
+    rb"<w:(" + b"|".join(_REVISION_KIND) + rb")[\s/>]")
 
 
 def cell_text(cell) -> str:
@@ -121,21 +140,15 @@ def extract_images(path: str, outdir: str) -> list:
 
 def detect_revisions(path: str) -> dict:
     """Detect tracked changes and comments by scanning the raw XML parts."""
-    markers = {"insertions": b"<w:ins ", "deletions": b"<w:del ",
-               "format_changes": b"<w:rPrChange"}
-    result = {k: False for k in markers}
-    result["comments"] = False
+    result = {k: False for k in REVISION_TAGS}
     with zipfile.ZipFile(path) as zf:
         names = zf.namelist()
         result["comments"] = any(n.startswith("word/comments") for n in names)
         for name in names:
             if name.startswith("word/") and name.endswith(".xml"):
-                data = zf.read(name)
-                for key, marker in markers.items():
-                    if marker in data:
-                        result[key] = True
-    result["has_tracked_changes"] = any(
-        result[k] for k in ("insertions", "deletions", "format_changes"))
+                for match in _REVISION_RE.finditer(zf.read(name)):
+                    result[_REVISION_KIND[match.group(1)]] = True
+    result["has_tracked_changes"] = any(result[k] for k in REVISION_TAGS)
     return result
 
 

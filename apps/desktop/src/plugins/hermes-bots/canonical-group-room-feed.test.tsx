@@ -62,7 +62,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     host: { ...gateway.host, requestProfile: request, onEvent } }
 })
 
-import { roomLogPageAfter } from './canonical-group-log'
+import { keepRoomLog, keptLogs, roomLogPageAfter } from './canonical-group-log'
 import { $groupOverviews, CanonicalGroupOverview } from './canonical-group-overview'
 import { CanonicalGroupWorkspace } from './canonical-group-workspace'
 
@@ -99,7 +99,7 @@ beforeEach(() => { Object.defineProperty(window, 'hermesDesktop', { configurable
 const sdkHost = async () => (await import('@hermes/plugin-sdk')).host as { retainProfile?: unknown }
 const defaultRetain = sdkHost().then(host => host.retainProfile)
 afterEach(async () => {
-  cleanup(); vi.restoreAllMocks(); request.mockReset(); listeners.clear(); localStorage.clear(); vi.useRealTimers()
+  cleanup(); vi.restoreAllMocks(); keptLogs.clear(); request.mockReset(); listeners.clear(); localStorage.clear(); vi.useRealTimers()
   Object.assign(await sdkHost(), { retainProfile: await defaultRetain })
 })
 
@@ -1215,6 +1215,67 @@ it('without a socket lease, its log request\'s own redial is not a reconnect, so
   emit('groups.changed', { connectionId: 'local' })
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)) })
   expect(stateReads() - before).toBe(1)  // the push's read, not one more per redial
+})
+
+// Messages as a gateway stores them: each has its own id and time.
+const stored = (seq: number, text = `m${seq}`, created_at = seq) => ({ ...message(seq, text), event_id: `e${seq}`, created_at })
+const logLimits = () => request.mock.calls.filter(call => call[1] === 'groups.log').map(call => [call[2].since_seq, call[2].limit])
+
+it('reopens a room with what it had read and asks only for what is new', async () => {
+  const room = { log: Array.from({ length: 1200 }, (_, i) => stored(i + 1)), changeEvents: true, pageSize: 500 }
+  serveRoom(room)
+  const reopened = { ...binding, roomId: 'reopened' }
+  const view = render(<CanonicalGroupWorkspace binding={reopened} />)
+  await screen.findByText('m1200')
+  await waitFor(() => expect(logReads()).toEqual([998, 0, 499]))  // the newest events, then the rest
+  await act(async () => undefined)
+  request.mock.calls.length = 0
+
+  room.log.push(stored(1201), stored(1202))
+  // Choosing an open room in the sidebar mounts it anew in the same commit that drops its old view.
+  view.rerender(<CanonicalGroupWorkspace binding={reopened} key="again" />)
+  await screen.findByText('m1202')
+  expect(logLimits()).toEqual([[1199, 500]])
+  // Nothing missing or doubled where the kept log and the new events meet, and the old part is there to reveal.
+  expect(screen.getAllByText(/^m\d+$/).map(row => row.textContent)).toEqual(Array.from({ length: 30 }, (_, i) => `m${i + 1173}`))
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(screen.getAllByText(/^m\d+$/).map(row => row.textContent)).toEqual(Array.from({ length: 90 }, (_, i) => `m${i + 1113}`))
+})
+
+it('keeps the other rooms when one is too long to be kept, and drops the longest unused when they fill up together', () => {
+  const log = (length: number) => ({ log: Array.from({ length }, (_, i) => stored(i + 1)) })
+  keepRoomLog('small', log(200))
+  keepRoomLog('ordinary', log(5_000))
+  keepRoomLog('huge', log(19_999))
+  expect([...keptLogs.keys()]).toEqual(['huge'])
+  keepRoomLog('huge', log(20_000 - 5_200))
+  keepRoomLog('small', log(200))
+  keepRoomLog('ordinary', log(5_000))
+
+  // The long room grows over the limit and is read again and again.
+  for (const length of [20_001, 20_002]) {keepRoomLog('huge', log(length))}
+  expect([...keptLogs.keys()]).toEqual(['small', 'ordinary'])
+})
+
+it('drops a kept log the room no longer continues, even one just as long, and never shows it', async () => {
+  const room = { log: [stored(1), stored(2, 'lost'), stored(3, 'lost too')], changeEvents: true }
+  serveRoom(room)
+  const restored = { ...binding, roomId: 'restored' }
+  const first = render(<CanonicalGroupWorkspace binding={restored} />)
+  await screen.findByText('lost')
+  first.unmount()
+
+  // The gateway came back from a backup and the room went on differently, in the same epoch.
+  room.log = [stored(1), stored(2, 'other', 20), stored(3, 'other too', 30), stored(4)]
+  const shown: string[] = []
+  const { baseElement } = render(<div />)
+  const watch = new MutationObserver(() => { shown.push(baseElement.textContent ?? '') })
+  watch.observe(baseElement, { childList: true, subtree: true })
+  render(<CanonicalGroupWorkspace binding={restored} />)
+  await screen.findByText('m4')
+  watch.disconnect()
+  expect(screen.getByText('other')).toBeTruthy()
+  expect(shown.some(text => text.includes('lost'))).toBe(false)
 })
 
 it('stays on the fast poll while its route\'s socket lease is missing, since no push can reach it', async () => {

@@ -10,7 +10,7 @@ import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { markRoomLead } from './canonical-group-lead'
-import { type AppliedLog, type ReadLogPage, readNewEvents, useLogBackfill } from './canonical-group-log'
+import { keepRoomLog, proveKeptLog, type ReadLogPage, readNewEvents, useAppliedLog, useLogBackfill } from './canonical-group-log'
 import { useCanonicalGroupMemberEditor } from './canonical-group-member-editor'
 import { publishGroupOverview, unpublishGroupOverview } from './canonical-group-overview'
 import { peerRenewalBeforeSend, usePeerRenewal } from './canonical-group-peer-join'
@@ -351,7 +351,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
   // The applied log and its authority epoch, read only after its last seq (the cursor): a refresh asks for what
   // is new, not the whole room. A long room's first read brings its newest events; the backfill adds the rest.
-  const applied = useRef<AppliedLog>({ log: [] })
+  const { applied, unproven } = useAppliedLog(roomKey)
   const changeEvents = useRef(false)
 
   // One room read at a time for every caller (poll, push, a mutation's settle, Refresh, settings saved). A call
@@ -400,7 +400,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const readPage: ReadLogPage = (since_seq, limit) => canonicalGroupRequest(binding, 'groups.log', { room_id: binding.roomId, since_seq, limit })
 
   const { backfill, error: olderError } = useLogBackfill({
-    alive, applied, describe: readFailure, invalidCursor: labels.invalidLogCursor, onFilled: setEvents, readPage,
+    alive, applied, describe: readFailure, invalidCursor: labels.invalidLogCursor, readPage,
+    onFilled: log => { keepRoomLog(roomKey, applied.current); setEvents(log) },
     onRetry: () => {
       // A read in flight on a replaced log would put it back: its answer is dropped.
       if (applied.current.replaced) {revision.current++}
@@ -410,10 +411,12 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
   const readRoom = async (read: RoomRead) => {
     const version = ++revision.current
-    const snapshot = await canonicalGroupRequest<RoomState>(binding, 'groups.state', { room_id: binding.roomId })
+    const answer = canonicalGroupRequest<RoomState>(binding, 'groups.state', { room_id: binding.roomId })
+    const kept = unproven.current ? proveKeptLog(readPage, applied.current, labels.invalidLogCursor) : undefined
+    const snapshot = await answer
     read.answered = true
     const room = snapshot.room ?? {}
-    const { continues, pages } = await readNewEvents(readPage, applied.current, room, labels.invalidLogCursor)
+    const { continues, pages } = await readNewEvents(readPage, applied.current, room, labels.invalidLogCursor, kept)
 
     if (alive.current && version === revision.current) {
       // Read again after the wait: the backfill may have put older events in front meanwhile.
@@ -423,6 +426,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
       // An unchanged log keeps its identity, so the derived history (handoffs, outcomes) is not recomputed.
       applied.current = { epoch: room.authority_epoch, log }
+      unproven.current = false
+      keepRoomLog(roomKey, applied.current)
       changeEvents.current = snapshot.change_events === true
       setState(snapshot)
       if (pollTimer.current) {setFresh(true)}

@@ -33,6 +33,7 @@ export const OTHER_SUBPAGES: Record<string, SettingsSubpage[]> = {
     { id: 'sources', labelKey: 'vaultSources' }
   ],
   about: [
+    { id: 'account-devices', labelKey: 'appUpdates' },
     { id: 'updates', labelKey: 'appUpdates' },
     { id: 'uninstall', labelKey: 'uninstall' }
   ]

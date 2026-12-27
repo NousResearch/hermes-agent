@@ -83,6 +83,37 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener('hermes:google-account:changed', listener)
     }
   },
+  // OPEN-VERSE v2.0.6 Account Sync & Device Registry. Main owns device_id,
+  // the SQLite mirror and the pluggable backend adapter.
+  accountSync: {
+    snapshot: () => ipcRenderer.invoke('hermes:account-sync:snapshot'),
+    heartbeat: () => ipcRenderer.invoke('hermes:account-sync:heartbeat'),
+    reconcile: () => ipcRenderer.invoke('hermes:account-sync:reconcile'),
+    mirrorConversation: input => ipcRenderer.invoke('hermes:account-sync:mirror-conversation', input),
+    listConversations: () => ipcRenderer.invoke('hermes:account-sync:list-conversations'),
+    onChanged: callback => {
+      const listener = (_event, snapshot) => callback(snapshot)
+      ipcRenderer.on('hermes:account-sync:changed', listener)
+
+      return () => ipcRenderer.removeListener('hermes:account-sync:changed', listener)
+    }
+  },
+  // OPEN-VERSE v2.0.6 / v2.1.0 Task Router. Main owns the route decision, the
+  // persistent queue and the transport; the renderer asks and paints.
+  taskRouter: {
+    route: input => ipcRenderer.invoke('hermes:task-router:route', input),
+    submit: input => ipcRenderer.invoke('hermes:task-router:submit', input),
+    queue: input => ipcRenderer.invoke('hermes:task-router:queue', input),
+    cancel: taskId => ipcRenderer.invoke('hermes:task-router:cancel', taskId),
+    flush: () => ipcRenderer.invoke('hermes:task-router:flush'),
+    queuedCount: () => ipcRenderer.invoke('hermes:task-router:queued-count'),
+    onEvent: callback => {
+      const listener = (_event, taskEvent) => callback(taskEvent)
+      ipcRenderer.on('hermes:task-router:event', listener)
+
+      return () => ipcRenderer.removeListener('hermes:task-router:event', listener)
+    }
+  },
   getConnection: (profile, opts) => ipcRenderer.invoke('hermes:connection', profile, opts).then(unwrapCloudSignInIpc),
   // Loopback origin that hosts YouTube's player for the file:// renderer.
   getEmbedHostOrigin: () => ipcRenderer.invoke('hermes:embed-host:origin'),

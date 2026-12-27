@@ -711,7 +711,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
                 active: group.active && subpage === page.id,
                 icon: settingsSubpageIcon(page, group.icon),
                 id: `${view}:${page.id}`,
-                label: t.settings.subpages[page.labelKey],
+                label: page.id === 'account-devices' ? 'Account & Devices' : t.settings.subpages[page.labelKey],
                 onSelect: () => openSettingsPage(view, page.id)
               }))
             }

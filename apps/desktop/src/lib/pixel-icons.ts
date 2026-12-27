@@ -110,6 +110,7 @@ export const TABLER_PIXEL = {
   Mic: 'mic', // composer (906:19863)
   MicOff: 'mic-off',
   Monitor: 'monitor',
+  Smartphone: 'smartphone',
   MonitorPlay: 'tv',
   Moon: 'moon',
   MoreHorizontal: 'more-horizontal', // `more-vertical` rotated 90° in the sidebar labels (906:19723)

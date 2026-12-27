@@ -92,6 +92,7 @@ const SUBPAGE_ICONS: Record<string, IconComponent> = {
 }
 
 export function settingsSubpageIcon(page: SettingsSubpage, fallback: IconComponent): IconComponent {
+  if (page.id === 'account-devices') return Users
   return SUBPAGE_ICONS[page.labelKey] ?? fallback
 }
 

@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { type ReactElement, useEffect, useState } from 'react'
 
+import { AccountDevicesSubpage } from '@/components/account-devices-settings'
 import { GoogleAccountRow } from '@/components/google-account-row'
 import { Button } from '@/components/ui/button'
 import {
@@ -57,6 +58,14 @@ export function AboutSettings({ subpage }: AboutSettingsProps = {}): ReactElemen
   // The redesign is one page (856:6778): uninstall follows the version card instead of its own subpage.
   const redesign = usePortalShell()
   useSettingDeepLink('about', page => subpage === undefined || page === subpage)
+
+  if (subpage === 'account-devices') {
+    return (
+      <SettingsContent>
+        <AccountDevicesSubpage />
+      </SettingsContent>
+    )
+  }
 
   if (subpage === 'uninstall') {
     return (

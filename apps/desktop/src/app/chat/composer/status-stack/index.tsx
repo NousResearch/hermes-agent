@@ -11,6 +11,7 @@ import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/u
 import { BillingBanner } from '@/components/billing-banner'
 import { composerDockCard } from '@/components/chat/composer-dock'
 import { StatusSection } from '@/components/chat/status-section'
+import { TaskRouteCard } from '@/components/task-route-card'
 import { FreeTierNoticeStrip, useFreeTierNoticeOwner } from '@/components/free-tier/notice-strip'
 import { SharedMetricsConsentStrip, useSharedMetricsStripShown } from '@/components/shared-metrics/consent-strip'
 import { Codicon } from '@/components/ui/codicon'
@@ -34,6 +35,7 @@ import { $sessionControlBySession, refreshSessionControl } from '@/store/session
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { usePortalShell } from '@/store/shell-variant'
 import { $threadScrolledUpBySession } from '@/store/thread-scroll'
+import { useTaskRoute } from '@/store/task-router'
 import { $retainedTodosBySession } from '@/store/todos'
 import { openSessionInNewWindow } from '@/store/windows'
 
@@ -161,6 +163,9 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const freeTierNotice = ownsFreeTierNotice && freeTierStripPending(freeTierStatus, freeTierRoute)
   // Same single owner, one offer at a time: the metrics question waits for the free-tier notice.
   const sharedMetricsOffer = useSharedMetricsStripShown(ownsFreeTierNotice && !freeTierNotice)
+
+  const routeConversationId = storedSessionId ?? sessionId
+  const taskRoute = useTaskRoute(routeConversationId)
 
   const isStructuredSupported = controlEntry?.capability === 'supported'
 
@@ -352,6 +357,16 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
 
   if (queue) {
     sections.push({ key: 'queue', node: queue })
+  }
+
+  // The Task Router's card for THIS conversation: the tier-3 message with its
+  // Queue/Cancel actions, or honest progress for a task running elsewhere.
+  // Scoped by conversation so another tab routing never paints over this one.
+  if (routeConversationId && (taskRoute.decision || taskRoute.progress.length > 0)) {
+    sections.push({
+      key: 'task-route',
+      node: <TaskRouteCard conversationId={routeConversationId} />
+    })
   }
 
   // Artifact links stay visible at the bottom, nearest the composer, even when

@@ -285,6 +285,11 @@ import { registerLocalGatewayService } from './gateway-service'
 import { stopGatewayBeforeUpdate } from './gateway-stop-before-update'
 import { resolveGatewayVersion } from './gateway-version'
 import { probeGatewayWebSocket } from './gateway-ws-probe'
+import { capabilitiesFor, createAccountSyncService, mapNodePlatform, type AccountSyncSnapshot } from './account-sync'
+import { registerAccountSyncIpc } from './account-sync-ipc'
+import { TaskRouter } from './task-router'
+import { registerTaskRouterIpc } from './task-router-ipc'
+import { createTaskTransport, taskTransportConfigFromEnv } from './task-transport'
 import {
   clearLocalMode,
   clearStoredGoogleAccount,
@@ -16285,6 +16290,38 @@ registerMachineUiPreferences(OPENVERSE_HOME, snapshot => {
 // listener; the renderer only asks and watches. The account is stored in
 // `<hermes home>/account.json` and holds the PROFILE only — never a token.
 let broadcastGoogleAccount: () => void = () => undefined
+let broadcastAccountSync: (snapshot?: AccountSyncSnapshot) => void = () => undefined
+
+// OPEN-VERSE v2.0.6 Account Sync & Silent Device Registry. The install's
+// device_id, offline-first SQLite mirror and per-user device list all live in
+// OPENVERSE_HOME; sign-in/out events from the Google gate drive the lifecycle.
+const accountSync = createAccountSyncService({
+  homeDir: OPENVERSE_HOME,
+  appVersion: app.getVersion(),
+  log: line => rememberLog(line),
+  onChanged: snapshot => broadcastAccountSync(snapshot)
+})
+
+// OPEN-VERSE v2.0.6 / v2.1.0 — the 3-tier capability-aware Task Router. Main
+// owns the route decision, the persistent queue and the transport; the renderer
+// only asks for a route, offers the tier-3 actions and paints what main says.
+// The transport is configuration (env), so swapping REST polling for a socket
+// or Supabase Realtime never touches this wiring or any UI.
+const taskTransport = createTaskTransport(
+  taskTransportConfigFromEnv(process.env, () => accountSync.currentUserId ?? ''),
+  { deviceId: accountSync.deviceId }
+)
+const taskRouter = new TaskRouter({
+  homeDir: OPENVERSE_HOME,
+  userId: () => accountSync.currentUserId,
+  selfDeviceId: accountSync.deviceId,
+  platform: mapNodePlatform(),
+  capabilities: () => capabilitiesFor(mapNodePlatform()),
+  registry: userId => accountSync.freshDevices(userId),
+  transport: taskTransport,
+  log: line => rememberLog(line)
+})
+void taskTransport.connect().catch(error => rememberLog(`[task-router] transport: ${String(error)}`))
 
 const googleSignIn = createGoogleSignIn({
   openExternal: url => shell.openExternal(url),
@@ -16314,7 +16351,10 @@ const googleSignIn = createGoogleSignIn({
     rememberLog('[google] continuing locally, without a Google account')
   },
   rememberLog,
-  onChanged: () => broadcastGoogleAccount()
+  onChanged: () => {
+    broadcastGoogleAccount()
+    syncAccountSyncFromGoogleStatus()
+  }
 })
 
 const googleAccountIpc = registerGoogleAccountIpc(ipcMain, {
@@ -16324,6 +16364,33 @@ const googleAccountIpc = registerGoogleAccountIpc(ipcMain, {
 })
 
 broadcastGoogleAccount = googleAccountIpc.broadcast
+broadcastAccountSync = registerAccountSyncIpc(ipcMain, {
+  service: accountSync,
+  windows: () => BrowserWindow.getAllWindows()
+}).broadcast
+registerTaskRouterIpc(ipcMain, {
+  router: taskRouter,
+  windows: () => BrowserWindow.getAllWindows()
+})
+
+// Every heartbeat is also the moment a queued task can finally go out: the
+// desktop just proved it is online, so drain anything the tier-3 queue is
+// holding for a capable worker. Failure here must never disturb the heartbeat.
+accountSync.onHeartbeat(() => {
+  void taskRouter.flushQueue().catch(error => rememberLog(`[task-router] flush: ${String(error)}`))
+})
+
+// Sign-in silently upserts this install's device row for the Google `user_id`
+// and starts heartbeats; sign-out marks it offline + revoked.
+function syncAccountSyncFromGoogleStatus(): void {
+  const status = googleSignIn.status()
+  if (status.signedIn && status.account) {
+    void accountSync.handleSignIn(status.account)
+  } else {
+    void accountSync.handleSignOut()
+  }
+}
+syncAccountSyncFromGoogleStatus()
 
 // The preload reads the account's verdict SYNCHRONOUSLY, before the first
 // paint: a returning user must never see the sign-in card flash before the

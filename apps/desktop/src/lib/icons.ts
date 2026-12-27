@@ -44,6 +44,7 @@ import {
   IconCreditCard,
   IconDatabase,
   IconDeviceDesktop,
+  IconDeviceMobile,
   IconDeviceDesktopAnalytics,
   IconDeviceFloppy,
   IconDots,
@@ -231,6 +232,7 @@ export const MessageSquareText = shellIcon(IconMessage2, 'MessageSquareText')
 export const Mic = shellIcon(IconMicrophone, 'Mic')
 export const MicOff = shellIcon(IconMicrophoneOff, 'MicOff')
 export const Monitor = shellIcon(IconDeviceDesktop, 'Monitor')
+export const Smartphone = shellIcon(IconDeviceMobile, 'Smartphone')
 export const MonitorPlay = shellIcon(IconDeviceDesktopAnalytics, 'MonitorPlay')
 export const Moon = shellIcon(IconMoon, 'Moon')
 export const MoreHorizontal = shellIcon(IconDots, 'MoreHorizontal')

@@ -908,6 +908,40 @@ declare global {
         clientIdInstruction: () => Promise<string>
         onChanged: (callback: (status: DesktopGoogleAccountStatus) => void) => () => void
       }
+      // OPEN-VERSE v2.0.6 Account Sync & Silent Device Registry
+      // (electron/account-sync.ts). Scoped by Google user_id.
+      accountSync?: {
+        snapshot: () => Promise<AccountSyncSnapshot>
+        heartbeat: () => Promise<AccountSyncSnapshot>
+        reconcile: () => Promise<AccountSyncSnapshot>
+        mirrorConversation: (input: {
+          userId: string
+          conversationId: string
+          title?: string
+          updatedAt?: number
+          payload?: unknown
+          deleted?: boolean
+        }) => Promise<{ mirrored: boolean }>
+        listConversations: () => Promise<Array<Record<string, unknown>>>
+        onChanged: (callback: (snapshot: AccountSyncSnapshot) => void) => () => void
+      }
+      // OPEN-VERSE v2.0.6 / v2.1.0 3-tier capability-aware Task Router
+      // (electron/task-router.ts). Main decides the route; the renderer only
+      // asks for one, offers the tier-3 actions and paints what main reports.
+      taskRouter?: {
+        /** Decide only — no dispatch, no queue entry. Safe for a hint. */
+        route: (input: DesktopRouteTaskInput) => Promise<DesktopTaskRouteDecision>
+        /** Route, then dispatch on tier 2. Tier 1/3 are side-effect free. */
+        submit: (input: DesktopRouteTaskInput) => Promise<DesktopSubmitTaskResult>
+        /** Tier 3, the `Queue Task` action. */
+        queue: (input: DesktopRouteTaskInput) => Promise<DesktopTaskProgress>
+        /** Tier 3, the `Cancel` action — and the way out of any stuck state. */
+        cancel: (taskId: string) => Promise<DesktopTaskProgress>
+        /** Drained by the presence heartbeat when a capable worker appears. */
+        flush: () => Promise<number>
+        queuedCount: () => Promise<number>
+        onEvent: (callback: (event: DesktopTaskRouteEvent) => void) => () => void
+      }
       // Find-in-page: delegates to Electron's webContents.findInPage on the
       // IPC sender's window so Cmd+F from a secondary session window
       // searches that window (not the primary). `onFoundInPage` returns the
@@ -1075,6 +1109,109 @@ export interface DesktopGoogleAccountStatus {
   /** The last failure of the pending (or last) flow, if any. */
   lastError: string | null
 }
+
+export interface DesktopAccountSyncDevice {
+  device_id: string
+  user_id: string
+  device_name: string
+  platform: 'windows' | 'macos' | 'linux' | 'android' | 'ios'
+  app_version: string
+  capabilities: Record<string, unknown>
+  status: 'online' | 'offline'
+  last_seen_at: number
+  created_at: number
+  control_enabled: boolean
+  revoked?: boolean
+  current?: boolean
+}
+
+export interface AccountSyncSnapshot {
+  deviceId: string
+  userId: string | null
+  signedIn: boolean
+  online: boolean
+  backend: string
+  lastSyncedAt: number | null
+  devices: DesktopAccountSyncDevice[]
+  conversationCount: number
+  pendingCount: number
+  error: string | null
+}
+
+/** The complete capability vocabulary a task may require. */
+export type DesktopTaskCapability = 'chat' | 'web_search' | 'files' | 'shell' | 'browser' | 'docker'
+
+export type DesktopTaskRouteTier = 'local' | 'remote' | 'unavailable'
+
+export type DesktopTaskRouteReason =
+  | 'local-capable'
+  | 'remote-capable'
+  | 'no-capable-device'
+  | 'not-signed-in'
+  | 'registry-unreachable'
+
+export type DesktopTaskRouteActionId = 'queue' | 'cancel' | 'retry'
+
+export interface DesktopTaskRouteAction {
+  id: DesktopTaskRouteActionId
+  label: string
+}
+
+export interface DesktopTaskRouteCandidate {
+  device: DesktopAccountSyncDevice
+  score: number
+}
+
+export interface DesktopRouteTaskInput {
+  taskId: string
+  conversationId: string
+  text: string
+  payload?: unknown
+  declared?: DesktopTaskCapability[]
+}
+
+export interface DesktopTaskRouteDecision {
+  tier: DesktopTaskRouteTier
+  reason: DesktopTaskRouteReason
+  required: DesktopTaskCapability[]
+  /** Tier 2 only: the chosen worker. */
+  target: DesktopAccountSyncDevice | null
+  candidates: DesktopTaskRouteCandidate[]
+  /** Tier 3 only; the Task view renders this string verbatim. */
+  message: string | null
+  actions: DesktopTaskRouteAction[]
+}
+
+export interface DesktopSubmitTaskResult {
+  decision: DesktopTaskRouteDecision
+  /** Tier 2 only; null on tier 1 (ran locally) and tier 3 (nothing sent). */
+  accepted: boolean | null
+  dispatchReason: string | null
+}
+
+export type DesktopTaskRunState =
+  | 'queued'
+  | 'dispatching'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+
+export interface DesktopTaskProgress {
+  taskId: string
+  /** The conversation this task belongs to, so the Task view can scope its card
+   *  to the chat it was submitted from. Null when the event names none. */
+  conversationId: string | null
+  tier: DesktopTaskRouteTier
+  state: DesktopTaskRunState
+  targetDeviceId: string | null
+  detail: string | null
+  updatedAt: number
+}
+
+export type DesktopTaskRouteEvent =
+  | { kind: 'progress'; progress: DesktopTaskProgress }
+  | { kind: 'output'; taskId: string; chunk: string; at: number }
 
 export interface DesktopUninstallSummary {
   /** Local package ownership, resolved by Electron before offering removal. */

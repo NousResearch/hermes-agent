@@ -52,6 +52,21 @@ def _classify_delivery_outcome(
     return "suppressed"
 
 
+def _bot_chat_notice_durably_queued(job) -> bool:
+    """True when a failure notice for this run left the process held durably through the Bot Chat
+    lane: a receipt the target profile's authority committed (``queued``/``claimed``) or a parked
+    record awaiting a later tick (``cron.bot_chat_legacy.park``). No queue drain ever books these
+    sends — no-agent fires deliver inline and never enter ``cron.delivery_queue`` — so for them
+    the durable queueing counts as the alert, the same rule
+    ``cron.delivery_outcome._due_delivery_incident`` already applies to lane-keyed incidents
+    ('alerted means a notice was queued: it is stamped then'). A send the target later drops costs
+    at most one missed notice per ``cron.failure_repeat_alert_hours`` window; the next fresh
+    failure alerts again. Without this the repeat gate never engages on this lane and a failing
+    no-agent job floods its owner's chat every run (t_0ae4b6db)."""
+    receipts = job.get("_bot_chat_delivery_receipts") or {}
+    return any(receipt.get("status") in ("queued", "claimed") for receipt in receipts.values())
+
+
 def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, recovered=False,
                          adapters=None, loop=None) -> bool:
     """mark_job_run (owner-fenced) + execution ledger row for a run that reached delivery.
@@ -127,7 +142,11 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
     if delivery_outcome == "queued":
         # A drain that already finished this send (cron/delivery_outcome.py) is the real outcome.
         delivery_outcome = settled_outcome(execution_id) or "queued"
-    if delivery_outcome in ("delivered", "not_configured") and not d.success:
+    if not d.success and d.failure_incident_id and (
+            delivery_outcome in ("delivered", "not_configured")
+            # Or it left the process durably held by the Bot Chat lane, where no drain will ever
+            # book it later: the durable queueing IS the alert (see helper docstring).
+            or (delivery_outcome == "queued" and _bot_chat_notice_durably_queued(job))):
         # Failure ping left the process (or had a configured target): mark the incident alerted.
         scheduler._mark_incident_alerted(d.failure_incident_id)
     from functools import partial

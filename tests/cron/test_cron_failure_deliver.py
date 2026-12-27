@@ -712,3 +712,126 @@ def test_filtered_explicit_failure_lane_keeps_its_mirror_setting(run_env, monkey
 
     assert [(job["failure_deliver"], job.get("attach_to_session")) for job in notice_jobs] == [
         ("slack:alerts", True)]
+
+
+# The run_env fixture stubs the incident gate per-test; the Bot Chat repeat-gate tests below
+# need the REAL incident store (real signature dedup, real alerted_at stamping) under the tmp
+# home — that store is exactly what the withheld-repeat decision reads.
+_REAL_UPSERT_INCIDENT_FOR_FAILURE = s._upsert_incident_for_failure
+
+
+class TestBotChatQueuedRepeatGate:
+    """t_0ae4b6db: a no-agent job's failure notice sent to the Bot Chat lane books the ledger
+    ``queued`` — a durable receipt at the target profile's authority, or a parked record
+    awaiting a later tick — and no drain lane ever revisits these sends (the queue-drain
+    marking covers only rows queued through ``cron.delivery_queue``, which no-agent jobs do
+    not use). The durable queueing is the alert: without marking the incident there, the
+    ``cron.failure_repeat_alert_hours`` gate never engages and a frequently failing job floods
+    its owner's chat every run. Fail → fail → succeed → fail must notice runs 1 and 4 only.
+    The queue-drain lane keeps the opposite contract (admission alone must NOT mark — see
+    TestOutcomeBookkeeping): a queue row can still be fenced, retried or dropped by a
+    replacement gateway; a committed Bot Chat receipt or parked record can't be silently lost
+    by anyone but the target itself."""
+
+    @staticmethod
+    def _gate_env(run_env, monkeypatch):
+        """Real incident store + a Bot Chat door that commits every notice as a durable
+        ``queued`` receipt (the real live-owner outcome), counting the notices admitted."""
+        from bots import live_delivery as mailbox
+
+        notices = []
+
+        def door(home, owner, message, *, delivery_id, presentation="notice",
+                 notification_category="result", **_kw):
+            notices.append({"message": message, "category": notification_category})
+            return {"status": "queued", "message": message,
+                    "admission_id": f"adm-{delivery_id[:8]}",
+                    "notification_category": notification_category}
+
+        monkeypatch.setattr(mailbox, "find_canonical_live_owner",
+                            lambda home: {"profile_home": str(home), "session_id": "local-bot",
+                                          "canonical": True, "lease_id": "auth-1",
+                                          "live_session_id": "local-bot"})
+        monkeypatch.setattr(mailbox, "deliver_to_live_owner", door)
+        monkeypatch.setattr(s, "_upsert_incident_for_failure",
+                            _REAL_UPSERT_INCIDENT_FOR_FAILURE)
+        ids = iter(f"bc-{n}" for n in range(1, 10))
+        monkeypatch.setattr(s, "create_execution", lambda *_a, **_kw: {"id": next(ids)})
+        return notices
+
+    def test_fail_fail_succeed_fail_notices_runs_one_and_four_only(self, run_env, monkeypatch):
+        notices = self._gate_env(run_env, monkeypatch)
+        results = iter([False, False, True, False])
+
+        def scripted_run_job(job, **_kw):
+            ok = next(results)
+            return ((True, "raw output", "all good", None) if ok
+                    else (False, "raw output", "", "script exited 1: boom"))
+
+        monkeypatch.setattr(s, "run_job", scripted_run_job)
+        job = {"id": "bc-gate", "name": "probe", "deliver": "slack:D0MAIN",
+               "failure_deliver": "bot-chat", "no_agent": True}
+
+        for _ in range(4):
+            s.run_one_job(dict(job))
+
+        assert [n["category"] for n in notices] == ["diagnostic", "diagnostic"], (
+            "runs 1 and 4 notice; run 2 is withheld by the gate, run 3 succeeded")
+        assert "boom" in notices[0]["message"] and "boom" in notices[1]["message"]
+        assert [c["chat_id"] for c in run_env["send"]] == ["D0MAIN"], (
+            "the successful run's result still reaches the deliver lane once")
+        outcomes = [kw.get("delivery_outcome") for _args, kw in run_env["finished"]]
+        assert outcomes == ["queued", "suppressed_acked", "delivered", "queued"]
+
+        from cron.incidents import list_incidents
+        (incident,) = [row for row in list_incidents() if row["job_id"] == "bc-gate"]
+        assert incident["state"] == "alerted"
+        assert incident["alerted_at"], (
+            "a durably queued Bot Chat notice must book the alert, or the repeat gate never engages")
+
+    def test_crashed_run_durable_notice_engages_the_gate(self, run_env, monkeypatch):
+        """The escaped-exception lane (_deliver_crash_failure) has the same durable-queued
+        Bot Chat send and the same hole; it must engage the same gate."""
+        notices = self._gate_env(run_env, monkeypatch)
+
+        def exploding(job, **_kw):
+            raise RuntimeError("engine died mid-run")
+
+        monkeypatch.setattr(s, "run_job", exploding)
+        job = {"id": "bc-crash", "name": "probe", "deliver": "slack:D0MAIN",
+               "failure_deliver": "bot-chat", "no_agent": True}
+        s.run_one_job(dict(job))
+        s.run_one_job(dict(job))
+
+        assert len(notices) == 1, "identical crash inside the cooldown stays withheld"
+        outcomes = [kw.get("delivery_outcome") for _args, kw in run_env["finished"]]
+        assert outcomes == ["queued", "suppressed_acked"]
+        from cron.incidents import list_incidents
+        (incident,) = [row for row in list_incidents() if row["job_id"] == "bc-crash"]
+        assert incident["state"] == "alerted" and incident["alerted_at"]
+
+    def test_worker_lane_row_carries_the_incident_for_the_drain_booking(self, run_env, monkeypatch):
+        """A no-agent failure notice handed to the restart-safe worker queue is booked by the
+        gateway drain on the REAL send (that lane's admission-is-not-an-alert semantics are
+        unchanged, as the agent-job test above pins); the run's job snapshot must simply carry
+        the incident id so the drain has something to book — without it the marking was a
+        silent no-op on that lane too."""
+        monkeypatch.setattr(s, "_upsert_incident_for_failure",
+                            _REAL_UPSERT_INCIDENT_FOR_FAILURE)
+        monkeypatch.setenv("_HERMES_CRON_EXTERNAL_WORKER", "exec-t")
+        from cron import delivery_queue
+
+        captured = {}
+
+        def fake_worker_enqueue(execution_id, job, content, *, for_failure, target_count):
+            captured.update(execution_id=execution_id, job=dict(job), for_failure=for_failure)
+            return None
+
+        monkeypatch.setattr(delivery_queue, "enqueue_worker_delivery", fake_worker_enqueue)
+        monkeypatch.setattr(s, "run_job", _failing_run_job("worker lane boom"))
+        s.run_one_job({"id": "bc-worker", "name": "probe", "deliver": "slack:D0MAIN",
+                       "failure_deliver": "slack:D0OPS", "no_agent": True})
+
+        assert captured.get("for_failure") is True
+        assert captured["job"].get("_failure_incident_id"), (
+            "the queue row must carry the incident id the drain books on the real send")

@@ -552,7 +552,8 @@ from cron.executions import (
 from cron.scheduler_liveness import (
     ExecutionProgressStamper, _inactivity_watchdog_loop, raise_inactivity_timeout)
 from cron.scheduler_bookkeeping import (
-    _BoundedCronSessionDB, _classify_delivery_outcome, end_and_release_cron_session)
+    _BoundedCronSessionDB, _bot_chat_notice_durably_queued, _classify_delivery_outcome,
+    end_and_release_cron_session)
 from cron.constants import is_recurring
 from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_result
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
@@ -2955,6 +2956,12 @@ def _save_compose_deliver(
     if not d.should_deliver:
         return
     d.unresolved_origin = _origin_unresolved(job, for_failure=not d.success)
+    if not d.success and d.failure_incident_id:
+        # Carry the incident id onto the live job dict so durable queue rows snapshotted inside
+        # _deliver_result (the restart-safe worker lane) reach the drain with something to book:
+        # drain_delivery_queue marks exactly this key on the real send. The agent-job enqueue
+        # below copies the same value onto its queue row.
+        job["_failure_incident_id"] = d.failure_incident_id
     execution_id = job.get('execution_id')
     if execution_id and not job.get('no_agent'):
         from cron.delivery_queue import enqueue
@@ -3005,6 +3012,10 @@ def _deliver_crash_failure(
     incident_acked, failure_incident_id = _upsert_incident_for_failure(job, err_text)
     if incident_acked:
         return None, "suppressed_acked"
+    if failure_incident_id:
+        # Same carrier as the normal failure path: durable queue rows snapshotted inside
+        # _deliver_result (worker lane) must reach the drain with the incident to book.
+        job["_failure_incident_id"] = failure_incident_id
     delivery_error = None
     try:
         delivery_error = _deliver_result(
@@ -3025,7 +3036,10 @@ def _deliver_crash_failure(
         normalized_deliver=normalized_deliver, incident_acked=False, success=False,
         delivery_queued=job.get("last_delivery_queued"),
         notification_suppressed=bool(job.get("_notification_all_targets_suppressed")))
-    if delivery_outcome in ("delivered", "not_configured"):
+    if delivery_outcome in ("delivered", "not_configured") or (
+            delivery_outcome == "queued" and _bot_chat_notice_durably_queued(job)):
+        # A durably queued Bot Chat notice is the alert on this inline lane: no drain will ever
+        # book it later (see cron.scheduler_bookkeeping._bot_chat_notice_durably_queued).
         _mark_incident_alerted(failure_incident_id)
     return delivery_error, delivery_outcome
 

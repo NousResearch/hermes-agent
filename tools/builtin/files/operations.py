@@ -1078,7 +1078,7 @@ class ShellFileOperations(FileOperations):
             return self._read_file_sequential(path, offset, limit)
 
         from tools.results import get_max_line_length
-        line_clamp_bytes = 4 * get_max_line_length() + 1
+        line_clamp_bytes = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
         end_line = offset + limit - 1
         sentinel = _new_sentinel(_READ_SENTINEL_PREFIX)
         probe = self._exec(self._read_probe_cmd(path, offset, end_line, line_clamp_bytes, sentinel))
@@ -1205,7 +1205,7 @@ class ShellFileOperations(FileOperations):
             return self._image_redirect_result(file_size)
 
         from tools.results import get_max_line_length
-        clamp = 4 * get_max_line_length() + 1
+        clamp = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
         end_line = offset + limit - 1
 
         page: list[bytes] = []
@@ -1296,7 +1296,7 @@ class ShellFileOperations(FileOperations):
         reaches ``head``/``sed``. A missing path echoes ``MISSING_SENTINEL`` (a compound
         command only reports its last status). Every stage silences stderr: the local
         backend merges stderr into stdout and a stray diagnostic would land inside a
-        segment. The byte clamp is ``4 * max_line_length + 1``; see ``_read_file_sequential``."""
+        segment. The byte clamp is ``4 * max_line_length + 1`` plus the text the redaction check reads; see ``_read_file_sequential``."""
         arg = self._escape_shell_arg(path)
         mark = f"echo {sentinel}"
         return (
@@ -1369,7 +1369,7 @@ class ShellFileOperations(FileOperations):
         # (silent truncation). UTF-8 codepoints are ≤4 bytes, so every over-long
         # line still trips the char clamp, which also drops a boundary-split U+FFFD.
         from tools.results import get_max_line_length
-        line_clamp_bytes = 4 * get_max_line_length() + 1
+        line_clamp_bytes = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
         end_line = offset + limit - 1
         read_result = self._exec(
             f"sed -n '{offset},{end_line}p' {self._escape_shell_arg(path)}"

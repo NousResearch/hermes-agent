@@ -55,8 +55,9 @@ class OutputCut:
     before_tail: str
     after_spill: str = ""  # what followed the saved file's cap; never in the file
 
-    def sealed(self, output: str, hide: Hide) -> str:
-        """*output* without the part of a secret either cut went through, and the notice counting it."""
+    def sealed(self, output: str, hide: Hide, *, more_follows: bool = False) -> str:
+        """*output* without the part of a secret either cut went through, and the notice counting it. When
+        *more_follows* its end stays as printed: masking half a secret there would leave the other half readable."""
         at = output.find(self.notice, max(0, self.head_chars - len(self.notice)))
         if at < 0:
             return output
@@ -68,6 +69,8 @@ class OutputCut:
         shown_tail = seal(self.before_tail, tail, "", hide)
         dropped = len(head) - len(shown_head) + len(tail) - len(shown_tail)
         notice = truncation_notice(self.omitted + dropped, self.total)
+        if more_follows:
+            return join_cut(shown_head, notice, "", True, hide) + shown_tail
         return join_cut(shown_head, notice, shown_tail, True, hide)
 
 

@@ -10,6 +10,7 @@ import os
 import re
 import signal
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional
 
@@ -173,7 +174,7 @@ def _apply_output_transform_hook(command, output, returncode, task_id, env_type)
 
 
 def _truncate_head_tail(output: str, hide=None, at_least: int = 0) -> str:
-    from agent.redact import redact_terminal_output
+    from agent.redact import redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module
     from tools.results import get_max_bytes
     return truncate_middle(output, max(get_max_bytes(), at_least), hide or redact_terminal_output)
 
@@ -257,8 +258,8 @@ def finalize_foreground_result(
         else:
             record_session_cwd(session_key, observed_cwd)
 
-    from terminal_backends.process_registry_results import secret_hider
-    hide = secret_hider(command)
+    from agent.redact import redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module
+    hide = partial(redact_terminal_output, command=command)
     output = result.get("output", "")
     returncode = result.get("returncode", 0)
     # The capture window cut the raw output; what is left of a secret at a cut no longer looks like one.

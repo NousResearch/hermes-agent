@@ -406,6 +406,7 @@ def test_auxiliary_pause_skips_only_the_chatgpt_plan(rate_guard_env, monkeypatch
     monkeypatch.setattr(aux, "_resolve_nous_runtime_api", lambda **kw: (PLAN_JWT, "https://inference-api.nousresearch.com/v1"))
     monkeypatch.setattr(aux, "_aux_unhealthy_until", {})
     record_nous_rate_limit(headers={"retry-after": "600"})
+    assert aux._try_nous(vision=True) == (None, None)  # no model named yet
     assert aux.resolve_provider_client("nous", "deepseek/deepseek-v4")[0] is None
-    assert not aux._is_provider_unhealthy("nous", model="openai/gpt-6")
-    assert aux.resolve_provider_client("nous", "openai/gpt-6")[0] is not None
+    assert not aux._is_provider_unhealthy("nous")
+    assert aux.resolve_provider_client("nous", "gpt-6")[1] == "openai/gpt-6"

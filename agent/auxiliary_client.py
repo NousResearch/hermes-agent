@@ -2314,14 +2314,14 @@ def _try_nous(vision: bool = False, model: Optional[str] = None) -> tuple[Option
         from hermes_cli.anon_auth import is_anonymous_request
         anonymous = is_anonymous_request("nous", api_key)
         remaining = nous_rate_limit_remaining(anonymous=anonymous)
-        if remaining is not None and remaining > 0 and not on_chatgpt_plan(api_key, model):
+        if remaining and remaining > 0 and not on_chatgpt_plan(api_key, _normalize_resolved_model(model, "nous")):
             logger.debug("Auxiliary: skipping Nous Portal (rate-limited, resets in %.0fs)", remaining)
             # The health marker is provider-wide, so a full-length anonymous cooldown would
             # outlive signing in mid-cooldown; bound it instead of re-resolving credentials
             # (auth store lock, pool read) on every auxiliary call for the cooldown's duration.
-            _mark_provider_unhealthy(
-                "nous", ttl=min(remaining, 60.0) if anonymous else remaining,
-                reason="Nous Portal rate-limited", level=logging.INFO, model=model)
+            if not on_chatgpt_plan(api_key, "openai/"):  # it would hide the user's plan models too
+                _mark_provider_unhealthy("nous", ttl=min(remaining, 60.0) if anonymous else remaining,
+                                         reason="Nous Portal rate-limited", level=logging.INFO)
             return None, None
     lane = "vision" if vision else "text"
     # The free tier's host serves exactly one model, for every lane: asking it for the Portal's

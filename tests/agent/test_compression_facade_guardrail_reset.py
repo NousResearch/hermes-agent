@@ -75,10 +75,9 @@ def test_agent_without_guardrails_is_ignored():
     _compress(agent, messages, lambda current, **_kwargs: [{"role": "user", "content": "s"}])
 
 
-@pytest.mark.parametrize("in_place", [True, False], ids=["in-place", "rotated"])
 @pytest.mark.parametrize("commit_fails", [True, False], ids=["rollback", "commit"])
 def test_persistent_compaction_resets_guard_only_when_rewrite_survives(
-    tmp_path, monkeypatch, in_place, commit_fails,
+    tmp_path, monkeypatch, commit_fails,
 ):
     db = storage_handle(tmp_path)
     sid = "guard-window"
@@ -93,7 +92,6 @@ def test_persistent_compaction_resets_guard_only_when_rewrite_survives(
     original = copy.deepcopy(messages)
     durable_before = conversation(db, sid)
     agent = _agent_at_block_threshold(persistence=db, session_id=sid)
-    agent.compression_in_place = in_place
     attempts = []
 
     if commit_fails:
@@ -101,8 +99,7 @@ def test_persistent_compaction_resets_guard_only_when_rewrite_survives(
             attempts.append(True)
             raise sqlite3.OperationalError("injected compaction persistence failure")
 
-        repository, method = (db.messages, "compact") if in_place else (db.lineage, "publish_compression_child")
-        monkeypatch.setattr(repository, method, fail_commit)
+        monkeypatch.setattr(db.messages, "compact", fail_commit)
 
     rewritten = [{"role": "user", "content": "[CONTEXT COMPACTION] short summary"}]
     compressed, _ = _compress(agent, messages, lambda _current, **_kwargs: rewritten)
@@ -113,7 +110,7 @@ def test_persistent_compaction_resets_guard_only_when_rewrite_survives(
         assert conversation(db, sid) == durable_before
         assert not agent._tool_guardrails.before_call("skill_view", ARGS).allows_execution
     else:
-        assert (agent.session_id == sid) is in_place
+        assert agent.session_id == sid
         assert compressed != original
         assert conversation(db, agent.session_id)[0]["content"] == rewritten[0]["content"]
         assert agent._tool_guardrails.before_call("skill_view", ARGS).allows_execution

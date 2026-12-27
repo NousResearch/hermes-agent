@@ -14,13 +14,18 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from agent.image_eviction_policy import images_all_within_many_image_limit, latched_retire_count, outbound_image_retire_count, outbound_retired_image_ids
 from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens, strip_stale_audio_and_video
-from agent.compaction.compression_marker import (
-    ELISION_MARKER_MAX_LEN,
-    _elision_marker,
-    elide,
-    elide_middle,
+from agent.compaction.stubs import (
+    ELISION_MARKER_MAX_LEN, _elision_marker, elide, elide_middle, SKILL_PRUNED_MARKER_PREFIX,
+    _MAX_PRUNED_SKILL_MARKERS, _PRUNED_TOOL_PLACEHOLDER, _PRUNE_MIN_CHARS, _SKILL_PRUNED_MARKER_RE,
+    _TOOL_RESULT_SUMMARIZERS, _extract_pruned_skill_names, _filter_legacy_clarify_answers,
+    _is_clarify_non_response, _is_demotable_text, _is_protected_skill_row, _is_summary_stub,
+    _skill_pruned_marker, _skill_view_failed, _str_arg, _sum_clarify, _summarize_refused_tool_result,
+    _summarize_tool_result, _summarize_tool_result_unguarded, _failure_suffix, _json_dict,
+    _payload_failure_suffix, _result_dict, _result_failure_suffix, without_loop_text, ProactivePruneMixin,
+    unfinished_outcome, is_outcome_stub, delegate_stub, fallback_tool_action, search_stub, stub_arguments,
+    terminal_stub, tool_output_text,
 )
-from agent.anchors import _LEAN_ANCHOR_HEADING, build_anchor_index
+from agent.compaction.anchors import _LEAN_ANCHOR_HEADING, build_anchor_index
 from agent.auxiliary_client import (
     CODEX_STREAM_STALL_MARKER,
     AuxiliaryExplicitCancellation,
@@ -32,7 +37,7 @@ from agent.auxiliary_client import (
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.compaction.context_compressor_durable import DurableStateMixin
-from agent.compaction.context_compressor_media import (
+from agent.compaction.media import (
     _MAX_KEEP_TOOL_IMAGES,
     _content_has_images,
     _image_part_label,
@@ -49,27 +54,34 @@ from agent.compaction.context_compressor_media import (
     _tool_result_parts,
     evict_stale_outbound_tool_images,
 )
-from agent.compaction.context_compressor_tool_summaries import (
-    SKILL_PRUNED_MARKER_PREFIX,
-    _MAX_PRUNED_SKILL_MARKERS,
-    _PRUNED_TOOL_PLACEHOLDER,
-    _PRUNE_MIN_CHARS,
-    _SKILL_PRUNED_MARKER_RE,
-    _TOOL_RESULT_SUMMARIZERS,
-    _extract_pruned_skill_names,
-    _filter_legacy_clarify_answers,
-    _is_clarify_non_response,
-    _is_demotable_text,
-    _is_protected_skill_row,
-    _is_summary_stub,
-    _skill_pruned_marker,
-    _skill_view_failed,
-    _str_arg, _sum_clarify,
-    _summarize_refused_tool_result,
-    _summarize_tool_result,
-    _summarize_tool_result_unguarded,
+from agent.compaction.context_compressor_budget import (
+    _ALWAYS_REPLAYED_BUDGET_KEYS, _GATEWAY_REPLY_POINTER_RE, _MEDIA_DIRECTIVE_RE,
+    _NEWEST_TURN_ONLY_BUDGET_KEYS, _PATH_MENTION_RE, _REPLAY_BUDGET_KEYS,
+    _append_text_to_content, _authored_request_text, _bullets, _collect_path_mentions,
+    _collect_paths_from_jsonish, _compact_fallback_turn, _content_length_for_budget,
+    _dedupe_append, _estimate_msg_budget_tokens, _extract_tool_call_name_and_args,
+    _is_text_only_content, _last_assistant_index, _last_index_with_role, _memory_provider_section,
+    _model_threshold_key_rank, _pending_tool_round, _reasoning_details_text_chars,
+    _redact_compaction_text, _request_text_as_typed, _restated_request_text,
+    _serialized_length_for_budget, _tc_get, _tool_calls_by_id, resolve_model_threshold,
 )
-from agent.compaction.context_compressor_summary_errors import (
+from agent.compaction.context_compressor_handoff import (
+    OLD_QUOTE_LABEL, _COMPACTION_TAIL_MARKER, _NO_USER_TASK_SENTINEL,
+    HandoffAndInflightMixin, _HandoffScan, _typed_user_text, _fresh_compaction_message_copy, _last_template_visible_role,
+    _template_visible_role, is_before_summary, mark_rows_before_summary,
+)
+from agent.compaction.skills import (
+    LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS, TAIL_MAX_CONTEXT_FRACTION,
+    _LEAN_RECOVERY_HEADING, _LEAN_SESSION_LOG_HEADING, _LEAN_SESSION_LOG_SECTION,
+    _LEAN_USER_MESSAGES_BUDGET_CHARS, _LEAN_USER_MESSAGES_HEADING, _LEAN_USER_MESSAGE_MAX_CHARS,
+    _PRUNED_SKILLS_SECTION_HEADING, _SKILL_PRUNE_RECENT_WINDOW, _SYNTHETIC_USER_ROW_PREFIXES,
+    _build_anchor_index, _build_recovery_footer, _build_verbatim_user_section,
+    _collect_ghosted_skill_names, _collect_protected_skill_names, _reinject_pruned_skill_markers,
+    _skill_view_call_sites, _synthetic_user_row, format_user_quotes, skill_view_names_by_call_id,
+)
+from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
+from agent.compaction.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
+from agent.compaction.summary import (
     _CONSECUTIVE_OVERLOAD_ABORT_ESCALATION, _HYGIENE_PREAGENT_ONLY_COOLDOWN_MARKERS,
     _SUMMARY_MISSING_CREDENTIAL_MARKERS, _SUMMARY_PERMANENT_QUOTA_MARKERS,
     _SUMMARY_REFUSAL_PREFIX_RE, _TERMINAL_SUMMARY_FAILURES, _TIMEOUT_COOLDOWN_LADDER,
@@ -77,59 +89,21 @@ from agent.compaction.context_compressor_summary_errors import (
     _exc_status_code, _is_hygiene_preagent_only_cooldown, _is_refusal_response,
     _is_summary_access_or_quota_error, _is_summary_refusal, _next_timeout_cooldown,
     _response_finish_reason, _response_refusal_text, _short_error_text,
+    PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, _SALVAGE_KEEP_RECENT_TOOLS, _SALVAGE_SUMMARY_MAX_CHARS,
+    _STALE_REPLAY_PRUNE_KEYS, StaleHeldHistory, _archive_watermark_for, _looks_like_compaction_summary,
+    _prune_stale_reasoning_replay, _salvage_reduce_todo_snapshot, _set_sidecar, _strip_persistence_markers,
+    drop_shadowed_checkpoints, salvage_grown_transcript, stamp_db_persisted_markers,
+    BEFORE_SUMMARY_RULE, EPISTEMIC_STANCE_RULE, UNVERIFIED_HYPOTHESES_SECTION, _SECTION_INSTRUCTIONS,
+    _today_for_prompt, carried_task, label_records_before_summary,
+    SummaryDispatchMixin, SummaryGenerationMixin,
+    format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
 )
-from agent.compaction.context_compressor_salvage import (
-    PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, _COMPACTION_TAIL_MARKER, _NO_USER_TASK_SENTINEL,
-    _SALVAGE_KEEP_RECENT_TOOLS, _SALVAGE_SUMMARY_MAX_CHARS, _STALE_REPLAY_PRUNE_KEYS,
-    StaleHeldHistory, _archive_watermark_for, _fresh_compaction_message_copy,
-    _last_index_with_role, _last_template_visible_role, _looks_like_compaction_summary,
-    _prune_stale_reasoning_replay, _salvage_reduce_todo_snapshot, _set_sidecar,
-    _strip_persistence_markers, _template_visible_role, drop_shadowed_checkpoints,
-    salvage_grown_transcript, stamp_db_persisted_markers,
+from agent.compaction.summary_input import (
+    TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, typed_summary_messages,
 )
-from agent.compaction.context_compressor_budget import (
-    _ALWAYS_REPLAYED_BUDGET_KEYS, _GATEWAY_REPLY_POINTER_RE, _MEDIA_DIRECTIVE_RE,
-    _NEWEST_TURN_ONLY_BUDGET_KEYS, _PATH_MENTION_RE, _REPLAY_BUDGET_KEYS,
-    _append_text_to_content, _authored_request_text, _bullets, _collect_path_mentions,
-    _collect_paths_from_jsonish, _compact_fallback_turn, _content_length_for_budget,
-    _dedupe_append, _estimate_msg_budget_tokens, _extract_tool_call_name_and_args,
-    _is_text_only_content, _last_assistant_index, _memory_provider_section,
-    _model_threshold_key_rank, _pending_tool_round, _reasoning_details_text_chars,
-    _redact_compaction_text, _request_text_as_typed, _restated_request_text,
-    _serialized_length_for_budget, _tc_get, _tool_calls_by_id, resolve_model_threshold,
-)
-from agent.compaction.context_compressor_handoff import (
-    HandoffAndInflightMixin, _HandoffScan,
-)
-from agent.compaction.context_compressor_skill_anchors import (
-    LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS, TAIL_MAX_CONTEXT_FRACTION,
-    _LEAN_RECOVERY_HEADING, _LEAN_SESSION_LOG_HEADING, _LEAN_SESSION_LOG_SECTION,
-    _LEAN_USER_MESSAGES_BUDGET_CHARS, _LEAN_USER_MESSAGES_HEADING, _LEAN_USER_MESSAGE_MAX_CHARS,
-    _PRUNED_SKILLS_SECTION_HEADING, _SKILL_PRUNE_RECENT_WINDOW, _SYNTHETIC_USER_ROW_PREFIXES,
-    _build_anchor_index, _build_recovery_footer, _build_verbatim_user_section,
-    _collect_ghosted_skill_names, _collect_protected_skill_names, _reinject_pruned_skill_markers,
-    _skill_view_call_sites, _synthetic_user_row, _typed_user_text,
-)
-from agent.compaction.context_compressor_summary_gen import SummaryGenerationMixin, _SECTION_INSTRUCTIONS
-from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
-from agent.compaction.context_compressor_prellm import PreLlmSkipMixin
-from agent.compaction.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
-from agent.compaction.context_compressor_prune import (
-    _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix, without_loop_text,
-    ProactivePruneMixin, unfinished_outcome, is_outcome_stub, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
-)
-from agent.compaction.context_compressor_summary import (
-    SummaryDispatchMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
-)
-from agent.compaction.context_compressor_sampling import SummaryInputSamplingMixin
-from agent.compaction.context_compressor_prompt_rules import (
-    BEFORE_SUMMARY_RULE, EPISTEMIC_STANCE_RULE, OLD_QUOTE_LABEL, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt, carried_task,
-    format_user_quotes, is_before_summary, label_records_before_summary, mark_rows_before_summary,
-)
-from agent.compaction.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
 from agent.compaction.context_compressor_tail import (
-    demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, skill_view_names_by_call_id, tail_cut_pricer,
+    demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, tail_cut_pricer,
     elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
 )
 from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
@@ -143,8 +117,14 @@ from agent.compaction.cut_plan import (
     walk_tail_budget as _cut_walk_tail_budget,
 )
 from agent.compaction.guard import (
-    GuardSnapshot, block_reason as _guard_block_reason, evaluate_local as _guard_evaluate_local,
-    is_tripped as _guard_is_tripped,
+    GuardDecision, GuardSnapshot, Trigger, TriggerClass, block_reason as _guard_block_reason,
+    is_tripped as _guard_is_tripped, trigger_class as _guard_trigger_class,
+)
+from agent.compaction.session import CompactionSession
+from agent.compaction.policy import (
+    DEFAULT_IMAGE_COST as _POLICY_DEFAULT_IMAGE_COST,
+    CompactionPolicy,
+    compute_threshold as _policy_compute_threshold,
 )
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, stamp_data_use
@@ -365,7 +345,7 @@ class ContextCompressor(
             self._resolved_context_length = get_model_context_length(
                 self.model, base_url=self.base_url, api_key=self.api_key, config_context_length=self._config_context_length,
                 provider=self.provider, custom_providers=self.custom_providers)
-            self._context_default = (self.model, self.base_url, last_defaulted_context_length())  # agent.context_pin label
+            self._context_default = (self.model, self.base_url, last_defaulted_context_length())  # agent.compaction.context_pin label
             # Raise-only small-context floor; must run after context_length resolves and before threshold_tokens derives.
             self.threshold_percent = self._effective_threshold_percent(self._resolved_context_length, self._base_threshold_percent)
             self._emit_init_summary_once()
@@ -419,6 +399,38 @@ class ContextCompressor(
         self._tail_token_budget = value
 
     @property
+    def policy(self) -> CompactionPolicy:
+        """Frozen ``CompactionPolicy`` snapshot reflecting this compressor's resolved window and budgets."""
+        ctx = self.context_length
+        learned = self.__dict__.get("_learned_image_tokens")
+        img_cost = learned if isinstance(learned, int) and learned > 0 else _POLICY_DEFAULT_IMAGE_COST
+        return CompactionPolicy(
+            enabled=True,
+            context_length=ctx,
+            threshold=self.threshold_tokens,
+            tail_budget=self.tail_token_budget,
+            protect_first_n=self.protect_first_n,
+            protect_last_n=self.protect_last_n,
+            max_attempts=3,
+            abort_on_failure=bool(self.abort_on_summary_failure),
+            input_window=self._effective_input_window(ctx, self.max_tokens),
+            image_cost=img_cost,
+        )
+
+    @property
+    def compaction_session(self) -> CompactionSession:
+        """The session every automatic admission is decided by: its window follows :attr:`policy`
+        (not the base ``engine_policy``) and its latches are adopted from this compressor's durable
+        fields on every read."""
+        session = self._compaction_session
+        if session is None:
+            session = self._compaction_session = CompactionSession(self.policy)
+        else:
+            session.rebase(self.policy)
+        session.guard_snapshot = self._guard_snapshot()
+        return session
+
+    @property
     def max_summary_tokens(self) -> int:
         if self._max_summary_tokens is None:
             self._max_summary_tokens = min(int(self.context_length * 0.05), _SUMMARY_TOKENS_CEILING)
@@ -453,6 +465,8 @@ class ContextCompressor(
 
     def _reset_session_compaction_state(self) -> None:
         """Shared per-session reset for /new, /reset and session end."""
+        if self._compaction_session is not None:
+            self._compaction_session.reset()
         # A handoff may carry role="user" only for alternation, so role alone can't prove a human turn existed.
         self._previous_summary = self._summary_has_user_turn = self._last_summary_error = None
         self._last_aux_model_failure_error = self._last_aux_model_failure_model = None
@@ -917,35 +931,9 @@ class ContextCompressor(
         context_length: int, threshold_percent: float, max_tokens: int | None = None,
     ) -> int:
         """Compute the compaction trigger in tokens from the effective input budget.
-        Base is ``(context_length - max_tokens) * threshold_percent`` floored at MINIMUM_CONTEXT_LENGTH;
-        when the floor binds it is capped at 85% of the budget so small windows can still fire.
-
-        The base value is ``effective_input_budget * threshold_percent``, floored at
-        ``MINIMUM_CONTEXT_LENGTH`` so large-context models don't compress prematurely at 50%. BUT that floor
-        degenerates at small windows: for a model whose ``context_length`` is at/below the minimum (e.g. a
-        64K local model), ``max(0.5*64000, 64000) == 64000`` makes the threshold equal the ENTIRE window —
-        auto-compression can never fire because the provider rejects the request before usage reaches 100%
-        (#14690).
-        The provider reserves ``max_tokens`` of output space out of the same window, so the usable INPUT
-        budget is ``context_length - max_tokens``. With a large ``max_tokens`` (e.g. 65536 on a custom
-        provider) the input budget is materially smaller than the raw window, and a threshold based on the
-        full window lets the session hit a provider 400 before compaction fires (#43547). The percentage and
-        the degenerate-window check below both operate on the effective input budget. ``max_tokens=None``
-        (provider default) conservatively assumes no reservation (full window).
-        """
+        Delegates to :func:`agent.compaction.policy.compute_threshold` (single decision owner)."""
         effective_window = ContextCompressor._effective_input_window(context_length, max_tokens)
-        pct_value = int(effective_window * threshold_percent)
-        floored = max(pct_value, MINIMUM_CONTEXT_LENGTH)
-        # The floor must not consume output headroom: cap at 85% when it is the binding term. Near-minimum windows
-        # otherwise trigger at ~98%, and providers that silently clip over-window prompts (ollama) never raise the
-        # overflow backstop, so the session wedges. An explicit threshold_percent above 85% is user intent; not capped.
-        trigger_cap = int(effective_window * ContextCompressor._MIN_CTX_TRIGGER_RATIO)
-        if effective_window > 0 and floored > pct_value and floored > trigger_cap:
-            floored = max(pct_value, trigger_cap)
-        # A percentage at/above the window is unreachable; trigger at 85% instead.
-        if effective_window > 0 and floored >= effective_window:
-            return max(1, min(trigger_cap, effective_window - 1))
-        return floored
+        return _policy_compute_threshold(effective_window, threshold_percent)
 
     def __init__(
         self, model: str, threshold_percent: float = 0.50, protect_first_n: int = 3, protect_last_n: int = 20,
@@ -1165,6 +1153,27 @@ class ContextCompressor(
             refill_tripped=self._refill_watch.tripped,
         )
 
+    def evaluate_guard(
+        self,
+        *,
+        trigger: Trigger | str = Trigger.PRE_API,
+        now_monotonic: float | None = None,
+        now_wall: float | None = None,
+    ) -> GuardDecision:
+        """Evaluate local compaction guard state for *trigger* via :func:`agent.compaction.guard.evaluate_local`."""
+        tclass = _guard_trigger_class(trigger)
+        if tclass is TriggerClass.MANUAL:
+            return GuardDecision(allow=True, reason=None)
+        mono = time.monotonic() if now_monotonic is None else now_monotonic
+        wall = time.time() if now_wall is None else now_wall
+        return self._session_guard_decision(ignore_cooldown=tclass is TriggerClass.OVERFLOW, now_monotonic=mono, now_wall=wall)
+
+    def _session_guard_decision(self, *, ignore_cooldown: bool, now_monotonic: float, now_wall: float) -> GuardDecision:
+        """Ask :attr:`compaction_session` (latches adopted from this compressor) for the automatic verdict."""
+        return self.compaction_session.evaluate_guard(
+            Trigger.OVERFLOW if ignore_cooldown else Trigger.PRE_API, now_monotonic=now_monotonic, now_wall=now_wall,
+        )
+
     def _compression_block_reason(self, *, ignore_cooldown: bool = False) -> str | None:
         """Block reason: ``"cooldown:<s>"``, ``"structural_backoff:<s>"``, ``"ineffective"``, or None (a cooldown the
         gate's ``ignore_cooldown`` bypassed is never the reason)."""
@@ -1197,11 +1206,8 @@ class ContextCompressor(
 
     def _automatic_compression_blocked_locally(self, *, ignore_cooldown: bool = False) -> bool:
         """Evaluate the automatic-compaction gate on in-memory state via ``agent.compaction.guard``."""
-        decision = _guard_evaluate_local(
-            self._guard_snapshot(),
-            now_monotonic=time.monotonic(),
-            now_wall=time.time(),
-            ignore_cooldown=ignore_cooldown,
+        decision = self._session_guard_decision(
+            ignore_cooldown=ignore_cooldown, now_monotonic=time.monotonic(), now_wall=time.time(),
         )
         if decision.new_recovery_deadline is not None:
             self._set_anti_thrash_recovery_deadline(decision.new_recovery_deadline)

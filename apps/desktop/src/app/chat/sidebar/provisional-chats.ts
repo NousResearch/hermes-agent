@@ -9,7 +9,7 @@ import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { runtimeTranslations } from '@/i18n/runtime'
 import { sessionTitle } from '@/lib/chat-runtime'
-import { useStoresSelector } from '@/lib/use-session-slice'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import { $draftTabFolders, draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
@@ -74,7 +74,7 @@ interface ProvisionalChatInput {
   stubs: readonly SessionInfo[]
   /** The folder the client last asked each tab to use, by runtime id (`$draftTabFolders`). */
   tabFolders: Readonly<Record<string, string>>
-  tiles: readonly SessionTile[]
+  tiles: readonly Pick<SessionTile, 'runtimeId' | 'storedSessionId'>[]
   /** The localized "Untitled chat" copy for this shell. */
   untitledLabel: string
 }
@@ -246,7 +246,14 @@ export function useProvisionalChats(): SessionInfo[] {
   const draftCwd = useFreshDraftCwd()
   const stubs = useStore($unlistedSessionOwnerRows)
   const tabFolders = useStore($draftTabFolders)
-  const tiles = useStore($sessionTiles)
+  // Only the unsent drafts' own tabs: opening, moving or binding any other tab moves no row here.
+  const draftTiles = useStoreSelector($sessionTiles, tiles =>
+    JSON.stringify(
+      tiles
+        .filter(tile => stubs.some(stub => stub.id === tile.storedSessionId))
+        .map(({ runtimeId, storedSessionId }) => ({ runtimeId, storedSessionId }))
+    )
+  )
   const sessions = useStore($sessions)
   const cron = useStore($cronSessions)
   const messaging = useStore($messagingSessions)
@@ -281,10 +288,22 @@ export function useProvisionalChats(): SessionInfo[] {
       removed,
       stubs,
       tabFolders,
-      tiles,
+      tiles: JSON.parse(draftTiles) as ProvisionalChatInput['tiles'],
       untitledLabel
     })
-  }, [cron, draftCwd, draftOwner, mainDraftOpen, messaging, removed, sessions, stubs, tabFolders, tiles, untitledLabel])
+  }, [
+    cron,
+    draftCwd,
+    draftOwner,
+    draftTiles,
+    mainDraftOpen,
+    messaging,
+    removed,
+    sessions,
+    stubs,
+    tabFolders,
+    untitledLabel
+  ])
 }
 
 /** Whether a provisional row's draft tab may have history: its live runtime

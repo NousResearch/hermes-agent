@@ -131,7 +131,7 @@ def test_continue_runs_the_finished_child_on_its_transcript_route_and_toolsets()
 
 
 def test_continue_after_the_parent_rotated_keeps_the_child_marked_as_its_parents_delegate():
-    """Regression for #162922. With ``compression.in_place: false`` a compaction moves the chat to a new session id.
+    """Regression for #162922. The retired ``compression.in_place: false`` moved the chat to a new session id.
     A continue after that rebuilt the child with the chat's NEW id as its ``_delegate_from`` while the row kept its
     original parent, so every reader that matches marker to parent took the child for the chat's continuation."""
     from agent.subagents.spawn import delegate_task

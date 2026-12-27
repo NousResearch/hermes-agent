@@ -183,6 +183,8 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     archived: bool | None = None
     started_at: float | None = None
     last_active_at: float | None = None
+    # Epoch seconds the running turn started; null while idle, absent from an owner that predates it.
+    turn_started_at: float | None = None
     yolo: bool | None = None
     # The owning profile's ``approvals.mode`` (manual / smart / off). Absent from an owner that predates it.
     approval_mode: str | None = None
@@ -203,6 +205,8 @@ class CanonicalSnapshot(Result):
     display_messages: list[TranscriptMessage] | None = None
     message_count: int
     running: bool
+    # Epoch seconds the running turn started; null while idle, absent from an owner that predates it.
+    turn_started_at: float | None = None
     authority_epoch: int
     replay_epoch: str
     last_sequence: int
@@ -412,6 +416,12 @@ class CanonicalEventsParams(CanonicalSessionParams):
     last_sequence: int = 0
     last_seen: int = 0
     replay_epoch: str | None = None
+    #: Answer at most about this many bytes of events and say ``more`` when some are left, so a large
+    #: replay does not hold every other frame of the socket behind it. Only for a connection whose
+    #: ``gateway.ready`` advertised ``replay_paging``; an older owner refuses the key. Only when
+    #: ``max_bytes`` is set can a window over 256 KiB trigger ``snapshot_required`` by size alone,
+    #: and only if it contains neither open text deltas nor terminal output.
+    max_bytes: int | None = Field(default=None, ge=0)
 
 
 class CanonicalReplayEvent(Result):
@@ -434,6 +444,9 @@ class CanonicalEventsResult(Result):
     truncated: bool
     snapshot_required: bool
     count: int
+    #: ``max_bytes`` left newer events out: ask again from the last ``seq`` in ``events``. Absent
+    #: when the call set no limit.
+    more: bool | None = None
     open_requests: list[OpenRequestEntry] | None = None
 
 

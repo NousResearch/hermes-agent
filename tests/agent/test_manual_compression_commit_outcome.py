@@ -1,8 +1,7 @@
 """What ``/compress`` reports must match what the store kept, not what the lists look like.
 
-A rotation can swap in a longer stored history before it summarizes, so after a rolled-back save (or an engine
-that changed nothing) the returned list differs from the caller's and used to read as "Compressed: 60 → 61".
-And the commit's session-end reset clears the compressor's fallback fields, so a stored static fallback used to
+After a rolled-back save (or an engine that changed nothing) the headline must name no count the stored
+transcript could disagree with. And the commit's session-end reset clears the compressor's fallback fields, so a stored static fallback used to
 be reported as an ordinary summary. Real AIAgent, compressor and SQLite store; only the summary call is stubbed.
 """
 
@@ -31,9 +30,9 @@ def _no_summary(*_a, **_kw):
     raise RuntimeError("stub summary outage")
 
 
-@pytest.fixture(params=[True, False], ids=["in_place", "rotation"])
-def chat(request, tmp_path):
-    """A stored chat with one row newer than the caller's snapshot, the rotation's adoption trigger."""
+@pytest.fixture
+def chat(tmp_path):
+    """A stored chat with one row newer than the caller's snapshot."""
     from persistence_assembly import open_persistence, profile_scope
 
     home = Path(tmp_path) / "home"
@@ -51,7 +50,6 @@ def chat(request, tmp_path):
             agent = AIAgent(
                 api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
                 persistence=store, session_id=SID, skip_context_files=True, skip_memory=True)
-        agent.compression_in_place = request.param
         agent._session_db_created = True
         agent.context_compressor.protect_first_n, agent.context_compressor.protect_last_n = 1, 2
         yield SimpleNamespace(store=store, agent=agent, before=before, path=home / "state.db")
@@ -85,7 +83,7 @@ def test_report_follows_the_store(chat, summarizer):
     assert not failed.committed and failed.removed == 0
     # A rollback restores the store, which other surfaces may have grown meanwhile: the attempt only knows
     # its own snapshot, so the headline names no count that could disagree with the stored transcript.
-    assert len(failed.after_messages) == (60 if chat.agent.compression_in_place else 61)
+    assert len(failed.after_messages) == 60
     assert failed.summary["headline"] == "Compression failed: no messages were removed"
     # ``aborted`` + ``noop``: every surface already shows these as a failure that removed nothing.
     assert failed.summary["aborted"] and failed.summary["noop"] and not failed.summary["fallback_used"]

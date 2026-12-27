@@ -5,9 +5,10 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
-from agent.compaction.compression_marker import elide
+from agent.compaction.stubs import elide
 from agent.compaction.context_compressor_budget import (
     _append_text_to_content,
     _authored_request_text,
@@ -18,14 +19,6 @@ from agent.compaction.context_compressor_budget import (
     _restated_request_text,
     _tc_get,
 )
-from agent.compaction.context_compressor_prompt_rules import mark_rows_before_summary
-from agent.compaction.context_compressor_salvage import (
-    _COMPACTION_TAIL_MARKER,
-    _NO_USER_TASK_SENTINEL,
-    _fresh_compaction_message_copy,
-    _last_template_visible_role,
-    _template_visible_role,
-)
 from agent.compaction.context_compressor_tail import lean_trigger_limit, tail_cut_pricer, tail_cut_progress_floor
 from agent.compaction.cut_plan import (
     align_boundary_backward as _cut_align_boundary_backward,
@@ -34,6 +27,7 @@ from agent.compaction.cut_plan import (
     find_last_user_idx as _cut_find_last_user_idx,
     is_real_user_turn as _cut_is_real_user_turn,
     real_user_indices_desc as _cut_real_user_indices_desc,
+    sanitize_tool_pairs as _cut_sanitize_tool_pairs,
 )
 from session_rules import turns as _turns
 from session_rules.turns import (
@@ -45,6 +39,7 @@ from session_rules.turns import (
     _HISTORICAL_SUMMARY_PREFIXES,
     _HISTORICAL_TASK_SECTION_RE,
     _INFLIGHT_TASK_REPLAY_HEADER,
+    _DB_PERSISTED_MARKER,
     _MERGED_SUMMARY_DELIMITER,
     _SUMMARY_END_MARKER,
     _content_text_for_contains,
@@ -60,6 +55,64 @@ _AUTO_FOCUS_TURN_MAX_CHARS = 260
 _AUTO_FOCUS_MAX_CHARS = 700
 _ACTIVE_TASK_MAX_CHARS = 1400
 _MAX_TAIL_MESSAGE_FLOOR = 8
+# Carried-forward tail rows archive as rewind-style (active=0, compacted=0) so
+# they don't duplicate live copies in recall; never persisted (unknown column).
+_COMPACTION_TAIL_MARKER = "_compaction_tail"
+_NO_USER_TASK_SENTINEL = "None. This session contains no user-authored turns."
+
+
+def _fresh_compaction_message_copy(msg: dict[str, Any]) -> dict[str, Any]:
+    """Copy a message for compaction assembly without persistence markers."""
+    fresh = msg.copy()
+    fresh.pop(_DB_PERSISTED_MARKER, None)
+    return fresh
+
+
+def _template_visible_role(message: Any) -> Optional[str]:
+    """Role as counted by strict chat-template alternation checks."""
+    if not isinstance(message, dict):
+        return None
+    role = message.get("role")
+    return None if role == "tool" or (role == "assistant" and message.get("tool_calls")) else role
+
+
+def _last_template_visible_role(messages: list[dict[str, Any]]) -> Optional[str]:
+    """Last role a strict alternation template would count in *messages*."""
+    return next(
+        (role for role in (_template_visible_role(m) for m in reversed(messages)) if role is not None),
+        None,
+    )
+
+
+# Order of rows older than the summary they are folded into. The first compaction keeps the opening rows
+# verbatim ahead of its summary; the second folds those rows too, so they reach the summarizer after a
+# summary that may already record their correction.
+_BEFORE_SUMMARY_KEY = "_before_previous_summary"  # summarizer-window copies only; never assembled or stored
+BEFORE_SUMMARY_LABEL = "[OLDER THAN PREVIOUS SUMMARY]"
+AFTER_SUMMARY_LABEL = "[NEWER THAN PREVIOUS SUMMARY]"
+OLD_QUOTE_LABEL = "[SENT BEFORE AN EARLIER SUMMARY]"  # stays true when the quote itself is folded again
+
+
+def is_before_summary(message: dict[str, Any]) -> bool:
+    return bool(message.get(_BEFORE_SUMMARY_KEY))
+
+
+def _timestamp(message: dict[str, Any]) -> Optional[float]:
+    value = message.get("timestamp")
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
+
+
+def mark_rows_before_summary(rows: Sequence[Optional[dict[str, Any]]], summary: dict[str, Any]) -> list:
+    """Mark copies of the *rows* standing ahead of *summary*. A row stamped later than the summary is newer
+    (a re-inserted request), and without a user row the lead may be tail tool calls: both stay unmarked."""
+    if not any(row and row.get("role") == "user" for row in rows):
+        return list(rows)
+    limit = _timestamp(summary)
+    return [
+        row if row is None or (limit is not None and (_timestamp(row) or 0) > limit)
+        else {**row, _BEFORE_SUMMARY_KEY: True}
+        for row in rows
+    ]
 
 
 def _typed_user_text(content: str) -> str:
@@ -322,44 +375,8 @@ class HandoffAndInflightMixin:
         return set(tool_call_id_variants(tc))
 
     def _sanitize_tool_pairs(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Remove orphaned tool results and strip orphaned tool_calls after compression.
-        Stubs would be dropped by repair_message_sequence when call_id != id."""
-        from agent.agent_runtime_helpers import _classify_tool_call_orphans
-        _, result_call_ids, orphaned_result_msgs, missing_tool_calls = _classify_tool_call_orphans(messages)
-        orphaned_results = {id(m) for m in orphaned_result_msgs}
-        if orphaned_results:
-            messages = [m for m in messages if id(m) not in orphaned_results]
-            if not self.quiet_mode:
-                logger.info("Compression sanitizer: removed %d orphaned tool result(s)", len(orphaned_results))
-        # Strip orphaned tool_calls (not stub them: stubs get dropped by repair_message_sequence
-        # when call_id != id). A call survives if ANY id variant still has a result.
-        if not missing_tool_calls:
-            return messages
-        # In-flight protection: compression can fire before the executor appends the result, so the last non-tool
-        # assistant's calls are presumed pending and kept verbatim (skip trailing tool results first: a multi-call
-        # batch between appends is still in flight). Unanswered survivors are stubbed pre-API by sanitize_api_messages.
-        idx = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") != "tool"), -1)
-        trailing_inflight = messages[idx] if idx >= 0 and messages[idx].get("role") == "assistant" else None
-        stripped_count = 0
-        for msg in messages:
-            tcs = msg.get("tool_calls")
-            if msg.get("role") != "assistant" or msg is trailing_inflight or not tcs:
-                continue
-            kept = [tc for tc in tcs if self._tool_call_id_variants(tc) & result_call_ids]
-            if len(kept) == len(tcs):
-                continue
-            stripped_count += len(tcs) - len(kept)
-            if kept:
-                msg["tool_calls"] = kept
-            else:
-                msg.pop("tool_calls", None)
-                # Keep visible content so the API does not reject an empty turn.
-                content = msg.get("content")
-                if not content or (isinstance(content, str) and not content.strip()):
-                    msg["content"] = "(tool call removed)"
-        if stripped_count and not self.quiet_mode:
-            logger.info("Compression sanitizer: stripped %d orphaned tool_call(s) from assistant messages", stripped_count)
-        return messages
+        """Remove orphaned tool results and strip orphaned tool_calls after compression."""
+        return _cut_sanitize_tool_pairs(messages, quiet_mode=self.quiet_mode)
 
     def _align_boundary_forward(self, messages: list[dict[str, Any]], idx: int) -> int:
         """Push a compress-start boundary forward past any orphan tool results."""

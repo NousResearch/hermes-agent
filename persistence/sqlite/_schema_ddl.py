@@ -5,6 +5,7 @@ import re
 import sqlite3
 from typing import Sequence
 
+from persistence.authority.vocabulary import STEERING
 from persistence.housekeeping.maintenance import (
     SESSION_CHANGE_JOURNAL, SESSION_CHANGE_JOURNAL_ROWS, SESSION_PROJECTION_FIELDS, SESSIONS_LIST_REVISION_KEY,
     SESSIONS_LIST_REVISION_TRIGGERS,
@@ -126,6 +127,13 @@ def _first_segments_not_marked_with_their_parent(cursor: sqlite3.Cursor) -> list
 # v35: data-only — re-bind a continued subagent's ``_delegate_from`` to the row's own parent (same place).
 SCHEMA_VERSION = 35
 
+# Nullable columns a read-only open may find missing (a store its gateway, still on the previous release, has
+# not reconciled). They only say when a running turn started, so a reader answers NULL instead of failing.
+READER_OPTIONAL_COLUMNS = {
+    "sessions": frozenset({"turn_started_at"}),
+    "session_admissions": frozenset({"started_at"}),
+}
+
 # FTS storage-layout version, tracked INDEPENDENTLY of SCHEMA_VERSION in the
 # state_meta key ``fts_storage_version``. The main schema version advances
 # freely on open (so future migrations always land); the FTS *layout* only
@@ -235,6 +243,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     last_activity_at REAL,
     last_activity_description TEXT,
     last_activity_provenance TEXT,
+    -- When the running turn started; NULL while idle (conversation/_store/turn_clock.py).
+    turn_started_at REAL,
     api_call_count INTEGER DEFAULT 0,
     handoff_state TEXT,
     handoff_platform TEXT,
@@ -345,6 +355,8 @@ CREATE TABLE IF NOT EXISTS session_admissions (
     -- The transcript high-water mark the claim snapshotted: ``messages.id`` at the instant the turn
     -- became ``started``, so every row this turn writes is above it (``branch``'s active-turn boundary).
     transcript_mark INTEGER,
+    -- Epoch seconds of the claim that made the row ``started``; NULL for a row claimed before the column existed.
+    started_at REAL,
     UNIQUE (principal_id, target_session_id, request_id),
     CHECK (status != 'started' OR (owner_epoch IS NOT NULL AND generation IS NOT NULL))
 );
@@ -358,6 +370,14 @@ CREATE INDEX IF NOT EXISTS session_admissions_pending
 -- The WHERE is built from CRON_PRINCIPAL_ID, the literal the run queries inline, so they cannot drift.
 CREATE INDEX IF NOT EXISTS idx_session_admissions_cron_request
     ON session_admissions(principal_id, request_id, target_session_id) WHERE principal_id = '{CRON_PRINCIPAL_ID}';
+-- Settled rows stay for good, so the lookups below scanned a table that only grows. Open rows are a handful:
+-- a query meets the partial index only when it repeats ``status != 'terminal'`` itself.
+CREATE INDEX IF NOT EXISTS idx_session_admissions_open
+    ON session_admissions(status, principal_id, target_session_id) WHERE status != 'terminal';
+CREATE INDEX IF NOT EXISTS idx_session_admissions_steering
+    ON session_admissions(outcome, owner_epoch) WHERE status = 'terminal' AND outcome = '{STEERING}';
+CREATE INDEX IF NOT EXISTS idx_session_admissions_request
+    ON session_admissions(request_id, principal_id, target_session_id);
 CREATE TABLE IF NOT EXISTS worker_executions (
     execution_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE RESTRICT,
@@ -372,6 +392,8 @@ CREATE TABLE IF NOT EXISTS worker_executions (
 -- inside the write transaction; without this each probe scanned the whole (only-growing) table.
 CREATE INDEX IF NOT EXISTS idx_worker_executions_session_status
     ON worker_executions(session_id, status);
+CREATE INDEX IF NOT EXISTS idx_worker_executions_open
+    ON worker_executions(status, owner_epoch) WHERE status != 'terminal';
 CREATE TABLE IF NOT EXISTS worker_receipts (
     execution_id TEXT NOT NULL REFERENCES worker_executions(execution_id) ON DELETE RESTRICT,
     sequence INTEGER NOT NULL CHECK (sequence > 0),
@@ -615,6 +637,14 @@ BEGIN
 # otherwise dies on the bare FK with no hint. It prints the RAISE text verbatim and buckets errors by phrase,
 # so the text must stay free of the words it reads as storage damage, lock contention or disk trouble.
 DEFERRED_INDEX_SQL = """
+DROP TRIGGER IF EXISTS sessions_turn_clock_end;
+CREATE TRIGGER IF NOT EXISTS sessions_turn_clock_end
+AFTER UPDATE OF ended_at ON sessions
+WHEN new.ended_at IS NOT NULL AND new.turn_started_at IS NOT NULL
+BEGIN
+    -- An ended session runs no turn, whichever of the end paths closed it.
+    UPDATE sessions SET turn_started_at = NULL WHERE id = new.id;
+END;
 DROP TRIGGER IF EXISTS sessions_runtime_ledger_delete_guard;
 CREATE TRIGGER IF NOT EXISTS sessions_runtime_ledger_delete_guard
 BEFORE DELETE ON sessions

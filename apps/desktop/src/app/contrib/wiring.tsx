@@ -18,6 +18,7 @@ import { StartupOverlay } from '@/components/boot-failure-overlay'
 import { ExternalOpenFailedDialog } from '@/components/external-open-failed-dialog'
 import { FindBar } from '@/components/find-bar'
 import { GatewayConnectingOverlay } from '@/components/gateway-connecting-overlay'
+import { PendingMemoryDialog } from '@/components/memory/pending-memory-dialog'
 import { NotificationStack } from '@/components/notifications'
 import { $newSessionTabAction, registerPaneCloser } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
@@ -97,7 +98,6 @@ import { NewVersionNotice } from '../discovery/new-version-notice'
 import { NotificationBell } from '../discovery/notification-tray'
 import { useGatewayBoot } from '../gateway/hooks/use-gateway-boot'
 import { useGatewayRequest } from '../gateway/hooks/use-gateway-request'
-import { useHermesConfigRecord } from '../hooks/use-config-record'
 import { useKeybinds } from '../hooks/use-keybinds'
 import { useHudHandoff } from '../hud/handoff'
 import { ModelPickerOverlay } from '../model-picker-overlay'
@@ -138,7 +138,6 @@ import { SessionImportView } from '../session-import'
 import { SessionPickerOverlay } from '../session-picker-overlay'
 import { SessionSwitcher } from '../session-switcher'
 import { useBackgroundQueueDrain } from '../session/hooks/use-background-queue-drain'
-import { useContextSuggestions } from '../session/hooks/use-context-suggestions'
 import { useCwdActions } from '../session/hooks/use-cwd-actions'
 import { useHermesConfig } from '../session/hooks/use-hermes-config'
 import { useMessageStream } from '../session/hooks/use-message-stream'
@@ -147,6 +146,7 @@ import { useOwnerQueueReconcile } from '../session/hooks/use-owner-queue-reconci
 import { usePreviewRouting } from '../session/hooks/use-preview-routing'
 import { usePromptActions } from '../session/hooks/use-prompt-actions'
 import { retryManualRouteResume, useRouteResume } from '../session/hooks/use-route-resume'
+import { useSavedChatPreview } from '../session/hooks/use-saved-chat-preview'
 import { useSessionActions } from '../session/hooks/use-session-actions'
 import type { BranchTarget } from '../session/hooks/use-session-actions/options'
 import { transcriptRestScope } from '../session/hooks/use-session-actions/provisional-transcript'
@@ -194,10 +194,12 @@ import { useNewProjectSessionRequest } from './hooks/use-new-project-session-req
 import { usePetBridge } from './hooks/use-pet-bridge'
 import { PreviewSigninsBoot } from './hooks/use-preview-signins-boot'
 import { useQuickEntryBridge } from './hooks/use-quick-entry-bridge'
+import { useResumeLastSession } from './hooks/use-resume-last-session'
 import { useSessionTileDelegate } from './hooks/use-session-tile-delegate'
 import { MainWindowOverlays } from './main-window-overlays'
 import { McpInstallDeepLinkDialog } from './mcp-install-deeplink-dialog'
 import { useTitlebarToolContributions } from './panes'
+import { ScopedTitlebarBody } from './scoped-titlebar-body'
 import { type AmbientGatewayRequest, createSessionRpcDispatcher } from './session-rpc-dispatcher'
 import { SimplifiedNavigationSurface } from './simplified-navigation-surface'
 import { ChatRoutesSurface, SidebarSurface, StatusbarSurface, TerminalSurface } from './surfaces'
@@ -449,6 +451,20 @@ function openStoredSessionFromWiring(
   )
 }
 
+// Mounted once per window (shared across main, HUD, and popped-out shells).
+function SharedWindowDialogs() {
+  return (
+    <>
+      <SessionSwitcher />
+      <FileActionDialogs />
+      <McpInstallDeepLinkDialog />
+      <PendingMemoryDialog />
+      <RemoteFolderPicker />
+      <FindBar />
+    </>
+  )
+}
+
 export function ContribWiring({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const location = useLocation()
@@ -657,15 +673,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const { handleDesktopGatewayEvent, restartPreviewServer } = usePreviewRouting({
     baseHandleGatewayEvent: handleGatewayEvent,
     currentCwd,
-    requestGateway
-  })
-
-  // Composer @-mention context suggestions (files/dirs under the cwd).
-  useContextSuggestions({
-    activeSessionId,
-    activeSessionIdRef,
-    currentCwd,
-    gatewayState,
     requestGateway
   })
 
@@ -915,6 +922,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     [activeSessionIdRef, updateSessionState]
   )
 
+  useSavedChatPreview(gatewayState, routedSessionId, selectedStoredSessionIdRef)
   useRouteResume({
     activeSessionId,
     activeSessionIdRef,
@@ -1026,13 +1034,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // remembered-session restore, and cross-window session-list sync.
   const previewTarget = useStore($previewTarget)
 
-  // display.resume_last_session gates the cold-start restore. `undefined` while
-  // the record is still loading holds the restore latch open; a failed fetch
-  // falls back to the historical behavior (resume).
-  const configRecord = useHermesConfigRecord()
-  const resumeLastSession = configRecord.isPending
-    ? undefined
-    : (configRecord.data?.display as { resume_last_session?: unknown } | undefined)?.resume_last_session !== false
+  const resumeLastSession = useResumeLastSession(normalizeProfileKey(activeGatewayProfile))
 
   useDesktopIntegrations({
     activeProfile: normalizeProfileKey(activeGatewayProfile),
@@ -1275,8 +1277,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const titlebarToolsWidth =
     paneToolCount > 0 ? `calc(${systemToolsWidth} + ${titlebarToolsWidthCss(paneToolCount)})` : systemToolsWidth
 
-  const leftToolsWidth = titlebarToolsWidthCss(clusters.left)
-
   // Native caption reservations can translate chrome without resizing it.
   useEffect(() => {
     window.dispatchEvent(new CustomEvent(TITLEBAR_CHROME_CHANGED_EVENT))
@@ -1291,26 +1291,26 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           style={
             {
               ...controlsVars,
-              '--titlebar-controls-width': leftToolsWidth,
               '--titlebar-controls-y-nudge': titlebarControlsYNudge(titlebarChrome),
-              '--titlebar-tools-right': titlebarToolsRight,
-              '--titlebar-tools-width': titlebarToolsWidth,
-              '--shell-preview-toolbar-gap': systemToolsWidth
+              '--titlebar-tools-right': titlebarToolsRight
             } as CSSProperties
           }
         >
-          {/* HUD and the popped-out Browser have no titlebar to hang these off —
-            the clusters are `fixed`, so without this they'd float over the
-            surface as orphaned buttons. */}
-          {!isHudWindow() && !isBrowserWindow() && (
-            <TitlebarControls
-              leftTools={leftTitlebarTools}
-              onOpenSettings={() => navigate(SETTINGS_ROUTE)}
-              tools={rightTitlebarTools}
-            />
-          )}
-          {children}
-          {!isHudWindow() && !isBrowserWindow() && <TitlebarSessionTab />}
+          <ScopedTitlebarBody
+            controls={
+              <TitlebarControls
+                leftTools={leftTitlebarTools}
+                onOpenSettings={() => navigate(SETTINGS_ROUTE)}
+                tools={rightTitlebarTools}
+              />
+            }
+            sessionTab={<TitlebarSessionTab />}
+            showChrome={!isHudWindow() && !isBrowserWindow()}
+            systemToolsWidth={systemToolsWidth}
+            titlebarToolsWidth={titlebarToolsWidth}
+          >
+            {children}
+          </ScopedTitlebarBody>
           {!isHudWindow() && customWindowControls && (
             <WindowControls
               isFullscreen={Boolean(connection?.isFullscreen)}
@@ -1353,11 +1353,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         <CommandPalette />
         <PluginInstallModal />
         <PetGenerateOverlay />
-        <SessionSwitcher />
-        <FileActionDialogs />
-        <McpInstallDeepLinkDialog />
-        <RemoteFolderPicker />
-        <FindBar />
+        <SharedWindowDialogs />
         {settingsOpen && (
           <Suspense fallback={<SettingsFrameFallback onClose={closeOverlayToPreviousRoute} />}>
             <SettingsView

@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from agent.compaction import conversation_compression_rotation as rotation
+from agent.compaction import conversation_compression_recovery as recovery
 
 
 @pytest.mark.parametrize("confirmed_tip", ["child", "successor"])
@@ -23,12 +23,12 @@ def test_guard_reset_requires_confirmed_child(monkeypatch, confirmed_tip):
         def get_messages_as_conversation(self, sid):
             return messages
 
-    monkeypatch.setattr(rotation, "_rebind_session_context", Mock())
-    monkeypatch.setattr(rotation, "_hand_off_session_segment", Mock())
+    monkeypatch.setattr(recovery, "_rebind_session_context", Mock())
+    monkeypatch.setattr(recovery, "_hand_off_session_segment", Mock())
     agent = SimpleNamespace(session_id="parent", context_compressor=None, _memory_manager=Mock())
     resets = []
     agent._tool_guardrails = SimpleNamespace(reset_after_context_boundary=lambda: resets.append(agent.session_id))
-    result = rotation._adopt_live_compression_child(agent, DB(), "parent")
+    result = recovery._adopt_live_compression_child(agent, DB(), "parent")
     if confirmed_tip == "child":
         assert result is messages
         assert resets == ["child"]

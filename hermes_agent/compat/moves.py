@@ -121,11 +121,11 @@ MOVES: dict[str, str] = {
     "agent.compression_automation": "agent.compaction.compression_automation",
     "agent.conversation_compression_reply_anchor": "agent.compaction.conversation_compression_reply_anchor",
     "agent.context_compressor_handoff_drive": "agent.compaction.context_compressor_handoff_drive",
-    "agent.relay_compaction": "agent.compaction.relay_compaction",
+    "agent.relay_compaction": "agent.compaction.compaction_events",
     "agent.agent_init_compression_notice": "agent.compaction.agent_init_compression_notice",
     "agent.conversation_compression_feasibility": "agent.compaction.conversation_compression_feasibility",
     "agent.compression_lock_attestation": "agent.compaction.compression_lock_attestation",
-    "agent.compression_marker": "agent.compaction.compression_marker",
+    "agent.compression_marker": "agent.compaction.stubs",
     "agent.native_compaction": "agent.compaction.native_compaction",
     # Same move; the pinned tldr catalog plugin imports this one.
     "agent.compaction_display": "agent.compaction.compaction_display",
@@ -140,15 +140,24 @@ MOVES: dict[str, str] = {
     "agent.conversation_compression_manual": "agent.compaction.conversation_compression_manual",
     # Same move; an open process that outlived an update imports these lazily on its next turn.
     "agent.conversation_compression_checkpoint": "agent.compaction.conversation_compression_checkpoint",
-    "agent.conversation_compression_image_shrink": "agent.compaction.conversation_compression_image_shrink",
-    "agent.context_compressor_summary": "agent.compaction.context_compressor_summary",
+    "agent.conversation_compression_image_shrink": "agent.compaction.media",
+    # Collapsed into agent.compaction.media; a canary process that outlived an update imports it lazily.
+    "agent.compaction.conversation_compression_image_shrink": "agent.compaction.media",
+    "agent.context_compressor_summary": "agent.compaction.summary",
     "agent.context_compressor_tail": "agent.compaction.context_compressor_tail",
     "agent.context_compressor_window": "agent.compaction.context_compressor_window",
-    "agent.context_compressor_prune": "agent.compaction.context_compressor_prune",
+    "agent.context_compressor_prune": "agent.compaction.stubs",
     "agent.prepared_compaction": "agent.compaction.prepared_compaction",
     "agent.replay_cleanup": "agent.compaction.replay_cleanup",
     "agent.turn_context_compaction": "agent.compaction.turn_context_compaction",
     "agent.turn_preflight": "agent.compaction.turn_preflight",
     "agent.turn_preflight_gate": "agent.compaction.turn_preflight_gate",
-    "agent.turn_proactive_prune": "agent.compaction.turn_proactive_prune",
+    "agent.turn_proactive_prune": "agent.compaction.stubs",
+    # Same move; agent.turn_preload names agent.context_pin in its warm-import table and
+    # processes that outlived an update import these lazily.
+    "agent.anchors": "agent.compaction.anchors",
+    "agent.image_token_cost": "agent.compaction.image_token_cost",
+    "agent.usage_anchor": "agent.compaction.usage_anchor",
+    "agent.context_pin": "agent.compaction.context_pin",
+    "agent.context_breakdown": "agent.compaction.context_breakdown",
 }

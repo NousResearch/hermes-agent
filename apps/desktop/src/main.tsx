@@ -32,6 +32,7 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router'
 
 import App from './app'
+import { reopenLastChatBeforeRender } from './app/contrib/hooks/use-remembered-navigation'
 import { scheduleTerminalWorkspacePreload } from './app/right-sidebar/terminal/persistent'
 import { startTerminalFontPrewarm } from './app/right-sidebar/terminal/terminal-font'
 import { installTitlebarBandProperty } from './app/shell/use-touch-titlebar'
@@ -39,6 +40,7 @@ import { RootErrorBoundary } from './components/error-boundary'
 import { HapticsProvider } from './components/haptics-provider'
 import { RootTooltipProvider } from './components/ui/tooltip'
 import { ProfileI18nProvider as I18nProvider } from './i18n/profile-provider'
+import { installBootFrame } from './lib/boot-frame'
 import { installClipboardShim } from './lib/clipboard'
 import { listenForCloudSignIn } from './lib/cloud-signin'
 import { installImeEscapeGuard } from './lib/ime'
@@ -48,14 +50,17 @@ import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
 import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
 import { isTransparentWindow } from './lib/transparent-windows'
 import { startUiPreferencesSync } from './lib/ui-preferences/sync'
+import { $desktopBoot } from './store/boot'
 import { installBrowserTabIcon } from './store/browser-tab-icon'
 import { installBrowserTabTitle } from './store/browser-tab-title'
 import { showCrashRecoveryNotices } from './store/crash-recovery-notice'
+import { recomputeLaunchRestore } from './store/launch-restore'
+import { installRemoteLaunchBoot } from './store/remote-launch'
 import { installShellAttribute } from './store/shell-variant'
 import { installSidebarSnapshotBoot } from './store/sidebar-snapshot'
 import { installVisitorAccess } from './store/visitor-access'
 import { redialAfterNousSignIn } from './store/window-machine-redial'
-import { isAuxiliaryWindow } from './store/windows'
+import { isAuxiliaryWindow, isMainWindow } from './store/windows'
 import { ThemeProvider } from './themes/context'
 
 installClipboardShim()
@@ -82,6 +87,14 @@ installShellAttribute()
 // while the first session list RPC is still in flight. Auxiliary renderers
 // (session pop-outs, HUD, Browser) have no sidebar and their own boot flow;
 // hydrating a shared cache there would paint another window's rows.
+const winParam = new URLSearchParams(window.location.search).get('win')
+const isHelperWindow = winParam === 'overlay' || winParam === 'quick' || winParam === 'wake'
+
+if (isMainWindow() && !isHelperWindow) {
+  installBootFrame()
+  installRemoteLaunchBoot($desktopBoot)
+  recomputeLaunchRestore()
+}
 if (!isAuxiliaryWindow()) {
   installSidebarSnapshotBoot()
 }
@@ -102,8 +115,6 @@ installTitlebarBandProperty()
 if (import.meta.env.MODE !== 'production' || import.meta.env.VITE_PERF_PROBE === '1') {
   import('./app/chat/perf-probe')
 }
-
-const winParam = new URLSearchParams(window.location.search).get('win')
 
 if (winParam === 'hud') {
   document.title = 'Hermes HUD'
@@ -136,6 +147,7 @@ if (winParam === 'overlay') {
   installRendererAnimationPauseState()
   startTerminalFontPrewarm()
   scheduleTerminalWorkspacePreload()
+  reopenLastChatBeforeRender()
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

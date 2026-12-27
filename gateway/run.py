@@ -183,9 +183,8 @@ def hygiene_compaction_recovered(
     :func:`compression_made_progress` (a bare ``<`` misses row-count wins and counts estimate noise).
 
     * the compressor did not abort (no summary produced at all); * the transcript was actually rewritten —
-    either rotated into a new session or compacted in place. The degenerate "did not rotate or compact in
-    place" path (#21301) reuses the pre-compression counts, so relying on the numbers alone would read a
-    no-op as success; * the request materially shrank, per the canonical :func:`compression_made_progress`
+    compacted in place, or moved to a continuation an older build published (``rotated``). The path that
+    did neither (#21301) reuses the pre-compression counts, so the numbers alone read a no-op as success; * the request materially shrank, per the canonical :func:`compression_made_progress`
     (#39548) — a row-count drop counts even when the summary keeps the token estimate flat, and a sub-5%
     token wobble does not count at all.
     """
@@ -2120,7 +2119,7 @@ def _resolve_gateway_model_context(
     ``context_source`` is ``"default"`` only for a model no source knows that fell through to a resolver
     default (Bedrock's static 128K, or ``DEFAULT_FALLBACK_CONTEXT``) — a catalog-listed model is ``"detected"``.
     """
-    from agent.context_pin import is_fallback_context_length
+    from agent.compaction.context_pin import is_fallback_context_length
     from agent.model_metadata import get_model_context_length
     resolved_model = model or _resolve_gateway_model()
     config_context_length = provider = base_url = api_key = custom_providers = None
@@ -3730,7 +3729,7 @@ class GatewayRunner(
         ("compression", "model_thresholds"), ("compression", "threshold_tokens"),
         ("compression", "codex_gpt55_autoraise"), ("compression", "codex_app_server_auto"),
         ("compression", "codex_responses_native"),
-        ("compression", "codex_responses_compact_threshold"), ("compression", "in_place"),
+        ("compression", "codex_responses_compact_threshold"),
         ("compression", "checkpoint_required"), ("compression", "micro_compact"),
         ("compression", "micro_compact_every_n_turns"),
         ("compression", "micro_compact_defrag_threshold_tokens"), ("compression", "target_ratio"),

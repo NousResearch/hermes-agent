@@ -24,13 +24,9 @@ TAIL_MAX_THRESHOLD_FRACTION = 0.50
 
 
 def lean_tail_budget(context_length: int, threshold_tokens: int) -> int:
-    """Lean-mode tail selection budget: 2.5% of the window clamped to the 10K floor / 25K cap, then held to
-    :data:`TAIL_MAX_THRESHOLD_FRACTION` of the trigger. At or below ``_MIN_SUMMARY_TOKENS`` the summary alone fills
-    the trigger, so no tail leaves room under it and only the floor is held: trimming the recency window there
-    would lose context without ending the loop."""
-    from agent.context_compressor import LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS
-    floor, window_term = LEAN_TAIL_FLOOR_TOKENS, min(LEAN_TAIL_CAP_TOKENS, int(context_length * 0.025))
-    return max(lean_trigger_limit(floor, threshold_tokens, floor=True), lean_trigger_limit(window_term, threshold_tokens))
+    """Lean-mode tail selection budget — delegates to :func:`agent.compaction.policy.compute_tail_budget`."""
+    from agent.compaction.policy import compute_tail_budget
+    return compute_tail_budget(context_length, threshold_tokens)
 
 
 def lean_trigger_limit(tokens: int, threshold_tokens: int, *, floor: bool = False) -> int:
@@ -59,22 +55,6 @@ def _lean_recovery_stub(tool_name: str, content_len: int, session_id: str) -> st
     )
 
 
-def skill_view_names_by_call_id(messages: list[dict[str, Any]]) -> dict[str, str]:
-    """Map each ``skill_view`` tool-call id to the skill name it loaded."""
-    from agent.context_compressor import _json_dict, _tc_get
-
-    names: dict[str, str] = {}
-    for msg in messages:
-        if msg.get("role") != "assistant":
-            continue
-        for tc in msg.get("tool_calls") or []:
-            fn = _tc_get(tc, "function", {})
-            skill = _json_dict(_tc_get(fn, "arguments")).get("name") if _tc_get(fn, "name") == "skill_view" else None
-            if isinstance(skill, str) and skill:
-                names[str(_tc_get(tc, "id") or "")] = skill
-    return names
-
-
 def demote_stale_tail_tools(
     messages: list[dict[str, Any]], tail_start: int, session_id: str,
 ) -> tuple[list[dict[str, Any]], int]:
@@ -86,6 +66,7 @@ def demote_stale_tail_tools(
     from agent.context_compressor import (
         SKILL_PRUNED_MARKER_PREFIX, _is_summary_stub, _result_failure_suffix, _rewritten, _skill_pruned_marker,
     )
+    from agent.compaction.skills import skill_view_names_by_call_id
 
     rounds_seen = 0
     protected: set[int] = set()
@@ -232,7 +213,7 @@ def without_skill_safety_rule(content: str) -> str:
 def elide_keeping_skill_safety_rule(content: str, limit: int) -> str:
     """``elide(content, limit)`` that keeps an attached rule: the head-only cut would drop it from a long handoff
     while marker rows beside it survive (anti-growth salvage)."""
-    from agent.compaction.compression_marker import elide
+    from agent.compaction.stubs import elide
     if SKILL_SAFETY_RULE not in content:
         return elide(content, limit)
     return elide(without_skill_safety_rule(content), limit - len(_SKILL_SAFETY_SUFFIX)) + _SKILL_SAFETY_SUFFIX

@@ -275,7 +275,7 @@ async def test_claimed_job_rechecks_running_state_and_minimum_history(make_runne
 
 @pytest.mark.asyncio
 async def test_cold_claim_offloads_instead_of_requesting_a_summary(make_runner, monkeypatch):
-    import agent.compaction.turn_proactive_prune as prune
+    import agent.compaction.stubs as prune
 
     entry = _entry("k1", "s1", _source())
     runner = make_runner({"k1": entry}, ["k1"])
@@ -329,9 +329,9 @@ def test_an_off_turn_compaction_moves_the_viewers_context_meter():
     """The cache edge compacts with no viewer turn running: the frame it publishes must move the
     attached CLI's bar to the compacted size (and cold), priced with the session's own tools, or the
     bar keeps showing the old 481K."""
-    from agent.context_breakdown import context_display_source
+    from agent.compaction.context_breakdown import context_display_source
     from agent.compaction.conversation_compression_manual import estimate_request_tokens
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.compaction.usage_anchor import anchored_context_tokens
     from gateway.session_usage import publish_compacted_context
     from hermes_cli.gateway_agent import GatewayAgent
     from hermes_cli.gateway_connection import GatewayConnection

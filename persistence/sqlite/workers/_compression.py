@@ -20,6 +20,7 @@ from persistence.workers.vocabulary import HANDOFF_MESSAGE_FIELDS, SIDECAR_KEYS,
 from ..authority._runtime import _text, _worker_assignment
 from ..authority._runtime_guards import _ENDED_ROW_SQL, _ended_by_compression
 from ..conversation._store.sql_common import _PUBLISHED_CONTINUATION_SQL
+from ..conversation._store.turn_clock import restore_turn_clock
 from ._context import worker_context
 
 _LOCK_ROW_SQL = "SELECT holder, expires_at FROM compression_locks WHERE session_id = ?"
@@ -462,6 +463,7 @@ def reopen_on_connection(holder, conn, session_id):
         if deleted.rowcount != 1:
             return False
     updated = conn.execute("UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ? AND ended_at IS NOT NULL AND end_reason = 'compression'", (session_id,))
+    restore_turn_clock(conn, session_id)
     return updated.rowcount == 1
 
 

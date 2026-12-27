@@ -13,6 +13,7 @@ from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.session import SessionSource
 from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL
+from gateway.session_live_listing import running_turn_started_at
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 
@@ -712,7 +713,8 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
     tools = getattr(agent, 'tools', None) if agent is not None else None
     started = row.started_at if row is not None else None
     return {'title': row.title if row is not None else None, 'started_at': started,
-            'last_active_at': (row.last_activity_at if row is not None else None) or started, 'yolo': yolo,
+            'last_active_at': (row.last_activity_at if row is not None else None) or started,
+            'turn_started_at': running_turn_started_at(authority._pending_rows(ref)), 'yolo': yolo,
             'archived': bool(row.archived) if row is not None else False,
             'api_mode': api_mode or None, 'tool_count': len(tools) if isinstance(tools, list) else None,
             'credential_hint': hint}

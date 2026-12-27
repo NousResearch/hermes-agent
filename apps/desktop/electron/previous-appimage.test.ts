@@ -310,6 +310,41 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
     expect(Object.keys(images())).toEqual(['Hermes.AppImage'])
   })
 
+  it('goes with a second copy when the update is tried again from where it was kept', () => {
+    updateInApp('new', put('Side.AppImage', 'side'))
+    upgradeFromDownload('new', at('Side.AppImage'), put('Hermes.AppImage', 'old'))
+    updateInApp('new', at('Hermes-previous.AppImage'))
+    connects('Hermes-previous.AppImage')
+
+    expect(images()).toEqual({ 'Hermes.AppImage': 'new', 'Hermes-previous.AppImage': 'new' })
+  })
+
+  it('goes even when a second copy cannot be looked at any more', () => {
+    updateInApp('new', put('Side.AppImage', 'side'))
+    upgradeFromDownload('new', at('Side.AppImage'), put('Hermes.AppImage', 'old'))
+    const lstat = fs.lstatSync
+    vi.spyOn(fs, 'lstatSync').mockImplementation(((file: fs.PathLike, options?: fs.StatSyncOptions) => {
+      if (file === at('Side-previous.AppImage')) {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+      }
+
+      return lstat(file, options)
+    }) as typeof fs.lstatSync)
+    connects('Hermes.AppImage')
+
+    expect(images()).toEqual({ 'Hermes.AppImage': 'new', 'Side-previous.AppImage': 'side' })
+    starts(path.basename(put('H-0.27.0.AppImage', 'broken')))
+    expect(previousAppImage()).toBe(at('Hermes.AppImage'))
+  })
+
+  it('stays when a later version replaces another copy, as only the version that replaced it may remove it', () => {
+    upgradeFromDownload('broken', put('H-0.25.0.AppImage', 'broken'), put('Hermes.AppImage', 'works'))
+    upgradeFromDownload('next', put('H-0.26.0.AppImage', 'next'), put('Side.AppImage', 'side'))
+    connects('Side.AppImage')
+
+    expect(images()).toEqual({ 'Hermes-previous.AppImage': 'works', 'Hermes.AppImage': 'broken', 'Side.AppImage': 'next' })
+  })
+
   it('goes with every copy that was replaced by opening the same download again', () => {
     for (const name of ['A.AppImage', 'B.AppImage', 'C.AppImage']) {
       upgradeFromDownload('new', put('H-0.25.0.AppImage', 'new'), put(name, `old ${name}`))

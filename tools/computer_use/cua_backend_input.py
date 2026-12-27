@@ -55,16 +55,6 @@ _PASSIVE_ROLES = frozenset((
 ))
 
 
-def _is_straight(path: list[list[int]]) -> bool:
-    """One line walked in one direction, so a plain drag passes every point in order, within the pixel that whole
-    screenshot coordinates round away."""
-    (ax, ay), (bx, by) = path[0], path[-1]
-    dx, dy = bx - ax, by - ay
-    along = [(x - ax) * dx + (y - ay) * dy for x, y in path]
-    return all(((x - ax) * dy - (y - ay) * dx) ** 2 <= dx * dx + dy * dy for x, y in path) and along == sorted(along) and (
-        (dx, dy) != (0, 0) or all(p == path[0] for p in path))
-
-
 def _ancestors(index: int, rows: dict[int, UIElement]) -> list[int]:
     chain: list[int] = []
     while (parent := rows[index].attributes.get("parent_index")) in rows and parent not in chain:
@@ -374,16 +364,9 @@ class _InputMixin:
             # cua-driver 0.86 has no separate press, move and release.
             if self._held_paths_need_helper():
                 return self._drag_path_by_helper(path, target, fence)
-            # Its one drag is the same hold along a line, though on Linux it takes over the real pointer.
-            if not _is_straight(path):
-                return _refuse("drag_path", "This driver can only hold the button along one straight line, so a bent path "
-                               "is unavailable. No input was sent. Separate drags would release between them.",
-                               code="drag_path_unsupported")
-            fence()
-            result = self.drag(from_xy=(path[0][0], path[0][1]), to_xy=(path[-1][0], path[-1][1]),
-                               delivery_mode="foreground")
-            result.action = "drag_path"
-            return result
+            # A foreground drag takes over the real pointer, even on a straight path.
+            return _refuse("drag_path", "This driver cannot hold a path without moving your pointer. No input was sent.",
+                           code="drag_path_unsupported")
         if not (self._gesture_supported("mouse_button_down", *target, "x", "y")
                 and self._gesture_supported("mouse_drag", *target, "x", "y", "steps", "duration_ms")
                 and self._gesture_supported("mouse_button_up", *target)):

@@ -164,7 +164,7 @@ export function findCuaDriver(host: DescriptorHost): null | string {
     }
 
     const found = entries
-      .filter(entry => entry.startsWith('cua-driver-'))
+      .filter(entry => /^cua-driver-\d/.test(entry))
       .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
       .flatMap(entry => CUA_DRIVER_FILES.map(name => path.join(root, entry, name)))
       .find(host.exists)

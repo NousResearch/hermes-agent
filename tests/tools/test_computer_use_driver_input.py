@@ -71,16 +71,12 @@ def test_folded_tools_do_the_same_input_under_the_old_result_name(driver, mode):
     assert not backend.click(x=5, y=5, click_count=2, button="right").ok and sent == []
 
 
-@pytest.mark.parametrize("path, straight", [
-    ([[4, 6], [8, 9], [12, 12]], True), ([[4, 6], [7, 9], [12, 12]], True), ([[4, 6], [12, 12]], True),
-    ([[4, 6], [8, 9], [12, 6]], False), ([[4, 6], [12, 12], [8, 9]], False), ([[4, 6], [8, 9], [4, 6]], False),
-])
-def test_a_held_path_is_one_drag_or_nothing_without_separate_press_and_release(driver, path, straight):
+@pytest.mark.parametrize("path", [[[4, 6], [8, 9], [12, 12]], [[4, 6], [8, 9], [12, 6]]])
+def test_held_paths_never_fall_back_to_physical_pointer_drag(driver, path):
     backend, sent = driver(_FOLDED)
     result = backend.drag_path(path, lambda: None)
-    assert result.ok is straight and result.action == "drag_path"
-    assert sent == ([("drag", {"from_x": 4, "from_y": 6, "to_x": 12, "to_y": 12, "delivery_mode": "foreground"})] if straight else [])
-    assert straight or result.code == "drag_path_unsupported"
+    assert not result.ok and result.code == "drag_path_unsupported"
+    assert not sent
 
 
 _GESTURES = [({"button": "right"}, {"button": "right"}), ({"button": "middle"}, {"button": "middle"}),

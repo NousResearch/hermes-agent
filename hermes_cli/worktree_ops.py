@@ -303,6 +303,35 @@ def _worktreeinclude_entries(repo_root) -> list:
     return entries
 
 
+def _exclude_include_link(repo_root: str, wt_path: Path, link: str) -> None:
+    """Keep ``git add -A`` in the worktree from committing our directory symlink *link*.
+
+    A trailing-slash rule (``node_modules/``) ignores the directory but not a symlink to it, so an
+    agent's commit carried a link to an absolute path on this machine. Only a directory the main
+    checkout ignores gets a rule, in the ``info/exclude`` all its worktrees share.
+    """
+    if _git(["check-ignore", "-q", "--", link], str(wt_path)).returncode != 1:
+        return  # already ignored as a link (0), or git could not tell
+    # -v names the deciding rule as ``<source>:<line>:<pattern>\t<path>``.
+    ignored = _git_out(["-c", "core.quotePath=false", "check-ignore", "-v", "--", link], repo_root)
+    exclude = _git_out(["rev-parse", "--git-path", "info/exclude"], repo_root)
+    if not ignored or not exclude:
+        return
+    rule = "/" + re.sub(r"([\\*?\[\] ])", r"\\\1", link)
+    rules = [rule]
+    source = Path(ignored.split(":", 1)[0])
+    if source.name == ".gitignore" and not source.is_absolute():  # not a global ~/.gitignore
+        # Another branch may keep a real directory there: only the link stays hidden.
+        rules.append(f"!{rule}/")
+    path = Path(repo_root) / exclude
+    text = path.read_text(encoding="utf-8", errors="surrogateescape") if path.exists() else ""
+    if rule in text.splitlines():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(("\n" if text and not text.endswith("\n") else "") + "\n".join(rules) + "\n")
+
+
 def _copy_worktree_includes(repo_root: str, wt_path: Path) -> None:
     """Copy/symlink the entries listed in ``.worktreeinclude`` (gitignored files the agent needs)."""
     try:
@@ -311,6 +340,7 @@ def _copy_worktree_includes(repo_root: str, wt_path: Path) -> None:
             return
         repo_root_resolved = Path(repo_root).resolve()
         wt_path_resolved = wt_path.resolve()
+        links: list[str] = []
         for entry in entries:
             src, dst = Path(repo_root) / entry, wt_path / entry
             # Traversal/symlink-escape guard: both resolved endpoints must stay inside their roots.
@@ -334,6 +364,7 @@ def _copy_worktree_includes(repo_root: str, wt_path: Path) -> None:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     os.symlink(str(src_resolved), str(dst))
+                    links.append(Path(entry).as_posix().strip("/"))
                 except (OSError, NotImplementedError) as _sym_err:
                     if sys.platform != "win32":
                         raise
@@ -344,6 +375,8 @@ def _copy_worktree_includes(repo_root: str, wt_path: Path) -> None:
                     except Exception as _copy_err:
                         logger.warning(".worktreeinclude: copy fallback also failed for %s -> %s: %s",
                                        src, dst, _copy_err)
+        for link in links:
+            _exclude_include_link(repo_root, wt_path, link)
     except Exception as e:
         logger.debug("Error copying .worktreeinclude entries: %s", e)
 

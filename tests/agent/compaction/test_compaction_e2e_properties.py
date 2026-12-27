@@ -305,14 +305,12 @@ def _skill_loads(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
 
 
 def check_skill_markers(
-    rows: Sequence[Mapping[str, Any]], before: Sequence[Mapping[str, Any]], pruned_earlier: set[str], *,
-    fallback: bool = False,
+    rows: Sequence[Mapping[str, Any]], before: Sequence[Mapping[str, Any]], pruned_earlier: set[str],
 ) -> None:
     """Invariant 6a: every skill pruned from the middle in this session, in this pass or any earlier one, is
     named by exactly one ``[SKILL_PRUNED: name]`` marker while no load of it is back in the transcript, and
-    no row names a skill twice. Updates *pruned_earlier* with the skills this pass pruned. A deterministic-
-    fallback summary (the summary model was down) lists one stub per pruned load, so it only has to name each
-    skill at least once; ``test_fallback_summary_marks_each_pruned_skill_once`` pins the stricter form."""
+    no row names a skill twice, the deterministic fallback summary (summary model down) included. Updates
+    *pruned_earlier* with the skills this pass pruned."""
     live = _skill_loads(rows)
     pruned_now = {skill for skill in _skill_loads(before) if skill not in live}
     pruned_earlier |= pruned_now
@@ -322,11 +320,10 @@ def check_skill_markers(
         if skill not in live:
             count = output.count(marker)
             when = "in this pass" if skill in pruned_now else "by an earlier pass"
-            assert count >= 1 if fallback else count == 1, f"skill {skill!r} pruned {when}, marked {count}x"
+            assert count == 1, f"skill {skill!r} pruned {when}, marked {count}x"
         # A kept load whose body the tail demoted carries its own marker; no row names a skill twice.
         for i, row in enumerate(rows):
-            if not (fallback and _is_summary(row)):
-                assert _text(row).count(marker) <= 1, f"row {i} marks skill {skill!r} more than once"
+            assert _text(row).count(marker) <= 1, f"row {i} marks skill {skill!r} more than once"
 
 
 def _row_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -501,8 +498,7 @@ class Conversation:
             self.rows = report.messages
             check_monotonic(report, before_tokens, estimate_messages_tokens_rough(self.rows))
             check_tool_pairs(self.rows, before=before)
-            check_skill_markers(self.rows, before, self.pruned_skills,
-                                fallback=report.outcome is CompactionOutcome.FALLBACK)
+            check_skill_markers(self.rows, before, self.pruned_skills)
         else:
             assert [_row_key(r) for r in report.messages] == [_row_key(r) for r in before], "refused pass changed rows"
         check_no_double_fire(self, report)
@@ -695,10 +691,6 @@ _LARGE = CallSpec("terminal", "large")
 _GIT_SKILL = CallSpec("skill_view", "large", "git-workflow")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "Known gap, not fixed here: once a mid-tool steer stands in the protected tail, the turn's original ask "
-    "is folded into the summary (quoted verbatim, but labelled historical) instead of staying a carried user "
-    "row; only delegated children pin their task turn (CompactionWindowMixin.pin_task_turn)."))
 @pytest.mark.parametrize("context_length", [32_000, 48_000])
 def test_original_ask_survives_a_later_steer(context_length: int) -> None:
     rounds = (RoundSpec((_LARGE, _LARGE), steer="also check the logs"), *([RoundSpec((_LARGE,) * 3)] * 4))
@@ -709,9 +701,6 @@ def test_original_ask_survives_a_later_steer(context_length: int) -> None:
         chat.close()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "Known gap, not fixed here: the deterministic fallback summary (summary model down) lists one "
-    "'Completed Actions' stub per pruned skill_view load, so a skill loaded twice is marked twice."))
 def test_fallback_summary_marks_each_pruned_skill_once() -> None:
     turns = [TurnSpec("load the skills", (RoundSpec((_LARGE,) * 3), RoundSpec((_GIT_SKILL, _LARGE)),
                                          RoundSpec((_GIT_SKILL, _LARGE)))),

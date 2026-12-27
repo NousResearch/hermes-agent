@@ -919,6 +919,25 @@ def _extract_pruned_skill_names(text: str) -> list[str]:
     return list(dict.fromkeys(m.group(1) for m in _SKILL_PRUNED_MARKER_RE.finditer(text or "")))
 
 
+# A whole marker plus the one space that joins it to a stub line, so dropping a repeat leaves the line intact.
+_SKILL_PRUNED_MARKER_SPAN_RE = re.compile(r" ?(?:" + _SKILL_PRUNED_MARKER_RE.pattern + r")\]")
+
+
+def _dedupe_pruned_skill_markers(text: str) -> str:
+    """Keep the first prune marker of each skill in *text* and drop every later one. A summary that folds
+    several loads of one skill (one stub line per load, or a previous summary's marker beside a fresh stub)
+    still names that skill once."""
+    seen: set[str] = set()
+
+    def first_only(match: re.Match[str]) -> str:
+        if match.group(1) in seen:
+            return ""
+        seen.add(match.group(1))
+        return match.group(0)
+
+    return _SKILL_PRUNED_MARKER_SPAN_RE.sub(first_only, text)
+
+
 def _is_summary_stub(content: str) -> bool:
     """True for a ``[tool] ... (N chars)`` summary or a lean-tail demotion stub."""
     s = without_skill_safety_rule(content)

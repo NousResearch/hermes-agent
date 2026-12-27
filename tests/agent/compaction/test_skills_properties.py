@@ -280,6 +280,25 @@ def test_reinject_pruned_skill_markers_is_idempotent_and_complete(summary: str, 
     assert _reinject_pruned_skill_markers(once, skills) == once
 
 
+@given(
+    base=_PLAIN_TEXT,
+    repeats=st.lists(st.tuples(_SKILL_NAMES, st.integers(min_value=1, max_value=4)), min_size=1, max_size=4),
+    lost=st.lists(_SKILL_NAMES, max_size=4, unique=True),
+)
+def test_reinject_leaves_one_marker_per_skill_however_often_it_was_marked(
+    base: str, repeats: list[tuple[str, int]], lost: list[str],
+) -> None:
+    """A summary listing one stub per load of a skill (the deterministic fallback) keeps only the first marker."""
+    stubs = [f"{i}. [skill_view] name={name} (5,000 chars) {_skill_pruned_marker(name)}"
+             for i, (name, times) in enumerate(repeats) for _ in range(times)]
+    summary = _reinject_pruned_skill_markers(base + "\n" + "\n".join(stubs), lost)
+    for name in {name for name, _ in repeats} | set(lost):
+        assert summary.count(_skill_pruned_marker(name)) == 1
+    assert summary.startswith(base)
+    for name in {name for name, _ in repeats}:  # a dropped repeat leaves its stub line in place
+        assert summary.count(f"name={name} (5,000 chars)") == sum(times for n, times in repeats if n == name)
+
+
 # --- lean-tail sections ------------------------------------------------------------------------------------
 
 

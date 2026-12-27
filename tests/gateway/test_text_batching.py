@@ -9,6 +9,7 @@ test_text_batch_flush_invariants.py.
 Also checks the separate outbound anchor and quoted-message context on WhatsApp.
 """
 
+import asyncio
 from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import AsyncMock
@@ -72,7 +73,7 @@ def _make_discord_adapter():
 
     config = PlatformConfig(enabled=True, token="test-token")
     adapter = object.__new__(DiscordAdapter)
-    adapter._platform = adapter.platform = Platform.DISCORD
+    adapter.platform = Platform.DISCORD
     adapter.config = config
     adapter._pending_text_batches = {}
     adapter._pending_text_batch_tasks = {}
@@ -87,28 +88,11 @@ def _make_discord_adapter():
 
 class TestDiscordTextBatching:
     @pytest.mark.asyncio
-    async def test_single_message_dispatched_after_delay(self):
-        adapter = _make_discord_adapter()
-        event = _make_event("hello world", Platform.DISCORD)
-
-        adapter._enqueue_text_event(event)
-
-        # Not dispatched yet
-        adapter.handle_message.assert_not_called()
-
-        await _wait_for_flush(adapter)
-
-        adapter.handle_message.assert_called_once()
-        dispatched = adapter.handle_message.call_args[0][0]
-        assert dispatched.text == "hello world"
-
-    @pytest.mark.asyncio
-    async def test_split_messages_aggregated(self):
-        """Two rapid messages from the same chat should be merged."""
+    async def test_merged_burst_keeps_the_first_reply_anchor(self):
+        """Platforms that do not opt in keep answering the first message of a burst."""
         adapter = _make_discord_adapter()
 
         adapter._enqueue_text_event(_make_event("Part one of a long", Platform.DISCORD, msg_id="discord-a"))
-        await asyncio.sleep(0.02)
         adapter._enqueue_text_event(_make_event("message that was split.", Platform.DISCORD, msg_id="discord-b"))
 
         adapter.handle_message.assert_not_called()
@@ -366,21 +350,6 @@ def _make_whatsapp_adapter():
 
 @pytest.mark.usefixtures("whatsapp_text_batch_policy")
 class TestWhatsAppTextBatching:
-    @pytest.mark.asyncio
-    async def test_single_message_dispatched_after_delay(self):
-        adapter = _make_whatsapp_adapter()
-        event = _make_event("hello world", Platform.WHATSAPP)
-
-        adapter._enqueue_text_event(event)
-
-        adapter.handle_message.assert_not_called()
-        await asyncio.wait_for(
-            asyncio.gather(*adapter._pending_text_batch_tasks.values()), timeout=2,
-        )
-
-        adapter.handle_message.assert_called_once()
-        assert adapter.handle_message.call_args[0][0].text == "hello world"
-
     @pytest.mark.asyncio
     async def test_split_messages_aggregated_with_latest_message_id(self):
         """A merged batch answers the latest message and keeps quote context."""

@@ -29,14 +29,18 @@ _BATCH_MAX_OPS = 20
 _batch_history: ContextVar[dict[str, list[str]] | None] = ContextVar("skill_batch_history", default=None)
 
 
-def _stale_match_error(history: list[str], content: str, old_string: str, strategy: str | None) -> str | None:
+def _stale_match_error(history: list[str], content: str, old_string: str, strategy: str | None,
+                       error: str | None = None) -> str | None:
     """Refuse an approximate match when an earlier patch of this batch replaced the text ``old_string``
     names and the match is on lines the batch never wrote: that is a different passage which only looks
-    similar. A match on lines the batch did write stays allowed (a follow-up to its own edit)."""
-    find = dict(_SIMILARITY_TIER).get(strategy or "")
-    if find is None or not any(fn(text, old_string) for text in history for _, fn in _PRECISE_STRATEGIES):
+    similar. A match on lines the batch did write stays allowed (a follow-up to its own edit).
+    A plain miss (``error``) with such a lookalike gets the same explanation."""
+    if error and not error.startswith("Could not find"):
         return None
-    spans = find(content, old_string)
+    finders = [fn for name, fn in _SIMILARITY_TIER if error or name == strategy]
+    if not finders or not any(fn(text, old_string) for text in history for _, fn in _PRECISE_STRATEGIES):
+        return None
+    spans = next(filter(None, (fn(content, old_string) for fn in finders)), [])
     if len(spans) != 1:
         return None
     # A replace_all can leave untouched lessons between edits. Require the matched lines

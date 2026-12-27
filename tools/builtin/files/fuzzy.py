@@ -406,22 +406,34 @@ _PRECISE_STRATEGIES = [entry for entry in STRATEGIES if entry[0] not in SIMILARI
 _SIMILARITY_TIER = [entry for entry in STRATEGIES if entry[0] in SIMILARITY_STRATEGIES]
 _WHOLE_LINE_STRATEGIES = [entry for entry in STRATEGIES if entry[0] == "line_trimmed"]
 
-# These same two strategies are also the only ones that can accept a region whose
-# *content* differs from old_string by more than formatting. They are reached only after
-# every formatting-tolerant strategy has already failed, so when they fire, old_string is
-# not present except as an approximate shape. A match that is the same block with a line
-# or two drifted is a useful rescue; a block that merely shares its first/last line with
-# old_string (block_anchor accepts a middle only 0.50 similar), or a short line that is
-# only 0.80 similar (context_aware's per-line floor), means we would overwrite text the
-# caller never named. Require the matched region to be substantially the same text.
-_FUZZY_CONTENT_FLOOR = 0.90
+# They run only once old_string is known not to be in the file, so a match is safe only while every
+# line it would overwrite is one the caller named with a slip in it.
+_LINE_FLOOR = 0.70
+_WORD_FLOOR = 0.80
 
 
-def _normalized_similarity(region: str, pattern: str) -> float:
-    """Similarity of two strings ignoring unicode form and whitespace runs."""
-    def _norm(s: str) -> str:
-        return re.sub(r"\s+", " ", _unicode_normalize(s)).strip()
-    return SequenceMatcher(None, _norm(region), _norm(pattern)).ratio()
+def _alike(a: str, b: str, floor: float) -> bool:
+    return a == b or SequenceMatcher(None, a, b).ratio() >= floor
+
+
+def _words(line: str) -> list[str]:
+    """Lowercase words of ``line``; ``userName`` and ``user_name`` split alike, digits are left out."""
+    return re.findall(r"[^\W\d_]+", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", line).lower())
+
+
+def _same_line(ours: str, asked: str) -> bool:
+    """Whether ``asked`` is the file line ``ours`` with a slip in it, not a different line.
+
+    The whole-line ratio alone cannot tell: ``refund(card, amount)`` is 0.80 of
+    ``charge(card, amount)``. So a word swapped for another must resemble it too."""
+    ours, asked = _unicode_normalize(ours).strip(), _unicode_normalize(asked).strip()
+    if "".join(ours.split()) == "".join(asked.split()):
+        return True  # only the spacing differs
+    if not _alike(ours, asked, _LINE_FLOOR):
+        return False
+    old, new = _words(ours), _words(asked)
+    return all(tag != "replace" or _alike("".join(old[i:j]), "".join(new[k:l]), _WORD_FLOOR)
+               for tag, i, j, k, l in SequenceMatcher(None, old, new, autojunk=False).get_opcodes())
 
 
 def boundary_note(strategies: Iterable[Optional[str]], target: str = "old_string's",
@@ -586,19 +598,11 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
             if drift_err:
                 return content, 0, None, drift_err
 
-        # Content-divergence guard. Drop any similarity-strategy match that is not
-        # substantially the same text as old_string, comparing with unicode form and
-        # whitespace runs normalized away so legitimate reflow, indentation and
-        # smart-quote drift still pass. If nothing survives, fall through to the next
-        # strategy and ultimately the no-match path, which prompts a re-read instead of
-        # editing the wrong place.
-        if strategy_name in SIMILARITY_STRATEGIES:
-            matches = [
-                (start, end) for (start, end) in matches
-                if _normalized_similarity(content[start:end], old_string) >= _FUZZY_CONTENT_FLOOR
-            ]
-            if not matches:
-                continue
+        # After the drift check, whose more specific error should win.
+        if strategy_name in SIMILARITY_STRATEGIES and not all(
+                _same_line(ours, asked) for start, end in matches
+                for ours, asked in zip(content[start:end].split("\n"), old_string.split("\n"))):
+            continue
 
         effective_new = _maybe_unescape_new_string(new_string, content, matches, old_string)
         new_content = _apply_replacements(

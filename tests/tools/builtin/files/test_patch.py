@@ -476,17 +476,19 @@ def test_already_applied_idempotency_and_similarity_boundary_notes(tmp_path):
     assert "block_anchor" in (r_mixed.note or "") and str(approx) in r_mixed.note and str(exact) not in r_mixed.note
 
 
-def test_block_anchor_wrong_region_is_rejected(tmp_path):
-    """The first and last lines match, the middle names a line the file does not have: patch_replace
-    must report an error and leave the on-disk file byte-identical."""
+@pytest.mark.parametrize("mode", ["replace", "v4a"])
+def test_block_anchor_wrong_region_is_rejected(tmp_path, mode):
+    """The first and last lines match, the middle names a line the file does not have: the tool must
+    report an error that shows the real lines and leave the on-disk file byte-identical."""
     content = "def handler(request):\n    audit_log(request.user_id)\n    return process(request)\n"
     target = tmp_path / "service.py"
     target.write_text(content, encoding="utf-8")
-    result = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path)).patch_replace(
-        str(target),
-        "def handler(request):\n    validate(request.token)\n    return process(request)",
-        "def handler(request):\n    rate_limit(request)\n    return process(request)")
-    assert result.error is not None
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    old, new = (content.replace("audit_log(request.user_id)", call).rstrip("\n")
+                for call in ("validate(request.token)", "rate_limit(request)"))
+    result = (fops.patch_replace(str(target), old, new) if mode == "replace" else
+              fops.patch_v4a(_make_v4a_update(str(target), old.split("\n"), new.split("\n"))))
+    assert result.success is False and "Did you mean" in result.error and "audit_log" in result.error
     assert target.read_text(encoding="utf-8") == content
 
 

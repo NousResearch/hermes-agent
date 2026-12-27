@@ -394,12 +394,12 @@ def _fold_patch(base: str, old_string: str, new_string: str, replace_all: Any = 
     from tools.builtin.files.fuzzy import fuzzy_find_and_replace
     folded, match_count, strategy, error = fuzzy_find_and_replace(
         base, old_string, str(new_string), bool(replace_all))
-    if error or match_count == 0:
-        return base, error or "Could not find a match for old_string in the file"
     if history:
         from tools.skill_manager_batch import _stale_match_error  # health: allow PLC0415 -- avoid loading 108 modules on approval startup
-        if error := _stale_match_error(history, base, old_string, strategy):
-            return base, error
+        if stale := _stale_match_error(history, base, old_string, strategy, error):
+            return base, stale
+    if error or match_count == 0:
+        return base, error or "Could not find a match for old_string in the file"
     return folded, None
 
 

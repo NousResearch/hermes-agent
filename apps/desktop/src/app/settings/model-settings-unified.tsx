@@ -75,12 +75,6 @@ export function fallbackBadgeForProfile(
   return count > 0 ? `${count} fb` : 'no fb'
 }
 
-export function fallbackCountLabel(value: unknown): string {
-  const configured = countConfiguredFallbacks(value)
-
-  return configured > 0 ? `${configured} configured` : 'None'
-}
-
 export function FallbackModelsSection({
   bleed,
   description,
@@ -101,8 +95,15 @@ export function FallbackModelsSection({
   title: string
   value: unknown
 }) {
+  const configured = countConfiguredFallbacks(value)
+
   return (
-    <SettingsGroup description={description} id={id ?? undefined} meta={fallbackCountLabel(value)} title={title}>
+    <SettingsGroup
+      description={description}
+      id={id ?? undefined}
+      meta={configured > 0 ? `${configured} configured` : 'None'}
+      title={title}
+    >
       <FallbackModelsField
         bleed={bleed}
         onChange={onChange}

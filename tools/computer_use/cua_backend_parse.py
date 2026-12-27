@@ -121,6 +121,7 @@ def _parse_elements_from_structured(raw_elements: list[dict[str, Any]]) -> list[
             attributes={
                 **({"screenshot_frame": local} if isinstance(local, dict) else {}),
                 **({"enabled": False} if raw.get("enabled") is False else {}),
+                **{key: raw[key] for key in ("selected", "in_web_content") if type(raw.get(key)) is bool},
                 **({"label_is_value": True} if isinstance(value, str) and value == label else {}),
                 **{key: raw[key] for key in ("parent_index", "depth")
                    if type(raw.get(key)) is int and raw[key] >= 0},

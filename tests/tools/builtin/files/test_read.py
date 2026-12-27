@@ -411,6 +411,31 @@ def test_shell_monster_line_clamp_utf8_safe_and_past_eof_note(tmp_path, monkeypa
     assert count_conflict_blocks("1|<<<<<<< HEAD\n2|a\n") == 0
 
 
+def test_a_change_within_one_step_of_the_file_clock_is_served(tmp_path, monkeypatch):
+    """Two writes of the same size can leave every timestamp as it was."""
+    live = tmp_path / "colors.txt"
+    live.write_text("cyan\n", encoding="utf-8")
+    frozen = file_tools_read_tracking._file_metadata(str(live))
+    real_read = ShellFileOperations.read_file
+
+    def read(self, *args, **kwargs):
+        result = real_read(self, *args, **kwargs)
+        result._snapshot = (*frozen, result._snapshot[-1])
+        return result
+
+    # However slow the machine is, the file counts as just written.
+    monkeypatch.setattr(file_tools_read_tracking, "_FILE_CLOCK_STEP_NS", 10**18)
+    monkeypatch.setattr(ShellFileOperations, "read_file", read)
+    monkeypatch.setattr(file_tools_read_tracking.os, "stat", lambda path, _stat=os.stat, _first=os.stat(live), **kw:
+                        _first if str(path) == str(live) else _stat(path, **kw))
+    monkeypatch.setattr(file_tools_read_tracking.os, "fstat", lambda fd, _fstat=os.fstat, _first=os.stat(live):
+                        _first if _fstat(fd).st_ino == _first.st_ino else _fstat(fd))
+    for color in ("cyan", "gold", "pink"):
+        live.write_text(f"{color}\n", encoding="utf-8")
+        assert f"1|{color}" in _j(read_file_tool(str(live), task_id="tick")).get("content", "")
+    assert _j(read_file_tool(str(live), task_id="tick"))["status"] == "unchanged"
+
+
 def test_read_views_tail_directory_unicode_retry_and_dedup_loop(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     log = tmp_path / "app.log"

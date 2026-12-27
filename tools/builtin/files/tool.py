@@ -47,8 +47,8 @@ from tools.builtin.files.guards import (
     _is_internal_file_tool_content, _stale_overwrite_blocker, _stale_write_refusal)
 from tools.builtin.files.tracking import (
     _bump_consecutive, _cap_read_tracker_data,
-    _check_not_found_cache, _dedup_lookup,
-    _file_metadata, _file_version, _invalidate_dedup_for_path, _on_host,
+    _check_not_found_cache, _dedup_lookup, _dedup_version,
+    _file_metadata, _file_version, _invalidate_dedup_for_path, _is_unchanged, _on_host,
     _mark_verification_stale, _note_read_coverage, _note_read_served, _patch_failure_lock,
     _patch_failure_tracker, _read_tracker, _read_tracker_lock, _record_not_found,
     _record_patch_failure, _reset_patch_failures, _task_data, is_programmatic_read)
@@ -608,7 +608,7 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
         count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit, content)
         task_data["read_history"].add((path, offset, limit))
         if stable and snap is not None and count < 4:
-            dedup[dedup_key] = version_before
+            dedup[dedup_key] = _dedup_version(snap)
             complete = ledger.has_complete_view(task_id, resolved_str, ledger_version)
             if not complete:
                 complete = not partial
@@ -671,7 +671,7 @@ def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
     key = (resolved, offset, limit)
     data, cached, served = _dedup_lookup(task_id, key)
     # A review fork shares its parent's task ID but needs its own read (#95976).
-    if (served and cached is not None and before == cached and not is_background_review()
+    if (served and not is_background_review() and _is_unchanged(resolved, cached, before)
             and (tail is None or _file_metadata(resolved) == before)):
         return offset, None, before, data, key
     if result is None:

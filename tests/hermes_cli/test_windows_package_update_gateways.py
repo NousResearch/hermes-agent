@@ -278,7 +278,7 @@ def test_cancel_leaves_a_gateway_that_went_back_to_its_own_planned_restart(tmp_p
 
 @pytest.fixture
 def start(tmp_path, monkeypatch):
-    """Start a real process whose executable lies in this package's folder (a copy of ``sleep``)."""
+    """Start a real process whose executable lies in this package's folder (a copy of ``sh``)."""
     folder = tmp_path / "pf" / "WindowsApps" / OLD
     folder.mkdir(parents=True)
     monkeypatch.setenv("ProgramFiles", str(tmp_path / "pf"))
@@ -288,21 +288,17 @@ def start(tmp_path, monkeypatch):
 
     def _start(exe: str, seconds: float) -> subprocess.Popen:
         if not (folder / exe).exists():
-            shutil.copy(shutil.which("sleep") or "/bin/sleep", folder / exe)
-        # A multicall binary (coreutils ships one on the CI images) picks the program it
-        # runs from the name it was EXECUTED under, not from argv[0], so the copy under its
-        # new name exits with "unknown program" before the test can observe it. Exec the
-        # copy through an alias symlink named after the program instead: the kernel reports
-        # the alias as the executed name, while /proc/<pid>/exe still resolves to the copy
-        # inside the package folder, which is the path the code under test looks at.
-        alias_dir = tmp_path / "alias" / exe
-        alias_dir.mkdir(parents=True, exist_ok=True)
-        alias = alias_dir / "sleep"
-        if not alias.exists():
-            os.symlink(folder / exe, alias)
+            # A shell, not ``sleep``: the host's coreutils can be a multicall binary that
+            # dispatches on the name it was EXECUTED under and refuses to start a copy
+            # renamed to sit in the package folder ("Requested utility `sleep` does not
+            # match executable name"). A shell runs the same command under any name, so
+            # the fixture does not depend on how the host dispatches.
+            shutil.copy(shutil.which("sh") or "/bin/sh", folder / exe)
+        # ``sleep N; :`` keeps the shell the process the code under test looks at: a shell
+        # that execs its last command would be replaced by that command.
         procs.append(
             subprocess.Popen(
-                ["sleep", str(seconds)], executable=str(alias), stdin=subprocess.DEVNULL
+                [str(folder / exe), "-c", f"sleep {seconds}; :"], stdin=subprocess.DEVNULL
             )
         )
         return procs[-1]
@@ -314,22 +310,20 @@ def start(tmp_path, monkeypatch):
 
 
 @pytest.mark.platforms("posix")
-def test_the_spawned_package_process_runs_the_copy_under_its_own_program_name(start):
-    """The fixture's process must run the copied image while still being *that* program.
+def test_the_spawned_package_process_runs_the_copy_under_its_own_name(start):
+    """The fixture's process must be the copy inside the package folder.
 
-    The copy is renamed to sit in the package folder, and the host's ``sleep`` may be a
-    multicall binary that dispatches on the name it was EXECUTED under: run under the
-    new name it refuses to start ("unknown program"), so the process is gone before the
-    update-wait can see it. Executing the copy through an alias symlink named after the
-    program keeps the dispatch working, and the copy is still the process the tests
-    look for.
+    The copy is renamed to sit in the package folder, and the host's coreutils may be a
+    multicall binary that dispatches on the name it was EXECUTED under: a copy of
+    ``sleep`` renamed to ``Hermes`` refuses to start ("Requested utility `sleep` does
+    not match executable name"), so the process is gone before the update-wait can see
+    it. The copy is a shell, which runs under any name.
     """
     import psutil
 
     app = start("Hermes", 600)
 
     assert app.poll() is None, "the spawned package process died immediately"
-    assert os.path.basename(psutil.Process(app.pid).cmdline()[0]) == "sleep"
     assert psutil.Process(app.pid).exe().endswith(f"/{OLD}/Hermes")
 
 

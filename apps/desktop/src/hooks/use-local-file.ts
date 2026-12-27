@@ -31,7 +31,12 @@ export function useLocalFile(path: string, origin: FileOrigin): LocalFile | null
   useEffect(() => {
     let live = true
 
-    void findLocalFile(path, origin).then(file => live && setFound({ file, path }))
+    void findLocalFile(path, origin).then(file => {
+      if (live) {
+        // Most files settle as "not here", which is what they start as: no render for that.
+        setFound(current => (!file && !current.file && current.path === path ? current : { file, path }))
+      }
+    })
 
     return () => {
       live = false

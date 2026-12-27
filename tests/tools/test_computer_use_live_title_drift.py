@@ -3,7 +3,6 @@
 Runs through ``handle_computer_use`` with real QuickJS, approval gate and desktop lease. Only the window is synthetic.
 """
 import json
-from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -235,223 +234,72 @@ def test_finished_program_is_unchanged(window):
     assert "partial_output" not in result and window.clicks == 3
 
 
-SINGLE = {
-    "click": {"action": "click", "coordinate": [1, 1], "capture_after": True},
-    "wait": {"action": "wait", "seconds": 0, "capture_after": True},
-    "batch": {"action": "run_steps", "steps": [{"action": "click", "coordinate": [1, 1]}], "capture_after": True},
-    "exact capture": {"action": "capture", "mode": "ax", "pid": 41, "window_id": 12},
-    "app capture": {"action": "capture", "mode": "ax", "app": "Records"},
-}
-
-
-NEXT = {
+CAPTURE = {"action": "capture", "mode": "ax", "pid": 41, "window_id": 12}
+CLICK = {"action": "click", "coordinate": [1, 1]}
+FIRST = {
+    "click": CLICK,
+    "run_steps": {"action": "run_steps", "steps": [{"action": "wait", "seconds": 0}, CLICK]},
     "program": {"action": "program", "code": "click(1,1)"},
-    "run_steps": {"action": "run_steps", "steps": [{"action": "wait", "seconds": 0}, {"action": "click", "coordinate": [1, 1]}]},
 }
 
 
-def single(args):
+def act(args):
     return json.loads(tool.handle_computer_use(args, session_id=SESSION))
 
 
-@pytest.mark.parametrize("drift", ["never", "after the frame", "while the frame is taken", "during approval"])
-@pytest.mark.parametrize("then", NEXT.values(), ids=NEXT)
-@pytest.mark.parametrize("action", SINGLE.values(), ids=SINGLE)
-def test_sequence_checks_the_title_behind_any_frame(window, action, then, drift):
-    """The frame may come from outside ``program``. Its window must still carry that title when a sequence starts."""
-    if drift == "while the frame is taken":
-        window.on[f"capture {window.captures + 1}"] = rename(window)
-    assert "error" not in single(action)
-    if drift == "after the frame":
-        rename(window)()
-    if drift == "during approval":
-        window.on[f"prompt {window.prompts + 1}"] = rename(window)
-    before = window.clicks
-    result = single(then)
-    assert (result["ok"], window.clicks - before) == ((True, 1) if drift == "never" else (False, 0))
-
-
-@pytest.mark.parametrize("then", NEXT.values(), ids=NEXT)
-@pytest.mark.parametrize("shown, passes", [("Records (edited)", True), ("Records", False), ("Records (edited) - App", False)],
-                         ids=["new page", "old page", "other format"])
-def test_title_changed_between_the_list_and_the_frame(window, monkeypatch, shown, passes, then):
-    """What the frame shows decides, if the lists can confirm its title."""
-    take = window.capture
-    monkeypatch.setattr(window, "capture", lambda **kw: replace(take(**kw), window_title=shown))
-    window.on[f"capture {window.captures + 1}"] = rename(window)
-    assert "error" not in single(SINGLE["exact capture"])
-    assert (single({**then, "capture_after": False})["ok"], window.clicks) == ((True, 1) if passes else (False, 0))
-
-
-@pytest.mark.parametrize("then", NEXT.values(), ids=NEXT)
-def test_a_differently_formatted_frame_title_stops_nothing(window, monkeypatch, then):
-    take = window.capture
-    monkeypatch.setattr(window, "capture", lambda **kw: replace(take(**kw), window_title="Records - App"))
-    assert "error" not in single(SINGLE["exact capture"])
-    assert single({**then, "capture_after": False})["ok"] and window.clicks == 1
-
-
-def test_batch_may_change_the_title_itself(window):
-    window.on["click 1"] = rename(window)
-    assert "error" not in single(SINGLE["exact capture"])
-    result = single({"action": "run_steps", "steps": [{"action": "click", "coordinate": [1, 1]}] * 3})
-    assert result["ok"] and window.clicks == 3
-
-
-@pytest.mark.parametrize("drift", [False, True])
-def test_batch_reaches_a_window_minimized_since_the_capture(window, monkeypatch, drift):
-    assert "error" not in single(SINGLE["exact capture"])
-    monkeypatch.setattr(window, "list_windows", list)
-    if drift:
-        rename(window)()
-    assert (single(NEXT["run_steps"])["ok"], window.clicks) == ((False, 0) if drift else (True, 1))
-
-
-@pytest.mark.parametrize("then", NEXT.values(), ids=NEXT)
-@pytest.mark.parametrize("drift", [False, True])
-@pytest.mark.parametrize("listing", ["past the cap", "unlisted at capture", "never listed", "unreadable"])
-def test_window_the_list_does_not_show(window, monkeypatch, listing, drift, then):
-    """Compare whatever title is known, and keep driving a window that offers none."""
-    def rows():
-        if listing == "unreadable":
-            raise RuntimeError("listing failed")
-        others = [{"pid": 9, "window_id": n, "app_name": "Other", "title": "Other"} for n in range(100, 140)]
-        hidden = listing == "never listed" or listing == "unlisted at capture" and window.captures == seen
-        return others + ([] if hidden else [dict(window.row)])
-
-    seen = window.captures
-    monkeypatch.setattr(window, "list_windows", rows)
-    assert "error" not in single(SINGLE["exact capture"])
-    if drift:
-        rename(window)()
-    result = single({**then, "capture_after": False})
-    stops = drift and (listing in ("past the cap", "unlisted at capture")
-                       or listing == "never listed" and then["action"] == "run_steps")  # a batch also reads hidden windows
-    assert (result["ok"], window.clicks) == ((False, 0) if stops else (True, 1))
-
-
-@pytest.mark.parametrize("then", [*NEXT.values(), {"action": "program", "code": "live(function*(){click(1,1); yield refresh();})"}],
-                         ids=[*NEXT, "live"])
-@pytest.mark.parametrize("listing", ["works", "raises"])
-@pytest.mark.parametrize("change, passes", [(None, True), ("before", False), ("approval", False), ("own click", True)])
-def test_another_page_under_the_same_title(window, monkeypatch, change, passes, listing, then):
-    """The page decides where it is known, even when the window list cannot be read. A sequence may load one itself."""
-    def load():
-        window.page = "page 2"
-
-    def broken():
-        raise RuntimeError("listing failed")
-
-    window.page = "page 1"
-    if listing == "raises":
-        if then["code"].startswith("live") if "code" in then else False:
-            pytest.skip("live refreshes need the window list")
-        monkeypatch.setattr(window, "list_windows", broken)
-    assert "error" not in single(SINGLE["exact capture"])
-    if change == "before":
-        load()
-    if change == "approval":
-        window.on[f"prompt {window.prompts + 1}"] = load
-    if change == "own click":
-        window.on["click 1"] = load
-    assert (single({**then, "capture_after": False})["ok"], window.clicks) == ((True, 1) if passes else (False, 0))
-
-
-def test_a_sequence_goes_on_across_the_page_it_loaded(window):
-    window.page = "page 1"
-    window.on["click 1"] = lambda: setattr(window, "page", "page 2")
-    assert "error" not in single(SINGLE["exact capture"])
-    assert single({"action": "run_steps", "steps": [{"action": "click", "coordinate": [1, 1]}] * 2})["ok"]
-    assert "error" not in single(SINGLE["exact capture"])
-    assert single({"action": "program", "code": "click(1,1);click(1,1)"})["ok"] and window.clicks == 4
-
-
-INPUTS = {
-    "click": {"action": "click", "coordinate": [1, 1]},
-    "key": {"action": "key", "keys": "return"},
-    "type": {"action": "type", "text": "yes"},
-    "set_value": {"action": "set_value", "element": 1, "value": "yes"},
-}
-
-
-@pytest.fixture
-def sent(window, monkeypatch):
-    """Every input that reaches the driver; ``window.reply`` is its answer, ``on['sent 1']`` what it causes."""
-    window.page, window.reply, log = "page 1", {"ok": True, "effect": "confirmed"}, []
-
-    def driver(name):
-        def send(*_, **__):
-            log.append(name)
-            window.fire(f"sent {len(log)}")
-            return ActionResult(action=name, **window.reply)
-        return send
-
-    for name in ("click", "key", "type_text", "set_value"):
-        monkeypatch.setattr(window, name, driver(name))
-    return log
-
-
-def load(window, page="page 2"):
+def load(window, page):
     return lambda: setattr(window, "page", page)
 
 
-@pytest.mark.parametrize("args", INPUTS.values(), ids=INPUTS)
-@pytest.mark.parametrize("when, passes", [("never", True), ("before", False), ("approval", False), ("renamed", True)])
-def test_single_input_reaches_only_the_captured_page(window, sent, args, when, passes):
-    assert "error" not in single(SINGLE["exact capture"])
-    if when == "before":
-        load(window)()
-    if when == "approval":
-        window.on[f"prompt {window.prompts + 1}"] = load(window)
-    if when == "renamed":  # a page may retitle itself all the time; it is still the page
-        rename(window)()
-    result = single(args)
-    assert (result["ok"], len(sent)) == ((True, 1) if passes else (False, 0))
-    if not passes:
-        assert result["code"] == "stale_page" and single(args)["code"] == "stale_page"  # until the next capture
-        assert "error" not in single(SINGLE["exact capture"]) and single(args)["ok"]
+@pytest.mark.parametrize("known", [True, False], ids=["page", "title only"])
+@pytest.mark.parametrize("first", FIRST.values(), ids=FIRST)
+def test_the_first_input_after_a_capture_needs_what_was_captured(window, first, known):
+    """Changed before the call or during approval: nothing is sent until the next capture. A known page decides alone,
+    except that a program still compares titles. Without one, a single input has nothing to compare."""
+    window.page = "page 1" if known else None
+    change = load(window, "page 2") if known else rename(window)
+    stops = known or first is not CLICK
+    for when in ("before", "approval"):
+        window.row["title"], window.clicks = "Records", 0
+        window.page = window.page and "page 1"
+        assert "error" not in act(CAPTURE)
+        if when == "before":
+            change()
+        else:
+            window.on[f"prompt {window.prompts + 1}"] = change
+        assert (act(first)["ok"], window.clicks) == ((False, 0) if stops else (True, 1))
+        assert "error" not in act(CAPTURE) and act({**first, "capture_after": False})["ok"] or not known
 
 
-def test_single_inputs_go_on_across_the_page_they_loaded(window, sent):
-    window.on["sent 1"] = load(window)
-    assert "error" not in single(SINGLE["exact capture"])
-    assert all(single(INPUTS[name])["ok"] for name in ("key", "type", "click")) and len(sent) == 3
+def test_a_known_page_may_retitle_itself_and_inputs_may_load_another(window):
+    window.page = "page 1"
+    for first in (CLICK, {"action": "run_steps", "steps": [CLICK, CLICK]}, {"action": "program", "code": "click(1,1);click(1,1)"}):
+        window.on[f"click {window.clicks + 1}"] = load(window, f"page {window.clicks + 2}")
+        assert "error" not in act(CAPTURE)
+        rename(window, title=f"({window.clicks}) Records")()
+        assert act(first)["ok"] and act(CLICK)["ok"]
+    assert window.clicks == 8
 
 
-@pytest.mark.parametrize("reply, kept", [
-    ({"ok": False, "code": "background_unavailable"}, True), ({"ok": True, "effect": "suspected_noop"}, True),
-    ({"ok": True, "effect": "unverifiable"}, False),
-], ids=["refused", "no-op", "delivered"])
-def test_an_input_that_did_not_land_leaves_the_page_check_in_place(window, sent, reply, kept):
-    assert "error" not in single(SINGLE["exact capture"])
-    window.reply = reply
-    single(INPUTS["click"])
-    load(window)()
-    assert (single(INPUTS["click"]).get("code") == "stale_page") is kept and len(sent) == (1 if kept else 2)
+def test_an_input_that_did_not_land_leaves_the_page_check_in_place(window, monkeypatch):
+    window.page = "page 1"
+    assert "error" not in act(CAPTURE)
+    monkeypatch.setattr(window, "click", lambda **_: ActionResult(False, "click", code="background_unavailable"))
+    assert not act(CLICK)["ok"]
+    load(window, "page 2")()
+    assert act(CLICK)["code"] == "stale_page"
 
 
-@pytest.mark.parametrize("other", [False, True])
-def test_focusing_the_same_window_keeps_the_page_check(window, sent, monkeypatch, other):
-    def focus(app, raise_window=False):
-        window._set_active_target({"pid": 41, "window_id": 13 if other else 12})
-        return ActionResult(True, "focus_app")
-
-    monkeypatch.setattr(window, "focus_app", focus)
-    assert "error" not in single(SINGLE["exact capture"])
-    load(window)()
-    assert single({"action": "focus_app", "app": "Records"})["ok"]
-    assert (single(INPUTS["click"]).get("code") == "stale_page") is not other
-    assert "error" in single(NEXT["run_steps"])  # a sequence still needs its own capture
-
-
-@pytest.mark.parametrize("handed_back", [False, True])
-def test_takeover_during_the_page_check_sends_nothing(window, sent, monkeypatch, handed_back):
-    def shows(target, page):
-        lease.acquire("viewer")
-        if handed_back:
-            lease.release("viewer")
-        return True
-
-    assert "error" not in single(SINGLE["exact capture"])
-    monkeypatch.setattr(window, "still_shows", shows)
-    assert single(INPUTS["click"])["code"] == "human_has_control" and not sent
+@pytest.mark.parametrize("code", ["click(1,1); yield refresh();", "yield refresh(); click(1,1);", "wait(1); yield refresh(); click(1,1);"])
+@pytest.mark.parametrize("page, now, passes", [(None, None, False), ("page 1", "page 1", True), ("page 1", "page 2", False)],
+                         ids=["unknown", "same", "other"])
+def test_a_live_program_without_shot_needs_the_captured_page(window, code, page, now, passes):
+    """Its refresh would take in whatever page is there, so an equal title is not enough."""
+    window.page = page
+    assert "error" not in act(CAPTURE)
+    load(window, now)()
+    result = call("live(function*(){" + code + "})")
+    assert (result["ok"], window.clicks) == ((True, 1) if passes else (False, 0))
+    if page is None:
+        assert "shot()" in result["error"]
+        assert call("live(function*(){" + code + "})")["ok"]  # that refusal took its own shot

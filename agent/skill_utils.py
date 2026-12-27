@@ -132,7 +132,7 @@ def yaml_load(content: str):
 
 def _frontmatter_end(content: str) -> Optional[re.Match]:
     """Closing fence of BOM-free *content* (offsets relative to ``content[3:]``), or None."""
-    return re.search(r"\n---\s*\n", content[3:]) if content.startswith("---") else None
+    return re.search(r"\n---\s*(?:\n|\Z)", content[3:]) if content.startswith("---") else None
 
 
 def frontmatter_block(content: str) -> str:

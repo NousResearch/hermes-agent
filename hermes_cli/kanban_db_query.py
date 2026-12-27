@@ -349,6 +349,8 @@ def _connect_ro(path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.text_factory = kb._lossy_text
     conn.execute("PRAGMA query_only=ON")
+    # Keep selection, node details and edges on one board snapshot until close.
+    conn.execute("BEGIN")
     return conn
 
 

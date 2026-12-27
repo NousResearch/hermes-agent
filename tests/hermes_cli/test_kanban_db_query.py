@@ -1066,6 +1066,36 @@ def test_oversized_single_node_fails_closed(kb_env):
 # G50-G51: read-only
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("graph", [False, True], ids=["search", "graph"])
+def test_query_keeps_one_board_snapshot_during_unlink(kb_env, monkeypatch, graph):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_query as kq
+
+    parent, child = "t_00000001", "t_00000002"
+    _board("alpha")
+    filters = {"seed": parent, "direction": "children"} if graph else {"has_unsatisfied_parents": True}
+    args = {"boards": "alpha", **filters}
+    with _connect("alpha") as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        _chain(writer, [parent, child])
+        read_nodes = kq._board_nodes
+
+        def unlink_before_details(*args, **kwargs):
+            assert kb.unlink_tasks(writer, parent, child)
+            return read_nodes(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(kq, "_board_nodes", unlink_before_details)
+            during = kq.query_kanban(args)
+
+    # The link selected the child. Its removal belongs to the next query.
+    assert during["ok"], during
+    assert [node["parents"] for node in during["nodes"] if node["id"] == child] == [[parent]]
+    after = kq.query_kanban(args)
+    assert after["ok"], after
+    assert child not in {node["id"] for node in after["nodes"]}
+
+
 def test_query_is_strictly_read_only(kb_env):
     """G50: search then graph leave files, schema, table counts and the todo row untouched."""
     from hermes_cli import kanban_db as kb

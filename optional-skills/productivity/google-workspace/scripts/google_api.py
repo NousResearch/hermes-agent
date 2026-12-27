@@ -139,32 +139,26 @@ def _headers_dict(msg: dict) -> dict[str, str]:
     }
 
 
-def _extract_message_body(msg: dict) -> str:
-    # Recursively walk the MIME tree. Gmail nests bodies arbitrarily deep,
-    # e.g. multipart/mixed -> multipart/related -> multipart/alternative ->
-    # text/plain. The previous implementation only inspected the first level
-    # of ``payload["parts"]`` and returned an empty body for any message whose
-    # text/plain (or text/html) part lived deeper — common for HTML and
-    # marketing mail. Prefer text/plain anywhere in the tree, then fall back
-    # to text/html anywhere in the tree.
-    payload = msg.get("payload", {})
-
-    def _walk(part: dict, want: str) -> str:
-        if part.get("mimeType") == want and part.get("body", {}).get("data"):
-            return base64.urlsafe_b64decode(part["body"]["data"]).decode("utf-8", errors="replace")
-        for sub in part.get("parts", []) or []:
-            found = _walk(sub, want)
-            if found:
-                return found
+def _part_text(part: dict, *, forwarded: bool = False) -> str:
+    """What the sender wrote in *part*. Gmail nests bodies arbitrarily deep (mixed -> related ->
+    alternative -> text/plain): take one version of an alternative and every text of a mixed.
+    Attached files are not the body, nor is a forwarded message unless *forwarded*."""
+    mime = part.get("mimeType", "")
+    if part.get("filename") and mime != "message/rfc822" or mime == "message/rfc822" and not forwarded:
         return ""
+    data = part.get("body", {}).get("data")
+    if data and mime in {"", "text/plain", "text/html"}:
+        return base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+    children = part.get("parts") or []
+    if mime in {"multipart/alternative", "multipart/related"}:
+        children = sorted(children, key=lambda child: child.get("mimeType") != "text/plain")
+        return next((text for child in children if (text := _part_text(child, forwarded=forwarded)).strip()), "")
+    return "\n\n".join(text for child in children if (text := _part_text(child, forwarded=forwarded)).strip())
 
-    if payload.get("body", {}).get("data"):
-        return base64.urlsafe_b64decode(payload["body"]["data"]).decode("utf-8", errors="replace")
-    for want in ("text/plain", "text/html"):
-        found = _walk(payload, want)
-        if found:
-            return found
-    return ""
+
+def _extract_message_body(msg: dict) -> str:
+    payload = msg.get("payload", {})
+    return _part_text(payload) or _part_text(payload, forwarded=True)
 
 
 def _extract_body_text(body: dict) -> str:

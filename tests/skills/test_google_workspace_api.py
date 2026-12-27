@@ -1,5 +1,6 @@
 """Tests for Google Workspace gws bridge and CLI wrapper."""
 
+import base64
 import importlib.util
 import json
 import os
@@ -271,3 +272,27 @@ def test_docs_append_carries_tab_id_and_refuses_ambiguous_writes(api_module, mon
         api_module.docs_append(types.SimpleNamespace(doc_id="doc1", text="more", tab=None))
     err = json.loads(capsys.readouterr().err)
     assert "tabs" in err and len(err["tabs"]) == 3
+
+
+def _part(mime, content, **extra):
+    if isinstance(content, str):
+        return {"mimeType": mime, "body": {"data": base64.urlsafe_b64encode(content.encode()).decode()}, **extra}
+    return {"mimeType": mime, "body": {}, "parts": content, **extra}
+
+
+@pytest.mark.parametrize(("payload", "expected"), [
+    (_part("text/html", "<p>only</p>"), "<p>only</p>"),
+    (_part("multipart/mixed", [
+        _part("multipart/related", [_part("multipart/alternative", [
+            _part("text/html", "<p>body</p>"), _part("text/plain", "body")])]),
+        _part("text/plain", "file contents", filename="notes.txt")]), "body"),
+    (_part("multipart/mixed", [_part("text/plain", "see photo"), _part("text/plain", "and the invoice")]),
+     "see photo\n\nand the invoice"),
+    # A forward is read only when the sender wrote nothing around it.
+    (_part("multipart/mixed", [
+        _part("text/html", "<p>fyi</p>"), _part("message/rfc822", [_part("text/plain", "old mail")])]), "<p>fyi</p>"),
+    (_part("multipart/mixed", [
+        _part("message/rfc822", [_part("text/plain", "old mail")], filename="fwd.eml")]), "old mail"),
+])
+def test_message_body_is_found_at_any_depth(api_module, payload, expected):
+    assert api_module._extract_message_body({"payload": payload}) == expected

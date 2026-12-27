@@ -4,15 +4,18 @@
 import pytest
 
 from agent.skill_utils import (
+    frontmatter_block,
     get_disabled_skill_names,
     get_external_skills_dirs,
     is_excluded_skill_path,
     is_skill_support_path,
     iter_skill_index_files,
+    may_declare_name,
     parse_config_string_list,
     parse_frontmatter,
     resolve_skill_config_values,
 )
+from tools.skills_hub_models import _parse_frontmatter as parse_hub_frontmatter
 
 
 
@@ -504,6 +507,17 @@ class TestNormalizeSkillLookupName:
         monkeypatch.setattr("tools.skills_tool.SKILLS_DIR", skills_dir)
         assert normalize_skill_lookup_name(str(link)) == "my-skill"
 
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_skill_frontmatter_can_end_at_eof(newline):
+    """A metadata-only SKILL.md keeps its name with or without a final newline."""
+    text = newline.join(["---", "name: example", "description: Demo", "---"])
+    expected = {"name": "example", "description": "Demo"}
+    assert parse_frontmatter(text) == (expected, "")
+    assert frontmatter_block(text) == text
+    assert may_declare_name(text, "example")
+    assert parse_hub_frontmatter(text) == expected
 
 
 # ── parse_frontmatter: UTF-8 BOM tolerance ─────────────────────────────────

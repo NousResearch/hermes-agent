@@ -9,14 +9,16 @@ Usage:
     python fal_music.py --model elevenlabs-sfx --prompt "heavy wooden door creaks open" --duration 4 -o door.mp3
     python fal_music.py --model lyria3 --prompt "cinematic orchestral swell" --dry-run   # print payload, no call
 
-Requires ``FAL_KEY`` (https://fal.ai/dashboard/keys) and the ``fal-client`` package
-(``pip install fal-client==0.13.1``). Each model's payload builder only emits keys its
+Requires ``FAL_MUSIC_KEY`` (https://fal.ai/dashboard/keys) and the ``fal-client`` package
+(``pip install fal-client==0.13.1``). Hermes never passes its own ``FAL_KEY`` to the terminal,
+so that name works only in a shell outside Hermes. Each model's payload builder only emits keys its
 fal OpenAPI schema declares; unsupported knobs are dropped, never forwarded.
 """
 
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import shutil
@@ -240,23 +242,61 @@ def _audio_url(result: dict[str, Any]) -> str:
     raise SystemExit(f"No audio URL in result: {json.dumps(result)[:400]}")
 
 
+def _download(url: str, output: str) -> None:
+    """Save *url* to *output* only once it arrived whole, so a dropped connection never leaves half a track."""
+    partial = f"{output}.part"
+    try:
+        with urllib.request.urlopen(url, timeout=120) as resp, open(partial, "wb") as fh:
+            shutil.copyfileobj(resp, fh)
+            expected = resp.headers.get("Content-Length")
+            if expected and fh.tell() < int(expected):
+                raise OSError(f"connection dropped after {fh.tell()} of {expected} bytes")
+        os.replace(partial, output)
+    finally:
+        if os.path.exists(partial):
+            os.unlink(partial)
+
+
+def _free_path(path: str) -> str:
+    """*path*, or the first ``-2``, ``-3``… variant that does not exist yet."""
+    stem, ext = os.path.splitext(path)
+    n = 1
+    while os.path.exists(path):
+        n += 1
+        path = f"{stem}-{n}{ext}"
+    return path
+
+
+def _progress(message: str) -> None:
+    """To stderr at once: a killed run must still say where the paid job is."""
+    print(message, file=sys.stderr, flush=True)
+
+
 def generate(model: str, payload: dict[str, Any], output: str) -> dict[str, Any]:
     try:
         import fal_client
     except ImportError:
         raise SystemExit("fal-client not installed: pip install fal-client==0.13.1")
-    if not os.environ.get("FAL_KEY"):
-        raise SystemExit("FAL_KEY is not set (https://fal.ai/dashboard/keys)")
+    key = os.environ.get("FAL_MUSIC_KEY") or os.environ.get("FAL_KEY")
+    if not key:
+        raise SystemExit("FAL_MUSIC_KEY is not set (https://fal.ai/dashboard/keys)")
+    if os.path.isdir(output):  # checked before the call: nothing is billed for an unusable path
+        raise SystemExit(f"output path is a directory: {output}")
     try:
-        result = fal_client.subscribe(MODELS[model]["endpoint"], arguments=payload, with_logs=False,
-                                      client_timeout=SUBSCRIBE_TIMEOUT_S)
+        os.makedirs(os.path.dirname(output), exist_ok=True)
+    except OSError as exc:
+        raise SystemExit(f"cannot create the output directory: {exc}") from exc
+    try:
+        result = fal_client.SyncClient(key=key).subscribe(
+            MODELS[model]["endpoint"], arguments=payload, with_logs=False, client_timeout=SUBSCRIBE_TIMEOUT_S,
+            on_enqueue=lambda request_id: _progress(f"queued: request_id={request_id}"))
     except Exception as exc:  # fal_client raises its own HTTP error types; surface the message, not a traceback
         raise SystemExit(f"fal request failed ({MODELS[model]['endpoint']}): {exc}") from exc
     url = _audio_url(result)
     try:  # the generation is already billed: a failed download must still say where the audio lives
-        with urllib.request.urlopen(url, timeout=120) as resp, open(output, "wb") as fh:
-            shutil.copyfileobj(resp, fh)
-    except OSError as exc:
+        _progress(f"generated: {url}")
+        _download(url, output)
+    except (OSError, http.client.HTTPException) as exc:
         raise SystemExit(f"generated, but saving {url} to {output} failed: {exc}") from exc
     extra = {k: v for k, v in result.items() if k not in ("audio", "audio_file")}
     return {"output": output, "url": url, "model": model, "endpoint": MODELS[model]["endpoint"], **extra}
@@ -274,7 +314,7 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--instrumental", action="store_true", help="no vocals (elevenlabs-music, minimax-music-2.6)")
     p.add_argument("--loop", action="store_true", help="seamless loop (elevenlabs-sfx only)")
     p.add_argument("--dry-run", action="store_true", help="print the endpoint + payload and exit without calling fal")
-    p.add_argument("-o", "--output", help="output file path (default ./fal-music-<model>.<ext> in the current directory)")
+    p.add_argument("-o", "--output", help="output file path (default ./fal-music-<model>.<ext>, numbered when it exists; -o overwrites)")
     a = p.parse_args(argv)
 
     if a.list:
@@ -294,7 +334,7 @@ def main(argv: Optional[list] = None) -> int:
         print(json.dumps({"endpoint": MODELS[a.model]["endpoint"], "payload": payload}, indent=2))
         return 0
     # Absolute, so the printed path can go straight into a MEDIA: reply.
-    output = os.path.abspath(a.output or f"fal-music-{a.model}.{MODELS[a.model]['ext']}")
+    output = os.path.abspath(a.output or _free_path(f"fal-music-{a.model}.{MODELS[a.model]['ext']}"))
     print(json.dumps(generate(a.model, payload, output), indent=2))
     return 0
 

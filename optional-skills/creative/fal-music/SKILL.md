@@ -11,9 +11,9 @@ metadata:
     category: creative
     related_skills: [songwriting-and-ai-music, heartmula]
 required_environment_variables:
-  - name: FAL_KEY
-    prompt: fal.ai API key
-    help: "Create one at https://fal.ai/dashboard/keys — the same key the image_generate / video_generate FAL backends use."
+  - name: FAL_MUSIC_KEY
+    prompt: fal.ai API key for music
+    help: "Create one at https://fal.ai/dashboard/keys. A key you already use as FAL_KEY works here too, but has to be saved again under this name."
     required_for: "every generation call (--list and --dry-run work without it)"
 ---
 
@@ -32,8 +32,7 @@ no local model download.
 - A quick sound effect ("door creak", "8-bit coin pickup", "rain loop")
 - A short voiced scene: several speakers, effects and ambience timed in one track
   (radio-drama beat, game cutscene line, podcast cold open) — `seed-audio`
-- The user has a fal.ai account (`FAL_KEY`) — the same key the `image_generate`
-  and `video_generate` FAL backends use
+- The user has a fal.ai account; any fal key works, saved as `FAL_MUSIC_KEY`
 
 Do NOT use for plain narration of a text (use the `text_to_speech` tool) or for local/offline
 generation (use `heartmula`).
@@ -73,11 +72,11 @@ fal's model API; the rest bill per fal's dashboard rate card.
    on a PEP 668 host may be the wrong one):
    ```bash
    python -c "import fal_client" 2>/dev/null || pip install fal-client==0.13.1
-   test -n "$FAL_KEY" || echo "FAL_KEY missing — https://fal.ai/dashboard/keys"
+   test -n "$FAL_MUSIC_KEY" || echo "FAL_MUSIC_KEY missing — https://fal.ai/dashboard/keys"
    ```
-   Hermes sessions already export the `FAL_KEY` saved during setup (`hermes setup`
-   or `hermes config set`), so the `terminal` tool sees it without extra steps; a
-   plain shell outside Hermes needs `export FAL_KEY=...` first.
+   Loading this skill passes the saved `FAL_MUSIC_KEY` to the `terminal` tool. Hermes
+   keeps its own `FAL_KEY` out of the terminal, so a user who has only that one saves
+   the same key again: `hermes config set FAL_MUSIC_KEY <key>`.
 3. Turn the request into a style prompt. Genre, mood, tempo/BPM, instrumentation,
    vocal type, era, and "instrumental" when no vocals are wanted. The
    `songwriting-and-ai-music` skill's craft (structure tags, style painting)
@@ -111,6 +110,14 @@ fal's model API; the rest bill per fal's dashboard rate card.
    ```bash
    python "$SKILL_DIR/scripts/fal_music.py" --model elevenlabs-sfx \
      --prompt "heavy wooden door creaks open slowly, stone hallway reverb" --duration 4 -o door.mp3
+   ```
+   Give the `terminal` call `timeout=600`: the default 180 s can end a long track or a
+   busy queue early. The script prints `queued: request_id=...` and then `generated: <url>`
+   on stderr as it goes. If a run is cut off after either line, the job is already
+   billed, so do not generate again. Download the URL, or look it up by request ID
+   (the endpoint is in the Models table):
+   ```bash
+   python -c "import os, fal_client; print(fal_client.SyncClient(key=os.environ['FAL_MUSIC_KEY']).result('<endpoint>', '<request_id>'))"
    ```
 5. The script prints JSON with `output`, `url`, and any extra fields the endpoint
    returned (`seed`, `duration`, `lyrics`). `output` is an absolute path; return the file as `MEDIA:<output>`

@@ -2,7 +2,10 @@
 
 import json
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -74,3 +77,72 @@ def test_declared_generic_knobs_are_wired(model, capsys):
     for knob, keys in KNOB_KEYS.items():
         if keys & DECLARED[model] and (model, knob) not in NOT_WIRED:
             assert keys & set(payload), f"{model} declares {sorted(keys & DECLARED[model])} but {knob} is not wired"
+
+
+@pytest.fixture
+def fal(monkeypatch, tmp_path):
+    """A stand-in fal client whose finished audio is served by a local server that can cut the transfer short."""
+    state = SimpleNamespace(keys=[], cut=False)
+
+    class Audio(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "1000" if state.cut else "5")
+            self.end_headers()
+            self.wfile.write(b"audio")
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Audio)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    state.url = f"http://127.0.0.1:{server.server_port}/a.mp3"
+
+    def client(key):
+        def subscribe(endpoint, *, on_enqueue, **kwargs):
+            state.keys.append(key)
+            on_enqueue("req-1")
+            return {"audio": {"url": state.url}, "seed": 7}
+        return SimpleNamespace(subscribe=subscribe)
+
+    monkeypatch.setitem(sys.modules, "fal_client", SimpleNamespace(SyncClient=client))
+    monkeypatch.setenv("FAL_MUSIC_KEY", "music-key")
+    monkeypatch.chdir(tmp_path)
+    yield state
+    server.shutdown()
+    server.server_close()
+
+
+def test_every_unnamed_take_is_kept_and_a_paid_job_can_be_found_again(fal, capsys, tmp_path):
+    outputs = []
+    for _ in range(2):
+        fal_music.main(["--prompt", "lofi"])
+        out, err = capsys.readouterr()
+        outputs.append(json.loads(out)["output"])
+        assert "req-1" in err and fal.url in err
+    assert len(set(outputs)) == 2 and all(Path(p).read_bytes() == b"audio" for p in outputs)
+    assert fal.keys == ["music-key"] * 2
+
+
+def test_a_cut_off_download_names_the_url_and_keeps_the_old_file(fal, tmp_path):
+    fal.cut = True
+    target = tmp_path / "takes" / "song.mp3"
+    target.parent.mkdir()
+    target.write_bytes(b"earlier take")
+    with pytest.raises(SystemExit, match=fal.url):
+        fal_music.main(["--prompt", "lofi", "-o", str(target)])
+    assert [p.name for p in target.parent.iterdir()] == ["song.mp3"] and target.read_bytes() == b"earlier take"
+
+
+def test_an_unusable_output_path_is_refused_before_billing(fal, tmp_path):
+    with pytest.raises(SystemExit, match="directory"):
+        fal_music.main(["--prompt", "lofi", "-o", str(tmp_path)])
+    assert fal.keys == []
+
+
+def test_the_declared_key_is_one_hermes_passes_to_the_terminal():
+    from agent.skill_utils import parse_frontmatter
+    from terminal_backends.env_passthrough import register_env_passthrough
+    frontmatter, _ = parse_frontmatter((SCRIPTS_DIR.parent / "SKILL.md").read_text(encoding="utf-8"))
+    name = frontmatter["required_environment_variables"][0]["name"]
+    assert register_env_passthrough([name]) == []  # the names it refused

@@ -22,6 +22,7 @@ from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.repetition_guard import is_repetition_dominated
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
+from agent.turn_interrupt_exit import is_interrupt_requested
 from agent.route_verdicts import count_failed_route_attempt
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
 from agent.usage_pricing import normalize_usage
@@ -304,9 +305,31 @@ def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[Tru
     return None
 
 
+def _hand_exhausted_to_fallback(st: _Trunc, _retry: TurnRetryState) -> bool:
+    """Every attempt on this route was cut off: switch to the next fallback with fresh counters. False
+    (the caller ends the turn) without a pending fallback, after a stop, or when the prompt filled the
+    window. The chain index only moves forward, so a chain that truncates throughout still ends."""
+    agent = st.agent
+    if st.window_filled is not None or is_interrupt_requested(agent) or not agent._has_pending_fallback():
+        return False
+    model = agent.model
+    if not agent._try_activate_fallback(reason=FailoverReason.incomplete_response):
+        return False
+    logger.warning("%s%s was cut off on every attempt — switched to fallback", agent.log_prefix, model)
+    # The one-shot overrides were sized for the route that just gave up.
+    agent._ephemeral_reasoning_off = False
+    agent._ephemeral_max_output_tokens = None
+    st.length_continue_retries = st.truncated_tool_call_retries = 0
+    st.retry_count = st.compression_attempts = 0
+    _retry.primary_recovery_attempted = False
+    _retry.restart_with_rebuilt_messages = True
+    return True
+
+
 def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -> TruncationVerdict:
     """Text truncation (no tool calls): append the fragment + a continuation nudge (up to
-    4), then the ceiling exit that drops the fragment trail and keeps the stitched partial.
+    4), then the next fallback continues the same partial; without one, the ceiling exit drops
+    the fragment trail and keeps the stitched partial.
     Never appends an interim assistant row with NO visible content — strict providers
     reject it with 400 — only the nudge."""
     from agent.conversation_loop import _get_continuation_prompt, _join_truncated_parts
@@ -330,8 +353,8 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
             note_model_response(agent)
 
     filled = st.window_filled
+    _dropped_tools = getattr(st.response, "_dropped_tool_names", None)
     if n < 4 and filled is None:
-        _dropped_tools = getattr(st.response, "_dropped_tool_names", None)
         if st.is_stub and _dropped_tools:
             agent._vprint(
                 f"{agent.log_prefix}↻ Stream interrupted mid "
@@ -349,58 +372,18 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
         _retry.restart_with_length_continuation = True
         return st.done("break")
 
-    # ── Truncation exhaustion → fallback (mirror of
-    # _content_filter_fallback above): a primary that hit
-    # finish_reason=length on 4 straight continuation attempts is in
-    # runaway generation — further attempts on the same backend re-hit
-    # the same loop. Consult the fallback chain and let a different
-    # model compose the final response from the transcript before
-    # giving up.
-    if filled is None and agent._fallback_index < len(agent._fallback_chain):
-        agent._vprint(
-            f"{agent.log_prefix}↻ Response still truncated "
-            f"after 4 continuations — activating fallback "
-            f"provider...",
-            force=True, diagnostic=True,
-        )
-        agent._emit_diagnostic_status(
-            "Response still truncated after 4 continuation "
-            "attempts; switching to fallback provider..."
-        )
-        if agent._try_activate_fallback():
-            # Drop this turn's whole continuation trail (fragment rows +
-            # unanswered nudges): the fallback composes a fresh answer from
-            # the clean transcript. Rolling back to the last assistant row
-            # would keep the earlier fragments — including the "continue,
-            # don't restart" nudge — while clearing
-            # truncated_response_parts means their text is never assembled,
-            # so the fallback would return only the remaining tail.
-            _turn_start = (
-                st.current_turn_user_idx + 1
-                if isinstance(st.current_turn_user_idx, int)
-                and st.current_turn_user_idx >= 0
-                else 0
-            )
-            st.messages[_turn_start:] = [
-                m for m in st.messages[_turn_start:]
-                if not (
-                    isinstance(m, dict)
-                    and (
-                        m.get("_length_continuation_fragment")
-                        or m.get("_length_continuation_nudge")
-                    )
-                )
-            ]
-            messages = st.messages
+    if _hand_exhausted_to_fallback(st, _retry):
+        if st.truncated_response_parts:
+            # The user already saw this text: the fallback continues it instead of starting over.
+            append_message(messages, {
+                "role": "user", "content": _get_continuation_prompt(st.is_stub, _dropped_tools),
+                "_length_continuation_nudge": True,
+            })
             agent._session_messages = messages
-            agent._ephemeral_reasoning_off = False
-            st.length_continue_retries = 0
-            st.truncated_response_parts = []
-            st.retry_count = 0
-            st.compression_attempts = 0
-            _retry.primary_recovery_attempted = False
-            _retry.restart_with_rebuilt_messages = True
-            return st.done("break")
+        else:
+            # Nothing visible to continue: drop the nudges so the fallback answers the request itself.
+            collapse_continuation_trail(agent, messages, st.current_turn_user_idx, finish_reason="length")
+        return st.done("break")
 
     # Unanswered continue nudges made every later turn re-truncate: drop the trail.
     partial_response = collapse_continuation_trail(
@@ -520,7 +503,8 @@ def recover_from_truncation(
     """Recover from a truncated response. Order is load-bearing: thinking exhaustion and
     repetition abort BEFORE any continuation; a content-filter stall escalates to the
     fallback chain BEFORE the primary is retried; text continuation (no tool calls) then
-    truncated tool-call retry; finally roll back to the last complete assistant turn."""
+    truncated tool-call retry (either one, once exhausted, moves to the next fallback); finally
+    roll back to the last complete assistant turn."""
     st = _Trunc(
         agent=agent, response=response, finish_reason=finish_reason,
         conversation_history=conversation_history, api_call_count=api_call_count,
@@ -598,6 +582,8 @@ def recover_from_truncation(
         if _trunc_msg is not None:
             if not _trunc_has_tool_calls:
                 return _continue_text(st, _retry, _trunc_msg)
+            if st.truncated_tool_call_retries >= 4 and _hand_exhausted_to_fallback(st, _retry):
+                return st.done("break")
             return _retry_truncated_tool_call(st, api_kwargs)
 
     if len(messages) > 1:

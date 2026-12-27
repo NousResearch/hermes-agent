@@ -425,6 +425,47 @@ function isAddressedByItsFinalRow(message: ChatMessage): boolean {
   )
 }
 
+/** A cached window can start on a silent call inside a turn. The wider page's
+ * fold names only its first row and its text rows, not that call's row. Use a
+ * shared text source to find it, then prove the entire slice is there. */
+function coveredToolSlice(
+  message: ChatMessage,
+  bySource: Map<number, ChatMessage>,
+  visible: Set<ChatMessage>
+): number | undefined {
+  if (
+    message.role !== 'assistant' ||
+    message.rowId === undefined ||
+    message.durableComplete === undefined ||
+    message.pending ||
+    message.interim ||
+    message.error ||
+    message.interrupted ||
+    message.persistedTurn
+  ) {
+    return undefined
+  }
+
+  const source = message.parts.find(part => part.type === 'text')?.sourceRowId
+  const whole = source === undefined ? undefined : bySource.get(source)
+
+  if (whole?.role !== 'assistant' || whole.rowId === undefined || !visible.has(whole)) {
+    return undefined
+  }
+
+  const texts = new Set(whole.parts.flatMap(part => (part.type === 'text' ? [part.sourceRowId] : [])))
+  const calls = new Set(whole.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : [])))
+  const allCovered = message.parts.every(part => {
+    if (part.type === 'tool-call') {
+      return Boolean(part.toolCallId && calls.has(part.toolCallId))
+    }
+
+    return part.type !== 'text' || (part.sourceRowId !== undefined && texts.has(part.sourceRowId))
+  })
+
+  return allCovered && message.parts.some(part => part.type === 'tool-call') ? whole.rowId : undefined
+}
+
 /**
  * Each stored row's place: the lowest stored id at or after it in its own list, then how far in
  * front of that id it sits. Both lists arrive in transcript order, but a compaction re-saves an
@@ -518,6 +559,7 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   // The page rows that actually land on screen. Computed before placing the
   // previous window so the live-copy check sees the filtered page, not the raw one.
   const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, cut.page))
+  const visible = new Set(freshRows)
   const freshRowHoldsLiveRow = pageHoldsLiveRow(freshRows, previous)
 
   // A window row with no stored id stays unless the page carries it already,
@@ -541,7 +583,8 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
         folded?.role === message.role &&
         sourceIds.every(id => refreshedBySource.get(id) === folded)
 
-      const rowId = covered ? (folded?.rowId ?? message.rowId) : message.rowId
+      const slice = !fresh && !folded ? coveredToolSlice(message, refreshedBySource, visible) : undefined
+      const rowId = (covered ? folded?.rowId : slice) ?? message.rowId
 
       if (rowId === undefined) {
         // The fresh page's copy of an unstored row wins over the window's:

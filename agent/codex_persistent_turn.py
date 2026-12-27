@@ -155,6 +155,25 @@ def _clock_wording(text: str, kwargs: dict[str, Any]) -> str:
     return text.replace("clock.curr_time", "")
 
 
+# Codex app tools the mode text tells the model to call. Hermes has none of them, and a model told to call one
+# spends steps looking for it.
+_CODEX_ONLY_TOOLS = ("update_up_next", "send_message_to_user_async", "send_user_message_async")
+
+
+def _tools_wording(text: str, kwargs: dict[str, Any]) -> str:
+    """Say in the mode text which of the tools it names this request lacks and what to do instead. Like the clock
+    wording, decided once when the update enters the ledger; replays send the stored text."""
+    tools = _tool_names(kwargs)
+    missing = [f"`{name}`" for name in _CODEX_ONLY_TOOLS if name in text and name not in tools]
+    if not missing or not text.endswith(PERSISTENT_CLOSE):
+        return text
+    note = (f"This app has no {' or '.join(missing)} tool: skip those steps, do not look for them, and share "
+            "progress as commentary.")
+    if "terminal" in tools:
+        note += " To sleep between checks, run `sleep` in a foreground `terminal` call with a timeout that covers it."
+    return f"{text.removesuffix(PERSISTENT_CLOSE)}\n## This app\n\n{note}\n{PERSISTENT_CLOSE}"
+
+
 def persistent_turn_eligible(agent: Any, model: Any) -> bool:
     """Direct ChatGPT/Codex OAuth on the official backend with GPT-6.3 Astra (incl. ``-900k``)."""
     from agent.codex_headers import is_official_codex_base_url
@@ -429,7 +448,7 @@ def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model
         if state.ledger and anchor < state.ledger[-1].anchor:
             anchor = len(base)
         span = min(anchor + 1, len(base))
-        rendered = [_developer(_clock_wording(text, api_kwargs)) for text in updates]
+        rendered = [_developer(_tools_wording(_clock_wording(text, api_kwargs), api_kwargs)) for text in updates]
         state.ledger.append(_Ledger(anchor, _hash(base[:span]), rendered, span))
         if unsent is not None:  # until the endpoint answers, a refusal can take these updates back
             setattr(agent, UNSENT_ATTR, unsent)

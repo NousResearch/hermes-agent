@@ -20,7 +20,8 @@ from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
 from agent.served_model import install_llm_response_hook
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
-from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name, drop_results_without_ids
+from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
+from agent.request_tool_rows import drop_results_without_ids
 from session_rules.plain_batches import plain_run_end
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru

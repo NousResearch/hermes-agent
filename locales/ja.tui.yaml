@@ -100,8 +100,10 @@ billing.stepUp.stillNeedsApproval: "! リモート支出にはまだ承認が必
 billing.stepUp.title: "リモート支出を許可"
 billing.stepUp.waitingForBrowser: "ブラウザを待っています…"
 
+canonical.controls.compressCancelling: "圧縮をキャンセル中..."
 canonical.controls.compressed: "✓ トランスクリプトを圧縮しました"
 canonical.controls.compressedStale: "圧縮済みトランスクリプトが古くなっています。セッションを開き直してください"
+canonical.controls.compressing: "コンテキストを圧縮中... (Ctrl+C でキャンセル)"
 canonical.controls.identityUnavailable: "セッションの実行 ID を取得できません。編集前に再接続してください"
 canonical.controls.launchToolsets: "ツールセットはセッション起動時に固定されています: {0}"
 canonical.controls.modelUsage: "使い方: /model <model> [--provider <provider>] [--session]"

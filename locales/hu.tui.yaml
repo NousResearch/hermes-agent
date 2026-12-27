@@ -100,8 +100,10 @@ billing.stepUp.stillNeedsApproval: "! A Távoli költéshez még jóváhagyás k
 billing.stepUp.title: "Távoli költés engedélyezése"
 billing.stepUp.waitingForBrowser: "Várakozás a böngészőre…"
 
+canonical.controls.compressCancelling: "Tömörítés megszakítása..."
 canonical.controls.compressed: "✓ átirat tömörítve"
 canonical.controls.compressedStale: "a tömörített átirat elavult; nyisd meg újra a munkamenetet"
+canonical.controls.compressing: "Kontextus tömörítése... (Ctrl+C megszakítás)"
 canonical.controls.identityUnavailable: "a munkamenet végrehajtási identitása nem érhető el; szerkesztés előtt csatlakozz újra"
 canonical.controls.launchToolsets: "a munkamenet indításakor rögzített eszközkészletek: {0}"
 canonical.controls.modelUsage: "használat: /model <modell> [--provider <szolgáltató>] [--session]"

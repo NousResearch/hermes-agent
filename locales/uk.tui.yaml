@@ -100,8 +100,10 @@ billing.stepUp.stillNeedsApproval: "! Remote Spending все ще потребу
 billing.stepUp.title: "Дозволити Remote Spending"
 billing.stepUp.waitingForBrowser: "Очікуємо на ваш браузер…"
 
+canonical.controls.compressCancelling: "Скасування стиснення..."
 canonical.controls.compressed: "✓ стенограму стиснено"
 canonical.controls.compressedStale: "стиснена стенограма застаріла; відкрийте сеанс знову"
+canonical.controls.compressing: "Стиснення контексту... (Ctrl+C — скасувати)"
 canonical.controls.identityUnavailable: "ідентичність виконання сеансу недоступна; перепідключіться перед редагуванням"
 canonical.controls.launchToolsets: "набори інструментів зафіксовано під час запуску сеансу: {0}"
 canonical.controls.modelUsage: "використання: /model <model> [--provider <provider>] [--session]"

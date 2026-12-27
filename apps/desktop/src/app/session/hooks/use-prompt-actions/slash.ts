@@ -1088,7 +1088,13 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             durationMs: 0,
             id: noticeId,
             kind: 'info',
-            message: focusTopic ? `compressing context for: ${focusTopic}` : 'compressing context...'
+            message: focusTopic ? `compressing context for: ${focusTopic}` : 'compressing context...',
+            placement: 'bottom-right',
+            // The compress reply then reports the cancellation in this same notice.
+            action: {
+              label: translateNow('common.cancel'),
+              onClick: () => void requestGateway('session.interrupt', { session_id: sessionId }).catch(() => {})
+            }
           })
 
           try {

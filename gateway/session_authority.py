@@ -94,6 +94,8 @@ class LiveSession:
     # ``mutation_lock`` because its transcript write cannot be rolled back): no turn is claimed
     # under a compression that is still preparing its replacement transcript.
     claim_gate: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # The running manual compress's cancel Event while its summary is written (session_mutation_compress).
+    compress_cancel: threading.Event | None = None
     # Set by ``_schedule`` while a drain is alive. The claim commits off-loop, so input admitted
     # after its transaction read the FIFO would otherwise be stranded by a drain that exits idle.
     rescan: bool = False
@@ -1351,6 +1353,13 @@ class SessionAuthority:
         if handle.execution_generation != generation:
             raise AuthorityRefusal('stale_generation')
         live, agent, parent, stopped = self.sessions[ref.session_id], None, None, False
+        from agent.interrupt_compat import request_children_hard_interrupt, request_hard_interrupt
+        # No turn runs under a manual compress, so it is what a Stop means: a local one, or a messaging chat's.
+        if live.compress_cancel is not None:
+            live.compress_cancel.set()
+        compressing = getattr(self.runner, '_manual_compress_agents', {}).get(live.route)
+        if compressing is not None:
+            request_hard_interrupt(compressing)
         if handle.execution_state == 'running' and live.handed_off_generation == generation:
             raise AuthorityRefusal('runtime_draining')
         if handle.execution_state == 'running':
@@ -1372,7 +1381,6 @@ class SessionAuthority:
                 # Read here: once the lock is released the turn's adoption may consume both latches.
                 stopped = generation in (self.delivered_stops.get(ref.session_id), self.pending_stops.get(ref.session_id))
         # Stop hard-cancels this turn (aborts compression too) before hold/await so hold errors never skip Stop.
-        from agent.interrupt_compat import request_children_hard_interrupt, request_hard_interrupt
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
         if agent is not None:

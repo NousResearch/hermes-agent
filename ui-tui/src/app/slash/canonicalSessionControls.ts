@@ -5,6 +5,7 @@ import { CANONICAL_REASONING_EFFORTS, TUI_SESSION_MODEL_FLAG } from '@hermes/sha
 import { introMsg, toTranscriptMessages } from '../../domain/messages.js'
 import { t } from '../../i18n/runtime.js'
 import { asRpcResult, rpcErrorMessage } from '../../lib/rpc.js'
+import { trackManualCompress } from '../manualCompress.js'
 import { patchOverlayState } from '../overlayStore.js'
 import { getUiState, patchUiState } from '../uiStore.js'
 
@@ -401,6 +402,17 @@ async function applyCompressResult(gw: MutationGateway, sid: string, result: Can
   printCompressSummary(result.summary as CompressSummary, ctx)
 }
 
+/** Say that a compress is running and how to stop it. `--preview` only reads, so it is not one. */
+function startCompress(operation: string, arg: string, ctx: SlashRunCtx, sid: string): () => void {
+  if (operation !== 'compress' || /(^|\s)--(preview|dry-run)(\s|$)/.test(arg)) {
+    return () => {}
+  }
+
+  ctx.transcript.sys(t('canonical.controls.compressing'))
+
+  return trackManualCompress(ctx.gateway.gw, sid)
+}
+
 export async function runCanonicalSessionControl(
   operation: 'model' | 'branch' | 'compress',
   arg: string,
@@ -414,7 +426,8 @@ export async function runCanonicalSessionControl(
       throw new Error(t('slashCmd.core.status.noActiveSession'))
     }
 
-    const mutation = await mutateCanonicalSession(gw, ctx.sid, operation, arg, ctx.stale, confirm)
+    const release = startCompress(operation, arg, ctx, ctx.sid)
+    const mutation = await mutateCanonicalSession(gw, ctx.sid, operation, arg, ctx.stale, confirm).finally(release)
 
     if (!mutation) {
       return

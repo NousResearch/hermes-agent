@@ -100,8 +100,10 @@ billing.stepUp.stillNeedsApproval: "! Uzaktan Harcama için hâlâ onay gerekiyo
 billing.stepUp.title: "Uzaktan Harcamaya İzin Ver"
 billing.stepUp.waitingForBrowser: "Tarayıcınız bekleniyor…"
 
+canonical.controls.compressCancelling: "Sıkıştırma iptal ediliyor..."
 canonical.controls.compressed: "✓ transkript sıkıştırıldı"
 canonical.controls.compressedStale: "sıkıştırılmış transkript güncel değil; oturumu yeniden açın"
+canonical.controls.compressing: "Bağlam sıkıştırılıyor... (Ctrl+C ile iptal)"
 canonical.controls.identityUnavailable: "oturum yürütme kimliği kullanılamıyor; düzenlemeden önce yeniden bağlanın"
 canonical.controls.launchToolsets: "araç setleri oturum başlangıcında sabitlendi: {0}"
 canonical.controls.modelUsage: "kullanım: /model <model> [--provider <provider>] [--session]"

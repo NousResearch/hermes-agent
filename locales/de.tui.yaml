@@ -100,8 +100,10 @@ billing.stepUp.stillNeedsApproval: "! Remote Spending muss noch genehmigt werden
 billing.stepUp.title: "Remote Spending erlauben"
 billing.stepUp.waitingForBrowser: "Warten auf Ihren Browser…"
 
+canonical.controls.compressCancelling: "Komprimierung wird abgebrochen..."
 canonical.controls.compressed: "✓ Transkript komprimiert"
 canonical.controls.compressedStale: "komprimiertes Transkript ist veraltet; Sitzung neu öffnen"
+canonical.controls.compressing: "Kontext wird komprimiert... (Ctrl+C zum Abbrechen)"
 canonical.controls.identityUnavailable: "Ausführungsidentität der Sitzung nicht verfügbar; vor dem Bearbeiten neu verbinden"
 canonical.controls.launchToolsets: "Toolsets beim Sitzungsstart festgelegt: {0}"
 canonical.controls.modelUsage: "Verwendung: /model <model> [--provider <provider>] [--session]"

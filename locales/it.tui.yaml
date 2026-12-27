@@ -100,8 +100,10 @@ billing.stepUp.stillNeedsApproval: "! La Spesa remota richiede ancora un'approva
 billing.stepUp.title: "Consenti la Spesa remota"
 billing.stepUp.waitingForBrowser: "In attesa del browser…"
 
+canonical.controls.compressCancelling: "Annullamento della compressione..."
 canonical.controls.compressed: "✓ trascrizione compressa"
 canonical.controls.compressedStale: "la trascrizione compressa non è aggiornata; riapri la sessione"
+canonical.controls.compressing: "Compressione del contesto... (Ctrl+C per annullare)"
 canonical.controls.identityUnavailable: "identità di esecuzione della sessione non disponibile; riconnettiti prima di modificare"
 canonical.controls.launchToolsets: "set di strumenti fissati all'avvio della sessione: {0}"
 canonical.controls.modelUsage: "uso: /model <modello> [--provider <provider>] [--session]"

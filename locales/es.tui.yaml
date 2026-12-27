@@ -100,8 +100,10 @@ billing.stepUp.stillNeedsApproval: "! El Gasto remoto aún necesita aprobación 
 billing.stepUp.title: "Permitir Gasto remoto"
 billing.stepUp.waitingForBrowser: "Esperando a tu navegador…"
 
+canonical.controls.compressCancelling: "Cancelando la compresión..."
 canonical.controls.compressed: "✓ transcripción comprimida"
 canonical.controls.compressedStale: "la transcripción comprimida está obsoleta; vuelve a abrir la sesión"
+canonical.controls.compressing: "Comprimiendo el contexto... (Ctrl+C para cancelar)"
 canonical.controls.identityUnavailable: "identidad de ejecución de la sesión no disponible; reconecta antes de editar"
 canonical.controls.launchToolsets: "conjuntos de herramientas fijados al iniciar la sesión: {0}"
 canonical.controls.modelUsage: "uso: /model <model> [--provider <provider>] [--session]"

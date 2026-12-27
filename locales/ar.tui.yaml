@@ -100,8 +100,10 @@ billing.stepUp.stillNeedsApproval: "! ما زال الإنفاق عن بُعد �
 billing.stepUp.title: "السماح بالإنفاق عن بُعد"
 billing.stepUp.waitingForBrowser: "في انتظار المتصفح…"
 
+canonical.controls.compressCancelling: "جارٍ إلغاء الضغط..."
 canonical.controls.compressed: "✓ تم ضغط النص"
 canonical.controls.compressedStale: "النص المضغوط قديم؛ أعد فتح الجلسة"
+canonical.controls.compressing: "جارٍ ضغط السياق... (Ctrl+C للإلغاء)"
 canonical.controls.identityUnavailable: "هوية تنفيذ الجلسة غير متاحة؛ أعد الاتصال قبل التحرير"
 canonical.controls.launchToolsets: "مجموعات الأدوات ثابتة منذ بدء الجلسة: {0}"
 canonical.controls.modelUsage: "الاستخدام: /model <model> [--provider <provider>] [--session]"

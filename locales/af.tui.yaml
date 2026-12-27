@@ -100,8 +100,10 @@ billing.stepUp.stillNeedsApproval: "! Afstandbesteding benodig steeds goedkeurin
 billing.stepUp.title: "Laat Afstandbesteding toe"
 billing.stepUp.waitingForBrowser: "Wag vir jou blaaier…"
 
+canonical.controls.compressCancelling: "Kanselleer tans samepersing..."
 canonical.controls.compressed: "✓ transkripsie saamgepers"
 canonical.controls.compressedStale: "saamgeperste transkripsie is verouderd; maak die sessie weer oop"
+canonical.controls.compressing: "Pers konteks saam... (Ctrl+C kanselleer)"
 canonical.controls.identityUnavailable: "sessie se uitvoeringsidentiteit nie beskikbaar nie; herkoppel voor jy redigeer"
 canonical.controls.launchToolsets: "gereedskapstelle vasgestel by sessiebegin: {0}"
 canonical.controls.modelUsage: "gebruik: /model <model> [--provider <provider>] [--session]"

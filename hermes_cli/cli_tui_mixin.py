@@ -879,10 +879,23 @@ class CLITuiMixin:
             self._should_exit = True
             event.app.exit()
 
+    def _tui_cancel_compress(self, event) -> bool:
+        """Cancel a running ``/compress`` instead of exiting under it. A typed draft still clears first, and a
+        second press finds nothing to cancel, so it exits as before."""
+        cancel = getattr(self, "_compress_cancel", None)
+        if cancel is None or event.app.current_buffer.text or self._attached_images:
+            return False
+        self._compress_cancel = None
+        print("\n" + t("cli.tui.compress_cancelling"))
+        from agent.memory_provider import spawn_context_thread
+        spawn_context_thread(cancel, name="compress-cancel").start()  # an RPC: off the key handler
+        return True
+
     def _tui_handle_ctrl_c(self, event):
         """Ctrl+C priority: cancel voice recording → foreground UI/overlay prompt or the newest wait on the gateway
         (stop_newest_wait) → clear a typed draft, even mid-run (a correction must never kill the turn) →
-        interrupt the running agent → force exit (second press within 2s) → when idle and empty, exit."""
+        interrupt the running agent or cancel a running /compress → force exit (second press within 2s) →
+        when idle and empty, exit."""
         now = time.time()
         if self._tui_cancel_voice_recording(event):
             return
@@ -908,7 +921,7 @@ class CLITuiMixin:
             self._last_ctrl_c_time = now
             print("\n" + t("cli.tui.interrupting_again_hint"))
             request_hard_interrupt(self.agent)
-        else:
+        elif not self._tui_cancel_compress(event):
             self._tui_clear_or_exit(event)
 
     def _tui_handle_ctrl_q(self, event):
@@ -925,7 +938,7 @@ class CLITuiMixin:
         if self._agent_running and self.agent and not (event.app.current_buffer.text or self._attached_images):
             print("\n" + t("cli.tui.interrupting"))
             request_hard_interrupt(self.agent)
-        else:
+        elif not self._tui_cancel_compress(event):
             self._tui_clear_or_exit(event)
 
     def _tui_make_clarify_number_handler(self, idx):

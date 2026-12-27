@@ -100,8 +100,10 @@ billing.stepUp.stillNeedsApproval: "! 원격 지출에 아직 승인이 필요�
 billing.stepUp.title: "원격 지출 허용"
 billing.stepUp.waitingForBrowser: "브라우저를 기다리는 중…"
 
+canonical.controls.compressCancelling: "압축을 취소하는 중..."
 canonical.controls.compressed: "✓ 대화 기록 압축됨"
 canonical.controls.compressedStale: "압축된 대화 기록이 오래됐어요. 세션을 다시 여세요"
+canonical.controls.compressing: "컨텍스트를 압축하는 중... (Ctrl+C 로 취소)"
 canonical.controls.identityUnavailable: "세션 실행 ID를 사용할 수 없어요. 편집하기 전에 다시 연결하세요"
 canonical.controls.launchToolsets: "도구 세트는 세션 시작 시 고정됨: {0}"
 canonical.controls.modelUsage: "사용법: /model <model> [--provider <provider>] [--session]"

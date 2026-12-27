@@ -791,15 +791,27 @@ def _alias_override_section(
 
 
 def _override_entry_in_section(section: Optional[dict[str, Any]], model_key: str) -> Optional[dict[str, Any]]:
-    """Exact, then case-insensitive per-model override dict inside one section (skipping ``_default``)."""
+    """Exact, then case-insensitive per-model override dict inside one section (skipping ``_default``).
+
+    A bare model id also matches a ``litellm.<id>`` override key and vice versa: the switch dialog
+    passes the prefixed id while the dashboard and runtime pass the bare one (#88931)."""
     if section is None or not model_key:
         return None
     entry = section.get(model_key)
     if isinstance(entry, dict):
         return entry
     model_lower = model_key.lower()
-    return next(
+    hit = next(
         (mdata for mid, mdata in section.items() if isinstance(mid, str) and mid != "_default" and mid.lower() == model_lower and isinstance(mdata, dict)),
+        None,
+    )
+    if hit is not None:
+        return hit
+    alt = model_lower.removeprefix("litellm.") if model_lower.startswith("litellm.") else f"litellm.{model_lower}"
+    if not alt:
+        return None
+    return next(
+        (mdata for mid, mdata in section.items() if isinstance(mid, str) and mid != "_default" and mid.lower() == alt and isinstance(mdata, dict)),
         None,
     )
 

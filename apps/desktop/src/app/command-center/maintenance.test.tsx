@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
-import { getActionStatus, runDebugShare, setApiRequestConnection, setApiRequestProfile } from '@/hermes'
+import { getActionStatus, getCuratorStatus, runDebugShare, setApiRequestConnection, setApiRequestProfile } from '@/hermes'
+import { I18nProvider } from '@/i18n'
 import { $desktopActionTasks } from '@/store/activity'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 
@@ -207,5 +208,36 @@ describe('MaintenancePanel backup', () => {
     expect(button('Create backup').disabled).toBe(true)
     expect(screen.getByText(/settings live in remote configuration/)).toBeTruthy()
     expect(button('Run doctor').disabled).toBe(false)
+  })
+})
+
+describe('MaintenancePanel curator', () => {
+  // The backend sends an ISO timestamp in UTC; the row reads in the user's time zone and app language.
+  it.each([
+    ['en', 'Last run'],
+    ['de', 'Zuletzt ausgeführt']
+  ] as const)('shows the last run as a local date and time (%s)', async (locale, label) => {
+    const lastRunAt = '2026-12-24T12:05:36.868538+00:00'
+
+    const local = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(
+      new Date(lastRunAt)
+    )
+
+    vi.mocked(getCuratorStatus).mockResolvedValueOnce({
+      archive_after_days: null,
+      enabled: true,
+      interval_hours: null,
+      last_run_at: lastRunAt,
+      min_idle_hours: null,
+      paused: false,
+      stale_after_days: null
+    })
+    render(
+      <I18nProvider configClient={null} initialLocale={locale}>
+        <MaintenancePanel />
+      </I18nProvider>
+    )
+
+    expect((await screen.findByText(new RegExp(label))).textContent).toContain(`${label} ${local}`)
   })
 })

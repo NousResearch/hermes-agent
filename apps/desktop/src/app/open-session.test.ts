@@ -24,6 +24,8 @@ vi.mock('./shell/session-history', () => ({
   sessionHistoryNavigator: () => sessionHistoryNavigator()
 }))
 
+vi.mock('@/store/session-states/chat-splits', () => ({ focusSidebarSession: vi.fn() }))
+
 vi.mock('@/store/session-states', () => ({
   focusedSessionNeedsRoute: (focused: 'main' | 'tile' | null, workspaceIsPage: boolean) =>
     !focused || (focused === 'main' && workspaceIsPage),
@@ -48,6 +50,7 @@ vi.mock('./routes', () => ({
 import { openSessionRef } from '@/components/assistant-ui/directive-text'
 import { $activeSessionId, $selectedStoredSessionId, $sessionResumeRequest } from '@/store/session'
 import { _resetUserSessionOpenForTests, currentUserSessionOpen } from '@/store/session-open-intent'
+import { focusSidebarSession } from '@/store/session-states/chat-splits'
 import { setSessionTabsEnabled } from '@/store/session-tabs'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -99,6 +102,19 @@ describe('openSession', () => {
     $sessionResumeRequest.set(null)
     noteSessionVisit.mockReset()
     focusedSession.id = null
+  })
+
+  it('records a sidebar replacement as a tab visit without navigating the main chat', () => {
+    focusedSession.id = 'previous'
+    vi.mocked(focusSidebarSession).mockReturnValueOnce('tile')
+
+    openSession('next', navigate, 'sidebar')
+
+    expect(navigate).not.toHaveBeenCalled()
+    expect(noteSessionVisit).toHaveBeenCalledWith(navigate, 'next', { workspaceMode: 'sessions' }, {
+      before: 'previous',
+      focused: 'tile'
+    })
   })
 
   it('in-place focuses an existing tile and records that visit', () => {

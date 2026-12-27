@@ -1,10 +1,13 @@
 import { mainChatOccupied } from '@/app/open-session'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import type { SessionInfo } from '@/hermes'
+import { supportsBrowserDraftUrl } from '@/lib/browser-session-url'
+import { $hermesStarting } from '@/store/boot'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import { type AgentProfileRoute, newSessionInAgent, newSessionInProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 import { $sessionTabsEnabled } from '@/store/session-tabs'
 
 import { agentKey, sessionAgentKey, type SimplifiedAgent } from './use-simplified-agents'
@@ -12,7 +15,8 @@ import { agentKey, sessionAgentKey, type SimplifiedAgent } from './use-simplifie
 /** Whether a New-chat entry point stacks its fresh draft as a tab instead of taking the main
  *  chat: with tabs enabled, a ⌘/⌃-modified click stacks, as does a plain click once main holds a
  *  chat — classic's workspace "+" rule (HADESK-437). Simple mode keeps its single-chat promise on
- *  plain clicks (its tab strip is hidden), so only a modifier may stack there. */
+ *  plain clicks (its tab strip is hidden), so only a modifier may stack there. While Hermes is
+ *  still starting nothing can create that tab, and main holds only a saved copy: a click takes main. */
 export function newChatOpensNewTab(event?: null | { ctrlKey?: boolean; metaKey?: boolean }): boolean {
   if (!$sessionTabsEnabled.get()) {
     return false
@@ -20,8 +24,18 @@ export function newChatOpensNewTab(event?: null | { ctrlKey?: boolean; metaKey?:
 
   return (
     Boolean(event?.metaKey || event?.ctrlKey) ||
-    ($showsAdvancedChrome.get() && mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get()))
+    ($showsAdvancedChrome.get() &&
+      !$hermesStarting.get() &&
+      mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get()))
   )
+}
+
+/** The sidebar New chat button and its agent picker (#166424): {@link newChatOpensNewTab}, except in a
+ *  Webapp tab whose address bar names the main chat (`?profile=…#/`, HADESK-647). There a plain
+ *  click is navigation: it takes main, so the URL, a reload and the fresh chat's welcome follow the
+ *  new chat instead of a tab the address bar cannot name. A ⌘/⌃-click still stacks a tab there when tabs are enabled. */
+export function sidebarNewChatOpensNewTab(event: { ctrlKey?: boolean; metaKey?: boolean }): boolean {
+  return newChatOpensNewTab(event) && (Boolean(event.metaKey || event.ctrlKey) || !supportsBrowserDraftUrl())
 }
 
 export function startSimplifiedAgentSession(
@@ -33,6 +47,7 @@ export function startSimplifiedAgentSession(
   }
 
   setWorkspaceScope('sessions')
+  noteUserSessionOpen()
 
   if (agent.connectionId) {
     newSessionInAgent({

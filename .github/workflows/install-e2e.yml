@@ -153,6 +153,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       tags: ${{ steps.pick.outputs.tags }}
+      candidate: ${{ inputs.tested-commit || steps.check.outputs.sha || steps.pick.outputs.sha }}
     steps:
       # This job only reads tag names and trees, so take the cheap
       # checkout: no blobs (filter), no other files (sparse), but DO fetch
@@ -182,6 +183,7 @@ jobs:
       # default branch or be named by a release or claim tag. A stable-release or canary call
       # (release: true) passes its admitted candidate.
       - name: Check the dispatched commit
+        id: check
         if: inputs.commit != '' && inputs.release != true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -190,6 +192,7 @@ jobs:
         run: |
           set -euo pipefail
           sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT" --jq .sha)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...$sha" --jq .status)"
           if [ "$status" = behind ] || [ "$status" = identical ]; then
             echo "$COMMIT ($sha) is on $DEFAULT_BRANCH"; exit 0
@@ -258,6 +261,8 @@ jobs:
             echo "{\"ref\":\"$t\",\"desktop\":$d}"
           done | jq -sc .)"
           echo "Annotated: $enriched"
+          # For callers without a dispatch check, use the resolved checkout, not a mutable ref.
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "tags=$enriched" >> "$GITHUB_OUTPUT"
 
   # Expand the support matrix against the picked tags: one leg per
@@ -427,10 +432,11 @@ jobs:
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         id: checkout
+        # Only the workflow revision may warm shared caches. Off-revision legs fetch their
+        # own pins; published installers and AutoHotkey need no checkout.
+        if: needs.pick-releases.outputs.candidate == github.sha
         timeout-minutes: 3
         continue-on-error: true
-        with:
-          ref: ${{ inputs.tested-commit || inputs.commit }}
       # The legs' exact setup-pm inputs: the tools cache key is target + toolchain + packages.
       - name: Warm the driver tools cache
         id: tools
@@ -528,7 +534,7 @@ jobs:
           if-no-files-found: error
       - name: Say what the legs fetch themselves
         if: >-
-          steps.checkout.outcome != 'success' || steps.fetch.outcome == 'failure' || steps.upload.outcome == 'failure'
+          steps.checkout.outcome == 'failure' || steps.fetch.outcome == 'failure' || steps.upload.outcome == 'failure'
           || steps.pm-fetch.outcome == 'failure' || steps.pm-upload.outcome == 'failure'
           || (steps.tools.outcome == 'failure' && steps.tools-retry.outcome != 'success')
         shell: bash
@@ -598,7 +604,7 @@ jobs:
   macos-gui:
     name: ${{ matrix.name }}
     if: ${{ !cancelled() && needs.generate-matrix.result == 'success' && needs.generate-matrix.outputs.macos-gui-legs != '0' }}
-    needs: [generate-matrix, prepare-inputs]
+    needs: [pick-releases, generate-matrix, prepare-inputs]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.generate-matrix.outputs.macos-gui) }}
@@ -607,7 +613,7 @@ jobs:
       commit: ${{ inputs.commit }}
       tested-commit: ${{ inputs.tested-commit }}
       inputs-artifact: install-e2e-inputs-macos
-      pm-fetch-artifact: install-e2e-pm-fetch-macos
+      pm-fetch-artifact: ${{ needs.pick-releases.outputs.candidate == github.sha && 'install-e2e-pm-fetch-macos' || '' }}
       install-method: ${{ matrix.install_method }}
       update-method: ${{ matrix.update_method }}
       install-ref: ${{ matrix.install_ref }}

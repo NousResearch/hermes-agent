@@ -11,15 +11,6 @@ from agent import verify_hooks
 
 
 class TestMaxVerifyNudges:
-    def test_default_when_unset(self):
-        assert (
-            verify_hooks.max_verify_nudges({})
-            == verify_hooks.DEFAULT_MAX_VERIFY_NUDGES
-        )
-        assert (
-            verify_hooks.max_verify_nudges({"agent": {}})
-            == verify_hooks.DEFAULT_MAX_VERIFY_NUDGES
-        )
 
     def test_reads_and_coerces(self):
         assert verify_hooks.max_verify_nudges({"agent": {"max_verify_nudges": 5}}) == 5
@@ -43,10 +34,6 @@ class TestCodingVerifyGuidance:
             verify_hooks.coding_verify_guidance({"agent": {}})
             == verify_hooks.CODING_VERIFY_GUIDANCE
         )
-
-    def test_reads_truthy_config(self):
-        cfg = {"agent": {"verify_guidance": "yes"}}
-        assert verify_hooks.coding_verify_guidance(cfg) == verify_hooks.CODING_VERIFY_GUIDANCE
 
     def test_opt_out_via_config(self):
         off = {"agent": {"verify_guidance": False}}

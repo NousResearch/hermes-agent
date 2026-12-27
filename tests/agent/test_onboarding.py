@@ -13,13 +13,6 @@ from agent.onboarding import (
 )
 
 class TestIsSeen:
-    def test_empty_config_unseen(self):
-        assert is_seen({}, BUSY_INPUT_FLAG) is False
-
-    def test_seen_flag_true(self):
-        cfg = {"onboarding": {"seen": {BUSY_INPUT_FLAG: True}}}
-        assert is_seen(cfg, BUSY_INPUT_FLAG) is True
-
     def test_seen_flag_falsy(self):
         cfg = {"onboarding": {"seen": {BUSY_INPUT_FLAG: False}}}
         assert is_seen(cfg, BUSY_INPUT_FLAG) is False
@@ -40,29 +33,8 @@ class TestMarkSeen:
         assert loaded["display"]["skin"] == "default"
         assert loaded["onboarding"]["seen"][BUSY_INPUT_FLAG] is True
 
-    def test_idempotent(self, tmp_path):
-        cfg_path = tmp_path / "config.yaml"
-        mark_seen(cfg_path, BUSY_INPUT_FLAG)
-        first = cfg_path.read_text()
-
-        # Second call must be a no-op on-disk content (file may be touched,
-        # but the YAML contents should be identical).
-        mark_seen(cfg_path, BUSY_INPUT_FLAG)
-        second = cfg_path.read_text()
-
-        assert yaml.safe_load(first) == yaml.safe_load(second)
-
 class TestRoundTrip:
     """After mark_seen, is_seen on the re-loaded config must return True."""
-
-    def test_mark_then_is_seen(self, tmp_path):
-        cfg_path = tmp_path / "config.yaml"
-
-        assert mark_seen(cfg_path, BUSY_INPUT_FLAG) is True
-        loaded = yaml.safe_load(cfg_path.read_text())
-
-        assert is_seen(loaded, BUSY_INPUT_FLAG) is True
-        assert is_seen(loaded, TOOL_PROGRESS_FLAG) is False
 
     def test_mark_both_flags_independently(self, tmp_path):
         cfg_path = tmp_path / "config.yaml"

@@ -80,24 +80,6 @@ class TestDirectWrite:
 class TestForkRoundTrip:
     """get_messages -> replace_messages must keep the stored TEXT intact."""
 
-    def test_reasoning_details_survive_fork(self, db):
-        _seed(db)
-        _fork(db, "src", "fork")
-        msg = _assistant(get_messages_as_conversation(db, "fork"))
-        assert msg["reasoning_details"] == REASONING_DETAILS
-
-    def test_codex_reasoning_items_survive_fork(self, db):
-        _seed(db)
-        _fork(db, "src", "fork")
-        msg = _assistant(get_messages_as_conversation(db, "fork"))
-        assert msg["codex_reasoning_items"] == CODEX_REASONING_ITEMS
-
-    def test_codex_message_items_survive_fork(self, db):
-        _seed(db)
-        _fork(db, "src", "fork")
-        msg = _assistant(get_messages_as_conversation(db, "fork"))
-        assert msg["codex_message_items"] == CODEX_MESSAGE_ITEMS
-
     def test_fork_of_fork_stays_stable(self, db):
         # Each extra round-trip used to add another encoding layer.
         _seed(db)

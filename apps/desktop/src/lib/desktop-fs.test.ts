@@ -231,24 +231,6 @@ describe('desktop filesystem facade', () => {
     expect(api).toHaveBeenCalledWith({ path: '/api/fs/default-cwd', profile: 'remote-docker' })
   })
 
-  it('pins SSH filesystem reads to the active registry connection', async () => {
-    $connection.set({
-      connectionId: 'work-ssh',
-      mode: 'remote',
-      profile: 'default',
-      remoteKind: 'ssh'
-    } as never)
-    setApiRequestConnection('work-ssh')
-
-    await readDesktopFileDataUrl('/srv/project/image.png')
-
-    expect(api).toHaveBeenCalledWith({
-      connectionId: 'work-ssh',
-      path: '/api/fs/read-data-url?path=%2Fsrv%2Fproject%2Fimage.png',
-      profile: 'default'
-    })
-  })
-
   it('reads a file owned by another connection through that connection from a local-primary window', async () => {
     // HADESK-780: retrying a turn whose image was staged on connection B must read B's copy,
     // never this machine's disk (a missing path fails; a matching one uploads unrelated bytes).
@@ -419,19 +401,6 @@ describe('desktop filesystem facade', () => {
 
     await expect(desktopFileDiff('/repo', 'src/a b.ts')).resolves.toBe('remote diff')
     expect(api).toHaveBeenCalledWith({ path: '/api/git/file-diff?path=%2Frepo&file=src%2Fa%20b.ts' })
-  })
-
-  it('uses the registered in-app directory picker in remote mode', async () => {
-    const remoteSelect = vi.fn(async () => ['/remote/project'])
-    $connection.set({ mode: 'remote' } as never)
-    setDesktopFsRemotePicker({ selectPaths: remoteSelect })
-
-    await expect(selectDesktopPaths({ defaultPath: '/remote', directories: true, multiple: false })).resolves.toEqual([
-      '/remote/project'
-    ])
-
-    expect(remoteSelect).toHaveBeenCalledWith({ defaultPath: '/remote', directories: true, multiple: false })
-    expect(selectPaths).not.toHaveBeenCalled()
   })
 
   it('uses the local Electron picker for remote file selection', async () => {

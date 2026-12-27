@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional, Protocol, Union, runtime_checkable
 
+from hermes_cli import config_backend_selection
+
 CONFIG_FILENAME = "config.yaml"
 BACKEND_ENV = "HERMES_CONFIG_BACKEND"
 
@@ -198,6 +200,30 @@ def refuse_ignored_write() -> None:
         raise ConfigIgnoredError()
 
 
+def file_mode_manager(path: Path) -> str | None:
+    """Use the config destination, not the launcher, for cross-profile writes."""
+    from hermes_cli.profile_env import is_process_home
+    from hermes_constants import get_hermes_home, get_managed_system
+    # A backup or staging directory is not itself a profile home.
+    home = path.parent if path.name == CONFIG_FILENAME else get_hermes_home()
+    return get_managed_system(home, use_process_env=is_process_home(home))
+
+
+def nixos_manages_config_mode(path: Path) -> bool:
+    return path.name == CONFIG_FILENAME and file_mode_manager(path) == "nixos"
+
+
+def finish_interactive_config_save(path: Path) -> None:
+    """Keep interactive saves owner-only except where NixOS manages the file mode.
+
+    The YAML writer already preserves existing permissions. A final chmod by
+    another group member would lock the service out of its next settings merge.
+    """
+    if not nixos_manages_config_mode(path):
+        with contextlib.suppress(OSError, NotImplementedError):
+            os.chmod(path, 0o600)
+
+
 def drop_other_access(path: Path) -> None:
     """Strip world bits from a just-written config file (#59726).
 
@@ -207,8 +233,8 @@ def drop_other_access(path: Path) -> None:
     clones) call this after their own write. Only the "other" bits go: group bits and setgid stay for shared-group homes.
     Managed installs and containers keep their deliberate modes, as in ``config._secure_file``.
     """
-    from hermes_constants import _container_or_chmod_skipped, get_managed_system
-    if get_managed_system() is not None or _container_or_chmod_skipped():
+    from hermes_constants import _container_or_chmod_skipped
+    if file_mode_manager(path) is not None or _container_or_chmod_skipped():
         return
     try:
         mode = path.stat().st_mode & 0o7777
@@ -439,8 +465,7 @@ def get_config_backend() -> ConfigBackend:
     Read from the environment on every call, before any config read, so no config value can
     select it (D11). Raises :class:`ConfigBackendUnavailable` for a backend this build lacks.
     """
-    _ensure_bootstrap_env()
-    return _backend_for(os.environ.get(BACKEND_ENV, "").strip().lower() or "file")
+    return _backend_for(config_backend_selection.selected_backend_name())
 
 
 # A kind is one package name under plugins/config_backends/: never a dotted or relative path.

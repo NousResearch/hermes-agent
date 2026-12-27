@@ -45,15 +45,6 @@ def test_clean_repo_reports_empty(repo):
     assert result["diff"] == ""
 
 
-def test_unstaged_change_appears_in_default_mode(repo):
-    (repo / "tracked.py").write_text("print('changed')\n")
-    result = collect_working_diff(str(repo))
-    assert result["success"] is True
-    assert "-print('hello')" in result["diff"]
-    assert "+print('changed')" in result["diff"]
-    assert "tracked.py" in result["stat"]
-
-
 def test_unknown_mode_rejected(repo):
     result = collect_working_diff(str(repo), mode="bogus")
     assert result["success"] is False

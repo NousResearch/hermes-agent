@@ -349,6 +349,8 @@ def test_paged_project_preserves_repo_and_worktree_lanes_across_pages(monkeypatc
 
         p1 = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25})["project"]
         assert p1["sessionCount"] == 35
+        # The paged node is rebuilt field by field; it must keep the declared folders (#164194).
+        assert p1["folders"] == [str(repo_dir)]
         groups1 = {g["label"]: g for g in p1["repos"][0]["groups"]}
         assert "feature-a" in groups1
         assert groups1["feature-a"]["sessionCount"] == 5
@@ -727,3 +729,25 @@ def test_off_page_compressed_conversation_skips_tip_preview_scan_until_paged(mon
         ]
         p2_rows = [s for r in p2["repos"] for g in r["groups"] for s in g["sessions"]]
         assert next(s for s in p2_rows if s["id"] == "comp-tip")["preview"] == "compressed tip preview body"
+
+
+def test_project_without_folders_sends_an_empty_folder_list(monkeypatch, tmp_path):
+    # `folders: []` tells the desktop the project owns no folder. A missing field reads as
+    # an older backend, and the desktop then lets filed chats' lanes claim a cwd (#164194).
+    home = tmp_path / "launch"
+    home.mkdir()
+    outside = tmp_path / "me"
+    outside.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Notes"})["project"]["id"]
+        _seed_chats(home, 2, cwd=str(outside), prefix="notes", project_id=pid)
+
+        tree = _ok_rpc("projects.tree", {"per_project_limit": 25})
+        node = next(p for p in tree["projects"] if p["id"] == pid)
+        drill = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25})
+
+        assert node["folders"] == []
+        assert drill["project"]["folders"] == []
+        assert [repo["path"] for repo in node["repos"]] == [str(outside)]

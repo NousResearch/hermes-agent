@@ -380,7 +380,8 @@ def _print_local_delegations() -> None:
                 continue
             tool = child.get("current_tool")
             doing = _t("agents.in_tool", tool=tool) if tool else _t("agents.between_turns")
-            part = "      " + _t("agents.child_line", index=i + 1,
+            index = child["task_index"] + 1 if isinstance(child.get("task_index"), int) else i + 1
+            part = "      " + _t("agents.child_line", index=index,
                                  api_calls=child.get("api_calls", "?"), doing=doing)
             idle = child.get("seconds_since_activity")
             if idle is not None:

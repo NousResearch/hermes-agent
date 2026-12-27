@@ -75,8 +75,10 @@ _CJK_RANGES = (
     ("\u3400", "\u4dbf"),
     ("\u4e00", "\u9fff"),
     ("\uac00", "\ud7af"),
+    # Twelve unified ideographs in the compatibility block survive NFC unchanged.
+    ("\ufa0e", "\ufa29"),
     ("\uff01", "\uff9f"),
-    ("\U00020000", "\U0003134f"),
+    ("\U00020000", "\U00033479"),  # Through Extension J (Unicode 17.0).
 )
 # Sentence punctuation after NFKC (fullwidth ！？，． fold to ASCII): the ideographic full stop, and ASCII
 # ! ? , or a full stop that ends a sentence (followed by space or the end, so "Node.js" is not one).

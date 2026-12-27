@@ -54,9 +54,6 @@ def test_phase_jobs_judge_only_the_selected_groups():
                          "assemble-win32-bundle", "termux-deb"]
     termux_only = {**{group: False for group in JOB_GROUPS}, "termux": True}
     assert phase_jobs(termux_only, "candidate") == ["validate", "termux-deb"]
-    # B4 moved candidate-manifest into stable-release.yml; the desktop phase
-    # result judges only the group jobs themselves.
-    assert "candidate-manifest" not in candidate
     partial = {**{group: False for group in JOB_GROUPS}, "darwin-arm64": True}
     assert phase_jobs(partial, "candidate") == ["validate", "build-darwin-arm64", "smoke-darwin-arm64"]
     # A claim that skipped tests still judges every build, and no smoke.

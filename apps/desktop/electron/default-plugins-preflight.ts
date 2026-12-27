@@ -24,6 +24,8 @@ export const DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS = 120
 // still-installing detached child finishes in the background.
 export const DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS = 5
 export const DEFAULT_PLUGINS_TIMEOUT_SECONDS = DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS
+/** Past the reads and first paints a window does while it loads. */
+export const DEFAULT_PLUGINS_SETTLE_DELAY_MS = 10_000
 export const DEFAULT_PLUGINS_LOG_PREFIX = '[default-plugins]'
 export const DEFAULT_PLUGINS_BOOT_PHASE = 'backend.default-plugins'
 export const DEFAULT_PLUGINS_BOOT_MESSAGE = 'Installing default plugins...'
@@ -626,5 +628,13 @@ export function createPreflightGatewayRunner<TResult>(deps: PreflightGatewayRunn
     return invokeEnsure()
   }
 
-  return { prepare, run }
+  /** For a launch that attached to a gateway already running, whose start this preflight no longer
+   * precedes: install whatever defaults are still owed once the window has loaded. */
+  function settleLater(backend: PreflightBackend, profile: string, delayMs = DEFAULT_PLUGINS_SETTLE_DELAY_MS): void {
+    setTimeout(() => {
+      void prepare(backend, profile).catch(error => deps.log(`${DEFAULT_PLUGINS_LOG_PREFIX} ${sanitizeOneLine(String(error))}`))
+    }, delayMs).unref()
+  }
+
+  return { prepare, run, settleLater }
 }

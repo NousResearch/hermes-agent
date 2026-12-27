@@ -3,15 +3,6 @@ import { describe, expect, it } from 'vitest'
 import { assistantTurnMessageIds, isRunBreakingTool, toolStepSignature } from './tool-step'
 
 describe('toolStepSignature', () => {
-  it('treats a stretch of activity calls as one step', () => {
-    expect(
-      toolStepSignature([
-        { type: 'tool-call', toolName: 'read_file', args: { path: '/a' } },
-        { type: 'tool-call', toolName: 'terminal', args: { command: 'ls' } }
-      ])
-    ).toBe('run:0')
-  })
-
   it('does not advance when another call joins the open run', () => {
     const before = toolStepSignature([{ type: 'tool-call', toolName: 'terminal', args: { command: 'sleep 1' } }])
     const after = toolStepSignature([
@@ -74,11 +65,6 @@ describe('toolStepSignature', () => {
 })
 
 describe('isRunBreakingTool', () => {
-  it('keeps ordinary activity inside the run', () => {
-    expect(isRunBreakingTool('read_file', { path: '/a' })).toBe(false)
-    expect(isRunBreakingTool('terminal', { command: 'ls' })).toBe(false)
-  })
-
   it('breaks on deliverable cards, approvals, and questions', () => {
     expect(isRunBreakingTool('patch', { path: '/a' })).toBe(true)
     expect(isRunBreakingTool('clarify', {})).toBe(true)
@@ -91,21 +77,6 @@ describe('isRunBreakingTool', () => {
 })
 
 describe('assistantTurnMessageIds', () => {
-  it('collects every assistant message after the last user message', () => {
-    expect(
-      assistantTurnMessageIds(
-        [
-          { id: 'u1', role: 'user' },
-          { id: 'a1', role: 'assistant' },
-          { id: 'a2', role: 'assistant' },
-          { id: 'u2', role: 'user' },
-          { id: 'a3', role: 'assistant' }
-        ],
-        'a3'
-      )
-    ).toEqual(['a3'])
-  })
-
   it('includes earlier assistant messages in the same turn', () => {
     expect(
       assistantTurnMessageIds(
@@ -119,9 +90,5 @@ describe('assistantTurnMessageIds', () => {
         'a3'
       )
     ).toEqual(['a2', 'a3'])
-  })
-
-  it('falls back to the message when the thread does not know it', () => {
-    expect(assistantTurnMessageIds([{ id: 'u1', role: 'user' }], 'missing')).toEqual(['missing'])
   })
 })

@@ -89,7 +89,7 @@ def test_status_names_the_member_answering_while_its_turn_runs(tmp_path: Path, s
         [task] = driver.list_tasks(service.store, placement=service.placement, room_id="room-1")
         sessions = {"member-sid": {"_hosted_room_task": {
             "room_id": "room-1", "task_id": task["identity"].task_id, "member_id": "ops",
-            "execution_generation": task["execution_generation"]}}}
+            "execution_generation": task["execution_generation"], "owner": service.progress_owner}}}
 
         def frame(kind: str) -> dict:
             return {"method": "event", "params": {

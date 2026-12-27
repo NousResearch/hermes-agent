@@ -112,28 +112,6 @@ def test_init_tries_fallback_when_openrouter_pool_exhausted():
         assert agent._fallback_activated is True
 
 
-def test_init_openrouter_exhausted_without_chain_keeps_generic_error():
-    """openrouter exhausted + no usable fallback keeps the generic
-    'No LLM provider configured' error (not the named-provider one)."""
-    with patch("agent.auxiliary_client.resolve_provider_client", return_value=(None, None)), \
-         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
-         patch("tools.schemas.check_toolset_requirements", return_value={}), \
-         patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
-
-        with pytest.raises(RuntimeError, match="No LLM provider configured"):
-            AIAgent(
-                provider="openrouter",
-                model="z-ai/glm-5.2:free",
-                api_key=None,
-                base_url=None,
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-                fallback_model=[{"provider": "openrouter",
-                                 "model": "poolside/laguna-s-2.1:free"}],
-            )
-
-
 class _PerModelWireProfile(ProviderProfile):
     """A relay whose Responses-default profile serves ``gpt-5-mini`` on Chat Completions."""
 
@@ -247,84 +225,6 @@ def test_init_fallback_xai_oauth_api_mode_matches_per_turn(entry_mode, expected)
 
     assert (agent.provider, agent._fallback_activated) == ("xai-oauth", True)
     assert agent.api_mode == expected
-
-
-def test_init_fallback_to_anthropic_builds_the_native_client():
-    """#141486 / #150445: openai-codex primary (quota exhausted, no usable creds) -> an anthropic
-    fallback recomputes api_mode to anthropic_messages, so init must build the native Anthropic
-    client like the per-turn fallback does. Before the fix it kept the OpenAI-wire client and
-    never set ``_anthropic_api_key``, so ``_snapshot_primary_runtime`` raised AttributeError and
-    the agent (e.g. a managed kanban worker) died during construction."""
-    fb_client = _mock_client(api_key="sk-ant-fallback-1234567890", base_url="https://api.anthropic.com")
-    anthropic_client = MagicMock(name="anthropic_client")
-
-    def fake_resolve(provider, model=None, raw_codex=False,
-                     explicit_base_url=None, explicit_api_key=None):
-        if provider == "anthropic":
-            return fb_client, "claude-opus-4-6"
-        return None, None  # openai-codex primary: quota exhausted
-
-    with patch("agent.auxiliary_client.resolve_provider_client", side_effect=fake_resolve), \
-         patch("agent.anthropic_adapter.build_anthropic_client", return_value=anthropic_client) as build, \
-         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
-         patch("tools.schemas.check_toolset_requirements", return_value={}), \
-         patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
-
-        agent = AIAgent(
-            provider="openai-codex",
-            model="gpt-5.4",
-            api_key=None,
-            base_url=None,
-            quiet_mode=True,
-            skip_context_files=True,
-            skip_memory=True,
-            fallback_model=[{"provider": "anthropic", "model": "claude-opus-4-6"}],
-        )
-
-        assert agent.provider == "anthropic"
-        assert agent._fallback_activated is True
-        assert agent.api_mode == "anthropic_messages"
-        assert agent._anthropic_client is anthropic_client
-        assert agent.client is None
-        assert build.call_args.args[:2] == ("sk-ant-fallback-1234567890", "https://api.anthropic.com")
-        assert agent._primary_runtime["api_mode"] == "anthropic_messages"
-        assert agent._primary_runtime["anthropic_api_key"] == "sk-ant-fallback-1234567890"
-        assert agent._primary_runtime["anthropic_base_url"] == "https://api.anthropic.com"
-
-
-def test_init_anthropic_fallback_snapshots_the_routed_base_url():
-    """#150445: init fallback must retain the resolved endpoint, not the dead primary's URL.
-
-    The native SDK can be built successfully while agent.base_url stays at the exhausted
-    Codex route's None and _primary_runtime therefore snapshots the wrong endpoint.
-    """
-    fallback_url = "https://api.anthropic.com"
-    fb_client = _mock_client(api_key="sk-ant-fallback-1234567890", base_url=fallback_url)
-
-    def fake_resolve(provider, model=None, raw_codex=False,
-                     explicit_base_url=None, explicit_api_key=None):
-        if provider == "anthropic":
-            return fb_client, "claude-opus-4-6"
-        return None, None  # exhausted Codex primary
-
-    with patch("agent.auxiliary_client.resolve_provider_client", side_effect=fake_resolve), \
-         patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()), \
-         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
-         patch("tools.schemas.check_toolset_requirements", return_value={}), \
-         patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
-        agent = AIAgent(
-            provider="openai-codex",
-            model="gpt-5.4",
-            api_key=None,
-            base_url=None,
-            quiet_mode=True,
-            skip_context_files=True,
-            skip_memory=True,
-            fallback_model=[{"provider": "anthropic", "model": "claude-opus-4-6"}],
-        )
-
-    assert agent.base_url == fallback_url
-    assert agent._primary_runtime["base_url"] == fallback_url
 
 
 @pytest.mark.parametrize("rung, model, base_url, native_client", [

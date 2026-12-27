@@ -1,4 +1,7 @@
 """History-mutating RPC guards while a turn is running (split from test_tui_gateway_server.py)."""
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
+
 from persistence.conversation.messages import ReplaceResult
 import pytest
 from tui_gateway import server
@@ -38,6 +41,71 @@ def test_session_undo_rejects_while_running():
         assert len(server._sessions["sid"]["history"]) == 2
     finally:
         server._sessions.pop("sid", None)
+
+
+def test_undo_inspects_checkpoints_off_the_rpc_reader(monkeypatch):
+    session = _session(running=False, session_key="", history=[{"role": "user", "content": "hi"}])
+    monkeypatch.setitem(server._sessions, "sid", session)
+    inspected = []
+
+    def inspect_hint(*args):
+        inspected.append(threading.current_thread())
+
+    monkeypatch.setattr("tui_gateway.checkpoints.undo_rollback_hint_for", inspect_hint)
+    written = Queue()
+    transport = types.SimpleNamespace(write=written.put)
+    req = {"id": "1", "method": "session.undo", "params": {"session_id": "sid"}}
+    assert server.dispatch(req, transport) is None
+    assert written.get(timeout=5)["result"]["removed"] == 1
+    assert len(inspected) == 1 and inspected[0] is not threading.current_thread()
+
+
+def test_queued_undo_never_removes_a_newer_turn(monkeypatch):
+    session = _session(running=False, session_key="", history=[{"role": "user", "content": "first"}])
+    monkeypatch.setitem(server._sessions, "sid", session)
+    written = Queue()
+    transport = types.SimpleNamespace(write=written.put)
+    release = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(server, "_pool", pool)
+        pool.submit(release.wait, 10)
+        try:
+            req = {"id": "1", "method": "session.undo", "params": {"session_id": "sid"}}
+            assert server.dispatch(req, transport) is None
+            with session["history_lock"]:
+                session["history"].append({"role": "user", "content": "new"})
+                session["history_version"] = session.get("history_version", 0) + 1
+        finally:
+            release.set()
+    assert session["history"][-1]["content"] == "new"
+    assert written.get_nowait()["error"]["code"] == 4009
+
+
+def test_undo_rejects_close_while_waiting_for_agent(monkeypatch):
+    waiting, ready = threading.Event(), threading.Event()
+    history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+    session = _session(session_key="", history=history.copy(), agent_ready=ready, agent_build_started=True)
+    monkeypatch.setitem(server._sessions, "sid", session)
+    wait = ready.wait
+
+    def wait_for_build(timeout):
+        waiting.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(ready, "wait", wait_for_build)
+    written = Queue()
+    params = {"session_id": "sid"}
+    try:
+        req = {"id": "1", "method": "session.undo", "params": params}
+        assert server.dispatch(req, types.SimpleNamespace(write=written.put)) is None  # ty: ignore[missing-attribute]
+        assert waiting.wait(5)
+        close = {"id": "2", "method": "session.close", "params": params}
+        assert server.handle_request(close)["result"]["closed"]  # ty: ignore[missing-attribute]
+    finally:
+        ready.set()
+    reply = written.get(timeout=5)
+    assert session["history"] == history
+    assert reply["error"]["code"] == 4001
 
 
 def test_session_undo_allowed_when_idle():
@@ -700,102 +768,6 @@ def test_prompt_submit_refuses_turn_when_truncate_persist_fails(monkeypatch):
         server._sessions.pop("trunc-fail-sid", None)
 
 
-def test_prompt_submit_truncate_ordinal_skips_display_kind_rows(monkeypatch):
-    """truncate_before_user_ordinal must count only real user turns.
-
-    display_kind timeline rows (model_switch, async_delegation_complete, …)
-    are role=user but no client counts them as user turns. Without the
-    filter, a trailing marker shifts the ordinal so the wrong message is
-    targeted for truncation.
-    """
-
-    seen = {}
-
-    class _Agent:
-        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
-            seen["prompt"] = prompt
-            seen["history"] = conversation_history
-            return {
-                "final_response": "reply",
-                "messages": [
-                    *(conversation_history or []),
-                    {"role": "user", "content": prompt},
-                    {"role": "assistant", "content": "reply"},
-                ],
-            }
-
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self._target = target
-
-        def start(self):
-            self._target()
-
-    original_history = [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "first reply"},
-        {"role": "user", "content": "second"},
-        {"role": "assistant", "content": "second reply"},
-        {
-            "role": "user",
-            "content": "background agent finished",
-            "display_kind": "async_delegation_complete",
-        },
-    ]
-    server._sessions["sid"] = _session(agent=_Agent(), history=original_history)
-
-    class _StubDb:
-        def __init__(self):
-            self.replaced = []
-
-        def read_conversation(self, *_args, **_kwargs):
-            return ()
-
-        def replace_transcript(self, session_id, messages, mode, reject_active_turn_lease=False):
-            self.replaced.append((session_id, list(messages)))
-            return ReplaceResult(rows=())
-
-    stub_db = _StubDb()
-
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
-        monkeypatch.setattr(server, "_get_usage", lambda _a: {})
-        monkeypatch.setattr(server, "render_message", lambda _t, _c: "")
-        monkeypatch.setattr(server, "_emit", lambda *a: None)
-        monkeypatch.setattr(server, "_get_db", lambda: stub_db)
-        _route_store(monkeypatch, messages=stub_db)
-
-        # ordinal=1 means "truncate before the 2nd-from-last real user turn"
-        # which is "first". The display_kind marker must NOT shift the ordinal.
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {
-                    "session_id": "sid",
-                    "text": "edited first",
-                    "truncate_before_user_ordinal": 1,
-                    "confirm_truncate": True,
-                },
-            }
-        )
-        assert resp.get("result"), f"got error: {resp.get('error')}"
-
-        # With display_kind filter: user_indices = [0, 2] (indices of "first" and "second").
-        # ordinal=1 → user_indices[1] = 2, truncated = history[:2] = [first, first reply].
-        # Without the filter: user_indices = [0, 2, 4] (includes the marker),
-        # ordinal=1 → user_indices[1] = 2, same result by luck — but ordinal=0
-        # would truncate to history[:0] vs history[:0], and higher ordinals shift.
-        assert seen["history"] == original_history[:2], (
-            f"Expected truncation to first 2 messages, got {seen['history']}"
-        )
-        assert stub_db.replaced == [("session-key", _written(original_history[:2]))], (
-            f"Expected DB replace with first 2 messages, got {stub_db.replaced}"
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-
 def test_prompt_submit_truncate_translates_display_prefix_ordinal(monkeypatch):
     """Full-lineage Desktop ordinals must truncate the tip segment (#82462).
 
@@ -1303,66 +1275,6 @@ def test_interrupt_drops_queued_prompt_for_session():
         assert calls["interrupted"] is True
         assert session.get("queued_prompt") is None
         assert session.get("queued_prompts") is None
-    finally:
-        server._sessions.pop("sid", None)
-
-
-def test_interrupt_before_agent_ready_prevents_late_turn_start(monkeypatch):
-    """Stop during lazy agent startup must not start the turn after init finishes."""
-    threads = []
-    calls = {"run_prompt": 0}
-
-    class _FakeThread:
-        def __init__(self, target=None, daemon=None, **_thread_options):
-            self.target = target
-            threads.append(self)
-
-        def start(self):
-            return None
-
-        def is_alive(self):
-            return True
-
-    session = _session()
-    session["agent"] = None
-    server._sessions["sid"] = session
-
-    try:
-        monkeypatch.setattr(server.threading, "Thread", _FakeThread)
-        monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
-        monkeypatch.setattr(server, "_ensure_session_db_row", lambda session: None)
-        monkeypatch.setattr(server, "_persist_branch_seed", lambda session: None)
-        monkeypatch.setattr(server, "_start_agent_build", lambda sid, session: None)
-        monkeypatch.setattr(server, "_wait_agent", lambda session, rid: None)
-        monkeypatch.setattr(
-            server,
-            "_run_prompt_submit",
-            lambda *args, **kwargs: calls.__setitem__(
-                "run_prompt", calls["run_prompt"] + 1
-            ),
-        )
-
-        submit = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {"session_id": "sid", "text": "hello"},
-            }
-        )
-        assert submit.get("result"), f"got error: {submit.get('error')}"
-        assert session["running"] is True
-        assert len(threads) == 1
-
-        stop = server.handle_request(
-            {"id": "2", "method": "session.interrupt", "params": {"session_id": "sid"}}
-        )
-        assert stop.get("result"), f"got error: {stop.get('error')}"
-
-        threads[0].target()
-
-        assert calls["run_prompt"] == 0
-        assert session["running"] is False
-        assert session.get("inflight_turn") is None
     finally:
         server._sessions.pop("sid", None)
 

@@ -18,6 +18,7 @@ ENV_OVERRIDES = (
             ("require_mention", "BLUEBUBBLES_REQUIRE_MENTION", "", is_truthy_value),
         ),
         optional=(("mention_patterns", "BLUEBUBBLES_MENTION_PATTERNS", mention_patterns),),
+        optional_stripped=(("webhook_url", "BLUEBUBBLES_WEBHOOK_URL"),),
     ),
     home_step(Platform.BLUEBUBBLES, "BLUEBUBBLES_HOME_CHANNEL"),
 )

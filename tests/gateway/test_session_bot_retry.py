@@ -47,7 +47,8 @@ async def bot(tmp_path, monkeypatch):
         if error is None:
             return 'pong'
         authority.pending_results[row['admission_id']] = {
-            'result': {'final_response': '', 'messages': [], 'failed': True, 'error': error}, 'usage': {}}
+            'result': {'final_response': '', 'messages': [], 'failed': True, 'error': error,
+                       'context_length': 1000}, 'usage': {}}
         return ''
 
     monkeypatch.setattr('gateway.session_finite.execute_finite_admission', execute)
@@ -160,6 +161,18 @@ async def test_context_overflow_retries_once_unless_the_failed_dm_is_still_an_op
             break
     assert record['retry']['refused'] == 'open_user_tail' and len(_admissions(bot)) == 3
     assert (record['status'], record['reason']) == ('failed', 'context_overflow'), record
+
+
+@pytest.mark.asyncio
+async def test_a_message_larger_than_the_window_is_never_retried(bot):
+    from gateway.session_bot import deliver, recover_bot_deliveries
+    bot.errors[:] = ['maximum context length exceeded']
+    await deliver(bot.connection, dict(id=KEY, profile='default', message='x' * 8000))
+    receipt = await _settled(bot, 1)
+    await recover_bot_deliveries(bot.authority)
+    await _settle_quietly(bot)
+    assert (receipt['status'], receipt['reason']) == ('failed', 'context_overflow'), receipt
+    assert len(_admissions(bot)) == 1
 
 
 @pytest.mark.asyncio

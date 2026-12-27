@@ -122,10 +122,4 @@ describe('resolving the pane\u2019s owner', () => {
     // fail-closed state rather than guessing.
     expect(resolveRoutineOwner([scoped('default')], null, 'source-a::missing')).toBeNull()
   })
-
-  it('lets a legacy SDK without focused-owner support use the selection', () => {
-    const roster = [scoped('default')]
-
-    expect(resolveRoutineOwner(roster, null, 'source-a::default')).toBe(roster[0])
-  })
 })

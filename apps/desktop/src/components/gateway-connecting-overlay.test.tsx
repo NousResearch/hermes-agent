@@ -1,17 +1,20 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useRememberedNavigation } from '@/app/contrib/hooks/use-remembered-navigation'
 import { en } from '@/i18n/en'
-import { $desktopBoot } from '@/store/boot'
+import { $desktopBoot, registerBootRetry } from '@/store/boot'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $desktopOnboarding } from '@/store/onboarding'
 import { $introView } from '@/store/onboarding-intro'
-import { markOnboardingDecided } from '@/store/onboarding-presence'
-import { setGatewayState } from '@/store/session'
+import { markOnboardingDecided, rememberOnboardingDue, resetOnboardingDecided } from '@/store/onboarding-presence'
+import { setGatewayState, setRememberedSessionId } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
+import { makeSessionInfo } from '@/test/session-info'
 
 import { BootFailureOverlay } from './boot-failure-overlay'
 import { GatewayConnectingOverlay } from './gateway-connecting-overlay'
+import { $firstRunRemoteSetupOpen, FirstRunRemoteSetupHost } from './shell-modal-hosts'
 
 // Repro for the "remote gateway → stuck on CONNECTING, no way to settings"
 // report. The connecting overlay (full-screen, pointer-events on) used
@@ -78,6 +81,124 @@ const isRecoveryShown = () =>
   )
 
 describe('connecting overlay vs recovery surface', () => {
+  it.each([true, false])('only a slow remote-only boot offers an early retry or another address (Light=%s)', async light => {
+    vi.useFakeTimers()
+    const resetBootstrap = vi.fn().mockResolvedValue({ ok: true })
+    const retry = vi.fn()
+    const unregister = registerBootRetry(retry)
+    vi.stubGlobal('hermesDesktop', {
+      remoteOnlyBackend: light,
+      cloud: { status: async () => ({ signedIn: true }), discover: async () => ({ agents: [] }) },
+      getConnectionConfig: async () => ({ envOverride: false }),
+      resetBootstrap
+    })
+    try {
+      $desktopBoot.set({ ...$desktopBoot.get(), running: true, visible: true, progress: 24, phase: 'backend.remote' })
+      const { container } = render(<><GatewayConnectingOverlay /><FirstRunRemoteSetupHost /></>)
+      expect(isRecoveryShown()).toBe(false)
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+      expect(isRecoveryShown()).toBe(light)
+      if (light) {
+        fireEvent.click(screen.getByRole('button', { name: en.install.connectExistingTitle }))
+        expect(screen.getByRole('button', { name: en.install.testConnection })).toBeTruthy()
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign in with Nous Portal' })) })
+        expect(screen.getByText('No cloud machines yet')).toBeTruthy()
+        expect(screen.queryByRole('button', { name: en.install.testConnection })).toBeNull()
+        const toggle = screen.getByRole('button', { name: 'Switch account' })
+        fireEvent.keyDown(toggle, { key: 'Enter' })
+        const item = screen.getByRole('menuitem', { name: 'Sign in to another account' })
+        expect(container.contains(item)).toBe(false)
+        expect(item.closest('[data-modal-inert]')?.contains(toggle)).toBe(true)
+        fireEvent.keyDown(item, { key: 'Escape' })
+        await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+        expect(toggle.ownerDocument.activeElement).toBe(toggle)
+        fireEvent.click(screen.getByRole('button', { name: en.common.back }))
+        expect(screen.getByRole('button', { name: en.install.testConnection })).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: en.install.backToSetup }))
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: en.boot.failure.retry })) })
+        expect(resetBootstrap).toHaveBeenCalledOnce()
+        expect(retry).toHaveBeenCalledOnce()
+        await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: en.boot.failure.retry })) })
+        expect(retry).toHaveBeenCalledTimes(2)
+      }
+    } finally {
+      unregister()
+      $firstRunRemoteSetupOpen.set(false)
+      vi.useRealTimers()
+    }
+  })
+
+  it.each<[string, boolean, (button: HTMLElement) => void]>([
+    ['click', true, button => fireEvent.pointerDown(button)],
+    ['Enter', true, button => fireEvent.keyDown(button, { key: 'Enter' })],
+    ['Tab then Space', true, button => {
+      fireEvent.keyDown(window.document.body, { key: 'Tab' })
+      button.focus()
+      fireEvent.keyDown(button, { key: ' ' })
+    }],
+    ['typing before Retry', false, button => {
+      fireEvent.keyDown(window.document.body, { key: 't' })
+      fireEvent.pointerDown(button)
+    }],
+    ['another address', false, () => {
+      fireEvent.pointerDown(screen.getByRole('button', { name: en.install.connectExistingTitle }))
+    }],
+    ['shortcut on Retry', false, button => fireEvent.keyDown(button, { key: 'Enter', ctrlKey: true })]
+  ])('slow Light boot: %s leaves restore eligible = %s', async (_action, restore, input) => {
+    vi.useFakeTimers()
+    vi.stubGlobal('hermesDesktop', {
+      remoteOnlyBackend: true,
+      getConnectionConfig: async () => ({ envOverride: false }),
+      resetBootstrap: async () => ({ ok: true })
+    })
+    const retry = vi.fn()
+    const unregister = registerBootRetry(retry)
+    const navigate = vi.fn()
+    const chat = makeSessionInfo({ id: 'saved-chat', profile: 'default', connection_id: 'local' })
+    setRememberedSessionId(chat.id, 'default')
+
+    try {
+      $desktopBoot.set({ ...$desktopBoot.get(), running: true, visible: true, progress: 24, phase: 'backend.remote' })
+      const view = renderHook(
+        (ready: boolean) =>
+          useRememberedNavigation({
+            activeProfile: 'default',
+            locationPathname: '/',
+            navigate,
+            profileReady: ready,
+            resumeExhaustedSessionId: null,
+            resumeLastSession: true,
+            routedSessionId: null,
+            sessions: ready ? [chat] : []
+          }),
+        { initialProps: false }
+      )
+      render(<GatewayConnectingOverlay />)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000)
+      })
+      const button = screen.getByRole('button', { name: en.boot.failure.retry })
+
+      input(button)
+      await act(async () => {
+        fireEvent.click(button)
+      })
+      expect(retry).toHaveBeenCalledOnce()
+      view.rerender(true)
+
+      if (restore) {
+        expect(navigate).toHaveBeenCalledWith('/saved-chat', { replace: true })
+      } else {
+        expect(navigate).not.toHaveBeenCalled()
+      }
+    } finally {
+      unregister()
+      setRememberedSessionId(null, 'default')
+      vi.useRealTimers()
+    }
+  })
+
   it('post-boot socket drops do not re-cover the app with the initial loading screen', async () => {
     // 1. Initial boot succeeded: gateway opened, boot completed (no error).
     setGatewayState('open')
@@ -255,7 +376,7 @@ it('leaves when the saved rows name a Cloud primary while its first dial is stil
         primary: 'night-owl'
       } as never)
     })
-    // The exit choreography: text out, then the overlay fades.
+    // The exit fade.
     for (let step = 0; step < 3; step += 1) {
       await act(async () => vi.advanceTimersByTime(1_000))
     }
@@ -266,6 +387,99 @@ it('leaves when the saved rows name a Cloud primary while its first dial is stil
     $connectionsRegistry.set(null)
     vi.useRealTimers()
   }
+})
+
+it('lets input through to the app the moment it is ready, and is gone within a quarter second', async () => {
+  vi.useFakeTimers()
+  markOnboardingDecided()
+  $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.boot', progress: 4, running: true, visible: true })
+  setGatewayState('connecting')
+
+  try {
+    let container!: HTMLElement
+    await act(async () => {
+      ;({ container } = render(<GatewayConnectingOverlay />))
+    })
+    expect(container.firstElementChild?.className).not.toContain('pointer-events-none')
+
+    await act(async () => setGatewayState('open'))
+    expect(container.firstElementChild?.className).toContain('pointer-events-none')
+    expect(container.firstElementChild?.getAttribute('aria-hidden')).toBe('true')
+    expect(container.firstElementChild?.hasAttribute('inert')).toBe(true)
+
+    await act(async () => vi.advanceTimersByTime(250))
+    expect(container.firstElementChild).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+describe('a launch by someone who has set Hermes up', () => {
+  const bootStep = (phase: string) =>
+    act(async () => $desktopBoot.set({ ...$desktopBoot.get(), phase, progress: 50, running: true, visible: true }))
+
+  const launch = async (lastAnswer: 'due' | 'not due', localProfile: null | string = 'default') => {
+    vi.stubGlobal('hermesDesktop', { localProfile })
+    rememberOnboardingDue(lastAnswer === 'due')
+    resetOnboardingDecided()
+    setGatewayState('connecting')
+    await bootStep('renderer.boot')
+    let container!: HTMLElement
+    await act(async () => {
+      ;({ container } = render(<GatewayConnectingOverlay />))
+    })
+
+    return () => container.firstElementChild
+  }
+
+  beforeEach(() => vi.useFakeTimers())
+
+  afterEach(() => {
+    rememberOnboardingDue(true)
+    vi.useRealTimers()
+  })
+
+  it('opens the app for a returning user at once, while the gateway is still starting', async () => {
+    const cover = await launch('not due')
+
+    for (const phase of ['backend.starting', 'backend.ready', 'renderer.gateway.connect', 'renderer.config']) {
+      expect(cover()).toBeNull()
+      await bootStep(phase)
+    }
+
+    expect(cover()).toBeNull()
+  })
+
+  it('goes on behind the loading screen after a start that failed, until it opens', async () => {
+    await launch('not due')
+    await act(async () => $desktopBoot.set({ ...$desktopBoot.get(), error: 'no gateway', running: false }))
+    await act(async () => $desktopBoot.set({ ...$desktopBoot.get(), error: null, running: true }))
+    expect(loadingShown()).toBe(true)
+
+    // The due check has not answered, and a returning user does not wait for it.
+    await act(async () => setGatewayState('open'))
+    await act(async () => vi.advanceTimersByTime(250))
+    expect(loadingShown()).toBe(false)
+  })
+
+  it('holds the app for the due check when onboarding was due, or never answered', async () => {
+    await launch('due')
+    expect(loadingShown()).toBe(true)
+
+    await bootStep('backend.ready')
+    await act(async () => setGatewayState('open'))
+    await act(async () => vi.advanceTimersByTime(5_000))
+    expect(loadingShown()).toBe(true)
+
+    await act(async () => markOnboardingDecided())
+    await act(async () => vi.advanceTimersByTime(250))
+    expect(loadingShown()).toBe(false)
+  })
+
+  it('still shows the connecting overlay for a remote launch even after local onboarding was not due', async () => {
+    await launch('not due', null)
+    expect(loadingShown()).toBe(true)
+  })
 })
 
 describe('first-run starting screen', () => {
@@ -289,7 +503,7 @@ describe('first-run starting screen', () => {
 
     await act(async () => $introView.set('intro'))
 
-    // The exit choreography: text out, then the overlay fades.
+    // The exit fade.
     for (let step = 0; step < 3; step += 1) {
       await act(async () => vi.advanceTimersByTime(1_000))
     }

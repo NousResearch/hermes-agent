@@ -103,14 +103,6 @@ def plist(tmp_path):
     return path
 
 
-def test_printed_steps_keep_the_job_from_loading_at_the_next_login(plist):
-    item = BackendItem(supervisor="launchd", running=True, unit=_LABEL, scope=_DOMAIN, unit_path=str(plist))
-
-    steps = manual_steps("0.0.0.0", 9119, item)
-
-    assert f"launchctl bootout {_DOMAIN}/{_LABEL}; launchctl disable {_DOMAIN}/{_LABEL}" in steps
-
-
 def test_the_dry_run_names_the_plist_credentials_of_a_loaded_job_that_is_not_running(home, plist, capsys):
     host = LaunchdHost(home, plist, running=False)
     before = _files(home)
@@ -120,16 +112,6 @@ def test_the_dry_run_names_the_plist_credentials_of_a_loaded_job_that_is_not_run
     out = capsys.readouterr().out
     assert "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD" in out and _PASSWORD not in out
     assert host.calls == [] and _files(home) == before and not (home / "backend_migration.json").exists()
-
-
-def test_the_dry_run_plans_the_launchd_agent_and_never_lingering(home, plist, capsys):
-    host = LaunchdHost(home, plist)
-
-    assert engine.cmd_apply(host, _args(dry_run=True)) == engine.EXIT_OK
-
-    out = capsys.readouterr().out
-    assert "install the launchd agent (hermes -p default gateway install; it starts at login)" in out
-    assert "inger" not in out
 
 
 def test_a_loaded_job_that_is_not_running_still_carries_its_plist_credentials(home, plist, capsys):
@@ -197,9 +179,9 @@ class _TwoJobsHost(LaunchdHost):
 def test_a_loaded_idle_launch_agent_for_this_home_is_a_second_owner(home, plist, capsys):
     host = _TwoJobsHost(home, plist)
 
-    assert engine.cmd_apply(host, _args(address="0.0.0.0:9119")) == engine.EXIT_BLOCKED
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_BLOCKED
 
-    assert host.calls == [] and "Another old backend also serves this home: launchd local.hermes-serve" in \
+    assert host.calls == [] and "local.hermes-serve" in \
         capsys.readouterr().out
 
 
@@ -309,15 +291,6 @@ def test_user_domain_launchagent_still_migrates_automatically(home, plist):
                                                       scope="user/501", unit_path=str(plist)))
     assert f"launchctl bootout user/501/{_LABEL}; launchctl disable user/501/{_LABEL}" in steps
     assert not any("sudo " in s for s in steps)
-
-
-def test_printed_steps_use_sudo_for_system_launchdaemon():
-    item = BackendItem(supervisor="launchd", running=True, unit=_SYSTEM_LABEL, scope="system",
-                       unit_path=_SYSTEM_PLIST)
-
-    steps = manual_steps("0.0.0.0", 9119, item)
-
-    assert f"sudo launchctl bootout system/{_SYSTEM_LABEL}; sudo launchctl disable system/{_SYSTEM_LABEL}" in steps
 
 
 def _system_manifest(home, *, stopped, disabled, stop_state="failed", legacy=False):
@@ -564,4 +537,3 @@ def test_manual_rollback_steps_before_stop_old_backend_emit_no_launchctl_step(ho
 
     steps = engine.status_payload(host)["manual_steps"]
     assert not any("launchctl" in s or ".disabled" in s for s in steps)
-

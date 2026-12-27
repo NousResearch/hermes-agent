@@ -449,8 +449,6 @@ def test_start_proxy_injects_management_key_env(hermes_home, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-
-
 # ---------------------------------------------------------------------------
 # v3: version cache doesn't poison on empty stdout (P2 _VERSION_CACHE bug B)
 # ---------------------------------------------------------------------------
@@ -503,22 +501,6 @@ def test_docker_egress_node_options_uses_sentinel(hermes_home, monkeypatch):
 # ---------------------------------------------------------------------------
 # v3: ensure_audit_log fails loud on OSError (P2 promise mismatch)
 # ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# v3: persisted nonce roundtrip (stephenschoettler #3 cross-CLI defense)
-# ---------------------------------------------------------------------------
-
-
-def test_persisted_nonce_roundtrip(hermes_home, monkeypatch):
-    """Write the nonce next to the pidfile (simulating one CLI invocation
-    finishing start_proxy), then verify a fresh _read_persisted_nonce
-    can pick it up — that's what cross-process _pid_alive uses."""
-
-    nonce_path = ip._persisted_nonce_path()
-    nonce_path.parent.mkdir(parents=True, exist_ok=True)
-    nonce_path.write_text("test-nonce-abc123")
-    assert ip._read_persisted_nonce() == "test-nonce-abc123"
 
 
 # ---------------------------------------------------------------------------

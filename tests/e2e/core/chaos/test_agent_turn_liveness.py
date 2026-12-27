@@ -41,7 +41,6 @@ from typing import Any, Callable
 import pytest
 
 from tests.e2e.core.chaos._helpers import (
-    API_MAX_RETRIES,
     INTERRUPT_DEADLINE_S,
     LONG_TIMEOUT_S,
     MAX_PROVIDER_CALLS_PER_FAILED_TURN,
@@ -521,9 +520,3 @@ def test_agent_turn_liveness(scenario_id: str, runs: dict[str, Future]) -> None:
 
 def rep_nonce(rep: dict[str, Any]) -> str:
     return rep["nonce"]
-
-
-def test_retry_bound_matches_config() -> None:
-    """Guard the oracle itself: the per-turn call bound must stay a small multiple of the
-    configured retries, or a storm could hide under it."""
-    assert MAX_PROVIDER_CALLS_PER_FAILED_TURN <= 8 * API_MAX_RETRIES

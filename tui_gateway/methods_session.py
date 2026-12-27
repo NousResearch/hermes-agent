@@ -291,7 +291,7 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
                                    persistence.messages.read_resume_conversations(parent_session_id).display]
             except Exception as exc:
                 return _err(rid, 4008, f"nothing to branch — {exc}")
-        history = _visible_branch_history(display_history)
+            history = _branch_parent_history(display_history, parent_session_id, persistence)  # ty: ignore[unresolved-reference]
         if not history:
             return _err(rid, 4008, "send a message first")
     # Only a chosen workspace persists as cwd; the launch-dir fallback is "No workspace"
@@ -1372,7 +1372,7 @@ def _(rid, params: dict, session: dict) -> dict:
     # whose get_secret read fails closed once this process multiplexes (#112927).
     tokens = _set_session_context(session["session_key"])
     try:
-        from agent.context_breakdown import compute_session_context_breakdown
+        from agent.compaction.context_breakdown import compute_session_context_breakdown
         from agent.context_file_sources import context_file_sources_for_agent
         with _session_profile_runtime_scope(session):
             payload = compute_session_context_breakdown(agent, history)
@@ -1899,8 +1899,8 @@ def _(rid, params: dict, session: dict) -> dict:
         return busy
     removed, rewound = 0, None
     with session["history_lock"]:
-        if session.get("running"):
-            return busy
+        if error := _undo_target_error(rid, session, busy):  # ty: ignore[unresolved-reference]  # bound by rpc_dispatch
+            return error
         history = _history_without_ephemeral_scaffolding(session.get("history", []))
         # Truncate from the last *real* user turn (not a timeline marker / compaction handoff).
         from session_rules.turns import user_originated_turn_view
@@ -1932,7 +1932,7 @@ def _save_via_compute_host(rid, params: dict) -> dict:
 def _compress_live(rid, sid: str, session: dict, focus_topic: str) -> dict:
     """In-process ``session.compress``: status pinned "compressing", then the before/after summary + messages."""
     from agent.conversation_compression import finalize_context_engine_compression_notification
-    from agent.manual_compression_feedback import summarize_manual_compression
+    from agent.compaction.manual_compression_feedback import summarize_manual_compression
     from agent.model_metadata import estimate_request_tokens_rough
     with session["history_lock"]:
         before_messages = list(session.get("history", []))
@@ -1953,16 +1953,16 @@ def _compress_live(rid, sid: str, session: dict, focus_topic: str) -> dict:
         _status_update(sid, "compressing",
                        f"⠋ compressing {before_count} messages (~{before_tokens:,} tok){focus_suffix}…")
     try:
-        removed, usage = _compress_session_history(
-            session, focus_topic, approx_tokens=before_tokens, before_messages=before_messages,
-            history_version=history_version)
+        removed, usage = _compress_session_history(session, focus_topic, approx_tokens=before_tokens,
+                                                  before_messages=before_messages, history_version=history_version)
         with session["history_lock"]:
             messages = list(session.get("history", []))
         after_tokens = _tokens(messages)
         agent = session["agent"]
         _sync_session_key_after_compress(sid, session)
         summary = summarize_manual_compression(before_messages, messages, before_tokens, after_tokens,
-                                               compression_state=getattr(agent, "context_compressor", None))
+                                               compression_state=getattr(agent, "context_compressor", None),
+                                               outcome=getattr(agent, "_last_compression_outcome", None))
         info = _session_info(agent, session)
         _emit("session.info", sid, info)
         finalize_context_engine_compression_notification(agent, committed=True)
@@ -1997,7 +1997,7 @@ def _(rid, params: dict) -> dict:
         return _session_not_owned_err(rid, e)
     except CompressionLockHeld as e:
         _status_update(sid, "ready")
-        from agent.manual_compression_feedback import describe_compression_lock_skip
+        from agent.compaction.manual_compression_feedback import describe_compression_lock_skip
         return _ok(rid, {"compressed": False, "lock_held": True, "message": describe_compression_lock_skip(e.holder)})
     except Exception as e:
         from agent.conversation_compression import finalize_context_engine_compression_notification
@@ -2039,9 +2039,7 @@ def _(rid, params: dict, session: dict) -> dict:
 
 @method("session.close")
 def _(rid, params: dict) -> dict:
-    with _session_resume_lock:  # lock only the ownership claim; finalization must not block resumes
-        session = _pop_session_by_id(params.get("session_id", ""))
-    return _ok(rid, {"closed": _teardown_popped_session(session, end_reason="tui_close"), "messages": list((session or {}).get("_end_msgs") or [])})
+    return _close_session_rpc(rid, params)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @_session_method("session.branch", live=True)

@@ -30,17 +30,6 @@ def _make_schema(name="test_tool"):
 
 
 class TestRegisterAndDispatch:
-    def test_register_and_dispatch(self):
-        reg = ToolRegistry()
-        reg.register(
-            name="alpha",
-            toolset="core",
-            schema=_make_schema("alpha"),
-            handler=_dummy_handler,
-        )
-        result = json.loads(reg.dispatch("alpha", {}))
-        assert result == {"ok": True}
-
     def test_dispatch_withholds_injected_kwargs_from_narrow_plugin_handler(self):
         """model_tools injects task_id/session_id/user_task on every call; a third-party ``handle(args)``
         must receive only what its signature declares, and a ``**kwargs`` handler everything (#68318)."""

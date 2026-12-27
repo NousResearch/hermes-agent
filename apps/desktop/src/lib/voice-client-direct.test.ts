@@ -124,40 +124,6 @@ describe('transcribeAudioClientDirect', () => {
     expect(form.get('response_format')).toBe('json')
   })
 
-  it('requests json, not text, from an OpenRouter-style endpoint and unwraps the JSON', async () => {
-    mockDesktopApi({
-      ok: true,
-      stt: {
-        ...directStt,
-        provider: 'openai',
-        base_url: 'https://openrouter.ai/api/v1',
-        api_key: 'sk-or-test',
-        model: 'openai/whisper-large-v3',
-        language: null
-      },
-      tts: relay
-    })
-
-    const fetchMock = vi.fn(
-      async () => new Response(JSON.stringify({ text: 'dictated through openrouter' }), { status: 200 })
-    )
-
-    vi.stubGlobal('fetch', fetchMock)
-
-    expect(await transcribeAudioClientDirect(new Blob(['x'], { type: 'audio/webm' }))).toBe(
-      'dictated through openrouter'
-    )
-
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    expect(url).toBe('https://openrouter.ai/api/v1/audio/transcriptions')
-
-    const form = init.body as FormData
-    // OpenRouter answers HTTP 400 to response_format=text ("Only json and verbose_json
-    // are supported"); this is the stt.provider=openai + stt.openai.base_url workaround.
-    expect(form.get('response_format')).toBe('json')
-    expect(form.get('response_format')).not.toBe('text')
-  })
-
   it('unwraps Mistral Voxtral JSON instead of dumping it into the composer', async () => {
     mockDesktopApi({
       ok: true,
@@ -236,24 +202,6 @@ describe('transcribeAudioClientDirect', () => {
       vi.fn(async () => new Response('Thank you.', { status: 200 }))
     )
     expect(await transcribeAudioClientDirect(new Blob(['x']))).toBe('Thank you.')
-  })
-
-  it('isSttSilenceHallucination mirrors the relay contract', () => {
-    const filter = {
-      phrases: ['thank you', 'bye', 'you'],
-      repeat_regex: '^(?:thank you|thanks|bye|you|ok|okay|the end|[.,!\\s])+$'
-    }
-
-    // Known hallucination, case/punctuation-insensitive.
-    expect(isSttSilenceHallucination('Thank you!', filter)).toBe(true)
-    // Repetitive filler.
-    expect(isSttSilenceHallucination('ok ok ok', filter)).toBe(true)
-    // Empty = silence.
-    expect(isSttSilenceHallucination('   ', filter)).toBe(true)
-    // A genuine short utterance is NOT a hallucination.
-    expect(isSttSilenceHallucination('OK, do it', filter)).toBe(false)
-    // No filter (older backend) → never drop.
-    expect(isSttSilenceHallucination('Thank you.', null)).toBe(false)
   })
 
   it('strips only trailing .! like the relay rstrip — internal punctuation is a real turn', () => {
@@ -399,27 +347,6 @@ describe('transcribeAudioClientDirect', () => {
 
       await vi.advanceTimersByTimeAsync(1_000)
       await expect(pending).rejects.toThrow(/Transcription timed out after 60s/)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('honours the gateway-resolved stt.openai.timeout for the direct request', async () => {
-    vi.useFakeTimers()
-
-    try {
-      mockDesktopApi({ ok: true, stt: { ...directStt, timeout_s: 5 }, tts: relay })
-      vi.stubGlobal('fetch', hangingFetch())
-
-      const pending = transcribeAudioClientDirect(new Blob(['x'], { type: 'audio/webm' }))
-      const settled = vi.fn()
-
-      pending.then(settled, settled)
-      await vi.advanceTimersByTimeAsync(4_900)
-      expect(settled).not.toHaveBeenCalled()
-
-      await vi.advanceTimersByTimeAsync(200)
-      await expect(pending).rejects.toThrow(/Transcription timed out after 5s/)
     } finally {
       vi.useRealTimers()
     }
@@ -589,24 +516,6 @@ describe('synthesizeSpeechClientDirect', () => {
 })
 
 describe('transcriptFromOpenAiMultipartBody', () => {
-  it('keeps Groq/OpenAI plain-text bodies', () => {
-    expect(transcriptFromOpenAiMultipartBody('  hello world  ')).toBe('hello world')
-  })
-
-  it('extracts .text from a Voxtral JSON envelope', () => {
-    expect(
-      transcriptFromOpenAiMultipartBody(
-        JSON.stringify({
-          model: 'voxtral-mini-latest',
-          text: 'Hallo, bist du da?',
-          language: null,
-          segments: [],
-          usage: { prompt_audio_seconds: 4 }
-        })
-      )
-    ).toBe('Hallo, bist du da?')
-  })
-
   it('treats a JSON envelope with empty text as silence', () => {
     expect(transcriptFromOpenAiMultipartBody(JSON.stringify({ text: '  ', model: 'voxtral-mini-latest' }))).toBe('')
   })

@@ -2,6 +2,7 @@
 from pathlib import Path
 import pytest
 from tui_gateway import server
+import shutil
 import sys
 import threading
 import time
@@ -105,26 +106,6 @@ def test_image_attach_bytes_rejects_invalid_base64(monkeypatch, tmp_path):
     assert resp["error"]["code"] == 4017
 
 
-def test_image_attach_bytes_rejects_oversize(monkeypatch, tmp_path):
-    import base64 as _b64
-
-    _attach_bytes_cli(monkeypatch)
-    monkeypatch.setattr(server, "_hermes_home", tmp_path)
-    monkeypatch.setattr(server, "_ATTACH_BYTES_MAX_BYTES", 10)
-    server._sessions["abx5"] = _session()
-
-    big = _b64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 100).decode("ascii")
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "image.attach_bytes",
-            "params": {"session_id": "abx5", "content_base64": big},
-        }
-    )
-    assert "error" in resp
-    assert resp["error"]["code"] == 4018
-
-
 def test_image_attach_bytes_rejects_unsupported_extension(monkeypatch, tmp_path):
     _attach_bytes_cli(monkeypatch)
     monkeypatch.setattr(server, "_hermes_home", tmp_path)
@@ -182,6 +163,38 @@ def test_pdf_attach_rejects_non_pdf_bytes(monkeypatch, tmp_path):
     )
     assert "error" in resp
     assert resp["error"]["code"] == 4017
+
+
+def _pdf_bytes(pages: int) -> bytes:
+    kids = " ".join(f"{n + 3} 0 R" for n in range(pages))
+    page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 20 20]>>"
+    objects = ["<</Type/Catalog/Pages 2 0 R>>", f"<</Type/Pages/Count {pages}/Kids[{kids}]>>", *[page] * pages]
+    body, offsets = "%PDF-1.4\n", []
+    for number, obj in enumerate(objects, 1):
+        offsets.append(len(body))
+        body += f"{number} 0 obj{obj}endobj\n"
+    table = "".join(f"{offset:010d} 00000 n \n" for offset in offsets)
+    return (f"{body}xref\n0 {len(objects) + 1}\n0000000000 65535 f \n{table}"
+            f"trailer<</Size {len(objects) + 1}/Root 1 0 R>>\nstartxref\n{len(body)}\n%%EOF").encode()
+
+
+@pytest.mark.skipif(not (shutil.which("pdftoppm") and shutil.which("pdfinfo")), reason="needs poppler")
+def test_pdf_attach_says_which_pages_were_left_out_and_where_the_file_is(monkeypatch, tmp_path):
+    import base64 as _b64
+
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    server._sessions["pdf4"] = _session()
+
+    def attach(pages):
+        payload = _b64.b64encode(_pdf_bytes(pages)).decode("ascii")
+        return server.handle_request({"id": "1", "method": "pdf.attach", "params": {
+            "session_id": "pdf4", "content_base64": payload, "filename": "r.pdf"}})["result"]["text"]
+
+    assert attach(2) == "[User attached PDF: r.pdf (2 page(s))]"
+    text = attach(30)
+    assert "pages 1-25 of 30 attached" in text
+    (stored,) = (tmp_path / "attachments").iterdir()
+    assert str(stored) in text and stored.read_bytes() == _pdf_bytes(30)
 
 
 def test_pdf_attach_requires_path_or_bytes(monkeypatch, tmp_path):

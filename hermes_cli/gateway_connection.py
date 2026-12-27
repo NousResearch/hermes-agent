@@ -17,8 +17,9 @@ import queue
 import threading
 import time
 
-from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NOT_SENT, RESUME_KEY_MISMATCH,
+from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NO_ANSWER, NOT_SENT, RESUME_KEY_MISMATCH,
                                        GatewayClientError, GatewayRPCError, cli_reply_surface)
+from hermes_cli import prompt_suggestion
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +127,10 @@ class SessionState:
         # Called (loop thread) with each ``request.cancel`` payload: the agent thread may be parked in a
         # modal answering that very request (another viewer settled it), so it cannot read the queue.
         self.request_listeners: list = []
+        # The next-prompt suggestion's track (``hermes_cli.prompt_suggestion``), advanced here on the loop
+        # thread so it sees every turn frame whichever consumer reads it; listeners repaint the composer.
+        self.prompt_suggestion = prompt_suggestion.EMPTY_PROMPT_SUGGESTION
+        self.suggestion_listeners: list = []
         # A gateway-admitted notification turn the idle CLI queued a header for (gateway_tools_notify).
         self.admitted_turn: dict | None = None
         # The owner's pending admissions as last published (snapshot or ``session.info``), and the
@@ -174,6 +179,10 @@ class SessionState:
             self._remember_rows(self.pending)
         if self.info.get("title"):
             self.title = self.info["title"]
+        # Snapshot recovery replaces the stream without replaying missed turns; drop any older ghost.
+        if prompt_suggestion.reset(self):
+            for listener in list(self.suggestion_listeners):
+                listener()
 
     def mark_own(self, submission_id):
         """Record a submission this viewer sends, before it is sent: its turn is never another surface's."""
@@ -218,6 +227,10 @@ class SessionState:
                 listener(payload)
         elif kind == "session.replay_gap":
             self.gaps += 1
+        if kind in prompt_suggestion.FRAMES and prompt_suggestion.advance(self, kind, payload) \
+                and kind == "prompt.suggestion":
+            for listener in list(self.suggestion_listeners):
+                listener()
 
     def apply_usage(self, usage):
         """One session-cumulative usage dict (``session.usage`` payload or ``session.stats`` result)."""
@@ -239,6 +252,7 @@ class GatewayConnection:
         self._connect = connect
         self.events: queue.Queue = queue.Queue()
         self.states: dict[str, SessionState] = {}
+        self.provider_auth_listeners: list = []
         self.client = None
         # (client, epoch) of the open socket, swapped as one: a caller never pairs a socket with
         # another life's epoch (``call_tagged``).
@@ -254,6 +268,8 @@ class GatewayConnection:
         # dial again. Each connect bumps ``epoch``, and its loss is tagged with it (``lost_before``).
         self._detached = False
         self.epoch = 0
+        # Bumped by each ``skills.changed`` broadcast: a skill list read before it is read again.
+        self.skills_rev = 0
         # /bg and /btw answers by task id (hermes_cli/gateway_side.py); created by whichever of the
         # waiter or the frame comes first, so an answer faster than the verb's reply is kept.
         self._side: dict[str, queue.Queue] = {}
@@ -421,7 +437,18 @@ class GatewayConnection:
                 continue
             if await self._decline_window_request(client, frame):
                 continue
+            if isinstance(params, dict) and params.get("type") == "provider.auth.changed":
+                payload = params.get("payload")
+                if isinstance(payload, dict):
+                    for listener in list(self.provider_auth_listeners):
+                        try:
+                            listener(payload)
+                        except Exception:
+                            logger.debug("provider auth listener failed", exc_info=True)
+                continue
             if isinstance(params, dict):
+                if params.get("type") == "skills.changed":
+                    self.skills_rev += 1
                 sid = params.get("session_id")
                 if sid in self.states:
                     try:
@@ -539,6 +566,8 @@ class GatewayConnection:
         client, epoch = live
         if method in ("prompt.submit", "prompt.replace_queued") and not params.get("finite"):
             params = {**cli_reply_surface(client), **params}  # Explicit voice delegation wins.
+            if getattr(client, "observe_computer_supported", False) is not True:
+                params.pop("observe_computer", None)  # older or remote owner: remain manual
         return asyncio.run_coroutine_threadsafe(client.rpc(method, _timeout=budget, **params), loop), epoch
 
     def call_until(self, method, wake, **params):
@@ -618,4 +647,5 @@ class GatewayConnection:
             return future.result(max(deadline - time.monotonic(), 0)), epoch
         except TimeoutError as exc:
             future.cancel()
-            raise GatewayClientError(f"Gateway did not answer {method}") from exc
+            logger.warning("gateway did not answer %s in time (%.0fs budget)", method, budget)
+            raise GatewayClientError(NO_ANSWER) from exc

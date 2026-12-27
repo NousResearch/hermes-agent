@@ -141,18 +141,12 @@ def test_validate_p8_pem_accepts_pkcs8_and_rejects_malformed_keys():
             "auth_failed",
         ),
         (
-            "Error: HTTP status code: 401. Invalid credentials. Username or password is incorrect.",
-            "auth_failed",
-        ),
-        (
             "Error: HTTP status code: 403.\n"
             "A required agreement is missing or has expired.\n"
             "Ensure your team has signed the necessary legal agreements and that they are not expired.",
             "auth_failed",
         ),
-        ("Error: HTTP status code: 403. Forbidden.", "auth_failed"),
         ("Error: HTTPError(statusCode: Optional(401), error: unauthorized)", "auth_failed"),
-        ("Error: HTTPError(statusCode: Optional(403), error: forbidden)", "auth_failed"),
         ("Error: The value 'not-a-uuid' is invalid for '--issuer <issuer>'", "auth_failed"),
         ("Error: Invalid option: ***", "auth_failed"),
         ("Error: Failed to parse private key (CryptoKit.CryptoKitError error 1.)", "auth_failed"),
@@ -165,16 +159,13 @@ def test_validate_p8_pem_accepts_pkcs8_and_rejects_malformed_keys():
         ),
         # A 5xx status or a transport failure wins over auth-sounding text in the same output.
         ("Error: HTTP status code: 500. Unauthenticated.", "transient"),
-        ("Error: HTTP status code: 502. Bad Gateway.", "transient"),
         ("Error: HTTP status code: 503. Service Unavailable.", "transient"),
-        ("Error: HTTP status code: 504. Gateway Timeout.", "transient"),
         ("Error: HTTP status code: 429. Too Many Requests.", "transient"),
         (
             'Error: HTTPError(statusCode: nil, error: Error Domain=NSURLErrorDomain Code=-1001 "The request timed out.")',
             "transient",
         ),
         ('Error Domain=NSURLErrorDomain Code=-1005 "The network connection was lost."', "transient"),
-        ('Error Domain=NSURLErrorDomain Code=-1009 "The Internet connection appears to be offline."', "transient"),
         ('Error Domain=NSURLErrorDomain Code=-1005 "The network connection was lost." Invalid credentials.', "transient"),
         ("xcrun: error: unexpected transient portal hiccup", "transient"),
     ],

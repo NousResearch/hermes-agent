@@ -27,6 +27,21 @@ def test_harness_runs_on_an_interpreter_without_its_own_site_packages(monkeypatc
 
 
 @pytest.mark.platforms("posix", "windows")
+def test_reload_of_absent_named_daemon_never_aliases_to_default(tmp_path, monkeypatch):
+    """The real --reload must clean only this name, even without a socket or CDP override."""
+    monkeypatch.setattr(bu, "_find_cli", bu._find_cli_unpatched)
+    for key in ("BU_CDP_URL", "BU_CDP_WS", "BH_REQUIRE_EXISTING_DAEMON", "BH_NAMED_LOCAL_DAEMON"):
+        monkeypatch.delenv(key, raising=False)
+    env = {"BH_RUNTIME_DIR": str(tmp_path), "BH_TMP_DIR": str(tmp_path), "BU_NAME": "work"}
+    named = tmp_path / "bu-work.pid"
+    default = tmp_path / "bu-default.pid"
+    for path in (named, default):
+        path.touch()
+    assert bu._reload_daemons([bu.daemon_identity(env)])
+    assert default.exists() and not named.exists()
+
+
+@pytest.mark.platforms("posix", "windows")
 def test_browser_exec_child_environment(tmp_path, monkeypatch):
     from browser import session as browser_session, supervisor as browser_supervisor
 
@@ -59,6 +74,9 @@ def test_browser_exec_child_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("BROWSER_USE_API_KEY", "bu-key")
     monkeypatch.setenv("KEEP_BROWSER_PROBE", "kept")
     monkeypatch.delenv("ANONYMIZED_TELEMETRY", raising=False)
+    monkeypatch.delenv("BH_UPDATE_CHECK", raising=False)
+    monkeypatch.delenv("BH_OWNER", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "host-session")
     result = json.loads(bu.browser_exec("print('payload')", session="research", task_id="owner"))
     assert result["success"], result
     child = json.loads(child_view.read_text(encoding="utf-8"))
@@ -69,8 +87,10 @@ def test_browser_exec_child_environment(tmp_path, monkeypatch):
     assert site_dir is not None
     assert child["env"].get("PYTHONPATH") == bu._harness_pythonpath(site_dir)
     assert child["env"]["BU_NAME"] == "research"
+    assert child["env"]["BH_OWNER"] == "host-session"
     assert child["env"]["BU_CDP_WS"] == "ws://127.0.0.1:47000/private"
     assert child["env"]["ANONYMIZED_TELEMETRY"] == "false"
+    assert child["env"]["BH_UPDATE_CHECK"] == "0"
     assert child["env"]["BROWSER_USE_API_KEY"] == "bu-key"
     assert child["env"]["KEEP_BROWSER_PROBE"] == "kept"
     assert attached == [("owner", "ws://127.0.0.1:47000/private")]

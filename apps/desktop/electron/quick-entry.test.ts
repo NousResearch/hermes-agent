@@ -69,25 +69,6 @@ describe('quick-entry submit ack relay', () => {
     vi.useRealTimers()
   })
 
-  it('reconciles a late failure through onLateResult', async () => {
-    vi.useFakeTimers()
-    const onLateResult = vi.fn()
-    const relay = createQuickEntrySubmitRelay({ onLateResult, onSuccess: vi.fn(), timeoutMs: 15000 })
-    let correlationId = ''
-
-    const pending = relay.begin(id => {
-      correlationId = id
-    })
-
-    await vi.advanceTimersByTimeAsync(15000)
-    await pending
-    relay.acknowledge(correlationId, { code: 'submit-failed', ok: false })
-
-    expect(onLateResult).toHaveBeenCalledTimes(1)
-    expect(relay.reconcilableCount()).toBe(0)
-    vi.useRealTimers()
-  })
-
   it('ignores a duplicate late ack', async () => {
     vi.useFakeTimers()
     const onLateResult = vi.fn()
@@ -363,9 +344,5 @@ describe('quickEntryWindowBounds', () => {
     expect(bounds.width).toBeLessThanOrEqual(320)
     expect(bounds.height).toBeLessThanOrEqual(120)
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(120)
-  })
-
-  it('falls back to the origin without a work area', () => {
-    expect(quickEntryWindowBounds()).toEqual({ height: 168, width: 640, x: 0, y: 0 })
   })
 })

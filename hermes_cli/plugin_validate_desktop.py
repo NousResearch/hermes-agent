@@ -9,7 +9,9 @@ step outside it. It is a tripwire for review, not a sandbox.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 from typing import List, Tuple
 
@@ -172,11 +174,48 @@ def desktop_surface_hits(plugin_dir: Path, findings=None) -> list[str]:
     return hits
 
 
+def _check_desktop_syntax(report, plugin_dir: Path) -> None:
+    """Parse the installer's entry as ESM without loading the plugin or its imports."""
+    from hermes_constants import find_node_executable
+
+    entry = plugin_dir / _ROOT_ENTRY if _has_root_entry(plugin_dir) else plugin_dir / _DESKTOP_DIR / _ROOT_ENTRY
+    if not entry.is_file():
+        return
+    rel = entry.relative_to(plugin_dir).as_posix()
+    node = find_node_executable("node")
+    if not node:
+        report.warn(f"desktop syntax skipped for {rel}: Hermes Node is not installed")
+        return
+
+    # stdin avoids package.json module inference. Do not inherit NODE_OPTIONS preloads.
+    try:
+        with entry.open("rb") as source:
+            result = subprocess.run(
+                [node, "--input-type=module", "--check"], stdin=source, capture_output=True,
+                env={k: os.environ[k] for k in ("SYSTEMROOT",) if k in os.environ},
+                timeout=10, check=False,
+            )
+    except (OSError, subprocess.TimeoutExpired):
+        report.warn(f"desktop syntax skipped for {rel}: could not run Node's syntax check")
+        return
+
+    if result.returncode == 0:
+        report.add("desktop syntax", True, f"{rel} parses as an ES module")
+    elif b"SyntaxError:" in result.stderr:
+        # Node echoes the offending source line, which may be the entire bundle.
+        line = re.match(rb"\[stdin\]:(\d+)", result.stderr)
+        location = f"{rel}:{line[1].decode()}" if line else rel
+        report.add("desktop syntax", False, f"{location}: invalid JavaScript module syntax")
+    else:
+        report.warn(f"desktop syntax skipped for {rel}: Node exited with status {result.returncode}")
+
+
 def check_desktop_surface(report, plugin_dir: Path) -> None:
-    """Fail the report when the Desktop surface steps outside the SDK; silent when there is none."""
+    """Check the Desktop entry's syntax and the SDK surface; silent when there is neither."""
     plugin_dir = Path(plugin_dir)
     if not ((plugin_dir / _DESKTOP_DIR).is_dir() or _has_root_entry(plugin_dir)):
         return
+    _check_desktop_syntax(report, plugin_dir)
     hits = desktop_surface_hits(plugin_dir)
     report.add(
         "desktop surface", not hits,

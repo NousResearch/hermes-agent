@@ -272,11 +272,27 @@ def _is_attached_file(part: email_lib.message.Message) -> bool:
     return "attachment" in disposition or ("inline" in disposition and bool(part.get_filename()))
 
 
+# A part holding only a signature or list footer; read as part of a one-word reply it would break "yes" or "/stop".
+_FOOTER_RE = re.compile(r"\s*(?:-- ?|_{10,})[ \t]*\r?\n")
+
+
+def _forwarded_text(part: email_lib.message.Message) -> str:
+    """A forwarded or attached message (it is not cached as a file), every line quoted under who sent it, so
+    another person's words never read as the sender's own."""
+    children = part.get_payload()
+    inner = children[0] if isinstance(children, list) and children else None
+    if not isinstance(inner, email_lib.message.Message) or not (text := _body_text(inner).strip()):
+        return ""
+    heads = [f"{name}: {_decode_header_value(str(inner[name]))}" for name in ("From", "Subject") if inner[name]]
+    return "\n".join(f"> {line}" for line in "\n".join(["Forwarded message", *heads, "", text]).splitlines())
+
+
 def _body_text(part: email_lib.message.Message) -> str:
-    """What the sender wrote in *part*: one version of an ``alternative``, every text of a ``mixed``
-    (Apple Mail splits the text around an inline photo; mailing lists append a footer part), and the
-    text of a forwarded message, which is not cached as an attachment."""
-    if part.get_content_maintype() != "message" and _is_attached_file(part):
+    """What the sender wrote in *part*: one version of an ``alternative``, the root of a ``related``, every
+    text of a ``mixed`` (Apple Mail splits the text around an inline photo)."""
+    if part.get_content_type() == "message/rfc822":
+        return _forwarded_text(part)
+    if _is_attached_file(part):
         return ""
     if not part.is_multipart():
         payload = part.get_payload(decode=True) if part.get_content_type() in {"text/plain", "text/html"} else None
@@ -284,11 +300,16 @@ def _body_text(part: email_lib.message.Message) -> str:
         return _strip_html(text) if part.get_content_type() == "text/html" else text
     children = [child for child in part.get_payload() if isinstance(child, email_lib.message.Message)]
     if part.get_content_subtype() in {"alternative", "related"}:
-        children = sorted(children, key=lambda child: child.get_content_type() != "text/plain")
-        return next((text for child in children if (text := _body_text(child)).strip()), "")
+        if part.get_content_subtype() == "alternative":
+            children.sort(key=lambda child: child.get_content_type() != "text/plain")
+        for child in children:
+            if (text := _body_text(child)).strip():
+                return text
+        return ""
     texts: dict[str, str] = {}  # keyed by its words: some senders put the plain and HTML versions side by side
     for text in filter(str.strip, map(_body_text, children)):
-        texts.setdefault(" ".join(text.split()), text)
+        if not (texts and _FOOTER_RE.match(text)):
+            texts.setdefault(" ".join(text.split()), text)
     return next(iter(texts.values())) if len(texts) == 1 else "\n\n".join(text.strip() for text in texts.values())
 
 

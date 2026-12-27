@@ -65,7 +65,7 @@ _HEALTH_ATTR = "_fallback_rung_health"
 
 
 class _RungOutcome:
-    __slots__ = ("failure_class", "at", "detail")
+    __slots__ = ("at", "detail", "failure_class")
 
     def __init__(self, failure_class: str, at: float, detail: str = "") -> None:
         self.failure_class = failure_class

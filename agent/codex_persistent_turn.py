@@ -64,7 +64,8 @@ _EFFORT_REFUSAL = re.compile(
     r'|reasoning[ ._]effort[^\n]{0,60}\b(?:levels?|disabled)\b|\b(?:levels?|disabled)\b[^\n]{0,60}reasoning[ ._]effort'
     r'|\breasoning[ .]effort\b[^\n]{0,60}(?:not supported|unsupported|not allowed|invalid)'
     r'|(?:not supported|unsupported|not allowed|invalid)[^\n]{0,60}\breasoning[ .]effort\b'
-    r'|\breasoning\b[^.\n]{0,60}cannot be disabled')
+    r'|\breasoning\b[^.\n]{0,60}cannot be disabled'
+    r'|\breasoning\.experimental\b')  # the public Responses field Persistent is sent in
 
 # Used only on an unavailable catalog. Do not advertise tools the client may not have.
 BUNDLED_PERSISTENT_INSTRUCTIONS = """## Proactivity

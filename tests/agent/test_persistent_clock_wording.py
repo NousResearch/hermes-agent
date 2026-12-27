@@ -171,3 +171,22 @@ def test_a_renewal_follows_the_same_rule(monkeypatch):
     assert dev_texts({"input": last})[-1] == (
         f"<developer_instructions>The task deadline is {cpt.format_deadline(T0 + 86400 + 86400)}."
         " This replaces the previous task deadline.</developer_instructions>")
+
+
+UP_NEXT = "Call `update_up_next` before sleep. Use `functions.send_message_to_user_async` when available."
+
+
+def test_codex_app_tools_the_request_lacks_are_called_off_once(monkeypatch):
+    agent = _agent(monkeypatch, instructions=UP_NEXT)
+    first = cpt.apply_codex_persistent_turn(req([user("hi")], [OTHER, TERMINAL]), agent, now=T0)
+    mode = dev_texts(first)[0]
+    assert UP_NEXT in mode and mode.endswith(cpt.PERSISTENT_CLOSE)
+    assert "no `update_up_next` or `send_message_to_user_async` tool" in mode and "run `sleep`" in mode
+    # A restart and a changed tool list replay the stored text, so the cached prefix holds.
+    again = cpt.apply_codex_persistent_turn(req([user("hi"), *TOOL_ROUND], [OTHER]), rebuilt(agent), now=T0 + 60)
+    assert again["input"][:len(first["input"])] == first["input"]
+
+
+def test_mode_text_that_names_no_missing_tool_is_sent_as_is(agent):
+    sent = cpt.apply_codex_persistent_turn(req([user("hi")], [TERMINAL]), agent, now=T0)
+    assert dev_texts(sent)[0] == f"{cpt.PERSISTENT_OPEN}\nCatalog persistent text.\n{cpt.PERSISTENT_CLOSE}"

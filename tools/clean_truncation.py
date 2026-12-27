@@ -6,10 +6,7 @@ A module of its own: a process kept open across an update still holds the old ``
 import re
 from typing import Any
 
-from agent.redact import redact_code_output
 from agent.redaction.cut import Hide, clean_cut, hidden_near, join_cut, seal
-from agent.redaction.exact_stream import redact_exact_values
-from tools.results import head_tail_split, truncation_notice
 
 _CLIPPED_STDERR_RE = re.compile(r"\n\n\.\.\. \[OUTPUT TRUNCATED - (\d+) chars of stderr omitted\] \.\.\.\n\Z")
 
@@ -19,6 +16,8 @@ def truncate_middle(text: str, max_chars: int, hide: Hide, *, label: str = "OUTP
     left out whole and counted as omitted."""
     if len(text) <= max_chars:
         return text
+    from agent.redaction.exact_stream import redact_exact_values
+    from tools.results import head_tail_split, truncation_notice
     text = redact_exact_values(text)
     if len(text) <= max_chars:
         return text
@@ -48,6 +47,7 @@ def captured_stream(payload: dict[str, Any], name: str) -> str:
         return text
     notice = _CLIPPED_STDERR_RE.search(text) if name == "stderr" else None
     end = notice.start() if notice else len(text)
+    from agent.redact import redact_code_output
     shown = seal("", text[:end], after, redact_code_output)
     if not notice:
         return shown

@@ -141,6 +141,16 @@ it('an unrelated thread\'s user message does not retire the pause', () => {
   expect(screen.getByTestId('room-continue')).toBeTruthy()
 })
 
+it('keeps a waiting discussion\'s Continue in reach when newer messages of other threads fill the page', () => {
+  const later = Array.from({ length: 40 }, (_, i) => userMsg(6 + i, 'thread-2'))
+  const onContinue = vi.fn()
+  renderHistory([...pausedLog, ...later], { maxContinues: 5, onContinue, onStop: vi.fn() })
+  fireEvent.click(screen.getByTestId('room-continue'))
+  expect(onContinue).toHaveBeenCalledWith(D)
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(screen.getAllByTestId('room-continue')).toHaveLength(1)
+})
+
 it('reads every pause of a long log in one pass with the same answers per row', () => {
   const other = (seq: number) => ev(seq, 'room.activity', { status: 'bounded', thread_id: 'thread-2', discussion_event_id: 'evt-2' })
   const log = [...pausedLog, continued(6), memberMsg(7), bounded(8), userMsg(9, 'thread-2'), memberMsg(10, 'evt-2'), other(11), continued(12, 2), bounded(13)]

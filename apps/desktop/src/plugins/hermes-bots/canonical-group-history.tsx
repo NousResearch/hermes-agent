@@ -329,16 +329,21 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
   const { t } = sdk.useI18n()
   const { showEarlier, start } = useHistoryWindow(events, scroller)
 
+  const pausedRow = (event: CanonicalGroupEvent) => pause && <CanonicalGroupPausedRow busy={pause.busy} event={event} onContinue={pause.onContinue} onStop={pause.onStop}
+    paused={pauses?.get(event.seq) ?? { count: 0, actionable: false }} stopping={pause.stopping} />
+
   return <>
     {start > 0 && <button className="mx-auto mb-2 rounded-full border border-border/65 bg-(--composer-fill) px-3 py-1 text-xs text-muted-foreground hover:text-foreground" onClick={showEarlier} type="button">
       {t.assistant.thread.showEarlier}
     </button>}
+    {/* A discussion still waiting for Continue or Stop stays in reach when it is older than the rows shown. */}
+    {events.slice(0, start).filter(event => pauses?.get(event.seq)?.actionable).map(event => <Fragment key={`waiting:${event.seq}`}>{pausedRow(event)}</Fragment>)}
     {events.slice(start).map(event => <Fragment key={event.seq}>
     {event.kind === ASSIGNMENT_EVENT_KIND ? <CanonicalGroupAssignmentRow event={event} members={attributedMembers} />
       : event.kind === ROUTED_EVENT_KIND ? <CanonicalGroupRoutedRow event={event} members={attributedMembers} />
         : event.kind === CONTINUED_EVENT_KIND ? <CanonicalGroupContinuedRow />
           : pause && pauses && isBoundedActivity(event)
-            ? <CanonicalGroupPausedRow busy={pause.busy} event={event} onContinue={pause.onContinue} onStop={pause.onStop} paused={pauses.get(event.seq) ?? { count: 0, actionable: false }} stopping={pause.stopping} />
+            ? pausedRow(event)
             : <HistoryRow avatarFor={avatarFor} binding={binding} decorateText={mentionText} disabled={disabled || !downloads} event={event} onReply={onReply} roster={roster} tools={event.event_id ? toolRecords?.get(event.event_id) : undefined} />}
     {handoffsAfter.get(event.seq)?.map(handoff =>
       <RoomActivityRow key={`handoff:${event.seq}:${handoff.to}`}>{fill(labels.handoff, { from: nameOf(handoff.from), to: nameOf(handoff.to) })}</RoomActivityRow>)}

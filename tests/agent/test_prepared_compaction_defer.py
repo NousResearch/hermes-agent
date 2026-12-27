@@ -62,13 +62,11 @@ def _new_real_agent(
     context_length: int,
     threshold_tokens: int,
     max_tokens: int = 1024,
-    mode: str | None = None,
 ):
     hh = tmp_path / "hermes_home"
     hh.mkdir(exist_ok=True)
     (hh / "config.yaml").write_text(
-        "compression:\n  enabled: true\n  prepare_ahead: true\n"
-        + (f"  post_tool_compaction: {mode}\n" if mode else ""),
+        "compression:\n  enabled: true\n  prepare_ahead: true\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("HERMES_HOME", str(hh))
@@ -399,20 +397,20 @@ def test_head_moved_owner_changed_cancelled_overflow_and_unknown_window_fail_clo
         thread.join(timeout=5.0)
 
 
-@pytest.mark.parametrize(("mode", "warm", "read", "guard", "expect"), [
-    (None, True, 8000, "", True),
-    ("cost-aware", True, 7000, "", False),
-    (None, False, 8000, "", False),
-    ("invalid", False, 0, "", False),
-    ("latency-first", False, 0, "", True),
-    ("latency-first", False, 0, "window", False),
-    ("latency-first", False, 0, "checkpoint", False),
-    ("latency-first", False, 0, "stop", False),
-    ("latency-first", False, 0, "staged", False),
-    ("latency-first", False, 0, "projection", False),
+@pytest.mark.parametrize(("warm", "read", "guard", "expect"), [
+    (True, 8000, "", True),
+    (True, 7875, "", True),  # exactly 75% of the projected 10,500 tokens
+    (True, 7874, "", False),
+    (False, 8000, "", False),
+    (True, None, "", False),
+    (True, 8000, "window", False),
+    (True, 8000, "checkpoint", False),
+    (True, 8000, "stop", False),
+    (True, 8000, "staged", False),
+    (True, 8000, "projection", False),
 ])
-def test_tool_jump_prepares_only_after_local_relief_and_with_headroom(tmp_path, monkeypatch, mode, warm, read, guard, expect):
-    agent, cc = _new_real_agent(tmp_path, monkeypatch, context_length=30000, threshold_tokens=10000, mode=mode)
+def test_tool_jump_prepares_only_after_local_relief_and_with_headroom(tmp_path, monkeypatch, warm, read, guard, expect):
+    agent, cc = _new_real_agent(tmp_path, monkeypatch, context_length=30000, threshold_tokens=10000)
     cc._session_id = agent.session_id = "jump"
     cc.last_prompt_tokens = 8200
     agent._last_turn_usage = {"prompt_tokens": 8200, "cache_read_tokens": read}

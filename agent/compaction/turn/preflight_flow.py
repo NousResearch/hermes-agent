@@ -1191,6 +1191,7 @@ def compress_after_tool_results(
         _should_skip_model_call_for_reference_handoff,
     )
     from agent.model_metadata import estimate_request_tokens_rough
+    from agent.turn_surface_tools import request_tools
 
     def _verdict(end_turn: bool) -> PostToolCompressionVerdict:
         return PostToolCompressionVerdict(
@@ -1225,7 +1226,7 @@ def compress_after_tool_results(
     else:
         _real_tokens = _midturn_request_pressure_tokens(
             agent, messages, active_system_prompt or "",
-            estimate_request_tokens_rough(messages, tools=agent.tools or None),
+            estimate_request_tokens_rough(messages, tools=request_tools(agent, agent.tools) or None),
         )
 
     if agent.compression_enabled and compression_attempts < max_compression_attempts:

@@ -306,7 +306,6 @@ compression:
   codex_responses_native: auto  # Official Codex subscriptions by default; false disables native compaction
   codex_responses_compact_threshold: null  # Server trigger, used only when native compaction is active
   prepare_ahead: true        # Prepare the next summary in the background (default: true)
-  post_tool_compaction: cost-aware  # Or latency-first for large tool results
 
 # Summarization model/provider configured under auxiliary:
 auxiliary:
@@ -744,17 +743,11 @@ working set larger than the whole window is not solved by the pause.
 
 When a tool result jumps from below the preparation band across the trigger and local offload
 cannot make the request fit below the trigger, Hermes can start the summary immediately and
-continue with the original context while it runs. `compression.post_tool_compaction` controls
-**new passes on these jumps**, not summaries already running:
-
-- `cost-aware` (default): require a warm cache window and a reported cache read covering at
-  least 75% of the estimated next input. This limits likely extra prefill, not the bill.
-- `latency-first`: allow the same overlap even on a cold or unknown cache. This can send
-  substantially more input tokens before the summary is ready.
-
-Neither mode changes the trigger or bypasses the model window. The request must fit with
-output reserved, and Hermes checks the assembled request again before sending. Set
-`compression.prepare_ahead: false` to keep summaries inline. Restart the agent after changing settings.
+continue with the original context while it runs. To start a new background pass, Hermes
+requires a warm cache and a reported cache read covering at least 75% of the estimated next
+input. Otherwise it compacts inline. This check limits extra input processing, but does not
+guarantee a cache hit. The request must fit with room for output, and Hermes checks the
+assembled request again before sending.
 
 With `compression.prepare_ahead` on (the default; read at agent construction, so it takes effect on the next
 session or gateway agent rebuild), `agent/compaction/prepared_compaction.py` writes the next summary before

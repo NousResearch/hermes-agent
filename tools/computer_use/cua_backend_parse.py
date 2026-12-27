@@ -141,7 +141,9 @@ def _split_tree_text(full_text: str) -> tuple[str, str]:
     return summary, tree
 
 _MODIFIER_NAMES = frozenset({"cmd", "command", "shift", "option", "alt", "ctrl", "control", "fn"})
-_KEY_ALIASES = {"command": "cmd", "alt": "option", "control": "ctrl"}
+# Send Alt as "alt": every driver accepts it. The Linux and Windows ones do not know "option" as a hotkey modifier;
+# they drop it, press the bare key and report success. (tool.py's block list has its own canonical names.)
+_KEY_ALIASES = {"command": "cmd", "option": "alt", "control": "ctrl"}
 
 def _parse_key_combo(keys: str) -> tuple[Optional[str], list[str]]:
     """Parse 'cmd+s' / 'ctrl-alt-t' into (key, modifiers); last non-modifier wins."""

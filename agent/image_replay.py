@@ -11,8 +11,10 @@ written by ``image_routing.build_native_content_parts`` / ``session_api_media.re
 
 A native embed in a tool result (``vision_analyze``, the browser screenshot twin) is history too:
 ``retain_tool_image`` commits the bytes the model saw as ``tool_<sha256[:32]><ext>`` in the same
-store and the tool names that path in its text part, so the tool row replays like a user row. ``sweep_settled_media`` ages
-the files out like chat media.
+store and the tool names that path in its text part, so the tool row replays like a user row. The
+window below does not apply to it: a live turn re-sends every tool image until
+``image_eviction_policy`` retires it, so a rebuilt turn does too, or the cached prefix ends at the
+first one. ``sweep_settled_media`` ages the files out like chat media.
 
 On the WIRE COPY only, when this turn sends images natively, the ``vision.replay_recent_images``
 newest images (default 3, 0 = off) go back as ``image_url`` parts; older ones drop in whole
@@ -36,6 +38,7 @@ import base64
 import copy
 import hashlib
 import logging
+import math
 import os
 import re
 import stat
@@ -360,20 +363,24 @@ def _photo_count(content: list) -> int:
 def replay_recent_images(api_messages: list[dict[str, Any]], keep: int,
                          held: Optional[dict[str, tuple[tuple, str]]] = None) -> int:
     """Rebuild retained images at or after ``replay_frontier`` in place on ``api_messages`` (wire
-    copies); images still live in the conversation hold slots too. Returns the number re-attached. ``held``
+    copies); images still live in the conversation hold slots too. Every retained tool image goes back,
+    outside that window (``image_eviction_policy`` bounds them). Returns the number re-attached. ``held``
     carries the encoded files from one request of a turn to the next."""
     held = {} if held is None else held
     slots = 0
-    rows: list[tuple[dict[str, Any], list[tuple[str, Any]], int]] = []
+    rows: list[tuple[dict[str, Any], list[tuple[str, Any]], float]] = []
     for msg in api_messages:
         if msg.get("role") not in _REPLAY_ROLES:
             continue
         content = msg.get("content")
         if isinstance(content, list):
-            slots += _photo_count(content)
+            slots += _photo_count(content) if msg["role"] == "user" else 0
             continue
         parts = _split_rebuilt_row(content) if isinstance(content, str) else None
         if parts is None:
+            continue
+        if msg["role"] == "tool":
+            rows.append((msg, parts, math.inf))
             continue
         rows.append((msg, parts, slots))
         slots += sum(1 for kind, _ in parts if kind == "image")

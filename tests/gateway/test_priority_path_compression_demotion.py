@@ -187,3 +187,28 @@ async def test_queue_command_without_compression_strips_to_turn():
     assert runner.adapters[Platform.TELEGRAM]._pending_messages.get(sk) is None
 
 
+@pytest.mark.asyncio
+async def test_queue_command_behind_compression_without_an_adapter_falls_through():
+    """No delivery adapter can hold the pending event, so the payload-as-turn
+    fallthrough stands (stripped, nothing queued)."""
+    runner, _agent, sk = _make_runner(compression_in_flight=True)
+    runner.adapters = {}
+    event = _make_event("/queue later please")
+
+    handled, reply = await runner._hm_cmd_queue(event, _make_source(), sk)
+
+    assert (handled, reply) == (False, None)
+    assert event.text == "later please"
+
+
+@pytest.mark.asyncio
+async def test_empty_queue_command_behind_compression_shows_usage():
+    from agent.i18n import t as translate
+
+    runner, _agent, sk = _make_runner(compression_in_flight=True)
+
+    handled, reply = await runner._hm_cmd_queue(_make_event("/queue"), _make_source(), sk)
+
+    assert handled is True
+    assert reply == translate("gateway.queue.usage")
+    assert runner.adapters[Platform.TELEGRAM]._pending_messages.get(sk) is None

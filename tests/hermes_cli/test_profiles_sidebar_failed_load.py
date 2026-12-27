@@ -123,7 +123,7 @@ class TestSidebarFailedLoad:
 
         from tests.fixtures.storage_holder import drift_probe_seam
 
-        monkeypatch.setattr(*drift_probe_seam(), lambda _conn, _home: "no such column: not_a_real_column")
+        monkeypatch.setattr(*drift_probe_seam(), lambda _conn: "no such column: not_a_real_column")
         import persistence_assembly
         from persistence.sqlite._holder import StoreHolder
 

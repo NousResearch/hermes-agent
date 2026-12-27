@@ -48,6 +48,16 @@ A refusal or failed input stops the sequence. Earlier inputs are not rolled
 back. Check the screen before continuing; never replay the whole sequence
 just because the last step failed.
 
+### When the page changed after the screenshot
+
+If another tab or page is showing by the time the first input would be sent,
+Hermes sends nothing and asks for a new capture. On a local Linux X11 screen
+with `busctl` (part of systemd), it recognizes the loaded page itself in Chrome
+and Chromium, so two tabs with the same title are told apart, for single inputs
+and sequences. Elsewhere only `run_steps` and programs are checked, by window
+title. The check runs once per capture: pages the agent opens itself do not stop
+it, and a page that rewrites its own contents is not noticed.
+
 ### Desktop notebook
 
 For a dedicated local session, start `hermes chat -t computer_use`. In a fresh

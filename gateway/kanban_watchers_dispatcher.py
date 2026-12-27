@@ -282,9 +282,6 @@ class _KanbanDispatcher:
         if not self._quarantine_lifted(slug, fingerprint):
             return None
         kwargs = {k: v for k, v in asdict(self.settings).items() if k != "interval"}
-        if self.hold_starts():
-            # Still a full tick: a card past its time limit must end, or it holds up what we wait for.
-            kwargs["max_spawn"] = 0
         try:
             # No explicit init_db(): connect() runs the migration once per
             # process (see the matching note in the notifier collector).
@@ -296,7 +293,7 @@ class _KanbanDispatcher:
             # dispatch_once runs off-turn, where get_secret fails closed (#151126).
             with _default_profile_secret_scope(), _kb.pin_first_board_resolution():
                 conn = _kbc().connect(board=slug)
-                return _kbd().dispatch_once(conn, board=slug, **kwargs)
+                return _kbd().dispatch_once(conn, board=slug, hold_starts=self.hold_starts, **kwargs)
         except Exception as exc:
             if self.is_corrupt_board_db_error(exc):
                 self.disabled_corrupt_boards[slug] = (fingerprint, time.monotonic())
@@ -365,7 +362,7 @@ class _KanbanDispatcher:
         from hermes_cli import kanban_db as _kb
         with _default_profile_secret_scope(), _kb.pin_first_board_resolution():
             for slug in self._board_slugs():
-                if attempted >= auto_decompose_per_tick:
+                if attempted >= auto_decompose_per_tick or self.hold_starts():
                     break
                 # The decomposer connects with no board kwarg. Pin the board for this context only: an
                 # env pin is process-wide, so for the whole aux-LLM call every gateway turn, kanban tool
@@ -377,7 +374,7 @@ class _KanbanDispatcher:
                         logger.debug("kanban auto-decompose: list_triage_ids failed on board %s (%s)", slug, exc)
                         triage_ids = []
                     for tid in triage_ids:
-                        if attempted >= auto_decompose_per_tick:
+                        if attempted >= auto_decompose_per_tick or self.hold_starts():
                             break
                         attempted += 1
                         successes += self._decompose_one(_decomp, slug, tid)

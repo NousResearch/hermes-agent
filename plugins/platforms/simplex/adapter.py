@@ -13,6 +13,7 @@ the daemon reports received-attachment paths relative to it, so they are joined 
 
 import asyncio
 import base64
+import binascii
 import contextlib
 import json
 import logging
@@ -35,7 +36,10 @@ from gateway.platforms._shared import (
 )
 from gateway.config import Platform, PlatformConfig
 from hermes_constants import hermes_home_key
-from gateway.platforms.base import BasePlatformAdapter, SendResult, cache_image_from_url, describe_proxy_error, env_proxy_for_redaction
+from gateway.platforms.base import (
+    BasePlatformAdapter, SendResult, cache_image_from_bytes_async, cache_image_from_url,
+    describe_proxy_error, env_proxy_for_redaction,
+)
 from gateway.platforms.helpers import cancel_task
 from gateway.platforms.event import MessageEvent, MessageType, shared_sender_suffix
 
@@ -53,6 +57,9 @@ _VOICE_TAG_EXTS = {".ogg", ".mp3", ".wav", ".m4a", ".opus"}  # MEDIA: tags sent 
 _TEXT_BEARING_TYPES = ("text", "file", "image", "voice", "link", "video")
 _THUMB_URI_PREFIX = "data:image/jpg;base64,"
 _MEDIA_KIND_PRECEDENCE = (("audio/", MessageType.VOICE), ("image/", MessageType.PHOTO))  # first match wins
+_INLINE_IMAGE_MAX_B64 = 128 * 1024  # SimpleX decompresses messages to <= 64 KiB
+_PREVIEW_MISSING_FILE_NOTE = "[Low-resolution preview; the full photo has not arrived]"
+_UNREADABLE_IMAGE_NOTE = "[Image could not be read]"
 _FILE_WAIT_SECONDS = 45.0  # stalled XFTP transfer: deliver the caption without the file after this
 _INCOMPLETE_FILE_STATUSES = frozenset({"rcvInvitation", "rcvAccepted", "rcvProgress"})
 _TERMINAL_FAILED_FILE_STATUSES = frozenset({"rcvCancelled", "rcvAborted"})
@@ -106,6 +113,52 @@ def _mime_for_ext(ext: str) -> str:
     if _is_audio_ext(ext):
         return f"audio/{ext.lstrip('.')}"
     return "application/octet-stream"
+
+
+def _inline_image_ext(raw: bytes) -> Optional[str]:
+    """Infer image extension from leading magic bytes only (no strict EOF check)."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
+async def _decode_inline_image(data_uri: object) -> Optional[tuple[str, str]]:
+    """Decode a standard-base64 inline ``msgContent.image`` data URI into the image cache."""
+    if not isinstance(data_uri, str):
+        logger.info("SimpleX: inline image decode failed (len=0)")
+        return None
+    payload = data_uri.strip()
+    if payload.startswith("data:"):
+        header, comma, payload = payload.partition(",")
+        if not comma or not header.endswith(";base64"):
+            logger.info("SimpleX: inline image decode failed (len=%d)", len(data_uri))
+            return None
+    payload = "".join(payload.split())
+    if not payload or len(payload) > _INLINE_IMAGE_MAX_B64:
+        logger.info("SimpleX: inline image decode failed (len=%d)", len(data_uri))
+        return None
+    try:
+        raw = base64.b64decode(payload + "=" * (-len(payload) % 4), validate=True)
+    except (binascii.Error, ValueError):
+        logger.info("SimpleX: inline image decode failed (len=%d)", len(data_uri))
+        return None
+    ext = _inline_image_ext(raw)
+    if ext is None:
+        logger.info("SimpleX: inline image decode failed (len=%d)", len(data_uri))
+        return None
+    try:
+        path = await cache_image_from_bytes_async(raw, ext)
+    except (OSError, ValueError):
+        logger.info("SimpleX: inline image decode failed (len=%d)", len(data_uri))
+        return None
+    mime = "image/jpeg" if ext == ".jpg" else f"image/{ext.lstrip('.')}"
+    return path, mime
 
 
 def _display_name(obj: dict, profile_key: str, default: str = "") -> str:
@@ -437,10 +490,15 @@ class SimplexAdapter(BasePlatformAdapter):
         if pending is None:
             return
         msg_content = ((pending.get("chatItem", {}) or {}).get("content", {}) or {}).get("msgContent", {}) or {}
-        if not (msg_content.get("text") or "").strip():
-            logger.warning("SimpleX: fileId=%s never completed and carried no text; dropping", file_id)
+        has_text = bool((msg_content.get("text") or "").strip())
+        has_preview = msg_content.get("type") == "image" and isinstance(msg_content.get("image"), str)
+        if not has_text and not has_preview:
+            logger.warning("SimpleX: fileId=%s never completed and carried no text or preview; dropping", file_id)
             return
-        logger.warning("SimpleX: fileId=%s never completed; delivering text without attachment", file_id)
+        logger.warning(
+            "SimpleX: fileId=%s never completed; delivering %s without attachment",
+            file_id, "text/preview" if has_preview else "text",
+        )
         self._timed_out_file_ids[key] = None
         while len(self._timed_out_file_ids) > self._max_timed_out_files:
             self._timed_out_file_ids.popitem(last=False)
@@ -612,6 +670,18 @@ class SimplexAdapter(BasePlatformAdapter):
         if attachment is None:
             return
         media_urls, media_types, media_filenames = attachment
+        # A photo can carry an inline data URI inside msgContent.image with no completed XFTP file.
+        if not attachment_only and not media_urls and msg_type_str == "image" and self._may_receive_file(chat_item):
+            inline_image = msg_content.get("image") if isinstance(msg_content, dict) else None
+            if inline_image is not None:
+                decoded = await _decode_inline_image(inline_image)
+                if decoded is not None:
+                    media_urls.append(decoded[0])
+                    media_types.append(decoded[1])
+                    if isinstance(chat_item_data.get("file"), dict):  # the photo exists but we only have its preview
+                        text = f"{text}\n{_PREVIEW_MISSING_FILE_NOTE}".strip() if text else _PREVIEW_MISSING_FILE_NOTE
+                else:
+                    text = f"{text}\n{_UNREADABLE_IMAGE_NOTE}".strip() if text else _UNREADABLE_IMAGE_NOTE
         source = self.build_source(
             chat_id=chat_id, chat_name=chat_name, chat_type="group" if is_group else "dm",
             user_id=sender_id, user_name=sender_name or sender_id)

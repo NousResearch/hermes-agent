@@ -2,7 +2,10 @@
 
 import json
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -128,20 +131,88 @@ def test_pick_mesh_prefers_glb_across_declared_output_shapes():
         fal_3d.pick_mesh({"thumbnail": glb})
 
 
-def test_default_output_takes_the_returned_format(tmp_path, monkeypatch):
-    """No -o: the file is named after the format the endpoint returned, even for dotted model ids."""
-    import io
-    import types
+@pytest.fixture
+def fal(monkeypatch, tmp_path):
+    """A stand-in fal client whose finished OBJ, MTL and texture come from a local server that can cut one short."""
+    files = {"/m.obj": b"mtllib material.mtl\nv 0 0 0\n", "/EHz_material.mtl": b"map_Kd material.png\n",
+             "/T0q_material.png": b"png"}
+    state = SimpleNamespace(calls=[], cut=None)
 
-    mtl = {"url": "https://x/EHz_material.mtl", "file_name": "material.mtl"}
-    png = {"url": "https://x/T0q_material.png", "file_name": "material.png"}
-    result = {"model_urls": {"obj": {"url": "https://x/m.obj"}, "mtl": mtl, "texture": png},
-              "model_obj": {"url": "https://x/m.obj"}, "material_mtl": mtl, "texture": png}
-    monkeypatch.setitem(sys.modules, "fal_client", types.SimpleNamespace(subscribe=lambda *a, **k: result))
-    monkeypatch.setattr(fal_3d.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"mesh"))
+    class Files(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "1000" if self.path == state.cut else str(len(files[self.path])))
+            self.end_headers()
+            self.wfile.write(files[self.path])
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Files)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    state.base = f"http://127.0.0.1:{server.server_port}"
+    obj = {"url": f"{state.base}/m.obj"}
+    mtl = {"url": f"{state.base}/EHz_material.mtl", "file_name": "material.mtl"}
+    png = {"url": f"{state.base}/T0q_material.png", "file_name": "material.png"}
+
+    def client(key):
+        def subscribe(endpoint, *, on_enqueue, **kwargs):
+            state.calls.append(("generate", key))
+            on_enqueue("req-1")
+            return {"model_urls": {"obj": obj, "mtl": mtl, "texture": png}, "model_obj": obj,
+                    "material_mtl": mtl, "texture": png}
+
+        def upload_file(path):
+            state.calls.append(("upload", key))
+            return "https://example.com/owl.png"
+        return SimpleNamespace(subscribe=subscribe, upload_file=upload_file)
+
+    monkeypatch.setitem(sys.modules, "fal_client", SimpleNamespace(SyncClient=client))
+    monkeypatch.setenv("FAL_3D_KEY", "3d-key")
     monkeypatch.chdir(tmp_path)
-    out = fal_3d.generate("hunyuan-3.1-rapid", "e", {}, None)
-    assert (out["format"], Path(out["output"]).name) == ("obj", "fal-3d-hunyuan-3.1-rapid.obj")
-    # The OBJ's material and texture land beside it under the names the OBJ/MTL reference.
-    assert sorted(Path(p).name for p in out["companions"]) == ["material.mtl", "material.png"]
-    assert (tmp_path / "material.png").read_bytes() == b"mesh"
+    yield state
+    server.shutdown()
+    server.server_close()
+
+
+def test_default_output_takes_the_returned_format(fal, capsys, tmp_path):
+    """No -o: each take is named after the format the endpoint returned (even for dotted model ids), and keeps
+    its own material and texture beside it, linked OBJ -> MTL -> PNG."""
+    (tmp_path / "owl.png").write_bytes(b"photo")
+    for stem in ("fal-3d-hunyuan-3.1-rapid", "fal-3d-hunyuan-3.1-rapid-2"):
+        fal_3d.main(["--model", "hunyuan-3.1-rapid", "--image", "owl.png"])
+        stdout, err = capsys.readouterr()
+        out = json.loads(stdout)
+        assert (out["format"], Path(out["output"])) == ("obj", tmp_path / f"{stem}.obj")
+        mtl, png = (Path(p) for p in out["companions"])
+        assert f"mtllib {mtl.name}\n" in Path(out["output"]).read_text(encoding="utf-8")
+        assert (mtl.name, mtl.read_text(encoding="utf-8")) == (f"{stem}-material.mtl", f"map_Kd {png.name}\n")
+        assert png.read_bytes() == b"png"
+        assert "req-1" in err and f"{fal.base}/T0q_material.png" in err  # enough to recover a killed run
+    assert fal.calls == [("upload", "3d-key"), ("generate", "3d-key")] * 2
+
+
+@pytest.mark.parametrize("cut, name", [("/m.obj", "owl.obj"), ("/T0q_material.png", "owl-material.png")])
+def test_a_cut_off_download_names_the_url_and_keeps_the_old_file(fal, tmp_path, cut, name):
+    fal.cut = cut
+    target = tmp_path / "takes" / name
+    target.parent.mkdir()
+    target.write_bytes(b"earlier take")
+    with pytest.raises(SystemExit, match=fal.base + cut):
+        fal_3d.main(["--prompt", "owl", "-o", str(target.parent / "owl")])
+    assert target.read_bytes() == b"earlier take" and not list(target.parent.glob("*.part"))
+
+
+def test_an_unusable_output_path_is_refused_before_upload_and_billing(fal, tmp_path):
+    (tmp_path / "owl.png").write_bytes(b"photo")
+    with pytest.raises(SystemExit, match="directory"):
+        fal_3d.main(["--image", "owl.png", "-o", str(tmp_path)])
+    assert fal.calls == []
+
+
+def test_the_declared_key_is_one_hermes_passes_to_the_terminal():
+    from agent.skill_utils import parse_frontmatter
+    from terminal_backends.env_passthrough import register_env_passthrough
+    frontmatter, _ = parse_frontmatter((SCRIPTS_DIR.parent / "SKILL.md").read_text(encoding="utf-8"))
+    name = frontmatter["required_environment_variables"][0]["name"]
+    assert register_env_passthrough([name]) == []  # the names it refused

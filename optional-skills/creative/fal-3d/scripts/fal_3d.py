@@ -9,8 +9,9 @@ Usage:
     python fal_3d.py --model trellis-2 --image https://example.com/chair.jpg -o chair.glb
     python fal_3d.py --model tripo-p2 --prompt "ceramic owl" --no-texture --dry-run   # payload only, no call
 
-Requires ``FAL_KEY`` (https://fal.ai/dashboard/keys) and the ``fal-client`` package; run it with
-``"$(hermes pm environment fal-3d --extra fal)"`` as the interpreter. A local ``--image`` path is uploaded to fal's CDN
+Requires ``FAL_3D_KEY`` (https://fal.ai/dashboard/keys) and the ``fal-client`` package; run it with
+``"$(hermes pm environment fal-3d --extra fal)"`` as the interpreter. Hermes never passes its own ``FAL_KEY``
+to the terminal, so that name works only in a shell outside Hermes. A local ``--image`` path is uploaded to fal's CDN
 first; a URL is forwarded as-is. Each model's payload builder only emits keys its fal
 OpenAPI schema declares; unsupported knobs are dropped with a stderr note, never forwarded.
 """
@@ -18,9 +19,11 @@ OpenAPI schema declares; unsupported knobs are dropped with a stderr note, never
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import posixpath
+import shutil
 import sys
 import urllib.parse
 import urllib.request
@@ -274,8 +277,8 @@ def pick_mesh(result: dict[str, Any]) -> tuple[str, str]:
     raise SystemExit(f"No mesh URL in result: {json.dumps(result)[:400]}")
 
 
-def resolve_image(image: Optional[str], dry_run: bool) -> Optional[str]:
-    """Forward URLs untouched; upload a local file to fal's CDN (skipped under --dry-run)."""
+def resolve_image(image: Optional[str], client: Any) -> Optional[str]:
+    """Forward URLs untouched; upload a local file to fal's CDN (*client* is None under --dry-run: no upload)."""
     if not image:
         return None
     if image.startswith(("http://", "https://", "data:")):
@@ -283,56 +286,121 @@ def resolve_image(image: Optional[str], dry_run: bool) -> Optional[str]:
     path = os.path.abspath(image)
     if not os.path.isfile(path):
         raise SystemExit(f"--image not found: {path}")
-    if dry_run:
+    if client is None:
         return f"<upload:{path}>"
-    import pathlib
-
-    import fal_client
-    return fal_client.upload_file(pathlib.Path(path))
+    return client.upload_file(path)
 
 
-def generate(model: str, endpoint: str, payload: dict[str, Any], output: Optional[str]) -> dict[str, Any]:
+def fal_client_for(output: Optional[str]) -> Any:
+    """The client every upload and generation goes through. Refuses a missing key or an unusable *output*
+    first, so nothing is uploaded or billed for a run that cannot finish."""
     try:
         import fal_client
     except ImportError:
-        raise SystemExit("fal-client not installed: pip install fal-client==0.13.1")
+        raise SystemExit("fal-client not installed: run this with \"$(hermes pm environment fal-3d --extra fal)\"")
+    key = os.environ.get("FAL_3D_KEY") or os.environ.get("FAL_KEY")
+    if not key:
+        raise SystemExit("FAL_3D_KEY is not set (https://fal.ai/dashboard/keys)")
+    if output:
+        if os.path.isdir(output):
+            raise SystemExit(f"output path is a directory: {output}")
+        try:
+            os.makedirs(os.path.dirname(output), exist_ok=True)
+        except OSError as exc:
+            raise SystemExit(f"cannot create the output directory: {exc}") from exc
+    return fal_client.SyncClient(key=key)
+
+
+def _download(url: str, output: str) -> None:
+    """Save *url* to *output* only once it arrived whole, so a dropped connection never leaves half a mesh."""
+    partial = f"{output}.part"
     try:
-        result = fal_client.subscribe(endpoint, arguments=payload, with_logs=False)
+        with urllib.request.urlopen(url, timeout=300) as resp, open(partial, "wb") as fh:
+            shutil.copyfileobj(resp, fh)
+            expected = resp.headers.get("Content-Length")
+            if expected and fh.tell() < int(expected):
+                raise OSError(f"connection dropped after {fh.tell()} of {expected} bytes")
+        os.replace(partial, output)
+    finally:
+        if os.path.exists(partial):
+            os.unlink(partial)
+
+
+def _free_path(path: str) -> str:
+    """*path*, or the first ``-2``, ``-3``… variant that does not exist yet."""
+    stem, ext = os.path.splitext(path)
+    n = 1
+    while os.path.exists(path):
+        n += 1
+        path = f"{stem}-{n}{ext}"
+    return path
+
+
+def _progress(message: str) -> None:
+    """To stderr at once: a killed run must still say where the paid job is."""
+    print(message, file=sys.stderr, flush=True)
+
+
+def generate(client: Any, model: str, endpoint: str, payload: dict[str, Any], output: Optional[str]) -> dict[str, Any]:
+    try:
+        result = client.subscribe(endpoint, arguments=payload, with_logs=False,
+                                  on_enqueue=lambda request_id: _progress(f"queued: request_id={request_id}"))
     except Exception as exc:  # fal_client raises its own HTTP error types; surface the message, not a traceback
         raise SystemExit(f"fal request failed ({endpoint}): {exc}") from exc
     url, ext = pick_mesh(result)
     if output is None:  # model ids contain dots (hunyuan-3.1-rapid), so build the default name here
-        output = os.path.join(os.getcwd(), f"fal-3d-{model}.{ext}")
+        output = _free_path(os.path.abspath(f"fal-3d-{model}.{ext}"))
     elif not os.path.splitext(output)[1]:
         output = f"{output}.{ext}"
-    with urllib.request.urlopen(url, timeout=300) as resp, open(output, "wb") as fh:
-        fh.write(resp.read())
-    preview = _file_url(result.get("thumbnail") or result.get("rendered_image"))
     raw_urls = result.get("model_urls")
     urls: dict[str, Any] = raw_urls if isinstance(raw_urls, dict) else {}
+    companions, renamed = obj_companions(result, urls, output) if ext == "obj" else ([], {})
+    files = [(url, output), *companions]
+    for src, _ in files:
+        _progress(f"generated: {src}")
+    for src, dest in files:
+        try:  # the generation is already billed: a failed download must still say where the file lives
+            _download(src, dest)
+            if renamed and dest.endswith((".obj", ".mtl")):
+                _rename_references(dest, renamed)
+        except (OSError, http.client.HTTPException) as exc:
+            raise SystemExit(f"generated, but saving {src} to {dest} failed: {exc}") from exc
     return {
         "output": output, "url": url, "format": ext, "model": model, "endpoint": endpoint,
-        "preview_url": preview, "seed": result.get("seed"),
-        "companions": download_obj_companions(result, urls, output) if ext == "obj" else [],
+        "preview_url": _file_url(result.get("thumbnail") or result.get("rendered_image")), "seed": result.get("seed"),
+        "companions": [dest for _, dest in companions],
         "other_formats": {k: _file_url(v) for k, v in urls.items() if _file_url(v)},
     }
 
 
-def download_obj_companions(result: dict[str, Any], urls: dict[str, Any], output: str) -> list:
-    """An OBJ carries no appearance: save its MTL and texture beside it under the names the files
-    reference (the OBJ's `mtllib material.mtl`, the MTL's `map_Kd material.png`)."""
-    saved = []
+def obj_companions(result: dict[str, Any], urls: dict[str, Any], output: str) -> tuple[list, dict[str, str]]:
+    """An OBJ carries no appearance, so its MTL and texture are saved beside it. fal names them
+    ``material.mtl`` / ``material.png`` every time, so each gets the mesh's own name in front (or a
+    second mesh in the folder would replace the first one's textures).
+    Returns ``[(url, path)]`` and ``{fal's name: saved name}``."""
+    # No spaces: viewers split the reference lines on them.
+    stem = "_".join(os.path.splitext(os.path.basename(output))[0].split())
+    files: list = []
+    renamed: dict[str, str] = {}
     for value in (result.get("material_mtl") or urls.get("mtl"), result.get("texture") or urls.get("texture")):
         src = _file_url(value)
-        name = value.get("file_name") if isinstance(value, dict) else None
         if not src:
             continue
+        name = value.get("file_name") if isinstance(value, dict) else None
         name = os.path.basename(name or posixpath.basename(urllib.parse.urlparse(src).path))
-        dest = os.path.join(os.path.dirname(os.path.abspath(output)), name)
-        with urllib.request.urlopen(src, timeout=300) as resp, open(dest, "wb") as fh:
-            fh.write(resp.read())
-        saved.append(dest)
-    return saved
+        renamed[name] = f"{stem}-{name}"
+        files.append((src, os.path.join(os.path.dirname(output), renamed[name])))
+    return files, renamed
+
+
+def _rename_references(path: str, renamed: dict[str, str]) -> None:
+    """Point the OBJ's ``mtllib`` and the MTL's ``map_*`` lines at the names the files were saved under."""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    for old, new in renamed.items():
+        data = data.replace(old.encode(), new.encode())
+    with open(path, "wb") as fh:
+        fh.write(data)
 
 
 def main(argv: Optional[list] = None) -> int:
@@ -349,7 +417,7 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--seed", type=int, help="seed (models that declare one)")
     p.add_argument("--negative-prompt", help="features to avoid (tripo text-to-3D only)")
     p.add_argument("--dry-run", action="store_true", help="print the endpoint + payload and exit without calling fal")
-    p.add_argument("-o", "--output", help="output file path (default ./fal-3d-<model>.<format> in the current directory)")
+    p.add_argument("-o", "--output", help="output file path (default ./fal-3d-<model>.<format>, numbered when it exists; -o overwrites)")
     a = p.parse_args(argv)
 
     if a.list:
@@ -365,13 +433,16 @@ def main(argv: Optional[list] = None) -> int:
     if not a.prompt and not a.image:
         p.error("--prompt or --image is required")
 
-    image_url = resolve_image(a.image, a.dry_run)
+    # Absolute, so the printed path can go straight into a MEDIA: reply.
+    output = os.path.abspath(a.output) if a.output else None
+    client = None if a.dry_run else fal_client_for(output)
+    image_url = resolve_image(a.image, client)
     endpoint = endpoint_for(a.model, image_url)
     payload = build_payload(a.model, a, image_url)
     if a.dry_run:
         print(json.dumps({"endpoint": endpoint, "payload": payload}, indent=2))
         return 0
-    print(json.dumps(generate(a.model, endpoint, payload, a.output), indent=2))
+    print(json.dumps(generate(client, a.model, endpoint, payload, output), indent=2))
     return 0
 
 

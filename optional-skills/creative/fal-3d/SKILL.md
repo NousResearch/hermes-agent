@@ -11,9 +11,9 @@ metadata:
     category: creative
     related_skills: [dream-loop, unreal-mcp]
 required_environment_variables:
-  - name: FAL_KEY
-    prompt: fal.ai API key
-    help: "Create one at https://fal.ai/dashboard/keys — the same key the image_generate / video_generate FAL backends use."
+  - name: FAL_3D_KEY
+    prompt: fal.ai API key for 3D models
+    help: "Create one at https://fal.ai/dashboard/keys. A key you already use as FAL_KEY works here too, but has to be saved again under this name."
     required_for: "every generation call (--list and --dry-run work without it)"
 ---
 
@@ -30,8 +30,7 @@ for a game, a Blender/Unreal scene, AR, or a 3D print. Cloud generation takes
 - Game or scene assets for `unreal-mcp`, `dream-loop`, Blender, Godot, three.js
 - Turn a product photo or a generated image (`image_generate`) into a mesh
 - Something printable: geometry-only, then hand the GLB/OBJ to a slicer
-- The user has a fal.ai account (`FAL_KEY`) — the same key the `image_generate`
-  and `video_generate` FAL backends use
+- The user has a fal.ai account; any fal key works, saved as `FAL_3D_KEY`
 
 Do NOT use for editing an existing mesh (retexture, rig, remesh — Meshy's own CLI
 or Blender do that) or for scenes built from primitives (write the Blender/three.js
@@ -69,11 +68,11 @@ bills. Every endpoint is queue-based: the script blocks until the mesh is ready.
    ```bash
    PY="$(hermes pm environment fal-3d --extra fal)"
    "$PY" -c "import fal_client" || echo "fal environment failed — rerun the line above and read its error"
-   test -n "$FAL_KEY" || echo "FAL_KEY missing — https://fal.ai/dashboard/keys"
+   test -n "$FAL_3D_KEY" || echo "FAL_3D_KEY missing — https://fal.ai/dashboard/keys"
    ```
-   Hermes sessions already export the `FAL_KEY` saved during setup (`hermes setup`
-   or `hermes config set`), so the `terminal` tool sees it without extra steps; a
-   plain shell outside Hermes needs `export FAL_KEY=...` first.
+   Loading this skill passes the saved `FAL_3D_KEY` to the `terminal` tool. Hermes
+   keeps its own `FAL_KEY` out of the terminal, so a user who has only that one saves
+   the same key again: `hermes config set FAL_3D_KEY <key>`.
 3. Write the prompt as an object description, not a scene: one subject, material,
    style, and view-independent details ("low-poly wooden treasure chest, iron
    bands, closed lid, stylized game asset"). For image-to-3D use a single object on
@@ -100,9 +99,17 @@ bills. Every endpoint is queue-based: the script blocks until the mesh is ready.
    "$PY" "$SKILL_DIR/scripts/fal_3d.py" --model meshy-7.5 \
      --prompt "chess knight piece, smooth, solid base" --no-texture -o knight.glb
    ```
+   Give the `terminal` call `timeout=600`: the default 180 s can end a textured or
+   dense model early. The script prints `queued: request_id=...` and then one
+   `generated: <url>` line per file on stderr as it goes. If a run is cut off after
+   either, the job is already billed, so do not generate again. Download the URLs, or
+   look them up by request ID (`--dry-run` prints the endpoint):
+   ```bash
+   "$PY" -c "import os, fal_client; print(fal_client.SyncClient(key=os.environ['FAL_3D_KEY']).result('<endpoint>', '<request_id>'))"
+   ```
 5. The script prints JSON with `output`, `url`, `format`, `preview_url`, `seed` and
-   `other_formats` (FBX/OBJ/USDZ URLs when the model returned them). Return the
-   mesh with `MEDIA:<absolute path of chest.glb>`, show the `preview_url` render so
+   `other_formats` (FBX/OBJ/USDZ URLs when the model returned them). `output` is an
+   absolute path; return the mesh with `MEDIA:<output>`, show the `preview_url` render so
    the user can judge without opening a viewer, and mention the seed when present.
 6. Iterate by changing one thing at a time (prompt wording, model, seed, `--faces`).
    Escalate cost only when the cheap tier fails: `hunyuan-3.1-rapid` (or `meshy-t2.5`
@@ -124,14 +131,14 @@ bills. Every endpoint is queue-based: the script blocks until the mesh is ready.
 - **`tripo-h3.5` picks a dense mesh when `--faces` is unset**: a textured lantern came
   back as a 56 MB GLB. Pass `--faces 50000` (or lower) for a game-engine or web asset.
 - **Hunyuan rapid returns OBJ + MTL + a texture PNG**, not always a GLB; the script
-  saves the OBJ, then its MTL and texture beside it under the names the OBJ references
-  (listed in `companions`), and fixes the extension when `-o` has none. Deliver all three files together.
+  saves the OBJ with its MTL and texture beside it, named after the OBJ so two meshes
+  can share a folder (listed in `companions`), and fixes the extension when `-o` has none. Deliver all three files together.
   Pass `-o thing.glb` only for models that return GLB, or check `format` in the JSON.
 - **`trellis-2` has no text-to-3D endpoint**; the script exits with a message to pass
   `--image`. Generate a reference with `image_generate` first.
 - **Prompt length limits**: hunyuan rapid 200 chars, meshy 600, tripo/hunyuan pro 1024.
   Over-long prompts are rejected by the endpoint (HTTP 422), not truncated.
-- **Local `--image` files are uploaded to fal's public CDN** (`fal_client.upload_file`);
+- **Local `--image` files are uploaded to fal's public CDN** (`upload_file`);
   say so when the reference is a private photo, or pass a URL you already host.
 - **`fal_client` errors with "User is locked. Reason: Exhausted balance"** means the
   fal account needs a top-up, not a code problem. Surface the message.

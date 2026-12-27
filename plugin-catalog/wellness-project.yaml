@@ -1,0 +1,24 @@
+name: wellness-project
+title: Wellness Project
+repo: https://github.com/turnnoblindeye/wellness-project-mcp
+sha: f69626927c405385776d344149676431552dc02f
+subdir: hermes
+description: >-
+  Log meals and workouts, track calories and macros, and compare sleep and recovery with training
+  using data from Apple Health, Health Connect, Garmin, Fitbit, Oura and WHOOP via Wellness Project.
+  Includes a tracking skill and a hosted MCP connection. Sign in with hermes mcp login wellness-project.
+  Calls send arguments to wellnessproject.ai and can return sensitive health records to your conversation.
+  Tools can create, edit and permanently delete records. The server is marked untrusted for write approvals.
+maintainer: Wellness Project LLC
+tier: community
+category: tools
+version: "1.0.0"
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/turnnoblindeye/wellness-project-mcp/tree/f69626927c405385776d344149676431552dc02f/hermes#readme
+image: https://raw.githubusercontent.com/turnnoblindeye/wellness-project-mcp/f69626927c405385776d344149676431552dc02f/assets/icon.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

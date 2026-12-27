@@ -59,6 +59,7 @@ test('a stale-owner restart client that times out but obeys SIGTERM is logged an
     return { code: 0, stdout: JSON.stringify({ state: 'ready', endpoint: answers.shift(), client_code_sha: 'new' }) }
   }, undefined, createStaleGatewayRestarter(restartOwner, () => undefined))
 
+  await vi.waitFor(() => expect(child.kill.mock.calls).toEqual([[]]))
   await vi.advanceTimersByTimeAsync(10)
   await expect(attached).resolves.toMatchObject({ gatewayEndpoint: { instance_id: 'new' } })
   expect(child.kill.mock.calls).toEqual([[]])

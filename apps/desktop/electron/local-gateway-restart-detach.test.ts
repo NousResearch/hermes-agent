@@ -6,9 +6,9 @@ import { expect, test } from 'vitest'
 
 import { runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 
-// A real bounded client against a fake `hermes`: `new` knows `--yes` and `--detach`; `detach`
-// accepts `--yes` but predates `--detach`; `legacy` predates both and rejects them the way
-// argparse does. Each run appends its argv, so the test reads what was executed.
+// A real bounded client against a fake `hermes`: `new` knows `--when-idle` and `--detach`;
+// `detach` accepts `--when-idle` but predates `--detach`; `legacy` predates both and rejects
+// them the way argparse does. Each run appends its argv, so the test reads what was executed.
 async function fakeHermes(kind: 'new' | 'detach' | 'legacy') {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gw-detach-'))
   const calls = path.join(dir, 'calls')
@@ -26,7 +26,7 @@ async function fakeHermes(kind: 'new' | 'detach' | 'legacy') {
   return { run, calls: async () => (await fs.readFile(calls, 'utf8')).trim().split('\n') }
 }
 
-test.skipIf(process.platform === 'win32')('a stale-owner restart asks for a detached replacement', async () => {
+test.skipIf(process.platform === 'win32')('a healthy stale-owner restart asks for an idle detached replacement', async () => {
   const hermes = await fakeHermes('new')
   const result = await runGatewayOwnerRestart(hermes.run, 'work')
 
@@ -44,9 +44,9 @@ test.skipIf(process.platform === 'win32')('a runtime that predates --detach stil
   expect(await hermes.calls()).toEqual(['--profile default gateway restart --when-idle --detach', '--profile default gateway restart --when-idle'])
 })
 
-// `--yes` landed one day before `--detach`. A runtime older than both rejects the pair; retrying
-// with `--yes` still present fails again and used to become a boot failure.
-test.skipIf(process.platform === 'win32')('a runtime that predates --yes and --detach still restarts the owner', async () => {
+// A runtime older than `--when-idle` and `--detach` rejects the pair; retrying with either
+// flag still present fails again and used to become a boot failure.
+test.skipIf(process.platform === 'win32')('a runtime that predates --when-idle and --detach still restarts the owner', async () => {
   const hermes = await fakeHermes('legacy')
   const result = await runGatewayOwnerRestart(hermes.run, 'default')
 

@@ -4,13 +4,11 @@ import path from 'node:path'
 
 import { expect, test } from 'vitest'
 
-import { createStaleGatewayRestarter, ensureLocalGateway, gatewayRestartDiagnostic, ownerInstallMissing, runGatewayOwnerRestart } from './local-gateway'
+import { createStaleGatewayRestarter, ensureLocalGateway, gatewayRestartDiagnostic, ownerInstallMissing, ownerLaunchPaths, runGatewayOwnerRestart } from './local-gateway'
 
-// Desktop's restart client has no TTY (`stdio` pipes). `refuse_while_sessions_live` therefore
-// exits 1 whenever a session, cron job, kanban worker or delegation is live, unless `--yes`
-// is passed. After a Windows MSIX / macOS payload update that refusal used to be logged and
-// then ignored: Desktop attached to the stale owner and reported the gateway ready (#168592,
-// #171355).
+// A healthy stale owner is asked to restart when idle (`--when-idle`). `--yes` is only for an
+// owner whose install is gone or was replaced. A failed forced restart must not attach and
+// report the gateway ready (#168592, #171355).
 
 const endpoint = {
   profile_id: '/h', instance_id: 'old', authority_epoch: 1, runtime_protocol: 1,
@@ -198,13 +196,33 @@ test('a restart that cannot move a pinned owner still attaches as-is on the next
   expect(restarted).toEqual(['default'])
 })
 
-test('a missing recorded install path is treated as a broken owner', async () => {
+test('launch-path checks ignore Windows slash flags and non-launch arguments', () => {
+  expect(ownerLaunchPaths(['C:\\Hermes\\python.exe', '/c', 'gateway', 'C:\\other\\file.py'], 'win32')).toEqual(['C:\\Hermes\\python.exe'])
+  expect(ownerLaunchPaths(['\\\\server\\share\\python.exe', '/Q'], 'win32')).toEqual(['\\\\server\\share\\python.exe'])
+  expect(ownerLaunchPaths(['/usr/bin/python3', '-m', 'hermes_cli.main', '/tmp/not-a-launch'], 'linux')).toEqual(['/usr/bin/python3'])
+  expect(ownerLaunchPaths(['/opt/hermes/python', '/opt/hermes/hermes', 'gateway'], 'linux')).toEqual(['/opt/hermes/python', '/opt/hermes/hermes'])
+  expect(ownerLaunchPaths([], 'linux')).toEqual([])
+  expect(ownerLaunchPaths(undefined, 'linux')).toEqual([])
+})
+
+test('a missing launch executable, a replaced install stamp, or a deleted Linux exe is a broken owner', async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'gw-broken-'))
   const missing = path.join(home, 'gone', 'python')
 
-  await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [missing, '-m', 'hermes_cli.main'] }))
+  await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [missing, '-m', 'hermes_cli.main', '/tmp/ignored'] }))
   expect(await ownerInstallMissing(home)).toBe(true)
+
   await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [process.execPath, '-m', 'hermes_cli.main'] }))
+  expect(await ownerInstallMissing(home)).toBe(false)
+
+  const info = await fs.stat(process.execPath, { bigint: true })
+  await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({
+    argv: ['/usr/bin/python3', '-m', 'hermes_cli.main'],
+    install_identity: { executable: { path: process.execPath, ino: String(info.ino), dev: String(info.dev), mtime_ns: String(info.mtimeNs + 1n), size: String(info.size) } }
+  }))
+  expect(await ownerInstallMissing(home)).toBe(true)
+
+  await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [] }))
   expect(await ownerInstallMissing(home)).toBe(false)
 })
 
@@ -213,10 +231,16 @@ test('a failed forced restart of a broken owner refuses attach and surfaces the 
   const broken = { ...endpoint, profile_id: home }
 
   await fs.writeFile(path.join(home, 'gateway_state.json'), JSON.stringify({ argv: [path.join(home, 'deleted-python')] }))
-  const restartStale = createStaleGatewayRestarter(async () => refused, () => undefined)
+  const forced: boolean[] = []
+  const restartStale = createStaleGatewayRestarter(async (_profile, opts) => {
+    forced.push(opts?.force === true)
+
+    return refused
+  }, () => undefined)
 
   await expect(ensureLocalGateway(async () => ready(broken), undefined, restartStale))
-    .rejects.toThrow(/restart failed \(exit 1\).*still runs old.*--yes/s)
+    .rejects.toThrow(/restart failed \(exit 1\).*still runs old.*forced restart did not replace/s)
+  expect(forced).toEqual([true])
 })
 
 test('a successful idle schedule attaches to the still-stale healthy owner', async () => {

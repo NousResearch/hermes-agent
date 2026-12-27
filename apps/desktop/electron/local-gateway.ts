@@ -89,7 +89,7 @@ export type GatewayOwnerRestartResult = { code: number; stdout: string; stderr: 
  *  restart is requested: `{ done }` settles when the restart client exits; null when none was requested.
  *  Never awaited to completion before re-discovery: a supervised restart waits for the old owner to
  *  drain, and a turn parked on approval/clarify there waits for an answer only this window can give. */
-export type StaleGatewayRestart = (endpoint: GatewayEndpoint, stale: { gateway: string; client: string }) => Promise<null | { done: Promise<GatewayOwnerRestartResult | void> }>
+export type StaleGatewayRestart = (endpoint: GatewayEndpoint, stale: { gateway: string; client: string }) => Promise<null | { done: Promise<GatewayOwnerRestartResult | void>; broken: boolean }>
 
 /** The profile whose `hermes --profile P gateway restart` replaces the process behind `endpoint`:
  *  the multiplexer root (`default`) for a served secondary, else the endpoint's own profile home. */
@@ -127,18 +127,73 @@ function unrecognizedRestartFlags(stderr: string): Set<string> {
   return new Set((match?.[1] ?? '').trim().split(/\s+/).filter(Boolean))
 }
 
-/** True when a recorded absolute launch path of the live owner is gone: the MSIX/package folder was
- *  deleted, or the install was moved out from under the process (#168592, #171355). A code-sha
- *  mismatch alone is a stale but still-working owner and returns false. */
+/** Home directory that owns the gateway process behind `endpoint`. */
+export function gatewayOwnerHome(endpoint: GatewayEndpoint): string {
+  return endpoint.control_home || endpoint.profile_id
+}
+
+function isWindowsLaunchPath(item: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(item) || item.startsWith('\\\\')
+}
+
+/** Launch executable and script only. Later argv entries and Windows slash flags (`/c`, `/Q`) are not install paths. */
+export function ownerLaunchPaths(argv: unknown, platform: NodeJS.Platform = process.platform): string[] {
+  if (!Array.isArray(argv)) {return []}
+  const items = argv.filter((item): item is string => typeof item === 'string')
+  const paths: string[] = []
+  const launch = (item: string | undefined) => {
+    if (!item || item.startsWith('-')) {return}
+    if (platform === 'win32' ? isWindowsLaunchPath(item) : path.posix.isAbsolute(item)) {paths.push(item)}
+  }
+
+  launch(items[0])
+  if (items[1] && items[0] !== '-m' && items[0] !== '-c' && !items[1].startsWith('-')) {launch(items[1])}
+
+  return paths
+}
+
+async function pathMissing(item: string): Promise<boolean> {
+  try { await fs.access(item); return false } catch { return true }
+}
+
+async function recordedIdentityReplaced(identity: unknown): Promise<boolean> {
+  if (!identity || typeof identity !== 'object') {return false}
+  for (const key of ['executable', 'package'] as const) {
+    const stamp = (identity as Record<string, any>)[key]
+    if (!stamp || typeof stamp.path !== 'string') {continue}
+    try {
+      const info = await fs.stat(stamp.path, { bigint: true })
+      if (stamp.ino != null && info.ino !== BigInt(stamp.ino)) {return true}
+      if (stamp.dev != null && info.dev !== BigInt(stamp.dev)) {return true}
+      if (stamp.mtime_ns != null && info.mtimeNs !== BigInt(stamp.mtime_ns)) {return true}
+      if (stamp.size != null && info.size !== BigInt(stamp.size)) {return true}
+    } catch {
+      return true
+    }
+  }
+
+  return false
+}
+
+async function linuxExecutableDeleted(pid: unknown): Promise<boolean> {
+  if (process.platform !== 'linux' || typeof pid !== 'number' || pid <= 0) {return false}
+  try {
+    return (await fs.readlink(`/proc/${pid}/exe`)).endsWith(' (deleted)')
+  } catch {
+    return false
+  }
+}
+
+/** True when the live owner's install is gone or was replaced under it (#168592, #171355).
+ *  A code-sha mismatch with the boot files still in place is a healthy stale owner. */
 export async function ownerInstallMissing(home: string): Promise<boolean> {
   try {
     const record = JSON.parse(await fs.readFile(path.join(home, 'gateway_state.json'), 'utf8'))
-    const paths = (Array.isArray(record?.argv) ? record.argv : []).filter((item: unknown) => typeof item === 'string' && path.isAbsolute(item))
 
-    if (!paths.length) {return false}
-
-    for (const item of paths) {
-      try { await fs.access(item) } catch { return true }
+    if (await recordedIdentityReplaced(record?.install_identity)) {return true}
+    if (await linuxExecutableDeleted(record?.pid)) {return true}
+    for (const item of ownerLaunchPaths(record?.argv)) {
+      if (await pathMissing(item)) {return true}
     }
 
     return false
@@ -174,12 +229,14 @@ export async function runGatewayOwnerRestart(
  *  only when it is this machine's gateway. Returns whether a restart ran. */
 export async function restartLocalGatewayBehind(
   connection: { gatewayEndpoint?: GatewayEndpoint } | null | undefined,
-  restart: (ownerProfile: string) => Promise<unknown>
+  restart: (ownerProfile: string, opts?: { force?: boolean }) => Promise<unknown>
 ): Promise<boolean> {
   const endpoint = connection?.gatewayEndpoint
 
   if (!isLocalGatewayEndpoint(endpoint)) {return false}
-  await restart(gatewayOwnerProfile(endpoint))
+  // The Models page asked for a restart. A healthy owner waits until idle; a missing or
+  // replaced install is forced, the same split as a stale-owner restart.
+  await restart(gatewayOwnerProfile(endpoint), { force: await ownerInstallMissing(gatewayOwnerHome(endpoint)) })
 
   return true
 }
@@ -188,21 +245,21 @@ export async function restartLocalGatewayBehind(
  *  (a service unit pinned to another checkout) is then attached as-is instead of being restarted
  *  on every dial. */
 export function createStaleGatewayRestarter(
-  restart: (ownerProfile: string) => Promise<GatewayOwnerRestartResult | void>,
+  restart: (ownerProfile: string, opts?: { force?: boolean }) => Promise<GatewayOwnerRestartResult | void>,
   log: (message: string) => void
 ): StaleGatewayRestart {
   // Concurrent dials (primary + a served profile) that see the same stale owner share ONE restart.
   // A dial after a successful restart that could not move the owner (a unit pinned to another
   // checkout) attaches as-is. A refused or failed restart is retried: attaching would pin Desktop
   // to a gateway whose package may already be gone (#168592).
-  const restarts = new Map<string, { done: boolean; ok: boolean; promise: Promise<GatewayOwnerRestartResult | void> }>()
+  const restarts = new Map<string, { done: boolean; ok: boolean; broken: boolean; promise: Promise<GatewayOwnerRestartResult | void> }>()
 
   return async (endpoint, stale) => {
     const key = `${gatewayOwnerProfile(endpoint)}\n${stale.gateway}\n${stale.client}`.toLowerCase()
     const pending = restarts.get(key)
 
     if (pending && !pending.done) {
-      return { done: pending.promise }
+      return { done: pending.promise, broken: pending.broken }
     }
 
     if (pending?.ok) {
@@ -211,11 +268,13 @@ export function createStaleGatewayRestarter(
       return null
     }
 
+    const broken = await ownerInstallMissing(gatewayOwnerHome(endpoint))
     log(`[gateway] owner runs ${stale.gateway} but this Hermes is ${stale.client}; restarting it`)
     const entry = {
       done: false,
       ok: false,
-      promise: restart(gatewayOwnerProfile(endpoint)).then(
+      broken,
+      promise: restart(gatewayOwnerProfile(endpoint), { force: broken }).then(
         outcome => outcome,
         error => ({ code: 1, stdout: '', stderr: error instanceof Error ? error.message : String(error) })
       )
@@ -226,7 +285,7 @@ export function createStaleGatewayRestarter(
       entry.ok = !ownerRestartFailed(outcome)
     })
 
-    return { done: entry.promise }
+    return { done: entry.promise, broken }
   }
 }
 
@@ -330,7 +389,7 @@ async function refuseFailedStaleRestart(
   if (!ownerRestartFailed(outcome)) {return}
   const detail = gatewayRestartDiagnostic(outcome)
 
-  throw new Error(`Gateway restart failed (exit ${outcome.code})${detail ? `: ${detail}` : ''}. Owner still runs ${stillStale.gateway} but this Hermes is ${stillStale.client}. Use hermes gateway restart --yes for recovery.`)
+  throw new Error(`Gateway restart failed (exit ${outcome.code})${detail ? `: ${detail}` : ''}. Owner still runs ${stillStale.gateway} but this Hermes is ${stillStale.client}. The forced restart did not replace it.`)
 }
 
 /** A healthy stale owner may keep serving while an idle restart is pending. A failed schedule is
@@ -338,12 +397,13 @@ async function refuseFailedStaleRestart(
 async function refuseBrokenStaleRestart(
   done: Promise<GatewayOwnerRestartResult | void>,
   result: { code: number },
-  payload: Record<string, any>
+  payload: Record<string, any>,
+  broken: boolean
 ): Promise<void> {
-  const home = payload?.endpoint?.control_home || payload?.endpoint?.profile_id
-  const broken = typeof home === 'string' && home ? await ownerInstallMissing(home) : false
+  if (!broken || isRestartWait(payload)) {return}
+  const stillStale = result.code === 0 && payload.state === 'ready' ? staleGatewayCode(payload) : null
 
-  if (!broken) {return}
+  if (!stillStale) {return}
   await refuseFailedStaleRestart(done, result, payload)
 }
 
@@ -374,7 +434,7 @@ export async function ensureLocalGateway(
 
   if (restart) {
     ({ result, payload } = await reensureDuringRestart(run, restart.done.then(() => undefined), payload.endpoint.instance_id))
-    await refuseBrokenStaleRestart(restart.done, result, payload)
+    await refuseBrokenStaleRestart(restart.done, result, payload, restart.broken)
   }
 
   // A graceful restart's after-turn wait still owns its turns (#139041): attach to it so a turn parked

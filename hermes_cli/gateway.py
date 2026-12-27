@@ -5259,7 +5259,7 @@ def _cmd_restart(args):
     if not restart_all:
         _guard_named_profile_under_multiplexer(force=force)
     from hermes_cli.gateway_restart_idle_cmd import apply_restart_live_session_policy
-    apply_restart_live_session_policy(args)
+    if apply_restart_live_session_policy(args): return
     if restart_all and _dispatch_all_via_service_manager_if_s6("restart"):
         return
     if not restart_all and _dispatch_via_service_manager_if_s6("restart"):

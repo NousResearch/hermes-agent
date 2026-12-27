@@ -423,8 +423,12 @@ def restart_when_idle_handler(runner, loop):
             finally:
                 done.set()
 
-        loop.call_soon_threadsafe(_request)
-        done.wait(timeout=5.0)
+        try:
+            loop.call_soon_threadsafe(_request)
+        except RuntimeError:
+            return {"scheduled": False, "waiting_on": [], "detail": "gateway event loop is closed"}
+        if not done.wait(timeout=5.0):
+            return {"scheduled": False, "waiting_on": [], "detail": "restart-when-idle request timed out"}
         scheduled = bool(box and box[0])
         payload = {"scheduled": scheduled, "waiting_on": box[1] if len(box) > 1 else []}
         if len(box) > 2:

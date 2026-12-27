@@ -767,15 +767,15 @@ def _record_argv() -> list[str]:
 
 def _build_pid_record() -> dict:
     from process_identity import pid_namespace_id  # ``pid`` is relative to its PID namespace (#123081)
+    from gateway.install_identity import install_identity
     return {
         "pid": os.getpid(), "kind": _GATEWAY_KIND, "argv": _record_argv(),
         "start_time": _get_process_start_time(os.getpid()),
         # Scoped locks are machine-global; the owner's home lets a cross-profile
         # --replace place its takeover marker where the target will read it.
         "hermes_home": str(_canonical_hermes_home(_get_process_hermes_home())), "pidns": pid_namespace_id(),
+        "install_identity": install_identity(),
     }
-
-
 def _get_code_identity_fields() -> dict[str, Any]:
     """Code identity of THIS process for ``gateway_state.json`` (restart picked up new code?).
     Lazy import keeps ``gateway.status`` free of ``hermes_cli`` at import time. Never raises.

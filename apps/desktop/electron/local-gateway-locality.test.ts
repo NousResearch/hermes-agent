@@ -110,7 +110,7 @@ describe('local-only gateway actions refuse a remote endpoint', () => {
     expect(restart).not.toHaveBeenCalled()
 
     expect(await restartLocalGatewayBehind({ gatewayEndpoint: local }, restart)).toBe(true)
-    expect(restart).toHaveBeenCalledWith('default')
+    expect(restart).toHaveBeenCalledWith('default', { force: false })
   })
 
   test('the stale-owner restarter refuses a remote endpoint', async () => {

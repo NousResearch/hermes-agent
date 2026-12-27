@@ -50,13 +50,14 @@ from agent.process_transport import waits_like_local
 from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
-    _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
+    _sanitize_messages_surrogates, _sanitize_surrogates,
     normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
 )
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
-from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
+from agent.chat_completion_helpers_tool_calls import _ToolCallAccumulator, assemble_tool_calls
+from agent.repetition_guard import RepeatedToolCallWatch, RunawayStreamWatch
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current, stream_writer_superseded
 from agent.codex_persistent_turn import apply_codex_persistent_turn
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
@@ -2972,7 +2973,6 @@ class _StreamingCall(StreamingWaitMonitor):
         refusal_parts: list[str] = []
         reasoning_details: list = []  # OpenRouter replay data (signatures, encrypted blocks)
         pending_text_parts: list[str] = []
-        from agent.chat_completion_helpers_tool_calls import _ToolCallAccumulator
         tool_calls = _ToolCallAccumulator()
         tool_calls_acc = tool_calls.acc
         from agent.reasoning_carriers import StreamCarriers, route_google_thought
@@ -3130,17 +3130,15 @@ class _StreamingCall(StreamingWaitMonitor):
             delta_tool_calls = getattr(delta, "tool_calls", None)
             if delta_tool_calls:
                 _flush_pending_stream_text()
-                for tc_delta in delta_tool_calls:
-                    name = tool_calls.feed(tc_delta)
-                    if name is not None:
-                        self._emit_tool_started(name)
-                        # Lets the stub-builder warn if streaming dies before the args
-                        # complete instead of silently discarding the action.
-                        self.result["partial_tool_names"].append(name)
+                if self._feed_tool_deltas(tool_calls, delta_tool_calls):
+                    runaway = "tool calls"
+                    break
 
         if runaway:
             _close_half_read_stream("runaway_stream_close_failed")
             self._log_runaway_cut(runaway)
+            # Looping calls are whole calls: end the reply as the tool round it is, duplicates collapse to one run.
+            finish_reason = "tool_calls" if tool_calls.looped else "length"
         tool_calls.materialize()
         self._close_managed_stream()
         self._hold_receipt(stream_attempt_id, stream.final_response)
@@ -3149,7 +3147,7 @@ class _StreamingCall(StreamingWaitMonitor):
         if stream.final_response is not None:
             return self._adopt_final_response(stream.final_response)
         response = self._finish_chat_stream(stream, role, content_parts, reasoning_parts, tool_calls_acc,
-            "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text,
+            finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text,
             response_id=response_id, upstream_provider=upstream_provider, reasoning_details=reasoning_details,
             refusal_parts=refusal_parts)
         if exit_usage is not None:  # interrupt exit only; after assembly keeps partial-vs-stop
@@ -3157,8 +3155,28 @@ class _StreamingCall(StreamingWaitMonitor):
         carriers.apply(response)
         if runaway:
             # Cut, not finished: the length path ends the turn on this mark instead of continuing.
-            response._runaway_repetition = True
+            response._repeated_call_cut = tool_calls.looped
+            response._runaway_repetition = not tool_calls.looped
         return response
+
+    def _feed_tool_deltas(self, tool_calls: _ToolCallAccumulator, deltas) -> bool:
+        """Merge one chunk's tool-call deltas; True once the reply loops on one identical call. The whole
+        chunk is merged first: a gateway may deliver several complete calls in it."""
+        looped = False
+        for tc_delta in deltas:
+            name = tool_calls.feed(tc_delta)
+            if name is not None:
+                self._note_tool_started(name)
+            looped = looped or tool_calls.loops()
+        if looped:
+            tool_calls.drop_open_call()
+        return looped
+
+    def _note_tool_started(self, name: str) -> None:
+        self._emit_tool_started(name)
+        # Lets a stream that dies inside the tool args warn (or retry: no tool has run yet)
+        # instead of silently discarding the action.
+        self.result["partial_tool_names"].append(name)
 
     def _log_runaway_cut(self, channel: str) -> None:
         logger.warning(
@@ -3203,48 +3221,6 @@ class _StreamingCall(StreamingWaitMonitor):
             refusal = delta.model_extra.get("refusal")
         return refusal if isinstance(refusal, str) and refusal else None
 
-    @staticmethod
-    def _assemble_tool_calls(tool_calls_acc, finish_reason):
-        """Materialize accumulated tool calls; flag truncated/unrepairable args."""
-        mock_tool_calls = []
-        has_truncated_tool_args = False
-        for idx in sorted(tool_calls_acc):
-            tc = tool_calls_acc[idx]
-            arguments = tc["function"]["arguments"]
-            if arguments and arguments.strip():
-                try:
-                    json.loads(arguments)
-                except json.JSONDecodeError:
-                    # A dropped stream is never repaired: closing its prefix yields valid
-                    # JSON that silently lacks every key and digit not yet streamed.
-                    if finish_reason is None:
-                        has_truncated_tool_args = True
-                    else:
-                        # Repair before flagging (GLM via Ollama); unrepairable = cutoff only if cut-shaped (router-rewritten "length"), else per-id validation judges it.
-                        repaired = _repair_tool_call_arguments(arguments, tc["function"]["name"] or "?")
-                        if repaired != "{}":
-                            arguments = repaired
-                        elif not arguments.rstrip().endswith(("}", "]")):
-                            has_truncated_tool_args = True
-                # Parseable JSON does not prove that a dropped stream completed its
-                # action. Treat degenerate argument loops as partial calls too.
-                # A provider-confirmed call may legitimately write repetitive data.
-                if finish_reason is None and is_repetition_dominated(arguments):
-                    logger.warning(
-                        "Tool call '%s' has repetition-dominated arguments without a "
-                        "finish_reason; treating as a dropped tool call.", tc["function"]["name"] or "?")
-                    has_truncated_tool_args = True
-            elif finish_reason is None:
-                # Name arrived, zero arg bytes, no finish_reason: unflagged this
-                # becomes a "stop" turn executing "{}" with no retry.
-                has_truncated_tool_args = True
-            mock_tool_calls.append(SimpleNamespace(
-                id=tc["id"], type=tc["type"], extra_content=tc.get("extra_content"),
-                function=SimpleNamespace(name=tc["function"]["name"], arguments=arguments,
-                                         args_repaired=arguments != tc["function"]["arguments"],
-                                         thought_signature=tc.get("thought_signature"))))
-        return mock_tool_calls or None, has_truncated_tool_args
-
     def _finish_chat_stream(self, stream, role, content_parts, reasoning_parts, tool_calls_acc, finish_reason,
         model_name, usage_obj, *, flush_pending, response_id=None, upstream_provider=None, reasoning_details=None,
         refusal_parts=None):
@@ -3258,7 +3234,7 @@ class _StreamingCall(StreamingWaitMonitor):
             from agent.agent_runtime_helpers import extract_reasoning
 
             full_reasoning = extract_reasoning(self.agent, SimpleNamespace(content=full_content))
-        mock_tool_calls, has_truncated_tool_args = self._assemble_tool_calls(tool_calls_acc, finish_reason)
+        mock_tool_calls, has_truncated_tool_args = assemble_tool_calls(tool_calls_acc, finish_reason)
         # Zero-chunk guard: nothing usable = upstream error / malformed SSE.
         if finish_reason is None and not content_parts and not reasoning_parts and not refusal_parts and not tool_calls_acc:
             raise EmptyStreamError(
@@ -3325,6 +3301,22 @@ class _StreamingCall(StreamingWaitMonitor):
                 "treating as a mid-tool-call stream drop (#80498).")
         return message
 
+    def _note_tool_block(self, event) -> bool:
+        """Announce the ``tool_use`` block a ``content_block_start`` opens; False for any other block."""
+        block = getattr(event, "content_block", None)
+        if getattr(block, "type", None) != "tool_use":
+            return False
+        if name := getattr(block, "name", None):
+            self._note_tool_started(name)
+        return True
+
+    @staticmethod
+    def _tool_block_loops(event, watch: RepeatedToolCallWatch) -> bool:
+        """Whether the block a ``content_block_stop`` finished (the SDK attaches it) is one identical call too many."""
+        block: Any = getattr(event, "content_block", None)
+        return getattr(block, "type", None) == "tool_use" and watch.feed(
+            block.name, json.dumps(block.input, sort_keys=True, default=str))
+
     def _call_anthropic(self, request_client):
         """Stream an Anthropic Messages API response; fires delta callbacks but
         returns the native Message from get_final_message(). Runs on the
@@ -3341,6 +3333,7 @@ class _StreamingCall(StreamingWaitMonitor):
         _stream_context = {"manager": None, "stream": None}
         base_final_message = None
         text_watch, thinking_watch = RunawayStreamWatch(), RunawayStreamWatch()
+        call_watch = RepeatedToolCallWatch()
         runaway = None
 
         from agent import relay_llm
@@ -3380,17 +3373,14 @@ class _StreamingCall(StreamingWaitMonitor):
                 elif event_type == "message_delta":
                     self._mark_finish_seen(_diag, getattr(getattr(event, "delta", None), "stop_reason", None))
                 elif event_type == "content_block_start":
-                    block = getattr(event, "content_block", None)
-                    if block and getattr(block, "type", None) == "tool_use":
-                        has_tool_use = True
-                        if getattr(block, "name", None):
-                            self._emit_tool_started(block.name)
-                            # Same as the chat_completions wire: a stream that dies inside the
-                            # tool args is retried (no tool has run yet) instead of stubbed.
-                            self.result["partial_tool_names"].append(block.name)
+                    has_tool_use = self._note_tool_block(event) or has_tool_use
+                elif event_type == "content_block_stop":
+                    if self._tool_block_loops(event, call_watch):
+                        runaway = "tool calls"
+                        break
                 elif event_type == "content_block_delta":
                     delta = getattr(event, "delta", None)
-                    delta_type = getattr(delta, "type", None) if delta else None
+                    delta_type = getattr(delta, "type", None)
                     if delta_type == "text_delta":
                         text = getattr(delta, "text", "")
                         if text and not has_tool_use:
@@ -3430,8 +3420,10 @@ class _StreamingCall(StreamingWaitMonitor):
             self._log_runaway_cut(runaway)
             # No message_stop, so no final message: the SDK's snapshot is what streamed so far.
             message = accumulator.response(_stream_context["stream"].current_message_snapshot)
-            message.stop_reason = "max_tokens"
-            message._runaway_repetition = True  # same hand-off as the chat_completions wire
+            # Same hand-off as the chat_completions wire: looping calls stay a tool round.
+            message.stop_reason = "tool_use" if call_watch.looped else "max_tokens"
+            message._repeated_call_cut = call_watch.looped
+            message._runaway_repetition = not call_watch.looped
             return message
         if base_final_message is not None:
             self._check_anthropic_message(base_final_message, tool_drop=False)

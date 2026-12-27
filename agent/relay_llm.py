@@ -690,7 +690,11 @@ class AnthropicStreamAccumulator:
         merged = {**_jsonable_dict(base), **assembled}
         if content or "content" not in merged:
             merged["content"] = content
-        return _namespace(merged)
+        response = _namespace(merged)
+        for block, raw in zip(response.content or (), merged["content"] or ()):
+            if isinstance(raw, dict) and "input" in raw:
+                block.input = raw["input"]  # tool arguments are data: the transport serializes them as JSON
+        return response
 
 
 def _logical_parent(

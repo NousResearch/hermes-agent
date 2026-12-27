@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.chat_completion_helpers import _StreamingCall
+from agent.chat_completion_helpers_tool_calls import assemble_tool_calls
 from agent.turn_tool_validation import validate_tool_calls
 from tests.agent import test_empty_tool_name_loop_dampening as loop_harness
 
@@ -86,7 +86,7 @@ def test_read_only_batch_cut_at_the_output_cap_is_not_dispatched():
     # answer a length cutoff; a call cut mid-value is still fenced as one.
     def streamed(arguments):
         acc = {0: {"id": "call_bad", "type": "function", "function": {"name": "read_file", "arguments": arguments}}}
-        calls, truncated = _StreamingCall._assemble_tool_calls(acc, "tool_calls")
+        calls, truncated = assemble_tool_calls(acc, "tool_calls")
         return calls[0].function.arguments, truncated
 
     assert streamed('{"path": b.txt}') == ('{"path": b.txt}', False)

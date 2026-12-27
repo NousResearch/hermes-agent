@@ -192,3 +192,37 @@ class RunawayStreamWatch:
         tail = "".join(self._parts)[-_STREAM_TAIL_CHARS:]
         self._parts = [tail]
         return is_runaway_repetition(tail)
+
+
+# Identical tool calls in a row, inside one reply, that count as a loop.
+REPEATED_TOOL_CALL_LIMIT = 16
+
+
+class RepeatedToolCallWatch:
+    """Spot a reply that keeps emitting one identical tool call WHILE it streams.
+
+    Neither the text and reasoning watches nor the cross-turn guardrail sees this loop, so it ran to
+    the output cap, and on an endpoint without one for as long as the turn lived. Stopping early
+    loses nothing: identical calls of one reply are run once anyway (``_deduplicate_tool_calls``).
+    """
+
+    __slots__ = ("_count", "_last")
+
+    def __init__(self) -> None:
+        self._last: tuple[str, str] | None = None
+        self._count = 0
+
+    def feed(self, name: str, arguments: str) -> bool:
+        """Count one COMPLETE call; True once the same call came ``REPEATED_TOOL_CALL_LIMIT`` times in a row."""
+        call = (name, arguments)
+        self._count = self._count + 1 if call == self._last else 1
+        self._last = call
+        return self.looped
+
+    @property
+    def one_short(self) -> bool:
+        return self._count == REPEATED_TOOL_CALL_LIMIT - 1
+
+    @property
+    def looped(self) -> bool:
+        return self._count >= REPEATED_TOOL_CALL_LIMIT

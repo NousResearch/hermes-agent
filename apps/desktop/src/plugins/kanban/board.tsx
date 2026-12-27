@@ -74,7 +74,6 @@ import {
   createTask,
   deleteTask,
   estimateNew,
-  fetchBoard,
   fetchBoards,
   fetchProfiles,
   patchTask,
@@ -85,6 +84,7 @@ import {
   useKanbanScope
 } from './api'
 import { BoardSwitcher } from './board-switcher'
+import { useBoard, useCardFilter } from './card-filter'
 import { TaskDrawer } from './drawer'
 import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
 import { OrchestrationPanel } from './orchestration'
@@ -1128,18 +1128,12 @@ export function KanbanBoardPage() {
   const slug = useValue($boardSlug)
   const [archived, setArchived] = useState(false)
 
-  // Live updates ride the events socket (bindApi); this interval is only the
-  // slow heartbeat for socketless paths (OAuth remotes, dropped connections).
-  const { data: board, error } = useQuery({
-    queryFn: () => fetchBoard(archived, slug),
-    queryKey: boardKey(scope, slug, archived),
-    refetchInterval: 60_000
-  })
+  const [search, setSearch] = useState('')
+  const { data: board, error } = useBoard(archived, search)
 
   const [openId, setOpenId] = useState<null | string>(null)
   const [addStatus, setAddStatus] = useState<null | string>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [search, setSearch] = useState('')
   const [tenant, setTenant] = useState('')
   const [assignee, setAssignee] = useState('')
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
@@ -1210,26 +1204,7 @@ export function KanbanBoardPage() {
     [board]
   )
 
-  // Client-side filters, mirroring the dashboard (search over title/body/id).
-  const filtered = useMemo(() => {
-    if (!board) {
-      return null
-    }
-
-    const q = search.trim().toLowerCase()
-
-    // Unfiltered, hand the board straight back: a poll must not rebuild every column for nothing.
-    if (!q && !tenant && !assignee) {
-      return board
-    }
-
-    const keep = (task: KanbanTask) =>
-      (!q || `${task.title} ${task.body ?? ''} ${task.id}`.toLowerCase().includes(q)) &&
-      (!tenant || task.tenant === tenant) &&
-      (!assignee || task.assignee === assignee)
-
-    return { ...board, columns: board.columns.map(col => ({ ...col, tasks: col.tasks.filter(keep) })) }
-  }, [board, search, tenant, assignee])
+  const filtered = useCardFilter(board, { assignee, search, tenant })
 
   const total = filtered?.columns.reduce((sum, col) => sum + col.tasks.length, 0) ?? 0
 
@@ -1415,7 +1390,7 @@ export function KanbanBoardPage() {
 
       {board && <Intro />}
 
-      {errorMessage && !board ? (
+      {errorMessage && !filtered ? (
         <div className="grid flex-1 place-items-center">
           <ErrorState title={errorMessage} />
         </div>

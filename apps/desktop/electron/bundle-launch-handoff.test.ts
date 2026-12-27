@@ -133,6 +133,7 @@ describe('shouldAttemptSecondaryBundleHandoff', () => {
     expect(facing(makeStableStamp({ tag: 'v0.26.0', commit: '0123456789abc', baseVersion: '0.26.0' }))).toBe(true)
     expect(facing(makeStableStamp())).toBe(false)
     expect(facing(makeStableStamp({ tag: null, commit: 'fedcba0987654', payload: 'bootstrap' }))).toBe(false)
+    expect(facing(makeStableStamp({ tag: 'v0.24.0', builtAt: null }))).toBe(false)
     expect(facing(null)).toBe(false)
   })
 })

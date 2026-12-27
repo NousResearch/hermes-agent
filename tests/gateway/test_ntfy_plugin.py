@@ -411,6 +411,30 @@ class TestTokenHygiene:
         assert _ntfy._build_auth_header("   \n  ") == {}
 
 
+@pytest.mark.asyncio
+async def test_stream_preserves_unicode_next_line_in_message():
+    import httpx
+
+    class Events(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            # Split the UTF-8 encoding of NEXT LINE (U+0085) across chunks.
+            yield b'{"event":"message","id":"1","message":"first\xc2'
+            yield b'\x85second"}\r\n{"event":"keepalive"}\n'
+            yield b'{"event":"message","id":"2","message":"after"}'
+
+    adapter = NtfyAdapter(PlatformConfig(enabled=True, extra={"topic": "t"}))
+    adapter._running = True
+    adapter.handle_message = AsyncMock()
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=Events()))
+    async with httpx.AsyncClient(transport=transport) as client:
+        adapter._http_client = client
+        await adapter._consume_stream("https://ntfy.example/t/json", {})
+
+    assert [call.args[0].text for call in adapter.handle_message.await_args_list] == [
+        "first\u0085second", "after",
+    ]
+
+
 class TestFatalErrorPropagation:
     """When the stream hits 401/404, the adapter must transition to the
     ``fatal`` state via ``_set_fatal_error`` so the gateway's runtime

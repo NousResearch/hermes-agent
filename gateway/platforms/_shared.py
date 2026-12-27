@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, AsyncIterator, Callable, Iterable, Optional
 
 # Profile-scoped secret reader for multiplexing support (PR #50094)
 from agent.secret_scope import UnscopedSecretError as _UnscopedSecretError
@@ -31,6 +31,20 @@ logger = logging.getLogger(__name__)
 # treated as a replay. Providers retry within seconds; per-message dedup caches expire long before
 # a captured request stops verifying, so the signature alone never bounds replay.
 WEBHOOK_REPLAY_WINDOW_SECONDS = 300
+
+
+async def aiter_ndjson_lines(response: Any) -> AsyncIterator[str]:
+    """Split NDJSON on LF. HTTPX's aiter_lines() also splits on Unicode
+    separators such as U+0085, which are valid inside JSON strings.
+    """
+    pending = ""
+    async for chunk in response.aiter_text():
+        lines = (pending + chunk).split("\n")
+        pending = lines.pop()
+        for line in lines:
+            yield line
+    if pending:
+        yield pending
 
 
 def bearer_token(authorization: str) -> str:

@@ -20,7 +20,7 @@ import sys
 import time
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 if TYPE_CHECKING:  # type checkers see httpx as always-imported; runtime keeps it optional
@@ -37,7 +37,7 @@ else:
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms._shared import coerce_port as _coerce_port
 from gateway.platforms._shared import (
-    extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret,
+    aiter_ndjson_lines, extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret,
     seed_extra_from_env as _seed_extra_from_env, send_error
 )
 from gateway.platforms.base import BasePlatformAdapter, SendResult
@@ -90,18 +90,6 @@ _DEFAULT_MENTION_PATTERNS = [r"(?<![\w@])@?hermes\s+agent\b[,:\-]?", r"(?<![\w@]
 _TARGET_NOT_ALLOWED_MESSAGE = (
     "shared/free-tier Photon lines cannot initiate outbound sends to new "
     "targets — upgrade to a dedicated line or use another delivery channel")
-
-
-async def _aiter_ndjson_lines(response: Any) -> AsyncIterator[str]:
-    """Split the sidecar stream on its protocol delimiter, LF, and nothing else."""
-    pending = ""
-    async for chunk in response.aiter_text():
-        lines = (pending + chunk).split("\n")
-        pending = lines.pop()
-        for line in lines:
-            yield line
-    if pending:
-        yield pending
 
 
 # -- Sidecar runtime record ----------------------------------------------------
@@ -872,7 +860,7 @@ class PhotonAdapter(BasePlatformAdapter):
                     if resp.status_code != 200:
                         raise RuntimeError(f"/inbound returned {resp.status_code}")
                     backoff = 1.0
-                    async for line in _aiter_ndjson_lines(resp):
+                    async for line in aiter_ndjson_lines(resp):
                         if not self._inbound_running:
                             break
                         line = line.strip()

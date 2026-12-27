@@ -33,7 +33,7 @@ The board has two front doors, both backed by the same `~/.hermes/kanban.db`:
 - **Agents drive the board through a dedicated `kanban_*` toolset** — `kanban_show`, `kanban_list`, `kanban_query`, `kanban_complete`, `kanban_request_review`, `kanban_request_changes`, `kanban_block`, `kanban_heartbeat`, `kanban_comment`, `kanban_attach`, `kanban_attach_url`, `kanban_attachments`, `kanban_create`, `kanban_link`, `kanban_unblock`. The dispatcher spawns each worker with these tools already in its schema; orchestrator agents can also enable the `kanban` toolset explicitly. The model reads and routes tasks by calling tools directly, *not* by shelling out to `hermes kanban`. See [How workers interact with the board](#how-workers-interact-with-the-board) below.
 - **You (and scripts, and cron) drive the board through `hermes kanban …`** on the CLI, `/kanban …` as a slash command, or the dashboard. These are for humans and automation — the places without a tool-calling model behind them.
 
-Both surfaces route through the same `kanban_db` layer, so reads see a consistent view and writes can't drift. The rest of this page shows CLI examples because they're easy to copy-paste, but every CLI verb has a tool-call equivalent the model uses.
+Both surfaces route through the same `kanban_db` layer, so reads see a consistent view and writes can't drift. The rest of this page shows CLI examples because they're easy to copy-paste; most CLI verbs have a model-facing `kanban_*` equivalent, while `kanban_query` is a model-facing read tool with no CLI verb of its own.
 
 This is the shape that covers the workloads `delegate_task` can't:
 
@@ -495,6 +495,82 @@ Dispatcher-owned workers receive their task lifecycle tools automatically.
 | `kanban_create` | (Orchestrators) fan out into child tasks with an `assignee`, optional `parents`, `skills`, etc. Returns `gated: true` + `gated_by` when an open parent parked the new card in `todo`. | `title`, `assignee` |
 | `kanban_link` | (Orchestrators) add a `parent_id → child_id` dependency edge after the fact. Returns `gated: true` when the child was `ready` and got demoted back to `todo` because the parent is not done — the child will only run after the parent completes. Refused with `child is already running` when the child is already claimed — an edge added after the claim cannot serialise the run (a worker may still link its *own* running card ahead of a `kind=dependency` block). | `parent_id`, `child_id` |
 | `kanban_unblock` | (Orchestrators) restore a blocked task to its source phase (`review` or `ready`), or `todo` while a parent remains open. | `task_id` |
+
+### Choosing a read tool: `kanban_show`, `kanban_list`, or `kanban_query` [#kanban-query]
+
+The kanban toolset has three read paths. `kanban_show` reads one task in full: body, comments, runs, and the pre-formatted `worker_context`. `kanban_list` lists compact task summaries on one board and is intended for orchestrators discovering work. `kanban_query` is a read-only search and dependency-graph query that can span boards and is available to both orchestrators and dispatcher-spawned workers, with workers pinned to their own board.
+
+| Need | Use | Why |
+|---|---|---|
+| Full state of the current task or a known task | `kanban_show` | Returns the complete task, comments, runs, parent handoffs, and `worker_context`. |
+| A simple list of tasks on one board | `kanban_list` | Existing board-local listing with assignee, status, tenant, archive, and limit filters. |
+| Search across one or more boards | `kanban_query` | Selects boards and filters in SQL and returns compact nodes in one response. |
+| Tasks waiting on an unfinished parent | `kanban_query(has_unsatisfied_parents=True)` | Applies the open-parent test in SQL instead of fetching every task and checking parents in the model context. |
+| The dependency graph around a known card | `kanban_query(seed=...)` | Walks `task_links` in bounded SQL hops inside the seed's board and returns nodes and edges together. |
+
+`kanban_query` does not replace the other read tools. It avoids the loop of listing each board, fetching candidate tasks, and following parent or child links one card at a time. For a simple single-board ready-list query, keep using `kanban_list`: the additional schema surface costs about 7% to 8% more prompt tokens on that shape in the measured benchmark below.
+
+#### Search across boards
+
+Pass `boards` as `current` (default), one slug, a list of slugs, or `all`. Search filters are `status` (one status or a list), `assignee`, `tenant`, `search` (case-insensitive ASCII substring of title or body, with `%` and `_` escaped), `include_archived` (default false), and `has_unsatisfied_parents`. Results are ordered deterministically by priority (highest first), then timestamp, board, and id.
+
+```python
+kanban_query(
+    boards="all",
+    status=["blocked", "todo", "ready"],
+    search="CVE",
+    fields=["title", "status", "assignee"],
+)
+```
+
+The response has the shape below. Every node carries `id` and `board`; `fields` selects the additional node fields. `counts.total` is the number of matching tasks across the selected boards, while `counts.returned` is the current page.
+
+```json
+{
+  "ok": true,
+  "pattern": "search",
+  "nodes": [
+    {"id": "t_0123abcd", "board": "ops-sandbox", "title": "Audit CVE-2025-1234", "status": "ready", "assignee": "security"}
+  ],
+  "edges": [],
+  "counts": {"total": 1, "returned": 1, "truncated": false},
+  "boards": {"ops-sandbox": 1},
+  "truncated": false,
+  "next_offset": null,
+  "errors": []
+}
+```
+
+`has_unsatisfied_parents=True` keeps tasks with at least one parent whose status is neither `done` nor `archived`; `False` keeps tasks without such a parent. `include_archived` controls archived tasks. `boards="all"` selects active boards only; naming an archived board returns an isolated `board is archived` error under `errors`.
+
+#### Trace a dependency graph
+
+With `seed` set to a task id, `kanban_query` walks `task_links` in the seed's own board. `depth` is 0 to 3 (default 1) and `direction` is `parents`, `children`, or `both` (default `both`).
+
+```python
+kanban_query(
+    seed="t_0123abcd",
+    depth=2,
+    direction="both",
+    fields=["title", "status", "assignee", "unsatisfied_parents"],
+)
+```
+
+The response uses `pattern: "graph"` and also carries `seed` and `board`. The seed comes first, then the visited neighbours. Default node fields are `title`, `status`, `assignee`, `priority`, `block_kind`, `parents`, `children`, and `unsatisfied_parents`. Neighbour fields are computed from all board links and capped at 12 entries per list, independent of the returned page; `edges` only connects nodes returned in the page. Search filters are ignored when `seed` is present. A graph query is refused if the seed is missing, or if it exists on more than one selected board and `boards` does not select one board.
+
+#### Scope, pagination, and safety
+
+- **Read-only.** Each board is opened through a separate SQLite `mode=ro` connection with `PRAGMA query_only=ON`. The tool never creates, migrates, or writes a database.
+- **Bounded output.** `limit` defaults to 25 and accepts 1 to 100; `offset` accepts 0 to 500. Responses are capped at 40,000 characters with deterministic tail trimming. When `truncated` is true, call again with `next_offset`.
+- **Partial board failures.** An unreadable or unknown board is reported under `errors` without hiding results from the other boards. `ok: false` means the query itself could not run.
+- **Worker scope.** When `HERMES_KANBAN_TASK` is set, the query is pinned to the worker's board. `boards: "all"` and mixed board lists are refused before any board is read. Parameter validation runs before that guard.
+- **Allowed node fields.** `title`, `status`, `assignee`, `priority`, `tenant`, `block_kind`, `parents`, `children`, `unsatisfied_parents`, `last_failure_error`, `result_preview`, `comment_count`, `updated_at`, `body_preview`.
+
+:::note[Measured impact]
+The benchmark asked 12 questions and scored each run as exact only when its answer was the expected set of kanban task ids (`t_xxxxxxxx`). The prompts asked for identifiers separated by spaces, not prose, and the expected answer was a set of card ids in every case: matching cards for status-list or title/body-search questions; matching cards plus their unfinished parents for the unsatisfied-parent questions; the nodes of a two-level dependency subgraph or a card with its parents and children for the graph questions; and the cards in a status list for the single-board questions. The 12 questions covered 6 multi-board scenarios (4 status-list queries and 2 title/body searches for CVE or Tchap), 2 unsatisfied-parent queries, 2 graph queries, and 2 single-board queries. A run counted as exact only when the set of `t_xxxxxxxx` ids it returned equaled the SQL ground-truth set, regardless of order; a missing or extra id made it non-exact.
+
+Each question ran three times per model and arm, giving 36 runs per model in each arm; 2 timeouts in arm A for Qwen were invalid and excluded, leaving 214 valid sessions out of 216 across all arms. Arm A used `kanban_list`/`kanban_show`, arm B used `kanban_query`. B raised exact answers from 16/36 to 36/36 on DeepSeek and from 12/36 to 36/36 on Qwen. Every multi-board scenario was 0/18 exact per model in A and 18/18 exact in B. Median prompt tokens fell 79.1% on DeepSeek and 48.2% on Qwen; p90 API calls fell from 8 to 3 in both; median wall time fell from 29.98 s to 8.85 s and from 18.37 s to 9.62 s. The gain is workload-specific: on a simple single-board ready-list query, arm B used about 7% to 8% more prompt tokens than `kanban_list`, so keep `kanban_list` for that case. Monetary cost could not be measured, and the worker scope guard is covered by the branch tests rather than this benchmark.
+:::
 
 A typical worker turn looks like:
 

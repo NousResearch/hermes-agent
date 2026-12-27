@@ -35,6 +35,9 @@ GROUP_METHODS = {
     'groups.peer.register': 'session:control',
     'groups.peer.invite': 'session:operator',
     'groups.peer.revoke': 'session:operator',
+    # Both use this home's own sign-in to a machine in its saved list.
+    'groups.peer.seat': 'session:operator',
+    'groups.peer.reachable': 'session:operator',
 }
 _FIELDS = {
     'groups.capabilities': set(),
@@ -56,10 +59,13 @@ _FIELDS = {
     'groups.discard': {'room_id', 'member_id', 'task_id', 'execution_generation'},
     'groups.approve': {'room_id', 'member_id', 'task_id', 'execution_generation',
                        'choice', 'request_id'},
-    'groups.peer.register': {'room_id', 'member_id', 'target_url', 'target_profile', 'grant', 'catalog'},
+    'groups.peer.register': {'room_id', 'member_id', 'target_url', 'target_profile', 'grant', 'catalog',
+                             'connection_id'},
     'groups.peer.invite': {'room_id', 'home_install_id', 'authority_gateway_id', 'authority_epoch',
                            'member_id', 'ttl_seconds', 'status_ttl_seconds'},
     'groups.peer.revoke': {'grant'},
+    'groups.peer.seat': {'room_id', 'member_id', 'connection_id'},
+    'groups.peer.reachable': {'connection_ids', 'profiles'},
     'profiles.list': {'include_sessions'},
 }
 
@@ -240,9 +246,18 @@ def _group(authority, actor, method, params, *, host_scope=False):
             return {'room': service.replace_members(**params, eligible_profiles=homes, refused_profiles=refused)}
         except DiscussionValidationError as exc:
             raise AuthorityRefusal('invalid_params', field='members', detail=str(exc)) from exc
-    if method == 'groups.peer.register':
+    if method == 'groups.peer.reachable':
+        from tui_gateway.hosted_room_saved_routes import reachable
+        return reachable(params)
+    if method in {'groups.peer.register', 'groups.peer.seat'}:
         if service is None:
             raise AuthorityRefusal('runtime_coordination_required')
+        if method == 'groups.peer.seat':
+            if set(params) != _FIELDS[method] or not all(isinstance(v, str) and v for v in params.values()):
+                raise AuthorityRefusal('invalid_params')
+            return service.saved_routes.seat(**params)
+        if params.get('connection_id') is not None and 'session:operator' not in actor.capabilities:
+            raise AuthorityRefusal('permission_denied')
         from gateway.session_group_peers import register
         return register(service, params)
 

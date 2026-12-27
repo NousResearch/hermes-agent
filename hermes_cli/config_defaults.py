@@ -1112,7 +1112,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Echo the raw transcript of gateway voice messages back as a 🎙️ message.
         "echo_transcripts": True,
         # No seeded "provider" (stored = explicit pick; unset = Nous if signed in, else local): local | groq |
-        # openai | mistral | elevenlabs | deepinfra | xai | gemini. Global language hint unless a per-provider one
+        # openai | mistral | elevenlabs | deepinfra | xai | gemini | xiaomi. Global language hint unless a per-provider one
         # overrides it; "en" because Whisper auto-detect misreads short clips; "" = auto; "es", ...
         "language": "en",
         "streaming": False,  # live partial text while speaking (openai/xai/elevenlabs); failure = file path
@@ -1133,10 +1133,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "logprob_threshold": -1.0,
             "unload_after_idle_seconds": 0,  # 0 = never; e.g. 300 frees the model after 5min
         },
-        "groq": {
-            "model": "whisper-large-v3-turbo",  # whisper-large-v3-turbo, whisper-large-v3
-            "language": "",  # blank = inherit stt.language; set "en", "es", ... to force
-        },
+        # groq: whisper-large-v3-turbo | whisper-large-v3; blank language = inherit stt.language
+        "groq": {"model": "whisper-large-v3-turbo", "language": ""},
         "openai": {
             # whisper-1, gpt-4o-mini-transcribe, gpt-4o-transcribe, gpt-transcribe
             "model": "whisper-1",
@@ -1145,10 +1143,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "timeout": 60,  # seconds; allow self-hosted backends time to cold-start
             "max_retries": 1,  # OpenAI SDK transport retries
         },
-        "mistral": {
-            "model": "voxtral-mini-latest",  # voxtral-mini-latest, voxtral-mini-2602
-            "language": "",  # blank = inherit stt.language; set "en", "es", ... to force
-        },
+        # mistral: voxtral-mini-latest | voxtral-mini-2602; blank language = inherit stt.language
+        "mistral": {"model": "voxtral-mini-latest", "language": ""},
         "xai": {
             "model": "",  # "" = STT_XAI_MODEL or grok-voice-transcribe-2.0; or grok-voice-transcribe-1.0
             "language": "",  # blank = inherit stt.language; set "en", "es", ... to force
@@ -1163,6 +1159,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "deepinfra": {"model": ""},
         # gemini mode: verbatim | smart (drops fillers, applies spoken self-corrections); blank language = stt.language
         "gemini": {"model": "gemini-transcribe-1", "language": "", "mode": "verbatim"},
+        # xiaomi: Xiaomi MiMo ASR (mimo-v2.5-asr); blank language = stt.language (or "auto" if empty everywhere)
+        "xiaomi": {"model": "mimo-v2.5-asr", "language": ""},
     },
 
     "voice": VOICE_DEFAULTS,

@@ -1007,9 +1007,11 @@ def _prompt_env_vars(env_vars: list, *, reconfigure: bool) -> bool:
     keys without asking and reports False on any skipped key."""
     all_configured = True
     for var in env_vars:
-        if not reconfigure and get_env_value(var["key"]):
-            _print_success(f"  {var['key']}: already configured")
-            continue
+        if not reconfigure:
+            existing_key = next((k for k in [var["key"], *var.get("aliases", ())] if get_env_value(k)), None)
+            if existing_key:
+                _print_success(f"  {existing_key}: already configured")
+                continue
         ok = _prompt_secret(var["key"], var.get("prompt", var["key"]), var.get("url", ""), var.get("default", ""),
                             reconfigure=reconfigure, url_label="Get yours at")
         all_configured = all_configured and ok

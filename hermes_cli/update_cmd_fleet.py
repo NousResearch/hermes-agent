@@ -855,12 +855,7 @@ def _restart_launchd_gateway_after_update(
     command. Returns ``(restarted_labels, failed_labels)``; with ``supervision_verify``
     success also requires a fresh supervised PID ("the call returned" is not "supervised").
 
-    74973 (salvage #75021 by @jeff-mettel): the restart used to be gated on ``launchctl list <label>``
-    exiting 0. A *booted-out* job — plist present, definition deregistered from launchd (crashed helper,
-    manual bootout, failed prior update) — fails that check, so the whole branch silently skipped: no
-    restart, no message, ``KeepAlive`` unable to revive a definition launchd no longer knows, and the update
-    still printed "Update complete!".
-    See #88848.
+    See #74973 (salvage #75021 by @jeff-mettel), #88848.
     """
     from hermes_cli.gateway import (
         get_launchd_label, get_launchd_plist_path, launchd_restart, wait_for_launchd_gateway_supervision,
@@ -921,8 +916,6 @@ def _restart_launchd_gateway_after_update(
     # before first bootstrap, or a bootstrap exiting 0 without registering (macOS 26.6.1),
     # would otherwise reach "Update complete!" unsupervised. Verified domain-agnostically:
     # domain locate fails on macOS-26 per-user domains.
-    # launchd_restart() returning is only "restart REQUESTED" — the self-restart branch hands work to the
-    # running gateway, a plist reload to a detached helper; both asynchronous. See #88848.
     if wait_for_launchd_gateway_supervision(label=current_label, old_pid=old_pid):
         return [current_label], []
     print(
@@ -1925,11 +1918,7 @@ def _restart_phase_failure_is_incomplete(surviving, pre_restart_pids) -> bool:
     stale. ``[]`` proves safety ONLY if nothing ran beforehand; a pre-restart gateway
     (``pre_restart_pids`` non-empty or None) now gone was stopped unverified.
 
-    * ``surviving is None`` — the survivor probe could not determine state (typically the freshly-pulled
-    ``hermes_cli.gateway`` no longer imports, one of the ways the phase aborts). That is proof-of-safety
-    ONLY when nothing was running before we touched anything. If a gateway was discovered pre-restart
-    (``pre_restart_pids`` non-empty, or ``None`` meaning the pre-state could not be read), it was stopped
-    without a verified replacement, so we still fail closed (#78574).
+    See #78574.
     """
     if surviving is None or surviving:
         return True
@@ -1954,12 +1943,9 @@ def _fleet_probe_expected_runtimes(
     gateway exit 1 after a long silent wait; a live pre-update Windows gateway is already
     covered by ``pre_restart_pids`` and the plan. The same condition gates the settle sleep.
 
-    See #93406.
-    See #78574.
-    See #93406.
+    See #93406, #78574.
     """
     del windows_resume_token  # excluded on purpose — see docstring
-    # See #93406.
     if killed_pids or any(
         not _is_serve_or_dashboard_unit(str(unit).rsplit("/", 1)[-1].removesuffix(".service") + ".service")
         for unit in restarted_services or ()

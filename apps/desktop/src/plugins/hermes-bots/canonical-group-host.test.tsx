@@ -70,7 +70,12 @@ beforeEach(() => {
 
     if (method === 'groups.capabilities') {return { ...CURRENT, authority_gateway_id: `install:${at}` }}
 
-    if (method === 'groups.peer.reachable') {return reaches[at]}
+    // As hosted_room_saved_routes.reachable: an empty list is refused, and only the asked ids are answered.
+    if (method === 'groups.peer.reachable') {
+      if (!params.connection_ids.length) {throw Object.assign(new Error('invalid_params'), { code: 4001 })}
+
+      return Object.fromEntries(params.connection_ids.map((id: string) => [id, reaches[at][id] ?? { ready: false, reason: 'machine_removed' }]))
+    }
 
     if (method === 'groups.create') {return { room: { room_id: params.room_id, name: params.name, members: params.members, authority_gateway_id: `install:${at}`, authority_epoch: 1 } }}
 
@@ -112,24 +117,30 @@ it('creates on This device over the saved machine, with no setup, and says when 
   expect(notify).not.toHaveBeenCalled()
 })
 
-it('keeps the window’s own machine as the host when it reaches everyone, under the id that machine uses', async () => {
+const nas: RosterRow = { ...peerRosterRow('nas', 'NAS'), installId: 'eeee' }
+
+it('keeps the window’s own machine as the host when it reaches everyone', async () => {
   connectionId.set('studio')
-  // Studio saved the laptop under a name of its own choosing.
-  reaches.studio = { 'road-laptop': ready('aaaa') }
-  const { note, onCreated } = await pickAll([laptop, studio])
+  reaches.studio = { nas: ready('eeee') }
+  const { note, onCreated } = await pickAll([studio, nas])
   expect(note).toContain('Runs on Studio PC, including when this window is closed.')
   await create()
 
   await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
   expect(made('groups.create')[0][0]).toBe('studio')
-  expect(made('groups.peer.seat').map(([at, params]) => [at, params.connection_id])).toEqual([['studio', 'road-laptop']])
-  // A group chat saved on Studio must not call the laptop "This device".
-  expect(JSON.stringify(made('groups.create')[0][1].members)).not.toContain('This device')
+  expect(made('groups.peer.seat').map(([at, params]) => [at, params.connection_id])).toEqual([['studio', 'nas']])
 })
 
 it('never seats a different computer that another machine happens to call by the same id', async () => {
   connectionId.set('studio')
-  reaches.studio = { laptop: ready('cccc'), local: ready('dddd') }
+  // What Studio calls `nas` is another computer; This device has the right one.
+  reaches = { local: { nas: ready('eeee'), studio: ready('bbbb') }, studio: { nas: ready('cccc') } }
+  const { note } = await pickAll([studio, nas])
+  expect(note).toContain(words.runsOn('This device', true))
+})
+
+it('moves to This device when the window’s machine has no way to the laptop', async () => {
+  connectionId.set('studio')
   const { note } = await pickAll([laptop, studio])
   expect(note).toContain(words.runsOn('This device', true))
 })

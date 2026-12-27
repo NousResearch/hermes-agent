@@ -39,7 +39,7 @@ def _local(monkeypatch, profile, pending=None):
 
 
 def _messaging(monkeypatch, profile):
-    import gateway.run as run
+    from gateway import run
     monkeypatch.setattr(ssc, 'local_authority_live', lambda runner, source: (None, None))
     monkeypatch.setattr(run, '_load_gateway_config', lambda *a, **k: profile)
 

@@ -67,7 +67,7 @@ class Agent:
 def agent(monkeypatch):
     monkeypatch.setattr(tiers, "persistent_messages_for_model",
                         lambda token, base, model: tiers._advertised_persistent_messages(CATALOG))
-    import hermes_cli.config as config
+    from hermes_cli import config
     monkeypatch.setattr(config, "load_config_readonly", lambda: {"agent": {"reasoning_effort": "high"}})
     return Agent()
 
@@ -227,7 +227,7 @@ def test_an_answer_from_a_fallback_provider_accepts_nothing(agent, flag):
 def test_a_restore_from_a_fallback_does_not_bring_the_refused_level_back(monkeypatch):
     """After a model pick the agent keeps a snapshot of its route, level included, and returns to it when a
     fallback provider's turn is over. A refusal changes that level as well."""
-    import hermes_cli.config as config
+    from hermes_cli import config
     from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
     from run_agent import AIAgent
     monkeypatch.setattr(config, "load_config_readonly", lambda: {"agent": {"reasoning_effort": "high"}})
@@ -264,7 +264,7 @@ def test_other_failures_of_a_persistent_request_keep_the_level_and_the_ledger(ag
 
 
 def test_profile_that_says_persistent_falls_back_to_the_unset_effort(agent, monkeypatch):
-    import hermes_cli.config as config
+    from hermes_cli import config
     monkeypatch.setattr(config, "load_config_readonly", lambda: {"agent": {"reasoning_effort": "persistent"}})
     kwargs = cpt.apply_codex_persistent_turn(req([user("hi")]), agent, now=T0)
     verdict = error_phase(agent, ApiError(400, ENDPOINT_400), kwargs)

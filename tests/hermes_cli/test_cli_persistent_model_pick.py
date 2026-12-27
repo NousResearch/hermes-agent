@@ -14,7 +14,7 @@ HIGH = {"enabled": True, "effort": "high"}
 @pytest.fixture(autouse=True)
 def profile_high(monkeypatch):
     import cli as cli_module
-    import hermes_cli.config as config
+    from hermes_cli import config
     monkeypatch.setattr(cli_module, "CLI_CONFIG", {"agent": {"reasoning_effort": "high"}})
     monkeypatch.setattr(config, "load_config_readonly", lambda: {"agent": {"reasoning_effort": "high"}})
 

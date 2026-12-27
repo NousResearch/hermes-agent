@@ -175,11 +175,13 @@ class SubdirectoryHintTracker:
         self._loaded_dirs: set[Path] = {self.working_dir}
         # Content digests already injected: the same file reached through
         # symlinks/hardlinks/copies is never re-sent. Seeded with the CWD hint
-        # file prompt_builder already loaded.
+        # file prompt_builder already loaded — skipped when disabled or anchored
+        # at a home dir, which never inject hints until rebound (#168640).
         self._loaded_digests: set[str] = set()
-        found = _first_hint_file(self.working_dir)
-        if found and found[1]:
-            self._loaded_digests.add(_digest(found[1]))
+        if self.enabled and not self._home_is_working_dir:
+            found = _first_hint_file(self.working_dir)
+            if found and found[1]:
+                self._loaded_digests.add(_digest(found[1]))
 
     def rebind_working_dir(self, working_dir: str) -> None:
         """Re-anchor hint discovery to *working_dir* (a session workspace adoption)."""
@@ -201,9 +203,10 @@ class SubdirectoryHintTracker:
         # own first-visit hints (startup never loaded context files for it).
         self._loaded_dirs = {self.working_dir}
         self._loaded_digests = set()
-        found = _first_hint_file(self.working_dir)
-        if found and found[1]:
-            self._loaded_digests.add(_digest(found[1]))
+        if self.enabled:
+            found = _first_hint_file(self.working_dir)
+            if found and found[1]:
+                self._loaded_digests.add(_digest(found[1]))
 
     def check_tool_call(self, tool_name: str, tool_args: dict[str, Any]) -> Optional[str]:
         """Return formatted hint text for newly visited directories, or None."""

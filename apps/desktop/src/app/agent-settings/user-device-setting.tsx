@@ -1,26 +1,29 @@
-import { agentUserDeviceMode, USER_DEVICE_MODES, type UserDeviceMode, type UserDeviceState } from '@hermes/shared'
+import { agentUserDeviceMode, type UserDeviceState } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
 import { reachesOtherMachine } from '@/api/client'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import type { HermesConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { AlertCircle } from '@/lib/icons'
-import { cn } from '@/lib/utils'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { refreshConnectionsRegistry } from '@/store/connections'
 import { $fleetRoster, agentBackendProfile, refreshFleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import { $userDevice, loadUserDevice, setUserDeviceMode, userDeviceBridge } from '@/store/user-device'
 
-import { CONTROL_TEXT } from '../settings/constants'
+import { DEVICE_TARGET_CHANGED, userDeviceTargetKey } from '../../../electron/user-device/target'
+import { connectionAddress } from '../settings/connection-status'
 import { ListRow } from '../settings/primitives'
 import { SettingsCard, SettingsGroup } from '../settings/settings-card'
 
 import type { AgentRouteOwner } from './data'
 import { agentMachine } from './landing'
+import { LightRipgrepSetting } from './light-ripgrep-setting'
+import { LightToolsSetting } from './light-tools-setting'
 
 /** A registry connection other than This device is another machine; so is a primary configured
  *  without a registry entry (an env-set remote URL), whose agents are spelled `local` too. */
@@ -48,14 +51,30 @@ function shellName(state: UserDeviceState): string {
 /** What this computer offers: OS + shell, the Git Bash fix when Windows has none, computer use.
  *  The redesign sets the environment line (OS, shell, computer use) in mono under the description,
  *  on the card's own footer line; classic keeps its caption text. */
-function UserDeviceStatus({ state }: { state: UserDeviceState }) {
+function UserDeviceStatus({
+  notAsked,
+  offersTools,
+  state
+}: {
+  notAsked: boolean
+  /** The download row below already offers Git Bash. */
+  offersTools: boolean
+  state: UserDeviceState
+}) {
   const { t } = useI18n()
   const copy = t.settings.gateway.userDevice
   const redesign = usePortalShell()
   const { descriptor } = state
   const missingShell = !descriptor.shell_available
   const shell = missingShell ? '—' : shellName(state)
-  const warning = missingShell && (
+  const asked = (className: string) =>
+    notAsked && (
+      <p className={className} data-slot="user-device-not-asked">
+        {copy.notAsked}
+      </p>
+    )
+
+  const warning = missingShell && !offersTools && (
     <p className="m-0 flex items-start gap-1.5 text-warning" data-slot="user-device-warning" role="alert">
       <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
       {copy.noGitBash}
@@ -70,6 +89,7 @@ function UserDeviceStatus({ state }: { state: UserDeviceState }) {
           {' · '}
           {descriptor.computer_use ? copy.computerUseOn : copy.computerUseOff}
         </p>
+        {asked('m-0 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)')}
         {warning}
       </div>
     )
@@ -82,21 +102,17 @@ function UserDeviceStatus({ state }: { state: UserDeviceState }) {
         {' · '}
         {descriptor.computer_use ? copy.computerUseOn : copy.computerUseOff}
       </p>
+      {asked('m-0 text-(--ui-text-secondary)')}
       {warning}
     </div>
   )
 }
 
-/**
- * Agent settings ▸ Safety ▸ This computer: whether THIS agent, running on another machine (remote, SSH,
- * Hermes Cloud), may act on this computer. Each agent has its own setting; one nobody set is on (Ask
- * every time). Electron only, and only for an agent on another machine: one on this computer already
- * acts here, and the Webapp has no bridge.
- */
-export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
+/** One agent's "This computer" setting, or null where it does not apply: outside Electron, for an agent on
+ *  this computer (it already acts here), and until main has reported the setting. */
+export function useAgentUserDevice(owner: AgentRouteOwner) {
   const { t } = useI18n()
   const copy = t.settings.gateway.userDevice
-  const redesign = usePortalShell()
   const state = useStore($userDevice)
   const primary = useStore($connection)
   const roster = useStore($fleetRoster)
@@ -113,45 +129,88 @@ export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
     }
   }, [available])
 
-  if (!available || !state) {
+  // An unregistered remote can change between launches without evicting a saved connection's grants.
+  const savedRemote = registry?.connections.find(row => row.id === owner.connectionId && row.kind !== 'local')
+
+  if (!available || !state || (state.defaultMode !== 'unset' && !savedRemote)) {
     return null
   }
 
-  const modeLabel: Record<UserDeviceMode, string> = copy.modes
+  const mode = agentUserDeviceMode(state, agent)
+  const gateway = state.defaultMode === 'unset' ? undefined : savedRemote
+  const targetKey = gateway && userDeviceTargetKey(gateway)
+  const targetName = gateway && [gateway.label, connectionAddress(gateway), agent.profile].filter(Boolean).join(' · ')
+  const failed = (error: unknown) => {
+    const refresh = {
+      label: t.common.refresh,
+      onClick: () => void refreshConnectionsRegistry().catch(reason => notifyError(reason, copy.failed))
+    }
+
+    notifyError(error, copy.failed, { action: String(error).endsWith(DEVICE_TARGET_CHANGED) ? refresh : undefined })
+  }
+
+  return {
+    targetName,
+    describe: (text: string) => (targetName ? `${targetName} · ${text}` : text),
+    /** Not answered yet: reads Off (nothing runs here), and the agent's first reach asks. */
+    notAsked: mode === 'unset' && agent.profile !== null,
+    on: mode === 'on',
+    pending: agent.profile === null,
+    setOn: (on: boolean) => void setUserDeviceMode(agent, on ? 'on' : 'off', on ? targetKey : undefined).catch(failed),
+    state
+  }
+}
+
+export function UserDeviceSwitch({
+  device,
+  label
+}: {
+  device: NonNullable<ReturnType<typeof useAgentUserDevice>>
+  /** The title of the row it sits on: its accessible name. */
+  label: string
+}) {
+  return (
+    <Switch
+      aria-description={device.targetName}
+      aria-label={label}
+      checked={device.on}
+      data-slot="user-device-mode"
+      disabled={device.pending}
+      onCheckedChange={device.setOn}
+    />
+  )
+}
+
+/**
+ * Agent settings ▸ Safety ▸ This computer: whether THIS agent, running on another machine (remote, SSH,
+ * Hermes Cloud), may act on this computer. Desktop asks on first use; Light requires an explicit opt-in
+ * here. Once On, the agent's own command approvals still apply. Electron only, and only for an
+ * agent on another machine: one on this computer already acts here, and the Webapp has no bridge.
+ */
+export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
+  const { t } = useI18n()
+  const copy = t.settings.gateway.userDevice
+  const redesign = usePortalShell()
+  const device = useAgentUserDevice(owner)
+
+  if (!device) {
+    return null
+  }
+
+  const offersTools = device.on && Boolean(userDeviceBridge()?.tools)
 
   return (
     <SettingsGroup title={copy.section}>
       <SettingsCard>
         <ListRow
-          action={
-            <Select
-              disabled={agent.profile === null}
-              onValueChange={value =>
-                void setUserDeviceMode(agent, value as UserDeviceMode).catch(error => notifyError(error, copy.failed))
-              }
-              value={agentUserDeviceMode(state, agent)}
-            >
-              <SelectTrigger
-                aria-label={copy.title}
-                className={cn('min-w-44', CONTROL_TEXT)}
-                data-slot="user-device-mode"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {USER_DEVICE_MODES.map(mode => (
-                  <SelectItem key={mode} value={mode}>
-                    {modeLabel[mode]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          }
-          below={<UserDeviceStatus state={state} />}
-          description={copy.description}
+          action={<UserDeviceSwitch device={device} label={copy.title} />}
+          below={<UserDeviceStatus notAsked={device.notAsked} offersTools={offersTools} state={device.state} />}
+          description={device.describe(copy.description)}
           title={copy.title}
           wide={redesign}
         />
+        <LightToolsSetting offer={device.on} />
+        <LightRipgrepSetting />
       </SettingsCard>
     </SettingsGroup>
   )

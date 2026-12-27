@@ -54,6 +54,8 @@ def portal():
             self._send(*self._route(server, method, self.path.split("?")[0], form))
 
         def _route(self, server, method, path, form):
+            if path == "/relay/provision":
+                return 503, {"error": "relay unavailable"}  # discovery must work independently
             if path == "/api/oauth/token" and form.get("grant_type") == "refresh_token":
                 return 200, {"access_token": INSTALL, "refresh_token": f"rt-{len(server.seen)}", "expires_in": 1,
                              "scope": "inference:invoke"}
@@ -86,13 +88,21 @@ def portal():
     server.shutdown()
 
 
+def install_auth(portal_url):
+    expires = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    return {"version": 1, "active_provider": "nous", "providers": {"nous": {
+        "portal_base_url": portal_url, "client_id": "hermes-cli", "token_type": "Bearer",
+        "access_token": INSTALL, "refresh_token": "rt", "expires_at": expires, "obtained_at": expires,
+        "agent_key": INSTALL, "agent_key_expires_at": expires}}}
+
+
 @pytest.fixture
 def gateway(tmp_path, monkeypatch, portal):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from hermes_cli.cloud_agents import state
-    from hermes_cli.web_routers import cloud
+    from hermes_cli.web_routers import cloud, gateway_connections
 
     # Process-lifetime store of the gateway: each test is a fresh gateway.
     state.reset()
@@ -103,13 +113,10 @@ def gateway(tmp_path, monkeypatch, portal):
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared"))
     monkeypatch.setenv("HERMES_PORTAL_BASE_URL", portal[1])
-    expires = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
-    (home / "auth.json").write_text(json.dumps({"version": 1, "active_provider": "nous", "providers": {"nous": {
-        "portal_base_url": portal[1], "client_id": "hermes-cli", "token_type": "Bearer",
-        "access_token": INSTALL, "refresh_token": "rt", "expires_at": expires, "obtained_at": expires,
-        "agent_key": INSTALL, "agent_key_expires_at": expires}}}))
+    (home / "auth.json").write_text(json.dumps(install_auth(portal[1])))
     app = FastAPI()
     app.include_router(cloud.router)
+    app.include_router(gateway_connections.router)
     return TestClient(app), home
 
 
@@ -243,6 +250,206 @@ def test_a_same_name_replacement_never_answers_to_the_departed_rows_id(gateway, 
     assert {r["cloudMachineId"] for r in _rows(home).values()} == {"new"}
 
 
+def test_reading_saved_connections_lists_cloud_machines_on_a_first_read(gateway, portal):
+    """The Webapp's landing read reconciles the Cloud rows itself: no Machines page needed, and a
+    fresh listing is not re-fetched on the next read."""
+    (http, _home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+
+    listed = http.get("/api/gateway-connections").json()
+    assert {row.get("cloudMachineId") for row in listed["connections"] if row.get("cloudMachineId")} == {"m1"}
+    assert len(_listings(server)) == 1
+
+    http.get("/api/gateway-connections")
+    assert len(_listings(server)) == 1
+
+
+def test_reading_saved_connections_never_contacts_the_portal_when_signed_out(gateway, portal):
+    (http, home), (server, _url) = gateway, portal
+    _install_login(home, None)
+    server.seen.clear()
+
+    listed = http.get("/api/gateway-connections").json()
+    assert [row["id"] for row in listed["connections"]] == ["local"]
+    assert server.seen == []
+
+
+def test_this_machines_saved_connection_takes_its_cloud_machine_name(gateway, portal, monkeypatch):
+    """The local row names the machine the Webapp runs on ("Spark"), follows a Cloud rename, and
+    never overwrites a name the user chose; signing out restores the generic title."""
+    from hermes_cli import gateway_connections as store
+
+    (http, home), (server, _url) = gateway, portal
+    store.store_path().unlink(missing_ok=True)
+    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:m1")
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="Spark")]})
+
+    _refresh(http)
+    local = next(c for c in json.loads(store.store_path().read_text())["connections"] if c["id"] == "local")
+    assert local["label"] == "Spark"
+
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="Spark 2")]})
+    _refresh(http)
+    local = next(c for c in json.loads(store.store_path().read_text())["connections"] if c["id"] == "local")
+    assert local["label"] == "Spark 2"
+
+    store.save_connection({"id": "local", "kind": "local", "label": "Studio"})
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="Spark 3")]})
+    _refresh(http)
+    local = next(c for c in json.loads(store.store_path().read_text())["connections"] if c["id"] == "local")
+    assert local["label"] == "Studio"
+
+    _install_login(home, None)
+    http.get("/api/cloud/machines")
+    local = next(c for c in json.loads(store.store_path().read_text())["connections"] if c["id"] == "local")
+    assert local["label"] == "Studio"
+
+
+def test_signing_out_restores_an_auto_applied_machine_name(gateway, portal, monkeypatch):
+    from hermes_cli import gateway_connections as store
+
+    (http, home), (server, _url) = gateway, portal
+    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:m1")
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="Spark")]})
+    _refresh(http)
+    assert next(c for c in store.read_registry()["connections"] if c["id"] == "local")["label"] == "Spark"
+
+    _install_login(home, None)
+    http.get("/api/cloud/machines")
+    assert next(c for c in store.read_registry()["connections"] if c["id"] == "local")["label"] == "This device"
+
+
+def test_reading_saved_connections_detaches_rows_and_restores_local_label_after_sign_out(gateway, portal, monkeypatch):
+    """Signing out after an earlier sync and reading /api/gateway-connections detaches auto rows and resets local."""
+    from hermes_cli import gateway_connections as store
+
+    (http, home), (server, _url) = gateway, portal
+    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:m1")
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="Spark"),
+        _machine("m2", "https://two.example.test", name="Relay"),
+    ]})
+    _refresh(http)
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m2"}
+    assert next(c for c in store.read_registry()["connections"] if c["id"] == "local")["label"] == "Spark"
+
+    _install_login(home, None)
+    server.seen.clear()
+    listed = http.get("/api/gateway-connections").json()
+    assert [row["id"] for row in listed["connections"]] == ["local"]
+    assert listed["connections"][0]["label"] == "This device"
+    assert server.seen == []
+
+
+def test_identical_repeat_listings_do_not_rewrite_registry(gateway, portal, monkeypatch):
+    """Repeat listings with the same Cloud self name must not rewrite gateway-connections.json."""
+    import json
+
+    (http, home), (server, _url) = gateway, portal
+    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:m1")
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="Spark")]})
+
+    _refresh(http)
+    before_rev = json.loads((home / "gateway-connections.json").read_text(encoding="utf-8"))["revision"]
+    _refresh(http)
+    _refresh(http)
+    after_rev = json.loads((home / "gateway-connections.json").read_text(encoding="utf-8"))["revision"]
+    assert after_rev == before_rev
+
+
+def test_detach_account_resets_local_label_atomically_on_local_row(gateway, portal):
+    """Self-label provenance lives atomically on the local row and resets cleanly on detach."""
+    from hermes_cli import gateway_connections as store
+    from hermes_cli.cloud_agents import sync
+
+    (_http, _home), (_server, _url) = gateway, portal
+    listing = sync.Listing("acct-1", "Team", (_machine("m1", "https://one.example.test", name="Spark"),))
+    sync.reconcile(listing, lambda m: m["id"] == "m1", lambda: True, complete=True)
+    local = next(c for c in store.read_registry()["connections"] if c["id"] == "local")
+    assert local["label"] == "Spark"
+    assert local["cloudSelfAccountId"] == "acct-1"
+    assert local["cloudSelfLabel"] == "Spark"
+
+    sync.detach_account("acct-1")
+    local = next(c for c in store.read_registry()["connections"] if c["id"] == "local")
+    assert local["label"] == "This device"
+    assert "cloudSelfAccountId" not in local and "cloudSelfLabel" not in local
+
+def test_sign_out_during_inflight_relist_prevents_resurrection_via_list_if_stale(gateway, portal, monkeypatch):
+    """Signing out while a relist is in flight clears _install_logins so the late answer lands nothing."""
+    import threading
+
+    from hermes_cli import gateway_connections as store
+    from hermes_cli.cloud_agents import machines, portal as cloud_portal, state
+
+    (http, home), (server, _url) = gateway, portal
+    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:m1")
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="Spark"),
+        _machine("m2", "https://two.example.test", name="Relay"),
+    ]})
+    _refresh(http)
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m2"}
+
+    entered = threading.Event()
+    release = threading.Event()
+    real_discover = cloud_portal.discover
+
+    def blocked_discover(session):
+        entered.set()
+        release.wait(5.0)
+        return real_discover(session)
+
+    monkeypatch.setattr(cloud_portal, "discover", blocked_discover)
+    machines.list_in_background()
+    assert entered.wait(5.0)
+
+    # Sign out while discover() is still blocked; /api/gateway-connections runs list_if_stale().
+    _install_login(home, None)
+    listed = http.get("/api/gateway-connections").json()
+    assert [row["id"] for row in listed["connections"]] == ["local"]
+    assert listed["connections"][0]["label"] == "This device"
+
+    # Unblock the late discover() answer and wait for the background relist to finish.
+    release.set()
+    state.store.wait_relists(5.0)
+    assert _rows(home) == {}
+    assert next(c for c in store.read_registry()["connections"] if c["id"] == "local")["label"] == "This device"
+
+def test_a_slow_login_refresh_never_holds_the_saved_connections_read(gateway, portal, monkeypatch):
+    """GET /api/gateway-connections answers inside its first-read deadline while the install token
+    is still being refreshed; the discovery then finishes in the background."""
+    from hermes_cli.cloud_agents import accounts, machines, state
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    started, release = threading.Event(), threading.Event()
+    real_install_session = accounts.install_session
+
+    def slow_login(*, fresh=False):
+        started.set()
+        assert release.wait(10)
+        return real_install_session(fresh=fresh)
+
+    monkeypatch.setattr(accounts, "install_session", slow_login)
+    watch = time.monotonic()
+    listed = http.get("/api/gateway-connections")
+    held = time.monotonic() - watch
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()["connections"]] == ["local"]
+    assert started.is_set()  # the read left a discovery running, it did not skip one
+    assert held < machines.SNAPSHOT_WAIT_S + 1.0
+
+    release.set()  # the deferred discovery still reconciles the Cloud machines into the store
+    machines._discovery.join(10)
+    state.store.wait_relists(10)
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1"}
+
 def test_this_machine_is_flagged_self_never_saved_and_its_auto_row_removed(gateway, portal, monkeypatch):
     (http, home), (server, _url) = gateway, portal
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
@@ -365,13 +572,39 @@ def test_install_login_asks_for_the_cloud_scope_except_on_a_cloud_machine(gatewa
         assert json.loads((home / "auth.json").read_text())["providers"]["nous"]["scope"] == "inference:invoke"
     assert _refresh_scopes(server) == ["inference:invoke cloud_agents:manage"] * 2
 
-    for marker, value in (("HERMES_HOSTING", "nous_cloud"), ("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:m1")):
-        with monkeypatch.context() as on_cloud:
-            on_cloud.setenv(marker, value)
-            assert nous_install_scope() == "inference:invoke"
-            _expire_install_login(home)
-            assert resolve_nous_access_token() == INSTALL
-            assert _refresh_scopes(server)[-1] is None  # refreshes exactly as before: no scope asked
+    monkeypatch.setenv("HERMES_HOSTING", "nous_cloud")
+    assert nous_install_scope() == "inference:invoke"
+    _expire_install_login(home)
+    assert resolve_nous_access_token() == INSTALL
+    assert _refresh_scopes(server)[-1] is None  # refreshes exactly as before: no scope asked
+
+
+def test_self_hosted_dashboard_login_and_refresh_request_cloud_scope(gateway, portal, monkeypatch):
+    from hermes_cli.auth import resolve_nous_access_token
+    from hermes_cli.auth_nous import nous_install_scope
+
+    (_http, home), (server, _url) = gateway, portal
+    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:selfhost-1")
+    assert nous_install_scope() == "inference:invoke cloud_agents:manage"
+    _expire_install_login(home)
+    assert resolve_nous_access_token() == INSTALL
+    assert _refresh_scopes(server) == ["inference:invoke cloud_agents:manage"]
+
+
+def test_team_switch_shows_the_new_teams_listing_refusal(gateway, portal):
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": []})
+    [first] = _refresh(http).json()["accounts"]
+    assert first["account"]["org"]["id"] == "o1"
+
+    switched = _jwt({"sub": "user-1", "org_id": "o2"})
+    _install_login(home, switched)
+    server.listings[switched] = (403, {"error": "insufficient_scope", "message": "cloud_agents:manage required"})
+    [card] = _refresh(http).json()["accounts"]
+    assert card["account"]["id"] == "user-1:o2"
+    assert (card["state"], card["errorCode"]) == ("error", "cloud_scope_required")
+    assert card["account"]["canConnect"] is False and card["account"]["canCreate"] is False
+    assert card["account"]["org"] is None
 
 
 def test_an_install_login_without_the_cloud_scope_shows_scope_required_until_signed_in_again(gateway, portal):
@@ -541,10 +774,7 @@ def test_machine_pass_refuses_a_row_whose_url_disagrees_with_the_listing(gateway
 
 
 def test_a_client_cannot_stamp_or_strip_the_fields_only_the_machine_sync_writes(gateway, portal):
-    from hermes_cli.web_routers import gateway_connections
-
     (http, home), (server, _url) = gateway, portal
-    http.app.include_router(gateway_connections.router)
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
     _refresh(http)
     row = next(iter(_rows(home).values()))
@@ -1184,3 +1414,23 @@ def test_a_relay_socket_ticket_keeps_the_viewer_server_side():
     ticket = mint_socket_ticket(identity, RELAY_SOCKET, sign_in="g1", portal_token="viewer-token")
     assert consume_ticket(ticket)["portal_token"] == "viewer-token"
     assert "portal_token" not in consume_ticket(mint_socket_ticket(identity, RELAY_SOCKET, sign_in="g1"))
+
+
+def test_departed_cloud_row_with_same_label_does_not_force_local_self_label_suffix(gateway, portal):
+    """When an old auto-discovered Cloud row named 'Spark' departs in the same sync that names this
+    host 'Spark', retiring the departed row first prevents local from being suffixed to 'Spark 2'."""
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m-old", "https://old-spark.example.test", name="Spark"),
+    ]})
+    _refresh(http)
+    assert any(r.get("cloudMachineId") == "m-old" and r.get("label") == "Spark" for r in _rows(home).values())
+
+    # Old machine departed; this host is now the Cloud machine named "Spark".
+    (home / "config.yaml").write_text("webapp:\n  public_url: https://spark.example.test/\n", encoding="utf-8")
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m-new", "https://spark.example.test", name="Spark"),
+    ]})
+    _refresh(http)
+    local_row = next(r for r in http.get("/api/gateway-connections").json()["connections"] if r["id"] == "local")
+    assert local_row["label"] == "Spark"

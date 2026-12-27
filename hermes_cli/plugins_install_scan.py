@@ -33,13 +33,13 @@ from hermes_cli.plugins_install_scan_context import (
     is_quoted_injection_phrase, is_regex_alternation_token, is_repo_root_traversal,
     is_self_uninstall_doc, is_sudo_inert, is_test_tree, is_trusted_installer_pipe, logical_line, prose_cap)
 from tools.skills_guard import (
-    Finding, ScanResult, SUSPICIOUS_BINARY_EXTENSIONS, _determine_verdict, format_scan_report,
+    Finding, ScanResult, SUSPICIOUS_BINARY_EXTENSIONS, _determine_verdict, _one_line, format_scan_report,
     scan_file)
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_catalog import ReviewedScanFinding
 
-PLUGIN_SCANNER_VERSION = "plugin-guard-v16"
+PLUGIN_SCANNER_VERSION = "plugin-guard-v17"
 
 # Never scanned: VCS internals, caches, vendored envs.
 EXCLUDED_DIRS = {
@@ -515,8 +515,8 @@ def _reviewed_at_head(plugin_dir: Path, reviewed: Iterable[ReviewedScanFinding])
 
 def reviewed_finding_lines(result: ScanResult) -> list[str]:
     """One line per finding the verdict left out because catalog maintainers reviewed it at this pin."""
-    return [f"{hit['pattern_id']} ({hit['file']}:{hit['line']}, {hit['severity']}): "
-            f"reviewed by catalog maintainers: {hit['reason']}"
+    return [f"{hit['pattern_id']} ({_one_line(hit['file'])}:{hit['line']}, {hit['severity']}): "
+            f"reviewed by catalog maintainers: {_one_line(hit['reason'])}"
             for hit in result.scan_provenance.get("reviewed_findings", ())]
 
 

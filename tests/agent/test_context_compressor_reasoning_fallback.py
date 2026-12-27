@@ -33,19 +33,12 @@ def _turns():
     ]
 
 
-def test_empty_content_uses_reasoning_content(fake_llm):
-    fake_llm.push_aux(Text("", reasoning="kept reasoning summary"))
-    out = _compressor(fake_llm)._generate_summary(_turns())
-    assert out is not None
-    assert "kept reasoning summary" in out
-    assert out.startswith(SUMMARY_PREFIX)
-
-
 def test_whitespace_content_falls_back_for_dict_and_object(fake_llm):
     fake_llm.push_aux(Text(" ", reasoning="wire reasoning"))
     out = _compressor(fake_llm)._generate_summary(_turns())
     assert out is not None
     assert "wire reasoning" in out
+    assert out.startswith(SUMMARY_PREFIX)
 
     # Also verify dict-shaped and custom-object message payloads directly.
     class _Msg:
@@ -66,9 +59,3 @@ def test_oversized_reasoning_fallback_is_truncated(fake_llm):
     assert out is not None
     assert reasoning not in out
     assert len(out) < 15_000
-
-
-def test_empty_content_without_reasoning_still_fails(fake_llm):
-    fake_llm.set_aux_responder(lambda _req: Text(None))
-    out = _compressor(fake_llm)._generate_summary(_turns())
-    assert out is None

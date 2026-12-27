@@ -150,9 +150,9 @@ def test_provider_confirmed_writers_survive_restart(monkeypatch, base_url, write
                             context_compressor=compressor, _buffer_vprint=lambda *a: None,
                             _safe_print=lambda *a: None, log_prefix="", client=None,
                             _session_db=None, verbose_logging=False, quiet_mode=True,
-                            session_api_calls=0, session_estimated_cost_usd=0)
+                            session_api_calls=0, session_estimated_cost_usd=0, _usage_anchor=None)
     if writer == "overflow":
-        assert _adopt_provider_context_limit(SimpleNamespace(agent=agent),
+        assert _adopt_provider_context_limit(SimpleNamespace(agent=agent, approx_tokens=120_000),
             "maximum context length is 96000 tokens", 500_000) == 96_000
     else:
         compressor.context_length = 96_000

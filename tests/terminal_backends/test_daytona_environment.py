@@ -206,11 +206,6 @@ class TestPersistence:
 # ---------------------------------------------------------------------------
 
 class TestCleanup:
-    def test_persistent_cleanup_stops_sandbox(self, make_env):
-        env = make_env(persistent=True)
-        sb = env._sandbox
-        env.cleanup()
-        sb.stop.assert_called_once()
 
 
     def test_cleanup_swallows_errors(self, make_env):

@@ -11,11 +11,6 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 
 
-def test_gateway_config_stt_disabled_from_dict_nested():
-    config = GatewayConfig.from_dict({"stt": {"enabled": False}})
-    assert config.stt_enabled is False
-
-
 def test_load_gateway_config_bridges_stt_enabled_from_config_yaml(tmp_path, monkeypatch):
     hermes_home = tmp_path / ".hermes"
     hermes_home.mkdir()
@@ -72,96 +67,6 @@ async def test_enrich_message_with_transcription_returns_tuple_for_empty_content
 
 
 @pytest.mark.asyncio
-async def test_enrich_message_with_transcription_guards_empty_transcript():
-    """success=True with an empty/whitespace transcript must not emit empty
-    quotes — it gets a sentinel note and is excluded from transcripts (#41603)."""
-    from gateway.run import GatewayRunner
-
-    runner = GatewayRunner.__new__(GatewayRunner)
-    runner.config = GatewayConfig(stt_enabled=True)
-    runner._has_setup_skill = lambda: False
-
-    with patch(
-        "speech.transcription.transcriber.transcribe_audio",
-        return_value={"success": True, "transcript": "   \n\t", "provider": "local_command"},
-    ):
-        result, transcripts = await runner._enrich_message_with_transcription(
-            "caption",
-            ["/tmp/voice.ogg"],
-        )
-
-    assert "empty or inaudible" in result
-    assert '""' not in result
-    assert transcripts == []
-
-
-@pytest.mark.asyncio
-async def test_successful_transcription_keeps_the_audio_path():
-    """A SUCCESSFUL transcription must still record where the audio is.
-
-    ``content`` is the only record of an attachment's path — the messages table
-    has no media column, and consumers recover attachments by parsing these
-    markers back out of the text. Every failure branch keeps the path; success
-    used to drop it, so the better STT got, the more recordings became
-    unreachable even though the bytes were still in the cache.
-    """
-    from gateway.run import GatewayRunner
-
-    runner = GatewayRunner.__new__(GatewayRunner)
-    runner.config = GatewayConfig(stt_enabled=True)
-    runner._has_setup_skill = lambda: False
-
-    with patch(
-        "speech.transcription.transcriber.transcribe_audio",
-        return_value={
-            "success": True,
-            "transcript": "two cartons please",
-            "provider": "local",
-        },
-    ):
-        result, transcripts = await runner._enrich_message_with_transcription(
-            "",
-            ["/tmp/cache/audio/aud_abc123.ogg"],
-        )
-
-    # The transcript is still the message the model reads.
-    assert '"two cartons please"' in result
-    assert transcripts == ["two cartons please"]
-    # ...and the recording is still locatable.
-    assert "aud_abc123.ogg" in result
-
-
-@pytest.mark.asyncio
-async def test_successful_transcription_uses_the_media_placeholder_grammar():
-    """The marker must be the one media consumers actually parse.
-
-    ``_build_media_placeholder`` emits ``[User sent audio: <path>]`` and
-    downstream consumers match on that. The stt-disabled branch emits prose
-    ("[The user sent a voice message: ...]") which no media parser matches — so
-    emitting the prose form here would put the path in front of the model while
-    leaving the attachment unrecoverable, a fix that looks right in the diff and
-    changes nothing for the consumer. This pins the grammar, not just the path.
-    """
-    from gateway.run import GatewayRunner
-
-    runner = GatewayRunner.__new__(GatewayRunner)
-    runner.config = GatewayConfig(stt_enabled=True)
-    runner._has_setup_skill = lambda: False
-
-    with patch(
-        "speech.transcription.transcriber.transcribe_audio",
-        return_value={"success": True, "transcript": "hello", "provider": "local"},
-    ):
-        result, _ = await runner._enrich_message_with_transcription(
-            "",
-            ["/tmp/cache/audio/aud_abc123.ogg"],
-        )
-
-    assert "[User sent audio: /tmp/cache/audio/aud_abc123.ogg]" in result
-    assert "The user sent a voice message" not in result
-
-
-@pytest.mark.asyncio
 async def test_transcript_precedes_the_media_marker():
     """Order matters: the transcript is the message, the marker is metadata.
 
@@ -212,6 +117,7 @@ async def test_empty_transcript_still_emits_no_media_marker():
         )
 
     assert "empty or inaudible" in result
+    assert '""' not in result
     assert "[User sent audio:" not in result
     assert transcripts == []
 

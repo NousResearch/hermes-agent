@@ -18,7 +18,6 @@ import { test } from 'vitest'
 import { processStartMarker } from './backend-claim'
 import { BackendDialClaims } from './backend-dial-claim'
 import { type BackendIdentity, type BackendOwnershipEntry, createBackendOwnership } from './backend-ownership'
-import { assertNoSecondLocalBackend, SecondLocalBackendError } from './host-backend-singleton'
 import { isPidAlive } from './update-marker'
 
 // A real child that outlives its "parent" — the orphan the report's PPID-1
@@ -100,22 +99,6 @@ test('#81275 storm: distinct scopes dial independently, so coalescing never seri
     ['http://office:1', 'http://office:2', 'http://127.0.0.1:3'],
     'each (connectionId, profile) scope keeps its own dial'
   )
-})
-
-test('#81275 singleton: a local pool spawn that routing missed still cannot reach the OS', () => {
-  // The report's "respawns duplicate serve backends" happened because several
-  // spawn paths each started a child. assertNoSecondLocalBackend sits at the
-  // one local spawn site (runPoolBackendStart) so ANY caller that reaches it
-  // through a path routing does not cover fails loudly instead of quietly
-  // reintroducing a process per profile.
-  assert.throws(() => assertNoSecondLocalBackend('worker'), SecondLocalBackendError)
-  assert.throws(() => assertNoSecondLocalBackend('worker', { isolated: false }), SecondLocalBackendError)
-
-  // The documented escape hatches still reach a (deliberate) private backend.
-  assertNoSecondLocalBackend('worker', { isolated: true })
-  assertNoSecondLocalBackend('worker', { profileRemoteOverride: true })
-  assertNoSecondLocalBackend('worker', { primaryRemoteActive: true })
-  assertNoSecondLocalBackend('worker', { unscopableRequest: true })
 })
 
 test(

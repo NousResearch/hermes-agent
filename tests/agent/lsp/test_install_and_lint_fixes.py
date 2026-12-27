@@ -14,8 +14,6 @@ import io
 from contextlib import redirect_stdout
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 
 def test_install_python_server_uses_pm_tool_environment(tmp_path, monkeypatch):
     import pm
@@ -113,10 +111,6 @@ def test_lsp_package_manager_config_selects_installer_argv_and_never_falls_back_
     cfg["lsp"] = {"package_manager": "yarn"}  # configured but absent → no install, no npm run
     assert install_mod._install_npm("pyright", "pyright-langserver") is None
     assert len(runs) == 2
-
-
-if __name__ == "__main__":  # pragma: no cover
-    pytest.main([__file__, "-v"])
 
 
 def test_every_auto_install_spec_is_an_exact_version():

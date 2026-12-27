@@ -259,7 +259,7 @@ function dependencyInputs({ source, workspaces, env, nativeToolchain, electron }
 
 /** Install the full requested workspace union in one strict, locked operation.
  *  ``electron: false`` leaves Desktop's Electron binary unprepared, for builds that never run it. */
-export function prepareNodeDependencies({ source, workspaces, env = process.env, reuse = false, install = true, nativeToolchain, electron = true }) {
+export function prepareNodeDependencies({ source, workspaces, env = process.env, reuse = false, reinstall = false, install = true, nativeToolchain, electron = true }) {
   source = resolve(source)
   if (!Array.isArray(workspaces) || workspaces.length === 0) {
     throw new Error('Select at least one workspace; implicit all-workspace installation is not allowed')
@@ -280,7 +280,9 @@ export function prepareNodeDependencies({ source, workspaces, env = process.env,
     selected = inputs.selected
     const previous = previousTrees(source, lock.check)
     previous.recover()
-    if (reuse && reusable(lock, { source, receipt, installedLock, key, nativeKey })) {
+    // `reinstall` (`hermes desktop --force-build`) installs over a matching receipt, which proves
+    // only each package's manifest: a package missing other files is repaired, and re-receipted.
+    if (reuse && !reinstall && reusable(lock, { source, receipt, installedLock, key, nativeKey })) {
       lock.check()
       if (prepareElectron) prepareElectronRuntime({ source, install, env, run: lock.run })
       console.log(`node-deps: reusing completed install (${selected.join(', ')})`)
@@ -346,12 +348,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const { values } = parseArgs({ options: {
     source: { type: 'string' }, workspace: { type: 'string', multiple: true },
     reuse: { type: 'boolean', default: false },
+    reinstall: { type: 'boolean', default: false },
     'no-install': { type: 'boolean', default: false },
     'native-toolchain': { type: 'string' },
   } })
   if (!values.source) throw new Error('--source is required')
   try {
-    prepareNodeDependencies({ source: values.source, workspaces: values.workspace, reuse: values.reuse, install: !values['no-install'], nativeToolchain: values['native-toolchain'] })
+    prepareNodeDependencies({ source: values.source, workspaces: values.workspace, reuse: values.reuse, reinstall: values.reinstall, install: !values['no-install'], nativeToolchain: values['native-toolchain'] })
   } catch (error) {
     // A child ended by a job signal this run outlived (the relay's 128 + n): exit as that signal
     // would have, 130 for Ctrl-C, now that the trees are back.

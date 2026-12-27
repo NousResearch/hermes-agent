@@ -4,7 +4,9 @@ import { openGatewaySocket } from '@/api/canonical-protocol'
 import type { OwnerScope } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, speakText } from '@/hermes'
 import { endAudibleSpeech, markSpeechAudible } from '@/lib/voice-audible-speech'
-import { directTtsConfig, type DirectTtsConfig, synthesizeSpeechClientDirect } from '@/lib/voice-client-direct'
+import { directTtsConfig, type DirectTtsConfig } from '@/lib/voice-client-direct'
+import { openClientDirectSpeechSession } from '@/lib/voice-direct-speech'
+import { clearVoiceSpeechFailure, reportVoiceSpeechFailure } from '@/lib/voice-speech-failure'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import {
   $voicePlayback,
@@ -13,7 +15,7 @@ import {
   type VoicePlaybackState
 } from '@/store/voice-playback'
 
-import { cutSentences, sanitizeTextForSpeech } from './speech-text'
+import { sanitizeTextForSpeech } from './speech-text'
 
 // Free Edge TTS occasionally hands back audio that never fires `playing`/`ended`
 // nor `error` — leaving voice mode stuck "speaking" forever. Reject if playback
@@ -30,6 +32,15 @@ let currentAudio: HTMLAudioElement | null = null
 // stopVoicePlayback() deterministic no matter how playbacks overlap.
 const liveStops = new Set<() => void>()
 let sequence = 0
+// Talk-over silence (voice-barge-in): the mic heard the user over the reply before the barge-in
+// confirmed. Every live output mutes at once, and one that starts meanwhile (the next sentence)
+// starts muted; the monitor that set it clears it (a cough, the barge-in, its teardown).
+let silenced = false
+const outputs = new Map<AudioContext, GainNode>()
+// When each playback context's last scheduled speech ends (its own clock, seconds). The playback
+// status stays 'speaking' for a whole session, through a tool run's silence; this is when audio
+// actually comes out of the speakers.
+const soundingUntil = new Map<AudioContext, number>()
 let claimTurnKey: string | null = null
 let inFlight: { done: Promise<boolean>; turnKey: string } | null = null
 
@@ -89,6 +100,132 @@ export interface VoicePlaybackOptions extends OwnerScope {
   source: VoicePlaybackSource
   /** Stable across a live-id rewrite. A second start of this turn must not stop the first. */
   turnKey?: string
+  /** This playback's first audio is sounding (any rung): the voice turn's timing mark. */
+  onFirstAudio?: () => void
+  /** Audio already synthesized for this text (lib/voice-ack-cache.ts); null → synthesize as usual. */
+  prerendered?: () => Promise<AudioBuffer | null>
+}
+
+/** Audio is playing again, so any earlier spoken-reply failure is over. */
+function firstAudible(options: VoicePlaybackOptions | undefined) {
+  clearVoiceSpeechFailure()
+  options?.onFirstAudio?.()
+}
+
+// One long-lived context for prerendered clips: a fresh context per clip costs a device
+// spin-up before the first sample, which is the delay the cache exists to remove.
+let clipCtx: AudioContext | null = null
+
+/** `context` plays speech from now until `until` (its clock, seconds). */
+function markSounding(context: AudioContext, until: number) {
+  soundingUntil.set(context, Math.max(soundingUntil.get(context) ?? 0, until))
+}
+
+function clipContext(): AudioContext {
+  clipCtx ??= new AudioContext()
+
+  if (clipCtx.state === 'suspended') {
+    void clipCtx.resume().catch(() => undefined)
+  }
+
+  return clipCtx
+}
+
+/** Decode synthesized audio bytes (mp3, wav, ...) for later `prerendered` playback. */
+export function decodeSpeechAudio(bytes: ArrayBuffer): Promise<AudioBuffer> {
+  return clipContext().decodeAudioData(bytes)
+}
+
+/** Play an already-decoded clip; resolves when it ended or was stopped. */
+function playSpeechBuffer(buffer: AudioBuffer, speakableText: string, options: VoicePlaybackOptions): Promise<void> {
+  const context = clipContext()
+  const source = context.createBufferSource()
+  source.buffer = buffer
+  source.connect(speechOutput(context))
+
+  return new Promise<void>(resolve => {
+    let endAudible = (): void => undefined
+
+    const finish = () => {
+      window.clearTimeout(stall)
+      source.onended = null
+      liveStops.delete(stop)
+      endAudible()
+      resolve()
+    }
+
+    const stop = () => {
+      source.stop()
+      soundingUntil.delete(context)
+      finish()
+    }
+
+    // A context that never leaves `suspended` never fires `ended`.
+    const stall = window.setTimeout(finish, buffer.duration * 1_000 + PLAYBACK_STALL_MS)
+
+    liveStops.add(stop)
+    source.onended = finish
+    source.start()
+    markSounding(context, context.currentTime + buffer.duration)
+    endAudible = markSpeechAudible(speakableText)
+    setVoicePlaybackState(currentState('speaking', options))
+    firstAudible(options)
+  })
+}
+
+/** Where a playback context's speech goes: one gain per context, muted while silenced. */
+function speechOutput(context: AudioContext): AudioNode {
+  for (const known of outputs.keys()) {
+    if (known.state === 'closed') {
+      outputs.delete(known)
+    }
+  }
+
+  let output = outputs.get(context)
+
+  if (!output) {
+    output = context.createGain()
+    output.gain.value = silenced ? 0 : 1
+    output.connect(context.destination)
+    outputs.set(context, output)
+  }
+
+  return output
+}
+
+/** Mute (or unmute) every live reply without stopping it: the user may be talking over it. */
+export function silenceVoicePlayback(next: boolean) {
+  silenced = next
+
+  for (const output of outputs.values()) {
+    output.gain.value = next ? 0 : 1
+  }
+
+  if (currentAudio) {
+    currentAudio.muted = next
+  }
+}
+
+export function isVoicePlaybackSilenced(): boolean {
+  return silenced
+}
+
+/** Speech is coming out right now: a scheduled source is playing, or the audio element is. */
+export function isVoicePlaybackSounding(): boolean {
+  for (const [context, until] of soundingUntil) {
+    if (context.state === 'closed') {
+      soundingUntil.delete(context)
+    } else if (context.state === 'running' && context.currentTime < until) {
+      return true
+    }
+  }
+
+  return Boolean(currentAudio && !currentAudio.paused && !currentAudio.ended)
+}
+
+/** The reply is audible: sounding and not muted by a talk-over. The mic's echo evidence reads this. */
+export function isVoiceReplyAudible(): boolean {
+  return isVoicePlaybackSounding() && !silenced
 }
 
 export function stopVoicePlayback() {
@@ -102,6 +239,7 @@ export function stopVoicePlayback() {
   }
 
   liveStops.clear()
+  soundingUntil.clear()
   endAudibleSpeech()
 
   if (currentAudio) {
@@ -227,172 +365,24 @@ export interface SpeechStreamSession {
   done: Promise<'done' | 'fallback'>
 }
 
-// ---------------------------------------------------------------------------
-// Client-direct path — synthesize on the DESKTOP with the profile's own TTS
-// provider (config + key fetched from the connected gateway). Reply text is
-// already streaming to the renderer over the chat socket, so the gateway
-// link carries no audio at all: text → provider → speaker, one hop.
-// Sentence-cut like the server pipeline; sequential playback; barge-in via
-// the same stopVoicePlayback() sequence bump.
-// ---------------------------------------------------------------------------
+// Client-direct path (lib/voice-direct-speech.ts): synthesize on the DESKTOP
+// with the profile's own TTS provider, pipelined and streaming where the wire
+// allows. Barge-in reaches it through the same liveStops drain.
+function openDirectSession(tts: DirectTtsConfig, options: VoicePlaybackOptions): SpeechStreamSession {
+  return openClientDirectSpeechSession(tts, {
+    onFailure: reportVoiceSpeechFailure,
+    output: speechOutput,
+    sounding: markSounding,
+    onFirstAudio: () => {
+      setVoicePlaybackState(currentState('speaking', options))
+      firstAudible(options)
+    },
+    track: stop => {
+      liveStops.add(stop)
 
-function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlaybackOptions): SpeechStreamSession {
-  let buffer = ''
-  let finished = false
-  let settled = false
-  let started = false
-  const queue: string[] = []
-  let synthesizing = false
-  let playing: HTMLAudioElement | null = null
-
-  let settle: (value: 'done' | 'fallback') => void = () => undefined
-
-  // stopVoicePlayback() → immediate barge-in: settle this session so its
-  // queued audio never resumes. Registered until settle, so a barge always
-  // reaches this session even while another playback is live alongside it
-  // (#91991).
-  const stop = () => settle(started ? 'done' : 'fallback')
-
-  const done = new Promise<'done' | 'fallback'>(resolve => {
-    settle = value => {
-      if (settled) {
-        return
-      }
-
-      settled = true
-      liveStops.delete(stop)
-
-      if (playing) {
-        playing.pause()
-        playing.src = ''
-        playing = null
-      }
-
-      resolve(value)
+      return () => liveStops.delete(stop)
     }
   })
-
-  liveStops.add(stop)
-
-  const pump = async () => {
-    if (synthesizing || settled) {
-      return
-    }
-
-    synthesizing = true
-
-    try {
-      while (queue.length > 0 && !settled) {
-        const sentence = queue.shift()!
-
-        let bytes: ArrayBuffer
-
-        try {
-          bytes = await synthesizeSpeechClientDirect(tts, sentence)
-        } catch {
-          // Provider rejected mid-reply. Nothing played yet → let the caller
-          // fall back to the relay with the full text. Mid-playback → treat
-          // what played as the playback (replaying would stutter).
-          settle(started ? 'done' : 'fallback')
-
-          return
-        }
-
-        if (settled) {
-          return
-        }
-
-        const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }))
-        let endAudible = (): void => undefined
-
-        try {
-          await new Promise<void>((resolve, reject) => {
-            const audio = new Audio(url)
-            playing = audio
-            audio.addEventListener('ended', () => resolve(), { once: true })
-            audio.addEventListener('error', () => reject(new Error('Playback failed')), { once: true })
-            // `speaking` and the echo guard's audible span wait for play() to
-            // resolve: a rejected device or blocked autoplay played nothing.
-            void audio.play().then(() => {
-              if (settled) {
-                return
-              }
-
-              endAudible = markSpeechAudible(sentence)
-
-              if (!started) {
-                started = true
-                setVoicePlaybackState(currentState('speaking', options))
-              }
-            }, reject)
-          })
-        } catch {
-          settle(started ? 'done' : 'fallback')
-
-          return
-        } finally {
-          endAudible()
-          playing = null
-          URL.revokeObjectURL(url)
-        }
-      }
-
-      if (finished && queue.length === 0 && !settled) {
-        settle(started ? 'done' : 'fallback')
-      }
-    } finally {
-      synthesizing = false
-
-      // Deltas that arrived while the last sentence was playing.
-      if (!settled && queue.length > 0) {
-        void pump()
-      } else if (!settled && finished && queue.length === 0) {
-        settle(started ? 'done' : 'fallback')
-      }
-    }
-  }
-
-  const ingest = (flush: boolean) => {
-    const cut = cutSentences(buffer, flush, tts.min_len)
-    buffer = cut.rest
-
-    if (cut.sentences.length > 0) {
-      // Sanitize per sentence — same granularity as the server pipeline
-      // (markdown constructs can span delta boundaries, sentences can't).
-      for (const sentence of cut.sentences) {
-        const speakable = sanitizeTextForSpeech(sentence)
-
-        if (speakable) {
-          queue.push(speakable)
-        }
-      }
-
-      void pump()
-    } else if (flush && finished && queue.length === 0 && !synthesizing) {
-      settle(started ? 'done' : 'fallback')
-    }
-  }
-
-  return {
-    append: text => {
-      if (text && !finished && !settled) {
-        buffer += text
-        ingest(false)
-      }
-    },
-    flush: () => {
-      if (!finished && !settled) {
-        ingest(true)
-      }
-    },
-    finish: () => {
-      if (!finished && !settled) {
-        finished = true
-        ingest(true)
-      }
-    },
-    done
-  }
 }
 
 /**
@@ -438,7 +428,11 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
         // already closed
       }
 
-      void context?.close().catch(() => undefined)
+      if (context) {
+        soundingUntil.delete(context)
+        void context.close().catch(() => undefined)
+      }
+
       context = null
       resolve(value)
     }
@@ -507,15 +501,17 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
     const source = context.createBufferSource()
     source.buffer = buffer
-    source.connect(context.destination)
+    source.connect(speechOutput(context))
 
     const startAt = Math.max(context.currentTime + 0.05, nextStartAt)
     source.start(startAt)
     nextStartAt = startAt + buffer.duration
+    markSounding(context, nextStartAt)
 
     if (!started) {
       started = true
       setVoicePlaybackState(currentState('speaking', options))
+      firstAudible(options)
     }
   }
 
@@ -530,7 +526,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
       return
     }
 
-    let frame: { channels?: number; sample_rate?: number; type?: string }
+    let frame: { channels?: number; error?: string; sample_rate?: number; type?: string }
 
     try {
       frame = JSON.parse(event.data) as typeof frame
@@ -555,6 +551,11 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
     } else if (frame.type === 'end') {
       finishWhenDrained(true)
     } else if (frame.type === 'fallback') {
+      // The server says why synthesis produced nothing (a rejected key, ...).
+      if (frame.error) {
+        reportVoiceSpeechFailure(new Error(frame.error))
+      }
+
       settle(started ? 'done' : 'fallback')
     }
   }
@@ -607,7 +608,7 @@ export async function startSpeechStream(options: VoicePlaybackOptions): Promise<
     stopVoicePlayback()
     setVoicePlaybackState(currentState('preparing', options))
 
-    const session = openClientDirectSpeechSession(direct, options)
+    const session = openDirectSession(direct, options)
     const sessionSequence = sequence
 
     void session.done.then(outcome => {
@@ -673,6 +674,7 @@ async function playSpeechDataUrl(
   }
 
   const audio = new Audio(response.data_url)
+  audio.muted = silenced
   currentAudio = audio
   let endAudible = (): void => undefined
 
@@ -741,6 +743,7 @@ async function playSpeechDataUrl(
 
       endAudible = markSpeechAudible(speakableText)
       setVoicePlaybackState(currentState('speaking', options, audio))
+      firstAudible(options)
     }
 
     void audio.play().then(onPlaying, async () => {
@@ -793,6 +796,29 @@ export async function playSpeechText(text: string, options: VoicePlaybackOptions
   }
 }
 
+/** The prerendered rung: whether the clip played through, or null when there is no clip. */
+async function playPrerendered(
+  speakableText: string,
+  options: VoicePlaybackOptions,
+  isCurrent: () => boolean
+): Promise<boolean | null> {
+  const clip = options.prerendered ? await options.prerendered().catch(() => null) : null
+
+  if (!clip || !isCurrent()) {
+    return null
+  }
+
+  await playSpeechBuffer(clip, speakableText, options)
+
+  if (!isCurrent()) {
+    return false
+  }
+
+  setVoicePlaybackState(currentState('idle'))
+
+  return true
+}
+
 async function startSpeechText(text: string, options: VoicePlaybackOptions): Promise<boolean> {
   const speakableText = sanitizeTextForSpeech(text)
 
@@ -806,12 +832,18 @@ async function startSpeechText(text: string, options: VoicePlaybackOptions): Pro
   setVoicePlaybackState(currentState('preparing', options))
 
   try {
-    // Ladder: client-direct synthesis (profile's own TTS, no gateway audio
-    // hop) → streaming WS relay → POST data-URL fallback.
+    // Ladder: prerendered clip → client-direct synthesis (profile's own TTS,
+    // no gateway audio hop) → streaming WS relay → POST data-URL fallback.
+    const prerendered = await playPrerendered(speakableText, options, isCurrent)
+
+    if (prerendered !== null) {
+      return prerendered
+    }
+
     const direct = options.syncOnly ? null : await directTtsConfig(options).catch(() => null)
 
     if (direct && isCurrent()) {
-      const session = openClientDirectSpeechSession(direct, options)
+      const session = openDirectSession(direct, options)
       session.append(speakableText)
       session.finish()
 
@@ -863,6 +895,8 @@ async function startSpeechText(text: string, options: VoicePlaybackOptions): Pro
     if (isCurrent()) {
       currentAudio = null
       setVoicePlaybackState(currentState('idle'))
+      // The last rung failed: the reply stays text, and the voice strip says why.
+      reportVoiceSpeechFailure(error)
     }
 
     throw error

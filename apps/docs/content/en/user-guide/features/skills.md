@@ -17,12 +17,17 @@ See also:
 - [Bundled Skills Catalog](../../reference/skills-catalog.md)
 - [Official Optional Skills Catalog](../../reference/optional-skills-catalog.md)
 
+
+`skills.index_desc_limit` limits the description shown for each skill in the model’s index (default 60 characters, range 60–1024). It does not truncate the instructions loaded when the skill is used.
+
 ## Desktop install links [#install-from-the-website]
 
 Skill cards on the [Hermes Marketplace](https://hermesagent.com/marketplace) have an **Install in Hermes**
 button that opens one of these links. Hermes Desktop accepts install links with a URL-encoded, source-qualified skill
-target: `official/...` for optional skills, `clawhub/...` for ClawHub, and an
+target: `official/...` for optional skills and an
 explicit repository path for bundled skills rather than an ambiguous bare name.
+(`clawhub/...` targets are no longer accepted — Hermes refuses to source from
+ClawHub; use a GitHub `owner/repo/skill` identifier instead.)
 Use the same target with `hermes skills install <identifier>`:
 
 ```text
@@ -77,13 +82,13 @@ Every installed skill is automatically available as a slash command:
 
 ```bash
 # In the CLI or any messaging platform:
-/excalidraw sketch the request flow for our API
-/axolotl help me fine-tune Llama 3 on my dataset
-/github-pr-workflow create a PR for the auth refactor
+/architecture-diagram sketch the request flow for our API
+/arxiv find recent papers on speculative decoding
+/github create a PR for the auth refactor
 /youtube-content summarize https://youtu.be/dQw4w9WgXcQ
 
 # Just the skill name loads it and lets the agent ask what you need:
-/excalidraw
+/architecture-diagram
 ```
 
 ### Stacking multiple skills in one command
@@ -93,14 +98,14 @@ at the start — every leading `/skill` token (up to 5) is loaded, and the rest
 becomes your instruction:
 
 ```bash
-/github-pr-workflow /test-driven-development fix issue #123 and open a PR
+/github /test-driven-development fix issue #123 and open a PR
 ```
 
 Parsing stops at the first token that isn't an installed skill, so arguments
 that happen to start with `/` (like file paths) are never swallowed:
 
 ```bash
-/ocr-and-documents ~/.hermes/cache/scratch/scan.pdf extract the tables   # loads one skill; ~/.hermes/cache/scratch/scan.pdf is the argument
+/pdf ~/.hermes/cache/scratch/scan.pdf extract the tables   # loads one skill; ~/.hermes/cache/scratch/scan.pdf is the argument
 ```
 
 For combinations you use repeatedly, prefer a [skill bundle](#skill-bundles) —
@@ -528,9 +533,9 @@ Skill bundles are tiny YAML files that group several skills under a single slash
 ```bash
 # Create a bundle for backend feature work
 hermes bundles create backend-dev \
-  --skill github-code-review \
+  --skill github \
   --skill test-driven-development \
-  --skill github-pr-workflow \
+  --skill requesting-code-review \
   -d "Backend feature work — review, test, PR workflow"
 ```
 
@@ -550,9 +555,9 @@ Bundles live in **`~/.hermes/skill-bundles/<slug>.yaml`** and look like this:
 name: backend-dev
 description: Backend feature work — review, test, PR workflow.
 skills:
-  - github-code-review
+  - github
   - test-driven-development
-  - github-pr-workflow
+  - requesting-code-review
 instruction: |
   Always start by writing failing tests, then implement.
   Open the PR through the standard workflow with co-author tags.
@@ -713,22 +718,26 @@ all refuse to change it, in every kind of session; your own edits still work. Se
 
 ## Skills Hub
 
-Browse, search, install, and manage skills from online registries, `skills.sh`, direct well-known skill endpoints, and official optional skills.
+Browse, search, install, and manage skills from online registries, direct well-known skill endpoints, and official optional skills.
 
-Unfiltered searches (CLI, TUI, and the dashboard) are answered from a cached centralized index that covers the external registries. That index is rebuilt periodically, so when it has no match for your query Hermes also asks `skills.sh`, ClawHub, LobeHub and well-known endpoints directly — a skill published minutes ago still shows up. That extra pass gets at most 8 seconds of the search budget, so a slow registry cannot turn a miss into a long wait. Custom GitHub taps are not part of that fallback (search them with `--source github`, or via the index once it catches up), and provider filters such as `--source nvidia` do not trigger it (those registries carry no provider data).
+Hermes does not source skills from the `skills.sh` directory or ClawHub. Search, browse, install, inspect, snapshot import, agent lookup, and update checks all refuse those registries with a notice, whether the request is default, explicit (`--source skills-sh` / `--source clawhub`), or a full `skills-sh/...` / `clawhub/...` identifier. Skills already installed from them keep working; only new sourcing is refused.
+
+Unfiltered searches (CLI, TUI, and the dashboard) are answered from a cached centralized index that covers the external registries Hermes still supports. That index is rebuilt periodically, so when it has no match for your query Hermes also asks LobeHub and well-known endpoints directly — a skill published minutes ago still shows up. That extra pass gets at most 8 seconds of the search budget, so a slow registry cannot turn a miss into a long wait. Custom GitHub taps are not part of that fallback (search them with `--source github`, or via the index once it catches up), and provider filters such as `--source nvidia` do not trigger it (those registries carry no provider data).
 
 ### Common commands
+
+The `skills.sh` directory and ClawHub are excluded: Hermes refuses to search, browse, install, inspect, or update from them. To install a skill that used to live there, find its GitHub repository and install the plain GitHub identifier instead (for example, a skills.sh skill from `vercel-labs/agent-skills` installs as `github`-style `vercel-labs/agent-skills/<skill>`). Skills installed from those registries before the exclusion keep working — `list`, `audit`, `uninstall`, and `diff` still see them; only new sourcing and update checks against them are refused.
 
 ```bash
 hermes skills browse                              # Browse all hub skills (official first)
 hermes skills browse --source official            # Browse only official optional skills
-hermes skills search kubernetes                   # Search all sources
-hermes skills search react --source skills-sh     # Search the skills.sh directory
+hermes skills search kubernetes                   # Search default sources
+hermes skills search react                        # Default search (skills.sh and ClawHub are refused)
 hermes skills search https://mintlify.com/docs --source well-known
 hermes skills inspect openai/skills/k8s           # Preview before installing
 hermes skills install openai/skills/k8s           # Install with security scan
 hermes skills install official/security/1password
-hermes skills install skills-sh/vercel-labs/json-render/json-render-react --force
+hermes skills install vercel-labs/json-render/json-render-react --force
 hermes skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
 hermes skills install https://sharethis.chat/SKILL.md              # Direct URL (+ referenced support files)
 hermes skills install https://example.com/SKILL.md --name my-skill # Override name when frontmatter has none
@@ -737,8 +746,10 @@ hermes skills check                               # Check installed hub skills f
 hermes skills update                              # Reinstall hub skills with upstream changes when needed
 hermes skills audit                               # Re-scan all hub skills for security
 hermes skills uninstall k8s                       # Remove a hub skill
-hermes skills reset google-workspace              # Un-stick a bundled skill from "user-modified" (see below)
-hermes skills reset google-workspace --restore    # Also restore the bundled version, deleting your local edits
+hermes skills diff himalaya               # Show how your copy of a bundled skill differs from stock
+hermes skills reset himalaya              # Un-stick a bundled skill from "user-modified" (see below)
+hermes skills reset himalaya --restore    # Also restore the bundled version, deleting your local edits
+hermes skills repair-official 1password    # Re-link an official optional skill to its hub record (see below)
 hermes skills publish skills/my-skill --to github --repo owner/repo
 hermes skills snapshot export setup.json          # Export skill config
 hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
@@ -749,11 +760,11 @@ hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
 | Source | Example | Notes |
 |--------|---------|-------|
 | `official` | `official/security/1password` | Optional skills shipped with Hermes. |
-| `skills-sh` | `skills-sh/vercel-labs/agent-skills/vercel-react-best-practices` | Searchable via `hermes skills search <query> --source skills-sh`. Hermes resolves alias-style skills when the skills.sh slug differs from the repo folder. |
+| `skills-sh` | `skills-sh/...` | Excluded. Hermes refuses to search or install from the skills.sh directory; use the underlying GitHub repo with the plain `owner/repo/skill` identifier instead (e.g. `vercel-labs/agent-skills/vercel-react-best-practices`). |
 | `well-known` | `well-known:https://mintlify.com/docs/.well-known/skills/mintlify` | Skills served directly from `/.well-known/skills/index.json` on a website. Search using the site or docs URL. |
 | `url` | `https://sharethis.chat/SKILL.md` | Direct HTTP(S) URL to `SKILL.md` plus explicitly referenced support files. Name resolution: frontmatter → URL slug → interactive prompt → `--name` flag. |
-| `github` | `openai/skills/k8s` | Direct GitHub repo/path installs and custom taps. |
-| `clawhub`, `lobehub`, `browse-sh` | Source-specific identifiers | Community or marketplace integrations. |
+| `github` | `openai/skills/k8s` | Direct GitHub repo/path installs and custom taps. The replacement for retired skills.sh and ClawHub skills. |
+| `clawhub`, `lobehub`, `browse-sh` | Source-specific identifiers | `clawhub` is excluded (refused with a notice); `lobehub` and `browse-sh` are community/marketplace integrations. |
 
 ### Integrated hubs and registries
 
@@ -772,20 +783,16 @@ hermes skills browse --source official
 hermes skills install official/security/1password
 ```
 
-#### 2. skills.sh (`skills-sh`)
+#### 2. skills.sh (`skills-sh`) — excluded
 
-This is Vercel's public skills directory. Hermes can search it directly, inspect skill detail pages, resolve alias-style slugs, and install from the underlying source repo.
-
-- Directory: [skills.sh](https://skills.sh/)
-- CLI/tooling repo: [vercel-labs/skills](https://github.com/vercel-labs/skills)
-- Official Vercel skills repo: [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills)
-- Example:
+Hermes no longer sources skills from Vercel's public skills directory. Searching it, browsing it, and installing `skills-sh/...` identifiers (including full `@owner/slug` forms) are refused with a notice. To install one of its skills, use the underlying GitHub repository with a plain `owner/repo/skill` identifier:
 
 ```bash
-hermes skills search react --source skills-sh
-hermes skills inspect skills-sh/vercel-labs/json-render/json-render-react
-hermes skills install skills-sh/vercel-labs/json-render/json-render-react --force
+hermes skills search react                        # default sources only
+hermes skills install vercel-labs/json-render/json-render-react --force
 ```
+
+Skills installed from skills.sh before the exclusion remain installed and usable; they simply no longer receive update checks against the directory.
 
 #### 3. Well-known skill endpoints (`well-known`)
 
@@ -840,12 +847,9 @@ categorization, no Hermes-side changes required.
 }
 ```
 
-#### 5. ClawHub (`clawhub`)
+#### 5. ClawHub (`clawhub`) — excluded
 
-A third-party skills marketplace integrated as a community source.
-
-- Site: [clawhub.ai](https://clawhub.ai/)
-- Hermes source id: `clawhub`
+Hermes no longer sources skills from the ClawHub marketplace. Searching it, browsing it, and installing `clawhub/...` identifiers are refused with a notice. Previously installed ClawHub skills remain installed and usable.
 
 #### 6. LobeHub (`lobehub`)
 
@@ -908,7 +912,7 @@ All hub-installed skills go through a **security scanner** that checks for data 
 
 `hermes skills inspect ...` now also surfaces upstream metadata when available:
 - repo URL
-- skills.sh detail page URL
+- GitHub detail page URL
 - install command
 - weekly installs
 - upstream security audit statuses
@@ -917,13 +921,52 @@ All hub-installed skills go through a **security scanner** that checks for data 
 Use `--force` when you have reviewed a third-party skill and want to override a non-dangerous policy block:
 
 ```bash
-hermes skills install skills-sh/anthropics/skills/pdf --force
+hermes skills install anthropics/skills/pdf --force
 ```
 
 Important behavior:
+- If the destination contains a skill the Hub does not manage, installation fails even with `--yes`. Move the directory first, or use `--force` to replace it and all its files.
 - `--force` can override policy blocks for caution/warn-style findings.
 - `--force` does **not** override a `dangerous` scan verdict.
 - Official optional skills (`official/...`) are treated as built-in trust and do not show the third-party warning panel.
+
+### Revoked skills
+
+Hermes keeps a reviewed list of skills it refuses to install, update or load, for example after a
+malware campaign. An entry matches the GitHub repository a skill came from, whichever registry led to it,
+or the exact content of the skill. It never matches on the name alone, so an unrelated skill with the same
+name still works.
+
+- **Installing or updating** a listed skill fails with the reason. `--force` and `--yes` do not override it.
+- **A listed skill you already have** is disabled, not deleted. The agent cannot load it, even if you edited
+  its files. New sessions show a notice with the reason and what to do, and so do `hermes skills list`, `check`,
+  `update` and `audit` and the Skills page.
+- **An open conversation** keeps its prompt. Loading the skill is refused from then on.
+
+Remove a revoked skill with:
+
+```bash
+hermes skills uninstall <name>
+```
+
+The list ships with Hermes and is also published online, so a new entry reaches you without an update.
+Installs and update checks fetch it first, unless the saved copy is under five minutes old. Once you have used `hermes skills`, new sessions and skill loads also
+refresh it in the background when the saved copy is over an hour old; they never wait for it. Offline, the shipped list
+and the last saved copy (`~/.hermes/cache/revoked-skills.json`) both apply. After a failed fetch Hermes waits a minute
+before it tries again, and an install in that minute uses the saved list.
+
+Skills you wrote and skills bundled with Hermes have no recorded source, so a repository entry never matches
+them. A skill you copied in by hand is refused only when its files are identical to a listed hash. It stays
+in the skill listing until you delete it.
+A ClawHub skill has no GitHub repository on record, so only its content hash can match.
+
+:::warning[A revoked skill may already have run]
+The notice warns you; it does not clean anything up, and removing the skill does not undo what it did. If a revoked
+skill ever ran, treat the computer as compromised: from a clean device, change your passwords and replace your API keys.
+
+Seeing no notice does not prove a computer is clean. Malware that already ran could have deleted Hermes's install
+records, which the notice depends on.
+:::
 
 ### Trust levels
 
@@ -932,7 +975,7 @@ Important behavior:
 | `builtin` | Ships with Hermes | Always trusted |
 | `official` | `optional-skills/` in the repo | Built-in trust, no third-party warning |
 | `trusted` | Trusted registries/repos such as `openai/skills`, `anthropics/skills`, `huggingface/skills`, `NVIDIA/skills`, `wandb/skills`, `qdrant/skills`, `pinecone-io/skills`, `makenotion/skills`, `Airtable/skills`, `Shopify/Shopify-AI-Toolkit` | More permissive policy than community sources |
-| `community` | Everything else (`skills.sh`, well-known endpoints, custom GitHub repos, most marketplaces) | Non-dangerous findings can be overridden with `--force`; `dangerous` verdicts stay blocked |
+| `community` | Everything else (well-known endpoints, custom GitHub repos, most marketplaces) | Non-dangerous findings can be overridden with `--force`; `dangerous` verdicts stay blocked |
 
 ### Update lifecycle
 
@@ -1083,31 +1126,51 @@ Generated runtime caches inside a skill (`__pycache__/`, `.pytest_cache/`, `.myp
 
 The protection is good, but it has one sharp edge. If you edit a bundled skill and then later want to abandon your changes and go back to the bundled version by just copy-pasting from `~/.hermes/hermes-agent/skills/`, the manifest still holds the *old* origin hash from whenever the last successful sync ran. Your fresh copy-paste contents (current bundled hash) won't match that stale origin hash, so sync keeps flagging it as user-modified.
 
+Before you reset, `hermes skills diff <name>` prints a unified diff between your copy and the current bundled version, so you can see exactly what you would lose.
+
 `hermes skills reset` is the escape hatch:
 
 ```bash
 # Safe: clears the manifest entry for this skill. Your current copy is preserved,
 # but the next sync re-baselines against it so future updates work normally.
-hermes skills reset google-workspace
+hermes skills reset himalaya
 
 # Full restore: also deletes your local copy and re-copies the current bundled
 # version. Use this when you want the pristine upstream skill back.
-hermes skills reset google-workspace --restore
+hermes skills reset himalaya --restore
 
 # Non-interactive (e.g. in scripts or TUI mode) — skip the --restore confirmation.
-hermes skills reset google-workspace --restore --yes
+hermes skills reset himalaya --restore --yes
 ```
 
 The same command works in chat as a slash command:
 
 ```text
-/skills reset google-workspace
-/skills reset google-workspace --restore
+/skills reset himalaya
+/skills reset himalaya --restore
 ```
 
 :::note[Agents]
 Each agent has its own `.bundled_manifest` under its own `HERMES_HOME`, so `hermes -p coder skills reset <name>` only affects that agent.
 :::
+
+### Repairing official optional skills
+
+Official optional skills (the ones installed with `hermes skills install official/...`) can lose their hub metadata, for example after a manual copy or an install from an older release, so Hermes no longer records them as installed from the official source. `hermes skills repair-official` fixes that:
+
+```bash
+# Metadata only: record hub provenance for active copies that exactly match
+# the official source. No skill files change.
+hermes skills repair-official 1password
+hermes skills repair-official all
+
+# Replace missing or changed copies with the official source. Existing copies
+# are moved to ~/.hermes/skills/.restore-backups/ first. Asks for confirmation
+# unless you pass --yes.
+hermes skills repair-official 1password --restore
+```
+
+Without `--restore` the command only repairs metadata. With `--restore` it replaces skill files, after backing up the copies it replaces.
 
 ### Slash commands (inside chat)
 
@@ -1115,13 +1178,13 @@ All the same commands work with `/skills`:
 
 ```text
 /skills browse
-/skills search react --source skills-sh
+/skills search react
 /skills search https://mintlify.com/docs --source well-known
-/skills inspect skills-sh/vercel-labs/json-render/json-render-react
+/skills inspect openai/skills/skill-creator
 /skills install openai/skills/skill-creator --force
 /skills check
 /skills update
-/skills reset google-workspace
+/skills reset himalaya
 /skills list
 ```
 

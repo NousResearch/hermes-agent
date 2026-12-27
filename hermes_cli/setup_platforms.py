@@ -7,6 +7,7 @@ import logging
 import re
 from pathlib import Path
 
+from hermes_cli.config import load_config
 from hermes_constants import profile_layout_name
 
 logger = logging.getLogger("hermes_cli.setup")
@@ -304,7 +305,13 @@ def setup_gateway(config: dict):
     if not selected:
         print_info("No platforms selected. Run 'hermes setup gateway' later to configure.")
     for idx in selected or ():
-        _configure_platform(platforms[idx])
+        platform = platforms[idx]
+        try:
+            _configure_platform(platform)
+        finally:
+            # Back can leave the form after install and replay it as a non-catalog row.
+            if platform.get("_catalog_platform"):
+                config["plugins"] = load_config()["plugins"]
 
     # Any platform (built-in or plugin) configured in this pass — via ``_platform_status`` so
     # plugin platforms like IRC are counted without another hard-coded env-var list.

@@ -6,7 +6,7 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { recordIaAction } from '@/store/ia-metrics'
 import { themeModePick } from '@/store/ia-metrics-contract'
-import { $portalAccent, pickPortalAccent, PORTAL_ACCENTS } from '@/store/portal-accent'
+import { $visibleAccent, pickPortalAccent, PORTAL_ACCENTS } from '@/store/portal-accent'
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
 import { useTheme } from '@/themes/context'
 
@@ -20,7 +20,9 @@ import {
   setArtworkShown
 } from '../redesign/artwork'
 import { appearanceAdvancedCopy } from '../settings/appearance-advanced-copy'
+import { appearanceOverviewCopy } from '../settings/appearance-overview-copy'
 
+import { CustomAccentSwatch } from './custom-accent-swatch'
 import { useFirstTimeCopy } from './first-time-copy'
 // Automatic follows the OS (`prefers-color-scheme`), the default for someone who has never picked.
 const MODES = ['system', 'light', 'dark'] as const
@@ -33,12 +35,13 @@ const MODES = ['system', 'light', 'dark'] as const
 export function MakeItYours() {
   const { locale, t } = useI18n()
   const copy = useFirstTimeCopy().splash.theme
+  const artworkCopy = appearanceOverviewCopy(locale)
   const [spacingTitle] = appearanceAdvancedCopy(locale).density
   const spacingLabels = {
     comfortable: t.settings.appearance.sessionDensityComfortable,
     compact: t.settings.appearance.sessionDensityCompact
   }
-  const { defaultThemeName, mode, setMode, themeName } = useTheme()
+  const { defaultThemeName, mode, setMode, setTheme, themeName } = useTheme()
   const ownsArtwork = themeName === defaultThemeName
   const density = useStore($portalDensity)
   const group = useId()
@@ -95,15 +98,20 @@ export function MakeItYours() {
           </fieldset>
         </div>
       </div>
-      {ownsArtwork && <ArtworkPicker />}
+      <ArtworkPicker
+        disabled={!ownsArtwork}
+        disabledNote={artworkCopy.artworkDisabledNote}
+        onResetTheme={() => setTheme(defaultThemeName)}
+        resetThemeLabel={artworkCopy.switchToPortal}
+      />
     </>
   )
 }
 
-/** The eight accent swatches, shared by Make it yours and Settings › Appearance › Accent. */
+/** The accent swatches, shared by Make it yours and Settings › Appearance › Accent. */
 export function AccentSwatches({ legend }: { legend: string }) {
   const copy = useFirstTimeCopy().splash.theme
-  const accent = useStore($portalAccent)
+  const accent = useStore($visibleAccent)
   const group = useId()
 
   return (
@@ -126,17 +134,30 @@ export function AccentSwatches({ legend }: { legend: string }) {
           <span aria-hidden className="discovery-theme-swatch" />
         </label>
       ))}
+      <CustomAccentSwatch />
     </fieldset>
   )
 }
 
 /** The artwork strip (the default theme's backgrounds, plus none), shared by Make it yours and Appearance. */
-export function ArtworkPicker() {
+export function ArtworkPicker({
+  disabled = false,
+  disabledNote,
+  onResetTheme,
+  resetThemeLabel
+}: {
+  /** A custom skin owns its own background, so the cards stay visible but cannot be picked. */
+  disabled?: boolean
+  disabledNote?: string
+  resetThemeLabel?: string
+  onResetTheme?: () => void
+}) {
   const copy = useFirstTimeCopy().splash.theme
   const { renderedMode } = useTheme()
   const choice = useStore($artworkChoice)
   const painted = useStore($paintedArtwork)
   const group = useId()
+  const titleId = useId()
   const noArtworkSelected = choice === NO_ARTWORK
   const trackRef = useRef<HTMLDivElement>(null)
   const [scrollEdges, setScrollEdges] = useState({ left: false, right: false })
@@ -147,10 +168,7 @@ export function ArtworkPicker() {
     activeArtwork && activeArtwork !== NO_ARTWORK && modeArtworks.includes(activeArtwork) ? activeArtwork : null
 
   // Stable order: "No background" always leads, followed by the mode's artworks without jumping on selection.
-  const orderedItems = useMemo<Array<Artwork | typeof NO_ARTWORK>>(
-    () => [NO_ARTWORK, ...modeArtworks],
-    [modeArtworks]
-  )
+  const orderedItems = useMemo<Array<Artwork | typeof NO_ARTWORK>>(() => [NO_ARTWORK, ...modeArtworks], [modeArtworks])
 
   const syncScrollEdges = useCallback(() => {
     const el = trackRef.current
@@ -192,88 +210,119 @@ export function ArtworkPicker() {
     el.scrollBy({ behavior: 'smooth', left: direction * 280 })
   }
   return (
-        <fieldset className="discovery-artworks">
-          <legend className="discovery-welcome-lead-title">{copy.artwork.title}</legend>
-          <div className="discovery-artworks-shell">
-            <div className="discovery-artworks-track" onScroll={syncScrollEdges} ref={trackRef}>
-              {orderedItems.map(entry => {
-                if (entry === NO_ARTWORK) {
-                  return (
-                    <label className="discovery-artwork" data-artwork="none" key={NO_ARTWORK}>
-                      <input
-                        aria-label="No background"
-                        checked={noArtworkSelected}
-                        className="sr-only"
-                        name={`${group}-artwork`}
-                        onChange={() => {
-                          triggerHaptic('crisp')
-                          setArtworkShown(false)
-                          recordIaAction('ia.theme_pick.art_none')
-                        }}
-                        type="radio"
-                        value={NO_ARTWORK}
-                      />
-                      {noArtworkSelected && (
-                        <span aria-hidden className="discovery-artwork-tag">
-                          {copy.artwork.selected}
-                        </span>
-                      )}
-                      <span aria-hidden className="discovery-artwork-none-label">
-                        No background
-                      </span>
-                    </label>
-                  )
-                }
-
-                const selected = selectedArtwork === entry
-
+    <div className="discovery-artworks-block">
+      <div className="discovery-artworks-heading">
+        <p className="discovery-welcome-lead-title" id={titleId}>
+          {copy.artwork.title}
+        </p>
+        {disabled && disabledNote && (
+          <p className="discovery-artworks-note">
+            <span>{disabledNote}</span>
+            {onResetTheme && resetThemeLabel && (
+              <button className="discovery-artworks-reset" onClick={onResetTheme} type="button">
+                {resetThemeLabel}
+              </button>
+            )}
+          </p>
+        )}
+      </div>
+      <div className="discovery-artworks-shell">
+        <fieldset
+          aria-labelledby={titleId}
+          className="discovery-artworks"
+          data-disabled={disabled ? 'true' : undefined}
+          disabled={disabled}
+        >
+          <div className="discovery-artworks-track" onScroll={syncScrollEdges} ref={trackRef}>
+            {orderedItems.map(entry => {
+              if (entry === NO_ARTWORK) {
                 return (
-                  <label className="discovery-artwork" data-artwork={entry} key={entry}>
+                  <label className="discovery-artwork" data-artwork="none" key={NO_ARTWORK}>
                     <input
-                      aria-label={copy.artwork.names[entry]}
-                      checked={selected}
+                      aria-label="No background"
+                      checked={noArtworkSelected}
                       className="sr-only"
+                      disabled={disabled}
                       name={`${group}-artwork`}
                       onChange={() => {
+                        if (disabled) {
+                          return
+                        }
+
                         triggerHaptic('crisp')
-                        chooseArtwork(entry)
-                        recordIaAction('ia.theme_pick.art_custom')
+                        setArtworkShown(false)
+                        recordIaAction('ia.theme_pick.art_none')
                       }}
                       type="radio"
-                      value={entry}
+                      value={NO_ARTWORK}
                     />
-                    {selected && (
+                    {noArtworkSelected && (
                       <span aria-hidden className="discovery-artwork-tag">
                         {copy.artwork.selected}
                       </span>
                     )}
+                    <span aria-hidden className="discovery-artwork-none-label">
+                      No background
+                    </span>
                   </label>
                 )
-              })}
-            </div>
-            {scrollEdges.left && (
-              <button
-                aria-label="Scroll backgrounds left"
-                className="discovery-artworks-nav"
-                data-dir="prev"
-                onClick={() => scrollTrack(-1)}
-                type="button"
-              >
-                <Codicon aria-hidden name="chevron-left" />
-              </button>
-            )}
-            {scrollEdges.right && (
-              <button
-                aria-label="Scroll backgrounds right"
-                className="discovery-artworks-nav"
-                data-dir="next"
-                onClick={() => scrollTrack(1)}
-                type="button"
-              >
-                <Codicon aria-hidden name="chevron-right" />
-              </button>
-            )}
+              }
+
+              const selected = selectedArtwork === entry
+
+              return (
+                <label className="discovery-artwork" data-artwork={entry} key={entry}>
+                  <input
+                    aria-label={copy.artwork.names[entry]}
+                    checked={selected}
+                    className="sr-only"
+                    disabled={disabled}
+                    name={`${group}-artwork`}
+                    onChange={() => {
+                      if (disabled) {
+                        return
+                      }
+
+                      triggerHaptic('crisp')
+                      chooseArtwork(entry)
+                      recordIaAction('ia.theme_pick.art_custom')
+                    }}
+                    type="radio"
+                    value={entry}
+                  />
+                  {selected && (
+                    <span aria-hidden className="discovery-artwork-tag">
+                      {copy.artwork.selected}
+                    </span>
+                  )}
+                </label>
+              )
+            })}
           </div>
         </fieldset>
+        {scrollEdges.left && (
+          <button
+            aria-label="Scroll backgrounds left"
+            className="discovery-artworks-nav"
+            data-dir="prev"
+            onClick={() => scrollTrack(-1)}
+            type="button"
+          >
+            <Codicon aria-hidden name="chevron-left" />
+          </button>
+        )}
+        {scrollEdges.right && (
+          <button
+            aria-label="Scroll backgrounds right"
+            className="discovery-artworks-nav"
+            data-dir="next"
+            onClick={() => scrollTrack(1)}
+            type="button"
+          >
+            <Codicon aria-hidden name="chevron-right" />
+          </button>
+        )}
+      </div>
+    </div>
   )
 }

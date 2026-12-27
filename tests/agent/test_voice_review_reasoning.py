@@ -245,14 +245,14 @@ def test_routed_review_keeps_its_own_effort_after_a_voice_turn(tmp_path, monkeyp
     ("one_shot", "none"),  # thinking-only truncation: the recovery request went out with reasoning off
     ("failed_retry", "high"),  # that recovery request failed: the last accepted request was "high"
 ])
-@pytest.mark.parametrize("inherit", [False, True])  # True: no voice setting at all, the default voice route
+@pytest.mark.parametrize("inherit", [False, True])  # True: voice effort "" (inherit), no voice route
 def test_review_resends_the_turns_last_accepted_reasoning(tmp_path, monkeypatch, inherit, ending, review_effort):
     script = [Text("", reasoning="thinking", finish_reason="length")]
     script += [Text("done")] if ending == "one_shot" else [Error(status=400, message="invalid request")]
     session = {"enabled": True, "effort": "high"} if inherit else {"enabled": False}
     with FakeLLMServer(script) as server:
         home = write_hermes_home(tmp_path / "home", server.base_url, extra_config=(
-            "" if inherit else "auxiliary:\n  voice_chat:\n    reasoning_effort: high\n"))
+            "auxiliary:\n  voice_chat:\n    reasoning_effort: " + ('""' if inherit else "high") + "\n"))
         monkeypatch.setenv("HERMES_HOME", str(home))
         parent = AIAgent(model="fake-model", provider="custom", base_url=server.base_url, api_key="sk-test-main",
                          quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["memory"],

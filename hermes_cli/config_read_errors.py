@@ -134,10 +134,14 @@ def get_active_config_parse_failure() -> Optional[str]:
     """Return the recorded parse error while the ACTIVE config.yaml is still byte-identical
     (``file_cache_version`` with its content digest) to the file that failed to parse; else None."""
     from hermes_cli.config import get_config_path
+    from hermes_cli.config_backend import versioned_cache_value
+
     try:
-        record = _CONFIG_PARSE_FAILURES[str(path := get_config_path())]
-        sig = _failure_version(path)
-        return record[len(sig)] if sig == record[:len(sig)] else None
+        path = get_config_path()
+        path_key = str(path)
+        if path_key not in _CONFIG_PARSE_FAILURES:
+            return None
+        return versioned_cache_value(_CONFIG_PARSE_FAILURES, path_key, _failure_version(path))
     except Exception:
         return None
 

@@ -149,6 +149,24 @@ def test_stage_commit_roundtrip_clears_changes(client, repo):
 
 
 
+def test_worktree_add_refuses_a_full_disk_with_507_until_told_to_ignore_it(client, repo):
+    from hermes_constants import get_hermes_home
+    # A margin no disk has: the real free space of the test disk is always short of it.
+    (get_hermes_home() / "config.yaml").write_text("worktree_min_free_gb: 1000000\n", encoding="utf-8")
+
+    refused = client.post("/api/git/worktree/add", json={"path": str(repo), "name": "full"})
+    assert refused.status_code == 507
+    detail = refused.json()["detail"]
+    assert detail["code"] == "worktree_low_disk"
+    assert detail["need_bytes"] == detail["floor_bytes"] + 2 * detail["checkout_bytes"] > detail["free_bytes"]
+    assert {"message", "path"} <= detail.keys()
+    assert not (repo / ".worktrees" / "full").exists()
+
+    added = client.post("/api/git/worktree/add", json={"path": str(repo), "name": "full", "ignoreDiskSpace": True})
+    assert added.status_code == 200
+    assert Path(added.json()["path"]).is_dir()
+
+
 def test_worktree_add_initializes_plain_folder(client, tmp_path):
     folder = tmp_path / "plain-project"
     folder.mkdir()

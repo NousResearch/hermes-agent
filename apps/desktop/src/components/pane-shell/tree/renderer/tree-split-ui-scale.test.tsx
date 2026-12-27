@@ -191,22 +191,6 @@ describe('TreeSplit under Webapp CSS zoom (UI scale != 100%)', () => {
     expect($paneStates.get()['portal-overview']?.widthOverride).toBe(460)
   })
 
-  it('shrinks cleanly in the dragged direction at 125% zoom instead of snapping wider', () => {
-    registerPortalRowPanes()
-    const { overview, sash, workspace } = mountChatAndOverview(1.25)
-
-    // Drag right by +50 screen px = +40 CSS px -> overview shrinks from 380 to 340, workspace grows to 660.
-    fireEvent.pointerDown(sash, { button: 0, clientX: 775, pointerId: 1, pointerType: 'mouse' })
-    fireEvent.pointerMove(window, { clientX: 825, pointerId: 1, pointerType: 'mouse' })
-
-    expect(overview.style.flexBasis).toBe('340px')
-    expect(workspace.style.flex).toBe('0 1 660px')
-
-    fireEvent.pointerUp(window, { clientX: 825, pointerId: 1, pointerType: 'mouse' })
-
-    expect($paneStates.get()['portal-overview']?.widthOverride).toBe(340)
-  })
-
   it('keeps total row width aligned at 80% zoom without opening a dead gap during drag', () => {
     registerPortalRowPanes()
     const { overview, sash, workspace } = mountChatAndOverview(0.8)

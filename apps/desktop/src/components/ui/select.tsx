@@ -102,7 +102,15 @@ function SelectLabel({ className, ...props }: React.ComponentProps<typeof Select
   return <SelectPrimitive.Label className={cn(menuLabelClass, className)} data-slot="select-label" {...props} />
 }
 
-function SelectItem({ className, children, ...props }: React.ComponentProps<typeof SelectPrimitive.Item>) {
+function SelectItem({
+  className,
+  children,
+  hint,
+  ...props
+}: React.ComponentProps<typeof SelectPrimitive.Item> & {
+  /** Muted text after the label, in the open list only (the trigger shows the label alone). */
+  hint?: React.ReactNode
+}) {
   return (
     <SelectPrimitive.Item
       className={cn(
@@ -123,6 +131,7 @@ function SelectItem({ className, children, ...props }: React.ComponentProps<type
         </SelectPrimitive.ItemIndicator>
       </span>
       <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+      {hint ? <span className="ml-2 text-muted-foreground">{hint}</span> : null}
     </SelectPrimitive.Item>
   )
 }

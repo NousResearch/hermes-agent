@@ -82,7 +82,7 @@ class WinHome:
 
     def update_config(self, mutate: Callable[[dict], None]) -> None:
         path = self.hermes_home / "config.yaml"
-        cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        cfg = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
         mutate(cfg)
         path.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8")
 
@@ -281,26 +281,37 @@ def _owned_by(proc: Any, root: str, home: str) -> bool:
         return False
 
 
+def live_processes(*, since: float) -> list[Any]:
+    """A fresh psutil handle for every live process created at/after ``since`` (epoch s), this
+    one excluded.
+
+    Never ``psutil.process_iter()`` here: it keeps one ``Process`` per PID across calls, and that
+    handle keeps the create time it read first. Windows hands a freed PID out again quickly, so
+    when an older process exits and a machine's gateway gets its PID between two scans, the cached
+    handle reads as created before ``since``: every later scan skips the gateway, which then
+    outlives teardown and holds the profile (rc.4-v1.0.4 crash cells, pid 3876)."""
+    import psutil
+
+    me = os.getpid()
+    live = []
+    for pid in psutil.pids():
+        try:
+            proc = psutil.Process(pid)
+            if pid != me and proc.create_time() >= since - 1.0:  # 1 s: create_time rounding
+                live.append(proc)
+        except psutil.Error:
+            continue
+    return live
+
+
 def owned_processes(home: WinHome, *, since: float) -> list[Any]:
     """Every live process created at/after ``since`` (epoch s) that belongs to ``home``,
     whatever its parent. Windows never re-parents: a child of a killed process keeps a
     dangling ppid, so ``Process.children()`` (and ``taskkill /T``) cannot see it. Finding
     orphans needs ownership, not ancestry."""
-    import psutil
-
     root = os.path.normcase(os.path.normpath(str(home.root)))
     hermes_home = os.path.normcase(os.path.normpath(str(home.hermes_home)))
-    me = os.getpid()
-    owned = []
-    for proc in psutil.process_iter():
-        try:
-            if proc.pid == me or proc.create_time() < since - 1.0:  # 1 s: create_time rounding
-                continue
-        except psutil.Error:
-            continue
-        if _owned_by(proc, root, hermes_home):
-            owned.append(proc)
-    return owned
+    return [proc for proc in live_processes(since=since) if _owned_by(proc, root, hermes_home)]
 
 
 def describe(procs: Iterable[Any]) -> list[str]:

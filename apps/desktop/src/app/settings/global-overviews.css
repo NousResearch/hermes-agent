@@ -3,6 +3,11 @@
 .global-settings-overview {
   --settings-section-gap: var(--portal-page-rhythm);
   display: grid;
+  /* One column that never grows past the page: an implicit auto track sizes to its widest child's
+     min-content, so one long unbroken line (an errors.log traceback) widened every card on the page
+     past the window instead of scrolling inside the log viewer. The section, disclosure-body and
+     model-settings stacks below are the same one-column grids and carry the same bound. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--settings-section-gap);
 }
 
@@ -110,6 +115,7 @@
 /* Section head: inherits shared .portal-section-head geometry (flush on left and right text edges). */
 .global-settings-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
 }
 
@@ -193,6 +199,7 @@
 
 .global-settings-disclosure-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
   padding: 0 var(--portal-settings-inset) var(--portal-card-pad-block);
 }
@@ -262,6 +269,7 @@
 /* Model settings' blocks: 24px in global Settings, the page rhythm inside Agent Settings (895:22651). */
 .model-settings-stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
 }
 
@@ -474,6 +482,13 @@
   color: var(--ui-text-secondary);
 }
 
+/* Custom endpoints: the row whose editor is open carries one full-bleed tint under the card's own
+   corners. The tint is the row's single bleed band (portal-row-bleed-hover), so selecting a saved
+   endpoint never stacks a second hover box inside the card. */
+:root[data-shell='portal'] .portal-card > .portal-row-bleed-hover[data-selected='true']::before {
+  background: var(--portal-surface-selected);
+}
+
 /* Gateways & Machines (856:5142) */
 
 .gateway-connection-editor {
@@ -567,10 +582,12 @@
 .gateway-mode-card {
   position: relative;
   isolation: isolate;
-  display: flex;
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
   min-height: 12.5rem;
-  flex-direction: column;
   gap: 0.375rem;
   padding: 1rem;
   border-radius: var(--portal-radius-tile);
@@ -595,22 +612,19 @@
   --gateway-mode-art: url('../../assets/gateway-mode-local.avif');
 }
 
-/* Figma's 64px image slot; the art itself is the mask group around it, 139 x 97 at 135 wide. */
 .gateway-mode-card-art {
   position: relative;
   z-index: -1;
-  height: 4rem;
-  flex: none;
+  width: calc(100% + 2.295rem);
+  margin: -1.074rem -1.1475rem 0;
+  aspect-ratio: 279 / 194;
+  align-self: start;
 }
 
 .gateway-mode-card-art::before {
   content: '';
   position: absolute;
-  /* token-exempt: Figma's mask group sits 18.36 / 17.19px outside the image slot (18563:12537). */
-  top: -1.074rem;
-  left: -1.1475rem;
-  width: calc(100% + 2.295rem);
-  aspect-ratio: 279 / 194;
+  inset: 0;
   background: var(--gateway-mode-art) 0 0 / 100% 100% no-repeat;
   mix-blend-mode: lighten;
 }
@@ -623,7 +637,6 @@
 
 .gateway-mode-card-title {
   display: flex;
-  flex: 1;
   align-items: flex-start;
   gap: 0.375rem;
   font-size: var(--portal-settings-row-label-size);

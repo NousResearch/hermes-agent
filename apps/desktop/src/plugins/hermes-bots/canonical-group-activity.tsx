@@ -2,6 +2,7 @@ import { Button } from '@hermes/plugin-sdk'
 import { Fragment, type MouseEvent, useMemo, useRef } from 'react'
 
 import type { CanonicalGroupEvent } from './canonical-group-history'
+import { isWholeLog } from './canonical-group-log'
 import type { CanonicalRoomMember } from './canonical-groups'
 import { RoomBotAvatar } from './group-room-avatar'
 import { focusThread, isBusyStatus, memberOutcomes, memberStatus, type MemberStatus, type RoomCycle, roomCycle, type RoomLogEvent, type RoomMemberActivity } from './group-room-status'
@@ -37,7 +38,8 @@ const PHASE: Partial<Record<MemberStatus['kind'], string>> = { working: 'working
 const statusOf = (statuses: Map<string, MemberStatus>, member: CanonicalRoomMember): MemberStatus =>
   statuses.get(member.member_id) ?? { kind: 'idle' }
 
-export function CanonicalGroupRoster({ members = [], label, labels, statuses, peerBadges }: {
+export function CanonicalGroupRoster({ connectionId, members = [], label, labels, statuses, peerBadges }: {
+  connectionId?: string
   members?: CanonicalRoomMember[]; label: string; labels: RoomStatusLabels & { lead: string }; statuses: Map<string, MemberStatus>
   peerBadges?: ReadonlyMap<string, string | undefined>
 }) {
@@ -47,7 +49,7 @@ export function CanonicalGroupRoster({ members = [], label, labels, statuses, pe
     {members.map(member => {
       const status = statusOf(statuses, member)
 
-      return <MemberStatusChip avatar={<RoomBotAvatar name={avatarName(member)} size={18} />}
+      return <MemberStatusChip avatar={<RoomBotAvatar connectionId={connectionId} member={member} name={avatarName(member)} size={18} />}
         badge={[(member as { lead?: unknown }).lead && labels.lead, peerBadges?.get(member.member_id)].filter(Boolean).join(' · ') || undefined} key={member.member_id}
         labels={labels} name={canonicalMemberName(member)} phase={PHASE[status.kind] ?? 'idle'} status={status} />
     })}
@@ -55,14 +57,15 @@ export function CanonicalGroupRoster({ members = [], label, labels, statuses, pe
 }
 
 /** A typing-style row per working member at the end of the transcript. */
-export function CanonicalGroupTyping({ members = [], labels, statuses }: {
+export function CanonicalGroupTyping({ connectionId, members = [], labels, statuses }: {
+  connectionId?: string
   members?: CanonicalRoomMember[]; labels: RoomStatusLabels; statuses: Map<string, MemberStatus>
 }) {
   return <>{members.map(member => {
     const status = statusOf(statuses, member)
 
     return isBusyStatus(status)
-      ? <RoomTypingRow avatar={<RoomBotAvatar name={avatarName(member)} size={ROOM_AVATAR_SIZE} />} key={member.member_id} labels={labels}
+      ? <RoomTypingRow avatar={<RoomBotAvatar connectionId={connectionId} member={member} name={avatarName(member)} size={ROOM_AVATAR_SIZE} />} key={member.member_id} labels={labels}
         name={canonicalMemberName(member)} status={status} />
       : null
   })}</>
@@ -92,6 +95,8 @@ export function CanonicalGroupCycle({ cycle, driver, members = [], labels, statu
     text={busy.length ? `${labels.memberWorking}: ${busy.map(canonicalMemberName).join(', ')}` : labels.groupWorking} working={[]} />
 }
 
+const NO_LOG: RoomLogEvent[] = []
+
 /** `value`, or the last one while equal by content. Each read builds new objects; the room's memos key on
  *  identity. Compares only when `value` itself is new (a read), never on a re-render that reuses it. */
 export function useSameValue<T>(value: T): T {
@@ -109,7 +114,9 @@ export function useSameValue<T>(value: T): T {
  *  Clock-free: it re-derives when the log or the live rows change, never as time passes. */
 export function useCanonicalRoomLive(events: CanonicalGroupEvent[], driver: CanonicalDriverStatus | undefined, members: CanonicalRoomMember[], replyThread?: string) {
   const activity = useSameValue(driver?.member_activity)
-  const log = events as RoomLogEvent[]
+  const whole = isWholeLog(events)
+  // Rounds, endings and outcomes hang off a discussion's first message, which a room still loading may lack.
+  const log = whole ? events as RoomLogEvent[] : NO_LOG
   const focus = useMemo(() => focusThread(log, replyThread), [log, replyThread])
   const outcomes = useMemo(() => memberOutcomes(log), [log])
   const stopConfirmed = !!driver?.counts && driver.working === false && activity?.length === 0 &&
@@ -120,8 +127,8 @@ export function useCanonicalRoomLive(events: CanonicalGroupEvent[], driver: Cano
     [log, activity, driver?.max_rounds, focus, stopConfirmed])
 
   const statuses = useMemo(
-    () => new Map(members.map(member => [member.member_id, memberStatus(member.member_id, activity, outcomes)])),
-    [members, activity, outcomes])
+    () => new Map(members.map(member => [member.member_id, memberStatus(member.member_id, activity, outcomes, whole)])),
+    [members, activity, outcomes, whole])
 
   return {
     // "Settled" isn't true while a turn waits on a person: its Retry and Discard say what's next.

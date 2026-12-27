@@ -105,11 +105,11 @@ export function SignInRecovery() {
           {rows}
         </ul>
         <div className="discovery-welcome-actions">
-          <Button className="discovery-welcome-action" onClick={restart}>
-            {copy.tryAgain}
-          </Button>
           <Button className="discovery-welcome-action" onClick={restart} variant="secondary">
             {copy.otherEmail}
+          </Button>
+          <Button className="discovery-welcome-action" onClick={restart}>
+            {copy.tryAgain}
           </Button>
         </div>
         <p className="discovery-welcome-lead discovery-status-expired">

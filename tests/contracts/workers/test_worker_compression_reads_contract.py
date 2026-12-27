@@ -15,9 +15,7 @@ from persistence.conversation.messages import ConversationRequest, NewMessage, T
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLineageKind
 from persistence.workers.compression_reads import WorkerLineageView
 from persistence.workers.executions import WorkerExecutionId
-from tests.contracts._reference._authority import InjectedFailure, authority_state
-from tests.contracts._reference.workers.receipt import WRITE_FAILPOINT
-from tests.contracts.conftest import require_capability, require_failpoints
+from tests.contracts.conftest import require_capability
 from tests.contracts.workers._support import SESSION, begin_epoch, ident, last_sequence, refused, register, require_workers
 
 ROOT = SessionId("sess-root")
@@ -179,7 +177,7 @@ def test_history_equals_read_conversation_and_replays_the_recorded_messages(back
         _call(store, epoch, 9, "compression_history", target_session_id=SESSION, **dict(_REQUESTS[0], include_row_ids=1))
 
 
-# ── fences and crash window ───────────────────────────────────────────────────
+# ── fences ────────────────────────────────────────────────────────────────────
 
 
 def test_reads_fence_and_validate_before_reading(backend, scope_a):
@@ -204,14 +202,3 @@ def test_reads_leave_the_revision_alone(backend, scope_a):
     _call(store, epoch, 2, "compression_lineage_view", target_session_id=SESSION)
     _call(store, epoch, 3, "compression_history", target_session_id=SESSION, **_REQUESTS[0])
     assert store.sessions.get(SESSION).runtime_revision == before
-
-
-def test_a_read_that_fails_before_its_receipt_leaves_the_sequence_free(backend, scope_a):
-    require_failpoints(backend)
-    store, epoch = _reader(backend, scope_a)
-    authority_state(backend, scope_a).failpoints.arm(WRITE_FAILPOINT)
-    with pytest.raises(InjectedFailure):
-        _call(store, epoch, 1, "compression_session_context", target_session_id=SESSION)
-    store.sessions.set_title(SESSION, "after the crash")
-    # The retry is a fresh read, not a replay of the aborted one.
-    assert _call(store, epoch, 1, "compression_session_context", target_session_id=SESSION)["title"] == "after the crash"

@@ -7,6 +7,8 @@ export const jaGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Hermes ホスト',
   webappHostDesc:
     'Webapp は常にそれを配信する Hermes ホスト上で動作します。下の保存済み接続はこのマシンの一覧で、Hermes Desktop アプリと共有されます。他のゲートウェイにはこのホスト経由で接続します。',
+  useTokenInstead: '代わりにセッショントークンを使う',
+  signInInstead: '代わりにサインインする',
   webappOauthPaste: {
     title: 'サインインを完了',
     description: 'サインインのタブが読み込めないアドレスで止まった場合（このブラウザがゲートウェイのマシン上にない場合）、そのアドレスをここに貼り付けてください。',
@@ -62,12 +64,13 @@ export const jaGatewayHost: GatewayHostTranslations = {
     title: 'このコンピューターでの実行',
     description:
       '別のマシンで動くこのエージェントが、このコンピューターでコマンドの実行、ファイルの読み取りと編集、アプリの操作を行えるようにします。設定はエージェントごとです。Hermes のコマンド承認は引き続き適用されます。',
-    modes: { off: 'オフ', ask: '毎回確認する', always: '常に許可' },
+    overviewDescription: 'このコンピューターでコマンドの実行、ファイルの編集、アプリの操作',
     status: (os, shell) => `${os} · ${shell}`,
     noGitBash:
       'ここでコマンドを実行するには Git for Windows が必要です。git-scm.com からインストールし、Hermes を再起動してください。',
     computerUseOn: 'コンピューター操作を利用できます。',
     computerUseOff: 'このコンピューターにはコンピューター操作がインストールされていません。',
-    failed: 'この設定を変更できませんでした'
+    failed: 'この設定を変更できませんでした',
+    notAsked: '未確認: このエージェントが初めてこのコンピューターを使おうとしたときに確認します。'
   }
 }

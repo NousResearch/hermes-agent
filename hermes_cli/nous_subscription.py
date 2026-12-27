@@ -319,11 +319,11 @@ def _audio_features(
     managed: dict[str, bool], selected: dict[str, Optional[str]], use_gateway: dict[str, bool],
 ) -> tuple[NousFeatureState, NousFeatureState]:
     tts_gw, stt_gw = use_gateway["tts"], use_gateway["stt"]
-    # STT default is "local" (faster-whisper, needs a pip install); Nous subscribers are routed to the
-    # managed audio gateway by apply_nous_managed_defaults. The "nous" selection is serviced by OpenAI
-    # — normalize so downstream vendor checks hold.
+    # Unset STT runs what the transcriber's autodetect runs: the managed gateway for a signed-in,
+    # entitled Nous account, else local faster-whisper (an API key alone never selects a paid API).
+    # The "nous" selection is serviced by OpenAI — normalize so downstream vendor checks hold.
     tts_current = _audio_provider(tts_cfg, "edge", tts_gw)
-    stt_current = _audio_provider(stt_cfg, "local", stt_gw)
+    stt_current = _audio_provider(stt_cfg, "openai" if selected["stt"] is None and managed["stt"] else "local", stt_gw)
     # Whisper reuses the TTS audio key (VOICE_TOOLS_OPENAI_KEY, falling back to OPENAI_API_KEY).
     audio_key = bool(resolve_openai_audio_api_key())
     direct_openai_tts, direct_openai_stt = audio_key and not tts_gw, audio_key and not stt_gw
@@ -347,7 +347,8 @@ def _audio_features(
     }.get(stt_current, False))
     stt = _state(
         "stt", available=stt_available, active=stt_available, toolset_enabled=True,
-        managed_by_nous=stt_current == "openai" and managed["stt"] and not direct_openai_stt,
+        # managed["stt"] holds only for an unset or "nous" selection, and both bill the gateway.
+        managed_by_nous=stt_current == "openai" and managed["stt"],
         current_provider=_provider_label("stt", stt_current), explicit_configured=selected["stt"] is not None,
     )
     return tts, stt

@@ -1,5 +1,15 @@
 import { spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -150,6 +160,9 @@ describe('run-tsrs.mjs typechecker selection', () => {
 
     const clean = typecheck(launcher, project)
     expect(clean.status, clean.output).toBe(0)
+    // The clean run left incremental build info; the next run must still see the new error.
+    const buildInfo = path.join(path.dirname(path.dirname(path.dirname(launcher))), 'node_modules', '.cache', 'hermes-tsbuildinfo')
+    expect(readdirSync(buildInfo)).toHaveLength(1)
 
     writeFileSync(path.join(project, 'sample.ts'), TYPE_ERROR)
     const bad = typecheck(launcher, project)

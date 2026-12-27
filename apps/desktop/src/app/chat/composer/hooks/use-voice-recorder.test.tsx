@@ -48,6 +48,7 @@ function wrapper({ children }: { children: ReactNode }) {
 }
 
 function mount(handlers: {
+  onTranscribeAudio?: (audio: Blob) => Promise<string>
   onTranscript?: (text: string) => void
   onTranscriptAndSend?: (text: string) => void
 } = {}) {
@@ -55,8 +56,7 @@ function mount(handlers: {
     () =>
       useVoiceRecorder({
         focusInput: vi.fn(),
-        maxRecordingSeconds: 120,
-        onTranscribeAudio: vi.fn().mockResolvedValue(''),
+        onTranscribeAudio: handlers.onTranscribeAudio ?? vi.fn().mockResolvedValue(''),
         onTranscript: handlers.onTranscript ?? vi.fn(),
         onTranscriptAndSend: handlers.onTranscriptAndSend
       }),
@@ -80,6 +80,31 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('useVoiceRecorder', () => {
+  it('a second stop while the recorder settles leaves the take to the first one', async () => {
+    const onTranscript = vi.fn()
+    const view = mount({ onTranscribeAudio: vi.fn().mockResolvedValue('Finished dictation'), onTranscript })
+
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('recording'))
+
+    // The first stop's recording is still pending; a second stop in the same render (or the
+    // recording limit next to a manual stop) meets an inactive recorder, which answers null.
+    let settle!: (value: { audio: Blob; durationMs: number; heardSpeech: boolean }) => void
+    mic.handle.stop
+      .mockImplementationOnce(() => new Promise(resolve => (settle = resolve)))
+      .mockImplementationOnce(async () => null)
+
+    const { dictate } = view.result.current
+    act(() => {
+      dictate()
+      dictate()
+    })
+    await act(async () => settle({ audio: new Blob(['x']), durationMs: 500, heardSpeech: true }))
+
+    await waitFor(() => expect(onTranscript).toHaveBeenCalledExactlyOnceWith('Finished dictation'))
+    expect(mic.handle.stop).toHaveBeenCalledTimes(1)
+  })
+
   it('never inserts an empty transcript into an existing draft', async () => {
     const onTranscript = vi.fn()
     const view = mount({ onTranscript })

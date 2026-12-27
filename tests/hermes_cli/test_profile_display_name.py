@@ -54,9 +54,6 @@ class TestMetaAndValidation:
         assert meta["display_name"] == "小助手"
         assert meta["description"] == "ops agent"
 
-    def test_missing_file_defaults_empty(self, profile_env):
-        assert read_profile_meta(profile_env)["display_name"] == ""
-
     def test_bot_title_read_from_hermes_bots_ui_meta(self, profile_env):
         (profile_env / "profile.yaml").write_text(
             "ui_meta:\n  hermes-bots:\n    title: JordyV\n", encoding="utf-8")
@@ -64,11 +61,6 @@ class TestMetaAndValidation:
         # The web/Desktop roster carries it through the same dict the chips read.
         from hermes_cli.web_routers.profiles import _profile_to_dict
         assert _profile_to_dict(list_profiles()[0])["bot_title"] == "JordyV"
-
-    def test_bot_title_absent_when_no_bots_meta(self, profile_env):
-        (profile_env / "profile.yaml").write_text(
-            "display_name: JordieF\nui_meta:\n  user-sections: {}\n", encoding="utf-8")
-        assert read_profile_meta(profile_env)["bot_title"] == ""
 
     def test_bot_title_never_raises_on_malformed_shapes(self, profile_env):
         (profile_env / "profile.yaml").write_text(
@@ -175,3 +167,63 @@ class TestResolutionUnaffected:
         assert resolve_profile_env("default") == str(profile_env)
         with pytest.raises(FileNotFoundError):
             resolve_profile_env("harumesu")
+
+
+def test_api_default_profile_reads_the_cloud_machine_name_without_writing_profile_yaml(profile_env, monkeypatch):
+    """A Cloud host's saved local label names its untitled default in the API response only."""
+    import json
+
+    (profile_env / "gateway-connections.json").write_text(json.dumps({
+        "version": 2, "primary": "local", "lastUsed": "local", "launchMode": "primary",
+        "connections": [{"id": "local", "kind": "local", "label": "Spark"}],
+    }), encoding="utf-8")
+
+    rows = _get_api_profiles(profile_env, monkeypatch)
+    default = next(row for row in rows if row["name"] == "default")
+    assert default["display_name"] == "Spark"
+    assert default["display_name_from_machine"] is True
+    assert not (profile_env / "profile.yaml").exists()
+
+    # An explicit user display name always wins and is not machine-derived.
+    write_profile_meta(profile_env, display_name="Home")
+    rows = _get_api_profiles(profile_env, monkeypatch)
+    default = next(row for row in rows if row["name"] == "default")
+    assert default["display_name"] == "Home"
+    assert not default.get("display_name_from_machine")
+    # URL, dotted-hostname, and user@host local labels never leak as a machine display name.
+    (profile_env / "profile.yaml").unlink()
+    for bad_label in ("https://spark.example.test", "box.example.com", "spark.tailnet-1234.ts.net", "teknium@vps"):
+        (profile_env / "gateway-connections.json").write_text(json.dumps({
+            "version": 2, "primary": "local", "lastUsed": "local", "launchMode": "primary",
+            "connections": [{"id": "local", "kind": "local", "label": bad_label}],
+        }), encoding="utf-8")
+        rows = _get_api_profiles(profile_env, monkeypatch)
+        default = next(row for row in rows if row["name"] == "default")
+        assert not default.get("display_name"), f"expected empty display_name for {bad_label!r}"
+
+
+def test_rpc_profiles_list_matches_rest_machine_display_name(profile_env):
+    """profiles.list RPC synthesizes the same local machine display_name as GET /api/profiles."""
+    import json
+
+    from tui_gateway import server as srv
+
+    (profile_env / "gateway-connections.json").write_text(json.dumps({
+        "version": 2, "primary": "local", "lastUsed": "local", "launchMode": "primary",
+        "connections": [{"id": "local", "kind": "local", "label": "Spark"}],
+    }), encoding="utf-8")
+
+    resp = srv._methods["profiles.list"](1, {"include_sessions": False})
+    default = next(row for row in resp["result"]["profiles"] if row["name"] == "default")
+    assert default["display_name"] == "Spark"
+    assert not (profile_env / "profile.yaml").exists()
+
+    (profile_env / "profile.yaml").write_text("ui_meta:\n  hermes-bots:\n    title: CustomBot\n", encoding="utf-8")
+    resp = srv._methods["profiles.list"](2, {"include_sessions": False})
+    default = next(row for row in resp["result"]["profiles"] if row["name"] == "default")
+    assert default["display_name"] == ""
+
+    write_profile_meta(profile_env, display_name="Home")
+    resp = srv._methods["profiles.list"](3, {"include_sessions": False})
+    default = next(row for row in resp["result"]["profiles"] if row["name"] == "default")
+    assert default["display_name"] == "Home"

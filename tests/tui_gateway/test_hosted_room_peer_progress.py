@@ -35,7 +35,7 @@ def test_peer_poll_uses_the_task_generation_and_late_replaced_polls_stay_out(tmp
 
     old_info = poll(1)
     record(old_task, old_info)
-    assert task_progress("room", task_id, 1) == {"tool": "terminal", "progress_at": 1234.5}
+    assert task_progress("room", task_id, 1, owner=service.progress_owner) == {"tool": "terminal", "progress_at": 1234.5}
     service.retry_room_task("room", task_id=task_id, member_id="worker", execution_generation=1)
     driver.start_task(service.store, old_task["identity"], lease, placement=service.placement,
                       expected_cancel_generation=0, clock=service.runtime.clock)
@@ -45,7 +45,7 @@ def test_peer_poll_uses_the_task_generation_and_late_replaced_polls_stay_out(tmp
     record(current, old_info)  # a transport answer for a different attempt is rejected too
     assert "progress_at" not in _worker_row(service)
     record(current, poll(2))  # the peer's admission generation must not replace the home's
-    forget_task_progress("room", task_id, 1)  # retirement may race the replacement's first frame
+    forget_task_progress("room", task_id, 1, owner=service.progress_owner)  # retirement may race the replacement's first frame
     record(old_task, old_info)
     assert {k: _worker_row(service)[k] for k in ("tool", "progress_at")} == {
         "tool": "web_search", "progress_at": 1234.5}

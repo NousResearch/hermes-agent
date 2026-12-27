@@ -1,15 +1,16 @@
-# Draft catalog entry — submit only after ROCK's final GO.
 name: ideacut
 repo: "https://github.com/ranggaoscar/ideacut"
-sha: "b78cdff6327a2d3baf2023a1d7798207e4334dff"
-version: "1.2.0"
+sha: "a04f11d1a39fb158e8f08533f66738f5e73c6cba"
+version: "2.0.0"
 title: "IDEA CUT"
-image: "https://raw.githubusercontent.com/ranggaoscar/ideacut/67a6f701d4c939c6de052ba4b3ae8a3e04b5bb3a/assets/brand/covers/catalog-cover.png"
+image: "https://raw.githubusercontent.com/ranggaoscar/ideacut/a04f11d1a39fb158e8f08533f66738f5e73c6cba/assets/brand/covers/catalog-cover.png"
 screenshots:
-  - "https://raw.githubusercontent.com/ranggaoscar/ideacut/67a6f701d4c939c6de052ba4b3ae8a3e04b5bb3a/assets/brand/screenshots/01-gallery.png"
-  - "https://raw.githubusercontent.com/ranggaoscar/ideacut/67a6f701d4c939c6de052ba4b3ae8a3e04b5bb3a/assets/brand/screenshots/02-studio.png"
-  - "https://raw.githubusercontent.com/ranggaoscar/ideacut/67a6f701d4c939c6de052ba4b3ae8a3e04b5bb3a/assets/brand/screenshots/03-export.png"
-description: "Turns a chat brief into an editable, art-directed video: seven agent tools capture and record a public page, write typed scenes, revise them and export H.264 MP4 locally with Chromium and FFmpeg. Capture goes through a loopback validating proxy that refuses private/loopback/metadata targets. Optional narration is sent to the user's configured TTS provider; the live preview is silent. Disclosure — ideacut_capture and ideacut_record open model-chosen public web pages in your installed Chrome/Edge (headless) and can scroll, click and type into them (forms included); every connection goes through a loopback-only proxy that refuses private, loopback and cloud-metadata addresses. Scene images, clips and music may be any local file path the agent names and are copied into the plugin's data folder. Rendering runs your system FFmpeg/ffprobe. Voice-over (off by default) sends each scene's narration text to your configured Hermes TTS provider (directly via edge-tts when that provider is Edge)."
+  - "https://raw.githubusercontent.com/ranggaoscar/ideacut/a04f11d1a39fb158e8f08533f66738f5e73c6cba/assets/brand/screenshots/01-gallery.png"
+  - "https://raw.githubusercontent.com/ranggaoscar/ideacut/a04f11d1a39fb158e8f08533f66738f5e73c6cba/assets/brand/screenshots/02-studio.png"
+  - "https://raw.githubusercontent.com/ranggaoscar/ideacut/a04f11d1a39fb158e8f08533f66738f5e73c6cba/assets/brand/screenshots/03-export.png"
+  - "https://raw.githubusercontent.com/ranggaoscar/ideacut/a04f11d1a39fb158e8f08533f66738f5e73c6cba/assets/brand/screenshots/04-v2-macos-demo.png"
+  - "https://raw.githubusercontent.com/ranggaoscar/ideacut/a04f11d1a39fb158e8f08533f66738f5e73c6cba/assets/brand/screenshots/05-v2-trend-showcase.png"
+description: "Agentic video production studio inside Hermes for product demos, tutorials, and trend-driven social content: ten agent tools capture and record public web flows, fetch royalty-free B-roll, detect video highlights, build 15 typed scenes with word-level kinetic captions, EN/ID voice presets, mood music + CC0 SFX with FFmpeg auto-ducking, and export H.264/AAC MP4 locally with Chromium and FFmpeg. Disclosure — ideacut_capture, ideacut_record (with optional storage_state_path and pre_steps, include_auth: false by default), and ideacut_trend_capture open model-chosen public web pages in installed Chromium/Chrome/Edge (headless) and can scroll, click, and type into them (forms included); every connection routes through a loopback-only validating proxy that refuses private, loopback, LAN, and cloud-metadata addresses and blocks WebSockets and service workers. ideacut_fetch_media queries Wikimedia Commons and Internet Archive (or optional Pexels/Pixabay when PEXELS_API_KEY/PIXABAY_API_KEY are set) and downloads assets via DNS-pinned public-IP connections into plugin-data/ideacut/ with license metadata. Local scene images, clips, and music named by the agent are copied into plugin-data/ideacut/, and rendering/highlight analysis run system FFmpeg/ffprobe. Voice-over (off by default) sends narration text to Edge TTS (edge-tts) by default, or to optional BYOK providers (ELEVENLABS_API_KEY, GEMINI_API_KEY, GOOGLE_TTS_API_KEY), local CPU kokoro, or Hermes's configured TTS when selected; all API keys are read through agent.secret_scope.get_secret; the live preview is silent."
 maintainer: "ROCK"
 tier: community
 category: desktop
@@ -22,13 +23,21 @@ capabilities:
     - ideacut_get
     - ideacut_capture
     - ideacut_record
+    - ideacut_fetch_media
+    - ideacut_clip_highlights
+    - ideacut_trend_capture
     - ideacut_preview
     - ideacut_export
   provides_hooks: []
   provides_middleware: []
-  requires_env: []
+  requires_env:
+    - PEXELS_API_KEY
+    - PIXABAY_API_KEY
+    - ELEVENLABS_API_KEY
+    - GEMINI_API_KEY
+    - GOOGLE_TTS_API_KEY
 known_issues:
-  - "Narration uses an internal Hermes TTS import (catalog rule 9 warning); a public seam is not available yet."
+  - "Optional Hermes TTS fallback imports internal tools.tts_tool (catalog rule 9 warning) and fails closed when unavailable; the default Edge TTS provider does not use it."
   - "Clip audio is discarded on import. Desktop/mobile capture requires separate host tools or imported recordings."
-  - "The preview is silent; music and voice exist only in the exported file."
+  - "The live preview is silent; music, SFX, and voice exist only in the exported file."
 docs_url: "https://github.com/ranggaoscar/ideacut#readme"

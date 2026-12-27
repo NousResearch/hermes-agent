@@ -192,9 +192,20 @@ def _exchange(process, message, *, callbacks, pause_event):
 
     def send(data):
         with write_lock:
+            if writer.closed:
+                return
             cancelled = pause_event is not None and pause_event.is_set()
-            writer.write(json.dumps({"id": request_id, "cancel": cancelled, **data}) + "\n")
-            writer.flush()
+            try:
+                writer.write(json.dumps({"id": request_id, "cancel": cancelled, **data}) + "\n")
+                writer.flush()
+            except OSError:
+                # The worker is gone (it can die before reading its request): the read loop reports
+                # that as the transport failure, as when its death shows at the read. Close the pipe
+                # now so no later close re-flushes the stuck bytes into another BrokenPipeError.
+                try:
+                    writer.close()
+                except OSError:
+                    pass
 
     def watch_pause():
         assert pause_event is not None
@@ -470,13 +481,15 @@ def ensure_environment(
 def ensure_project_environment(
     name: str, project: Path, *, extras: Sequence[str] = (), groups: Sequence[str] = (),
     root: Path | None = None, env: Mapping[str, str] | None = None,
-    explicit: bool = False, timeout: int = 1800,
+    explicit: bool = False, timeout: int = 1800, pool: Path | None = None,
 ) -> Path:
     """Select an isolated environment of the project's locked dependencies."""
     arguments = {
         "name": name, "project": Path(project), "extras": list(extras), "groups": list(groups),
         "root": root, "explicit": explicit, "timeout": timeout,
     }
+    if pool is not None:
+        arguments["pool"] = Path(pool)
     if env is not None:
         arguments["env"] = dict(env)
     return Path(_python_operation("ensure_project_environment", arguments))

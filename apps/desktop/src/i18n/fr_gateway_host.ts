@@ -7,6 +7,8 @@ export const frGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Hôte Hermes',
   webappHostDesc:
     'La Webapp s’exécute toujours sur l’hôte Hermes qui la sert. Les connexions enregistrées ci-dessous sont la liste de cette machine, partagée avec l’app Hermes Desktop ; les autres passerelles sont atteintes via cet hôte.',
+  useTokenInstead: 'Utiliser plutôt un jeton de session',
+  signInInstead: 'Se connecter plutôt',
   webappOauthPaste: {
     title: 'Terminer la connexion',
     description:
@@ -69,12 +71,13 @@ export const frGatewayHost: GatewayHostTranslations = {
     title: 'Exécution sur cet ordinateur',
     description:
       'Autorisez cet agent, qui tourne sur une autre machine, à exécuter des commandes, lire et modifier des fichiers et utiliser des apps sur cet ordinateur. Chaque agent a son propre réglage. Les approbations de commandes de Hermes s’appliquent toujours.',
-    modes: { off: 'Désactivé', ask: 'Demander à chaque fois', always: 'Toujours autoriser' },
+    overviewDescription: 'Exécuter des commandes, modifier des fichiers et utiliser des apps sur cet ordinateur',
     status: (os, shell) => `${os} · ${shell}`,
     noGitBash:
       'Git for Windows est nécessaire pour exécuter des commandes ici. Installez-le depuis git-scm.com, puis redémarrez Hermes.',
     computerUseOn: 'Le contrôle de l’ordinateur est disponible.',
     computerUseOff: 'Le contrôle de l’ordinateur n’est pas installé sur cet ordinateur.',
-    failed: 'Impossible de modifier ce réglage'
+    failed: 'Impossible de modifier ce réglage',
+    notAsked: 'Pas encore demandé : Hermes vous demande la première fois que cet agent veut utiliser cet ordinateur.'
   }
 }

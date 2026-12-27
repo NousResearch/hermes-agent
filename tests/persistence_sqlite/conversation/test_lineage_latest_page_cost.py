@@ -7,6 +7,7 @@ held the gateway's default executor for minutes. The latest page is now read fro
 segments only, and it must still be the page the whole-lineage read cuts.
 """
 
+import json
 from contextlib import contextmanager
 
 import pytest
@@ -14,10 +15,13 @@ import pytest
 from persistence.conversation.messages import TranscriptView
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.compression import publish_compression_child
-from persistence.sqlite.conversation._store import transcript_paging
+from persistence.sqlite.conversation._store import rare_rows, transcript_paging, usage
+from persistence.sqlite.conversation._store.timeline import get_session_timeline
 from persistence.sqlite.conversation._store.messages import append_messages_batch, deactivate_message
 from persistence.sqlite.conversation._store.sessions import create_session
+from persistence.sqlite.conversation._store.todo import get_latest_todo_result
 from persistence.sqlite.conversation._store.transcript_paging import get_messages_page
+from persistence.sqlite.conversation._store.usage import prompt_cache_generation
 
 SEGMENTS = 6
 TIP_ROWS = 40
@@ -65,8 +69,8 @@ def _vm_steps(db: StoreHolder, read) -> int:
     borrow = db._read_ctx
 
     @contextmanager
-    def counted_read(*, reopen: bool = True):
-        with borrow(reopen=reopen) as conn:
+    def counted_read(**how):
+        with borrow(**how) as conn:
             conn.set_progress_handler(tick, 1)
             try:
                 yield conn
@@ -100,6 +104,109 @@ def test_latest_page_does_not_run_the_whole_lineage_read(lineage):
     whole = _vm_steps(db, lambda: get_messages_page(db, tip, view=TranscriptView.DISPLAY, include_ancestors=True))
     # The earlier segments are probed for shared timestamps and uids only, never read and deduped.
     assert _vm_steps(db, latest_page) < 0.5 * whole
+
+
+def _long_tip(tmp_path, rows: int) -> StoreHolder:
+    """A rotated chat whose tip holds *rows* messages, the newest ones carried copies of archived rows."""
+    db = StoreHolder(tmp_path / f"tip{rows}.db")
+    create_session(db, "parent", source="desktop")
+    append_messages_batch(db, "parent", [{"role": "user", "content": "first", "timestamp": 1.0}])
+    publish_compression_child(db, parent_session_id="parent", child_session_id="tip", source="desktop",
+                              messages=[{"role": "assistant", "content": "child", "timestamp": 2.0}],
+                              require_compression_lease=False)
+    create_session(db, "solo", source="desktop")
+    for sid in ("solo", "tip"):
+        append_messages_batch(db, sid, [{"role": "user" if i % 100 == 99 and i < 400 else "assistant",
+                                         "content": f"m{i} " + "x" * 300, "timestamp": 10.0 + i} for i in range(rows)])
+    carried = db._read_all("SELECT id, role, content, timestamp, message_uid FROM messages WHERE session_id = 'tip' "
+                           "ORDER BY id DESC LIMIT 2", ())
+    db._execute_write(lambda conn: conn.execute(
+        "UPDATE messages SET active = 0, compacted = 1 WHERE session_id = 'tip'"))
+    append_messages_batch(db, "tip", [{k: row[k] for k in ("role", "content", "timestamp", "message_uid")}
+                                      for row in reversed(carried)])
+    append_messages_batch(db, "tip", [{"role": "assistant", "content": f"new {i}", "timestamp": 1e6 + i}
+                                      for i in range(4)])
+    return db
+
+
+@pytest.mark.parametrize("read", [
+    lambda db: _page(db, "tip"), lambda db: get_latest_todo_result(db, "tip", max_chars=10_000),
+    lambda db: get_session_timeline(db, "tip"), lambda db: get_session_timeline(db, "solo"),
+], ids=["newest-page", "todo-plan", "prompt-timeline", "prompt-timeline-one-segment"])
+def test_opening_a_chat_does_not_cost_more_as_its_tip_grows(tmp_path, read):
+    """In-place compaction archives into one segment: a 45k-row chat took 12 s to resume, a 24k-row one 9 s to paint."""
+    steps = []
+    for rows in (400, 3200):
+        db = _long_tip(tmp_path, rows)
+        try:
+            steps.append(_vm_steps(db, lambda db=db: read(db)))
+        finally:
+            db.close()
+    assert steps[1] < 1.5 * steps[0]
+
+
+def test_a_resume_counts_archived_rows_from_the_index(tmp_path):
+    """The count is one index entry per archived row; the message bodies (stored before ``compacted``) stay unread."""
+    db = _long_tip(tmp_path, 400)
+    try:
+        assert prompt_cache_generation(db, "tip") == 401
+        with db._read_ctx() as conn:
+            program = conn.execute("EXPLAIN " + usage._ARCHIVED_ROWS_SQL, ("tip",)).fetchall()
+        table = next(row["p1"] for row in program if row["opcode"] == "OpenRead")
+        assert not [row for row in program if row["opcode"] == "Column" and row["p1"] == table]
+    finally:
+        db.close()
+
+
+def test_an_upgraded_store_restores_the_plan_at_every_point_of_the_walk(tmp_path, monkeypatch):
+    """A store with history gets the rare-row table on the housekeeping tick, newest rows first; a plan is found
+    whether the walk has reached it, not reached it, or it was written meanwhile."""
+    db = _long_tip(tmp_path, 400)
+    try:
+        def plan(text: str, at: float) -> str:
+            result = json.dumps({"todos": [{"id": "1", "content": text, "status": "pending"}], "revision": 1})
+            call = {"id": text, "type": "function", "function": {"name": "todo", "arguments": "{}"}}
+            append_messages_batch(db, "tip", [
+                {"role": "assistant", "content": "", "tool_calls": [call], "timestamp": at},
+                {"role": "tool", "content": result, "tool_name": "todo", "tool_call_id": text, "timestamp": at + 1}])
+            return result
+
+        def restored() -> str | None:
+            return get_latest_todo_result(db, "tip", max_chars=10_000)
+
+        old = plan("old", 2e6)
+        append_messages_batch(db, "tip", [{"role": "user", "content": f"later {i}", "timestamp": 3e6 + i} for i in range(90)])
+        db._execute_write(lambda conn: [conn.execute(sql) for sql in (
+            "DROP TRIGGER messages_rare_rows_insert", "DROP TRIGGER messages_rare_rows_update", "DROP TABLE message_rare_rows")])
+        assert restored() == old
+        monkeypatch.setattr(rare_rows, "_BACKFILL_CHUNK", 50)
+        ticks = iter(range(1000))
+        monkeypatch.setattr(rare_rows.time, "monotonic", lambda: next(ticks))
+        covered = []
+        while not covered or covered[-1]:
+            rare_rows.backfill_rare_rows(db, budget_s=2)  # one chunk a tick
+            covered.append(db._read_retrying_ioerr(rare_rows.covered_from))
+            assert restored() == old
+        assert len(covered) > 3 and covered == sorted(covered, reverse=True)
+        assert restored() == old
+        new = plan("new", 4e6)
+        assert restored() == new
+    finally:
+        db.close()
+
+
+def test_a_walk_through_a_long_tip_is_the_whole_display(tmp_path):
+    db = _long_tip(tmp_path, 400)
+    try:
+        whole, _more, _cursor = get_messages_page(db, "tip", view=TranscriptView.DISPLAY, include_ancestors=True)
+        walked, cursor, more = [], None, True
+        while more:
+            rows, more, cursor = _page(db, "tip", cursor)
+            walked[:0] = rows
+        assert [(row["id"], row["content"]) for row in walked] == [(row["id"], row["content"]) for row in whole]
+        assert len(whole) == 406
+    finally:
+        db.close()
 
 
 def test_cursor_walk_from_the_tip_is_the_whole_lineage_display(lineage):

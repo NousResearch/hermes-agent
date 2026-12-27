@@ -24,9 +24,11 @@ sidebar_position: 9
 - **`disconnect()`** — 清理关闭 *(抽象方法)*
 - **`send()`** — 向聊天发送文本消息 *(抽象方法)*
 - **`send_typing()`** — 显示正在输入指示器（可选覆盖）
-- **`get_chat_info()`** — 返回聊天元数据（可选覆盖）
+- **`get_chat_info()`** — 返回聊天元数据 *(抽象方法)*
 
 适配器接收入站消息后，通过 `self.handle_message(event)` 转发，基类将其路由到 gateway runner。
+
+Gateway 总是以关键字参数调用 `connect(is_reconnect=...)`，因此每个适配器都必须接受该参数：首次冷启动时为 `False`，重连 watcher 恢复已断开的适配器时为 `True`。如果适配器会缓冲服务端更新队列，重连时应保留该队列，以便投递中断期间收到的消息；其他适配器可以忽略该参数。
 
 ## Plugin 路径（推荐） [#plugin-path-recommended]
 
@@ -76,7 +78,7 @@ class MyPlatformAdapter(BasePlatformAdapter):
         extra = config.extra or {}
         self.token = os.getenv("MY_PLATFORM_TOKEN") or extra.get("token", "")
 
-    async def connect(self) -> bool:
+    async def connect(self, *, is_reconnect: bool = False) -> bool:
         # 连接到平台 API，启动监听器
         self._mark_connected()
         return True
@@ -192,7 +194,7 @@ gateway:
 | `hermes status` | 显示带 `(plugin)` 标签的 plugin 平台 |
 | `hermes gateway setup` | Plugin 平台出现在设置菜单中 |
 | `hermes tools` / `hermes skills` | Plugin 平台出现在每平台配置中 |
-| Token 锁（多智能体） | 在 `connect()` 中使用 `acquire_scoped_lock()` |
+| Token 锁（多智能体） | 在 `connect()` 中调用 `self._acquire_platform_lock()`，在 `disconnect()` 中调用 `self._release_platform_lock()`（见 [Token 锁](#token-locks)） |
 | 孤立配置警告 | Plugin 缺失时输出描述性日志 |
 
 ## 环境变量驱动的自动配置
@@ -489,7 +491,7 @@ class NewPlatAdapter(BasePlatformAdapter):
         extra = config.extra or {}
         self._api_key = extra.get("api_key") or os.getenv("NEWPLAT_API_KEY", "")
 
-    async def connect(self) -> bool:
+    async def connect(self, *, is_reconnect: bool = False) -> bool:
         # 建立连接，启动轮询/webhook
         self._mark_connected()
         return True
@@ -626,9 +628,10 @@ search_files "newplat" output_mode="files_only" file_glob="*.py"
 如果你的适配器使用长轮询（如 Telegram 或 Weixin），使用轮询循环任务：
 
 ```python
-async def connect(self):
+async def connect(self, *, is_reconnect: bool = False) -> bool:
     self._poll_task = asyncio.create_task(self._poll_loop())
     self._mark_connected()
+    return True
 
 async def _poll_loop(self):
     while self._running:
@@ -642,11 +645,12 @@ async def _poll_loop(self):
 如果平台将消息推送到你的端点（如 WeCom 回调），运行 HTTP 服务器：
 
 ```python
-async def connect(self):
+async def connect(self, *, is_reconnect: bool = False) -> bool:
     self._app = web.Application()
     self._app.router.add_post("/callback", self._handle_callback)
     # ... 启动 aiohttp 服务器
     self._mark_connected()
+    return True
 
 async def _handle_callback(self, request):
     event = self._build_event(await request.text())
@@ -656,21 +660,20 @@ async def _handle_callback(self, request):
 
 对于有严格响应截止时间的平台（例如 WeCom 的 5 秒限制），始终立即确认，稍后通过 API 主动投递 agent 的回复。Agent 会话运行 3–30 分钟 — 在回调响应窗口内内联回复是不可行的。
 
-### Token 锁
+### Token 锁 [#token-locks]
 
-如果适配器持有带唯一凭据的持久连接，添加作用域锁以防止两个智能体使用相同凭据：
+如果适配器持有带唯一凭据的持久连接，请获取作用域锁，防止两个 profile 同时使用相同凭据。`BasePlatformAdapter` 提供了辅助方法：当另一个 gateway 已持有该凭据时，`_acquire_platform_lock(scope, identity, resource_desc)` 返回 `False`，并记录一个说明冲突的可重试致命错误，因此 `connect()` 只需直接返回。`_release_platform_lock()` 会释放适配器获取的锁。
 
 ```python
-from gateway.status import acquire_scoped_lock, release_scoped_lock
-
-async def connect(self):
-    if not acquire_scoped_lock("newplat", self._token):
-        logger.error("Token already in use by another profile")
+async def connect(self, *, is_reconnect: bool = False) -> bool:
+    if not self._acquire_platform_lock("newplat", self._token, "NewPlat bot token"):
         return False
     # ... 连接
+    return True
 
-async def disconnect(self):
-    release_scoped_lock("newplat", self._token)
+async def disconnect(self) -> None:
+    self._release_platform_lock()
+    # ... 关闭连接
 ```
 
 ## 参考实现

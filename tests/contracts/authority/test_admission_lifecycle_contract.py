@@ -146,6 +146,43 @@ def test_steer_transfers_a_queued_row_and_settle_decides_it(backend, scope_a):
     assert store.admissions.revert_steer(epoch=epoch, admission_id=delivered.admission_id, generation=claimed.generation) is False
 
 
+@pytest.mark.parametrize("ending", ["interrupted", "unknown"])
+def test_an_interrupted_transfer_keeps_its_delivery_evidence_by_admission_id(backend, scope_a, ending):
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    head = _admit(store, epoch, "r1")
+    answered, unanswered, legacy, back = (_admit(store, epoch, f"r{n}") for n in (2, 3, 4, 5))
+    claimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    for row in (answered, unanswered, legacy, back):
+        store.admissions.steer(epoch=epoch, admission_id=row.admission_id, generation=claimed.generation)
+    # A delivered transfer may carry its evidence (truthy: the outcome is unchanged); a bare True is unknown.
+    transfers = {answered.admission_id: "consumed", unanswered.admission_id: "needs_confirmation",
+                 legacy.admission_id: True, back.admission_id: False}
+    if ending == "unknown":
+        store.admissions.mark_unknown(epoch=epoch, admission_id=head.admission_id, generation=claimed.generation,
+                                      transfers=transfers)
+    else:
+        store.admissions.settle(epoch=epoch, admission_id=head.admission_id, generation=claimed.generation,
+                                outcome="interrupted", transfers=transfers)
+    # CONTRACT: outcomes are unchanged; each delivered-then-interrupted admission answers its evidence.
+    assert {store.admissions.get(admission_id=r.admission_id).outcome for r in (answered, unanswered, legacy)} == {"interrupted"}
+    assert [store.admissions.steer_evidence(admission_id=r.admission_id) for r in (answered, unanswered, legacy, back)] == [
+        "consumed", "needs_confirmation", "unknown", None]
+    assert store.admissions.steer_evidence(admission_id=head.admission_id) is None
+
+
+def test_a_completed_claim_records_no_evidence_for_its_steered_transfers(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    head, steered = _admit(store, epoch, "r1"), _admit(store, epoch, "r2")
+    claimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    store.admissions.steer(epoch=epoch, admission_id=steered.admission_id, generation=claimed.generation)
+    store.admissions.settle(epoch=epoch, admission_id=head.admission_id, generation=claimed.generation,
+                            outcome="completed", transfers={steered.admission_id: "needs_confirmation"})
+    assert store.admissions.get(admission_id=steered.admission_id).outcome == "steered"
+    assert store.admissions.steer_evidence(admission_id=steered.admission_id) is None
+
+
 def test_mark_unknown_fences_the_owner_and_settles_transfers_as_unknown(backend, scope_a):
     store = backend.open(scope_a)
     epoch = _seed(store)
@@ -230,6 +267,24 @@ def test_settle_boundary_closes_the_turn_on_the_transcript(backend, scope_a):
                             boundary=TurnBoundary("The gateway restarted.", replace_after=claimed.transcript_mark, display_metadata={"error": "restart"}))
     tail = store.messages.read_transcript(SESSION)[-1]
     assert (tail.role, tail.content, tail.display_kind, tail.display_metadata) == ("assistant", "The gateway restarted.", "failed_turn", {"error": "restart"})
+
+
+@pytest.mark.parametrize("before_claim", [False, True])
+def test_resolve_unknown_closes_only_the_claims_own_tool_tail(backend, scope_a, before_claim):
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    record = _admit(store, epoch, "r1")
+    result = NewMessage(role="tool", tool_call_id="call_1", content="done")
+    if before_claim:
+        store.messages.append(SESSION, result)
+    claimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    if not before_claim:
+        store.messages.append(SESSION, result)
+    rotated = store.runtime.begin_epoch(instance_id="next")
+    store.admissions.recover(epoch=rotated)
+    store.admissions.resolve_unknown(epoch=rotated, admission_id=record.admission_id, generation=claimed.generation)
+    tail = store.messages.read_transcript(SESSION)[-1]
+    assert (tail.role, tail.display_kind) == (("tool", None) if before_claim else ("assistant", "failed_turn"))
 
 
 def test_resolve_unknown_commits_a_captured_result_of_this_owner_only(backend, scope_a):

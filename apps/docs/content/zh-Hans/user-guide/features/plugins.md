@@ -290,7 +290,10 @@ pip 入口点插件可报告发行包版本，但不会因此转为 Git 管理�
 
 Gateway 按 `plugins.auto_update_check_hours` 检查更新，默认 24 小时，`0` 关闭。
 `check-updates` 不改写插件文件。检查记录可通过 `hermes pm status` 和桌面同步状态查看。
-默认通过 `hermes plugins update NAME` 手动应用；`plugins.auto_apply: true` 才允许跟踪的 Git 插件自动更新。
+自动更新默认开启（`plugins.auto_apply: true`）：gateway 的定期检查会自动应用目录插件的新固定版本和已跟踪 Git 插件的更新，
+与 `hermes plugins update` 使用同一安全扫描与同意流程；需要同意的更新（新增工具、能力、Python 依赖或扫描警告）会跳过并提示你处理。
+关闭方式：`hermes plugins auto-update off`（或桌面端插件页的 **Auto-update** 开关，或设置 `plugins.auto_apply: false`）；你显式设置的值会被保留。
+下一次打开的会话会一次性提示哪些插件已更新、哪些需要你审阅。自动更新绝不会把目录插件移到更旧的提交。
 固定版本、手动目录、来源漂移和 pip 发行包不参与自动应用。
 新引入或变更的 `update_url` 需通过 `trust-update-url` 审阅确认。
 

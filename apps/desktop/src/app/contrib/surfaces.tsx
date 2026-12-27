@@ -13,6 +13,7 @@ import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { $hermesStarting } from '@/store/boot'
 import { $activeConnectionId } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
@@ -172,6 +173,7 @@ export const StatusbarSurface = memo(function StatusbarSurface({
   const activeConnectionId = useStore($activeConnectionId)
   const activeGatewayProfile = useStore($activeGatewayProfile)
   const gatewayState = useStore($gatewayState)
+  const starting = useStore($hermesStarting)
   const setupGuide = useStore($setupGuideOnboarding)
   // The classic first run's demo layout hides the bar: behaviour, so it follows the preference.
   const demoLayout = useStore($chatOnboardingSolo) && !setupGuide
@@ -192,7 +194,8 @@ export const StatusbarSurface = memo(function StatusbarSurface({
     extraLeftItems,
     extraRightItems,
     freshDraftReady,
-    gatewayState,
+    // Not dialled yet, and not offline either.
+    gatewayState: starting && gatewayState === 'idle' ? 'connecting' : gatewayState,
     inferenceStatus,
     openAgents: actions.openAgents,
     openCommandCenterSection: actions.openCommandCenterSection,
@@ -220,16 +223,10 @@ export const StatusbarSurface = memo(function StatusbarSurface({
 })
 
 /** The workspace pane: the real route table (chat + full-page views + plugin
- *  routes). Subscribes to the gateway instance/state and ROUTES_AREA itself;
- *  the voice cap arrives as a prop. ChatView subscribes to its own session
- *  atoms, so streaming never round-trips through the controller. */
-export const ChatRoutesSurface = memo(function ChatRoutesSurface({
-  actions,
-  maxVoiceRecordingSeconds
-}: {
-  actions: WiringActions
-  maxVoiceRecordingSeconds?: number
-}) {
+ *  routes). Subscribes to the gateway instance/state and ROUTES_AREA itself.
+ *  ChatView subscribes to its own session atoms, so streaming never
+ *  round-trips through the controller. */
+export const ChatRoutesSurface = memo(function ChatRoutesSurface({ actions }: { actions: WiringActions }) {
   const activeConnectionId = useStore($activeConnectionId)
   const activeGatewayProfile = useStore($activeGatewayProfile)
   const gateway = useStore($gateway)
@@ -272,7 +269,6 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
   const chatView = (
     <ChatView
       gateway={gateway}
-      maxVoiceRecordingSeconds={maxVoiceRecordingSeconds}
       modelMenuContent={modelMenuContent}
       modelOptionsOwnerConnectionId={activeConnectionId || undefined}
       modelOptionsProfile={activeGatewayProfile}
@@ -343,9 +339,13 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
       {routeContributions.map(route => (
         <Route
           element={page(
-            <ContribBoundary id={route.key}>
-              <ContribRender render={route.render} />
-            </ContribBoundary>
+            <div className="flex h-full min-h-0 w-full flex-col" data-plugin-page="">
+              <div className="relative flex min-h-0 w-full flex-1 flex-col">
+                <ContribBoundary id={route.key}>
+                  <ContribRender render={route.render} />
+                </ContribBoundary>
+              </div>
+            </div>
           )}
           key={route.key}
           path={route.path.slice(1)}

@@ -1,4 +1,5 @@
-"""Regression for #156822: an unset voice effort must not change the session's thinking.
+"""#156822: an explicit ``""`` voice effort keeps the session's thinking (the cache-friendly opt-out);
+the shipped default turns voice reasoning off for speed and restores the session's afterwards.
 
 Loopback requests prove parameter/prefix continuity, not provider cache hits.
 """
@@ -24,8 +25,8 @@ def _agent(url, reasoning):
 
 
 @pytest.mark.parametrize("reasoning", [None, {"enabled": True, "effort": "high"}, {"enabled": False}])
-@pytest.mark.parametrize("config", ["", 'auxiliary:\n  voice_chat:\n    reasoning_effort: ""\n'])
-def test_alternating_voice_text_keeps_request_settings(tmp_path, monkeypatch, reasoning, config):
+@pytest.mark.parametrize("config,voice_effort", [("", "none"), ('auxiliary:\n  voice_chat:\n    reasoning_effort: ""\n', None)])
+def test_alternating_voice_text_keeps_request_settings(tmp_path, monkeypatch, reasoning, config, voice_effort):
     with FakeLLMServer([Text("answer") for _ in range(5)]) as server:
         home = write_hermes_home(tmp_path / ".hermes", server.base_url, extra_config=config)
         monkeypatch.setenv("HERMES_HOME", str(home))
@@ -38,15 +39,21 @@ def test_alternating_voice_text_keeps_request_settings(tmp_path, monkeypatch, re
             history = result["messages"]
         requests = server.main_requests()
         assert len(requests) == 5
-        for key in ("model", "reasoning_effort", "temperature", "tools"):
+        for key in ("model", "temperature", "tools"):
             assert all(request.get(key) == requests[0].get(key) for request in requests), key
+        typed = requests[0].get("reasoning_effort")
+        voice = typed if voice_effort is None else voice_effort
+        assert [request.get("reasoning_effort") for request in requests] == [typed, voice, typed, voice, typed]
         systems = [[message for message in request["messages"] if message["role"] == "system"] for request in requests]
         assert all(system == systems[0] for system in systems)
         assert agent.reasoning_config == reasoning
 
 
-@pytest.mark.parametrize("model", ["claude-sonnet-4-6", "claude-opus-5-5"])
-def test_default_voice_keeps_anthropic_thinking_namespace(tmp_path, monkeypatch, model):
+@pytest.mark.parametrize("model,voice_thinking", [
+    ("claude-sonnet-4-6", {"type": "disabled"}),  # accepts the disable
+    ("claude-opus-5-5", None),                     # mandatory thinking: the lowest level instead
+])
+def test_default_voice_turns_anthropic_thinking_off_then_restores(tmp_path, monkeypatch, model, voice_thinking):
     home = write_hermes_home(tmp_path / ".hermes", "http://127.0.0.1:9/v1")
     monkeypatch.setenv("HERMES_HOME", str(home))
     # Exercise the real merged defaults and voice route, then the native wire builder.
@@ -70,4 +77,9 @@ def test_default_voice_keeps_anthropic_thinking_namespace(tmp_path, monkeypatch,
     end_voice_turn_route(agent)
     next_text = wire()
     for key in ("thinking", "output_config", "max_tokens", "temperature"):
-        assert text.get(key) == voice.get(key) == next_text.get(key), key
+        assert text.get(key) == next_text.get(key), key
+    assert voice != text
+    if voice_thinking is not None:
+        assert voice.get("thinking") == voice_thinking
+    else:
+        assert (voice.get("output_config") or {}).get("effort") == "low"

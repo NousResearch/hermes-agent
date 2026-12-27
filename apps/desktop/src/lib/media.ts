@@ -215,10 +215,29 @@ export function isFileMediaPath(path: string): boolean {
   return /^(?:file:|\/|~\/|[a-z]:[\\/]|\\\\)/i.test(path)
 }
 
+// Native previews can read local WSL files through the Windows bridge.
+export function deferNetworkPreview(target: string): boolean {
+  const localWsl = /^[\\/]{2}(?:wsl\$|wsl\.localhost)[\\/]/i.test(filePathFromMediaPath(target))
+
+  const localDrive = /^file:/i.test(target) && /^[a-z]:[\\/]/i.test(fileUrlToNativePath(target) ?? '')
+
+  return !localWsl && !localDrive && isBlockedRemoteFileMediaPath(target)
+}
+
 type NativeReadFileDataUrl = NonNullable<NonNullable<typeof window.hermesDesktop>['readFileDataUrl']>
 
-async function readNativeHostMediaDataUrl(readFileDataUrl: NativeReadFileDataUrl, path: string): Promise<string> {
-  const dataUrl = await readFileDataUrl(filePathFromMediaPath(path))
+export type MediaReadIntent = 'automatic' | 'open'
+
+async function readNativeHostMediaDataUrl(
+  readFileDataUrl: NativeReadFileDataUrl,
+  path: string,
+  intent: MediaReadIntent
+): Promise<string> {
+  if (intent === 'automatic' && deferNetworkPreview(path)) {
+    return ''
+  }
+
+  const dataUrl = await readFileDataUrl(filePathFromMediaPath(path), intent === 'open' ? undefined : 'automatic')
 
   if (isReadFileErrorResult(dataUrl)) {
     throw new Error(dataUrl.message || `Media file read failed: ${dataUrl.error}`)
@@ -241,7 +260,12 @@ async function readOwnerMediaDataUrl(path: string, via: OwnerScope, sessionId?: 
   return typeof result === 'string' ? result : result.dataUrl || ''
 }
 
-export async function resolveMediaDisplaySrc(path: string, owner?: OwnerScope, sessionId?: string): Promise<string> {
+export async function resolveMediaDisplaySrc(
+  path: string,
+  owner?: OwnerScope,
+  sessionId?: string,
+  intent: MediaReadIntent = 'automatic'
+): Promise<string> {
   if (isInlineMediaSrc(path) || !isFileMediaPath(path)) {
     return path
   }
@@ -268,7 +292,7 @@ export async function resolveMediaDisplaySrc(path: string, owner?: OwnerScope, s
   // the serving backend instead, whose bridge reads follow the foreground
   // profile; it takes the owner-pinned read below.
   if (via?.connectionId === LOCAL_CONNECTION_ID && hostHas('nativeHostFiles') && nativeReader) {
-    return readNativeHostMediaDataUrl(nativeReader, path)
+    return readNativeHostMediaDataUrl(nativeReader, path, intent)
   }
 
   // A tile can belong to a different gateway than the foreground. Pin both
@@ -285,7 +309,7 @@ export async function resolveMediaDisplaySrc(path: string, owner?: OwnerScope, s
     return mediaExternalUrl(path)
   }
 
-  return readNativeHostMediaDataUrl(nativeReader, path)
+  return readNativeHostMediaDataUrl(nativeReader, path, intent)
 }
 
 export interface MediaImageDimensions {
@@ -367,6 +391,12 @@ export function rememberMediaImageFailure(key: string): void {
   rememberMediaImage(key, 'broken')
 }
 
+/** A path the gateway can only resolve against a session (`attachments/clip.m4a`): no scheme,
+ *  drive, root or home prefix. */
+function isSessionRelativePath(path: string): boolean {
+  return !/^(?:[a-z][a-z\d+.-]*:|[\\/~])/i.test(path.trim())
+}
+
 // Audio/video need a seekable source instead of a whole-file data URL. Keep
 // remote URLs untouched. The Webapp supplies an authenticated HTTP source;
 // Electron's media protocol reads local files or proxies remote gateways.
@@ -405,7 +435,9 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
 
     // A pinned owner, `local` included, may follow a profile SSH/URL override, so main resolves
     // that owner's backend before reading the clip from this disk or its gateway.
-    return via?.connectionId?.trim() || isRemoteGateway() ? mediaGatewayStreamUrl(path, via) : mediaStreamUrl(path)
+    return via?.connectionId?.trim() || isRemoteGateway()
+      ? mediaGatewayStreamUrl(path, via, session && isSessionRelativePath(path) ? sessionId : undefined)
+      : mediaStreamUrl(path)
   }
 
   return resolveMediaDisplaySrc(path, owner, sessionId)
@@ -440,7 +472,9 @@ export function mediaExternalUrl(path: string): string {
 // connections intentionally expose no static token to the renderer, so a bare
 // HTTPS source cannot authenticate reliably. The custom protocol keeps secrets
 // out of renderer URLs while forwarding Range requests to /api/files/stream.
-export function mediaGatewayStreamUrl(path: string, owner?: OwnerScope): string {
+// `sessionId` (only with the profile that owns the session) lets the gateway
+// resolve a session-relative path, which it refuses without one (#167008).
+export function mediaGatewayStreamUrl(path: string, owner?: OwnerScope, sessionId?: string): string {
   const conn = $connection.get()
   const ownerConnectionId = owner?.connectionId?.trim() || undefined
   const ownerProfile = owner?.profile?.trim() || undefined
@@ -452,7 +486,8 @@ export function mediaGatewayStreamUrl(path: string, owner?: OwnerScope): string 
 
     const scope = [
       connectionId ? `connectionId=${encodeURIComponent(connectionId)}` : '',
-      profile ? `profile=${encodeURIComponent(profile)}` : ''
+      profile ? `profile=${encodeURIComponent(profile)}` : '',
+      sessionId ? `sessionId=${encodeURIComponent(sessionId)}` : ''
     ]
       .filter(Boolean)
       .join('&')

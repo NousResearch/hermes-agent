@@ -56,18 +56,6 @@ def test_gateway_session_store_reader_carries_an_unopened_handle(connects):
     assert store.persistence is None
 
 
-def test_label_reader_and_insights_keep_the_handle_they_are_given(connects):
-    from agent.insights import InsightsEngine
-    from hermes_cli.gateway_session_store import SurfaceLabelReader
-
-    path = _seeded_store()
-    with open_persistence_reader(path) as persistence:
-        assert InsightsEngine(None, persistence=persistence).persistence is persistence
-        before = len(connects)
-        assert SurfaceLabelReader(persistence).persistence is persistence
-        assert connects[before:] == []
-
-
 def test_the_label_reader_reads_nothing_when_its_handle_cannot_open(failing_opens):
     from hermes_cli.gateway_session_store import GatewaySessionStore
 

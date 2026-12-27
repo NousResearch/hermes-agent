@@ -9,13 +9,13 @@ import { parseArgs } from 'node:util'
 import { mountTypeFor } from '../../../apps/desktop/electron/appimage-payload-shared.mjs'
 import { resolveDesktopHermesHome } from '../../../apps/desktop/electron/data-paths.mjs'
 import { applyBundleEnvironment } from '../../../apps/desktop/scripts/bundle-env.mjs'
-import { type ChatIdentity, readChatIdentity, runDesktopChatSmoke, waitForChatReady } from '../../../tests-js/scripts/desktop-chat-smoke.ts'
+import { type ChatIdentity, readChatIdentity, runDesktopChatSmoke, waitForLaunchedChat } from '../../../tests-js/scripts/desktop-chat-smoke.ts'
 import { assertBackendOrigin, localBackendProcess, readBundledBundleEnv, readBundledBundleEnvFromStamp, readInstallationCommit, reusedDesktopBuildCommit } from '../../../tests-js/scripts/desktop-smoke-process.ts'
 import { _electron, type ElectronApplication, type Page, z } from '../../../tests-js/scripts/e2e-driver-deps.ts'
 import { validateMockUrl, writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config.ts'
 import { type MockServer, startMockServer } from '../../../tests-js/scripts/mock-server.ts'
 
-import { type SmokeEnvironment, smokeEnvironment, within } from './smoke-env.mjs'
+import { isolatedKeychainArgs, type SmokeEnvironment, smokeEnvironment, within } from './smoke-env.mjs'
 import { sourceRuntimeSettleCommand } from './source-runtime-settle.mjs'
 
 const require = createRequire(import.meta.url)
@@ -153,7 +153,7 @@ export function resolveSmokeLaunch(options: SmokeOptions): Launch {
       }
     }
   }
-  return { executablePath: options.exe, args, cwd, env }
+  return { executablePath: options.exe, args: isolatedKeychainArgs(args), cwd, env }
 }
 
 /** Select local through the persisted connection contract before any baked remote default can dial. */
@@ -187,7 +187,7 @@ async function backendConnection(page: Page): Promise<{ baseUrl: string; mode?: 
   )
 }
 
-function redact(text: string): string {
+export function redact(text: string): string {
   return text.replace(/([?&](?:token|ticket|key)=)[^&\s"']+/gi, '$1[redacted]')
     .replace(/((?:authorization|api[_ -]?key|token|secret|password)\s*[:=]\s*)(?:Bearer\s+)?[^\s,"']+/gi, '$1[redacted]')
 }
@@ -230,7 +230,7 @@ export function settleSourceDesktopRuntime(options: SmokeOptions, launch: Launch
   }
 }
 
-async function gracefulClose(app: ElectronApplication): Promise<void> {
+export async function gracefulClose(app: ElectronApplication): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([app.close(), new Promise<never>((_resolve, reject): void => {
@@ -342,9 +342,53 @@ function readyTimeoutMs(options: SmokeOptions): number {
   return options.appimage && options.phase === 'installed' ? 240_000 : 120_000
 }
 
+/** The most a launch may take while its boot progress keeps rising; one that stops gets readyTimeoutMs from there. */
+const ADVANCING_BOOT_MAX_MS = 300_000
+
+/** The whole launch-to-ready budget: the longest chat-ready wait plus a minute for window pick and identity reads. */
+export function launchToReadyMs(): number {
+  return ADVANCING_BOOT_MAX_MS + 60_000
+}
+
+/**
+ * Playwright's evaluate/browserWindow calls have no timeout of their own. A
+ * native modal on Electron's main thread (macOS "Keychain Not Found") leaves
+ * them pending forever, so the leg would sit until the job cap. Race the
+ * launch-to-ready phase against one deadline that names where it stuck.
+ */
+export async function withinDeadline<T>(work: Promise<T>, ms: number, stage: () => string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([work, new Promise<never>((_resolve, reject): void => {
+      timer = setTimeout((): void => reject(new Error(`Desktop did not reach a ready chat within ${Math.round(ms / 1000)}s of launch `
+        + `(stuck at: ${stage()}). A native dialog may be blocking Electron's main process; see the failure screenshots.`)), ms)
+    })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Failure evidence that cannot hang: the renderer shot is bounded and macOS also captures the native screen, where modals live. */
+export async function captureFailureScreens(page: Page | undefined, out: string, phase: string): Promise<void> {
+  if (page) { await page.screenshot({ path: path.join(out, `desktop-chat-${phase}-failed.png`), timeout: 10_000 }).catch((): void => {}) }
+  if (process.platform === 'darwin') {
+    spawnSync('/usr/sbin/screencapture', ['-x', path.join(out, `desktop-screen-${phase}-failed.png`)], { timeout: 15_000 })
+  }
+}
+
+async function bounded(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([work, new Promise<void>((resolve): void => { timer = setTimeout(resolve, ms) })]).catch((): void => {})
+  clearTimeout(timer)
+}
+
 // `launchApp` is a parameter so a test can substitute a failing launcher and
 // exercise the seeding that happens before the launch without touching Playwright.
-export async function runInstalledDesktopSmoke(options: SmokeOptions, launchApp: LaunchElectron = (launch) => _electron.launch(launch)): Promise<void> {
+export async function runInstalledDesktopSmoke(
+  options: SmokeOptions,
+  launchApp: LaunchElectron = (launch) => _electron.launch(launch),
+  readyDeadlineMs: number = launchToReadyMs(),
+): Promise<void> {
   const out = options.out
   fs.mkdirSync(out, { recursive: true })
   const receiptPath = path.join(out, `desktop-chat-${options.phase}.json`)
@@ -389,21 +433,30 @@ export async function runInstalledDesktopSmoke(options: SmokeOptions, launchApp:
     app.process().stdout?.on('data', (chunk: Buffer): void => { consoleLines.push(redact(chunk.toString())) })
     app.process().stderr?.on('data', (chunk: Buffer): void => { consoleLines.push(redact(chunk.toString())) })
 
-    page = await pickAppWindow(app, (message: string): void => { consoleLines.push(redact(message)) })
-    page.on('pageerror', (error: Error): void => { consoleLines.push(redact(error.message)) })
-    await prepareWindowForInput(app, page)
+    const launched = app
+    let stage = 'picking the app window'
     let discoverySplashDismissed: 'first-time' | 'rename' | null = null
-    await waitForChatReady(page, readyTimeoutMs(options), {
-      discoverySplash: options.phase === 'relaunch' ? 'forbid' : 'dismiss',
-      onDiscoverySplashDismissed: (kind): void => { discoverySplashDismissed = kind },
-    })
-    const running = await verifyRunningDesktop(app, options, launch, predictedHome)
-    const connection = await backendConnection(page)
-    const base = new URL(connection.baseUrl)
-    if (connection.mode !== 'local' || !['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname)) {
-      throw new Error('Required local backend was replaced by a remote connection')
-    }
-    const identity = await readChatIdentity(page)
+    const { picked, running, connection, base, identity } = await withinDeadline((async () => {
+      const picked = await pickAppWindow(launched, (message: string): void => { consoleLines.push(redact(message)) })
+      page = picked
+      picked.on('pageerror', (error: Error): void => { consoleLines.push(redact(error.message)) })
+      stage = 'preparing the window for input'
+      await prepareWindowForInput(launched, picked)
+      stage = 'waiting for the chat to become ready'
+      await waitForLaunchedChat(picked, { stallMs: readyTimeoutMs(options), maxMs: ADVANCING_BOOT_MAX_MS }, {
+        discoverySplash: options.phase === 'relaunch' ? 'forbid' : 'dismiss',
+        onDiscoverySplashDismissed: (kind): void => { discoverySplashDismissed = kind },
+      })
+      stage = 'reading the running app and its backend connection'
+      const running = await verifyRunningDesktop(launched, options, launch, predictedHome)
+      const connection = await backendConnection(picked)
+      const base = new URL(connection.baseUrl)
+      if (connection.mode !== 'local' || !['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname)) {
+        throw new Error('Required local backend was replaced by a remote connection')
+      }
+      stage = 'reading the chat identity'
+      return { picked, running, connection, base, identity: await readChatIdentity(picked) }
+    })(), readyDeadlineMs, (): string => stage)
     assertResolvedIdentity(identity, options, predictedHome)
     // The ordinary host-attach path may reuse the updater's relaunched app's
     // backend, and `hermes gateway ensure` attaches to (or starts, detached) the
@@ -424,7 +477,7 @@ export async function runInstalledDesktopSmoke(options: SmokeOptions, launchApp:
     // Trace only chat actions. Connection probes can return credential-bearing logs.
     await app.context().tracing.start({ screenshots: true, snapshots: false, sources: false })
     const reusedBuildCommit = reusedDesktopBuildCommit(options.root, options.origin, provenanceCommit)
-    const chat = await runDesktopChatSmoke(page, {
+    const chat = await runDesktopChatSmoke(picked, {
       mockUrl, phase: options.phase, outDir: out, expectCommit: options['expect-commit'],
       provenanceCommit, reusedBuildCommit, discoverySplash: 'forbid', discoverySplashDismissed,
     })
@@ -436,8 +489,8 @@ export async function runInstalledDesktopSmoke(options: SmokeOptions, launchApp:
     app = undefined
     fs.writeFileSync(receiptPath, `${JSON.stringify(result, null, 2)}\n`)
   } catch (error) {
-    if (page) { await page.screenshot({ path: path.join(out, `desktop-chat-${options.phase}-failed.png`) }).catch((): void => {}) }
-    if (app) { await app.context().tracing.stop({ path: path.join(out, `desktop-chat-${options.phase}-failed.zip`) }).catch((): void => {}) }
+    await captureFailureScreens(page, out, options.phase)
+    if (app) { await bounded(app.context().tracing.stop({ path: path.join(out, `desktop-chat-${options.phase}-failed.zip`) }), 15_000) }
     fs.writeFileSync(receiptPath, `${JSON.stringify({ status: 'failed', phase: options.phase, origin: options.origin, root: options.root,
       executable: options.exe, expectedCommit: options['expect-commit'], error: redact(String(error)) }, null, 2)}\n`)
     throw error
@@ -446,7 +499,11 @@ export async function runInstalledDesktopSmoke(options: SmokeOptions, launchApp:
     try {
       captureBackendLogs([...new Set([...candidateSmokeHermesHomes(options.home, options['user-data']), ...(predictedHome ? [predictedHome] : [])])], out, options.phase)
     } finally {
-      if (app) { await gracefulClose(app).catch((error: Error): void => { console.error(redact(error.message)) }) }
+      if (app) {
+        const stuck = app
+        // A main thread blocked by a native modal never answers close; kill it so the driver can exit.
+        await gracefulClose(stuck).catch((error: Error): void => { console.error(redact(error.message)); stuck.process().kill('SIGKILL') })
+      }
       if (mock) { await mock.close() }
     }
   }

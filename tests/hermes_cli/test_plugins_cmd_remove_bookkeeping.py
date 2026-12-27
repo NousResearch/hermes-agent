@@ -58,18 +58,23 @@ def _write_web_plugin(root, rel, name, provider, *, declare=True):
     return plugin
 
 
-def _install_memory_entry_point(home, monkeypatch, source, *, archived):
-    from zipfile import ZipFile
-
-    # A pip provider can live in a single module, with no package directory.
+def _register_store(home, monkeypatch, module):
     site = home / "site"
     info = site / "external_store-1.0.dist-info"
     info.mkdir(parents=True)
     (info / "METADATA").write_text("Name: external-store\nVersion: 1.0\n", encoding="utf-8")
     (info / "entry_points.txt").write_text(
-        "[hermes_agent.memory_providers]\nsharedstore = external_store_probe:Store\n", encoding="utf-8",
+        f"[hermes_agent.memory_providers]\nsharedstore = {module}:Store\n", encoding="utf-8",
     )
     monkeypatch.syspath_prepend(str(site))
+    return site
+
+
+def _install_memory_entry_point(home, monkeypatch, source, *, archived):
+    from zipfile import ZipFile
+
+    # A pip provider can live in a single module, with no package directory.
+    site = _register_store(home, monkeypatch, "external_store_probe")
     if archived:
         source = site / "provider.zip"
         with ZipFile(source, "w") as archive:
@@ -125,6 +130,79 @@ def test_remove_checks_who_provides_the_selected_memory_backend(home, monkeypatc
     assert result.get("cleared_memory_provider", False) is cleared
     assert _config(home)["memory"]["provider"] == ("" if cleared else "sharedstore")
     assert find_provider_entry_point("sharedstore") is not None
+
+
+@pytest.mark.parametrize(("alias", "linked"), [
+    ("sharedstore", False),
+    ("external_store_package", False),
+    ("external_store_package", True),
+])
+def test_remove_preserves_the_memory_package_opt_out(home, monkeypatch, alias, linked):
+    from plugins.memory import find_provider_dir, load_memory_provider
+
+    package = _register_store(home, monkeypatch, "external_store_package") / "external_store_package"
+    if linked:
+        (home / "checkout").mkdir()
+        package.symlink_to(home / "checkout", target_is_directory=True)
+    else:
+        package.mkdir()
+    (package / "__init__.py").write_text(
+        "from agent.memory_provider import MemoryProvider\n"
+        "class Store(MemoryProvider):\n"
+        "    name = 'sharedstore'\n"
+        "    def initialize(self, session_id, **kwargs): pass\n"
+        "    def is_available(self): return True\n"
+        "    def get_tool_schemas(self): return []\n",
+        encoding="utf-8",
+    )
+    plugins = home / "plugins"
+    removed = "z-alias"
+    target = _write_plugin(plugins, f"__checkout__/{alias}", alias,
+                           "kind: backend\nprovides_web_providers: [probe-web]\n")
+    (plugins / removed).symlink_to(target, target_is_directory=True)
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        "plugins": {"disabled": [alias], "isolation": "in-process"},
+        "memory": {"provider": "sharedstore"},
+    }), encoding="utf-8")
+    assert find_provider_dir("sharedstore") == package
+    assert load_memory_provider("sharedstore", register_skills=False) is None
+
+    assert plugins_cmd.dashboard_remove_user_plugin(removed)["ok"]
+    assert not (plugins / removed).exists()
+
+    config = _config(home)
+    assert config["memory"]["provider"] == "sharedstore"
+    assert config["plugins"]["disabled"] == [alias]
+    assert load_memory_provider("sharedstore", register_skills=False) is None
+
+
+@pytest.mark.parametrize("installation", ["external", "editable", "shadowed"])
+def test_remove_tracks_the_module_inside_a_namespace_package(home, monkeypatch, installation):
+    from plugins.memory import find_provider_entry_point
+
+    group = home / "plugins/sharedstore"
+    _write_plugin(home / "plugins", "sharedstore/second", "second")
+    site = _register_store(home, monkeypatch, "store_parts.backend")
+    # A namespace has no __init__.py. The metadata and a second copy can
+    # survive removal even when the selected module belongs to the category.
+    roots = {"external": [site], "editable": [group], "shadowed": [site, group]}
+    for root in roots[installation]:
+        namespace = root / "store_parts"
+        namespace.mkdir()
+        (namespace / "backend.py").write_text(
+            "raise AssertionError('removal must not import the provider')\n", encoding="utf-8",
+        )
+    monkeypatch.syspath_prepend(str(group))
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        "plugins": {"enabled": ["sharedstore/second"]}, "memory": {"provider": "sharedstore"},
+    }), encoding="utf-8")
+
+    result = plugins_cmd.dashboard_remove_user_plugin("sharedstore")
+
+    assert result["ok"] and not group.exists()
+    assert find_provider_entry_point("sharedstore") is not None
+    assert result.get("cleared_memory_provider", False) is (installation != "external")
+    assert _config(home)["memory"]["provider"] == ("sharedstore" if installation == "external" else "")
 
 
 def test_remove_forgets_every_config_trace_and_resets_the_memory_provider(home):

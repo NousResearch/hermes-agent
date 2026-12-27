@@ -686,9 +686,34 @@ def _disabled_by_update(key: str, aliases) -> bool:
     return isinstance(record, dict) and bool({key, *aliases} & set(record))
 
 
+def _memory_entry_source(module: str) -> Path | None:
+    """Locate a module even when its parent is a namespace with no source file."""
+    from importlib.machinery import PathFinder
+    from importlib.util import find_spec
+
+    # find_spec on a dotted name imports its parents. Search each level with
+    # the parent's paths instead, including all portions of a namespace.
+    top, *children = module.split(".")
+    try:
+        spec = find_spec(top)
+        for child in children:
+            if spec is None or not spec.submodule_search_locations:
+                return None
+            spec = PathFinder.find_spec(child, list(spec.submodule_search_locations))
+        if spec is None or not spec.origin:
+            return None
+        source = Path(spec.origin)
+        # A cached spec can outlive an editable install. For zipimport the
+        # archive exists on disk, but the path inside it still identifies the module.
+        if any(path.is_file() for path in (source, *source.parents)):
+            return source.resolve()
+    except (ImportError, ValueError, AttributeError, OSError, KeyError):
+        return None
+    return None
+
+
 def _selected_memory_owner() -> tuple[str, Path | None] | None:
     """Identify the selected provider without importing its code."""
-    from hermes_cli.plugins_manifest import resolve_module_origin
     from plugins.memory import _get_active_memory_provider, find_provider_dir, find_provider_entry_point
 
     name = str(_get_active_memory_provider() or "").strip()
@@ -697,27 +722,41 @@ def _selected_memory_owner() -> tuple[str, Path | None] | None:
     directory = find_provider_dir(name)
     if directory is not None:
         source = directory / "__init__.py"
-    else:
-        entry = find_provider_entry_point(name)
-        if entry is None:
-            return None
-        # A single-module entry point can outlive its source in an editable install.
-        origin = resolve_module_origin(entry.value.partition(":")[0].strip())
-        if not origin:
-            return name, None
-        source = Path(origin)
-    # Cached imports can still report deleted files. For zipimport the real file
-    # is the archive above the virtual module path.
-    for candidate in (source, *source.parents):
-        if candidate.is_file():
-            return name, candidate.resolve()
-    return None
+        if source.is_file():
+            return name, source.resolve()
+    entry = find_provider_entry_point(name)
+    module = entry.value.partition(":")[0].strip() if entry else ""
+    return name, _memory_entry_source(module) if module else None
+
+
+def _memory_after_removal(
+    owner: tuple[str, Path | None] | None, aliases: set[str],
+) -> tuple[str | None, frozenset[str]]:
+    """Return the selection to clear and the surviving provider's opt-out names."""
+    if owner is None:
+        return None, frozenset()
+    name, source = owner
+    if source is None:
+        # Two unresolved origins do not establish that the same provider survived.
+        return (name if name in aliases else None), frozenset()
+    if owner != _selected_memory_owner():
+        return name, frozenset()
+    if source.name == "__init__.py":
+        from plugins.memory import _is_bundled, find_provider_dir
+        from pm.plugins_state import plugin_spellings
+
+        # The loader checks the directory as installed, which can be a symlink
+        # with a different name from the resolved source used for comparison.
+        directory = find_provider_dir(name)
+        if directory is not None and not _is_bundled(directory):
+            return None, frozenset(plugin_spellings(directory, name))
+    return None, frozenset()
 
 
 def _forget_plugin_config(
     aliases: set, mcp_servers: set[str] | tuple[str, ...] = (), *,
     web_backends: set[str] | frozenset[str] = frozenset(),
-    memory_owner: tuple[str, Path | None] | None = None,
+    keep_disabled: frozenset[str] = frozenset(), clear_memory: str | None = None,
 ) -> dict[str, Any]:
     """Drop every trace of a removed plugin (its :func:`_plugin_aliases`, taken BEFORE the tree went)
     from config.yaml: allow/deny-list entries, ``plugins.entries.<id>`` grants, ``plugins.mcp_tools``
@@ -725,6 +764,7 @@ def _forget_plugin_config(
     A later reinstall under the same name must start from the "Enable now?" decision, not inherit a stale enable or grant
     (#54336); a dangling ``memory.provider`` would make the next agent init re-clone the plugin from
     the catalog, silently undoing the uninstall.
+    Preserve existing opt-outs in ``keep_disabled`` for a surviving memory provider.
     Drop web selections whose declared providers disappeared. Return
     ``{"cleared_memory_provider": True}`` when the memory selection was reset."""
     from hermes_cli.config import _expand_env_vars, load_config, read_raw_config, save_config
@@ -733,10 +773,10 @@ def _forget_plugin_config(
     result: dict[str, Any] = {}
     plugins_cfg = config.get("plugins")
     if isinstance(plugins_cfg, dict):
-        for list_key in ("enabled", "disabled"):
+        for list_key, forgotten in (("enabled", aliases), ("disabled", aliases - keep_disabled)):
             names = plugins_cfg.get(list_key)
-            if isinstance(names, list) and aliases & set(names):
-                plugins_cfg[list_key] = sorted(set(names) - aliases)
+            if isinstance(names, list) and forgotten & set(names):
+                plugins_cfg[list_key] = sorted(set(names) - forgotten)
                 changed = True
         entries = plugins_cfg.get("entries")
         if isinstance(entries, dict) and aliases & set(entries):
@@ -750,12 +790,10 @@ def _forget_plugin_config(
                 del mcp_tools[server_name]
             changed = True
     memory_cfg = config.get("memory")
-    if isinstance(memory_cfg, dict) and str(memory_cfg.get("provider") or "").strip() in aliases:
-        # A plugin alias can name an independent memory provider. Keep only the
-        # original owner, so removing it cannot switch memory to a fallback.
-        if memory_owner is None or memory_owner != _selected_memory_owner():
-            memory_cfg["provider"] = ""
-            changed, result = True, {"cleared_memory_provider": True}
+    if (clear_memory and isinstance(memory_cfg, dict)
+            and str(memory_cfg.get("provider") or "").strip() == clear_memory):
+        memory_cfg["provider"] = ""
+        changed, result = True, {"cleared_memory_provider": True}
     if web_backends:
         raw_web = read_raw_config().get("web")
         web_cfg = config.get("web")

@@ -272,7 +272,9 @@ def _web_backend_declarations(manifests: list, removed: Path) -> list[tuple[Path
     return declarations
 
 
-def _lost_web_backends(names: set[str], active: set[str], aliases: set[str]) -> set[str]:
+def _lost_web_backends(
+    names: set[str], active: set[str], aliases: set[str], keep_disabled: frozenset[str],
+) -> set[str]:
     if not names:
         return names
     from hermes_cli.plugins_discovery import (
@@ -288,7 +290,7 @@ def _lost_web_backends(names: set[str], active: set[str], aliases: set[str]) -> 
     disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
     # Match the activation lists _forget_plugin_config will persist. Otherwise
     # a removed key may enable a surviving duplicate through its manifest name.
-    disabled -= aliases
+    disabled -= aliases - keep_disabled
     if enabled is not None:
         enabled -= aliases
     keys = frozenset(winners)
@@ -329,7 +331,7 @@ def _registered_web_backends() -> list[tuple[Path | None, set[str]]]:
 
 def _web_backends_after_removal(
     declarations: list[tuple[Path, set[str]]], registrations: list[tuple[Path | None, set[str]]],
-    aliases: set[str],
+    aliases: set[str], keep_disabled: frozenset[str],
 ) -> set[str]:
     """Find declared providers that disappeared, accounting for surviving registrations."""
     # Keep the original paths: resolve() hides intermediate links, and unlinking
@@ -346,7 +348,7 @@ def _web_backends_after_removal(
             surviving.update(names)
         else:
             active.update(names)
-    return _lost_web_backends(removed - surviving, active, aliases)
+    return _lost_web_backends(removed - surviving, active, aliases, keep_disabled)
 
 
 def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bool = False) -> dict[str, Any]:
@@ -372,6 +374,17 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     memory_owner = _pc()._selected_memory_owner()
     web_declarations = _web_backend_declarations(manifests, link if unlink else target.resolve())
     web_registrations = _registered_web_backends() if web_declarations else []
+
+    def finish(
+        aliases: set[str], keep_disabled: frozenset[str] = frozenset(), mcp_servers: set[str] | tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        clear_memory, memory_disabled = _pc()._memory_after_removal(memory_owner, aliases)
+        keep_disabled |= memory_disabled
+        return {"ok": True, "name": name, **_pc()._forget_plugin_config(
+            aliases, mcp_servers, clear_memory=clear_memory, keep_disabled=keep_disabled,
+            web_backends=_web_backends_after_removal(web_declarations, web_registrations, aliases, keep_disabled),
+        )}
+
     if unlink:
         remaining = {e[5] for e in entries if not _installed_in(e, link)}
         remaining |= _project_keys(manifests) - {e[5] for e in entries if _installed_in(e, link)}
@@ -385,9 +398,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
             surviving_keys = set(resolve_manifest_winners(collect_directory_manifests()))
             surviving_keys.update(manifest.name for manifest in discover_entrypoint_manifests())
             aliases |= removed_web_keys - surviving_keys
-        return {"ok": True, "name": name, **_pc()._forget_plugin_config(
-            aliases, memory_owner=memory_owner,
-            web_backends=_web_backends_after_removal(web_declarations, web_registrations, aliases))}
+        return finish(aliases)
     rows = [e for e in entries if e[3] in ("user", "git")]
     # The exact path first: a linked category lists the same tree again under another key.
     entry = next((e for e in rows if Path(str(e[4])) == installed), None) or next(
@@ -421,9 +432,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
         _pc()._toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
     _remove_plugin_core(target)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
-    return {"ok": True, "name": name, **_pc()._forget_plugin_config(
-        aliases, memory_owner=memory_owner, mcp_servers=owned_mcp_servers,
-        web_backends=_web_backends_after_removal(web_declarations, web_registrations, aliases))}
+    return finish(aliases, mcp_servers=owned_mcp_servers)
 
 
 def dashboard_remove_user_plugin(name: str, *, force: bool = False) -> dict[str, Any]:

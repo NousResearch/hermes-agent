@@ -362,8 +362,45 @@ def serialized_messages_bytes(messages: list) -> int:
         return sum(len(str(m)) for m in messages)
 
 
-def _strip_images_from_messages(messages: list) -> bool:
-    """Remove image content parts from all messages in-place (server rejected images).
+def _undecodable_inline_image(part: dict) -> bool:
+    """Probe only embedded bytes after rejection. Never fetch a remote URL."""
+    import base64
+    from io import BytesIO
+
+    from agent.compaction.media import _extract_part_data_url
+    from tools.vision_tools_image_prep import _validate_raster_image_decodable
+
+    url = _extract_part_data_url(part)
+    if not url:
+        if part.get("type") in {"image_url", "input_image"}:
+            value = part.get("image_url")
+            ref = value.get("url") if isinstance(value, dict) else value
+            return isinstance(ref, str) and not ref.strip()
+        # Empty base64 sources have no extractable URL, unlike a remote reference.
+        source = part.get("source")
+        return part.get("type") == "image" and isinstance(source, dict) and source.get("type") == "base64"
+    header, _, payload = url.partition(",")
+    if not header.lower().endswith(";base64"):
+        return False
+    try:
+        # Accept transport wrapping and omitted padding, but not stray punctuation.
+        payload = "".join(payload.split())
+        raw = base64.b64decode(payload + "=" * (-len(payload) % 4), validate=True)
+    except ValueError:
+        return True
+    return _validate_raster_image_decodable(BytesIO(raw), allow_inconclusive=True) is not None
+
+
+def _uncommon_format_inline_image(part: dict) -> bool:
+    """True for an embedded image labelled as a format most providers refuse (HEIC, TIFF, SVG)."""
+    from agent.compaction.media import _extract_part_data_url
+    from tools.vision_tools_image_prep import unsupported_inline_image_media_type
+
+    return unsupported_inline_image_media_type(_extract_part_data_url(part) or "") is not None
+
+
+def _strip_images_from_messages(messages: list, *, only: Callable[[dict], bool] | None = None) -> bool:
+    """Remove image parts in-place: all of them, or just those ``only`` selects.
 
     ``tool`` / ``tool_calls`` messages left empty get a placeholder, NOT deleted (deleting
     orphans the paired ``tool_call_id`` → HTTP 400); other now-empty messages are dropped.
@@ -380,7 +417,10 @@ def _strip_images_from_messages(messages: list) -> bool:
         content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, list):
             continue
-        new_parts = [p for p in content if not (isinstance(p, dict) and p.get("type") in _IMAGE_PART_TYPES)]
+        new_parts = [p for p in content if not (
+            isinstance(p, dict) and p.get("type") in _IMAGE_PART_TYPES
+            and (only is None or only(p))
+        )]
         if len(new_parts) < len(content):
             found = True
             if new_parts:
@@ -388,7 +428,8 @@ def _strip_images_from_messages(messages: list) -> bool:
                 # Rewriting a stamped live dict stales its persisted row; pop the marker.
                 msg.pop(_DB_PERSISTED_MARKER, None)
             elif msg.get("role") == "tool" or msg.get("tool_calls"):
-                msg["content"] = "[image content removed — server does not support images]"
+                msg["content"] = ("[image content removed — server does not support images]" if only is None
+                                  else "[image removed — the provider could not read it]")
                 msg.pop(_DB_PERSISTED_MARKER, None)
             else:
                 to_delete.append(i)
@@ -432,6 +473,7 @@ _IMAGE_REJECTION_PHRASES = (
 # recovers the same way (strip and retry) but must NOT remember the model as image-rejecting,
 # or the next request with a good image would be needlessly stripped for the rest of the session.
 _IMAGE_CORRUPT_PHRASES = (
+    "input_image image_url unsupported image format", "you uploaded an unsupported image. please make sure",
     # ChatGPT-account Codex backend's wording for corrupt/unsupported native image payloads.
     "image data you provided does not represent a valid image",
     # Kimi/Moonshot et al. reject truncated/corrupt image bytes baked into history.
@@ -444,18 +486,19 @@ _IMAGE_CORRUPT_PHRASES = (
     "failed to decode image",
 )
 
-def strip_request_images(agent: Any, api_messages: Any) -> bool:
-    """Drop every image from one outgoing request; True if any was removed.
+def strip_request_images(agent: Any, api_messages: Any, *, only: Callable[[dict], bool] | None = None) -> bool:
+    """Drop every image (or those ``only`` selects) from one outgoing request; True if any was removed.
 
     The one boundary for request-local image drops: a tool screenshot removed here never reached the
     model, so the next identical capture must deliver it again. A dropped user attachment says nothing
     about a capture that was delivered as text."""
     if not isinstance(api_messages, list):
         return False
-    lost_tool_image = _messages_carry_images([m for m in api_messages if isinstance(m, dict) and m.get("role") == "tool"])
-    if not _strip_images_from_messages(api_messages):
+    # Tool messages are rewritten, never deleted, so a changed ``content`` is a lost capture.
+    tool_contents = [(m, m.get("content")) for m in api_messages if isinstance(m, dict) and m.get("role") == "tool"]
+    if not _strip_images_from_messages(api_messages, only=only):
         return False
-    if lost_tool_image:
+    if any(m.get("content") is not content for m, content in tool_contents):
         _reset_computer_use_dedup(agent)
     return True
 

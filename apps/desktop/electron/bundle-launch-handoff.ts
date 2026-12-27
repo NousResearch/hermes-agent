@@ -7,7 +7,7 @@
  *   launched while an older or newer Stable copy already holds SingletonLock)
  * - In-whenReady guard chain: macOS relocation/upgrade -> Linux AppImage
  *   upgrade/downgrade -> cross-platform source-to-bundle migration
- * - OS process/service helpers (macOS osascript graceful quit, Linux SIGTERM +
+ * - OS process/service helpers (macOS osascript graceful quit, Linux SIGINT +
  *   gateway stop + systemd unit refresh, bundled Python bundle_migration runner)
  */
 import fs from 'node:fs'

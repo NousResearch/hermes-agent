@@ -1,0 +1,42 @@
+name: hermes-swarm
+title: "hermes-swarm"
+repo: https://github.com/mtlam1028/hermes-swarm
+sha: 60b8449a67eef3e1fb66831d6e8488a618588ce8
+description: >-
+  Antigravity-style /swarm for Hermes: a coordinator splits a task across named
+  workers with clean context, a public append-only board carries every handoff,
+  mentions route to wake/steer deliveries, @verifier checks workers, a
+  deterministic @monitor posts a stall nudge, kill is a permanent tombstone and
+  per-worker share/branch worktrees land with conflict-safe abort.
+  Disclosure — adds /swarm commands and five swarm_* tools; injects a coordinator
+  turn on /swarm <task> (needs plugins.entries.hermes-swarm.allow_gateway_injection:
+  true on gateway-backed surfaces); adds a system-prompt section to every new
+  session; runs git commands (rev-parse, worktree add/remove, branch, commit,
+  checkout, merge --abort) through the terminal tool only in branch/land/kill
+  paths; runs one background asyncio @monitor task (no model calls); rewrites the
+  model name (same provider) on llm_request for bound swarm child sessions only;
+  reads <profile>/config.yaml key delegation.worktree_isolation (declared in
+  config_keys); stores plain-text board data in plugin-data/hermes-swarm/swarm.db;
+  no network calls or credentials. Every active worker is a full agent session and
+  consumes quota. Native subagent control is handed off to the coordinator's own
+  delegate_task tool (public SDK seam issue #177386). Optional opt-in Desktop pane
+  reads the plugin's own board read-only through /api/plugins/hermes-swarm/board.
+maintainer: mtlam1028
+tier: community
+category: automation
+requires_hermes: ">=1.1.1"
+docs_url: https://github.com/mtlam1028/hermes-swarm/blob/60b8449a67eef3e1fb66831d6e8488a618588ce8/README.md
+version: "0.1.0"
+readme: true
+platforms: [linux, macos]
+known_issues:
+  - "Public SDK has no programmatic delegate_task seam in Hermes v1.1.1 (issue #177386): swarm_dispatch/swarm_relay return exact delegate_task arguments for the coordinator model to call (documented hand-off mode)."
+  - "Repo name collides with bwotec/hermes-swarm (catalog key swarm-board); not a fork. A future core /swarm command (#156407) would collide with this plugin's /swarm command."
+  - "Branch worktrees and land require a persistent local checkout; non-local terminal backends refuse branch mode. Core delegation.worktree_isolation downgrades branch to share with a warning."
+  - "Gateway-backed surfaces need plugins.entries.hermes-swarm.allow_gateway_injection: true for /swarm <task> to inject the coordinator turn. One-shot/cron sessions join children inline."
+  - "Optional Desktop pane (desktop/plugin.js) is syntax- and validate-checked and its read-only backend was exercised against a real swarm.db, but it was not loaded inside the Electron Desktop app in the build environment."
+capabilities:
+  provides_tools: [swarm_admin, swarm_dispatch, swarm_post, swarm_read, swarm_relay]
+  provides_hooks: [post_compaction, subagent_start, subagent_stop]
+  provides_middleware: [llm_request]
+  requires_env: []

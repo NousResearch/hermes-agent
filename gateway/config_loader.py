@@ -78,9 +78,11 @@ def _set_bridged_allow_all(owned: bool) -> None:
 def drop_bridged_env(env: dict) -> dict:
     """Remove the bridge-owned ``GATEWAY_ALLOW_ALL_USERS`` from a child-process env (operator-set stays)."""
     key = "GATEWAY_ALLOW_ALL_USERS"
-    # A restart may copy an in-progress grant, then filter it after rollback.
-    # Only an operator value still present in the parent may survive that gap.
-    if _BRIDGED_ALLOW_ALL_USERS or env.get(key) != os.environ.get(key):
+    # Compare the copy with the same committed view used by plugin launches.
+    before = pre_load_env()
+    parent = before[0] if before is not None else os.environ
+    owned = before[1] is not None if before is not None else _BRIDGED_ALLOW_ALL_USERS
+    if owned or env.get(key) != parent.get(key):
         env.pop(key, None)
     return env
 

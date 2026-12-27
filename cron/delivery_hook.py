@@ -16,15 +16,14 @@ Config (``config.yaml``)::
         timeout_seconds: 10            # optional, 1-60, default 10
 
 A bare string/list under ``cron.delivery_hook`` is accepted as the command. The
-hook is bookkeeping for consumers that keep their own delivery ledger; it is
-best-effort and never changes the recorded outcome or fails the send.
+hook is bookkeeping for consumers that keep their own delivery ledger; it runs
+on a daemon thread started after the outcome is recorded, is best-effort, and
+never changes the recorded outcome or fails the send.
 """
 from __future__ import annotations
 
 import json
 import logging
-import shlex
-import subprocess
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -52,8 +51,10 @@ def delivery_hook_config() -> Optional[tuple[list[str], float]]:
             timeout = max(1.0, min(float(raw_timeout), _MAX_TIMEOUT_SECONDS))
         raw = raw.get("command")
     if isinstance(raw, str):
+        from hermes_cli._subprocess_compat import split_command_line
+
         try:
-            argv = shlex.split(raw)
+            argv = split_command_line(raw)
         except ValueError:
             logger.warning("Cron delivery hook: unparseable command in cron.delivery_hook")
             return None
@@ -65,13 +66,18 @@ def delivery_hook_config() -> Optional[tuple[list[str], float]]:
 
 
 def _delivery_outcome(execution_id: str, ledger_outcome: str) -> tuple[str, Optional[str]]:
-    """The queue's terminal status (keeps ``unknown`` distinct) and its finish time."""
+    """The settled outcome (``unknown`` restored) and the queue row's finish time.
+
+    The outcome written to the ledger stands; the queue row is read only to restore
+    ``unknown`` (the ledger stores it as ``failed``). It must not override the
+    settled outcome: a Bot Chat parked failure settles a queue row that still says
+    ``delivered`` (``cron.delivery_outcome._terminal``).
+    """
     from cron.delivery_queue import get_status
 
     row = get_status(str(execution_id)) or {}
-    status = str(row.get("status") or "")
-    outcome = status if status in _HOOK_OUTCOMES else ledger_outcome
-    if outcome not in _HOOK_OUTCOMES:
+    outcome = ledger_outcome if ledger_outcome in _HOOK_OUTCOMES else "unknown"
+    if outcome == "failed" and str(row.get("status") or "") == "unknown":
         outcome = "unknown"
     finished_at = row.get("finished_at")
     return outcome, str(finished_at) if finished_at else None
@@ -132,23 +138,29 @@ def notify_delivery(job_id: str, execution_id: str, ledger_outcome: str) -> bool
     except Exception:
         logger.warning("Cron delivery hook %s: payload failed", execution_id, exc_info=True)
         return False
+    from hermes_cli._subprocess_compat import bounded_probe_run
+
     try:
-        proc = subprocess.run(
+        proc = bounded_probe_run(
             argv,
-            input=json.dumps(payload).encode("utf-8"),
-            capture_output=True,
             timeout=timeout,
-            check=False,
+            input=json.dumps(payload),
+            text=True,
+            owned=True,
+            raise_on_spawn_failure=True,
         )
-    except subprocess.TimeoutExpired:
-        logger.warning("Cron delivery hook %s: timed out after %ss", execution_id, timeout)
-        return False
     except OSError:
         logger.warning("Cron delivery hook %s: could not start %s", execution_id, argv[0],
                        exc_info=True)
         return False
+    if proc is None:
+        # bounded_probe_run returns None after killing the tree, so a hook that
+        # leaves a child holding its pipes cannot hang past the timeout.
+        logger.warning("Cron delivery hook %s: timed out or failed after %ss",
+                       execution_id, timeout)
+        return False
     if proc.returncode != 0:
-        stderr = proc.stderr.decode("utf-8", "replace").strip()[-400:]
+        stderr = (proc.stderr or "").strip()[-400:]
         logger.warning("Cron delivery hook %s: exited %s%s", execution_id, proc.returncode,
                        f": {stderr}" if stderr else "")
         return False

@@ -328,9 +328,11 @@ def settle_queued_delivery(job_id: Optional[str], execution_id: Optional[str]) -
     from cron.executions import settle_delivery_outcome
 
     transitioned = settle_delivery_outcome(str(execution_id), terminal[0])
-    _settle_job_record(str(job_id), str(execution_id), terminal[1])
-    if transitioned:
-        _fire_delivery_hook(str(job_id), str(execution_id), terminal[0])
+    try:
+        _settle_job_record(str(job_id), str(execution_id), terminal[1])
+    finally:
+        if transitioned:
+            _fire_delivery_hook(str(job_id), str(execution_id), terminal[0])
     return True
 
 
@@ -338,12 +340,21 @@ def _fire_delivery_hook(job_id: str, execution_id: str, ledger_outcome: str) -> 
     """Notify the optional post-send hook once, after the outcome is recorded.
 
     The hook is bookkeeping, not delivery: nothing it does may undo the terminal
-    send or change what the ledger already says.
+    send or change what the ledger already says. It runs on a daemon thread under
+    a copy of the caller's context (the profile scope lives in contextvars), so a
+    slow command never holds the drain the gateway housekeeping thread runs.
     """
     try:
+        import contextvars
+        import threading
+
         from cron.delivery_hook import notify_delivery
 
-        notify_delivery(job_id, execution_id, ledger_outcome)
+        ctx = contextvars.copy_context()
+        threading.Thread(
+            target=ctx.run, args=(notify_delivery, job_id, execution_id, ledger_outcome),
+            name="cron-delivery-hook", daemon=True,
+        ).start()
     except Exception:
         logger.warning("Cron delivery %s: post-send hook failed", execution_id, exc_info=True)
 

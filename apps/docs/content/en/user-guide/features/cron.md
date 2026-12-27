@@ -999,12 +999,15 @@ cron:
     timeout_seconds: 10        # optional, 1-60
 ```
 
-The command receives one JSON payload on stdin with `job_id`, `job_name`,
-`execution_id`, `execution_started_at`, `outcome`, and `finished_at`. It fires
+The command receives one JSON payload on stdin with `event` (always
+`cron_delivery`), `job_id`, `job_name`, `execution_id`, `execution_started_at`,
+`outcome`, and `finished_at` (the delivery queue row's finish time). It fires
 once per execution, from the same settlement point that writes the real outcome
-back onto the run. It is best-effort bookkeeping: a missing, failing, or slow
-command is logged and never changes the recorded delivery outcome. Suppressed
-deliveries do not invoke it; `unknown` stays distinct from `failed`.
+back onto the run, and it runs on a background thread so a slow command cannot
+hold up the delivery drain. It is best-effort bookkeeping: a missing, failing,
+or slow command is logged and never changes the recorded delivery outcome.
+Suppressed deliveries do not invoke it; the settled outcome is what is reported
+(`unknown` stays distinct from `failed`).
 
 ### Delivery confirmation and the `UNVERIFIED` state
 

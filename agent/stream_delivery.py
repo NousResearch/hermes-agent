@@ -495,6 +495,10 @@ class StreamDeliveryMixin:
             self._native_reasoning_streamed = True
         if not inline or getattr(self, "reasoning_callback", None) is not None:  # inline <think>: only where shown
             note_first_output(self, "reasoning")
+        # Only a real reasoning sink owns the post-response suppression latch.
+        # Set before calling it: a consumer can accept text and then raise.
+        if text and self.reasoning_callback is not None:  # ty: ignore[missing-attribute]
+            self._reasoning_streamed_this_response = True
         self._call_quietly(self.reasoning_callback, text)
         # Resolve the opt-in once per stream, not per token: each lookup took _CONFIG_LOCK and
         # serialized every streaming thread in the process behind a config cache hit.

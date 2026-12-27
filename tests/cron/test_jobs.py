@@ -1268,6 +1268,33 @@ class TestPerJobScanContainment:
             due2 = get_due_jobs()
         assert any(j["id"] == "good-sibling" for j in due2)
 
+    def test_a_scalar_skills_field_does_not_abort_the_scan_or_the_listing(self, hermes_home):
+        """A record whose ``skills`` is a scalar (hand edit, external writer) used to raise
+        TypeError while the scan pre-applied skill fields, starving every healthy sibling."""
+        now = datetime.now(UTC)
+        past = (now - timedelta(seconds=30)).isoformat()
+        poison = {
+            "id": "bad-skills",
+            "schedule": {"kind": "interval", "minutes": 5},
+            "next_run_at": past,
+            "enabled": True,
+            "created_at": past,
+            "skills": 5,
+        }
+        good = {
+            "id": "good-sibling",
+            "schedule": {"kind": "interval", "minutes": 5},
+            "next_run_at": past,
+            "enabled": True,
+            "created_at": past,
+        }
+        save_jobs([poison, good])
+
+        due = get_due_jobs()  # must not raise
+        assert "good-sibling" in [j["id"] for j in due]
+        listed = list_jobs()  # must not raise either
+        assert any(j["id"] == "good-sibling" for j in listed)
+
 
 class TestSaveJobOutput:
     def test_creates_output_file(self, hermes_home):

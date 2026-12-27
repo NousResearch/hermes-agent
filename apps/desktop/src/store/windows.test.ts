@@ -303,11 +303,15 @@ describe('reloadWithoutLaunchRoute', () => {
   })
 
   it('restarts on a named gateway through Electron’s record, and says so until the next restart', () => {
-    const location = restart('file:///app/index.html?peer=1&profile=default&connectionId=a#/', () => restartOnConnection('b'), {
-      connectionId: 'b',
-      profile: 'default',
-      registryScoped: true
-    })
+    const location = restart(
+      'file:///app/index.html?peer=1&profile=default&connectionId=a#/',
+      () => restartOnConnection('b'),
+      {
+        connectionId: 'b',
+        profile: 'default',
+        registryScoped: true
+      }
+    )
     const url = String(location.replace.mock.calls[0]?.[0])
     expect(url).toBe('file:///app/index.html?peer=1&restarted=1#/')
 

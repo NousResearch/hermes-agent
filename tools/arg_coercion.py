@@ -286,6 +286,56 @@ def _schema_allows_null(schema: dict | None) -> bool:
                for union_key in ("anyOf", "oneOf"))
 
 
+def _may_accept_string(schema: Any, root_schema: Any, seen_schema_ids: frozenset[int] = frozenset()) -> bool:
+    """False only when *schema* rules every string out. Fails open: a branch with no ``type``,
+    ``const`` or ``enum`` of its own, or one that recurses, accepts strings."""
+    if not isinstance(schema, dict) or id(schema) in seen_schema_ids:
+        return schema is not False
+    seen_schema_ids = seen_schema_ids | {id(schema)}
+    schema = resolve_local_schema_ref(schema, root_schema)
+    kind = schema.get("type")
+    if kind is not None and "string" not in (kind if isinstance(kind, list) else [kind]):
+        return False
+    if "const" in schema and not isinstance(schema["const"], str):
+        return False
+    if isinstance(choices := schema.get("enum"), list) and not any(isinstance(c, str) for c in choices):
+        return False
+    return all(rule(_may_accept_string(b, root_schema, seen_schema_ids) for b in branches)
+               for key, rule in (("anyOf", any), ("oneOf", any), ("allOf", all))
+               if isinstance(branches := schema.get(key), list))
+
+
+def looks_like_broken_json(value: Any) -> bool:
+    """True for text that opens like a JSON array or object and does not parse."""
+    return isinstance(value, str) and value.strip().startswith(("[", "{")) and not _parses_as_json(value.strip())
+
+
+def broken_json_arg_error(parameters: Any, args: Any) -> str | None:
+    """Why a call is refused when a top-level argument whose schema wants an array or object
+    (and never a string) arrived as text that opens like JSON but does not parse.
+
+    Providers pass a malformed structured argument on as a string. A downstream "must be an
+    object" / "operations[0] needs an 'action'" never says the TEXT is broken, so the model
+    resends the same text. Names the parse error and its offset only, never the payload."""
+    properties = parameters.get("properties") if isinstance(parameters, dict) else None
+    if not isinstance(properties, dict) or not isinstance(args, dict):
+        return None
+    for key, value in args.items():
+        spec = properties.get(key)
+        if not isinstance(spec, dict) or not looks_like_broken_json(value):
+            continue
+        kinds = [k for k in ("array", "object") if _schema_accepts_kind(spec, k, parameters)]
+        if not kinds or _may_accept_string(spec, parameters):
+            continue
+        try:
+            json.loads(value.strip())
+        except ValueError as exc:
+            expected = " or ".join(f"a JSON {k}" for k in kinds)
+            return (f"{key} must be {expected}, but the text sent for it is not valid JSON ({exc}). "
+                    f"Fix the JSON syntax and send {key} as a native {' or '.join(kinds)}, not a quoted string.")
+    return None
+
+
 def _parses_as_json(value: str) -> bool:
     """True when *value* is well-formed JSON (any kind); False on parse failure."""
     try:

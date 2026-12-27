@@ -23,9 +23,16 @@ from agent.model_metadata_cache import (
 )
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
 from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
-from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models, remember_local_probe
+from agent.model_metadata_memo_bounds import (
+    MEMO_LOCK, bound_codex_caches, one_fetch, remember_endpoint_models as _remember_endpoint_models, remember_local_probe,
+)
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import local_probe_memo_key, probe_api_key, probe_headers, probe_memo_key
+from agent.cache_bounds import evict_oldest
+from agent.model_metadata_payload import (
+    _CONTEXT_LENGTH_KEYS, _coerce_reasonable_int, _context_length_from_model_payload, _extract_first_int,
+    _extract_flat_context_length, _iter_nested_dicts,
+)
 from agent.model_metadata_memo_keys import endpoint_disk_slot as _endpoint_disk_slot, forget_local_probe_memo
 
 from utils import atomic_json_write, base_url_host_matches, base_url_hostname
@@ -98,6 +105,9 @@ _endpoint_probe_path_cache: dict[str, tuple] = {}
 # a full connect timeout, later probes short-circuit for a while.
 _ENDPOINT_BLACKHOLE_TTL_SECONDS = 30.0
 _endpoint_blackhole_cache: dict[str, float] = {}  # host:port -> monotonic ts
+# /api/show questions that got no answer: (server root, auth slot, model) -> monotonic ts. Read only inside
+# model_metadata_http.throwaway(), never per host: another key, model or path may well be answered.
+_ollama_show_unanswered: dict[tuple[str, str, str], float] = {}
 
 
 def _parse_base_url(base_url: str, scheme: str = "http"):
@@ -145,6 +155,14 @@ def _note_if_connect_timeout(exc: BaseException, base_url: str) -> None:
     """Blackhole ``base_url`` when ``exc`` is a connect-phase timeout."""
     if _is_connect_timeout(exc):
         _note_endpoint_blackholed(base_url)
+
+
+def _is_unanswered(exc: BaseException) -> bool:
+    """The server took the connection and then sent nothing, or not the whole reply in time."""
+    import httpx
+    from agent.deadline import DeadlineExpired
+
+    return isinstance(exc, (httpx.ReadTimeout, DeadlineExpired))
 
 
 def _is_connect_timeout(exc: BaseException) -> bool:
@@ -424,8 +442,6 @@ def is_anthropic_fast_mode_model(model: Optional[str]) -> bool:
     return re.sub(r"-\d{8}$", "", name) in _ANTHROPIC_FAST_MODE_MODELS
 
 
-_CONTEXT_LENGTH_KEYS = ("context_length", "context_window", "context_size", "max_context_length", "max_position_embeddings",
-    "max_model_len", "max_input_tokens", "max_sequence_length", "max_seq_len", "n_ctx_train", "n_ctx", "ctx_size")
 # Hosts whose plain /models omits every window but publishes it on request (NanoGPT: ?detailed=true).
 _MODELS_QUERY_BY_HOST = {"nano-gpt.com": {"detailed": "true"}}
 _MAX_COMPLETION_KEYS = ("max_completion_tokens", "max_output_tokens", "max_tokens")
@@ -761,11 +777,15 @@ def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[st
     )
     result: Optional[str] = None
     try:
-        with httpx.Client(timeout=2.0, headers=_auth_headers(api_key, base_url), verify=model_metadata_http.resolve_verify(base_url)) as client:
+        with httpx.Client(timeout=2.0, headers=_auth_headers(api_key, base_url), verify=model_metadata_http.resolve_verify(base_url),
+                          event_hooks={"response": [httpx.Response.raise_for_status]}) as client:
             for name, urls, check in waterfall:
                 try:
                     for url in urls:
-                        r = client.get(url)
+                        try:
+                            r = client.get(url)
+                        except httpx.HTTPStatusError as rejected:  # closed on its headers: the body may trickle in
+                            r = rejected.response
                         if r.status_code == 200:
                             break
                     if r.status_code == 200 and check(r):
@@ -788,55 +808,6 @@ def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[st
 # Cache the negative verdict in memory only (never on disk — a failure is often transient: server starting,
 # key being fixed) so the very next turn does not re-run the whole waterfall against an endpoint that just
 # answered nothing (#89863).
-def _iter_nested_dicts(value: Any):
-    if isinstance(value, dict):
-        yield value
-        for nested in value.values():
-            yield from _iter_nested_dicts(nested)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _iter_nested_dicts(item)
-
-
-def _coerce_reasonable_int(value: Any, minimum: int = 1024, maximum: int = 10_000_000) -> Optional[int]:
-    if isinstance(value, bool):
-        return None
-    try:
-        result = int(value.strip().replace(",", "") if isinstance(value, str) else value)
-    except (TypeError, ValueError):
-        return None
-    return result if minimum <= result <= maximum else None
-
-
-def _extract_first_int(payload: dict[str, Any], keys: tuple[str, ...]) -> Optional[int]:
-    keyset = {key.lower() for key in keys}
-    for mapping in _iter_nested_dicts(payload):
-        for key, value in mapping.items():
-            if str(key).lower() in keyset:
-                coerced = _coerce_reasonable_int(value)
-                if coerced is not None:
-                    return coerced
-    return None
-
-
-def _extract_flat_context_length(payload: dict[str, Any]) -> Optional[int]:
-    """Top-level-only context WINDOW read (no nested walk, so an unrelated nested section can't leak
-    a same-named key). ``max_tokens`` is NOT a window key: on OpenAI-compatible passthroughs it is the max OUTPUT."""
-    return next((c for c in map(_coerce_reasonable_int, (payload.get(k) for k in _CONTEXT_LENGTH_KEYS)) if c is not None), None)
-
-
-def _context_length_from_model_payload(payload: dict[str, Any]) -> Optional[int]:
-    """Context window from a ``/v1/models`` object: window keys first, ``max_tokens`` last (Anthropic
-    payloads carry ``max_input_tokens`` = 1M window AND ``max_tokens`` = 128k OUTPUT cap)."""
-    if not isinstance(payload, dict):
-        return None
-    ctx = _extract_flat_context_length(payload)
-    if ctx is not None:
-        return ctx
-    raw = payload.get("max_tokens")
-    return int(raw) if isinstance(raw, (int, float)) and int(raw) > 0 else None
-
-
 # Generic ``/models`` pricing: an explicit ``unit`` beside the rates wins; without one, a token rate
 # at or above $0.001/token ($1,000/MTok — no real model charges that) can only be a per-million quote.
 _PRICING_UNIT_DIVISORS = {
@@ -995,6 +966,12 @@ def _parse_models_payload(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return cache
 
 
+def _remembered_endpoint_models(memo_key: tuple[str, str]) -> Optional[dict[str, dict[str, Any]]]:
+    cached = _endpoint_model_metadata_cache.get(memo_key)
+    fresh = (time.time() - _endpoint_model_metadata_cache_time.get(memo_key, 0)) < _ENDPOINT_MODEL_CACHE_TTL
+    return cached if fresh else None
+
+
 def fetch_endpoint_model_metadata(base_url: str, api_key: object = "", force_refresh: bool = False) -> dict[str, dict[str, Any]]:
     """Model metadata from an OpenAI-compatible ``/models`` endpoint (cached per base URL)."""
     normalized = _normalize_base_url(base_url)
@@ -1004,12 +981,17 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: object = "", force_ref
     api_key = probe_api_key(api_key, normalized)  # resolved before the memo, so the slot is the sending account's
     memo_key = probe_memo_key(normalized, api_key)
     if not force_refresh:
-        cached = _endpoint_model_metadata_cache.get(memo_key)
-        if cached is not None and (time.time() - _endpoint_model_metadata_cache_time.get(memo_key, 0)) < _ENDPOINT_MODEL_CACHE_TTL:
+        cached = _remembered_endpoint_models(memo_key)
+        if cached is not None:
             return cached
         memo = _endpoint_disk_cache_get(disk_slot) if not local and (disk_slot := _endpoint_disk_slot(memo_key)) else None
         if memo is not None:
             return _remember_endpoint_models(memo_key, memo)
+        # Startup looks the window up from several threads: one asking with the same key while the list is on
+        # its way takes that reply instead of waiting out a second one (#177102).
+        with one_fetch(memo_key):
+            cached = _remembered_endpoint_models(memo_key)
+            return cached if cached is not None else fetch_endpoint_model_metadata(base_url, api_key, force_refresh=True)
     # Blackholed: return empty WITHOUT caching so it is retried once the entry expires.
     if _endpoint_blackholed(normalized):
         return {}
@@ -1355,12 +1337,18 @@ def _model_id_matches(candidate_id: str, lookup_model: str) -> bool:
 
 def _ollama_show(server_url: str, api_key: object, bare_model: str, timeout: float = 3.0, *, note_blackhole: bool = False, auth_url: str = "") -> Optional[dict[str, Any]]:
     """Ollama ``/api/show`` JSON for ``bare_model``, or None on any failure (``note_blackhole``: connect timeouts condemn the host)."""
+    question = (server_url, probe_memo_key(auth_url or server_url, probe_api_key(api_key, auth_url or server_url))[1], bare_model)
+    if model_metadata_http.is_throwaway() and time.monotonic() - _ollama_show_unanswered.get(question, float("-inf")) < _ENDPOINT_BLACKHOLE_TTL_SECONDS:
+        return None
     try:
         resp = model_metadata_http.post_json(f"{server_url}/api/show", {"name": bare_model}, timeout=timeout,
                                              headers=_auth_headers(api_key, auth_url or server_url),
                                              verify=model_metadata_http.resolve_verify(server_url))
         return resp.json() if resp.status_code == 200 else None
     except Exception as exc:
+        if _is_unanswered(exc):
+            evict_oldest(_ollama_show_unanswered, question, lambda seen: seen, 128)
+            _ollama_show_unanswered[question] = time.monotonic()
         if note_blackhole:
             _note_if_connect_timeout(exc, server_url)
         return None

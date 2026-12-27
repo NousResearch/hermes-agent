@@ -973,9 +973,9 @@ def _warm_turn_machinery_sync() -> int:
         from agent.environment_probe import get_environment_probe_line
         get_environment_probe_line()
     try:
-        # Same route/credential/profile rules as the turn itself; primes the process-local catalog
-        # caches (codex OAuth, OpenRouter) so AIAgent construction on the first turn is a cache hit.
-        ctx = _resolve_gateway_model_context()
+        # The turn's own route/credential/profile rules; primes the catalog caches (codex OAuth, OpenRouter) for it.
+        from agent.model_metadata_http import throwaway
+        ctx = throwaway()(_resolve_gateway_model_context)()
         logger.info("Model context warmed: %s -> %d tokens (%s)", ctx.model, ctx.context_length, ctx.context_source)
         from agent.turn_preload import warm_shared_transport
         warm_shared_transport(ctx.base_url)

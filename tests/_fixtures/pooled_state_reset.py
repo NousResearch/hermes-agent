@@ -63,7 +63,7 @@ _TESTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.se
 # agent.model_metadata's in-process per-endpoint verdicts (probe path, TCP blackhole, local
 # context probe, Bedrock probe failure, endpoint catalog memo): each answers the next file.
 _MODEL_METADATA_VERDICT_CACHES = (
-    "_endpoint_probe_path_cache", "_endpoint_blackhole_cache", "_LOCAL_CTX_PROBE_CACHE",
+    "_endpoint_probe_path_cache", "_endpoint_blackhole_cache", "_ollama_show_unanswered", "_LOCAL_CTX_PROBE_CACHE",
     "_BEDROCK_PROBE_FAILURE_CACHE", "_endpoint_model_metadata_cache", "_endpoint_model_metadata_cache_time",
 )
 

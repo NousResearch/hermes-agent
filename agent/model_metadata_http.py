@@ -48,6 +48,25 @@ def offline_skip(answer=None):
         return gated
     return mark
 
+
+_THROWAWAY: contextvars.ContextVar[bool] = contextvars.ContextVar("model_metadata_throwaway", default=False)
+
+
+@contextmanager
+def throwaway():
+    """For a reader that drops the window after one use: a question that just went unanswered is not asked
+    again. A lookup whose answer a chat keeps must stay outside, or it would keep the default for good."""
+    token = _THROWAWAY.set(True)
+    try:
+        yield
+    finally:
+        _THROWAWAY.reset(token)
+
+
+def is_throwaway() -> bool:
+    return _THROWAWAY.get()
+
+
 # Wall-clock cap on one probe (headers + whole body), on top of the per-op httpx timeouts.
 TOTAL_DEADLINE_S = 15.0
 

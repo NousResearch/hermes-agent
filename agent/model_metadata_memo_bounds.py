@@ -7,6 +7,8 @@ can use are shed: expired ones, or the oldest past a count far above any real wo
 
 import threading
 import time
+import weakref
+from contextlib import contextmanager
 from typing import Any
 
 from agent.cache_bounds import drop_expired, drop_expired_pairs, evict_oldest
@@ -16,6 +18,16 @@ CODEX_CACHE_MAX = 128
 # Every writer of a paired memo (value + stamp, context + max-context) holds this from sweep to publish:
 # a sweep pops two tables, and a refresh landing between the pops would keep half an entry.
 MEMO_LOCK = threading.Lock()
+_fetches: "weakref.WeakValueDictionary[tuple[str, str], threading.Lock]" = weakref.WeakValueDictionary()
+
+
+@contextmanager
+def one_fetch(memo_key: tuple[str, str]):
+    """Hold while fetching ``memo_key``'s catalog: a second caller with the same key waits for that reply."""
+    with MEMO_LOCK:
+        lock = _fetches.setdefault(memo_key, threading.Lock())
+    with lock:
+        yield
 
 
 def remember_endpoint_models(memo_key: tuple[str, str], cache: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:

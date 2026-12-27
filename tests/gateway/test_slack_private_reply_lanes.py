@@ -198,6 +198,28 @@ async def test_a_plain_question_through_hermes_stays_public_and_an_earlier_versi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("commands", [("/hermes", "/plan"), ("/plan", "/hermes")])
+async def test_private_and_public_rows_of_an_earlier_version_never_share_a_turn(monkeypatch, commands):
+    ran = []
+    old = await Gateway.start(monkeypatch, "old", ran)
+    with monkeypatch.context() as earlier:
+        earlier.setattr("gateway.session_envelope.mark_private", lambda *_args: None)
+        earlier.setattr(old.authority, "_schedule", lambda ref: None)
+        waiting = []
+        for count, command in enumerate(commands, 1):
+            waiting.append(asyncio.create_task(old.command(command, "a launch")))
+            await old.queued(count)
+    old.runner._draining = True
+    await settle_gateway_runtime(old.runner)
+    new = await Gateway.start(monkeypatch, "new", ran)
+    await new.recover()
+    assert [entry[0] for entry in new.wire.out] == [
+        {"/hermes": "public", "/plan": "ephemeral"}[command] for command in commands]
+    for task in waiting:  # they wait for an answer of the process that ended
+        task.cancel()
+
+
+@pytest.mark.asyncio
 async def test_a_private_command_is_not_run_once_no_private_way_to_its_asker_is_left(monkeypatch):
     """An adapter with a private lane and no second one (a plugin): silence, never the channel."""
     ran = []

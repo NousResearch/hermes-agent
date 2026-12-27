@@ -11,7 +11,7 @@ from gateway import session_queue_hold
 from gateway.config import Platform
 from gateway.session_completion_notes import _NOTED_PRODUCERS, _producer
 from gateway.session_operator import check_local_input, is_viewer_input
-from gateway.session_private_reply import result_asker
+from gateway.session_private_reply import asked_privately, result_asker
 from gateway.session_viewer_close import watched
 from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import automation_descriptor
@@ -34,7 +34,7 @@ def _viewer_key(row):
             cli.get('turn_author'), cli.get('clarify_batch'))
 
 
-def _native_key(live, row):
+def _native_key(live, row, adapter):
     native = row['payload'].get('native_text_v1', {})
     if (not native or 'webhook_delivery' in native or 'media' in native or 'message_type' in native
             or row['payload']['text'].lstrip().startswith('/')):
@@ -46,10 +46,11 @@ def _native_key(live, row):
     anchor = _reply_anchor_for_event(SimpleNamespace(source=live.source, **native['event']))
     context = {k: v for k, v in native.items() if k not in ('timestamp', 'event')}
     event = {k: v for k, v in native['event'].items() if k not in ('message_id', 'platform_update_id')}
-    return row['principal_id'], anchor, context, event
+    # Rows an earlier version queued carry no private mark, so the verdict is part of the key as well.
+    return row['principal_id'], anchor, context, event, asked_privately(adapter, row['payload'])
 
 
-def _kind(live, row):
+def _kind(live, row, adapter):
     descriptor = automation_descriptor(row['payload'])
     if descriptor:
         if _producer(descriptor['identity']) not in _NOTED_PRODUCERS:
@@ -61,7 +62,7 @@ def _kind(live, row):
             return None
         return 'result', (row['principal_id'], descriptor.get('turn_author'), result_asker(row['payload']),
                           row['payload'].get('native_text_v1', {}).get('source'))
-    key = _viewer_key(row) if live.source.platform == Platform.LOCAL else _native_key(live, row)
+    key = _viewer_key(row) if live.source.platform == Platform.LOCAL else _native_key(live, row, adapter)
     return ('prompt', key) if key is not None else None
 
 
@@ -86,9 +87,10 @@ async def ready_batch(authority, ref, live, pending):
     if len(queued) < 2 or live.source.platform == Platform.API_SERVER:
         return []
     keys, batch = {}, []
+    adapter = None if live.source.platform == Platform.LOCAL else authority.runner._adapter_for_source(live.source)
     size = 0
     for row in queued:
-        kind = _kind(live, row)
+        kind = _kind(live, row, adapter)
         if not kind or session_queue_hold.is_held(live, row['request_id']):
             break
         name, key = kind

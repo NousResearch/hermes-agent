@@ -387,6 +387,7 @@ async def _execute_claimed(authority, ref, row):
     # a relay or restart-recovered row has none, so nothing may be parked there for it (#137565).
     event._adapter_drains_after = native
     event._admission_raw = raw  # its own owner (or none) for its turn and its no-waiter reply
+    event._admission_id = row['admission_id']
     if event.internal and 'gateway_session_id' in event.metadata:
         # Main's ownership proof (802fd5782f3): the session the pre-claim check just validated, so the
         # turn's resolver never re-reads (and on a transient failure drops) an admitted completion.

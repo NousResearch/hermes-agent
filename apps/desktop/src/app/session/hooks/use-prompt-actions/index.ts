@@ -79,6 +79,7 @@ import {
   planRestore,
   rebindSurvivorRowIds,
   retryKeepsDeepConfirm,
+  type RewindInterrupt,
   runRewindSubmit,
   sealAcceptedCorrection,
   type SurvivorUserRowIds
@@ -445,12 +446,18 @@ export function usePromptActions({
 
           return { ...state, messages: [...state.messages, message] }
         },
-        storedSessionId ?? selectedStoredSessionIdRef.current
+        // The selected stored id names the MAIN pane's conversation. Only the
+        // main runtime may fall back to it: a notice for a tile runtime (a
+        // slash command typed in a split tile) carrying the main chat's id
+        // reads as a stored-id rotation and re-keys the tile onto the main
+        // chat — the tile's tab is retitled and the split layout rebuilt.
+        // `undefined` leaves the tile's own stored id untouched.
+        storedSessionId ?? (sessionId === activeSessionIdRef.current ? selectedStoredSessionIdRef.current : undefined)
       )
 
       return messageId
     },
-    [selectedStoredSessionIdRef, updateSessionState]
+    [activeSessionIdRef, selectedStoredSessionIdRef, updateSessionState]
   )
 
   // In-flight drop-time eager uploads, keyed by attachment id. Submit joins
@@ -1189,7 +1196,7 @@ export function usePromptActions({
       text: string,
       truncateOrdinal: number | undefined,
       truncateMessageId: string | undefined,
-      interruptFirst: boolean,
+      interruptFirst: RewindInterrupt,
       truncateRowId?: number,
       sourceText?: string,
       rebindRowIds?: readonly number[],
@@ -1272,7 +1279,7 @@ export function usePromptActions({
           plan.text,
           plan.truncateOrdinal,
           plan.truncateMessageId,
-          false,
+          'never',
           plan.truncateRowId,
           plan.sourceText,
           durableRowIdsForRebind(messages),
@@ -1361,7 +1368,7 @@ export function usePromptActions({
       setMutableRef(busyRef, true)
       setBusy(true)
       setAwaitingResponse(true)
-      updateSessionState(sessionId, state => applyRewindOptimistic(state, plan.sourceIndex))
+      updateSessionState(sessionId, state => applyRewindOptimistic(state, plan.sourceIndex, plan.restoredMessage))
 
       try {
         const survivorRowIds = await submitRewindPrompt(
@@ -1374,7 +1381,7 @@ export function usePromptActions({
           plan.sourceText,
           durableRowIdsForRebind(messages),
           true,
-          undefined,
+          plan.submissionId,
           plan.attachmentRefs
         )
 
@@ -1413,7 +1420,7 @@ export function usePromptActions({
                 retryPlan.sourceText,
                 durableRowIdsForRebind(refreshed),
                 true,
-                undefined,
+                retryPlan.submissionId,
                 retryPlan.attachmentRefs
               )
 
@@ -1557,7 +1564,7 @@ export function usePromptActions({
           retryPlan.sourceText,
           durableRowIdsForRebind(target),
           surfacedConfirmed,
-          undefined,
+          retryPlan.submissionId,
           retryPlan.attachmentRefs
         )
 
@@ -1650,7 +1657,7 @@ export function usePromptActions({
           plan.sourceText,
           durableRowIdsForRebind(messages),
           plan.confirmDeepTruncate,
-          undefined,
+          plan.submissionId,
           plan.attachmentRefs
         )
 

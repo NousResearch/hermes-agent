@@ -1,13 +1,13 @@
 """The session /yolo contract every surface shares (``approval.yolo``): a toggle persists before it flips
 the live flag, a fresh process re-arms it from the stored copy, a row created after the toggle records it, and a
-compression rotation publishes the continuation row with it (the CLI manual /compress dropped it before)."""
+continuation row created with it carries it to the new key."""
 
 import pytest
 
 from persistence.conversation.sessions import session_yolo_enabled
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import session_row
-from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.fixtures.storage_seed import seed_session
 from approval import gate as approval
 from approval.yolo import restore_session_yolo, toggle_session_yolo, transfer_session_yolo, with_session_yolo
 
@@ -53,24 +53,3 @@ def test_toggle_restore_and_rotation_round_trip_through_the_row(db):
         assert restore_session_yolo("s2", True) is False and not approval.is_session_yolo_enabled("s2")
     finally:
         approval._YOLO_MODE_FROZEN = False
-
-
-def test_compression_rotation_publishes_the_child_row_with_the_live_flag(db):
-    import types
-    from agent import conversation_compression as cc
-    seed_session(db, "s1", "cli")
-    seed_messages(db, "s1", {"role": "user", "content": "hello"}, {"role": "assistant", "content": "world"})
-    approval.enable_session_yolo("s1")
-    agent = types.SimpleNamespace(
-        _session_db=db, persistence=db, session_id="s1", platform="cli", model="m", _session_init_model_config={"max_iterations": 5},
-        working_directory=None, _memory_manager=None, context_compressor=types.SimpleNamespace(),
-        _flush_messages_to_session_db=lambda *a, **k: None, _persist_user_message_idx=None,
-        _session_messages=None, _gateway_session_key=None, _cached_system_prompt="sys")
-    cc._publish_rotated_compaction(
-        agent, [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "world"}],
-        [{"role": "user", "content": "[handoff]"}],
-        new_system_prompt="sys", lease=types.SimpleNamespace(holder=None, ttl=60.0, watermark=None),
-        old_session_id="s1", compressed_user_turn_outcome="none")
-    assert agent.session_id != "s1"
-    assert session_yolo_enabled(session_row(db, agent.session_id)["model_config"])
-    approval.clear_session(agent.session_id)

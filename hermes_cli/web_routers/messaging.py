@@ -43,6 +43,7 @@ from hermes_cli.web_routers._common import (
     REDACTED_CREDENTIAL_WRITE_DETAIL, config_write_allowed_or_409, env_write_allowed_or_409,
     http_failure, is_redacted_credential_preview, redacted_credential_preview,
 )
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 from hermes_cli.web_models import (
     MessagingCatalogInstall, MessagingPlatformUpdate, TelegramOnboardingApply, TelegramOnboardingStart,
     WhatsAppOnboardingApply, WhatsAppOnboardingStart,
@@ -970,9 +971,10 @@ async def apply_telegram_onboarding(pairing_id: str, body: TelegramOnboardingApp
             config_write_allowed_or_409("save Telegram setup")
             env_write_allowed_or_409("TELEGRAM_BOT_TOKEN", "set")
             env_write_allowed_or_409("TELEGRAM_ALLOWED_USERS", "set")
-            save_env_value("TELEGRAM_BOT_TOKEN", bot_token)
-            save_env_value("TELEGRAM_ALLOWED_USERS", ",".join(allowed_user_ids))
-            _write_platform_enabled("telegram", True)
+            with SAVE_GATE.save():
+                save_env_value("TELEGRAM_BOT_TOKEN", bot_token)
+                save_env_value("TELEGRAM_ALLOWED_USERS", ",".join(allowed_user_ids))
+                _write_platform_enabled("telegram", True)
 
     with _onboarding_save_errors("Telegram onboarding apply failed", "Failed to save Telegram setup."):
         await asyncio.to_thread(_apply)
@@ -1145,13 +1147,14 @@ async def update_messaging_platform(platform_id: str, body: MessagingPlatformUpd
             for key in updates:
                 env_write_allowed_or_409(key, "set")
 
-            for key in body.clear_env:
-                remove_env_value(key)
-            for key, value in updates.items():
-                save_env_value(key, value)
+            with SAVE_GATE.save():
+                for key in body.clear_env:
+                    remove_env_value(key)
+                for key, value in updates.items():
+                    save_env_value(key, value)
 
-            if body.enabled is not None:
-                _write_platform_enabled(platform_id, body.enabled)
+                if body.enabled is not None:
+                    _write_platform_enabled(platform_id, body.enabled)
 
     with http_failure(f"PUT /api/messaging/platforms/{platform_id} failed", 500, detail="Internal server error"):
         await asyncio.to_thread(_apply)

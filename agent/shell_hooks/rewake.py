@@ -49,7 +49,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
 from agent import deadline
-from agent.conversation_compression_scaffolding import is_user_role_scaffolding
+from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding
 from agent.delegation_context import is_delegated_child_context
 from agent.memory_provider import spawn_context_thread
 from agent.shell_hooks.spawn import spawn_hook

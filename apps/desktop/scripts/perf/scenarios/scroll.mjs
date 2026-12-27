@@ -8,6 +8,14 @@
 // Pass 1 records pure rAF frame intervals and long tasks with render counting
 // OFF; Pass 2 repeats the identical sweep with `window.__RENDER_COUNTS__` ON.
 //
+// One discarded warm-up sweep runs first: the first scroll over a long transcript
+// reveals `content-visibility` subtrees, lays out code blocks and hydrates lazy
+// rows, so measuring it would charge first-reveal work to steady-state scroll.
+// Pass 1 then pools 3 sweeps (24 up + 24 down frames each = 144 intervals), so
+// the nearest-rank p99 is the third-worst frame instead of the single max. Count
+// metrics stay per-sweep medians: a single-sweep base report and a pooled head
+// report must not differ by a factor of three for the same scroll behavior.
+//
 //   node scripts/perf/run.mjs scroll --spawn [--turns 80] [--steps 24]
 
 import { SELECTORS, sleep } from '../lib/cdp.mjs'
@@ -172,15 +180,40 @@ export default {
 
     try {
       // Wait for progressive transcript reveal and content-visibility hydration
-      // to go quiet before timing so Pass 1 and Pass 2 measure steady-state scroll.
+      // to go quiet before timing so every pass measures steady-state scroll.
       await sleep(1000)
       await cdp.eval(QUIESCE(1000, 8000))
-      // Pass 1: pure timing (render counter OFF).
-      const timing = JSON.parse(await cdp.eval(SWEEP(steps, false)))
 
-      if (timing.error) {
-        throw new Error(`scroll timing pass failed: ${timing.error}`)
+      // Discard one full sweep: the first reveal/layout/hydration pass is a
+      // one-time cost, not scroll frame pacing.
+      const warmup = JSON.parse(await cdp.eval(SWEEP(steps, false)))
+
+      if (warmup.error) {
+        throw new Error(`scroll warm-up pass failed: ${warmup.error}`)
       }
+
+      // Pass 1: pure timing (render counter OFF), 3 pooled sweeps. Pooling
+      // frame intervals turns p99 from "the one worst frame" into the
+      // third-worst of 144 (24 up + 24 down per sweep), far less A/A-noisy.
+      const timingSweeps = []
+
+      for (let i = 0; i < 3; i++) {
+        const sample = JSON.parse(await cdp.eval(SWEEP(steps, false)))
+
+        if (sample.error) {
+          throw new Error(`scroll timing pass failed: ${sample.error}`)
+        }
+
+        timingSweeps.push(sample)
+      }
+
+      const timing = timingSweeps[0]
+      const frames = timingSweeps.flatMap(s => s.frames)
+      const longtasks = timingSweeps.flatMap(s => s.longtasks)
+      // The count metrics predate pooling and a base report may hold one sweep, so
+      // they are the median per-sweep count rather than the 3-sweep sum.
+      const slowFrames = timingSweeps.map(s => s.frames.filter(f => f > 33).length)
+      const longtaskCounts = timingSweeps.map(s => s.longtasks.length)
 
       // Pass 2: attribution (render counter ON). Take the median of 3 short
       // sweeps so an unrelated periodic background poll landing inside one
@@ -202,15 +235,17 @@ export default {
       const sortedByRenders = [...sweeps].sort((a, b) => a.totalRenders - b.totalRenders)
       const medianSweep = sortedByRenders[1]
       const round = n => Math.round(n * 10) / 10
-      const maxLongtask = timing.longtasks.length ? Math.max(...timing.longtasks) : 0
+      const maxLongtask = longtasks.length ? Math.max(...longtasks) : 0
 
       return {
         metrics: {
-          frame_p95_ms: round(percentile(timing.frames, 0.95)),
-          frame_p99_ms: round(percentile(timing.frames, 0.99)),
-          slow_frames_33: timing.frames.filter(f => f > 33).length,
-          longtasks_n: timing.longtasks.length,
+          frame_p95_ms: round(percentile(frames, 0.95)),
+          frame_p99_ms: round(percentile(frames, 0.99)),
+          frame_max_ms: round(frames.length ? Math.max(...frames) : 0),
+          slow_frames_33: Math.round(median(slowFrames)),
+          longtasks_n: Math.round(median(longtaskCounts)),
           longtask_max_ms: round(maxLongtask),
+          longtasks_over_50: longtasks.filter(d => d > 50).length,
           scroll_commits: Math.round(median(sweeps.map(s => s.commits))),
           scroll_renders: Math.round(median(sweeps.map(s => s.totalRenders))),
           scroll_wasted_renders: Math.round(median(sweeps.map(s => s.wastedRenders))),
@@ -218,7 +253,7 @@ export default {
           composer_renders: Math.round(median(sweeps.map(s => s.composerRenders)))
         },
         detail: {
-          frames: timing.frames.length,
+          frames: frames.length,
           maxScroll: timing.maxScroll,
           sweepRange: timing.sweepRange,
           top: medianSweep.top,

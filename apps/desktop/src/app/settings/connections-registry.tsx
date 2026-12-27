@@ -46,6 +46,7 @@ export interface EditorState {
   keyPath: string
   remoteHermesPath: string
   agentExec: boolean
+  description: string
   // ssh remote profile, hydrated on edit so the duplicate key matches the
   // main-process one (user@host:port + profile); the editor doesn't expose it.
   remoteProfile: string
@@ -71,6 +72,7 @@ function editorFromConnection(conn: DesktopRegistryConnection): EditorState {
     keyPath: conn.keyPath || '',
     remoteHermesPath: conn.remoteHermesPath || '',
     agentExec: Boolean(conn.agentExec),
+    description: conn.description || '',
     remoteProfile: conn.remoteProfile || '',
     headers: (conn.headerNames || []).map(name => ({ name, stored: true, value: '' }))
   }
@@ -85,6 +87,7 @@ function emptyEditor(kind: DesktopConnectionKind): EditorState {
     keyPath: '',
     remoteHermesPath: '',
     agentExec: false,
+    description: '',
     remoteProfile: '',
     headers: []
   }
@@ -431,6 +434,7 @@ export function ConnectionsRegistrySection({
           payload.keyPath = editor.keyPath || undefined
           payload.remoteHermesPath = editor.remoteHermesPath.trim()
           payload.agentExec = editor.agentExec
+          payload.description = editor.description.trim()
         }
 
         const result = await bridge.save(payload)

@@ -29,6 +29,7 @@ const COMPARED_FIELDS = [
   'rowId',
   // A mid-turn bubble learns its send id only from the accepted reply: a refresh must not lose it.
   'submissionId',
+  'messageUid',
   'persistedTurn',
   'durableComplete',
   'recovered',
@@ -219,6 +220,7 @@ export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean 
     a.id !== b.id ||
     a.rowId !== b.rowId ||
     a.submissionId !== b.submissionId ||
+    a.messageUid !== b.messageUid ||
     !persistedTurnsEquivalent(a.persistedTurn, b.persistedTurn) ||
     a.role !== b.role ||
     a.durableComplete !== b.durableComplete ||

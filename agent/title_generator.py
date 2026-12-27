@@ -737,7 +737,7 @@ def request_title(
         if title is not None and _is_answer_shaped(" ".join(raw_title.split())):
             # Answer-shaped output: reject (not truncate) so the caller retries next exchange.
             logger.debug("Rejecting answer-shaped title output (%r)", title)
-            return TitleReply()
+            title = None
         # Example-echo guard: a title that parrots one of the prompt's own
         # examples back verbatim says nothing about the session — reject it so
         # the instant derived title (a slice of the user's actual words)
@@ -748,7 +748,7 @@ def request_title(
         # example). Port of QwenLM/qwen-code#9709.
         if title is not None and _is_prompt_example_echo(title):
             logger.debug("Rejecting prompt-example echo title: %r", title)
-            return TitleReply()
+            title = None
         return TitleReply(title, _says_needs_context(payload))
     except Exception as e:
         # WARNING so it shows in agent.log without debug mode; stack at debug.
@@ -908,13 +908,13 @@ def auto_title_session(
             runtime_validator=runtime_validator, title_preview=title_preview,
         )
         title, source, replace = reply.title, "llm", False
-        if title and _is_provisional_greeting_title(title):
-            source = "derived"
-        elif followup is not None and reply.needs_context:
+        if followup is not None and reply.needs_context:
             followup.needed = True
             # Only over this message's own instant title: a later "keep going" must not rename the chat.
             source, replace = "derived", _stored_title(session_db, session_id, persistence=persistence) == derive_title(
                 user_message, title_preview)
+        elif title and _is_provisional_greeting_title(title):
+            source = "derived"
         if not title:  # the inline attempt declined collisions; off the critical path the lineage scan is affordable
             title, source = derive_title(user_message, title_preview), "derived"
         if not title:
@@ -965,6 +965,17 @@ def _title_thread(target: Callable, *args: Any, persistence=None, **kwargs: Any)
     return thread
 
 
+def title_runtime(agent: Any) -> dict[str, Any]:
+    """``main_runtime`` and ``runtime_validator`` for a title request made now: it is skipped when the user
+    switches models before it goes out (#19027)."""
+    # ``session_id`` rides along so the background titler's OpenCode request carries the same
+    # ``x-opencode-session`` affinity as the turn it belongs to (#112717).
+    runtime = {k: getattr(agent, k, None)
+               for k in ("model", "provider", "base_url", "api_key", "api_mode", "session_id")}
+    return dict(main_runtime=runtime, runtime_validator=lambda: (
+        getattr(agent, "model", None) == runtime["model"] and getattr(agent, "provider", None) == runtime["provider"]))
+
+
 class TitleFollowup:
     """Renames a chat whose opener named no topic, from what the agent says during that turn.
 
@@ -972,11 +983,11 @@ class TitleFollowup:
     final one. One worker runs at a time and keeps only the latest text. The opener's own title thread is the
     first worker: until its reply says the opener named no topic (``needed``), nothing else is asked."""
 
-    def __init__(self, session_db, session_id: str, user_message: str, *, shows_image: bool = False,
+    def __init__(self, session_db, session_id: str, user_message: str, *, content_attached: bool = False,
                  persistence=None, title_callback: Optional[TitleCallback] = None, **request_kwargs: Any):
         self._session_db = session_db
-        self.session_id = session_id  # the caller refreshes it: compression can move the chat to a new row
-        self.shows_image = shows_image
+        self.session_id = session_id
+        self.content_attached = content_attached
         self.needed = False
         self._user_message = user_message
         self._persistence = persistence
@@ -998,8 +1009,15 @@ class TitleFollowup:
         self._previous_worker = _CHAT_WORKERS.get(chat)
         _CHAT_WORKERS[chat] = worker
 
+    def follow(self, agent: Any) -> None:
+        """Take over what the turn may have changed: compression moves the chat to a new row, and a failover
+        moves it to another model, which would fail the opener's own stale-model check."""
+        self.session_id = agent.session_id
+        self._request_kwargs.update(title_runtime(agent))
+
     def expect_answer(self) -> None:
-        """The opener has no text to title at all (a bare screenshot): name an unnamed chat from the reply."""
+        """The opener is only an attachment, with no text to title: name an unnamed chat from the reply."""
+        self.content_attached = True
         self.needed = (_auto_title_enabled() and _model_title_upgrade_enabled()
                        and _session_is_untitled(self._session_db, self.session_id, persistence=self._persistence))
 
@@ -1070,12 +1088,12 @@ def offer_title_progress(agent: Any, text: str, *, after_tool: bool) -> None:
     """Offer one of the agent's mid-turn updates to the title follow-up; never fatal.
 
     Text before the first tool result says what the agent will look at, not what it found, unless the opener
-    showed it an image. A reply a plugin is still holding back stays out of the title."""
+    carried the content itself (an image, an attached file). A reply a plugin is still holding back stays out of the title."""
     followup = getattr(agent, "_title_followup", None)
-    if followup is None or getattr(agent, "_hold_stream", False) or not (after_tool or followup.shows_image):
+    if followup is None or getattr(agent, "_hold_stream", False) or not (after_tool or followup.content_attached):
         return
     try:
-        followup.session_id = agent.session_id
+        followup.follow(agent)
         followup.progress(text)
     except Exception:
         logger.debug("Title progress update failed", exc_info=True)
@@ -1096,7 +1114,7 @@ def settle_title_from_answer(agent: Any, final_response: Any, *, stopped: bool) 
     if followup is None or stopped or not isinstance(final_response, str):
         return
     try:
-        followup.session_id = agent.session_id
+        followup.follow(agent)
         followup.answer(final_response)
     except Exception:
         logger.debug("Title settlement failed", exc_info=True)

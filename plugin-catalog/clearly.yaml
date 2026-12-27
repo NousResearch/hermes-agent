@@ -1,0 +1,19 @@
+name: clearly
+title: Clearly
+repo: https://github.com/clearly-sh/clearly-plugin
+sha: 56f0008e80bc36c8f29a0946c4be6ec0f21cfe17
+subdir: hermes
+version: "1.0.0"
+description: "A shared online task board and documents for Hermes, other agents and your team, through Clearly's hosted MCP server (https://relay.clearly.sh/mcp, browser sign-in, no keys in config): pick up tickets, report on them, file plans and decisions, and hand work over between Hermes, Claude Code, Codex and people. Bundles the clearly workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: every tool call goes to Clearly's hosted server and acts on the user's Clearly account; the tool set is served by that server at runtime and is not covered by the pinned sha. Comments, mentions and messages notify other people in the workspace. With the user's agreement, the skill can also send a plan and its tasks to Clearly without an account, through the pinned beehaven@0.8.56 CLI in npx, and return a private link that expires in 7 days. Sign-in runs the pinned mcp-remote@0.1.49 through npx (Node.js 20.18.1+ and npm required), which opens a browser and stores its token in ~/.mcp-auth."
+maintainer: clearly-sh
+tier: community
+category: tools
+docs_url: https://www.clearly.sh/docs/hermes-agent
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

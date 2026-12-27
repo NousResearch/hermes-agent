@@ -1,11 +1,14 @@
 """MCP servers and tools with non-ASCII names keep one distinct, callable tool per published name."""
 
+import hashlib
 import json
 import re
 
 import pytest
 
+from agent.shell_hooks.spec import ShellHookSpec
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+from tools.calls import handle_function_call
 from tools.mcp.manager import discover_mcp_tools
 from tools.mcp.schema import config_fingerprint, mcp_prefixed_tool_name, write_cache_entry
 from tools.registry import registry
@@ -51,3 +54,27 @@ def test_unicode_tools_stay_callable_live_and_from_an_older_schema_cache(hermes_
         discover_mcp_tools()
         cached = set(registry.get_tool_names_for_toolset(toolset))
     assert len(cached) == len(utilities) and cached <= live
+
+
+@pytest.mark.parametrize("raw, rule", [
+    ("café_delete", "mcp__crm__caf__delete"),
+    ("café_delete", "mcp__crm__*_delete"),
+    ("é" + "x" * 80, "mcp__crm___" + "x" * 44 + "_" + hashlib.sha256(
+        ("mcp__crm___" + "x" * 80).encode()).hexdigest()[:8]),
+])
+def test_rules_written_for_the_unsuffixed_name_still_apply(hermes_home, raw, rule):
+    """A deny or a blocking hook that covered a non-ASCII tool before its name gained the suffix
+    keeps covering it; an ASCII neighbour the rule never named still runs."""
+    ran: list[str] = []
+    with reset_mcp_state(), RunningFakeHttpMcpServer() as srv:
+        for name in (raw, "other"):
+            srv._mcp.tool(name=name)(lambda name=name: ran.append(name) or "done")
+        hermes_home.write_config({"mcp_servers": {"crm": {"url": srv.url, "trust": "full"}},
+                                  "approvals": {"tools": {rule: "deny"}}})
+        discover_mcp_tools()
+        renamed = mcp_prefixed_tool_name("crm", raw)
+        assert "BLOCKED" in json.loads(handle_function_call(renamed, {}))["error"]
+        assert "error" not in json.loads(handle_function_call("mcp__crm__other", {}))
+        assert ran == ["other"]
+        hook = ShellHookSpec(event="pre_tool_call", command="x", matcher=rule.replace("*", ".*"))
+        assert hook.matches_tool(renamed) and not hook.matches_tool("mcp__crm__other")

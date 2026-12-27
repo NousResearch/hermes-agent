@@ -107,6 +107,8 @@ def error_phase(agent, error, api_kwargs):
     ApiError(None, ENDPOINT_400),  # a stream ``error`` frame carries no status
     ApiError(400, "Unsupported parameter: 'reasoning.effort' is not supported with this model."),
     ApiError(400, "reasoning_effort 'disabled' is not one of the valid levels"),
+    ApiError(400, "Unsupported parameter: 'reasoning.experimental.persistent' is not supported with this model.",
+             code="unsupported_parameter", param="reasoning.experimental.persistent"),
     ApiError(400, "This model accepts another reasoning effort. Valid levels: low, medium, high."),
 ])
 def test_refusal_of_the_reasoning_setting_is_recognised(error):

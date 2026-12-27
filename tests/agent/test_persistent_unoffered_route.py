@@ -141,3 +141,21 @@ def test_labels_name_the_effort_that_is_sent(monkeypatch):
         assert session_effort_wire("persistent", "openai-codex", "gpt-6.2-sol", "codex_app_server", CODEX_URL) == ""
     # Other clamped levels keep their label.
     assert effort_display_label("ultra", "openai-codex", "gpt-5.6-sol").startswith("ultra (sends max")
+
+
+@pytest.mark.parametrize(("model", "shown"), [
+    ("gpt-6.2-sol", "persistent (sends high on this route)"), ("gpt-6.3-astra", "persistent"),
+])
+def test_config_get_names_what_is_sent(monkeypatch, model, shown):
+    """Desktop and the terminal UI print this value for ``/reasoning``."""
+    from gateway import session_config
+    from tui_gateway import server
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: {"agent": {"reasoning_effort": "high"}})
+    agent = SimpleNamespace(provider="openai-codex", model=model, api_mode="codex_responses",
+                            base_url="https://chatgpt.com/backend-api/codex", service_tier=None,
+                            reasoning_config={"enabled": True, "effort": "persistent"})
+    authority = SimpleNamespace(sessions={"s": SimpleNamespace(source=None)})
+    got = session_config._reasoning(agent, None, {}, SimpleNamespace(authority=authority), SimpleNamespace(session_id="s"))
+    assert got["value"] == shown
+    monkeypatch.setitem(server._sessions, "s", {"agent": agent})
+    assert server._cfg_get_reasoning({"session_id": "s"})["value"] == shown

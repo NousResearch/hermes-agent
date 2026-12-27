@@ -471,8 +471,13 @@ def effort_display_label(
     requested = str(effort or "").strip().lower()
     clamped = route_effort(requested, provider, model, api_mode, base_url)
     if requested == "persistent" and clamped != requested:
-        clamped = _ordinary_effort_sent(provider, model, api_mode, base_url) or "the default effort"
+        return persistent_status_label(_ordinary_effort_sent(provider, model, api_mode, base_url))
     return requested if not requested or clamped == requested else f"{requested} (sends {clamped} on this route)"
+
+
+def persistent_status_label(wire: Optional[str]) -> str:
+    """How a status line names a chat's Persistent selection when *wire* is the level its route is sent."""
+    return "persistent" if wire == "persistent" else f"persistent (sends {wire or 'the default effort'} on this route)"
 
 
 def _ordinary_effort_sent(

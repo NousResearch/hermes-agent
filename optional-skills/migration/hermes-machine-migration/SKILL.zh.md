@@ -12,7 +12,7 @@ metadata:
 # 迁移 Hermes 到另一台电脑 (尤其跨 OS, 如 Windows→Ubuntu)
 
 ## 何时用
-用户要把 Hermes (智能体状态 + 项目) 搬到另一台电脑, 尤其跨 OS (Windows↔Ubuntu/Linux/macOS); 或要裁剪/导出 profile 到别机; 或要测试 profile 导入却想先避开沙箱做不到的坑。
+用户要把 Hermes (智能体状态 + 项目) 搬到另一台电脑, 尤其跨 OS (Windows↔Ubuntu/Linux/macOS); 或要裁剪/导出 profile 到别机; 或要安全测试 profile 导入(可沙箱隔离, 详见四·坑)。
 
 分两部分, 不要混: **Hermes 大脑**走 profile 导出导入; **项目工作文件**走 git 克隆 + rsync 拷贝。几百 GB 的项目文件绝不塞进 profile 导出。
 
@@ -51,7 +51,7 @@ bash -n *.sh                         # 脚本语法
 
 ## 四、坑 (实测)
 
-- **`hermes profile import` 无视 `HERMES_HOME`**, 总是写进**真实** `~/.hermes/profiles/<name>` + 建 `~/.local/bin/<name>.bat` wrapper。想沙箱测试导入是**做不到的** —— 测试导入会污染真实环境。要么接受它建真 profile, 要么改用结构比对官方导出契约来验证可导入性。
+- **`hermes profile import` 遵守 `HERMES_HOME`**(实测纠正, 旧文档说反了): 解析链 `import_profile→get_profile_dir→_get_profiles_root→get_default_hermes_root→_hermes_root_of`——`HERMES_HOME` 在 `~/.hermes` **之外**时该目录即根(profile 落 `$HERMES_HOME/profiles/<name>`、wrapper 落 `$HOME/.local/bin/<name>`), 仅当 `HERMES_HOME` **未设**或落在其**内**才回退真实 `~/.hermes`。故**能沙箱测导入**: `HOME=$TMP/fh HERMES_HOME=$TMP/ch hermes profile import x.tar.gz --name t` → 落 `ch/profiles/t` + `fh/.local/bin/t`, 不碰真实 `~/.hermes`。「污染真实环境」只在未设或在其内时成立。
 - 导入后的 profile 可能被**吸收进运行中的 default gateway (multiplexer)**, 于是 gateway 长驻进程**持有该 profile 的 `state.db` 句柄** → `hermes profile delete <name>` 报 `WinError 32 / Device or resource busy`、profile list 显示 `delete incomplete`。
 - **无法从会话内修复**: 在 gateway 进程内跑 `hermes gateway restart/stop` 会被 Hermes 守卫拦截 ("cannot restart the gateway from inside the gateway process … would kill this command")。收尾须由**用户在 gateway 之外的普通终端**跑 `hermes gateway restart` 释放句柄, 再 `hermes profile delete <name>` (确认时**输入 profile 名本身**, 不是 y; `yes|` 无效)。
 - 期间该残留 profile 是 parked/不运行的, 只剩几个被锁的小文件, 无害; 下次 gateway 自然重启也会清掉。

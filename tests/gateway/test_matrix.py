@@ -814,13 +814,8 @@ class TestMatrixE2EEHardFail:
         from plugins.platforms.matrix.adapter import MatrixAdapter
 
         config = PlatformConfig(
-            enabled=True,
-            token="syt_test_access_token",
-            extra={
-                "homeserver": "https://matrix.example.org",
-                "user_id": "@bot:example.org",
-                "encryption": True,
-            },
+            enabled=True, token="syt_test_access_token",
+            extra={"homeserver": "https://matrix.example.org", "user_id": "@bot:example.org", "encryption": True},
         )
         adapter = MatrixAdapter(config)
 

@@ -119,7 +119,7 @@ def test_declared_extra_gates_match_dependency_selection():
 
 
 @pytest.mark.parametrize(("system", "base", "e2ee"), [
-    ("win32", True, False), ("linux", True, True),
+    ("linux", True, True), ("darwin", True, False), ("win32", True, False), ("android", False, False),
 ])
 def test_matrix_platforms_select_complete_extras(system, base, e2ee):
     """A fresh install needs both PM admission and every package in the extra."""

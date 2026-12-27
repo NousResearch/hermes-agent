@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import sys
 
 from hermes_cli.gateway_service_owner import separate_service_operations
 
@@ -58,12 +57,9 @@ _PLATFORMS = [
 
 def _matrix_unsupported() -> bool:
     """Hide Matrix exactly where pm refuses its extra: [tool.hermes.extras-platforms] is the one
-    authority for which extra installs where (today: not on native Windows; use WSL)."""
-    try:
-        from pm.extras import extra_supported
-        return not extra_supported("matrix", importable=lambda _anchor: False)
-    except Exception:
-        return sys.platform == "win32"
+    authority for which extra installs where (today: not on Android)."""
+    from pm.extras import extra_supported
+    return not extra_supported("matrix", importable=lambda _anchor: False)
 
 
 def _all_platforms(catalog: bool = False) -> list[dict]:

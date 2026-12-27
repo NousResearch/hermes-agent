@@ -253,12 +253,12 @@ hermes pm install --extra matrix-e2ee
 ```
 
 单独的 `[matrix]` extra 只是普通客户端——它不会解析 `python-olm`，因此关闭 E2EE 的部署
-不会安装任何加密依赖，也不需要 C++ 工具链，这正是可以在 macOS 上原生运行的部分。
+不会安装任何加密依赖，也不需要 C++ 工具链，这正是可以在 macOS 和 Windows 上原生运行的部分。
 
 `python-olm` 没有适用于 Hermes 所用 Python 的 wheel，因此会从源码构建，编译它自带的
 `libolm`（不会使用系统中的 `libolm`）。构建需要 GCC 和 CMake（或 GNU make），并且只在
 **Linux** 上成功：在 Windows 和 macOS 上自带的 `libolm` 无法编译，因此 `[matrix-e2ee]`
-仅限 Linux。macOS 上的加密房间需要代理模式（见下文）。
+仅限 Linux。macOS 和 Windows 上的加密房间需要代理模式（见下文）。
 
 构建所需的前置依赖如下：
 
@@ -344,7 +344,7 @@ Hermes 在启动时会检测到此情况并拒绝启用 E2EE，日志显示：`d
 :::
 
 :::info
-如果缺少 E2EE 依赖（在 macOS 上总是如此），`MATRIX_E2EE_MODE=optional` 会回退到普通（未加密）客户端，并在日志中记录警告。`required` 模式（`MATRIX_ENCRYPTION=true` 也会选择该模式）则会拒绝连接；如需以未加密方式运行 Matrix，请设置 `MATRIX_E2EE_MODE=off` 或 `optional`。
+如果缺少 E2EE 依赖（在 macOS 和 Windows 上总是如此），`MATRIX_E2EE_MODE=optional` 会回退到普通（未加密）客户端，并在日志中记录警告。`required` 模式（`MATRIX_ENCRYPTION=true` 也会选择该模式）则会拒绝连接；如需以未加密方式运行 Matrix，请设置 `MATRIX_E2EE_MODE=off` 或 `optional`。
 :::
 
 ## 主房间

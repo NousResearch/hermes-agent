@@ -44,6 +44,76 @@ const dial = (connectTimeoutMs = 1000) => {
   return { client, pending, socket }
 }
 
+describe('secureSocketOrigin', () => {
+  it('reports only the live socket origin, not the requested route, credentials or query', async () => {
+    const socket = Object.assign(new StuckSocket(), {
+      url: 'wss://Actual.example:8443/route/api/ws?ticket=fixture&profile=example'
+    })
+    const client = new JsonRpcGatewayClient({
+      heartbeatIntervalMs: 0,
+      heartbeatDeadlineMs: 0,
+      socketFactory: () => socket as unknown as WebSocket
+    })
+    const connecting = client.connect('wss://saved.example/api/ws')
+    socket.readyState = 1
+    socket.dispatchEvent(new Event('open'))
+    await connecting
+    try {
+      expect(client.secureSocketOrigin).toBe('wss://actual.example:8443')
+    } finally {
+      client.close()
+    }
+  })
+
+  it('stays unavailable until open and clears before close notification and on redial', async () => {
+    let socket: StuckSocket & { url: string }
+    const client = new JsonRpcGatewayClient({
+      heartbeatIntervalMs: 0,
+      heartbeatDeadlineMs: 0,
+      socketFactory: () => socket as unknown as WebSocket
+    })
+    expect(client.secureSocketOrigin).toBeNull()
+    for (const host of ['first.example', 'second.example']) {
+      socket = Object.assign(new StuckSocket(), { url: `wss://${host}:443/ws` })
+      const connecting = client.connect(socket.url)
+      const whileConnecting = client.secureSocketOrigin
+      socket.readyState = 1
+      socket.dispatchEvent(new Event('open'))
+      await connecting
+      try {
+        expect(whileConnecting).toBeNull()
+        expect(client.secureSocketOrigin).toBe(`wss://${host}`)
+        socket.readyState = 2
+        expect(client.secureSocketOrigin).toBeNull()
+      } finally {
+        client.close()
+      }
+      expect(client.secureSocketOrigin).toBeNull()
+    }
+  })
+
+  it.each(['ws://example.org/ws', 'https://example.org', 'wss://name@example.org/ws', 'wss://example.org/#x', 'invalid', ''])(
+    'does not report an insecure or invalid socket address: %s',
+    async url => {
+      const socket = Object.assign(new StuckSocket(), { url })
+      const client = new JsonRpcGatewayClient({
+        heartbeatIntervalMs: 0,
+        heartbeatDeadlineMs: 0,
+        socketFactory: () => socket as unknown as WebSocket
+      })
+      const connecting = client.connect('wss://requested.example/ws')
+      socket.readyState = 1
+      socket.dispatchEvent(new Event('open'))
+      await connecting
+      try {
+        expect(client.secureSocketOrigin).toBeNull()
+      } finally {
+        client.close()
+      }
+    }
+  )
+})
+
 // Regression for #41566: the overlay showed the same sentence for an auth rejection, a TLS failure and a
 // silent host, so users verified the gateway with curl and still could not tell what the app hit.
 describe('JsonRpcGatewayClient.connect failure classes', () => {

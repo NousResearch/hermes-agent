@@ -386,6 +386,17 @@ export class JsonRpcGatewayClient {
     return this.state
   }
 
+  /** Read the active transport, not a saved route: an edit can leave the previous socket in use. */
+  get secureSocketOrigin(): string | null {
+    if (this.connectionState !== 'open' || this.socket?.readyState !== WebSocket.OPEN) {
+      return null
+    }
+
+    const url = URL.parse(this.socket.url)
+
+    return url?.protocol === 'wss:' && !url.username && !url.password && !url.hash ? url.origin : null
+  }
+
   /** Code and reason of the most recent socket close event on this client, cleared on each connect(). */
   get lastSocketClose(): SocketCloseInfo | null {
     return this.lastClose

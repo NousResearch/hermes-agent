@@ -1412,7 +1412,9 @@ export const host = {
    *  socket opens). Most plugins want `host.request`; this exists for SDK
    *  components that take a `HermesGateway` prop directly (e.g. `ConnectorsTab`),
    *  which need the instance, not just a JSON-RPC door. Re-read per use — the
-   *  active instance changes on a profile swap. */
+   *  active instance changes on a profile swap. `secureSocketOrigin` describes
+   *  the open WSS socket, not the saved address. A redial can change the
+   *  socket and its opaque `socketIdentity` without replacing the instance. */
   getGateway: (): HermesGateway | null => $gateway.get(),
 
   /** Change-only desktop.log line for multi-connection identity diagnostics

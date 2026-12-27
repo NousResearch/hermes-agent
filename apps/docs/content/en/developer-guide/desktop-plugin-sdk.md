@@ -1656,6 +1656,8 @@ host.profileRoutes()                       // [{ profile, targetProfile, connect
 host.requestProfile<T>(route, method, params?, timeoutMs?, { spawnPriority? })   // registry-routed RPC; no foreground swap
 host.requestProfile<T>(profile, method, params?) // legacy v1/local overload
 host.request<T>(method, params?)           // active-gateway JSON-RPC — the real power
+host.getGateway()?.secureSocketOrigin     // live wss:// origin only; null unless open and secure
+host.getGateway()?.socketIdentity         // opaque identity of this dial; compare by reference
 host.sessions.pin(storedSessionId, pinned?, index?)  // pin/unpin (default pinned=true); index = slot in Pinned;
                                            //   same store the row's ⇧-click / drop writes
 host.sessions.reorder(ids)                 // replace the manual Recents order (what a drag persists); [] resets
@@ -1673,6 +1675,14 @@ host.pluginDecisions                       // READ-ONLY atom: this window's plug
 host.i18n.registerAppLocale(id, { endonym?, rtl?, translations? })  // add a whole UI language (language pack); returns disposer
 host.i18n.languageOptions()                // [{ id, endonym, rtl, source }] — what the language switcher lists
 ```
+
+Saved connection settings may change before a busy socket redials. For an
+origin-sensitive action, read `host.getGateway()` immediately before the call.
+Compare `secureSocketOrigin` to an exact `wss://` origin (no path, query or
+credentials). Treat a missing getter or `null` as unavailable. Compare both the
+gateway and its non-null `socketIdentity` again before using an asynchronous
+result: a reconnect can replace the socket on the same gateway. This identifies
+the transport, not the user. Never log or persist socket identities.
 
 `host.request` is the same JSON-RPC the app itself uses (sessions, config, skills,
 cron, kanban, …). `host.requestProfile` accepts a descriptor from

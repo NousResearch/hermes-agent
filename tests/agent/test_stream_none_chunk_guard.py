@@ -48,6 +48,9 @@ class TestNoneChunkGuard:
 
         agent = AIAgent(
             model="test/model",
+            api_key="test-key",
+            base_url="https://example.invalid/v1",
+            provider="custom",
             quiet_mode=True,
             skip_context_files=True,
             skip_memory=True,
@@ -77,6 +80,9 @@ class TestNoneChunkGuard:
 
         agent = AIAgent(
             model="test/model",
+            api_key="test-key",
+            base_url="https://example.invalid/v1",
+            provider="custom",
             quiet_mode=True,
             skip_context_files=True,
             skip_memory=True,

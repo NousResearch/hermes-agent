@@ -206,44 +206,38 @@ function codexMessageItemText(message: SessionMessage): { commentary: string[]; 
   return { commentary, reply: replies.join('') }
 }
 
-// Prefer a footer outside Markdown examples. The gateway can also append a
-// real expansion to an unfinished fence. Only accept that fallback if its
-// first line names a reference already present before the example.
+// Skip complete Markdown examples, not a real footer the gateway appended
+// to an unfinished fence. splitFencedCode ends in prose (possibly empty)
+// unless the last fence is still open.
 function contextFooter(text: string, pattern: RegExp) {
-  const first = pattern.exec(text)
-
-  if (!first) {
+  if (!pattern.test(text)) {
     return undefined
   }
 
+  const segments = splitFencedCode(text)
+  const last = segments.at(-1)
   let offset = 0
-  let fallback: undefined | { index: number; end: number }
 
-  for (const segment of splitFencedCode(text)) {
+  for (const segment of segments) {
     const match = pattern.exec(segment.text)
 
     if (match) {
       const index = offset + match.index
       const end = index + match[0].length
 
-      if (!segment.code) {
+      // A plain-text file starts with a bare ``` line. It can close the
+      // user's unfinished fence, leaving the file's own closer unmatched.
+      const closesOnPayload = last?.code && /^📄 [^\r\n]+\r?\n```\r?$/.test(segment.text.slice(end - offset))
+
+      if (!segment.code || segment === last || closesOnPayload) {
         return { index, end }
-      }
-
-      if (index === first.index) {
-        const line = text.slice(end).split('\n', 1)[0]
-        const ref = line.match(CONTEXT_REF_RE)?.[0]
-
-        if (ref && text.slice(0, offset).includes(ref)) {
-          fallback = { index, end }
-        }
       }
     }
 
     offset += segment.text.length
   }
 
-  return fallback
+  return undefined
 }
 
 function displayContentForMessage(role: SessionMessage['role'], content: unknown): string {

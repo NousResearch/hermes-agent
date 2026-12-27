@@ -274,9 +274,19 @@ describe('toChatMessages', () => {
     expect(message.attachmentRefs).toEqual(['@file:real'])
   })
 
-  it('still hides an expansion appended to an unfinished code example', () => {
-    const prompt = 'read @file:demo.txt\n```text\nopen'
-    const content = `${prompt}\n\n--- Attached Context ---\n\n📄 @file:demo.txt (4 tokens)\n\`\`\`\nhidden\n\`\`\``
+  it.each(['read @file:demo.txt\n```text\nopen', '~~~~\nread @file:demo.txt', '```text\nread @file:demo.txt'])(
+    'hides an expansion appended to an unfinished example: %s',
+    prompt => {
+      const content = `${prompt}\n\n--- Attached Context ---\n\n📄 @file:demo.txt (4 tokens)\n\`\`\`\nhidden\n\`\`\``
+      const [message] = toChatMessages([{ role: 'user', content, timestamp: 1 }])
+
+      expect(chatMessageText(message)).toBe(prompt)
+    }
+  )
+
+  it('hides a real warning after an unfinished fence, not the quoted one before it', () => {
+    const prompt = '```text\n--- Context Warnings ---\n- example\n```\nKeep this.\n~~~~\nread @file:gone'
+    const content = `${prompt}\n\n--- Context Warnings ---\n- @file:gone: file not found`
     const [message] = toChatMessages([{ role: 'user', content, timestamp: 1 }])
 
     expect(chatMessageText(message)).toBe(prompt)

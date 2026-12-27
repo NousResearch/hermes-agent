@@ -181,9 +181,10 @@ def test_a_child_store_closed_before_any_turn_finishes_its_execution_and_ends_it
             return apply_worker_receipt(holder, **params, handlers={'child.reserve': reserve})
         return mutate_worker_execution(holder, **params)
     parent = RuntimeSessionStore(rpc, dict(epoch=epoch, execution_id='worker', session_id='parent', generation=0),
-                                 tmp_path / 'outbox')
+                                 tmp_path / 'outbox', {'compaction_prompt': True})
     try:
         child = reserve_child_store(parent)
+        assert child.owner_takes_compaction_prompt()  # negotiated by the parent: a child never adopts
         child.close()
         with holder._read_ctx() as conn:
             assert conn.execute("SELECT status FROM worker_executions WHERE session_id=?",

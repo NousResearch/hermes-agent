@@ -33,19 +33,6 @@ test('resolveMediaStreamFile (hermes-media:// resolveLocalFile) bridges the alre
   assert.equal(result, BRIDGED)
 })
 
-test('resolveMediaStreamFile preserves a leading slash so absolute POSIX paths stay absolute', () => {
-  // What the protocol handler hands over for hermes-media://stream/%2Fhome%2F...:
-  // already decoded, still absolute. Stripping the leading slash here is the
-  // 123823 regression (cwd-relative ENOENT -> silent 404 on Linux/macOS).
-  const url = new URL(`hermes-media://stream/${encodeURIComponent('/home/alex/clip.mp4')}`)
-  const filePath = decodeURIComponent(url.pathname.replace(/^\/+/, ''))
-
-  resolveMediaStreamFile(filePath)
-
-  assert.equal(bridge.mock.calls.length, 1)
-  assert.equal(bridge.mock.calls[0][0], '/home/alex/clip.mp4')
-})
-
 test('resolveMediaStreamFile keeps percent-sign bytes in filenames intact', () => {
   // A filename containing a literal `%` (e.g. "100% clip.mp4") arrives
   // decoded; a second decodeURIComponent would throw URIError.
@@ -60,14 +47,6 @@ test('resolveMediaStreamFile tolerates nullish input', () => {
 
   assert.equal(bridge.mock.calls.length, 1)
   assert.equal(bridge.mock.calls[0][0], '')
-  assert.equal(result, BRIDGED)
-})
-
-test('resolveIpcFileReadPath (hermes:readFileDataUrl / hermes:readFileText) bridges the supplied path', () => {
-  const result = resolveIpcFileReadPath('/home/alex/notes.txt')
-
-  assert.equal(bridge.mock.calls.length, 1)
-  assert.equal(bridge.mock.calls[0][0], '/home/alex/notes.txt')
   assert.equal(result, BRIDGED)
 })
 

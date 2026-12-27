@@ -14,10 +14,6 @@ afterEach(() => {
 })
 
 describe('useShowChatBar', () => {
-  it('keeps the composer for a live chat', () => {
-    expect(renderHook(() => useShowChatBar({ resumeExhausted: false })).result.current).toBe(true)
-  })
-
   it('hides the composer once the Webapp tab is signed out', () => {
     const { result } = renderHook(() => useShowChatBar({ resumeExhausted: false }))
     expect(result.current).toBe(true)

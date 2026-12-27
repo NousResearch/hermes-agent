@@ -510,7 +510,7 @@ def _apply_manual(needs: dict, waivers: list[dict], run_id: int,
 
 
 _ROW = ("{name, conclusion, id, html_url, "
-        "steps: [(.steps // [])[] | {name, conclusion}]} | @json")
+        "steps: [(.steps // [])[] | {name, conclusion, started_at, completed_at}]} | @json")
 
 
 def latest_rows(repository: str, run_id: int | str, run) -> list[dict]:

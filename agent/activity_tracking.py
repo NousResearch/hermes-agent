@@ -25,6 +25,14 @@ def _activity_lock(obj) -> threading.Lock:
     return _lock
 
 
+def reset_local_activity_labels(obj) -> None:
+    """Drop the agent's own mid-turn labels and turn clock, leaving the session row alone. All that a turn which was
+    never admitted may reset: the row describes the turn that holds the session."""
+    obj._last_activity_desc = ""
+    obj._last_activity_provenance = ActivityProvenance.UNKNOWN
+    obj._turn_started_at = None
+
+
 class ActivityTrackingMixin:
     """Liveness timestamps/labels and rate-limited session activity persistence."""
 
@@ -117,6 +125,8 @@ class ActivityTrackingMixin:
             return
         self._session_activity_last_persist_mono = now_mono
         from agent.runtime_session_store import call_off_event_loop  # Relay callbacks run on a loop (#139029)
+        turn_started_at = getattr(self, "_turn_started_at", None)
+        clock = {} if turn_started_at is None else {"turn_started_at": turn_started_at}
         try:
             call_off_event_loop(
                 touch,
@@ -126,21 +136,22 @@ class ActivityTrackingMixin:
                 provenance=normalize_activity_provenance(
                     getattr(self, "_last_activity_provenance", None)
                 ),
+                **clock,
             )
         except Exception:
             # Heartbeat is observation-only; never let its I/O break the loop.
             logger.debug("session activity heartbeat write failed (ignored)", exc_info=True)
 
     def _reset_activity_labels_after_turn(self) -> None:
-        """Drop mid-turn activity labels once the turn is no longer running.
+        """Drop mid-turn activity labels and the turn clock once the turn is no longer running.
 
         Keeps ``_last_activity_ts`` so idle/watchdog clocks stay continuous across turns; clears description +
-        provenance so idle agents / session store listings stop advertising the last mid-turn stamp.
+        provenance so idle agents / session store listings stop advertising the last mid-turn stamp. The durable
+        clear is by session id, so only an admitted turn may call this, before it releases its turn lease.
 
         See #15654, #72039.
         """
-        self._last_activity_desc = ""
-        self._last_activity_provenance = ActivityProvenance.UNKNOWN
+        reset_local_activity_labels(self)  # before the clear: a late heartbeat must not start the clock again
         session_id = getattr(self, "session_id", None)
         session_db = getattr(self, "_session_db", None)
         if not session_id or session_db is None:

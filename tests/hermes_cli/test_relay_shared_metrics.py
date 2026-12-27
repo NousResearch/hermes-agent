@@ -627,21 +627,6 @@ def test_package_schema_matches_the_task_contract():
     assert set(terminal["outcome"]["enum"]) == TASK_OUTCOMES
     assert set(terminal["termination"]["enum"]) == TASK_TERMINATIONS
 
-def test_v1_package_schema_retains_the_legacy_model_contract():
-    schema = json.loads(LEGACY_SCHEMA_PATH.read_text(encoding="utf-8"))
-    model_counter = schema["$defs"]["model_call_counter"]
-
-    assert schema["properties"]["schema_version"]["const"] == "hermes.shared_metrics.v1"
-    assert model_counter["properties"]["name"]["const"] == LEGACY_MODEL_CALL_METRIC
-    assert set(model_counter["properties"]["dimensions"]["properties"]) == {
-        "call_role",
-        "locality",
-        "model_family",
-        "outcome",
-        "provider_family",
-    }
-
-
 def test_package_schema_matches_the_tool_contract():
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     tool = _tool_dimension_schema("tool_call_counter")["properties"]

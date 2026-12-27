@@ -605,6 +605,22 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
             }
           }
 
+          if (route.label === 'market' && width === 1440) {
+            const card = page
+              .locator('.catalog-bento [data-catalog-card]:has(.catalog-card-topline button:enabled)')
+              .first()
+            const action = card.locator('.catalog-card-topline button:enabled').first()
+
+            await action.press('Tab')
+            await expect(card.locator('.catalog-card-copy button[aria-haspopup="dialog"]')).toBeFocused()
+            // The rounded card owns the inset ring, not the square title hit area.
+            await expect(card).toHaveCSS('outline-style', 'solid')
+            await expect(card).toHaveCSS('outline-offset', '-2px')
+            await page.keyboard.press('Shift+Tab')
+            await expect(action).toBeFocused()
+            await expect(card).toHaveCSS('outline-style', 'none')
+          }
+
           if (route.label === 'connections-messaging' || route.label === 'agent-settings-model') {
             expect(
               m.borderedControlsCount,

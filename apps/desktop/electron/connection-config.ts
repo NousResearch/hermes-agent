@@ -703,6 +703,8 @@ export interface ProfileRouteOptions {
   backendProfile?: null | string
   globalRemote?: boolean
   primaryProfile?: null | string
+  /** A named primary can itself be served by the root multiplexer. */
+  localPrimaryOwner?: null | string
   profileRemoteOverride?: boolean
   /** The primary profile's own backend resolves to a remote host. */
   primaryRemoteActive?: boolean
@@ -752,6 +754,8 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'POST /api/skills/hub/install',
   'GET /api/skills/hub/official',
   'GET /api/skills/hub/preview',
+  'POST /api/skills/hub/review',
+  'POST /api/skills/hub/confirm',
   'GET /api/skills/hub/scan',
   'GET /api/skills/hub/search',
   'GET /api/skills/hub/sources',
@@ -771,6 +775,7 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   // import) REFUSE an unnamed profile while several are served, so the query is
   // not optional here.
   'GET /api/memory',
+  'GET /api/memory/pending',
   'PUT /api/memory/provider',
   'POST /api/memory/reset',
   'GET /api/curator',
@@ -796,6 +801,16 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'GET /api/linear/issue'
 ])
 
+const LOCAL_PRIMARY_SCOPED_PATTERNS: ReadonlyArray<RegExp> = [
+  /^POST \/api\/memory\/pending\/[^/]+\/(?:approve|discard)$/
+]
+
+function isLocalPrimaryScopedRoute(method: string, pathname: string): boolean {
+  const key = `${method} ${pathname}`
+
+  return LOCAL_PRIMARY_SCOPED_ROUTES.has(key) || LOCAL_PRIMARY_SCOPED_PATTERNS.some(pattern => pattern.test(key))
+}
+
 function localPrimaryRequestScope(opts: ProfileRouteOptions): boolean | null {
   const rawPath = String(opts.requestPath || '')
 
@@ -813,10 +828,9 @@ function localPrimaryRequestScope(opts: ProfileRouteOptions): boolean | null {
 
   const method = String(opts.requestMethod || 'GET').toUpperCase()
 
-  if (LOCAL_PRIMARY_SCOPED_ROUTES.has(`${method} ${pathname}`)) {
+  if (isLocalPrimaryScopedRoute(method, pathname)) {
     return true
   }
-
   // Action-status polls MUST land on the same backend as the endpoints that
   // spawned them: `_spawn_hermes_action` registers the (often dynamic, e.g.
   // `skills-install-<slug>-<hash>`) action name only in the spawning
@@ -994,6 +1008,13 @@ function resolveProfileBackendRoute(profile, opts: ProfileRouteOptions = {}): Pr
 
     // A stored local profile must not be redirected into the remote primary,
     // even when its REST endpoint supports profile scoping.
+    return { backend: 'pool', descriptorProfile: null, scopePath: false }
+  }
+
+  // Only the root can multiplex. A named profile owning its own socket cannot
+  // issue tickets for the root. Resolve default through its canonical gateway
+  // even for scopable reads, keeping the shared path for a root-owned primary.
+  if (scopedProfile === 'default' && opts.localPrimaryOwner && opts.localPrimaryOwner !== 'default') {
     return { backend: 'pool', descriptorProfile: null, scopePath: false }
   }
 

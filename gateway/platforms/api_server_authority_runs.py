@@ -64,6 +64,23 @@ def run_admission(adapter, run_id):
     return (authority, asdict(rows[0])) if rows else None
 
 
+def _steer_evidence(store, row, saved):
+    """What the text of a run steered into another run's turn (``if_busy: steer``) reached once that
+    turn ended ``interrupted``: it never runs again, so a poller must not take its ``cancelled`` for
+    "never sent" and resend it. Reads the exact durable ``steer_evidence`` recorded by the authority
+    (``consumed``, ``needs_confirmation``, or ``unknown``) when present, falling back to ``unknown``
+    for a shared-claim transfer without an evidence row; ``None`` for any other run."""
+    if (row['status'], row['outcome']) != ('terminal', 'interrupted') or saved or row['generation'] is None:
+        return None
+    evidence = store.admissions.steer_evidence(admission_id=row['admission_id'])
+    if evidence is not None:
+        return evidence
+    rows = store.admissions.list(session_id=row['target_session_id'], pending_only=False)
+    shared = any(other.admission_id != row['admission_id'] and other.owner_epoch == row['owner_epoch']
+                 and other.generation == row['generation'] for other in rows)
+    return 'unknown' if shared else None
+
+
 def run_projection(adapter, run_id):
     owned = run_admission(adapter, run_id)
     if owned is None:
@@ -72,6 +89,9 @@ def run_projection(adapter, run_id):
     # ``unknown`` is not terminal: later turns wait for POST /v1/runs/{id}/resolve-unknown, and
     # ``interrupted`` is in TERMINAL_STATUSES, so a poller would stop at a paused head.
     status = {'queued': 'queued', 'started': 'running', 'unknown': 'unknown', 'terminal': row['outcome']}.get(row['status'])
+    if row['status'] == 'terminal' and row['outcome'] in ('steering', 'steered'):
+        # ``if_busy: steer``: the text rides the running turn (``steering``), then settles with it.
+        status = 'running' if row['outcome'] == 'steering' else 'completed'
     from gateway.platforms.api_server_store import authority_store
     saved = admission_result(authority_store(authority), row['admission_id'])
     result = saved.get('result', {}) if saved else {}
@@ -93,6 +113,9 @@ def run_projection(adapter, run_id):
         pending = list(live.controls.snapshot(row['target_session_id'], row['generation']))
         if any(prompt.get('kind') == 'approval' for prompt in pending):
             status = 'waiting_for_approval'  # the documented run state main's run store reports
+    evidence = _steer_evidence(authority_store(authority), row, saved)
+    if evidence is not None:
+        progress = {**progress, 'steer_evidence': evidence}
     return {**progress, 'pending_controls': pending, 'run_id': run_id, 'status': status, 'session_id': row['target_session_id'],
             'admission_id': row['admission_id'], 'execution_generation': row['generation'],
             'output': result.get('final_response', ''), 'usage': saved.get('usage', {}) if saved else {}}
@@ -136,6 +159,20 @@ async def respond_run(adapter, run_id, body, *, kind):
         await authority.detach(actor, snapshot.subscription_id)
 
 
+async def interrupt_claim(authority, actor, ref, generation):
+    """Stop this exact claim -> whether the Stop reached its turn: delivered to its agent or latched
+    for the agent it adopts, as ``SessionAuthority.interrupt`` decided under its lock (a turn that
+    already returned is not stopped)."""
+    stopped = False
+
+    def note_stopped(landed):
+        nonlocal stopped
+        stopped = landed
+
+    await authority.interrupt(actor, ref, generation, on_stopped=note_stopped)
+    return stopped
+
+
 async def stop_run(adapter, run_id):
     owned = run_admission(adapter, run_id)
     if owned is None:
@@ -160,7 +197,8 @@ async def stop_run(adapter, run_id):
                 waiter.set_result(None)
             return run_projection(adapter, run_id)
     if row['status'] == 'started':
-        await authority.interrupt(actor, ref, row['generation'])
+        if not await interrupt_claim(authority, actor, ref, row['generation']):
+            return run_projection(adapter, run_id)  # it already returned: it settles as it finished
         adapter._stopping_run_ids.add(run_id)
         return {'run_id': run_id, 'status': 'stopping', 'admission_id': row['admission_id']}
     elif row['status'] == 'unknown':

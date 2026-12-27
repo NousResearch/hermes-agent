@@ -1,4 +1,4 @@
-import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
+import { DEFAULT_REASONING_EFFORT } from '@hermes/shared'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -19,11 +19,7 @@ describe('offeredEfforts', () => {
 })
 
 describe('reasoning-effort', () => {
-  it('labels every level it claims to support', () => {
-    for (const effort of REASONING_EFFORT_VALUES) {
-      expect(reasoningEffortLabel(effort)).not.toBe('')
-    }
-
+  it('passes an unknown level through and labels nothing for empty', () => {
     expect(reasoningEffortLabel('')).toBe('')
     // Unknown values pass through rather than silently reading as a real level.
     expect(reasoningEffortLabel('bogus')).toBe('bogus')

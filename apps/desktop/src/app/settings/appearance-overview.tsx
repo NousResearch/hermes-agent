@@ -2,7 +2,7 @@ import '../discovery/discovery.css'
 import './appearance-overview.css'
 
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useRef } from 'react'
+import type { ReactNode } from 'react'
 
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { SegmentedControl } from '@/components/ui/segmented-control'
@@ -23,7 +23,7 @@ import { appearanceOverviewCopy } from './appearance-overview-copy'
 import { AccentRow, ColorModeRow, SidebarViewRow } from './appearance-theme-rows'
 import { InterfaceModeSettings, RedesignedInterfaceToggle } from './interface-mode-settings'
 import { ListRow, RowFootnoteAction, SettingsContent, ToggleRow } from './primitives'
-import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsPageDescription } from './settings-card'
+import { SettingsCard, SettingsGroup, SettingsPageDescription } from './settings-card'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
 import {
   SettingsPageSearchField,
@@ -53,22 +53,7 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
   const toursEnabled = useStore($toursEnabled)
   const spentTips = useStore($spentTipCount)
   const artworkChoice = useStore($artworkChoice)
-  const advancedRef = useRef<HTMLDetailsElement>(null)
-  const pendingSetting = useSettingDeepLink('config:appearance')
-  // A deep link to a row this page folds into Advanced must reveal the card
-  // before the shared highlight scrolls to it. Ask the DOM where the row
-  // actually landed instead of keeping a list of every overview row here.
-  useEffect(() => {
-    if (!pendingSetting || !advancedRef.current) {
-      return
-    }
-
-    const target = document.getElementById(settingElementId(pendingSetting))
-
-    if (target && advancedRef.current.contains(target)) {
-      advancedRef.current.open = true
-    }
-  }, [pendingSetting])
+  useSettingDeepLink('config:appearance')
 
   return (
     <SettingsContent>
@@ -97,8 +82,8 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
               <span className="portal-section-meta">{forHost(pages.savedHere)}</span>
             </div>
           </div>
-          {/* Color mode, accent and sidebar view as titled rows (HADESK-644); Spacing stays in Window &
-              layout and Advanced › Layout, since it also sizes every other list. */}
+          {/* Color mode, accent and sidebar view as titled rows (HADESK-644); Spacing stays in Layout
+              below, since it also sizes every other list. */}
           <SettingsCard>
             <ColorModeRow />
             <AccentRow />
@@ -114,8 +99,7 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
 
         <SettingsGroup meta={forHost(pages.savedHere)} title={copy.reading}>
           <SettingsCard>
-            {/* Simple | Advanced sits on the overview itself: switching modes must never require
-                opening Advanced or finding Window & layout. */}
+            {/* Simple | Advanced sits near the top of the page so switching modes is immediate. */}
             <InterfaceModeSettings includeShellToggle={false} />
             <RedesignedInterfaceToggle />
             <ToggleRow
@@ -155,8 +139,7 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
               id={settingElementId(ids.language)}
               title={t.language.label}
             />
-            {/* The one tips switch (Advanced repeats neither half): it answers both settings'
-                deep links and keeps the spent-tip reset. */}
+            {/* The one tips switch: it answers both tips and tours deep links and keeps the spent-tip reset. */}
             <div id={settingElementId(ids.tours)}>
               <ToggleRow
                 below={
@@ -201,13 +184,8 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
           </SettingsCard>
         </SettingsGroup>
 
-        <SettingsDisclosure
-          description={copy.advancedDescription}
-          ref={advancedRef}
-          title={t.settings.sections.advanced}
-        >
-          {advanced}
-        </SettingsDisclosure>
+        {/* Every remaining appearance row is a sibling group on this page: no disclosure to open. */}
+        {advanced}
       </div>
       )}
     </SettingsContent>

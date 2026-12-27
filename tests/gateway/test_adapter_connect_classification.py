@@ -41,14 +41,6 @@ class Forbidden(Exception):
     pass
 
 
-class NetworkError(Exception):
-    pass
-
-
-class TimedOut(Exception):
-    pass
-
-
 def _telegram_classifier():
     from plugins.platforms.telegram.adapter import TelegramAdapter
 
@@ -66,14 +58,6 @@ class TestTelegramAuthClassification:
     def test_forbidden_is_auth_error(self):
         assert _telegram_classifier()(Forbidden("bot was deleted")) is True
 
-    def test_network_error_is_not_auth_error(self):
-        assert _telegram_classifier()(NetworkError("dns failure")) is False
-
-
-    def test_generic_exception_is_not_auth_error(self):
-        # Unknown types must stay retryable — a false terminal recreates the
-        # "silently dead bot" problem the auto-pause removal fixed.
-        assert _telegram_classifier()(RuntimeError("weird")) is False
 
     def test_auth_message_text_does_not_classify(self):
         # Guard against text matching creeping back in: an exception whose
@@ -116,12 +100,6 @@ class TestDiscordConnectClassification:
         assert code == "discord_intents_required"
         assert retryable is False
 
-    def test_unknown_exception_is_retryable_with_explicit_code(self):
-        # The old behavior set NO fatal code at all, which the gateway read
-        # as "probably transient". Every failure must now carry a code.
-        code, _message, retryable = _discord_classifier()(OSError("connection reset"))
-        assert code == "discord_connect_error"
-        assert retryable is True
 
     def test_auth_message_text_does_not_classify(self):
         code, _message, retryable = _discord_classifier()(

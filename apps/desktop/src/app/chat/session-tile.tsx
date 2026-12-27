@@ -17,18 +17,18 @@
 import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { atom, computed, type ReadableAtom } from 'nanostores'
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
+import { MAX_RESUME_STALL_ATTEMPTS, resumeStallDelayMs } from '@/app/session/hooks/use-resume-reattach'
 import { probeStoredSession, resolveStoredSession } from '@/app/session/hooks/use-session-actions/utils'
 import { ModelMenuPanel } from '@/app/shell/model-menu-panel'
 import { ReasoningMenuPanel } from '@/app/shell/reasoning-menu-panel'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
-import { CenteredThreadSpinner } from '@/components/assistant-ui/thread/status'
-import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { BotChatTabLead, botChatTabMenuItems, useCanonicalBotChatSession } from '@/components/chat-agent-tab'
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
 import { $layoutTree, closeTreePane, moveTreePane, setTreeGroupTabStrip } from '@/components/pane-shell/tree/store'
@@ -50,6 +50,7 @@ import { useMachineState } from '@/store/machine-status'
 import { $activeGatewayProfile, $gatewaySwapTarget, $profiles } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
 import { sessionAwaitingInput } from '@/store/prompts'
+import { $releasedTranscripts, clearTranscriptReleased } from '@/store/released-transcripts'
 import {
   $activeSessionId,
   $connection,
@@ -80,6 +81,7 @@ import {
   unbindTileRuntime
 } from '@/store/session-states'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
+import { $provisionalTileMessages, clearProvisionalTileMessages } from '@/store/tile-provisional-transcript'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { SessionDragPayload } from './composer/inline-refs'
@@ -193,11 +195,19 @@ export function shouldResumeSessionTile(opts: {
   resuming: boolean
   runtimeId: null | string | undefined
   tileError: string | undefined
+  /** The bound chat's history was dropped to save memory and the tab is on screen. */
+  transcriptReleased?: boolean
 }): boolean {
-  return !opts.removalPending && opts.gatewayOpen && !opts.runtimeId && !opts.tileError && !opts.resuming
+  return (
+    !opts.removalPending &&
+    opts.gatewayOpen &&
+    (!opts.runtimeId || Boolean(opts.transcriptReleased)) &&
+    !opts.tileError &&
+    !opts.resuming
+  )
 }
 
-export type SessionTileContent = { kind: 'chat'; runtimeId: string } | { error: string; kind: 'error' } | { kind: 'spinner' }
+export type SessionTileContent = { kind: 'chat'; runtimeId: null | string } | { error: string; kind: 'error' }
 
 /** What a mounted tile paints.
  *
@@ -205,8 +215,49 @@ export type SessionTileContent = { kind: 'chat'; runtimeId: string } | { error: 
  *  mounted while the binding is cleared for a reconnect or the owning machine
  *  drops offline: `paintedRuntimeId` holds the last binding, so the pane never
  *  falls back to the cold loader and the typed draft in the composer survives.
- *  Only a tile that has never painted (a first open, or a first open that
- *  failed) uses the spinner / full-pane error wall. */
+ *  A first open mounts the same chat unbound (its thread shows the loading
+ *  placeholder); only a first open that FAILED uses the full-pane error wall. */
+// Retry requests for tiles whose resume stopped answering, keyed by stored id.
+// A bump makes the pane start a FRESH resume (never joining the hung request)
+// and drop whatever the superseded attempt answers later.
+// `manual` counts the user's clicks, so the stall timer restarts its schedule
+// from a click instead of firing an old timer on top of it.
+const $tileResumeRetries = atom<Record<string, { manual: number; requests: number }>>({})
+
+export function requestTileResumeRetry(storedSessionId: string, options?: { manual?: boolean }): void {
+  const current = $tileResumeRetries.get()
+  const entry = current[storedSessionId] ?? { manual: 0, requests: 0 }
+
+  $tileResumeRetries.set({
+    ...current,
+    [storedSessionId]: { manual: entry.manual + (options?.manual ? 1 : 0), requests: entry.requests + 1 }
+  })
+}
+
+/** The full-pane error card's Retry: clear the error and start a fresh
+ *  resume even when an earlier request is still hanging. */
+function retryTileFromCard(storedSessionId: string): void {
+  patchSessionTile(storedSessionId, { error: undefined })
+  const bound = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId
+
+  if (bound) {
+    unbindTileRuntime(bound)
+  }
+
+  requestTileResumeRetry(storedSessionId, { manual: true })
+}
+
+/** A closed tile pane drops its retry entry: ids are never reused for a new
+ *  conversation, but the map must not grow for the life of the window. */
+function forgetTileResumeRetries(storedSessionId: string): void {
+  const current = $tileResumeRetries.get()
+
+  if (storedSessionId in current) {
+    const { [storedSessionId]: _dropped, ...rest } = current
+    $tileResumeRetries.set(rest)
+  }
+}
+
 export function sessionTileContent(
   boundRuntimeId: null | string | undefined,
   paintedRuntimeId: null | string | undefined,
@@ -222,13 +273,15 @@ export function sessionTileContent(
     return { error, kind: 'error' }
   }
 
-  return runtimeId ? { kind: 'chat', runtimeId } : { kind: 'spinner' }
+  // No runtime yet is still this chat: its own surface holds the loading state, so the backdrop, header and
+  // composer are there from the first frame instead of arriving with the binding.
+  return { kind: 'chat', runtimeId: runtimeId || null }
 }
 
 /** The tile's SessionView: the same atom shape the primary chat renders
  *  from, computed from this session's slice of `$sessionStates`. *$heldRuntimeId*
  *  is the last binding this pane painted, used while a fresh resume is in flight. */
-function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableAtom<null | string>): SessionView {
+export function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableAtom<null | string>): SessionView {
   const $boundRuntimeId = computed(
     $sessionTiles,
     tiles => tiles.find(t => t.storedSessionId === storedSessionId)?.runtimeId ?? null
@@ -246,7 +299,10 @@ function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableAtom<nul
     return !state || state.storedSessionId === storedSessionId ? state : undefined
   })
 
-  const $messages = computed($state, state => state?.messages ?? NO_MESSAGES)
+  const $messages = computed(
+    [$state, $provisionalTileMessages],
+    (state, provisional) => state?.messages ?? provisional[storedSessionId] ?? NO_MESSAGES
+  )
 
   return {
     kind: 'tile',
@@ -298,7 +354,8 @@ function TileChat({
   view
 }: {
   resumeError?: string
-  runtimeId: string
+  /** Null until this tile's first resume binds; the composer holds sends for that long. */
+  runtimeId: null | string
   storedSessionId: string
   view: SessionView
 }) {
@@ -336,6 +393,7 @@ function TileChat({
 
   const activeGatewayProfile = useStore($activeGatewayProfile)
   const cwd = useStore(view.$cwd)
+  const painted = !useStore(view.$messagesEmpty)
   const gatewayOpen = useStore($gatewayState) === 'open'
 
   // One attachment set + focus key per tile, stable for the tile's lifetime.
@@ -364,7 +422,12 @@ function TileChat({
   // Tile actions must keep the persisted owner route. The ambient gateway hook
   // follows foreground focus and can point at another backend during restore or
   // reconnect, which turns a recoverable stale runtime into "session not found".
-  const actions = useSessionTileActions({ requestGateway: requestTileGateway, runtimeId, scope, storedSessionId })
+  const actions = useSessionTileActions({
+    requestGateway: requestTileGateway,
+    runtimeId: runtimeId ?? '',
+    scope,
+    storedSessionId
+  })
 
   // The same attach/pick/paste/drop pipeline the primary composer uses,
   // pointed at this tile's chips + session.
@@ -411,9 +474,14 @@ function TileChat({
     patchSessionTile(storedSessionId, { error: undefined })
     const bound = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId
 
-    if (bound) {
+    // A dropped chat keeps its binding so the retry merges the full history again.
+    if (bound && !$releasedTranscripts.get().has(bound)) {
       unbindTileRuntime(bound)
     }
+
+    // A stalled tile has no binding and no error to clear: replace its pending
+    // resume on the same open connection.
+    requestTileResumeRetry(storedSessionId, { manual: true })
   }, [storedSessionId])
 
   // Pin toggle for the tile's title/header menu — shares the implementation
@@ -501,11 +569,69 @@ function TileChat({
           reasoningMenuContent={reasoningMenuContent}
           requestModelOptionsForOwner={requestTileGateway}
           resumeError={resumeError}
-          resumePending={!tiles.some(tile => tile.storedSessionId === storedSessionId && tile.runtimeId)}
+          // A first open is loading, not reconnecting: only a painted chat waits on a re-attach.
+          resumePending={painted && !tiles.some(tile => tile.storedSessionId === storedSessionId && tile.runtimeId)}
         />
       </ComposerScopeProvider>
     </SessionViewProvider>
   )
+}
+
+/** The tile twin of useResumeStallReattach: a tile whose resume neither binds
+ *  nor fails while its own machine is open re-attaches on a fresh request
+ *  after 15 s, 30 s and 60 s, then reports that it could not reconnect (the
+ *  pane's Retry card) instead of staying "reconnecting" with no end. It never
+ *  redials the machine and never sends. */
+function useTileResumeStallRecovery(
+  storedSessionId: string,
+  machineOpen: boolean,
+  runtimeId: null | string,
+  error: string | undefined,
+  manualRetries: number
+): void {
+  const { t } = useI18n()
+  const [tick, setTick] = useState(0)
+  const attemptsRef = useRef(0)
+  const handledManualRef = useRef(manualRetries)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- attempt counter, not an atom mirror
+  useEffect(() => {
+    // A manual Retry starts the whole 15/30/60 s schedule over from the click.
+    if (manualRetries !== handledManualRef.current) {
+      handledManualRef.current = manualRetries
+      attemptsRef.current = 0
+    }
+
+    if (runtimeId || error) {
+      // Bound, or a reported failure whose Retry starts a fresh cycle.
+      attemptsRef.current = 0
+
+      return
+    }
+
+    if (!machineOpen) {
+      return
+    }
+
+    const timer = setTimeout(() => {
+      if ($sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId) {
+        return
+      }
+
+      if (attemptsRef.current >= MAX_RESUME_STALL_ATTEMPTS) {
+        attemptsRef.current = 0
+        patchSessionTile(storedSessionId, { error: t.desktop.sessionReconnectFailed })
+
+        return
+      }
+
+      attemptsRef.current += 1
+      requestTileResumeRetry(storedSessionId)
+      setTick(value => value + 1)
+    }, resumeStallDelayMs(attemptsRef.current))
+
+    return () => clearTimeout(timer)
+  }, [error, machineOpen, manualRetries, runtimeId, storedSessionId, t, tick])
 }
 
 export function SessionTilePane({ storedSessionId }: { storedSessionId: string }) {
@@ -521,6 +647,11 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   const canResume = machineOpen || (machine === 'idle' && Boolean(ownerRoute?.connectionId))
   const delegateRevision = useStore($sessionTileDelegateRevision)
   const resumingRef = useRef(false)
+  const retryEntry = useStore($tileResumeRetries)[storedSessionId]
+  const retryRequest = retryEntry?.requests ?? 0
+  const handledRetryRef = useRef(retryRequest)
+  // Each resume attempt's identity: only the newest may bind or report.
+  const resumeGenerationRef = useRef(0)
   // The last runtime this pane painted. `resetTileRuntimeBindings` clears the
   // tile's binding on a reconnect and the resume effect re-binds a fresh id;
   // until that lands the pane keeps reading the old runtime's slice so the
@@ -547,6 +678,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
 
     const previous = $heldRuntimeId.get()
     $heldRuntimeId.set(runtimeId)
+    clearProvisionalTileMessages(storedSessionId)
 
     // The replacement bound after a reclaim: retire the stale slice the pane
     // kept readable, unless something else still shows it.
@@ -557,7 +689,9 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
         dropSessionState(previous)
       }
     }
-  }, [$heldRuntimeId, runtimeId])
+  }, [$heldRuntimeId, runtimeId, storedSessionId])
+
+  useEffect(() => () => clearProvisionalTileMessages(storedSessionId), [storedSessionId])
 
   // A pane closed before its replacement bound must not strand the slice the
   // reclaim handler kept for it.
@@ -574,9 +708,6 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   )
 
   const view = useMemo(() => buildTileView(storedSessionId, $heldRuntimeId), [$heldRuntimeId, storedSessionId])
-  // Same quiet window as the primary thread: a warm tile resume usually lands
-  // before the timer, so it never flashes the loader (HADESK-620).
-  const showSessionSpinner = useDelayedLoading(!runtimeId)
 
   const storedSessionStillExists = useCallback(
     () => $sessions.get().some(s => sessionMatchesStoredId(s, storedSessionId)),
@@ -592,6 +723,19 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   // turn yet — so we retry across that brief persist lag and stop as soon as it
   // lands (a global turn-complete refresh may beat us to it).
   const hasMessages = useStore(view.$messagesEmpty) === false
+  const paneVisible = usePaneVisible()
+
+  // The binding outlives a dropped transcript (close prompts, approval cards and
+  // preview requests all find the chat by it), so reload while the tab is shown
+  // and no turn is writing into it.
+  const $boundBusy = useMemo(
+    () => computed($sessionStates, states => Boolean(runtimeId && states[runtimeId]?.busy)),
+    [runtimeId]
+  )
+
+  const boundBusy = useStore($boundBusy)
+  const releasedTranscripts = useStore($releasedTranscripts)
+  const transcriptReleased = Boolean(runtimeId && releasedTranscripts.has(runtimeId)) && paneVisible && !boundBusy
 
   useEffect(() => {
     const alreadyListed = storedSessionStillExists
@@ -633,13 +777,22 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   // Gating lives in shouldResumeSessionTile (unit-tested there).
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
+    // Retry (manual or the stall timer below) supersedes the attempt in flight.
+    const fresh = retryRequest !== handledRetryRef.current
+
+    if (fresh) {
+      handledRetryRef.current = retryRequest
+      resumingRef.current = false
+    }
+
     if (
       !shouldResumeSessionTile({
         gatewayOpen: canResume,
         removalPending: isSessionRemovalPending(storedSessionId),
         resuming: resumingRef.current,
         runtimeId,
-        tileError: tile?.error
+        tileError: tile?.error,
+        transcriptReleased
       })
     ) {
       return
@@ -652,14 +805,38 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
     }
 
     resumingRef.current = true
+    const generation = ++resumeGenerationRef.current
+    const isCurrentAttempt = () => generation === resumeGenerationRef.current
 
-    const resume = hasMessages
-      ? delegate.resumeTile(storedSessionId, { requireTranscript: true })
+    // A reload after eviction must merge the full history over whatever later events rebuilt.
+    const releasedRuntimeId = transcriptReleased ? runtimeId : null
+
+    const options = {
+      ...(fresh ? { fresh: true } : {}),
+      ...(hasMessages || releasedRuntimeId ? { requireTranscript: true } : {}),
+      ...(releasedRuntimeId ? { refreshTranscript: true } : {})
+    }
+    const resume = Object.keys(options).length
+      ? delegate.resumeTile(storedSessionId, options)
       : delegate.resumeTile(storedSessionId)
 
     resume
-      .then(id => patchSessionTile(storedSessionId, { error: undefined, runtimeId: id }))
+      .then(id => {
+        if (isCurrentAttempt()) {
+          // The reload cleared the live mark before publishing; a later eviction
+          // may have re-marked it. Only a retired runtime's mark is dropped here.
+          if (releasedRuntimeId && id !== releasedRuntimeId) {
+            clearTranscriptReleased(releasedRuntimeId)
+          }
+
+          patchSessionTile(storedSessionId, { error: undefined, runtimeId: id })
+        }
+      })
       .catch(async (err: unknown) => {
+        if (!isCurrentAttempt()) {
+          return
+        }
+
         const message = err instanceof Error ? err.message : String(err)
 
         if (!/session not found|\b404\b/i.test(message)) {
@@ -680,18 +857,43 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
         const error = sessionTileResumeFailure(
           message,
           Boolean(durableSession),
-          Boolean(current && !current.runtimeId),
+          Boolean(current && (!current.runtimeId || current.runtimeId === releasedRuntimeId)),
           identityChanged
         )
 
-        if (error) {
+        if (error && isCurrentAttempt()) {
           patchSessionTile(storedSessionId, { error })
         }
       })
       .finally(() => {
-        resumingRef.current = false
+        if (isCurrentAttempt()) {
+          resumingRef.current = false
+        }
       })
-  }, [canResume, delegateRevision, hasMessages, ownerRoute, runtimeId, storedSessionId, tile?.error])
+  }, [
+    canResume,
+    delegateRevision,
+    hasMessages,
+    ownerRoute,
+    retryRequest,
+    runtimeId,
+    storedSessionId,
+    tile?.error,
+    transcriptReleased
+  ])
+
+  useTileResumeStallRecovery(storedSessionId, machineOpen, runtimeId, tile?.error, retryEntry?.manual ?? 0)
+
+  // A closed (or reused) pane retires its attempts: a late answer must not
+  // bind a tab reopened for this chat, which starts its own resume.
+  useEffect(
+    () => () => {
+      resumeGenerationRef.current += 1
+      resumingRef.current = false
+      forgetTileResumeRetries(storedSessionId)
+    },
+    [storedSessionId]
+  )
 
   // The gateway (re)opening invalidates any latched error — it likely came
   // from a not-yet-open gateway or the previous connection. Clearing it
@@ -715,19 +917,12 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
             {portal ? t.desktop.sessionOpenFailed : "Couldn't open this session"}
           </div>
           <div className="break-words text-(--ui-text-quaternary)">{content.error}</div>
-          <Button onClick={() => patchSessionTile(storedSessionId, { error: undefined })} size="sm" variant="outline">
+          <Button onClick={() => retryTileFromCard(storedSessionId)} size="sm" variant="outline">
             {portal ? t.common.retry : 'Retry'}
           </Button>
         </div>
       </div>
     )
-  }
-
-  if (content.kind === 'spinner') {
-    // The SAME session loader the primary thread shows (Thread's
-    // loading === 'session' branch) — one loading language everywhere, after
-    // the same quiet window.
-    return <div className="relative h-full">{showSessionSpinner && <CenteredThreadSpinner />}</div>
   }
 
   return (

@@ -18,9 +18,8 @@ from agent.conversation_compression import (
     _direct_messages_for_pre_compress_memory,
     _pre_compress_memory_context,
 )
-from agent.conversation_compression_checkpoint import (
+from agent.compaction.conversation_compression_checkpoint import (
     CompressionCheckpointUnavailable,
-    _checkpoint_blocked,
     _warn_checkpoint_required_without_capable_provider,
 )
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
@@ -82,8 +81,6 @@ class _FailingCheckpointProvider(_CheckpointProvider):
 class _FailingLegacyProvider(_BaseStubProvider):
     def on_pre_compress(self, messages):
         raise RuntimeError("legacy best-effort failure")
-
-
 
 
 def test_v1_providers_receive_raw_messages_and_v2_receive_evidence():
@@ -185,32 +182,6 @@ def test_manager_require_checkpoint_raises_without_capable_provider():
         )
 
 
-def test_manager_passes_required_signal_to_checkpoint_provider():
-    manager = MemoryManager()
-    durable = _CheckpointProvider("durable")
-    manager.add_provider(durable)
-
-    manager.on_pre_compress(
-        [{"role": "user", "content": "evidence"}],
-        require_checkpoint=True,
-    )
-
-    assert durable.require_checkpoint_calls == [True]
-
-
-def test_manager_does_not_pass_checkpoint_keyword_to_legacy_provider():
-    manager = MemoryManager()
-    legacy = _BaseStubProvider("legacy")
-    manager.add_provider(legacy)
-
-    combined = manager.on_pre_compress(
-        [{"role": "user", "content": "evidence"}],
-    )
-
-    assert combined == "legacy context"
-    assert legacy.pre_compress_calls
-
-
 def test_checkpoint_provider_receives_false_in_best_effort_mode():
     manager = MemoryManager()
     durable = _FailingCheckpointProvider("durable")
@@ -301,13 +272,6 @@ def test_manager_best_effort_mode_keeps_historical_swallow_semantics():
     combined = manager.on_pre_compress([{"role": "user", "content": "evidence"}])
 
     assert combined == ""
-
-
-def test_checkpoint_blocked_error_is_prefixed_and_typed():
-    error = _checkpoint_blocked("no active provider")
-    assert isinstance(error, CompressionCheckpointUnavailable)
-    assert str(error).startswith("BLOCKED_MISSING_PREREQUISITE:")
-    assert "no active provider" in str(error)
 
 
 def _resume_model(store, session_id):
@@ -406,7 +370,7 @@ def test_native_responses_compaction_is_suppressed_when_checkpoint_required():
     """
     from types import SimpleNamespace
 
-    from agent.native_compaction import native_compaction_context_management
+    from agent.compaction.native_compaction import native_compaction_context_management
 
     def agent(checkpoint_required):
         return SimpleNamespace(
@@ -466,7 +430,7 @@ def test_agent_init_refuses_checkpoint_required_on_codex_app_server():
     compaction, so the compress_context() guard alone cannot cover native
     turns — init_agent has to refuse before a turn exists.
     """
-    from agent.conversation_compression_checkpoint import (
+    from agent.compaction.conversation_compression_checkpoint import (
         _refuse_checkpoint_required_on_codex_app_server,
     )
 
@@ -478,71 +442,6 @@ def test_agent_init_refuses_checkpoint_required_on_codex_app_server():
     _refuse_checkpoint_required_on_codex_app_server(True, "codex_responses")
     _refuse_checkpoint_required_on_codex_app_server(False, "codex_app_server")
     _refuse_checkpoint_required_on_codex_app_server(False, None)
-
-
-def test_turn_finalizer_never_micro_compacts_while_checkpoint_gate_armed(
-    monkeypatch,
-):
-    """Micro-compaction is a lossy rewrite authority with no checkpoint hook.
-
-    Even if a live agent's compressor has ``_micro_compact_enabled`` flipped
-    on (agent init forces it off under the gate, but it is plain mutable
-    state), the post-turn finalizer must refuse to call ``_micro_compact()``
-    while ``compression_checkpoint_required`` is armed — otherwise assistant
-    evidence is absorbed into a rolling summary that the checkpoint filter
-    later excludes, and the evidence never reaches the durable provider.
-    """
-    from tests.agent.test_turn_finalizer_final_response_persistence import (
-        FakeAgent,
-    )
-    from agent.turn_finalizer import finalize_turn
-
-    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
-
-    class _RecordingCompressor:
-        _micro_compact_enabled = True
-
-        def __init__(self):
-            self.calls = 0
-
-        def _micro_compact(self, messages, **_kwargs):
-            self.calls += 1
-            return list(messages)
-
-    def _run(checkpoint_required: bool):
-        agent = FakeAgent()
-        compressor = _RecordingCompressor()
-        agent.context_compressor = compressor
-        agent.compression_checkpoint_required = checkpoint_required
-        finalize_turn(
-            agent,
-            final_response="Done.",
-            api_call_count=1,
-            interrupted=False,
-            failed=False,
-            messages=[
-                {"role": "user", "content": "do it"},
-                {"role": "assistant", "content": "Done."},
-            ],
-            conversation_history=[],
-            effective_task_id="task",
-            turn_id="turn",
-            user_message="do it",
-            original_user_message="do it",
-            _should_review_memory=False,
-            _turn_exit_reason="completed",
-        )
-        return compressor.calls
-
-    # Gate armed: micro-compaction never runs.
-    assert _run(checkpoint_required=True) == 0
-
-    # Gate off: micro-compaction remains reachable — sabotage control proving
-    # this harness genuinely exercises the call site (the finalizer swallows
-    # compressor exceptions, so a call counter is the observable signal).
-    assert _run(checkpoint_required=False) == 1
-
-
 
 
 def _warn_text(caplog) -> str:

@@ -23,26 +23,23 @@ function reducedMotionActive(): boolean {
 }
 
 /** What a running row (working, stalled, delegating, background) says about itself, in the copy its
- *  status label shows and its accessible name repeats; null for the states that show something else. */
+ *  status label shows and its accessible name repeats; null for the states that show something else.
+ *  Live subagents speak over everything else; a main turn or background job alone reads "Working". */
 export function rowRunningStatusText(
   state: SessionDotState,
   activeSubagents: number,
   mode: InterfaceMode,
   r: RowCopy
 ): null | string {
-  if (state === 'working' || state === 'stalled') {
-    return r.statusWorking
+  if (state !== 'working' && state !== 'stalled' && state !== 'delegating' && state !== 'background') {
+    return null
   }
 
-  if (state === 'delegating' && activeSubagents > 0) {
+  if (activeSubagents > 0) {
     return mode === 'simple' ? r.statusDelegatingSimple(activeSubagents) : r.statusDelegatingAdvanced(activeSubagents)
   }
 
-  if (state === 'delegating' || state === 'background') {
-    return mode === 'simple' ? r.statusBackgroundSimple : r.statusBackgroundAdvanced
-  }
-
-  return null
+  return r.statusWorking
 }
 
 /** Build the right-hand label segments for a Portal sidebar chat row (HADESK-284 § 1 & § 5). */

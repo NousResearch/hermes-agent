@@ -17,7 +17,8 @@ from pathlib import Path
 import pytest
 
 from agent import shell_hooks
-from agent.conversation_compression_scaffolding import HOOK_WAKE_PREFIX
+from agent.completion_notices.rendering import format_process_notification
+from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX
 from agent.shell_hooks import rewake, spec
 from tests.waiting import wait_until
 
@@ -401,6 +402,17 @@ def test_only_the_newest_output_is_kept(tmp_path):
     (event,) = wait_until(_queued, what="wake")
     assert rewake.WAKE_OUTPUT_LIMIT - 2 <= len(event["output"]) <= rewake.WAKE_OUTPUT_LIMIT
     assert event["output"].endswith("x\nEND")
+    notice = format_process_notification(event)
+    assert f"Only the last {len(event['output']):,} characters of its output were kept" in notice
+
+
+def test_a_long_wake_arrives_whole(tmp_path):
+    script = _hook(tmp_path, "echo START; head -c 20000 /dev/zero | tr '\\0' x; echo; echo END; exit 2")
+    _register("post_llm_call", script)
+    _fire("post_llm_call")
+    (event,) = wait_until(_queued, what="wake")
+    notice = format_process_notification(event)
+    assert "START\nxxx" in notice and "x\nEND" in notice and "were kept" not in notice
 
 
 def test_a_helper_holding_the_pipes_neither_loses_the_wake_nor_outlives_the_hook(tmp_path):
@@ -548,7 +560,7 @@ def test_events_outside_the_sessions_turn_refuse_async_rewake(event):
 def test_the_wake_never_counts_as_words_the_user_typed():
     """Every check that tells a person's row from Hermes' own recognises the wake notice."""
     from agent.context_compressor import ContextCompressor, _synthetic_user_row
-    from agent.conversation_compression_scaffolding import is_user_role_scaffolding
+    from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding
     from persistence.sqlite.conversation._store.timeline import _SYNTHETIC_PROMPT
     from agent.completion_notices.rendering import format_process_notification
     text = format_process_notification({"type": "hook_wake", "command": "agent-bus ready",

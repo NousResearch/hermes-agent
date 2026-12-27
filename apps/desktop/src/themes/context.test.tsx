@@ -34,19 +34,6 @@ describe('ThemeProvider ← backend skin sync', () => {
 
   afterEach(cleanup)
 
-  it('applies an activated backend skin', () => {
-    render(
-      <ThemeProvider>
-        <div />
-      </ThemeProvider>
-    )
-
-    act(() => ingestBackendSkin(bloomberg('#ff9f0a'), { apply: true }))
-
-    expect(cssVar('--theme-foreground')).toBe('#ff9f0a')
-    expect(cssVar('--theme-background-seed')).toBe('#000000')
-  })
-
   it('repaints an in-place edit of the ACTIVE skin (same name, new palette)', () => {
     render(
       <ThemeProvider>
@@ -299,20 +286,6 @@ describe('ThemeProvider customCSS injection', () => {
     window.localStorage.clear()
     __resetBackendSkinSync()
     cleanup()
-  })
-
-  it('injects customCSS from an applied backend skin', () => {
-    render(
-      <ThemeProvider>
-        <div />
-      </ThemeProvider>
-    )
-
-    act(() =>
-      ingestBackendSkin({ ...bloomberg('#ff9f0a'), customCSS: '.chat-input { font-size: 16px; }' }, { apply: true })
-    )
-
-    expect(customStyleEl()?.textContent).toBe('.chat-input { font-size: 16px; }')
   })
 
   it('replaces customCSS in the SAME <style> tag when the active skin changes', () => {

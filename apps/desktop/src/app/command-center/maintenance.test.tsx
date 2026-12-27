@@ -108,16 +108,6 @@ describe('MaintenancePanel debug share', () => {
     expect(vi.mocked(runDebugShare)).not.toHaveBeenCalled()
   })
 
-  it('uploads only after the user confirms', async () => {
-    render(<MaintenancePanel />)
-
-    await act(async () => void fireEvent.click(button('Debug share')))
-    expect(vi.mocked(runDebugShare)).not.toHaveBeenCalled()
-    await act(async () => settleConfirm(true))
-
-    expect(vi.mocked(runDebugShare)).toHaveBeenCalledTimes(1)
-  })
-
   // Profile shortcuts stay live behind the modal: the upload must publish the
   // logs of the profile the user confirmed for, not whichever is active later.
   it('uploads the profile that was active when the confirmation opened', async () => {

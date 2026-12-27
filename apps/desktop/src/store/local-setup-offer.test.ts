@@ -52,6 +52,14 @@ describe('local-setup offer eligibility', () => {
     expect(result.fit?.model.id).toBe('qwen3.6-35b-a3b')
   })
 
+  it('does not offer a different model when only the runtime is missing', async () => {
+    backend.status.mockResolvedValue({ ...NO_RUNTIME, models: [{ id: 'my-model' }] })
+    backend.catalog.mockResolvedValue({ models: [row('recommended', true)] })
+    const { refreshLocalSetupEligibility } = await connectLocal()
+
+    expect((await refreshLocalSetupEligibility()).fit).toBeNull()
+  })
+
   it('stays quiet on a machine with no recommendation', async () => {
     // A GTX 1080 with 16 GB of RAM: the 27B runs only with weights spilled to system memory, so the
     // catalog recommends nothing and the offer must not name it.

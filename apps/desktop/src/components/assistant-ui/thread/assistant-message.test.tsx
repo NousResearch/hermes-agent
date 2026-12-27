@@ -202,8 +202,20 @@ function LocationProbe() {
   return <span data-testid="location">{`${location.pathname}${location.search}`}</span>
 }
 
+/** A background result delivered into the chat: `background` metadata as `toChatMessages` stamps it. */
+function noticeMessage(): ThreadMessage {
+  return {
+    id: 'notice-1',
+    role: 'system',
+    content: [{ type: 'text', text: 'Background process matched' }],
+    createdAt,
+    metadata: { custom: { asyncResult: 'READY', asyncResultKind: 'log' } }
+  } as unknown as ThreadMessage
+}
+
 function Harness({
   assistant = assistantMessage(),
+  before = [userMessage()],
   connectionId,
   onBranchInNewChat,
   onCancel,
@@ -214,6 +226,8 @@ function Harness({
   isDisabled = false
 }: {
   assistant?: ThreadMessage
+  /** The rows above the reply. */
+  before?: ThreadMessage[]
   /** Owner connection of this chat; absent = the window's primary backend. */
   connectionId?: string
   onBranchInNewChat?: (messageId: string) => void
@@ -225,7 +239,7 @@ function Harness({
   isDisabled?: boolean
 }) {
   const runtime = useExternalStoreRuntime<ThreadMessage>({
-    messages: [userMessage(), assistant],
+    messages: [...before, assistant],
     isRunning,
     isDisabled,
     onNew: async () => {},
@@ -329,10 +343,38 @@ describe('AssistantMessage branch button visibility (bug #2 fix)', () => {
     fireEvent.click(refresh)
     expect(onReload).not.toHaveBeenCalled()
   })
-  it('shows the Branch in new chat button when a handler is provided (open chat)', async () => {
-    render(<Harness onBranchInNewChat={() => undefined} />)
 
-    expect(await screen.findByRole('button', { name: 'Branch in new chat' })).toBeTruthy()
+  it('offers no re-run on a reply to a delivered result, and keeps it on the reply to the next prompt', async () => {
+    $touchPointer.set(true)
+    const onReload = vi.fn(async () => {})
+    const next = { ...userMessage(), id: 'user-2' } as ThreadMessage
+    const delivered = [userMessage(), { ...assistantMessage(), id: 'assistant-0' } as ThreadMessage, noticeMessage()]
+
+    const view = render(<Harness before={delivered} onReload={onReload} />)
+
+    expect((await screen.findByRole('button', { name: 'Refresh' })).hasAttribute('disabled')).toBe(true)
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More actions' }), { button: 0, pointerType: 'touch' })
+    expect((await screen.findByRole('menuitem', { name: 'Refresh' })).getAttribute('aria-disabled')).toBe('true')
+    view.unmount()
+
+    render(<Harness before={[...delivered, next]} onReload={onReload} />)
+    const enabled = (await screen.findAllByRole('button', { name: 'Refresh' })).at(-1)!
+    expect(enabled.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(enabled)
+    await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1))
+  })
+
+  it('offers no Retry on the error card of a turn a delivered result started', async () => {
+    const failed = failedMessage({ code: 'stream_drop', layer: 'streaming', retryable: true })
+    const prompted = render(<Harness assistant={failed} />)
+
+    expect(await screen.findByRole('button', { name: en.assistant.thread.errorRetry })).toBeTruthy()
+    prompted.unmount()
+
+    render(<Harness assistant={failed} before={[userMessage(), noticeMessage()]} />)
+
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.assistant.thread.errorRetry })).toBeNull()
   })
 
   it('hides the Branch in new chat button when no handler is provided (session-tile / branched chat)', async () => {

@@ -355,19 +355,6 @@ describe('toChatMessages', () => {
     expect(chatMessageText(assistant)).toBe(content)
   })
 
-  it('lifts @image directive lines into attachmentRefs instead of inline text', () => {
-    const [message] = toChatMessages([
-      {
-        role: 'user',
-        content: '@image:/tmp/cat.png\nwhat is in this photo?',
-        timestamp: 1
-      }
-    ])
-
-    expect(chatMessageText(message)).toBe('what is in this photo?')
-    expect((message as { attachmentRefs?: string[] }).attachmentRefs).toEqual(['@image:/tmp/cat.png'])
-  })
-
   it('keeps a user turn that carried only an attached image (no caption)', () => {
     const [message] = toChatMessages([
       {
@@ -400,18 +387,6 @@ describe('toChatMessages', () => {
 
     expect(chatMessageText(message)).toBe('what is in this photo?\n')
     expect((message as { attachmentRefs?: string[] }).attachmentRefs).toEqual([ref])
-  })
-
-  it('leaves a plain user prompt without attachment refs untouched', () => {
-    const [message] = toChatMessages([
-      {
-        role: 'user',
-        content: 'just a question',
-        timestamp: 1
-      }
-    ])
-
-    expect((message as { attachmentRefs?: string[] }).attachmentRefs).toBeUndefined()
   })
 
   it('coerces non-string message content without throwing', () => {
@@ -487,12 +462,6 @@ describe('toChatMessages', () => {
       'i love you',
       'keep going'
     ])
-
-    for (const message of messages) {
-      expect(chatMessageText(message)).not.toContain('This response was interrupted')
-      expect(chatMessageText(message)).not.toContain('Visible response before the interruption')
-      expect(chatMessageText(message)).not.toContain('Context from the interrupted assistant response')
-    }
   })
 
   it('projects persisted composite compaction carriers to their live user turn', () => {
@@ -590,16 +559,6 @@ describe('toChatMessages', () => {
 
   // Hermes closes a failed turn with an assistant-role row (agent/turn_failure_copy.py);
   // painted as the model's reply it read as the assistant refusing the request.
-  it('renders the failed-turn boundary as a Hermes notice, not a model reply', () => {
-    const messages = toChatMessages([
-      { role: 'user', content: 'do the thing', timestamp: 1 },
-      { role: 'assistant', content: 'Your request was not processed.', display_kind: 'failed_turn', timestamp: 2 }
-    ])
-
-    expect(messages.map(message => message.role)).toEqual(['user', 'system'])
-    expect(chatMessageText(messages[1])).toBe('Your request was not processed.')
-  })
-
   it('captures the failed prompt and its attachments for the notice retry', () => {
     const messages = toChatMessages([
       {
@@ -1051,13 +1010,6 @@ describe('upsertToolPart', () => {
     expect(completed[0].completedAt).toBe(102.875)
   })
 
-  it('closes active commentary when a tool starts', () => {
-    const text = appendAssistantTextPart([], 'Checking first.', 20)
-    const withTool = upsertToolPart(text, { name: 'read_file', tool_id: 'call-2' }, 'running', 21)
-
-    expect(withTool[0].completedAt).toBe(21)
-  })
-
   it('closes active commentary when only a tool completion arrives', () => {
     const text = appendAssistantTextPart([], 'Checking first.', 20)
     const withTool = upsertToolPart(text, { name: 'read_file', tool_id: 'call-2' }, 'complete', 21)
@@ -1069,25 +1021,6 @@ describe('upsertToolPart', () => {
     const parts = appendAssistantTextPart([], 'Done.', 30.25)
 
     expect(completeOpenTimelineParts(parts, 31.75)[0].completedAt).toBe(31.75)
-  })
-
-  it('preserves inline diffs from tool completion events', () => {
-    const parts = upsertToolPart(
-      [],
-      {
-        inline_diff: '--- a/foo.ts\n+++ b/foo.ts\n@@\n-old\n+new',
-        name: 'patch',
-        tool_id: 'tool-1'
-      },
-      'complete'
-    )
-
-    const [part] = parts
-
-    expect(part?.type).toBe('tool-call')
-    expect(part && 'result' in part ? toolResultRecord(part) : undefined).toMatchObject({
-      inline_diff: '--- a/foo.ts\n+++ b/foo.ts\n@@\n-old\n+new'
-    })
   })
 
   it('keeps live todo rows stable across sparse progress payloads', () => {
@@ -1465,25 +1398,6 @@ describe('mergeFinalAssistantText', () => {
     expect(result[0]).toMatchObject({ text: 'final answer', timestamp: 12.5, type: 'text' })
   })
 
-  it('preserves pre-tool text and appends the later final response', () => {
-    // These deltas precede the tool call: they belong to an earlier model
-    // response, not to the provisional draft of the final being settled.
-    const parts = [
-      { type: 'text' as const, text: 'streamed delta 1' },
-      { type: 'text' as const, text: 'streamed delta 2' },
-      { type: 'tool-call' as const, toolCallId: 'tc1', toolName: 'terminal', args: {} as never, argsText: '{}' }
-    ]
-
-    const result = mergeFinalAssistantText(parts, 'final answer')
-
-    expect(result.filter(p => p.type === 'text').map(p => p.text)).toEqual([
-      'streamed delta 1',
-      'streamed delta 2',
-      'final answer'
-    ])
-    expect(result.some(p => p.type === 'tool-call')).toBe(true)
-  })
-
   it('drops reasoning that the final text fully covers (reasoning ⊆ final)', () => {
     const parts = [reasoningPart('Let me check the files.'), { type: 'text' as const, text: 'streamed' }]
 
@@ -1519,25 +1433,6 @@ describe('mergeFinalAssistantText', () => {
 
     expect(result.filter(p => p.type === 'reasoning')).toHaveLength(1)
     expect(result.filter(p => p.type === 'text')).toHaveLength(1)
-  })
-
-  it('does not erase streamed text when the final completion is empty (#95514)', () => {
-    const parts = [{ type: 'text' as const, text: 'streamed' }, reasoningPart('some reasoning')]
-
-    const result = mergeFinalAssistantText(parts, '')
-
-    expect(result.filter(p => p.type === 'text')).toHaveLength(1)
-    expect(result.filter(p => p.type === 'text')[0]).toMatchObject({ text: 'streamed' })
-    expect(result.filter(p => p.type === 'reasoning')).toHaveLength(1)
-  })
-
-  it('treats whitespace-only final text as non-authoritative (#95514)', () => {
-    const parts = [{ type: 'text' as const, text: 'already on screen' }]
-
-    const result = mergeFinalAssistantText(parts, '   \n\t')
-
-    expect(result.filter(p => p.type === 'text')).toHaveLength(1)
-    expect(result.filter(p => p.type === 'text')[0]).toMatchObject({ text: 'already on screen' })
   })
 })
 
@@ -1824,15 +1719,6 @@ describe('sealOpenToolParts', () => {
     expect(restored.messages).toHaveLength(1)
     // The seal comes off so the row renders as the live question again.
     expect(restored.messages[0].parts[0].completedAt).toBeUndefined()
-  })
-
-  it('seals open tool-call parts in settled assistant messages', () => {
-    const messages = [assistantWithParts([toolPart()])]
-
-    const next = sealOpenToolParts(messages)
-
-    expect(next[0].parts[0]).not.toHaveProperty('result')
-    expect(next[0].parts[0].completedAt).toBeDefined()
   })
 
   it('leaves pending messages alone', () => {

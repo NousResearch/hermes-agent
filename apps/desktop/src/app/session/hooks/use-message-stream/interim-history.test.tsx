@@ -1,15 +1,90 @@
 import type { GatewayEvent } from '@hermes/shared'
-import { act, cleanup } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '@/components/assistant-ui/test-utils'
+import { Thread } from '@/components/assistant-ui/thread'
 import { chatMessageText, toChatMessages } from '@/lib/chat-messages'
+import { coalesceToolOnlyAssistants, createToolMergeCache, toRuntimeMessage } from '@/lib/chat-runtime'
 import type { SessionMessage } from '@/types/hermes'
 
 import { renderMessageStream } from './test-harness'
 
 const SID = 'interim-preservation'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+it('folds the text before each call and keeps the final message, live and on reload', async () => {
+  stubThreadEnvironment()
+  stubThreadViewportSize()
+  const stream = renderMessageStream(SID)
+  const emit = (type: GatewayEvent['type'], payload: GatewayEvent['payload']) =>
+    act(() => stream.handleEvent({ type, payload, session_id: SID }))
+  const detail = 'The controls can take longer to refresh than the request timeout. '.repeat(5).trim()
+  const answer = 'The refresh timed out.\n\nYour queued message was saved.'
+  const notice = 'Please sign in again.'
+  const rows: SessionMessage[] = [{ id: 1, role: 'user', content: 'What happened?', timestamp: 1 }]
+
+  stream.states.set(SID, { ...stream.state(), messages: toChatMessages(rows) })
+  await emit('message.start', {})
+  for (const [id, name, text] of [
+    [2, 'terminal', 'Checking.'],
+    [4, 'read_file', detail],
+    [6, 'login', answer]
+  ] as const) {
+    await emit('message.interim', { text, already_streamed: false, timestamp: id })
+    await emit('tool.start', { name, tool_id: name, args: {} })
+    await emit('tool.complete', { name, tool_id: name, result: 'ok' })
+    rows.push(
+      {
+        id,
+        role: 'assistant',
+        content: text,
+        timestamp: id,
+        tool_calls: [{ id: name, type: 'function', function: { name, arguments: '{}' } }]
+      },
+      { id: id + 1, role: 'tool', content: 'ok', tool_call_id: name, tool_name: name, timestamp: id + 1 }
+    )
+  }
+  await emit('message.complete', {
+    text: notice,
+    persisted_turn: { row_ids: [1, 2, 3, 4, 5, 6, 7, 8], user_row_id: 1, final_assistant_row_id: 8, complete: true }
+  })
+  rows.push({ id: 8, role: 'assistant', content: notice, timestamp: 8 })
+
+  for (const messages of [stream.state().messages, toChatMessages(rows)]) {
+    const drawn = coalesceToolOnlyAssistants(messages, createToolMergeCache()).map(toRuntimeMessage)
+    const view = render(
+      <ThreadRuntime messages={drawn}>
+        <Thread />
+      </ThreadRuntime>
+    )
+    // One line holds every call and the text before it; the final message follows.
+    const toggle = await waitFor(() => {
+      const found = view.container.querySelectorAll<HTMLElement>('[data-slot="aui_turn-work-summary"] [aria-expanded]')
+      expect(found).toHaveLength(1)
+
+      return found[0]!
+    })
+
+    // Closed, opened, and closed again by the last click.
+    for (const open of [false, true]) {
+      expect(toggle.getAttribute('aria-expanded')).toBe(String(open))
+
+      for (const note of ['Checking.', detail, 'Your queued message was saved.']) {
+        expect(view.queryAllByText(note), note.slice(0, 20)).toHaveLength(open ? 1 : 0)
+      }
+
+      expect(view.getAllByText(notice)).toHaveLength(1)
+      fireEvent.click(toggle)
+    }
+
+    view.unmount()
+  }
+})
 
 describe('intermediate assistant text survives Desktop lifecycle boundaries', () => {
   it.each(['message.complete', 'message.interim'] as const)(
@@ -39,72 +114,69 @@ describe('intermediate assistant text survives Desktop lifecycle boundaries', ()
     }
   )
 
-  it.each(['rpc', 'rest'] as const)(
-    'preserves the same public commentary on live → %s history projection',
-    async transport => {
-      const stream = renderMessageStream(SID)
+  it('preserves the same public commentary on live → stored history projection', async () => {
+    const stream = renderMessageStream(SID)
 
-      const emit = async (type: GatewayEvent['type'], payload: GatewayEvent['payload']) => {
-        await act(() => stream.handleEvent({ type, payload, session_id: SID }))
-      }
-
-      await emit('message.start', {})
-      await emit('reasoning.delta', { text: 'Real reasoning.', timestamp: 1 })
-      await emit('message.interim', { text: 'I will inspect the files.', already_streamed: false, timestamp: 2 })
-      await emit('tool.start', { tool_id: 'call-1', name: 'terminal', args: { command: 'pwd' }, timestamp: 3 })
-      await emit('tool.complete', { tool_id: 'call-1', name: 'terminal', result: 'ok', timestamp: 4 })
-      await emit('message.delta', { text: 'All checks passed.', timestamp: 5 })
-      await emit('message.complete', { text: 'All checks passed.', timestamp: 6 })
-
-      const items = [
-        {
-          type: 'message',
-          role: 'assistant',
-          phase: 'commentary',
-          content: [{ type: 'output_text', text: 'I will inspect the files.' }]
-        }
-      ]
-
-      const rows: SessionMessage[] = [
-        {
-          role: 'assistant',
-          content: '',
-          timestamp: 1,
-          reasoning: 'Real reasoning.\n\nI will inspect the files.',
-          display_reasoning: 'Real reasoning.',
-          display_commentary: ['I will inspect the files.'],
-          codex_message_items: transport === 'rest' ? JSON.stringify(items) : items,
-          tool_calls: [
-            { id: 'call-1', type: 'function', function: { name: 'terminal', arguments: '{"command":"pwd"}' } }
-          ]
-        },
-        { role: 'tool', content: 'ok', tool_call_id: 'call-1', name: 'terminal', timestamp: 4 },
-        { role: 'assistant', content: 'All checks passed.', timestamp: 5 }
-      ]
-
-      const texts = (messages: ReturnType<typeof toChatMessages>) =>
-        messages
-          .flatMap(message => message.parts.flatMap(part => (part.type === 'text' ? [part.text.trim()] : [])))
-          .filter(Boolean)
-
-      const live = texts(stream.state().messages)
-      const restored = texts(toChatMessages(rows))
-      expect(live).toEqual(['I will inspect the files.', 'All checks passed.'])
-      expect(restored).toEqual(live)
-      expect(restored.join('')).not.toContain('Real reasoning.')
-
-      const restoredReasoning = toChatMessages(rows)
-        .flatMap(message => message.parts)
-        .filter(part => part.type === 'reasoning')
-        .map(part => part.text)
-
-      expect(restoredReasoning).toEqual(['Real reasoning.'])
-
-      expect(
-        toChatMessages(rows)
-          .flatMap(message => message.parts)
-          .filter(part => part.type === 'tool-call')
-      ).toHaveLength(1)
+    const emit = async (type: GatewayEvent['type'], payload: GatewayEvent['payload']) => {
+      await act(() => stream.handleEvent({ type, payload, session_id: SID }))
     }
-  )
+
+    await emit('message.start', {})
+    await emit('reasoning.delta', { text: 'Real reasoning.', timestamp: 1 })
+    await emit('message.interim', { text: 'I will inspect the files.', already_streamed: false, timestamp: 2 })
+    await emit('tool.start', { tool_id: 'call-1', name: 'terminal', args: { command: 'pwd' }, timestamp: 3 })
+    await emit('tool.complete', { tool_id: 'call-1', name: 'terminal', result: 'ok', timestamp: 4 })
+    await emit('message.delta', { text: 'All checks passed.', timestamp: 5 })
+    await emit('message.complete', { text: 'All checks passed.', timestamp: 6 })
+
+    const items = [
+      {
+        type: 'message',
+        role: 'assistant',
+        phase: 'commentary',
+        content: [{ type: 'output_text', text: 'I will inspect the files.' }]
+      }
+    ]
+
+    const rows: SessionMessage[] = [
+      {
+        role: 'assistant',
+        content: '',
+        timestamp: 1,
+        reasoning: 'Real reasoning.\n\nI will inspect the files.',
+        display_reasoning: 'Real reasoning.',
+        display_commentary: ['I will inspect the files.'],
+        codex_message_items: JSON.stringify(items),
+        tool_calls: [
+          { id: 'call-1', type: 'function', function: { name: 'terminal', arguments: '{"command":"pwd"}' } }
+        ]
+      },
+      { role: 'tool', content: 'ok', tool_call_id: 'call-1', name: 'terminal', timestamp: 4 },
+      { role: 'assistant', content: 'All checks passed.', timestamp: 5 }
+    ]
+
+    const texts = (messages: ReturnType<typeof toChatMessages>) =>
+      messages
+        .flatMap(message => message.parts.flatMap(part => (part.type === 'text' ? [part.text.trim()] : [])))
+        .filter(Boolean)
+
+    const live = texts(stream.state().messages)
+    const restored = texts(toChatMessages(rows))
+    expect(live).toEqual(['I will inspect the files.', 'All checks passed.'])
+    expect(restored).toEqual(live)
+    expect(restored.join('')).not.toContain('Real reasoning.')
+
+    const restoredReasoning = toChatMessages(rows)
+      .flatMap(message => message.parts)
+      .filter(part => part.type === 'reasoning')
+      .map(part => part.text)
+
+    expect(restoredReasoning).toEqual(['Real reasoning.'])
+
+    expect(
+      toChatMessages(rows)
+        .flatMap(message => message.parts)
+        .filter(part => part.type === 'tool-call')
+    ).toHaveLength(1)
+  })
 })

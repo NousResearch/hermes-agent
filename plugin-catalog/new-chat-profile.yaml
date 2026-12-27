@@ -1,22 +1,25 @@
 name: new-chat-profile
 title: New Chat Profile
 repo: https://github.com/DedSecer/hermes-new-chat-profile
-sha: a8b83ec6f436075d723305b6e8d0b4be24a598fc
+sha: 04b039edef8d553cc4b138f615249c4e2c00d46d
 description: >-
-  Centered profile switcher for new chats and empty sessions in Hermes Desktop.
-  Shows the active profile outside the composer (in chat.empty and composer.underside)
-  and opens a fresh draft in the profile you pick. Desktop-only (desktop/plugin.js
-  inside the plugin SDK surface); no agent tools, hooks, middleware, env vars,
-  network calls, or stored credentials.
+  Profile and Project switchers for new chats and empty sessions in Hermes Desktop.
+  Shows the active profile and a Project chooser on fresh drafts (chat.empty and
+  chat.overlay) and opens a fresh draft on the profile you pick, or a new session
+  at the selected project's folder. Desktop-only (desktop/plugin.js inside the
+  plugin SDK surface); no agent tools, hooks, middleware, env vars, network calls,
+  or stored credentials.
 maintainer: DedSecer
 tier: community
 category: desktop
-version: "0.1.0"
+version: "0.2.0"
 requires_hermes: ">=1.0.0"
 docs_url: https://github.com/DedSecer/hermes-new-chat-profile#readme
-image: https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/a8b83ec6f436075d723305b6e8d0b4be24a598fc/docs/preview.png
+image: https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/04b039edef8d553cc4b138f615249c4e2c00d46d/docs/preview.png
 screenshots:
-  - https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/a8b83ec6f436075d723305b6e8d0b4be24a598fc/docs/preview.png
+  - https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/04b039edef8d553cc4b138f615249c4e2c00d46d/docs/preview.png
+  - https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/04b039edef8d553cc4b138f615249c4e2c00d46d/docs/profile-picker.png
+  - https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/04b039edef8d553cc4b138f615249c4e2c00d46d/docs/project-picker.png
 readme: true
 platforms: []
 capabilities:

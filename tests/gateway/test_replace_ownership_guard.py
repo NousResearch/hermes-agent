@@ -74,6 +74,7 @@ class TestRecordAuthority:
                 return_value=111222333,
             ),
             patch("gateway.status._read_process_cmdline", return_value=None),
+            patch("gateway.status._pid_exists", return_value=True),
             patch(
                 "gateway.status._get_process_hermes_home",
                 return_value=profile_env / ".hermes",
@@ -195,6 +196,7 @@ class TestRecordAuthority:
                 "gateway.status._get_process_start_time",
                 return_value=42,
             ),
+            patch("gateway.status._pid_exists", return_value=True),
             patch(
                 "gateway.status._get_process_hermes_home",
                 return_value=profile_env / ".hermes",
@@ -210,6 +212,96 @@ class TestRecordAuthority:
             side_effect=RuntimeError("probe exploded"),
         ):
             assert _replace_target_belongs_to_other_profile(424242) is True
+
+
+class TestStalePidSelfHeal:
+    """A stale record for OUR OWN provably-dead target self-heals; everything else stays fail-closed.
+
+    The self-heal fires ONLY when the record names the exact PID ``--replace`` is signalling, the
+    record belongs to this HERMES_HOME, and ``_pid_exists`` proves that PID is dead. A record naming
+    a DIFFERENT (even dead) pid must never authorize a replace against a live foreign target, and an
+    unknown-liveness probe must fail closed.
+    """
+
+    @staticmethod
+    def _pid_file(profile_env):
+        return profile_env / "gateway.pid"
+
+    def test_dead_exact_target_self_heals(self, profile_env):
+        """Same-home record names the exact dead target -> rotate the record and allow."""
+        from gateway.run import _replace_target_belongs_to_other_profile
+
+        pid_path = self._pid_file(profile_env)
+        pid_path.write_text("424242\n", encoding="utf-8")
+
+        with (
+            patch(
+                "gateway.status._read_pid_record",
+                return_value=_record(pid=424242, home=str(profile_env / ".hermes")),
+            ),
+            patch("gateway.status._get_pid_path", return_value=pid_path),
+            patch(
+                "gateway.status._get_process_hermes_home",
+                return_value=profile_env / ".hermes",
+            ),
+            patch("gateway.status._pid_exists", return_value=False),
+        ):
+            assert _replace_target_belongs_to_other_profile(424242) is False
+
+        assert not pid_path.exists(), "a stale dead-target record must be rotated aside"
+        assert pid_path.with_name(pid_path.name + ".stale").exists()
+
+    def test_dead_record_different_target_refuses(self, profile_env):
+        """A record naming a DIFFERENT dead pid must NOT self-heal into replacing the target."""
+        from gateway.run import _replace_target_belongs_to_other_profile
+
+        pid_path = self._pid_file(profile_env)
+        pid_path.write_text("999999\n", encoding="utf-8")
+
+        with (
+            patch(
+                "gateway.status._read_pid_record",
+                return_value=_record(pid=999999, home=str(profile_env / ".hermes")),
+            ),
+            patch("gateway.status._get_pid_path", return_value=pid_path),
+            patch(
+                "gateway.status._get_process_start_time",
+                return_value=111222333,
+            ),
+            patch(
+                "gateway.status._get_process_hermes_home",
+                return_value=profile_env / ".hermes",
+            ),
+        ):
+            assert _replace_target_belongs_to_other_profile(424242) is True
+
+        assert pid_path.exists(), "a record for a different pid must NOT be rotated"
+
+    def test_liveness_probe_error_fails_closed(self, profile_env):
+        """An unknown-liveness probe must fail closed, never self-heal."""
+        from gateway.run import _replace_target_belongs_to_other_profile
+
+        pid_path = self._pid_file(profile_env)
+        pid_path.write_text("424242\n", encoding="utf-8")
+
+        with (
+            patch(
+                "gateway.status._read_pid_record",
+                return_value=_record(pid=424242, home=str(profile_env / ".hermes")),
+            ),
+            patch("gateway.status._get_pid_path", return_value=pid_path),
+            patch(
+                "gateway.status._get_process_hermes_home",
+                return_value=profile_env / ".hermes",
+            ),
+            patch(
+                "gateway.status._pid_exists",
+                side_effect=RuntimeError("probe exploded"),
+            ),
+        ):
+            assert _replace_target_belongs_to_other_profile(424242) is True
+
+        assert pid_path.exists(), "unknown liveness must not rotate the record"
 
 
 class TestArgvConsistencyCheck:
@@ -294,6 +386,7 @@ class TestArgvConsistencyCheck:
                 "gateway.status._read_process_cmdline",
                 return_value="python -m hermes_cli.main --profile other-profile gateway run",
             ),
+            patch("gateway.status._pid_exists", return_value=True),
             patch(
                 "gateway.status._get_process_hermes_home",
                 return_value=profile_env / ".hermes",

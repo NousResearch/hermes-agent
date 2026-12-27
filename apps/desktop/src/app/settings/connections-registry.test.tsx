@@ -718,6 +718,9 @@ describe.each([
 
     await waitFor(() => expect($updateRunningWork.get()).toHaveLength(1))
     expect($updateOverlayOpen.get()).toBe(true)
+    expect($notifications.get()).toContainEqual(
+      expect.objectContaining({ message: en.settings.connections.updateSkippedRunningWork, title: 'This device' })
+    )
     // Asking again could answer differently, and install.
     expect(apply).not.toHaveBeenCalled()
     $updateOverlayOpen.set(false)

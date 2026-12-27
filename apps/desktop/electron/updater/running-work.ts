@@ -19,7 +19,8 @@ export function localUpdateAllRow<Row extends object>(base: Row, result: Updater
   return {
     ...base,
     ok: result.ok,
-    detail: result.message || 'update started',
-    ...(result.error === 'active-work' ? { skipped: true, reason: result.error, activeWork: result.activeWork } : {})
+    ...(result.error === 'active-work'
+      ? { skipped: true, reason: result.error, activeWork: result.activeWork }
+      : { detail: result.message || 'update started' })
   }
 }

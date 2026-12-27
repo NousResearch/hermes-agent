@@ -666,7 +666,7 @@ def get_running_job_ids() -> frozenset[str]:
 
 
 def get_running_job_details() -> list[dict]:
-    """Per in-flight job: ``{"job_id", "elapsed_s", "worker_pid", "restart_safe"}`` (``worker_pid``
+    """Per in-flight job: ``{"job_id", "elapsed_s", "worker_pid", "profile_home", "restart_safe"}`` (``worker_pid``
     None for in-process runs; ``restart_safe`` True iff a scoped ``no_agent`` worker owns the work).
     The drain wait publishes this so ``hermes update`` can say WHICH job it is waiting on."""
     now = time.time()
@@ -674,7 +674,7 @@ def get_running_job_details() -> list[dict]:
         return [
             {"job_id": key[1],
              "elapsed_s": round(now - _running_since[key], 1) if key in _running_since else None,
-             "worker_pid": _running_worker_pids.get(key),
+             "worker_pid": _running_worker_pids.get(key), "profile_home": str(_inflight_home_path(key[0])),
              "restart_safe": key in _scope_isolated_job_ids}
             for key in sorted(_running_job_ids | _running_fire_owners.keys())
         ]

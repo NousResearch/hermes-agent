@@ -27,7 +27,8 @@ describe('an install while this machine is working', () => {
   it('is a skipped row in Update all, unlike a failure', () => {
     const base = { connectionId: 'local' }
 
-    expect(localUpdateAllRow(base, { ok: false, error: 'active-work', activeWork: [chat] })).toMatchObject({
+    expect(localUpdateAllRow(base, { ok: false, error: 'active-work', activeWork: [chat] })).toEqual({
+      ...base,
       ok: false,
       skipped: true,
       reason: 'active-work',

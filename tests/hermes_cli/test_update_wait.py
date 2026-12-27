@@ -122,6 +122,21 @@ def test_collect_update_active_work_enriches_session_titles_and_filters_restart_
     assert work[0]["current_tool"] == "process_manage"
 
 
+def test_side_agents_are_told_apart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(update_wait, "get_default_hermes_root", lambda home=None: tmp_path)
+    threads = ["side-agent-bg_1a2b3c", "side-agent-btw_4d5e6f", "side-agent-preview_7a8b9c"]
+    monkeypatch.setattr(
+        "gateway.control_socket.query_gateway_control",
+        lambda home, verb, **_kw: {
+            "pid": 1, "active_work": [{"kind": "side_agent", "thread": name, "pid": 1} for name in threads]},
+    )
+
+    work = update_wait.collect_gateway_active_work([tmp_path], timeout=1.0)
+
+    assert [unit["title"] for unit in work] == [
+        "Background prompt 1a2b3c", "Side question 4d5e6f", "Preview restart 7a8b9c"]
+
+
 class _FakeProc:
     def __init__(self, pid: int = 777) -> None:
         self.pid = pid

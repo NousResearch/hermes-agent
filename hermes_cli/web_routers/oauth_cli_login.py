@@ -229,7 +229,9 @@ def refresh(sess: dict[str, Any]) -> None:
 def poll_fields(sess: dict[str, Any]) -> dict[str, Any]:
     """The cli_login keys of a /poll body. Caller holds ``_oauth_sessions_lock``."""
     refresh(sess)
-    return {"account": sess.get("account"), "auth_url": sess.get("auth_url"), "callback_url": sess.get("callback_url"),
+    # A failed CLI's pages are dead, and its outcome may still wait for its last output: offer none meanwhile.
+    urls = {} if sess["_proc"].returncode else sess
+    return {"account": sess.get("account"), "auth_url": urls.get("auth_url"), "callback_url": urls.get("callback_url"),
             "cli_message": _last_line(sess.get("_reply") or "") or None}
 
 

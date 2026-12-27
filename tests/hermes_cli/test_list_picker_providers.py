@@ -223,6 +223,23 @@ def test_kimi_rows_keep_distinct_canonical_labels_with_shared_overlay(monkeypatc
     assert labels["kimi-coding-cn"] == "Kimi / Moonshot (China)"
 
 
+def test_reauth_row_prefers_canonical_label_over_alias(monkeypatch):
+    """Expired OAuth providers bypass the normal built-in row builder."""
+    slug = "qwen-oauth"
+    expiry = model_switch_providers.OAuthExpiry(email=None, reason="invalid_grant")
+    monkeypatch.setattr(model_switch_providers, "expired_oauth_pools", lambda: {slug: expiry})
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda *a, **k: {})
+    get_label = model_switch_providers.get_label
+    monkeypatch.setattr(model_switch_providers, "get_label", lambda key: "qwen-portal" if key == slug else get_label(key))
+
+    rows = model_switch.list_authenticated_providers(for_picker=True, non_blocking_catalogs=True)
+    row = next(r for r in rows if r["slug"] == slug)
+    assert row["name"] == "Qwen OAuth (Portal)"
+    assert row["reauth_required"] is True
+    assert row["authenticated"] is False
+    assert row["models"] == []
+
+
 def test_non_blocking_listing_opens_no_socket(monkeypatch, tmp_path):
     """#74003: ``non_blocking_catalogs=True`` must not run a single live catalog probe in the calling
     thread — not the per-provider ``/models`` prefetch and not OpenRouter's curated-catalog GET —

@@ -290,9 +290,10 @@ def _part(mime, content, **extra):
      "see photo\n\nand the invoice"),
     (_part("text/calendar", "BEGIN:VCALENDAR"), "BEGIN:VCALENDAR"),
     (_part("multipart/mixed", [
-        _part("text/html", "<p>fyi</p>"), _part("message/rfc822", [_part("text/plain", "old mail")])]), "<p>fyi</p>\n\nold mail"),
+        _part("text/html", "<p>fyi</p>"), _part("message/rfc822", [_part("text/plain", "old mail")])]), "<p>fyi</p>\n\n> Forwarded message\n> \n> old mail"),
     (_part("multipart/mixed", [
-        _part("message/rfc822", [_part("text/plain", "old mail")], filename="fwd.eml")]), "old mail"),
+        _part("message/rfc822", [_part("text/plain", "old mail", headers=[{"name": "From", "value": "Eve"}])], filename="fwd.eml")]),
+     "> Forwarded message\n> From: Eve\n> \n> old mail"),
 ])
 def test_message_body_is_found_at_any_depth(api_module, payload, expected):
     assert api_module._extract_message_body({"payload": payload}) == expected

@@ -144,18 +144,33 @@ def _decode_part(part: dict) -> str:
     return base64.urlsafe_b64decode(data).decode("utf-8", errors="replace") if data else ""
 
 
+def _forwarded_text(part: dict) -> str:
+    """A forwarded or attached message, every line quoted under who sent it, so another person's words
+    never read as the sender's own."""
+    children = part.get("parts") or []
+    text = "\n\n".join(text for child in children if (text := _part_text(child)).strip()).strip()
+    if not text:
+        return ""
+    headers = _headers_dict({"payload": children[0]})
+    heads = [f"{name}: {headers[name.lower()]}" for name in ("From", "Subject") if headers.get(name.lower())]
+    return "\n".join(f"> {line}" for line in "\n".join(["Forwarded message", *heads, "", text]).splitlines())
+
+
 def _part_text(part: dict) -> str:
     """What the sender wrote in *part*. Gmail nests bodies arbitrarily deep (mixed -> related ->
-    alternative -> text/plain): take one version of an alternative and every text of a mixed,
-    a forwarded message included. An attached file is not the body."""
+    alternative -> text/plain): take one version of an alternative, the root of a related and every
+    text of a mixed. An attached file is not the body."""
     mime = part.get("mimeType", "")
-    if part.get("filename") and mime != "message/rfc822":
+    if mime == "message/rfc822":
+        return _forwarded_text(part)
+    if part.get("filename"):
         return ""
     children = part.get("parts") or []
     if not children:
         return _decode_part(part) if mime in {"text/plain", "text/html"} else ""
     if mime in {"multipart/alternative", "multipart/related"}:
-        children = sorted(children, key=lambda child: child.get("mimeType") != "text/plain")
+        if mime == "multipart/alternative":
+            children = sorted(children, key=lambda child: child.get("mimeType") != "text/plain")
         return next((text for child in children if (text := _part_text(child)).strip()), "")
     return "\n\n".join(text for child in children if (text := _part_text(child)).strip())
 

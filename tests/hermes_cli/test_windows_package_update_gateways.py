@@ -70,8 +70,10 @@ def test_active_work_names_only_what_the_pause_would_wait_for_and_pauses_nothing
     ])
     asked = []
 
-    def control(home, verb, **_):
+    def control(home, verb, *, timeout):
         asked.append((Path(home).name, verb))
+        if timeout < 2.5:  # this busy gateway takes that long to answer
+            return None
         return {"pid": 41, "active_work": [{"kind": "chat", "session": "local-1", "elapsed_s": 5, "pid": 41}]}
 
     monkeypatch.setattr(gateway.control_socket, "query_gateway_control", control)

@@ -16,7 +16,7 @@ export const STORE_GATEWAY_EXIT_WAIT_SECONDS = 60
 // Cancel may also wait for a gateway whose stop had begun to exit and start it again.
 const PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS = { pause: 20_000, cancel: 90_000 } as const
 // Only for the user's information: an update never waits longer than this for it.
-const ACTIVE_WORK_TIMEOUT_MS = 10_000
+const ACTIVE_WORK_TIMEOUT_MS = 5_000
 /** The longest a Store update's pause (with its wait for the gateways to exit) may take. */
 export const STORE_PAUSE_TIMEOUT_MS = PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS.pause + STORE_GATEWAY_EXIT_WAIT_SECONDS * 1000
 /** The longest the Microsoft Store download or install step may take. */

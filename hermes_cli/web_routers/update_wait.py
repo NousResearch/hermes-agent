@@ -144,7 +144,7 @@ def _candidate_gateway_homes() -> list[Path]:
     return homes
 
 
-def _raw_active_work_units(homes: list[Path], root_home: Path) -> list[dict[str, Any]]:
+def _raw_active_work_units(homes: list[Path], root_home: Path, timeout: float = 1.5) -> list[dict[str, Any]]:
     """Query live gateways over the control socket, falling back to verified live ``gateway_state.json``."""
     from gateway.control_socket import query_gateway_control
     from gateway.status import (
@@ -159,7 +159,7 @@ def _raw_active_work_units(homes: list[Path], root_home: Path) -> list[dict[str,
         fallback_profile = _profile_name_from_home(home, root_home)
         answer = None
         with contextlib.suppress(Exception):
-            answer = query_gateway_control(home, "active-work", timeout=1.5)
+            answer = query_gateway_control(home, "active-work", timeout=timeout)
         if isinstance(answer, dict) and isinstance(answer.get("active_work"), list):
             pid = answer.get("pid")
             if isinstance(pid, int) and pid in seen_pids:
@@ -316,12 +316,20 @@ def _enrich_unit(unit: dict[str, Any], root_home: Path) -> dict[str, Any]:
     }
 
 
-def collect_update_active_work(homes: Optional[list[Path]] = None) -> list[dict[str, Any]]:
-    """Enriched active work units across the served gateway(s), or just those of *homes*, for pre-flight
-    and drain views."""
-    candidates = _candidate_gateway_homes()
-    root_home = candidates[0] if candidates else get_default_hermes_root(home=get_hermes_home())
-    raw_units = _raw_active_work_units(candidates if homes is None else homes, root_home)
+def collect_update_active_work() -> list[dict[str, Any]]:
+    """Enriched active work units across the served gateway(s) for pre-flight and drain views."""
+    homes = _candidate_gateway_homes()
+    root_home = homes[0] if homes else get_default_hermes_root(home=get_hermes_home())
+    return _enriched_units(_raw_active_work_units(homes, root_home), root_home)
+
+
+def collect_gateway_active_work(homes: list[Path], *, timeout: float) -> list[dict[str, Any]]:
+    """The same for exactly the gateways of *homes*, each given *timeout* seconds to answer."""
+    root_home = get_default_hermes_root(home=get_hermes_home())
+    return _enriched_units(_raw_active_work_units(homes, root_home, timeout), root_home)
+
+
+def _enriched_units(raw_units: list[dict[str, Any]], root_home: Path) -> list[dict[str, Any]]:
     deduped: list[dict[str, Any]] = []
     seen_keys: set[tuple[Any, ...]] = set()
     for unit in raw_units:

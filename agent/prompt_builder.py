@@ -720,8 +720,8 @@ _WINDOWS_BASH_SHELL_HINT = (
     # no-tmp: ok — illustrates the MSYS path that FAILS for native Windows tools
     "path conversion is disabled here, so `git -C /c/Users/x` or `node /tmp/a.js` fails with 'cannot change to'/'not "
     "found' even though `cd /c/Users/x` (a bash builtin) works. Pass `C:/Users/x`-style forward-slash native paths to "
-    # no-tmp: ok — tells the model what NOT to use
-    "native tools, and prefer `$LOCALAPPDATA/Temp` or `$TMPDIR` for scratch files a native tool must read — never a bare `/tmp`. When "
+    "native tools. Use the absolute temporary or scratch directory listed above for probes. Convert MSYS paths "
+    "with `cygpath -m` before passing them to native tools. When "
     "answering prompts in a pty background process, use process(submit) — never process(write) with a bare trailing "
     "newline: Enter on a Windows PTY is a carriage return, and a lone `\\n"
     "` is not delivered as a line terminator, so the child's prompt silently never returns. When a CLI offers a "

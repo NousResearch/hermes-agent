@@ -41,6 +41,23 @@ def test_prompt_names_the_custom_terminal_temp_directory(tmp_path, monkeypatch, 
     assert "Hermes points at its own scratch dir" not in hints
 
 
+@pytest.mark.platforms("windows")
+def test_windows_shell_hint_uses_native_paths_for_temp_files(tmp_path, monkeypatch):
+    """Git Bash can set TMPDIR to an MSYS path that native tools cannot open."""
+    from agent.prompt_builder import _local_host_hints
+
+    monkeypatch.setenv("TMPDIR", "/tmp")  # no-tmp: ok — Git Bash's virtual temp path
+    token = set_terminal_scope({"TERMINAL_TEMP_DIR": str(tmp_path)})
+    try:
+        host, shell = _local_host_hints()
+    finally:
+        reset_terminal_scope(token)
+
+    assert f"Temporary directory: {tmp_path}" in host
+    assert "$TMPDIR" not in shell
+    assert "cygpath -m" in shell
+
+
 def test_prompt_rederives_managed_scratch_for_the_served_home(tmp_path, monkeypatch):
     from agent.prompt_builder import _local_host_hints
 

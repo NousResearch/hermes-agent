@@ -1,4 +1,4 @@
-"""In-process write primitives for the local POSIX backend.
+"""In-process write primitives for the local POSIX backend, and the file-name search's walk on Windows.
 
 ``write_file`` asked the backend shell three questions per write (pre-write probe, atomic write,
 sha256 verification): three ``bash`` spawns, ~100 ms on a warm host before any real work.  On the
@@ -8,13 +8,64 @@ turns both off).  Semantics mirror the shell scripts they replace; anything they
 (a FIFO, a device, an unexpected error) returns None and the caller takes the shell path.
 """
 import contextlib
+import fnmatch
 import hashlib
 import os
+import re
 import secrets
 import stat
-from typing import Optional
+from pathlib import Path
+from typing import Callable, Optional
+
+from pm.filesystem import is_junction
 
 _UTF8_BOM = b"\xef\xbb\xbf"
+
+
+def find_directories(root: str, shown: str, pattern: str, stop: Callable[[], bool]) -> Optional[list[str]]:
+    """What Git Bash's ``find -H <shown> -mindepth 1 -type d -name <pattern>`` lists below the Windows folder
+    ``root`` with hidden folders pruned: newest first, each path spelled from ``shown``. Ends early once
+    ``stop()`` is true. None keeps the shell: a bracket or backslash pattern, or a name Git Bash spells its own way."""
+    if re.search(r"[\[\]\\]", pattern):
+        return None
+    if "/" in pattern:
+        return []  # ``-name`` sees one name at a time
+    found: list[tuple[int, str]] = []
+    pending = [(_long_path(root), shown if shown.endswith("/") else shown + "/")]
+    while pending and not stop():
+        folder, prefix = pending.pop()
+        with contextlib.suppress(OSError), os.scandir(folder) as entries:  # unreadable: find skips it too
+            for entry in entries:
+                if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
+                    continue
+                if is_junction(Path(entry.path)):  # a link to Git Bash
+                    continue
+                if fnmatch.fnmatchcase(entry.name, pattern):
+                    if re.search("[\uf000-\uf0ff\ud800-\udfff]", prefix + entry.name):
+                        return None
+                    with contextlib.suppress(OSError):  # gone since the listing; its neighbours are not
+                        found.append((os.lstat(entry.path).st_mtime_ns, prefix + entry.name))
+                pending.append((entry.path, prefix + entry.name + "/"))
+    return [path for _, path in sorted(found, reverse=True)]
+
+
+def _long_path(path: str) -> str:
+    """An absolute Windows drive path in the form that has no 260-character limit."""
+    return "\\\\?\\" + os.path.normpath(path)
+
+
+def modified_seconds(path: str) -> int:
+    """``stat -c%Y`` of a Windows path (a link's own time), 0 when it is gone."""
+    try:
+        return os.lstat(_long_path(path)).st_mtime_ns // 10**9
+    except OSError:
+        return 0
+
+
+def may_be_in_git(folder: str) -> bool:
+    """False only when ``git -C <folder>`` has no ``.git`` to find at or above it."""
+    return any(os.path.lexists(os.path.join(parent, ".git"))
+               for start in (Path(folder), Path(os.path.realpath(folder))) for parent in (start, *start.parents))
 
 
 def _open_regular(path: str) -> Optional[int]:
@@ -103,4 +154,4 @@ def sha256_of(path: str) -> Optional[str]:
     return digest.hexdigest()
 
 
-__all__ = ["atomic_write", "probe", "sha256_of"]
+__all__ = ["atomic_write", "find_directories", "may_be_in_git", "modified_seconds", "probe", "sha256_of"]

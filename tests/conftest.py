@@ -1755,6 +1755,21 @@ def _moa_caches_isolated():
     moa._runtime_cache.clear()
 
 
+@pytest.fixture(autouse=True)
+def _vision_payload_cache_isolated():
+    """Empty vision_tools' encoded-payload cache around every test: it is keyed by source bytes,
+    and tests reuse the same tiny fixture PNG while patching the encoders, so a payload cached by
+    one test would answer the next."""
+    def _clear():
+        clear = getattr(sys.modules.get("tools.vision_tools"), "_clear_payload_cache", None)
+        if callable(clear):
+            clear()
+
+    _clear()
+    yield
+    _clear()
+
+
 # ── Real-home tripwire (universal read/write guard) ──────────────────────────
 # The hermetic sandbox redirects get_hermes_home(), but TWO escape classes
 # remain: (a) code hardcoding Path.home()/".hermes" (the exact restatement

@@ -216,7 +216,7 @@ function serveLongRoom(log: ReturnType<typeof message>[]) {
 
     if (method !== 'groups.log') {return {}}
 
-    if (params.since_seq < log.length - 200) {await held}
+    if (params.since_seq < log.length - 210) {await held}
     const after = log.filter(event => event.seq > params.since_seq)
 
     return { events: after.slice(0, params.limit), has_more: after.length > params.limit }
@@ -231,7 +231,7 @@ it('opens a long room on its newest events and claims nothing the unloaded part 
   await screen.findByText('newest words')
 
   const status = () => view.container.querySelector('[data-member-status]')?.getAttribute('data-member-status')
-  expect(logReads()).toEqual([1000, 0])
+  expect(logReads()).toEqual([998, 0])
   expect(view.container.querySelectorAll('[data-room-message]')).toHaveLength(28)
   expect(status()).toBe('unknown')
   expect(view.container.querySelector('[data-room-cycle]')).toBeNull()
@@ -241,7 +241,7 @@ it('opens a long room on its newest events and claims nothing the unloaded part 
   await waitFor(() => expect(status()).toBe('failed'))
   expect(view.container.querySelector('[data-room-cycle="bounded"]')).toBeTruthy()
   expect(screen.getByTestId('room-paused').textContent).toContain('41')
-  expect(logReads()).toEqual([1000, 0, 500])
+  expect(logReads()).toEqual([998, 0, 499])
   expect(view.container.querySelectorAll('[data-room-message]')).toHaveLength(28)
 
   fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
@@ -259,7 +259,7 @@ it('shows a message that arrives while the older part of a long room is still lo
   await screen.findByText('just sent')
 
   await act(async () => { release() })
-  await waitFor(() => expect(logReads()).toEqual([1000, 0, 1200, 500]))
+  await waitFor(() => expect(logReads()).toEqual([998, 0, 1199, 499]))
   expect(screen.getByText('just sent')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
   expect(await screen.findByText('first words')).toBeTruthy()
@@ -278,12 +278,12 @@ it('reads only what is new after the first refresh, across pages', async () => {
   serveRoom(room)
   render(<CanonicalGroupWorkspace binding={binding} />)
   await screen.findByText('m3')
-  expect(logReads()).toEqual([0, 2])
+  expect(logReads()).toEqual([0, 1])
 
   room.log.push(message(4))
   emit('groups.changed', { connectionId: 'local' })
   await screen.findByText('m4')
-  expect(logReads()).toEqual([0, 2, 3])
+  expect(logReads()).toEqual([0, 1, 2])
   expect(screen.getAllByText(/^m\d$/).map(node => node.textContent)).toEqual(['m1', 'm2', 'm3', 'm4'])
 })
 

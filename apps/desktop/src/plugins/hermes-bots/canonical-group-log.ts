@@ -1,4 +1,4 @@
-import { type RefObject, useRef } from 'react'
+import { type RefObject, useRef, useState } from 'react'
 
 import type { CanonicalGroupEvent } from './canonical-group-history'
 
@@ -10,15 +10,24 @@ const LOG_TAIL = 200
 interface LogPage { events: CanonicalGroupEvent[]; has_more?: boolean }
 export type ReadLogPage = (sinceSeq: number, limit: number) => Promise<LogPage>
 
-/** The log a room view holds: consecutive events of one authority epoch, ending at its cursor. */
-export interface AppliedLog { epoch?: number; log: CanonicalGroupEvent[] }
+/** The log a room view holds: consecutive events of one authority epoch, ending at its cursor. `replaced` says the
+ *  gateway no longer has this log, so the next read starts again. */
+export interface AppliedLog { epoch?: number; log: CanonicalGroupEvent[]; replaced?: true }
 
 /** Whether `events` starts at the room's first event. Until it does, whatever needs an earlier event (round,
  *  outcomes, a pause's count) is unknown, never guessed. */
 export const isWholeLog = (events: readonly { seq: number }[]) => (events[0]?.seq ?? 1) <= 1
 
 /** Where a first read starts: at 0 when one page holds the room (or its length is unknown), else near the end. */
-export const firstReadCursor = (latest?: number) => latest !== undefined && latest > LOG_PAGE ? latest - LOG_TAIL : 0
+function firstReadCursor(latest?: number) {
+  if (latest === undefined || latest <= LOG_PAGE) {return 0}
+  const older = latest - LOG_TAIL
+  // Older pages overlap by one event (readPageAfter). The tail takes the few events that would cost one page more.
+  const step = LOG_PAGE - 1
+  const left = older % step
+
+  return left <= older / step ? older - left : older
+}
 
 /** The events of one groups.log page read after `cursor`, or null when the page would leave a hole. The log
  *  is append-only with one seq per event, so a page applies only from cursor+1 on: an event the view already
@@ -29,68 +38,142 @@ export function roomLogPageAfter<T extends { seq: number }>(cursor: number, page
   return fresh.every((event, index) => event.seq === cursor + index + 1) ? fresh : null
 }
 
-/** The log pages after `cursor`, each validated to start right after the last: collected, then joined onto
- *  the applied log once instead of recopied per page. */
-export async function readLogAfter(readPage: ReadLogPage, cursor: number, invalidCursor: string) {
+const sameEvent = (one: CanonicalGroupEvent | undefined, other: CanonicalGroupEvent) => JSON.stringify(one) === JSON.stringify(other)
+
+/** The events of one groups.log page after `last` (or, with nothing read yet, after `start`), or null when the room
+ *  has another log by now: restored from a backup, cleared, re-hosted. Fitting seqs do not tell, so the page is asked
+ *  to begin with `last` itself. The gateway only ever appends events, each with its own id and time, so a log that
+ *  holds `last` byte for byte also holds everything before it. */
+async function readPageAfter(
+  readPage: ReadLogPage, last: CanonicalGroupEvent | undefined, start: number, invalidCursor: string, limit = LOG_PAGE
+) {
+  const { events, has_more: more } = await readPage(last ? last.seq - 1 : start, limit)
+
+  if (last && !sameEvent(events[0], last)) {return null}
+  const fresh = roomLogPageAfter(last?.seq ?? start, events)
+
+  // A hole, or a page that says there is more but brings nothing: the cursor cannot move.
+  if (!fresh || (more && !fresh.length)) {throw new Error(invalidCursor)}
+
+  return { fresh, more }
+}
+
+/** The log pages after `last` or `start`, each proven to continue the one before: collected, then joined onto the
+ *  applied log once instead of recopied per page. Null when the log was replaced on the way. */
+async function readLogAfter(readPage: ReadLogPage, last: CanonicalGroupEvent | undefined, start: number, invalidCursor: string) {
   const pages: CanonicalGroupEvent[][] = []
 
   for (;;) {
-    const page = await readPage(cursor, LOG_PAGE)
-    const fresh = roomLogPageAfter(cursor, page.events)
+    const page = await readPageAfter(readPage, last, start, invalidCursor)
 
-    // A hole, or a page that says there is more but brings nothing: the cursor cannot move.
-    if (!fresh || (page.has_more && !fresh.length)) {throw new Error(invalidCursor)}
+    if (!page) {return null}
 
-    if (fresh.length) {
-      pages.push(fresh)
-      cursor = fresh[fresh.length - 1].seq
-    }
+    if (page.fresh.length) {pages.push(page.fresh)}
+    last = page.fresh.at(-1) ?? last
 
-    if (!page.has_more) {return pages}
+    if (!page.more) {return pages}
   }
+}
+
+/** What a room's state adds to the log a view holds: whether that log still counts, and the pages after it. */
+export async function readNewEvents(
+  readPage: ReadLogPage, base: AppliedLog, room: { authority_epoch?: number; latest_seq?: number; updated_at?: number },
+  invalidCursor: string
+): Promise<{ continues: boolean; pages: CanonicalGroupEvent[][] }> {
+  const { authority_epoch: epoch, latest_seq: latest, updated_at: updatedAt } = room
+  const last = base.log.at(-1)
+
+  // The log only grows within one authority epoch. A new epoch (the room re-hosted) or a log behind the view
+  // starts it again, even when the new log is as long as the old.
+  if (last && !base.replaced && epoch === base.epoch && (latest ?? Infinity) >= last.seq) {
+    // A state that names no event past the cursor (a status-only push, an idle backstop) reads no log page. Every
+    // append stamps the room with its event's time, so another time on a log just as long means another log.
+    // An append after the state read moves next_seq, so its own push (or the backstop) brings it.
+    const unmoved = latest === last.seq && [undefined, last.created_at].includes(updatedAt)
+    const pages = unmoved ? [] : await readLogAfter(readPage, last, 0, invalidCursor)
+
+    if (pages) {return { continues: true, pages }}
+  }
+
+  const start = firstReadCursor(latest)
+  const pages = latest === start ? [] : await readLogAfter(readPage, undefined, start, invalidCursor)
+
+  // Replaced during this read: the retry finds one log.
+  if (!pages || (start && !pages.length)) {throw new Error(invalidCursor)}
+
+  return { continues: false, pages }
 }
 
 interface BackfillOptions {
   alive: RefObject<boolean>
   applied: RefObject<AppliedLog>
+  describe: (error: unknown) => string
   invalidCursor: string
   onFilled: (log: CanonicalGroupEvent[]) => void
+  /** Asks for another room read soon: this load failed, or found the log replaced. */
+  onRetry: () => void
   readPage: ReadLogPage
 }
 
 /** Loads the events before a tail that opened first and joins them on in one step. It runs beside the room's own
- *  reads, so sends, replies and status never wait for it. A failed run rejects; the next one resumes. */
-export function useLogBackfill({ alive, applied, invalidCursor, onFilled, readPage }: BackfillOptions) {
+ *  reads, so sends, replies and status never wait for it. A failed run is resumed by the next one; `error` stays
+ *  until the missing events arrive or another log takes the tail's place, whatever else succeeds meanwhile. */
+export function useLogBackfill({ alive, applied, describe, invalidCursor, onFilled, onRetry, readPage }: BackfillOptions) {
   const running = useRef(false)
   const older = useRef<{ before?: CanonicalGroupEvent; events: CanonicalGroupEvent[] }>({ events: [] })
+  const [error, setError] = useState('')
 
-  return async () => {
-    if (running.current) {return}
-    running.current = true
+  const fill = async () => {
+    while (alive.current && !isWholeLog(applied.current.log)) {
+      const before = applied.current.log[0]
+      const current = () => alive.current && applied.current.log[0] === before
 
-    try {
-      while (alive.current && !isWholeLog(applied.current.log)) {
-        const before = applied.current.log[0]
+      // Another first event is another log (the room was replaced): nothing read, or failed, for the old one counts.
+      if (older.current.before !== before) {
+        older.current = { before, events: [] }
+        setError('')
+      }
 
-        // Another first event is another log (the room was re-hosted): nothing read for the old one counts.
-        if (older.current.before !== before) {older.current = { before, events: [] }}
-        const { events } = older.current
-        const cursor = events.at(-1)?.seq ?? 0
-        const fresh = roomLogPageAfter(cursor, (await readPage(cursor, Math.min(LOG_PAGE, before.seq - 1 - cursor))).events)
+      const { events } = older.current
+      const last = events.at(-1)
 
-        if (!alive.current || applied.current.log[0] !== before) {continue}
+      try {
+        // Up to and including the tail's own first event, which proves the last page against the tail.
+        const page = await readPageAfter(readPage, last, 0, invalidCursor, Math.min(LOG_PAGE, before.seq - (last ? last.seq - 1 : 0)))
 
-        if (!fresh?.length) {throw new Error(invalidCursor)}
-        events.push(...fresh)
+        if (!current()) {continue}
+        const end = page?.fresh.at(-1)
 
-        if (events[events.length - 1].seq === before.seq - 1) {
-          applied.current = { ...applied.current, log: events.concat(applied.current.log) }
+        if (!page || !end || (end.seq === before.seq && !sameEvent(end, before))) {
+          applied.current = { ...applied.current, replaced: true }
+          older.current = { events: [] }
+
+          return onRetry()
+        }
+
+        events.push(...page.fresh)
+
+        if (end.seq === before.seq) {
+          applied.current = { ...applied.current, log: events.slice(0, -1).concat(applied.current.log) }
           older.current = { events: [] }
           onFilled(applied.current.log)
         }
+      } catch (failure) {
+        if (!current()) {continue}
+        setError(describe(failure))
+
+        return onRetry()
       }
-    } finally {
-      running.current = false
     }
+
+    if (alive.current) {setError('')}
   }
+
+  const backfill = async () => {
+    if (running.current) {return}
+    running.current = true
+    await fill().finally(() => { running.current = false })
+  }
+
+  return { backfill, error }
 }

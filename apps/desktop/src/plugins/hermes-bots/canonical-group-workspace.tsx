@@ -10,7 +10,7 @@ import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { markRoomLead } from './canonical-group-lead'
-import { type AppliedLog, firstReadCursor, isWholeLog, readLogAfter, type ReadLogPage, useLogBackfill } from './canonical-group-log'
+import { type AppliedLog, isWholeLog, type ReadLogPage, readNewEvents, useLogBackfill } from './canonical-group-log'
 import { useCanonicalGroupMemberEditor } from './canonical-group-member-editor'
 import { publishGroupOverview, unpublishGroupOverview } from './canonical-group-overview'
 import { peerRenewalBeforeSend, usePeerRenewal } from './canonical-group-peer-join'
@@ -39,7 +39,7 @@ interface RoomDriverStatus extends CanonicalDriverStatus<CanonicalPendingAction>
 interface Words { text: string; attachments: Attachment[] }
 interface SendRun { stopped: boolean; posted: boolean; settled: Promise<boolean> }
 interface RoomState {
-  room: CanonicalRoom & { authority_epoch?: number; latest_seq?: number }
+  room: CanonicalRoom & { authority_epoch?: number; latest_seq?: number; updated_at?: number }
   context?: CanonicalRoomContext | null
   driver_status?: RoomDriverStatus
   change_events?: boolean
@@ -380,7 +380,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     reading.current = read
     pollTimer.current?.started()
     settle(readRoom(read).then(
-      () => { pollTimer.current?.ended(false) },
+      () => { pollTimer.current?.ended(!!applied.current.replaced) },
       error => {
         pollTimer.current?.ended(true)
 
@@ -399,31 +399,31 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   }
 
   const readPage: ReadLogPage = (since_seq, limit) => canonicalGroupRequest(binding, 'groups.log', { room_id: binding.roomId, since_seq, limit })
-  const backfill = useLogBackfill({ alive, applied, invalidCursor: labels.invalidLogCursor, onFilled: setEvents, readPage })
+
+  const { backfill, error: olderError } = useLogBackfill({
+    alive, applied, describe: readFailure, invalidCursor: labels.invalidLogCursor, onFilled: setEvents, readPage,
+    onRetry: () => {
+      // A read in flight on a replaced log would put it back: its answer is dropped.
+      if (applied.current.replaced) {revision.current++}
+      pollTimer.current?.ended(true)
+    }
+  })
 
   const readRoom = async (read: RoomRead) => {
     const version = ++revision.current
     const snapshot = await canonicalGroupRequest<RoomState>(binding, 'groups.state', { room_id: binding.roomId })
     read.answered = true
-    const { authority_epoch: epoch, latest_seq: latest } = snapshot.room ?? {}
-    const base = applied.current
-    // The log only grows within one authority epoch. A new epoch (the room re-hosted) or a log behind the view
-    // starts it again, even when the new log is as long as the old.
-    const kept = epoch === base.epoch && (latest ?? Infinity) >= (base.log.at(-1)?.seq ?? 0)
-
-    // A state that names no event past the cursor (a status-only push, an idle backstop) reads no log page.
-    // An append after the state read moves next_seq, so its own push (or the backstop) brings it.
-    const cursor = (kept ? base.log.at(-1)?.seq : undefined) ?? firstReadCursor(latest)
-    const pages = latest === cursor ? [] : await readLogAfter(readPage, cursor, labels.invalidLogCursor)
+    const room = snapshot.room ?? {}
+    const { continues, pages } = await readNewEvents(readPage, applied.current, room, labels.invalidLogCursor)
 
     if (alive.current && version === revision.current) {
       // Read again after the wait: the backfill may have put older events in front meanwhile.
-      const held = kept ? applied.current.log : []
+      const held = continues ? applied.current.log : []
       // Nothing new keeps the same array: status-only pushes and backstop polls allocate nothing per event.
       const log = pages.length ? held.concat(...pages) : held
 
       // An unchanged log keeps its identity, so the derived history (handoffs, outcomes) is not recomputed.
-      applied.current = { epoch, log }
+      applied.current = { epoch: room.authority_epoch, log }
       changeEvents.current = snapshot.change_events === true
       setState(snapshot)
       if (pollTimer.current) {setFresh(true)}
@@ -436,8 +436,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
       setEvents(log)
       setReadError('')
-      // A failed backfill retries on the fast poll, like a failed read.
-      backfill().catch(e => { if (alive.current) {setReadError(readFailure(e)); pollTimer.current?.ended(true)} })
+      void backfill()
     }
   }
 
@@ -885,7 +884,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
         room={state ? { ...state.room, members: markRoomLead(state.room.members, state.context) } : undefined} startRenameRef={startRename} statuses={statuses} stopping={stopping} working={roomWorking} />
       <CanonicalGroupNotices error={error} journalError={journalError} labels={labels}
         notice={notice ? labels[notice] : ''} onJournalReload={() => setJournalAttempt(value => value + 1)} onRefresh={() => void refresh().catch(e => setReadError(readFailure(e)))}
-        readError={readError} unavailable={Boolean(state && !driver)} />
+        readError={readError || olderError} unavailable={Boolean(state && !driver)} />
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4" data-room-transcript="" ref={scroller} role="log">
         {/* Anchored to the composer like a chat thread: a short room sits at the bottom, not the top. */}
         <div className="mx-auto flex min-h-full w-full max-w-[var(--portal-conversation-column,48rem)] flex-col justify-end gap-1.5 py-5" data-room-transcript-column="">

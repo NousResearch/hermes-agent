@@ -190,9 +190,9 @@ it('deduplicates an unbound live background card against a mid-turn REST refresh
   // streaming reply already follows the card: the shared turn id keeps one card.
   h.states.set(SID, {
     ...h.state(),
-    messages: h.state().messages.concat(
-      toChatMessages([{ id: 13, role: 'assistant', content: 'Checks done.', timestamp: 13 }])
-    ),
+    messages: h
+      .state()
+      .messages.concat(toChatMessages([{ id: 13, role: 'assistant', content: 'Checks done.', timestamp: 13 }])),
     streamTurnId: null
   })
   await act(() =>
@@ -315,15 +315,12 @@ it('keeps a second unbound live card when a stored row already represents the fi
   const liveA = { ...live, id: 'live-a' }
   const liveB = { ...live, id: 'live-b' }
 
-  const merged = overlayConcurrentMessageChanges(
-    [...baseline, stored, liveA, liveB],
-    baseline,
-    [...baseline, liveA, liveB]
-  )
+  const merged = overlayConcurrentMessageChanges([...baseline, stored, liveA, liveB], baseline, [
+    ...baseline,
+    liveA,
+    liveB
+  ])
 
   // One stored row cannot stand for both live cards — the second keeps its own.
-  expect(merged.filter(message => message.role === 'system').map(message => message.id)).toEqual([
-    stored.id,
-    'live-b'
-  ])
+  expect(merged.filter(message => message.role === 'system').map(message => message.id)).toEqual([stored.id, 'live-b'])
 })

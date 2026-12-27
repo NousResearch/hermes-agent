@@ -502,7 +502,12 @@ describe('opening another chat of the agent already in front', () => {
     ['the same name on another machine', () => {}, 'office', 'research'],
     ['a dropped socket', () => $gateway.set({ connectionState: 'closed', id: 'live-socket' }), 'homelab', 'research'],
     ['a route that moved underneath', () => (frontConnectionId = 'office'), 'homelab', 'research'],
-    ['a descriptor of another machine', () => $connection.set(agentConn({ connectionId: 'office' })), 'homelab', 'research'],
+    [
+      'a descriptor of another machine',
+      () => $connection.set(agentConn({ connectionId: 'office' })),
+      'homelab',
+      'research'
+    ],
     ['a profile pointer left behind', () => $activeGatewayProfile.set('writer'), 'homelab', 'research']
   ])('still activates for %s', async (_case, change, connectionId, profile) => {
     await inFront()

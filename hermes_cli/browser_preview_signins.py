@@ -48,7 +48,11 @@ def export_signins() -> dict[str, Any]:
     "error", "error": msg}`` when the real-profile browser can't serve, else ``{"status": "ok", "cookies":
     [...], "skipped": n}``."""
     from browser.session_real_profile import real_profile_cdp, terminate_real_profile_browser
-    cdp_url, err = real_profile_cdp()
+    from hermes_cli.browser_connect import RealProfileSettingsUnreadable
+    try:
+        cdp_url, err = real_profile_cdp()
+    except RealProfileSettingsUnreadable as exc:
+        return {"status": "error", "error": f"The user's browser profile can't be used: {exc}"}
     if cdp_url is None:
         return {"status": "error", "error": err} if err else {"status": "disabled"}
     try:

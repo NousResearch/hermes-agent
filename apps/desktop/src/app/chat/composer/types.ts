@@ -5,6 +5,7 @@ import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/u
 import type { HermesGateway, ResolvedOwner } from '@/hermes'
 import type { VoiceAside } from '@/lib/voice-aside'
 
+import type { ChatConnectionStatus } from '../connection-status'
 import type { DroppedFile } from '../hooks/use-composer-actions'
 
 export interface ContextSuggestion {
@@ -45,6 +46,9 @@ export interface ChatBarState {
 export interface ChatBarProps {
   busy: boolean
   disabled: boolean
+  /** This chat's own machine: whether Send is held, its name, and the inline
+   *  unreachable notice above the composer (app/chat/connection-status). */
+  connection?: ChatConnectionStatus
   focusKey?: string | null
   /** Durable scope for the current sessionless new-chat lifecycle. */
   freshDraftKey?: string
@@ -62,7 +66,8 @@ export interface ChatBarProps {
   /** The redesign's empty-chat landing around the composer: the greeting that sits above it, moving
    *  with it wherever it docks. */
   landing?: { above: ReactNode }
-  onCancel: () => Promise<void> | void
+  // `advance`: an interrupt that exists to reach the queue (Send now), not a person's Stop.
+  onCancel: (intent?: 'advance') => Promise<void> | void
   onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
   onAddContextRef?: (refText: string, label?: string, detail?: string) => void
   onAddUrl?: (url: string) => void

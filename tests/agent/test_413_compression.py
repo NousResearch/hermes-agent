@@ -859,6 +859,8 @@ class TestPreflightCompression:
         agent.compression_enabled = True
         agent.context_compressor.context_length = 200_000
         agent.context_compressor.threshold_tokens = 100_000
+        # Isolate the estimate-vs-real-usage preflight gate from a turn-end prepared pass.
+        agent.context_compressor.prepared_compaction = None
 
         big_history = []
         for i in range(20):
@@ -1357,7 +1359,7 @@ class TestPreflightCompression:
         agent.context_compressor.threshold_tokens = 130_000
         # Exercise the idle pass too: it runs before threshold preflight and must honor
         # the same one-response checkpoint latch on a long-idle restored session.
-        from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
+        from agent.compaction.context_accounting import capture_usage_anchor, set_usage_anchor
 
         set_usage_anchor(agent, capture_usage_anchor(180_000, 100, history[:1]))
         agent.compression_idle_compact_after_seconds = 1

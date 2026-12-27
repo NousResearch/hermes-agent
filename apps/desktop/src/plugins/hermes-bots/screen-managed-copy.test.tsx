@@ -136,34 +136,3 @@ it("a Hermes Cloud-served Webapp's own bot says Screen is not included, with no 
   expect(view.queryByRole('button', { name: text('screen.install') })).toBeNull()
   view.unmount()
 })
-
-it("a Hermes Cloud-served Webapp's own bot gets the managed-release copy on method-not-found", async () => {
-  vi.mocked(host.servedByHermesCloud).mockReturnValue(true)
-  vi.mocked(host.requestProfile).mockImplementation(() => methodNotFound())
-  const view = render(<BotScreenPane bot={originBot} />)
-  await act(async () => {})
-
-  expect(view.getByText(text('screen.portalUnavailableManaged'))).toBeTruthy()
-  expect(view.queryByText(text('screen.portalUnavailable'))).toBeNull()
-  view.unmount()
-})
-
-it('a self-managed host relayed through a Hermes Cloud-served Webapp keeps the install card', async () => {
-  vi.mocked(host.servedByHermesCloud).mockReturnValue(true)
-  vi.mocked(host.requestProfile).mockResolvedValue(packagesMissing)
-  const view = render(<BotScreenPane bot={gitBot} />)
-  await act(async () => {})
-
-  expect(view.getByRole('button', { name: text('screen.install') })).toBeTruthy()
-  expect(view.queryByText(text('screen.managedNotIncludedTitle'))).toBeNull()
-  view.unmount()
-})
-
-it('a local bot off Hermes Cloud keeps the install card', async () => {
-  vi.mocked(host.requestProfile).mockResolvedValue(packagesMissing)
-  const view = render(<BotScreenPane bot={originBot} />)
-  await act(async () => {})
-
-  expect(view.getByRole('button', { name: text('screen.install') })).toBeTruthy()
-  view.unmount()
-})

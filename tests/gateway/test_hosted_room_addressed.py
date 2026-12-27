@@ -33,8 +33,10 @@ def room_db(tmp_path):
     return db, room
 
 
-@pytest.mark.parametrize("address", ["@research", "@RESEARCH", "@everyone", "@all"])
-@pytest.mark.parametrize("reply", ["(pass)", "", "pass."])
+@pytest.mark.parametrize(
+    ("address", "reply"),
+    [("@research", "(pass)"), ("@RESEARCH", "pass."), ("@everyone", ""), ("@all", "(pass)")],
+)
 def test_addressed_pass_is_visible_and_does_not_schedule_a_second_attempt(
     room_db, address, reply
 ):

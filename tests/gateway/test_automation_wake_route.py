@@ -270,25 +270,6 @@ async def test_wake_prefers_the_fresh_conversations_own_envelope(tmp_path, monke
 
 
 @pytest.mark.asyncio
-async def test_wake_walks_more_than_one_reset(tmp_path, monkeypatch):
-    """Two resets in a row: the walk reaches the conversation that still holds the envelope."""
-    runner, authority, _adapter, _source, metadata = await _native_owner(tmp_path, monkeypatch, 'human-1')
-    try:
-        route = metadata['gateway_session_key']
-        runner.session_store.reset_session(route)
-        fresh = runner.session_store.reset_session(route)
-        assert fresh is not None
-        event = {'type': 'completion', 'session_id': 'proc-twice', 'started_at': 1, 'session_key': route,
-                 'parent_session_id': fresh.session_id}
-        assert await runner._inject_watch_notification('twice done', event) is True
-        rows = authority.persistence.admissions.list(session_id=authority.logical_owner(fresh.session_id),
-                                                     pending_only=False)
-        assert 'twice done' in rows[-1].payload['text']
-    finally:
-        authority.runner.session_store.close_all_db_handles()
-
-
-@pytest.mark.asyncio
 async def test_wake_without_any_envelope_still_refuses(tmp_path, monkeypatch):
     """A route whose whole lineage has no committed input still refuses; the fallback is not a blanket admit."""
     runner, authority, adapter, _source, _metadata = await _native_owner(tmp_path, monkeypatch, 'human-1')

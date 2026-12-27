@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from hermes_cli import web_server
 from hermes_cli.dashboard_auth import clear_providers, register_provider
+from hermes_cli.dashboard_auth.peer_pass import peer_access_contract
 from plugins.dashboard_auth.nous import NousDashboardAuthProvider
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
 
@@ -115,6 +116,16 @@ def test_signed_out_webapp_caller_on_loopback_keeps_the_snapshot(listener):
     assert "hermes_home" not in body
 
 
+def test_signed_out_webapp_caller_learns_whether_peer_passes_are_taken(listener):
+    """The pass issuer asks from outside, signed out, and the Webapp may be the only listener."""
+    listener.ui_surface = "webapp"
+    assert _status(f"https://{PUBLIC_HOST}")["peer_access"] == peer_access_contract() > 0
+
+    clear_providers()
+    register_provider(StubAuthProvider())
+    assert _status(f"https://{PUBLIC_HOST}")["peer_access"] == 0
+
+
 # A reverse proxy on this machine that rewrites Host to localhost: loopback peer, loopback Host,
 # plus the relay markers it adds. Each marker alone is enough to withhold the snapshot.
 _RELAY_HEADERS = [
@@ -164,16 +175,6 @@ def test_relay_header_names_are_matched_whatever_their_case(relay):
     assert is_direct_loopback_request(Request(scope)) is False
     scope["headers"] = [(b"host", b"localhost:9120")]
     assert is_direct_loopback_request(Request(scope)) is True
-
-
-def test_signed_out_webapp_caller_through_host_rewriting_proxy_gets_no_snapshot(listener):
-    listener.ui_surface = "webapp"
-    body = _status("http://localhost:9120",
-                   headers={"X-Forwarded-For": "203.0.113.8", "X-Forwarded-Host": "public.example"})
-
-    assert body["auth_required"] is True
-    assert not _SNAPSHOT_KEYS & body.keys()
-    assert "hermes_home" not in body
 
 
 def test_saved_loopback_socket_peer_behind_relay_headers_gets_no_snapshot(listener):

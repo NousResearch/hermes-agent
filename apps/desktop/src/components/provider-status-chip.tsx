@@ -114,7 +114,7 @@ function PoolUsageTip({ accounts, copy }: { accounts: PoolAccountView[]; copy: M
   )
 }
 
-/** A low last reading after the refresh failed: said with its age and the next try, muted, never
+/** The last reading after a refresh failed: said with its age and the next try, muted, never
  *  as a live gauge and never as an exhausted plan. */
 function lastKnownChipState(
   last: LastKnownUsageView | null,
@@ -127,14 +127,14 @@ function lastKnownChipState(
 ): ChipState | null {
   const tightest = last?.windows[0]
 
-  if (!last || !tightest || tightest.remaining > USAGE_NOTICE_PERCENT) {
+  if (!last || !tightest) {
     return null
   }
 
   const ago = relativeTime(last.asOfMs, now, locale)
 
   const lines = [
-    copy.usageTip(provider.name),
+    ...(tightest.remaining <= USAGE_NOTICE_PERCENT ? [copy.usageTip(provider.name)] : []),
     ...last.windows.map(w => copy.usageWindow(w.label, w.remaining, reset(w.resetMs))),
     staleAllowanceNote(allowanceCopy, last, now, locale)
   ]
@@ -195,17 +195,19 @@ function useChipState(provider: ModelOptionProvider): ChipState | null {
     return lastKnownChipState(last, provider, copy, t.shell.statusbar.contextUsagePanel.allowance, reset, locale, now)
   }
 
-  if (!tightest || tightest.remaining > USAGE_NOTICE_PERCENT) {
+  if (!tightest) {
     return null
   }
 
+  const low = tightest.remaining <= USAGE_NOTICE_PERCENT
+
   const lines = [
-    copy.usageTip(provider.name),
+    ...(low ? [copy.usageTip(provider.name)] : []),
     ...windows.map(w => copy.usageWindow(w.label, w.remaining, reset(w.resetMs)))
   ]
 
   return {
-    label: copy.usageLeft(tightest.remaining, reset(tightest.resetMs)),
+    label: copy.usageLeft(tightest.remaining, low ? reset(tightest.resetMs) : null),
     remaining: tightest.remaining,
     tip: <span className="whitespace-pre-line">{lines.join('\n')}</span>,
     warn: tightest.remaining <= USAGE_WARN_PERCENT

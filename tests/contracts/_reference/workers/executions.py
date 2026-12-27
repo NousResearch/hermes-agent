@@ -149,6 +149,7 @@ OPERATION_HANDLERS: dict[str, receipt.Handler] = {
     "session.tail_role": sessions._tail_role,
     "session.row_role": sessions._row_role,
     "transcript.append": sessions._append,
+    "tool.dispatch": sessions._tool_dispatch,
     "turn.cleanup": _turn_cleanup,
     "compression.append": compaction._append,
     "compression.reopen": compression._reopen,
@@ -246,6 +247,8 @@ class InMemoryWorkerExecutionRepository(
                 refuse("admission_conflict")
             for admission in linked:
                 admission.update(owner_epoch=epoch, status="started")
+            for target in {admission["target_session_id"] for admission in linked}:
+                rows.sync_turn_clock(authority, staged.scope, target)
             row.update(owner_epoch=epoch, status="running")
             return record(row)
 

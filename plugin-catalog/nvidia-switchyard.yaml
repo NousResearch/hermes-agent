@@ -5,7 +5,7 @@
 # python_dependency, installed by Hermes at plugin install time.
 name: nvidia-switchyard
 repo: https://github.com/NVIDIA/switchyard-local-first-routing
-sha: "8e789c81a01fd0bf316222af17da21a612cf7784"
+sha: "9c5cc2a5738a7cc84938b8e641dab8ef71953e7a"
 subdir: switchyard
 title: NVIDIA Switchyard (Beta)
 description: >-
@@ -31,11 +31,11 @@ known_issues:
 maintainer: NVIDIA
 tier: verified
 category: models
-version: "0.2.0"
+version: "0.2.1"
 platforms: [linux, macos, windows]
 screenshots:
-  - https://raw.githubusercontent.com/NVIDIA/switchyard-local-first-routing/8e789c81a01fd0bf316222af17da21a612cf7784/docs/screenshots/desktop-page.jpg
-  - https://raw.githubusercontent.com/NVIDIA/switchyard-local-first-routing/8e789c81a01fd0bf316222af17da21a612cf7784/docs/screenshots/monitor-dashboard.jpg
+  - https://raw.githubusercontent.com/NVIDIA/switchyard-local-first-routing/9c5cc2a5738a7cc84938b8e641dab8ef71953e7a/docs/screenshots/desktop-page.jpg
+  - https://raw.githubusercontent.com/NVIDIA/switchyard-local-first-routing/9c5cc2a5738a7cc84938b8e641dab8ef71953e7a/docs/screenshots/monitor-dashboard.jpg
 capabilities:
   provides_tools: []
   provides_hooks:

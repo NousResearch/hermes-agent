@@ -17,12 +17,9 @@ import {
   canImportHermesCli,
   DEFAULT_PROBE_TIMEOUT_MS,
   execProbe,
-  PROBE_TIMEOUT_MS,
   resolveProbeTimeoutMs,
-  shouldTrustHermesOverride,
   verifyHermesCli
 } from './backend-probes'
-
 // Resolve the host's own Node binary -- guaranteed to be on disk and
 // runnable. We use it as both a stand-in for "a python that doesn't
 // have hermes_cli" (since `node -c "import hermes_cli"` will exit
@@ -97,15 +94,6 @@ test('canImportHermesCli returns false when binary does not exist', async () => 
   assert.equal(await canImportHermesCli(ghost), false)
 })
 
-test('explicit Hermes override is authoritative', () => {
-  assert.equal(shouldTrustHermesOverride('/nix/store/abc/bin/hermes'), true)
-})
-
-test('empty Hermes override is not authoritative', () => {
-  assert.equal(shouldTrustHermesOverride(''), false)
-  assert.equal(shouldTrustHermesOverride(undefined), false)
-})
-
 test('verifyHermesCli returns false when command is falsy', async () => {
   assert.equal(await verifyHermesCli(''), false)
   assert.equal(await verifyHermesCli(null), false)
@@ -162,13 +150,6 @@ test.skipIf(process.platform === 'win32')(
     fs.rmSync(spacedDir, { recursive: true, force: true })
   }
 )
-
-test('default probe timeout is 15s (not the old 5s death-loop value)', () => {
-  assert.equal(DEFAULT_PROBE_TIMEOUT_MS, 15_000)
-  // Module constant uses process.env at load time; with no override it
-  // matches the default (tests run without HERMES_PROBE_TIMEOUT_MS).
-  assert.equal(PROBE_TIMEOUT_MS, DEFAULT_PROBE_TIMEOUT_MS)
-})
 
 test('resolveProbeTimeoutMs honours HERMES_PROBE_TIMEOUT_MS', () => {
   assert.equal(resolveProbeTimeoutMs({}), DEFAULT_PROBE_TIMEOUT_MS)

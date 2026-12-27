@@ -15,6 +15,8 @@ on:
       # Catalog entry/removal merges must republish /docs/api/plugin-catalog.json —
       # installed clients fetch it for live catalog refresh.
       - 'plugin-catalog/**'
+      # Same for the revoked skills list (/docs/api/revoked-skills.json).
+      - 'hermes_cli/data/revoked-skills.json'
       - '.github/workflows/deploy-site.yml'
   workflow_dispatch:
     inputs:
@@ -148,38 +150,15 @@ jobs:
           INDEX_PATH="$inputs/skills-index.json"
 
           min_generated_at=''
+          # A reused artifact or live index can predate a source retirement, so
+          # publicationIndex() filters retired rows before publishing. The gate
+          # applies the same shared filter and minimum (scripts/ci/
+          # validate_deploy_index.py + skills-index-policy.json), so a snapshot
+          # that passes the raw row count but shrinks below the floor after
+          # filtering falls through to the next input or a fresh crawl here
+          # instead of aborting the deploy at publication time.
           validate_index() {
-            python3 - "$INDEX_PATH" "$min_generated_at" <<'PY'
-          import json
-          import sys
-          from datetime import datetime, timedelta, timezone
-          from pathlib import Path
-
-          path = Path(sys.argv[1])
-          try:
-              data = json.loads(path.read_text(encoding="utf-8"))
-          except Exception as exc:
-              print(f"invalid skills index JSON: {exc}", file=sys.stderr)
-              sys.exit(1)
-          skills = data.get("skills")
-          if not isinstance(skills, list) or len(skills) < 1500:
-              count = len(skills) if isinstance(skills, list) else "missing"
-              print(f"skills index too small: {count}", file=sys.stderr)
-              sys.exit(1)
-          # prepare-catalogs.mjs rejects an index older than 26 hours; crawl instead of failing there.
-          try:
-              generated = datetime.fromisoformat(data.get("generated_at"))
-              age = datetime.now(timezone.utc) - generated
-          except (TypeError, ValueError):
-              print("skills index has no valid generated_at", file=sys.stderr)
-              sys.exit(1)
-          if age > timedelta(hours=26):
-              print(f"skills index is stale: generated {data['generated_at']}", file=sys.stderr)
-              sys.exit(1)
-          if sys.argv[2] and generated < datetime.fromisoformat(sys.argv[2]) <= datetime.now(timezone.utc):
-              sys.exit("skills index predates the published mirror")
-          print(f"skills index ready: {len(skills)} skills")
-          PY
+            python3 scripts/ci/validate_deploy_index.py "$INDEX_PATH" "$min_generated_at"
           }
 
           crawl() {

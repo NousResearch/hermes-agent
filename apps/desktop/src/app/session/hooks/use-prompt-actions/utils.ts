@@ -5,11 +5,13 @@ import { translateNow, type Translations } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import { type CommandsCatalogLike, filterDesktopCommandsCatalog } from '@/lib/desktop-slash-commands'
+import { isErrorTextTooLarge } from '@/lib/error-size'
 import type { ErrorSurface } from '@/lib/error-surface'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { shellCopy } from '@/lib/shell-copy'
 import type { VoiceAside } from '@/lib/voice-aside'
 import type { ComposerAttachment } from '@/store/composer'
+import type { ReplyTarget } from '@/store/reply-target'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
@@ -52,6 +54,10 @@ export function isProviderSetupError(error: unknown) {
 
 export function inlineErrorMessage(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : fallback
+
+  if (isErrorTextTooLarge(raw)) {
+    return translateNow('notifications.errors.tooLarge')
+  }
 
   return (raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw).replace(/^Error:\s*/, '').trim()
 }
@@ -378,11 +384,13 @@ export function isForwardedReceipt(
   return legacyAccepted && result?.forwarded === true && result.status === 'queued'
 }
 
-/** TUI-26: the owner ended the session's voice chat on a typed stop phrase and admitted nothing. The
- * identityless legacy retry gets the same reply (the sidecar forwards it to the ledger owner), and no
- * turn will complete that send either. */
-export function isVoiceStoppedReceipt(result: { voice_stopped?: boolean } | undefined): boolean {
-  return result?.voice_stopped === true
+/** A typed stop ends voice chat without a turn. Only the identityless legacy path can also
+ * cancel a stale generated goal resume without an admission; owner receipts still need validation. */
+export function isNoTurnReceipt(
+  legacyAccepted: boolean,
+  result: { voice_stopped?: boolean; status?: string } | undefined
+): boolean {
+  return result?.voice_stopped === true || (legacyAccepted && result?.status === 'cancelled')
 }
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
@@ -877,6 +885,8 @@ export interface SubmitTextOptions {
    *  (queue drain, steer, external submit requests): the check is a no-op
    *  without it. */
   composerScope?: string | null
+  /** The mounted composer’s scroll target while its runtime is unresolved. */
+  composerScrollSurface?: string
   /** This submit's fresh draft acquired a stored key. Never fired for navigation. */
   onComposerScopeAssigned?: (scope: string) => void
   /** What the transcript shows for this send, when it differs from the text
@@ -892,6 +902,8 @@ export interface SubmitTextOptions {
    *  renders anywhere — the off-screen path for widget intents. The agent
    *  still receives the text as a normal user turn. */
   displayKind?: 'hidden'
+  /** Opaque backend reference for a generated resume, resolved only when this turn drains. */
+  goalResume?: string
   /** Per-turn client surface the gateway turns into a model-bound note. The
    *  HUD sets `hud` from its own store; a GPT-Live delegation passes
    *  `voice-live` (spoken transcript in, speakable prose out). */
@@ -905,6 +917,10 @@ export interface SubmitTextOptions {
   /** Said aloud to a voice chat as an aside's follow-up (lib/voice-aside.ts): the bubble is the
    *  words, flagged; the backend frames them for the model. */
   voiceAside?: VoiceAside
+  /** Quote-reply target (HADESK-838): the transcript shows the typed text alone; the
+   *  persisted row carries `display_metadata.reply_to` for the header, and the backend
+   *  frames the quoted excerpt for the model. Optional to every older backend. */
+  replyTo?: ReplyTarget
   fromQueue?: boolean
   interruptTurn?: boolean
   /** Called once with the EXACT session identity the backend accepted the
@@ -976,5 +992,41 @@ export async function submitWithAgentNoteFallback<T>(
     const { api_text: inlined, ...rest } = params
 
     return send({ ...rest, text: inlined })
+  }
+}
+
+/** A backend that predates `reply_to` refusing it before any handler ran: the tui gateway's Pydantic
+ *  `prompt.submit` answers 4000, the canonical gateway refuses unknown submit fields as 4001
+ *  invalid_params (`gateway/session_controls.py`). */
+function isReplyToRefusal(error: unknown): boolean {
+  if (!(error instanceof JsonRpcGatewayError)) {
+    return false
+  }
+
+  return (
+    (error.code === 4000 && error.message.startsWith('invalid params for prompt.submit: reply_to:')) ||
+    (error.code === 4001 && (error.data as { reason?: unknown } | undefined)?.reason === 'invalid_params')
+  )
+}
+
+/**
+ * Send `prompt.submit` *params*; a backend that does not accept `reply_to` gets the send once more
+ * without it (the quote degrades to a plain message), keeping every other param — `submission_id`
+ * included — intact.
+ */
+export async function submitWithReplyToFallback<T>(
+  params: Record<string, unknown>,
+  send: (params: Record<string, unknown>) => Promise<T>
+): Promise<T> {
+  try {
+    return await send(params)
+  } catch (error) {
+    if (!('reply_to' in params) || !isReplyToRefusal(error)) {
+      throw error
+    }
+
+    const { reply_to: _replyTo, ...rest } = params
+
+    return send(rest)
   }
 }

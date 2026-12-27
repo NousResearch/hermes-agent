@@ -44,7 +44,7 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.helpers import compile_mention_patterns, spoken_mention_clips, strip_markdown
 from gateway.platforms.helpers import bypasses_chat_order, chat_ordered_work, voice_mention_gate_enabled
-from gateway.platforms.helpers import MessageDeduplicator, bounded_put, cancel_task
+from gateway.platforms.helpers import MessageDeduplicator, bounded_put, cancel_task, authorization_ready
 from gateway.platforms.send_targets import regex_stripped_parser
 from utils import atomic_json_write
 
@@ -974,7 +974,7 @@ class PhotonAdapter(BasePlatformAdapter):
         if not chat or not self._backlog_notice_needed(content, transcribes):
             return
         sender = (event.get("sender") or {}).get("id")
-        if self._is_sender_authorized(sender, "group", chat) is not True:
+        if await authorization_ready(self) and self._is_sender_authorized(sender, "group", chat) is not True:
             return
         # Don't turn overload into an unbounded queue of notification tasks, or let
         # a stalled sidecar hold the reader for its full request timeout.
@@ -1712,7 +1712,9 @@ class PhotonAdapter(BasePlatformAdapter):
                                        kind: str = "attachment") -> SendResult:
         """POST a local file to ``/send-attachment``. ``kind="voice"`` sends audio as a voice
         note (downgrades to a plain audio attachment where unsupported)."""
-        safe_path = self.validate_media_delivery_path(str(path))  # send_*_file / cron may pass arbitrary strings
+        # The gateway already validated the source of this delivery's private copy.
+        path = str(path)
+        safe_path = path if path in self.staged_media_paths.get() else self.validate_media_delivery_path(path)
         if not safe_path:
             return SendResult(success=False, error=f"unsafe or missing attachment path: {path}")
         body = _attachment_body(
@@ -1869,7 +1871,9 @@ async def _standalone_send(
             # 2. Each attachment as a separate /send-attachment call; media_files is
             #    List[Tuple[path, is_voice]] (filter_media_delivery_paths).
             for media_path, is_voice in media_files or []:
-                safe_path = BasePlatformAdapter.validate_media_delivery_path(str(media_path))
+                # As in _sidecar_send_attachment: the sender already validated this delivery's private copy.
+                safe_path = (str(media_path) if str(media_path) in BasePlatformAdapter.staged_media_paths.get()
+                             else BasePlatformAdapter.validate_media_delivery_path(str(media_path)))
                 if not safe_path:
                     logger.warning("[photon] standalone send skipping unsafe path")
                     continue

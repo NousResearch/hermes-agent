@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import logging
+import threading
 import time
 from dataclasses import replace
 from typing import Any, Optional
@@ -43,6 +44,10 @@ SNAPSHOT_WAIT_S = 1.0
 #: The longest a caller waits on a re-list it needs the answer of (one portal listing).
 RELIST_WAIT_S = 20.0
 _SCOPE_MESSAGE = SCOPE_MESSAGE
+#: The first-read discovery running for the saved-connections store (one at a time; a concurrent
+#: read joins it instead of starting a second login resolution).
+_discovery_lock = threading.Lock()
+_discovery: Optional[threading.Thread] = None
 
 
 def note_refusal(account_id: str, exc: CloudAgentsError, session: Optional[Session] = None) -> None:
@@ -153,6 +158,68 @@ def list_in_background(is_self: Optional[SelfIdentity] = None) -> None:
     with accounts.default_scope():
         for account, session in accounts.sessions(fresh=True):
             _start_relist(account, session, is_self or own_identity())
+
+
+def list_if_stale(app_state: Any = None) -> None:
+    """Reconcile the Cloud machines into the saved-connections store on a first or stale read.
+
+    The Webapp's ``GET /api/gateway-connections`` calls this, so a host the user lands on lists
+    the install's machines without Settings ▸ Machines ever being open and converges to the same
+    rows every other host has. Signed out (or in a test with no Nous login) it makes no portal
+    call and lets go of stale rows. Listings are single-flight per account; only a never-listed
+    account waits for its answer (:data:`SNAPSHOT_WAIT_S`) — a stale one refreshes in the
+    background. *app_state* is the serving app's state (its public URL is part of self identity).
+
+    The whole discovery — the login refresh that resolves the bearer included — runs behind one
+    :data:`SNAPSHOT_WAIT_S` deadline: an expired token's refresh can take the auth request's full
+    timeout, and that must not hold the saved connections already on disk.
+    """
+    # A Webapp read can be the first caller: sign-out detaches at once, since it makes no portal
+    # call, and the rest of the discovery runs behind the deadline below.
+    global _discovery
+    with accounts.default_scope():
+        if accounts.install_signed_out():
+            _settle_install(None)  # sign-out detaches stale rows and restores "This device"
+            return
+    with _discovery_lock:
+        worker = _discovery
+        if worker is None or not worker.is_alive():
+            worker = spawn_context_thread(lambda: _reconcile(app_state), name="cloud-machines-first-read")
+            _discovery = worker
+            worker.start()
+    worker.join(SNAPSHOT_WAIT_S)  # past the deadline the discovery finishes in the background
+
+
+def _reconcile(app_state: Any) -> None:
+    """One read's discovery off the request thread: a failure is logged, never raised."""
+    try:
+        _discover(app_state)
+    except Exception:  # a Cloud refresh never breaks the saved connections it feeds
+        logger.warning("Hermes Cloud machines were not reconciled for the connections read",
+                       exc_info=True)
+
+
+def _discover(app_state: Any) -> None:
+    """Resolve the install login, then start (waiting at most :data:`SNAPSHOT_WAIT_S` for a
+    never-listed account) the re-list that feeds the store."""
+    with accounts.default_scope():
+        if accounts.install_signed_out():
+            _settle_install(None)  # signed out while this discovery waited to run
+            return
+        pending: list[tuple[Account, Session, bool]] = []
+        for account, session in accounts.sessions():
+            if not state.store.is_stale(account.id, time.time(), STALE_AFTER_S):
+                _settle_install(account)
+                continue
+            pending.append((account, session, listing(account.id).listed_at is None))
+        if not pending:
+            return
+        identity = own_identity(app_state)  # under the default scope: the default profile's URLs
+        futures = [(_start_relist(account, session, identity), never_listed)
+                   for account, session, never_listed in pending]
+        first = [future for future, never_listed in futures if never_listed]
+        if first:
+            concurrent.futures.wait(first, timeout=SNAPSHOT_WAIT_S)
 
 
 def snapshot(is_self: SelfIdentity) -> dict[str, Any]:

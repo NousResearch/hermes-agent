@@ -1043,3 +1043,59 @@ def _check_command_installation(should_fix: bool, f: Finding) -> None:
             project_root=PROJECT_ROOT, pm_launcher=pm_launcher, verb=verb, f=f,
         )
     _check_link_dir_on_path(link_dir, display, cmd_name, venv_bin, termux, f)
+
+
+def _user_env_hermes_home() -> str | None:
+    """HERMES_HOME as the Windows user environment (HKCU\\Environment) sets it for every new process."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg  # type: ignore
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            value, _kind = winreg.QueryValueEx(key, "HERMES_HOME")
+    except (ImportError, OSError):
+        return None
+    return str(value).strip() or None
+
+
+def _under(path: Path, folder: Path) -> bool:
+    try:
+        return os.path.normcase(str(path.resolve())).startswith(os.path.normcase(str(folder.resolve())) + os.sep)
+    except OSError:
+        return False
+
+
+@doctor_check("")  # best-effort: an unreadable registry or PATH entry is no finding
+def _check_windows_profile_home_leftovers(should_fix: bool, f: Finding) -> None:
+    """Leftovers of a copied or migrated PC (#125437 M): a user-level HERMES_HOME pinned to one profile
+    folder makes every Hermes command (updates and repairs included) run as that profile, and a hermes.exe
+    inside a profile folder first on PATH runs an old copy instead of this install."""
+    if sys.platform != "win32":
+        return
+    from hermes_constants import get_default_hermes_root
+
+    profiles = Path(get_default_hermes_root()) / "profiles"
+    found = False
+    pinned = _user_env_hermes_home()  # kept as written (%USERPROFILE%\...) for display
+    from hermes_constants import _expand_hermes_home
+
+    expanded = _expand_hermes_home(pinned) if pinned else None  # REG_EXPAND_SZ: expanded as Hermes does
+    if expanded is not None and expanded.parent.exists() and os.path.normcase(str(expanded.parent.resolve())) == \
+            os.path.normcase(str(profiles.resolve())):
+        found = True
+        _section("Profile Leftovers")
+        check_warn(f"Your Windows user environment sets HERMES_HOME to the profile folder {pinned}")
+        f.manual_issues.append(
+            f"Every Hermes command runs as profile '{expanded.name}', updates included, because the Windows "
+            f"user environment sets HERMES_HOME={pinned}. Remove it (Settings > System > About > Advanced system "
+            "settings > Environment Variables, or `reg delete HKCU\\Environment /v HERMES_HOME /f`), open a new "
+            f"terminal, and use `hermes -p {expanded.name}` for that profile.")
+    first = shutil.which("hermes")
+    if first and _under(Path(first), profiles):
+        if not found:
+            _section("Profile Leftovers")
+        check_warn(f"The first `hermes` on PATH is inside a profile folder: {first}")
+        f.manual_issues.append(
+            f"`hermes` runs {first}, a copy inside a profile folder, not this install. Remove "
+            f"{Path(first).parent} from PATH (Environment Variables > Path), then open a new terminal.")

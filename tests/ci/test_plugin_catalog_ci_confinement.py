@@ -378,7 +378,7 @@ def test_structural_and_pinned_gates_agree(tmp_path, origin, mut):
     data = {"name": "parity-plugin", "description": "d", "maintainer": "o",
             "repo": REPO_URL, "sha": _git(origin, "rev-parse", "HEAD"),
             "subdir": "plugin", **mut}
-    entry = tmp_path / "parity.yaml"
+    entry = tmp_path / "parity-plugin.yaml"
     entry.write_text(yaml.safe_dump(data), encoding="utf-8")
     structural = subprocess.run(
         [sys.executable, str(ROOT / "scripts/validate_plugin_catalog.py"), str(entry)],

@@ -41,7 +41,8 @@ import {
   type NativeTokenSet,
   nativeTokenUrl,
   parseLoopbackCallback,
-  parseTokenResponse
+  type PostNativeJson,
+  requestNativeTokens
 } from './native-oauth'
 import { shellMessages } from './shell-wording'
 
@@ -106,8 +107,8 @@ export interface LoopbackAuthorizationDeps {
 }
 
 export interface NativeLoginDeps extends LoopbackAuthorizationDeps {
-  /** POST JSON and resolve the parsed body (electron.net-backed in prod). */
-  postJson: (url: string, body: unknown, opts?: { timeoutMs?: number }) => Promise<any>
+  /** POST JSON and resolve the parsed body, handing the response headers to `onHeaders`. */
+  postJson: PostNativeJson
 }
 
 /**
@@ -318,10 +319,8 @@ export async function runNativeLogin(
   return runLoopbackAuthorization(deps, {
     buildAuthorizeUrl: ({ challenge, redirectUri, state }) =>
       buildNativeAuthorizeUrl(baseUrl, { challenge, redirectUri, state, provider: opts.provider }),
-    redeem: async ({ code, verifier }) =>
-      parseTokenResponse(
-        await deps.postJson(nativeTokenUrl(baseUrl), { code, code_verifier: verifier }, { timeoutMs: 15_000 })
-      )
+    redeem: ({ code, verifier }) =>
+      requestNativeTokens(deps.postJson, nativeTokenUrl(baseUrl), { code, code_verifier: verifier }, 15_000)
   })
 }
 

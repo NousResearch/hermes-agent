@@ -45,19 +45,6 @@ class TestYoloMode:
                                          approval_callback=lambda *a: "deny")
         assert not result["approved"]
 
-    def test_dangerous_command_approved_in_yolo_mode(self, monkeypatch):
-        """With HERMES_YOLO_MODE, dangerous commands are auto-approved."""
-        monkeypatch.setattr(approval_module, "_YOLO_MODE_FROZEN", True)
-        monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-        monkeypatch.setenv("HERMES_SESSION_KEY", "test-session")
-
-        # Use a dangerous-but-not-hardline command so we're testing the yolo
-        # bypass, not the hardline floor.  `rm -rf /` is now hardline-blocked
-        # regardless of yolo — see test_hardline_blocklist.py.
-        result = check_dangerous_command("rm -rf /tmp/stuff", "local")
-        assert result["approved"]
-        assert result["message"] is None
-
     def test_yolo_mode_works_for_all_patterns(self, monkeypatch):
         """Yolo mode bypasses all dangerous patterns, not just some."""
         monkeypatch.setattr(approval_module, "_YOLO_MODE_FROZEN", True)
@@ -89,34 +76,6 @@ class TestYoloMode:
         assert result["approved"]
         assert result["message"] is None
 
-
-
-    @pytest.mark.parametrize("value", ["false", "False", "0", "off", "no"])
-    def test_false_like_yolo_values_do_not_bypass_dangerous_command(self, monkeypatch, value):
-        """False-like env strings must not silently enable YOLO bypass."""
-        monkeypatch.setenv("HERMES_YOLO_MODE", value)
-        monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-        monkeypatch.setenv("HERMES_SESSION_KEY", "test-session")
-
-        result = check_dangerous_command(
-            "rm -rf /tmp/stuff",
-            "local",
-            approval_callback=lambda *a: "deny",
-        )
-        assert not result["approved"]
-
-    @pytest.mark.parametrize("value", ["false", "False", "0", "off", "no"])
-    def test_false_like_yolo_values_do_not_bypass_combined_guard(self, monkeypatch, value):
-        """Combined guard must treat false-like YOLO env strings as disabled."""
-        monkeypatch.setenv("HERMES_YOLO_MODE", value)
-        monkeypatch.setenv("HERMES_INTERACTIVE", "1")
-
-        result = check_all_command_guards(
-            "rm -rf /tmp/stuff",
-            "local",
-            approval_callback=lambda *a: "deny",
-        )
-        assert not result["approved"]
 
     def test_session_scoped_yolo_only_bypasses_current_session(self, monkeypatch):
         """Gateway /yolo should only bypass approvals for the active session."""

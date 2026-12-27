@@ -262,10 +262,14 @@ def _credential_pool_is_usable(provider: str, *, raw_pool_present: bool = False,
     accepts a pool whose entries are all in cooldown: a rate-limited provider is not a signed-out
     one, and limits are per-model for many providers, so another model may still work."""
     try:
-        from agent.credential_pool import load_pool
+        from agent.credential_pool import STATUS_DEAD, load_pool
         pool = load_pool(provider)
         if pool.has_credentials():
-            return not _oauth_expiry(pool.entries()) and (for_picker or pool.has_available())
+            entries = pool.entries()
+            return not _oauth_expiry(entries) and (
+                (for_picker and any(getattr(e, "last_status", None) != STATUS_DEAD for e in entries))
+                or pool.has_available()
+            )
     except Exception:
         pass
     return raw_pool_present
@@ -500,7 +504,7 @@ def _uses_curated_openrouter(slug: str) -> bool:
 
 
 def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_models_dev: bool = True,
-                         non_blocking: bool = False) -> list:
+                         non_blocking: bool = False, incomplete: set[str] | None = None) -> list:
     """Read the provider catalog, falling back to the curated list when live is empty.
     ``non_blocking`` (GUI read path) reads the disk cache only — a provider that is slow or down
     contributes its curated list instead of stalling the whole picker (#114215)."""
@@ -516,6 +520,8 @@ def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_mo
     else:
         model_ids = cached_provider_model_ids(slug, non_blocking=non_blocking)
     if not model_ids:
+        if incomplete is not None:
+            incomplete.add(slug)
         model_ids = _first_curated(curated, fallback_keys or (slug,))
         if merge_models_dev and slug in _MODELS_DEV_PREFERRED:
             model_ids = _merge_with_models_dev(slug, model_ids)
@@ -533,13 +539,15 @@ def _first_curated(curated: dict, keys) -> list:
 
 
 def _aws_live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str,
-                             non_blocking: bool = False) -> list:
+                             non_blocking: bool = False, incomplete: set[str] | None = None) -> list:
     """Bedrock: live discovery reflects the active region (eu.*, ap.*) rather than the static
     us.* list; any failure falls back to the curated list."""
     try:
         return _live_or_curated_ids(slug, curated, *fallback_keys, merge_models_dev=False,
-                                    non_blocking=non_blocking) or []
+                                    non_blocking=non_blocking, incomplete=incomplete) or []
     except Exception:
+        if incomplete is not None:
+            incomplete.add(slug)
         return _first_curated(curated, fallback_keys or (slug,)) or []
 
 
@@ -824,6 +832,7 @@ class _PickerBuild:
     fast_custom_probe: bool | None = None
     # GUI read path: catalogs are read from cache only; stale/missing ones warm in the background.
     non_blocking_catalogs: bool = False
+    incomplete_catalogs: set[str] | None = None
     expired: dict[str, OAuthExpiry] = field(default_factory=dict)
     results: list = field(default_factory=list)
     seen_slugs: set = field(default_factory=set)  # lowercase-normalized to catch case variants
@@ -972,7 +981,8 @@ def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
         # LAUNCH profile's env-keyed providers and hid its own .env-keyed ones.
         if not (_any_env(env_vars, _scoped_key_env) or _raw_pool_usable(hermes_id, for_picker=b.for_picker)):
             continue
-        model_ids = _live_or_curated_ids(hermes_id, b.curated, non_blocking=b.non_blocking_catalogs)
+        model_ids = _live_or_curated_ids(hermes_id, b.curated, non_blocking=b.non_blocking_catalogs,
+                                         incomplete=b.incomplete_catalogs)
         # A providers.<built-in>.models block extends the discovered catalog; section 3 cannot
         # emit it later because this row owns the slug.
         configured = user_providers.get(hermes_id) if isinstance(user_providers, dict) else None
@@ -1047,10 +1057,10 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
             # Live OAuth-backed discovery so Pro-only Codex slugs not in the static catalog
             # appear; falls back to curated when unreachable (or not yet cached on the read path).
             model_ids = _live_or_curated_ids(hermes_slug, b.curated, merge_models_dev=False,
-                                             non_blocking=b.non_blocking_catalogs)
+                                             non_blocking=b.non_blocking_catalogs, incomplete=b.incomplete_catalogs)
         elif overlay.auth_type == "aws_sdk":
             model_ids = _aws_live_or_curated_ids(hermes_slug, b.curated, hermes_slug, pid,
-                                                 non_blocking=b.non_blocking_catalogs)
+                                                 non_blocking=b.non_blocking_catalogs, incomplete=b.incomplete_catalogs)
         elif hermes_slug == "nous":
             # A guest identity never needs the Portal catalog: add_builtin_row pins nous/welcome
             # (or drops the row when nous.guest is off), so only a real account fetches.
@@ -1059,7 +1069,7 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
             model_ids = _nous_picker_model_ids(b.curated, b.force_fresh_nous_tier) if real_account else []
         else:
             model_ids = _live_or_curated_ids(hermes_slug, b.curated, hermes_slug, pid,
-                                             non_blocking=b.non_blocking_catalogs)
+                                             non_blocking=b.non_blocking_catalogs, incomplete=b.incomplete_catalogs)
         # A providers.<overlay>.models block extends the row exactly as it does for built-in rows
         # (section 1); section 3 never emits it because this row owns the slug (#27989).
         configured = user_providers.get(hermes_slug) or user_providers.get(pid) if isinstance(user_providers, dict) else None
@@ -1103,10 +1113,11 @@ def _lap_canonical_rows(b: _PickerBuild) -> None:
         if not has_creds:
             continue
         if _is_aws_sdk(cp_config):
-            model_ids = _aws_live_or_curated_ids(cp.slug, b.curated, non_blocking=b.non_blocking_catalogs)
+            model_ids = _aws_live_or_curated_ids(cp.slug, b.curated, non_blocking=b.non_blocking_catalogs,
+                                                  incomplete=b.incomplete_catalogs)
         else:
             model_ids = _live_or_curated_ids(cp.slug, b.curated, merge_models_dev=False,
-                                             non_blocking=b.non_blocking_catalogs)
+                                             non_blocking=b.non_blocking_catalogs, incomplete=b.incomplete_catalogs)
         b.add_builtin_row(
             cp.slug, cp.label, cp.slug == b.current_provider, model_ids, "canonical",
             uncapped_ok=cp.slug == "openrouter")
@@ -1161,6 +1172,8 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
             discovery_allowed=grp["discovery_allowed"], is_current=is_current)
         if discovered is not None:
             models_list = discovered
+        elif b.incomplete_catalogs is not None and grp["discovery_allowed"]:
+            b.incomplete_catalogs.add(ep_name)
 
         b.add_endpoint_row(ep_name, display_name, api_url, models_list, is_current, native_catalog_empty)
         b.seen_slugs.update(ep_aliases)
@@ -1210,6 +1223,7 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
     is_current = b.current_provider_norm == "custom" and b.current_base_url_norm == _norm_url(api_url)
     models = [default_model] if default_model else []
     native_catalog_empty = False
+    discovered = None
     try:
         from hermes_cli.auth_declared_providers import custom_catalog_probe_api_key
         from hermes_cli.config import load_config
@@ -1224,6 +1238,8 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
             models = discovered
     except Exception:
         pass
+    if discovered is None and b.incomplete_catalogs is not None:
+        b.incomplete_catalogs.add("custom")
     b.add_endpoint_row(
         "custom", "Custom endpoint", api_url, models, is_current, native_catalog_empty,
         source="model-config", shown=_cap_models(models, b.max_models))
@@ -1306,6 +1322,8 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
                         credential_identity=grp["credential_identity"])
                 except Exception:
                     pass
+        elif b.incomplete_catalogs is not None and api_url and grp.get("discover_models", True):
+            b.incomplete_catalogs.add(slug)
         b.add_endpoint_row(slug, grp["name"], grp["api_url"], grp["models"], is_current, native_catalog_empty)
         section4_slugs.add(slug.lower())
 
@@ -1361,8 +1379,12 @@ def list_authenticated_providers(
     max_models: int | None = None, current_model: str = "", refresh: bool = False,
     probe_custom_providers: bool = True, probe_current_custom_provider: bool = False,
     for_picker: bool = False, excluded_providers: list | None = None,
-    non_blocking_catalogs: bool = False, fast_custom_probe: bool | None = None) -> list[dict]:
+    non_blocking_catalogs: bool = False, fast_custom_probe: bool | None = None,
+    incomplete_catalogs: set[str] | None = None) -> list[dict]:
     """Detect which providers have credentials and list their curated (not full models.dev) models.
+
+    An optional ``incomplete_catalogs`` collects slugs whose uncached membership is unknown
+    without changing the picker payload.
 
     Returns dicts with ``slug`` (the --provider value), ``name``, ``is_current``,
     ``is_user_defined``, ``models`` (up to max_models), ``total_models``, ``source``
@@ -1413,6 +1435,7 @@ def list_authenticated_providers(
         probe_custom_providers=probe_custom_providers, probe_current_custom_provider=probe_current_custom_provider,
         refresh=refresh, excluded={str(p).strip().lower() for p in (excluded_providers or []) if p},
         non_blocking_catalogs=non_blocking_catalogs, fast_custom_probe=fast_custom_probe,
+        incomplete_catalogs=incomplete_catalogs,
         curated=_build_curated_lists(current_provider, current_base_url, current_model,
                                      non_blocking=non_blocking_catalogs))
 

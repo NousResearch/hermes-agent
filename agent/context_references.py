@@ -12,8 +12,9 @@ import subprocess
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Awaitable, Callable, Sequence
+from urllib.parse import unquote, urlsplit
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
@@ -290,6 +291,24 @@ def preprocess_context_references(
         return pool.submit(contextvars.copy_context().run, asyncio.run, coro).result()
 
 
+def _short_file_label(ref: ContextReference) -> str:
+    return ref.raw.removeprefix("@file:").replace(ref.target, Path(ref.target).name, 1)
+
+
+def _chip_label(ref: ContextReference) -> str:
+    if ref.kind == "file" and Path(ref.target).is_absolute() and _agent_visible_path(Path(ref.target)) is None:
+        return _short_file_label(ref)
+    return ref.raw
+
+
+def render_reference_chips(message: str, refs: list[ContextReference]) -> str:
+    """Keep client chip positions but label host-only files by basename for the model."""
+    for ref in reversed(refs):
+        if (label := _chip_label(ref)) != ref.raw:
+            message = message[:ref.start] + label + message[ref.end:]
+    return message
+
+
 async def preprocess_context_references_async(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
     allowed_root: str | Path | None = None, plugins: bool = True, own_home: str | Path | None = None,
@@ -316,9 +335,9 @@ async def preprocess_context_references_async(
         for ref in refs[:_MAX_EXPANDED_REFERENCES]
     )
     expanded = await asyncio.gather(*tasks)
-    warnings = [warning for warning, _ in expanded if warning]
+    warnings = [warning.replace(ref.raw, _chip_label(ref)) for ref, (warning, _) in zip(refs, expanded) if warning]
     warnings.extend(
-        f"{ref.raw}: not expanded (maximum {_MAX_EXPANDED_REFERENCES} @-references per message)"
+        f"{_chip_label(ref)}: not expanded (maximum {_MAX_EXPANDED_REFERENCES} @-references per message)"
         for ref in refs[_MAX_EXPANDED_REFERENCES:]
     )
     blocks = [block for _, block in expanded if block]
@@ -337,7 +356,7 @@ async def preprocess_context_references_async(
     # The `@file:`/`@folder:` tokens stay where the user typed them: the token IS the
     # reference (clients render it as an inline chip); stripping it left a hole in the
     # sentence and forced the desktop to re-derive refs from the attached block.
-    final = message
+    final = render_reference_chips(message, refs)
     if warnings:
         final = f"{final}\n\n--- Context Warnings ---\n" + "\n".join(f"- {warning}" for warning in warnings)
     if blocks:
@@ -367,6 +386,8 @@ async def _expand_reference(
             git_args = _GIT_REFERENCE_ARGS[ref.kind](ref)
             return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args), own_home=own_home)
         if ref.kind == "url":
+            if _is_binary_download(ref.target):
+                return None, _binary_url_block(ref)
             content = await _fetch_url_content(ref.target, url_fetcher=url_fetcher)
             if not content:
                 return f"{ref.raw}: no content extracted", None
@@ -485,7 +506,8 @@ def _format_file_reference(ref: ContextReference, path: Path, text: str, max_inl
         # block alone carries the message (same shape as the binary path) — a warning
         # would duplicate it in "--- Context Warnings ---".
         return None, _oversized_text_reference_block(ref, path, text_tokens)
-    return None, f"📄 {ref.raw} ({text_tokens} tokens)\n```{lang}\n{text}\n```"
+    label = ref.raw if _agent_visible_path(path) else _short_file_label(ref)
+    return None, f"📄 {label} ({text_tokens} tokens)\n```{lang}\n{text}\n```"
 
 
 def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -562,6 +584,30 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
         return f"{ref.raw}: {(result.stderr or '').strip() or 'git command failed'}", None
     content = result.stdout.strip() or "(no output)"
     return None, f"🧾 {label} ({estimate_tokens_rough(content)} tokens)\n```diff\n{content}\n```"
+
+
+# Downloads no page extractor can read: model weights, archives, disk images, installers. A web backend
+# spends its whole page timeout (60 s) on one while the turn waits (#173175). Documents, images and media are
+# not here: some backends do read those. Nor is .so: manual pages (/man/ld.so) and domain lookups end in it.
+_BINARY_DOWNLOAD_SUFFIXES = frozenset(
+    ".safetensors .gguf .ggml .bin .pt .pth .ckpt .onnx .npz .npy .pkl .h5 .tflite .mlmodel .parquet "
+    ".zip .7z .rar .tar .gz .tgz .bz2 .tbz2 .xz .txz .zst .lz4 .iso .img .dmg .pkg .deb .rpm .msi .exe .apk "
+    ".appimage .whl .jar .dll .dylib".split())
+
+
+def _is_binary_download(url: str) -> bool:
+    """Whether *url* names a file of a kind that is never a readable page. A code host's viewer
+    (``/blob/`` on GitHub, GitLab and Hugging Face) and a wiki article are pages whatever name they end in."""
+    path = unquote(urlsplit(url).path)
+    if "/blob/" in path or "/wiki/" in path:
+        return False
+    return PurePosixPath(path).suffix.lower() in _BINARY_DOWNLOAD_SUFFIXES
+
+
+def _binary_url_block(ref: ContextReference) -> str:
+    """The ``@file:`` binary note for a link: say what it is instead of waiting on a fetch that fails."""
+    return (f"📎 {ref.raw} — binary download, not fetched as a web page. Use your tools to download or inspect "
+            "it if the task needs its contents; do not tell the user the file type is unsupported.")
 
 
 async def _fetch_url_content(url: str, *, url_fetcher: UrlFetcher = None) -> str:
@@ -791,30 +837,27 @@ def _iter_visible_entries(path: Path, cwd: Path, limit: int) -> list[Path]:
     return output
 
 
-def _agent_visible_path(path: Path) -> str:
-    # Under a container backend the host path dangles inside the sandbox: translate staged
-    # files to their auto-mounted cache path; fall back to the host path (local backend /
-    # translation failure). Run the idempotent TERMINAL_ENV bridge first so in-process
-    # gateways that never bridged terminal.* config still see the active backend.
+def _agent_visible_path(path: Path) -> str | None:
     try:
-        from tools.terminal_tool import _ensure_terminal_env_bridged
-        _ensure_terminal_env_bridged()
         from terminal_backends.credential_files import to_agent_visible_cache_path
         return to_agent_visible_cache_path(str(path))
     except Exception:
-        return str(path)
+        return None
 
 
 def _on_disk_reference_block(ref: ContextReference, path: Path, descriptor: str, reason: str, guidance: str) -> str:
     """Shared 📎 shape: the file was not inlined, but it IS on disk where the agent's
     tools run — hand the model the path and a nudge instead of a dead-end warning."""
+    visible = _agent_visible_path(path)
+    if visible is None:
+        return f"📎 {_short_file_label(ref)} ({descriptor}) — {reason} File unavailable in this sandbox."
     try:
         size = format_bytes(path.stat().st_size)
     except OSError:
         size = "unknown size"
     return (
         f"📎 {ref.raw} ({descriptor}, {size}) — {reason} "
-        f"It is available on disk at `{_agent_visible_path(path)}`. {guidance}"
+        f"It is available on disk at `{visible}`. {guidance}"
     )
 
 

@@ -620,10 +620,15 @@ describe('context meter beside an agentless breakdown', () => {
     expect(isValidElement<{ breakdown: ContextBreakdown | null }>(panel) && panel.props.breakdown).toBe(agentless)
   })
 
-  it("never borrows another session's reading from the global usage", async () => {
-    const item = await contextItem({ calls: 0, input: 0, output: 0, total: 0 })
+  it('shows only estimated prompt tokens when neither the window nor a live reading is known', async () => {
+    const item = await contextItem({ calls: 0, input: 1_900_000, output: 100_000, total: 2_000_000 })
 
-    expect(item?.label).not.toBe(usageContextLabel(measured))
+    expect(item?.label).toBe('~3.2k tok')
+    expect(item?.detail).toBeUndefined()
+    const content = item?.menuContent
+    const panel = render(typeof content === 'function' ? content(vi.fn()) : content)
+    expect(panel.container.textContent).toContain('~3.2k tok')
+    expect(panel.container.textContent).not.toContain('0% Full')
   })
 })
 

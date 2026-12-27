@@ -96,14 +96,14 @@ META_AI_EFFORTS: tuple[str, ...] = ("minimal", "low", "medium", "high", "xhigh")
 #: Gemini 4 (``gemini-4-argon``) ``thinkingLevel``: thinking cannot be disabled, ``minimal`` and
 #: ``thinkingBudget`` 400 (live on Vertex global, 2026-10-13).
 GEMINI4_THINKING_LEVELS: tuple[str, ...] = ("low", "medium", "high")
-#: Gemini 4 models with a fourth ``xhigh`` level (Argon and Carbon answer 400 to it), on AI Studio and Vertex.
-GEMINI4_XHIGH_MODELS: tuple[str, ...] = ("gemini-4-hydrogen", "gemini-4-neon")
+#: Gemini 4+ models that accept the ``xhigh`` level (Argon and Carbon answer 400 to it), on AI Studio and Vertex.
+GEMINI4_XHIGH_MODELS: tuple[str, ...] = ("gemini-4-hydrogen", "gemini-4-neon", "gemini-helium", "gemini-4-helium")
 
 
 def gemini_top_thinking_level(model: Optional[str], reasoning_config: object, thinking_config: dict) -> dict:
     """``thinking_config`` with ``xhigh`` for the efforts above ``high`` on the models that take it (the shared
-    Gemini 4 mapping stops at ``high``). The gemini and vertex profiles both apply it before shaping the wire."""
-    name = (model or "").strip().lower().removeprefix("google/")
+    Gemini 4+ mapping stops at ``high``). The gemini and vertex profiles both apply it before shaping the wire."""
+    name = bare_gemini_model_id(model).lower()
     effort = str(reasoning_config.get("effort") or "").strip().lower() if isinstance(reasoning_config, dict) else ""
     above_high = effort in EFFORT_LADDER and EFFORT_LADDER.index(effort) >= EFFORT_LADDER.index("xhigh")
     if name.startswith(GEMINI4_XHIGH_MODELS) and above_high and thinking_config.get("thinkingLevel") == "high":
@@ -470,7 +470,36 @@ def effort_display_label(
     ``ultra`` (#61634) is never presented as a distinct wire level the route does not have."""
     requested = str(effort or "").strip().lower()
     clamped = route_effort(requested, provider, model, api_mode, base_url)
+    if requested == "persistent" and clamped != requested:
+        return persistent_status_label(_ordinary_effort_sent(provider, model, api_mode, base_url))
     return requested if not requested or clamped == requested else f"{requested} (sends {clamped} on this route)"
+
+
+def persistent_status_label(wire: Optional[str]) -> str:
+    """How a status line names a chat's Persistent selection when *wire* is the level its route is sent."""
+    return "persistent" if wire == "persistent" else f"persistent (sends {wire or 'the default effort'} on this route)"
+
+
+def _ordinary_effort_sent(
+    provider: Optional[str], model: Optional[str], api_mode: Optional[str] = None, base_url: Optional[str] = None,
+) -> str:
+    """What a route that does not offer ``persistent`` is sent for a chat that selected it: the chat's
+    ordinary effort (:func:`hermes_cli.reasoning_persistent.ordinary_reasoning_config`) as the route
+    takes it, ``none`` with thinking off. When that effort is unset (the profile names none, or names
+    ``persistent`` itself): the provider profile's default, else ``medium`` on a Responses route, which
+    is what such a request carries for an unset effort; ``""`` only where the route's own default is not
+    known here (the Codex app-server runtime, a chat-completions provider). Never the route's strongest
+    level."""
+    from agent.codex_persistent_turn import ordinary_reasoning
+    ordinary = ordinary_reasoning(model)
+    if isinstance(ordinary, dict) and ordinary.get("enabled") is False:
+        return "none"
+    level = requested_effort(ordinary) or _profile_default_effort(provider, model)
+    mode = (api_mode or "").strip().lower()
+    if not level and (mode == "codex_responses" or (
+            mode in {"", "auto", "hermes", "default"} and (provider or "").strip().lower() == "openai-codex")):
+        level = "medium"  # ``transports.codex._resolve_reasoning`` for an unset effort
+    return str(route_effort(level, provider, model, api_mode, base_url) or "") if level else ""
 
 
 def session_effort_wire(
@@ -483,6 +512,8 @@ def session_effort_wire(
     the pill never claims Medium for it. Unset and verbatim stays ``""``, and Thinking off sends none."""
     if effort == "none":
         return ""
+    if effort == "persistent" and route_effort(effort, provider, model, api_mode, base_url) != effort:
+        return _ordinary_effort_sent(provider, model, api_mode, base_url)
     if effort:
         return str(route_effort(effort, provider, model, api_mode, base_url) or "")
     default = _profile_default_effort(provider, model)

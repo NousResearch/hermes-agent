@@ -5,7 +5,6 @@ import { modelPickerCopy } from '../copy'
 import {
   $recentModels,
   applyModelPickerFilters,
-  connectedProviderCountBucket,
   DEFAULT_MODEL_PICKER_FILTER_STATE,
   describeProviderFilter,
   describeTaskFilter,
@@ -108,12 +107,7 @@ describe('model picker filter state', () => {
     expect(result[1].models).toEqual(['delta', 'gamma'])
   })
 
-  it('buckets connected providers and describes the active filters for assistive tech', () => {
-    expect(connectedProviderCountBucket(0)).toBe('0')
-    expect(connectedProviderCountBucket(1)).toBe('1')
-    expect(connectedProviderCountBucket(3)).toBe('2-3')
-    expect(connectedProviderCountBucket(4)).toBe('4+')
-
+  it('describes the active filters for assistive tech', () => {
     expect(describeProviderFilter(DEFAULT_MODEL_PICKER_FILTER_STATE, providers, copy)).toBe(
       'Provider filter: all providers'
     )

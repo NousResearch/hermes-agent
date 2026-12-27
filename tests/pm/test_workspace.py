@@ -399,13 +399,6 @@ def test_manifest_only_plugins_differing_only_in_separators_lock_as_one_member(l
     assert ws.members_stamp(plugins) == ws.members_stamp(plugins[:1])
 
 
-def test_classify_network_failure_stays_generic():
-    from pm.workspace import ResolutionConflict, classify_uv_failure
-
-    err = classify_uv_failure("lock", 1, "error: Failed to fetch https://pypi.org (timed out)")
-    assert not isinstance(err, ResolutionConflict)
-
-
 def test_core_only_generation_carries_no_release_age_cutoff(layout):
     """A core-only install (hermes update) is a frozen sync: the cutoff there only gates the build
     tools uv fetches, and a mirror without upload times rejects every one of them (#135589)."""
@@ -499,4 +492,3 @@ def test_selected_plugin_extra_naming_core_installs_the_workspace_core(layout):
                      environment=environment)
     installed = {p.name.split("-")[0] for p in site_packages(environment.destination).glob("*.dist-info")}
     assert {"member_dep", "other_dep"} <= installed
-

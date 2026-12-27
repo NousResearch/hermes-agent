@@ -24,7 +24,7 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, profile_cli_selector
 
 logger = logging.getLogger(__name__)
 
@@ -157,15 +157,23 @@ def read_blob(sha256: str) -> Optional[bytes]:
     return None
 
 
-def snapshot_paths(root: Optional[Path], *, complete_package: bool = False) -> list[dict[str, str]]:
+def snapshot_paths(
+    root: Optional[Path], *, complete_package: bool = False, strict: bool = False,
+) -> list[dict[str, str]]:
     """{path, sha256} for every file under *root*, each stored as a blob; [] when root is
     None/missing. Transient local artifacts (venvs, node_modules, caches, .git) are
     excluded wherever they appear under *root*. Raises on I/O failure — callers decide
     whether that is fatal (rollback safety capture) or swallowed (telemetry).
-    ``complete_package`` unions in the newest curator tarball's files (disk hashes win)."""
+    ``complete_package`` unions in the newest curator tarball's files (disk hashes win).
+    ``strict`` also raises on a folder that cannot be listed, which the scan otherwise skips."""
     if root is None:
         return []
     root = Path(root)  # gone from disk -> []; the complete_package fill may still recover it
+    if strict:
+        def _fail(exc: OSError) -> None:
+            raise exc
+        for _ in os.walk(root, onerror=_fail):
+            pass
     files = ([root] if root.is_file()
              else sorted(p for p in root.rglob("*") if p.is_file()
                          and not any(part in _SNAPSHOT_EXCLUDE_DIRS
@@ -503,9 +511,10 @@ def _gc_blobs_locked() -> tuple[int, int]:
 def record_mutation(
     action: str, skill: str, before_root: Optional[Path] = None,
     before: Optional[list[dict[str, str]]] = None, after_root: Optional[Path] = None,
-    actor: Optional[str] = None, evidence: Optional[dict[str, Any]] = None) -> Optional[str]:
-    """Mutation hook: after-state from *after_root* (before = pre-captured list or captured from
-    *before_root*), then append. NEVER raises. delete/archive/purge capture a COMPLETE package
+    actor: Optional[str] = None, evidence: Optional[dict[str, Any]] = None,
+    after: Optional[list[dict[str, str]]] = None) -> Optional[str]:
+    """Mutation hook: after-state pre-captured or from *after_root* (before = pre-captured list or
+    captured from *before_root*), then append. NEVER raises. delete/archive/purge capture a COMPLETE package
     (filled from the newest curator backup) so rollback never restores a shell."""
     if not ledger_enabled():
         return None
@@ -515,8 +524,8 @@ def record_mutation(
             before = snapshot_paths(before_root, complete_package=_complete)
         elif _complete:
             before = fill_snapshot_from_curator_backup(before_root, before, skill=skill)
-        return append_entry(action, skill, before=before, after=snapshot_paths(after_root),
-                            actor=actor, evidence=evidence)
+        return append_entry(action, skill, before=before, actor=actor, evidence=evidence,
+                            after=snapshot_paths(after_root) if after is None else after)
     except Exception as e:
         logger.warning("skill_ledger: record_mutation failed (%s) — mutation unaffected", e)
         return None
@@ -524,13 +533,15 @@ def record_mutation(
 
 def capture_before(
     root: Optional[Path], *, complete_package: bool = False, skill: Optional[str] = None,
+    strict: bool = False,
 ) -> Optional[list[dict[str, str]]]:
     """Best-effort pre-mutation capture; None on failure/disabled (pass straight to
-    record_mutation). ``complete_package=True`` for delete/archive/purge."""
+    record_mutation). ``complete_package=True`` for delete/archive; purge passes ``strict``
+    instead, because it must record exactly the archived files."""
     if not ledger_enabled():
         return None
     try:
-        captured = snapshot_paths(root)
+        captured = snapshot_paths(root, strict=strict)
         return fill_snapshot_from_curator_backup(root, captured, skill=skill) if complete_package else captured
     except Exception as e:
         logger.warning("skill_ledger: before-capture failed (%s) — mutation unaffected", e)
@@ -584,8 +595,10 @@ def rollback_entry(entry_id: str) -> tuple[bool, str]:
     after = list(entry.get("after") or [])
     # Historical hollow delete/archive/purge entries (SKILL.md only): fill from the
     # newest curator backup so the complete package is restored. Entry hashes win;
-    # only missing paths are added, and the filled set is re-validated.
-    if entry.get("action") in _PACKAGE_RESTORE_ACTIONS:
+    # only missing paths are added, and the filled set is re-validated. Purge entries marked
+    # ``exact`` already hold every archived file, so a fill would add files that were not there.
+    exact = entry.get("action") == "purge" and (entry.get("evidence") or {}).get("exact")
+    if entry.get("action") in _PACKAGE_RESTORE_ACTIONS and not exact:
         before = fill_snapshot_from_curator_backup(
             next(iter(_skill_md_parents(before)), None), before,
             skill=str(entry.get("skill") or "") or None)
@@ -628,10 +641,19 @@ def rollback_entry(entry_id: str) -> tuple[bool, str]:
                     removed += 1
             except OSError as e:
                 logger.warning("skill_ledger: could not remove %s during rollback: %s", p, e)
-    append_entry(
+    undo_id = append_entry(
         "rollback", entry.get("skill", "?"), before=safety_before, after=before,
         evidence={"rollback_target": entry_id, "restored": restored, "removed": removed})
+    # Only the committed rollback delta includes files that were absent at
+    # safety capture and must be removed again. Retention can trim either ID.
+    if undo_id and get_entry(undo_id):
+        undo = f"Undo this rollback: hermes {profile_cli_selector()}curator rollback {undo_id}"
+    elif get_entry(safety_id):
+        undo = (f"No complete undo entry was retained. Safety entry {safety_id} can restore previously "
+                "existing files but cannot remove files brought back by this rollback.")
+    else:
+        undo = "No undo entry was retained for this rollback."
     return True, (
         f"rolled back entry {entry_id} ({entry.get('action')} on "
         f"'{entry.get('skill')}'): {restored} file(s) restored, {removed} removed. "
-        f"Safety entry {safety_id} captured the pre-rollback state.")
+        f"{undo}")

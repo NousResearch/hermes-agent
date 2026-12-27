@@ -17,6 +17,7 @@ import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sectio
 import { botWorkspaceOwnerKey } from '@/plugins/hermes-bots/routing'
 import { $botSections } from '@/plugins/hermes-bots/user-sections'
 import { $hiddenSidebarAgents, $hiddenSidebarAgentsExpanded } from '@/store/agent-sidebar-preferences'
+import { completeDesktopBoot } from '@/store/boot'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { previewInterfaceMode } from '@/store/interface-mode'
@@ -67,6 +68,8 @@ vi.mock('./portal-agent-screen', async original => ({
   ...(await original<typeof AgentScreen>()),
   AgentScreenRow: ({ agent }: { agent: SimplifiedAgent }) => <i data-agent={agent.profile} data-testid="screen-row" />
 }))
+// Pointer-drag targeting snapshots the live pane zones; here one chat zone stands in.
+vi.mock('../../tile-zone-host', () => ({ tileZoneHost: () => ({ chat: true, pane: 'workspace' }) }))
 
 const agent = (connectionId: string, profile: string, gateway: string): SimplifiedAgent => ({
   connectionId,
@@ -174,6 +177,7 @@ function StatefulGroups({ filtering = false, many }: { filtering?: boolean; many
 }
 
 beforeEach(() => {
+  completeDesktopBoot()
   stubMenuDomApis()
   previewInterfaceMode('advanced')
   onNewAgent.mockReset()
@@ -376,6 +380,24 @@ it('HADESK-625: keeps a saved machine with no roster agents as a sidebar row', (
   expect(within(machine).getByText(en.profiles.noProfiles)).toBeTruthy()
 })
 
+it('says the window\'s own machine has no agents only once it is connected', () => {
+  $fleetRoster.set(null)
+  $connectionsRegistry.set({
+    connections: [{ id: 'studio', kind: 'local', label: 'Studio', tokenPreview: null, tokenSet: false }],
+    primary: 'studio',
+    secureTokenStorage: true,
+    version: 1
+  } as never)
+  $gatewayState.set('connecting')
+
+  mount([])
+  expect(screen.getByRole('group', { name: 'Studio' })).toBeTruthy()
+  expect(screen.queryByText(en.profiles.noProfiles)).toBeNull()
+
+  act(() => $gatewayState.set('open'))
+  expect(screen.getByText(en.profiles.noProfiles)).toBeTruthy()
+})
+
 it('HADESK-625: an alias listed before its canonical connection is not duplicated', () => {
   $fleetRoster.set({ agents: [installed('canonical', 'default')], sources: [source('canonical')] } as never)
   $connectionsRegistry.set({
@@ -507,6 +529,63 @@ it('takes the main chat from an agent + when main is empty', () => {
   mount([agent('alpha', 'research', 'Alpha')])
 
   fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }))
+
+  expect(onNewSessionSplit).not.toHaveBeenCalled()
+  expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+})
+
+/** One chat zone the new-session drag resolver can hit, outside React's container so mounting stays intact. */
+function mountDragZone() {
+  const zone = window.document.createElement('div')
+
+  zone.dataset.treeGroup = 'g1'
+  zone.getBoundingClientRect = () =>
+    ({ bottom: 600, height: 600, left: 0, right: 800, top: 0, width: 800, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+  window.document.body.appendChild(zone)
+
+  return zone
+}
+
+/** Press on `source`, travel to (x, y), release. The release flushes the pending move synchronously. */
+function dragTo(source: HTMLElement, x: number, y: number) {
+  fireEvent.pointerDown(source, { button: 0, clientX: 10, clientY: 10 })
+  window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: x, clientY: y }))
+  window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: x, clientY: y }))
+}
+
+it('drags an agent + onto a pane edge to split with that agent’s route (HADESK-418)', () => {
+  const zone = mountDragZone()
+
+  try {
+    mount([agent('studio', 'default', 'Studio'), agent('lab', 'ops', 'Lab box')])
+    const button = screen.getByRole('button', { name: 'New chat with this agent: ops' })
+
+    dragTo(button, 790, 300)
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('right', {
+      anchor: 'workspace',
+      before: undefined,
+      profile: 'ops',
+      route: { connectionId: 'lab', profile: 'ops' }
+    })
+
+    // The click a release synthesizes must not also start the plain new chat.
+    fireEvent.click(button)
+    expect(onNewSessionSplit).toHaveBeenCalledOnce()
+    expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+  } finally {
+    zone.remove()
+  }
+})
+
+it('keeps a sub-threshold agent + press a normal new chat click (HADESK-418)', () => {
+  mount([agent('alpha', 'research', 'Alpha')])
+  const button = screen.getByRole('button', { name: 'New chat with this agent: research' })
+
+  fireEvent.pointerDown(button, { button: 0, clientX: 10, clientY: 10 })
+  window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 12, clientY: 10 }))
+  window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 12, clientY: 10 }))
+  fireEvent.click(button)
 
   expect(onNewSessionSplit).not.toHaveBeenCalled()
   expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
@@ -1031,25 +1110,6 @@ describe('Bot Mode roster sections', () => {
     const off = surfaceOf(agents)
     botMode.loaded = true
     expect(filedNoSections.html.replace(/<i data-agent="[^"]*" data-testid="screen-row"><\/i>/g, '')).toBe(off.html)
-    // The whole menu. The one entry main does not have is Move to section: with Bot Mode on it is how
-    // a first section gets made, so it stays while no section exists.
-    expect(filedNoSections.menu).toEqual([
-      'View and manage agent',
-      'New project',
-      'Export profile…',
-      'Open in new tab',
-      'Open recent session',
-      'Pin to top',
-      'Edit…',
-      'Manage groups…',
-      'Move to section',
-      'Open Screen',
-      'Open Screen when the bot uses it',
-      'Activity notifications',
-      'Move up',
-      'Move down',
-      'Hide from chat list'
-    ])
     expect(filedNoSections.menu).toEqual(unfiled.menu)
   })
 

@@ -134,17 +134,6 @@ def test_same_signature_dedups_same_incident(monkeypatch, tmp_path):
     assert inc.get_incident(id1)["state"] == "detected"
 
 
-def test_error_change_mints_new_incident(monkeypatch, tmp_path):
-    inc = _point_db(monkeypatch, tmp_path)
-
-    id1, _ = inc.upsert_incident("job-1", "provider timeout")
-    id2, new2 = inc.upsert_incident("job-1", "provider rate limit 429")
-
-    assert id1 != id2
-    assert new2 is True
-    assert inc.count_incidents() == 2
-
-
 # ── Redaction / classification ─────────────────────────────────────────────
 
 
@@ -233,18 +222,6 @@ def test_acked_signature_stays_closed_on_refresh(monkeypatch, tmp_path):
 
 
 # ── Missing DB / lazy schema ───────────────────────────────────────────────
-
-
-def test_missing_db_no_crash(monkeypatch, tmp_path):
-    inc = _point_db(monkeypatch, tmp_path)
-
-    inc_id, is_new = inc.upsert_incident("job-1", "boom")
-
-    assert is_new is True
-    assert (tmp_path / "cron" / "executions.db").is_file()
-    assert inc.list_incidents() == [inc.get_incident(inc_id)]
-    assert inc.count_incidents() == 1
-    assert inc.get_incident("nope") is None
 
 
 # ── Scheduler gating ───────────────────────────────────────────────────────

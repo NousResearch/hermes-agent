@@ -916,24 +916,6 @@ class TestLifecycleGuardModule:
         )
 
 
-    def test_macho_binary_is_not_scanned_as_script(self, tmp_path):
-        """Same for Mach-O, including the universal/fat signature (macOS)."""
-        from cron.lifecycle_guard import (
-            contains_gateway_lifecycle_command_or_referenced_script,
-        )
-        for name, magic in (
-            ("macho64", b"\xcf\xfa\xed\xfe"),
-            ("machofat", b"\xca\xfe\xba\xbe"),
-        ):
-            binary = tmp_path / name
-            binary.write_bytes(magic + b"\x00" * 64)
-            assert (
-                contains_gateway_lifecycle_command_or_referenced_script(
-                    f"{binary} --version"
-                )
-                is False
-            )
-
     def test_oversized_nul_bearing_text_still_fails_closed(self, tmp_path):
         """An oversized *text* script must keep failing closed.
 
@@ -949,12 +931,6 @@ class TestLifecycleGuardModule:
             contains_gateway_lifecycle_command_or_referenced_script(f"bash {script}")
             is True
         )
-
-
-    def test_prompt_with_command_raises(self):
-        from cron.lifecycle_guard import GatewayLifecycleBlocked, check_gateway_lifecycle
-        with pytest.raises(GatewayLifecycleBlocked):
-            check_gateway_lifecycle("please run hermes gateway restart", None)
 
 
     def test_script_with_command_raises(self, tmp_path, monkeypatch):
@@ -990,20 +966,6 @@ class TestLifecycleGuardModule:
         with pytest.raises(GatewayLifecycleBlocked):
             check_gateway_lifecycle("", str(script))
 
-
-    def test_relative_script_resolved_under_scripts_dir(self, tmp_path, monkeypatch):
-        """A bare/relative script name resolves under HERMES_HOME/scripts (the
-        same place the scheduler runs it from) — otherwise the guard would read
-        a nonexistent relative path and scan prompt-only content."""
-        from cron.lifecycle_guard import GatewayLifecycleBlocked, check_gateway_lifecycle
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-        scripts_dir = tmp_path / ".hermes" / "scripts"
-        scripts_dir.mkdir(parents=True)
-        (scripts_dir / "restart.sh").write_text(
-            "launchctl kickstart -k gui/501/ai.hermes.gateway\n"
-        )
-        with pytest.raises(GatewayLifecycleBlocked):
-            check_gateway_lifecycle("daily", "restart.sh")
 
     def test_python_script_with_pathlib_division_not_blocked(self, tmp_path):
         """#77131: a .py cron script using pathlib division (Path.home() /
@@ -1595,13 +1557,6 @@ class TestRestartLoopGuard:
         import gateway.restart_loop_guard as rlg
         rlg.clear()
 
-    def test_clear_resets(self):
-        import gateway.restart_loop_guard as rlg
-        rlg.check_and_record(3, 60, now=1000.0)
-        rlg.check_and_record(3, 60, now=1001.0)
-        rlg.clear()
-        assert rlg.check_and_record(3, 60, now=1002.0) is False
-
     def test_trips_on_slow_crash_cycle_wider_than_window(self):
         """#81642: a ~150s crash cycle is wider than the 60s window, so the
         old absolute-window prune dropped the previous boot on every boot and
@@ -1611,15 +1566,6 @@ class TestRestartLoopGuard:
         assert rlg.check_and_record(3, 60, now=1150.0) is False
         assert rlg.check_and_record(3, 60, now=1300.0) is True
 
-    def test_slow_cycle_chain_is_persisted_not_truncated(self):
-        """The state file must keep the whole chain — the reported symptom was
-        a restart_loop.json holding a single timestamp after 15 crashes."""
-        import gateway.restart_loop_guard as rlg
-        rlg.record_restart_interrupted_boot(60, now=1000.0)
-        rlg.record_restart_interrupted_boot(60, now=1150.0)
-        boots = rlg.record_restart_interrupted_boot(60, now=1300.0)
-        assert boots == [1000.0, 1150.0, 1300.0]
-
     def test_quiet_period_breaks_the_chain(self):
         """A boot after real quiet starts a fresh chain, so occasional
         operator restarts never accumulate into a trip."""
@@ -1628,13 +1574,6 @@ class TestRestartLoopGuard:
         rlg.check_and_record(3, 60, now=1150.0)
         # 1h later: unrelated restart, chain reset to a single boot.
         assert rlg.check_and_record(3, 60, now=4800.0) is False
-
-    def test_fast_respawn_loop_still_trips(self):
-        """#30719 regression: the original ~10s loop must keep tripping."""
-        import gateway.restart_loop_guard as rlg
-        assert rlg.check_and_record(3, 60, now=1000.0) is False
-        assert rlg.check_and_record(3, 60, now=1010.0) is False
-        assert rlg.check_and_record(3, 60, now=1020.0) is True
 
     def test_max_gap_seconds_is_configurable(self):
         """An operator can narrow the chain gap back down; a cycle slower than

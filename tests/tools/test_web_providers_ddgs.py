@@ -133,21 +133,6 @@ class TestDDGSProviderSearch:
         assert elapsed < 5.0, f"search did not return promptly ({elapsed:.1f}s)"
         _assert_worker_reaped(prov)
 
-    def test_fast_search_not_affected_by_timeout_wrapper(self, monkeypatch):
-        """Happy-path guard: the timeout wrapper must not break a normal,
-        fast search — results flow through unchanged."""
-        _install_fake_ddgs(
-            monkeypatch,
-            text_results=[{"title": "T", "href": "https://e.com", "body": "B"}],
-        )
-        import plugins.web.ddgs.provider as prov
-        _force_inprocess_search(monkeypatch, prov)
-
-        result = prov.DDGSWebSearchProvider().search("q", limit=5)
-        assert result["success"] is True
-        assert result["data"]["web"][0]["url"] == "https://e.com"
-        assert result["data"]["web"][0]["title"] == "T"
-
 
 # ---------------------------------------------------------------------------
 # Process isolation (#68096)

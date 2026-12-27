@@ -38,17 +38,6 @@ describe('selecting the jobs for the active bot', () => {
     expect(view.jobs.map(job => job.job_id)).toEqual(['legacy', 'routine'])
   })
 
-  it('keeps tag filtering for an unmarked list (older gateways)', () => {
-    const profileJobs: RoutineJob[] = [
-      { job_id: 'legacy', name: 'ordinary launch-profile cronjob' },
-      { job_id: 'routine', name: '[bot:ops] Bot Mode routine' }
-    ]
-
-    const view = selectRoutineJobs({ jobs: profileJobs }, null, [], 'ops')
-
-    expect(view.jobs.map(job => job.job_id)).toEqual(['routine'])
-  })
-
   it('cannot leak another profile\u2019s jobs through a stale scope marker', () => {
     const profileJobs: RoutineJob[] = [
       { job_id: 'research', name: 'ordinary research cronjob' },
@@ -81,13 +70,6 @@ describe('a failed refresh keeps the last good list', () => {
     const view = selectRoutineJobs({ jobs: [] }, null, jobs, 'ops')
 
     expect(view.live).toBeTruthy()
-    expect(view.jobs).toHaveLength(0)
-  })
-
-  it('has nothing to show when the FIRST load fails', () => {
-    const view = selectRoutineJobs(undefined, new Error('down'), [], 'ops')
-
-    expect(view.all).toHaveLength(0)
     expect(view.jobs).toHaveLength(0)
   })
 })

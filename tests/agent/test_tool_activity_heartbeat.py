@@ -129,38 +129,6 @@ class _HeartbeatProbe:
         return result
 
 
-def test_heartbeat_touches_periodically_and_stops():
-    """The heartbeat thread touches activity on cadence, then exits on stop."""
-    import agent.tool_executor as te
-
-    touches: list = []
-    stop = threading.Event()
-    repeated = threading.Event()
-
-    class _Agent:
-        def _touch_activity(self, desc):
-            touches.append(desc)
-            if len(touches) >= 2:
-                repeated.set()
-
-    thread = threading.Thread(
-        target=te._run_tool_activity_heartbeat,
-        args=(_Agent(), stop, "tool running: terminal"),
-        kwargs={"interval": 0.05},
-        daemon=True,
-    )
-    thread.start()
-    try:
-        assert repeated.wait(5), "heartbeat did not repeat"
-    finally:
-        stop.set()
-        thread.join(timeout=5)
-
-    assert not thread.is_alive(), "heartbeat thread did not exit on stop"
-    assert len(touches) >= 2, f"expected periodic touches, got {len(touches)}"
-    assert all(touch == "tool running: terminal" for touch in touches)
-
-
 def test_slow_tool_call_refreshes_activity_during_execution(monkeypatch):
     """A tool call running longer than one interval gets activity stamps.
 

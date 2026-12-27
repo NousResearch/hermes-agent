@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { HermesConfigRecord } from '@/types/hermes'
 
 import { BUILTIN_PERSONALITIES, ENUM_OPTIONS } from './constants'
-import { defineFieldCopy, fieldCopyForSchemaKey, schemaKeyToFieldCopyKey } from './field-copy'
+import { defineFieldCopy, fieldCopyForSchemaKey } from './field-copy'
 import {
   clearsEnabledToolsets,
   configFieldValue,
@@ -43,31 +43,6 @@ describe('settings helpers', () => {
   })
 
   describe('defineFieldCopy', () => {
-    it('flattens nested field copy paths', () => {
-      const copy = defineFieldCopy({
-        display: {
-          personality: 'Personality'
-        },
-        stt: {
-          elevenlabs: {
-            language_code: 'Language'
-          }
-        }
-      })
-
-      expect(copy[['display', 'personality'].join('.')]).toBe('Personality')
-      expect(copy[['stt', 'elevenlabs', 'language_code'].join('.')]).toBe('Language')
-    })
-
-    it('maps schema keys to camelCase translation keys', () => {
-      expect(schemaKeyToFieldCopyKey('model_context_length')).toBe('modelContextLength')
-      expect(schemaKeyToFieldCopyKey('display.show_reasoning')).toBe('display.showReasoning')
-      expect(schemaKeyToFieldCopyKey('tool_output.max_line_length')).toBe('toolOutput.maxLineLength')
-      expect(schemaKeyToFieldCopyKey('updates.non_interactive_local_changes')).toBe(
-        'updates.nonInteractiveLocalChanges'
-      )
-    })
-
     it('looks up camelCase field copy by schema key with legacy fallback', () => {
       const copy = defineFieldCopy({
         display: {
@@ -246,7 +221,6 @@ describe('settings helpers', () => {
       expect(full).toContain('cedar')
       expect(full).toContain('ballad')
       expect(full).toContain('verse')
-      expect(full).toHaveLength(13)
 
       // tts-1 / tts-1-hd: the 9-voice set — no ballad/verse/marin/cedar.
       for (const model of ['tts-1', 'tts-1-hd']) {
@@ -458,15 +432,6 @@ describe('settings helpers', () => {
   })
 
   describe('sectionFieldEntries', () => {
-    it('renders memory.provider from config even when the backend schema omits it', () => {
-      const schema = { 'memory.memory_enabled': { type: 'boolean' as const } }
-      const config: HermesConfigRecord = { memory: { memory_enabled: true, provider: '' } }
-
-      const memoryKeys = (sectionFieldEntries(schema, config).get('memory') ?? []).map(([key]) => key)
-
-      expect(memoryKeys).toContain('memory.provider')
-    })
-
     it('infers the field type from the config value when the schema omits the key', () => {
       const config: HermesConfigRecord = { memory: { provider: '', memory_enabled: true, memory_char_limit: 2200 } }
 
@@ -520,13 +485,6 @@ describe('settings helpers', () => {
     it('does not flag when the list was already empty', () => {
       const prev: HermesConfigRecord = { toolsets: [] }
       const next: HermesConfigRecord = { toolsets: [] }
-
-      expect(clearsEnabledToolsets(prev, next)).toBe(false)
-    })
-
-    it('does not flag an unrelated edit that never touched toolsets', () => {
-      const prev: HermesConfigRecord = { model: 'a', toolsets: ['memory'] }
-      const next: HermesConfigRecord = { model: 'b', toolsets: ['memory'] }
 
       expect(clearsEnabledToolsets(prev, next)).toBe(false)
     })

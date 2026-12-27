@@ -1626,7 +1626,9 @@ def _prepare_git_command(*, checkout_move=None) -> tuple[bool, list, bool]:
 
     if is_fork:
         print("⚠ Updating from fork:")
-        print(f"  {origin_url}")
+        # origin can be https://user:token@github.com/... and this line lands in logs/update.log.
+        from hermes_cli.plugins_cmd_git import _scrub_git_url
+        print(f"  {_scrub_git_url(origin_url or '')}")
         print()
     return use_zip_update, git_cmd, is_fork
 

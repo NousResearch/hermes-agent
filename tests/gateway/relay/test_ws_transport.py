@@ -17,6 +17,9 @@ import json
 import pytest
 import pytest_asyncio
 
+from gateway.config import PlatformConfig
+from gateway.dead_targets import refused_for_good
+from gateway.relay.adapter import RelayAdapter
 from gateway.relay.ws_transport import WebSocketRelayTransport, WEBSOCKETS_AVAILABLE
 
 pytestmark = pytest.mark.skipif(not WEBSOCKETS_AVAILABLE, reason="websockets not installed")
@@ -43,6 +46,7 @@ class _StubConnectorServer:
 
     def __init__(self):
         self.received: list[dict] = []
+        self.outbound_result: dict | None = None
         self._server = None
         self.url = ""
         # Push channel: tests set this to a frame dict to deliver inbound.
@@ -77,8 +81,7 @@ class _StubConnectorServer:
                 await ws.send(json.dumps(f) + "\n")
         elif ftype == "outbound":
             action = frame.get("action", {})
-            # Echo a successful result correlated by requestId.
-            result = {"success": True, "message_id": f"srv-{action.get('op')}"}
+            result = self.outbound_result or {"success": True, "message_id": f"srv-{action.get('op')}"}
             await ws.send(
                 json.dumps({"type": "outbound_result", "requestId": frame["requestId"], "result": result})
                 + "\n"
@@ -107,6 +110,61 @@ async def test_handshake_negotiates_descriptor(server):
         assert hello["botId"] == "appShared"
     finally:
         await t.disconnect()
+
+
+@pytest_asyncio.fixture
+async def relay_adapter(server):
+    t = WebSocketRelayTransport(server.url, "discord", "appShared")
+    await t.connect()
+    try:
+        yield RelayAdapter(PlatformConfig(), await t.handshake(), transport=t)
+    finally:
+        await t.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hint", [{"permanent": True}, {"retry_after": 90}])
+async def test_relay_does_not_resend_after_refusal_or_long_cooldown(server, relay_adapter, hint):
+    server.outbound_result = {"success": False, "error": "refused", **hint}
+    result = await relay_adapter._send_with_retry("chat", "hello")
+
+    assert len([f for f in server.received if f["type"] == "outbound"]) == 1
+    assert not result.success
+    assert refused_for_good(result) is hint.get("permanent", False)
+    assert result.retry_after == hint.get("retry_after")
+
+
+@pytest.mark.asyncio
+async def test_relay_preserves_explicit_false_and_zero_and_legacy_defaults(server, relay_adapter):
+    legacy = await relay_adapter.send("chat", "hello")
+    assert legacy.success and legacy.message_id == "srv-send"
+    assert legacy.retry_after is None and not refused_for_good(legacy)
+
+    server.outbound_result = {
+        "success": False, "permanent": False, "retryable": True, "retry_after": 0,
+    }
+    for result in (
+        await relay_adapter.send("chat", "hello"),
+        await relay_adapter.send_for_platform("discord", "chat", "hello"),
+        await relay_adapter.send_follow_up("session", "discord.interaction_token", "hello"),
+    ):
+        assert result.retryable
+        assert result.retry_after == 0
+        assert result.raw_response["permanent"] is False
+
+
+@pytest.mark.asyncio
+async def test_relay_ignores_invalid_delays_and_conflicting_retry_hints(server, relay_adapter):
+    for invalid in (-1, True, "90"):
+        server.outbound_result = {"success": False, "retry_after": invalid}
+        assert (await relay_adapter.send("chat", "hello")).retry_after is None
+
+    for flag in ("permanent", "ambiguous"):
+        server.outbound_result = {
+            "success": False, flag: True, "retryable": True, "retry_after": 2.5,
+        }
+        result = await relay_adapter.send("chat", "hello")
+        assert not result.retryable and result.retry_after is None
 
 
 # ── Phase 7 Unit 7d-B: terminal 4401 (opt-out revocation) ────────────────────

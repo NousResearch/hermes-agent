@@ -9,8 +9,8 @@ Usage:
     python fal_music.py --model elevenlabs-sfx --prompt "heavy wooden door creaks open" --duration 4 -o door.mp3
     python fal_music.py --model lyria3 --prompt "cinematic orchestral swell" --dry-run   # print payload, no call
 
-Requires ``FAL_MUSIC_KEY`` (https://fal.ai/dashboard/keys) and the ``fal-client`` package
-(``pip install fal-client==0.13.1``). Hermes never passes its own ``FAL_KEY`` to the terminal,
+Requires ``FAL_MUSIC_KEY`` (https://fal.ai/dashboard/keys) and the ``fal-client`` package;
+run it with ``"$(hermes pm environment fal-music --extra fal)"`` as the interpreter. Hermes never passes its own ``FAL_KEY`` to the terminal,
 so that name works only in a shell outside Hermes. Each model's payload builder only emits keys its
 fal OpenAPI schema declares; unsupported knobs are dropped, never forwarded.
 """
@@ -257,14 +257,18 @@ def _download(url: str, output: str) -> None:
             os.unlink(partial)
 
 
-def _free_path(path: str) -> str:
-    """*path*, or the first ``-2``, ``-3``… variant that does not exist yet."""
+def _reserve(path: str) -> str:
+    """Create and return *path*, or the first ``-2``, ``-3``… variant that does not exist yet. Created at
+    once, so runs in parallel get different names."""
     stem, ext = os.path.splitext(path)
     n = 1
-    while os.path.exists(path):
-        n += 1
-        path = f"{stem}-{n}{ext}"
-    return path
+    while True:
+        try:
+            open(path, "x").close()
+            return path
+        except FileExistsError:
+            n += 1
+            path = f"{stem}-{n}{ext}"
 
 
 def _progress(message: str) -> None:
@@ -272,20 +276,21 @@ def _progress(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
-def generate(model: str, payload: dict[str, Any], output: str) -> dict[str, Any]:
+def generate(model: str, payload: dict[str, Any], output: Optional[str]) -> dict[str, Any]:
     try:
         import fal_client
     except ImportError:
-        raise SystemExit("fal-client not installed: pip install fal-client==0.13.1")
+        raise SystemExit("fal-client not installed: run this with \"$(hermes pm environment fal-music --extra fal)\"")
     key = os.environ.get("FAL_MUSIC_KEY") or os.environ.get("FAL_KEY")
     if not key:
         raise SystemExit("FAL_MUSIC_KEY is not set (https://fal.ai/dashboard/keys)")
-    if os.path.isdir(output):  # checked before the call: nothing is billed for an unusable path
-        raise SystemExit(f"output path is a directory: {output}")
-    try:
-        os.makedirs(os.path.dirname(output), exist_ok=True)
-    except OSError as exc:
-        raise SystemExit(f"cannot create the output directory: {exc}") from exc
+    if output:  # checked before the call: nothing is billed for an unusable path
+        if os.path.isdir(output):
+            raise SystemExit(f"output path is a directory: {output}")
+        try:
+            os.makedirs(os.path.dirname(output), exist_ok=True)
+        except OSError as exc:
+            raise SystemExit(f"cannot create the output directory: {exc}") from exc
     try:
         result = fal_client.SyncClient(key=key).subscribe(
             MODELS[model]["endpoint"], arguments=payload, with_logs=False, client_timeout=SUBSCRIBE_TIMEOUT_S,
@@ -295,8 +300,11 @@ def generate(model: str, payload: dict[str, Any], output: str) -> dict[str, Any]
     url = _audio_url(result)
     try:  # the generation is already billed: a failed download must still say where the audio lives
         _progress(f"generated: {url}")
+        output = output or _reserve(os.path.abspath(f"fal-music-{model}.{MODELS[model]['ext']}"))
         _download(url, output)
     except (OSError, http.client.HTTPException) as exc:
+        if output and os.path.exists(output) and not os.path.getsize(output):
+            os.unlink(output)  # the reserved name of a take that never arrived
         raise SystemExit(f"generated, but saving {url} to {output} failed: {exc}") from exc
     extra = {k: v for k, v in result.items() if k not in ("audio", "audio_file")}
     return {"output": output, "url": url, "model": model, "endpoint": MODELS[model]["endpoint"], **extra}
@@ -334,7 +342,7 @@ def main(argv: Optional[list] = None) -> int:
         print(json.dumps({"endpoint": MODELS[a.model]["endpoint"], "payload": payload}, indent=2))
         return 0
     # Absolute, so the printed path can go straight into a MEDIA: reply.
-    output = os.path.abspath(a.output or _free_path(f"fal-music-{a.model}.{MODELS[a.model]['ext']}"))
+    output = os.path.abspath(a.output) if a.output else None
     print(json.dumps(generate(a.model, payload, output), indent=2))
     return 0
 

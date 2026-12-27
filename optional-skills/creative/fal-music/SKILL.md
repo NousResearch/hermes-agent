@@ -67,11 +67,11 @@ fal's model API; the rest bill per fal's dashboard rate card.
    ```bash
    SKILL_DIR="${HERMES_SKILL_DIR}"
    ```
-2. Confirm prerequisites once per machine. Use the interpreter Hermes runs on
-   (`~/.hermes/hermes-agent/.venv/bin/python` on a source install; a bare `python`
-   on a PEP 668 host may be the wrong one):
+2. Get an interpreter with the fal SDK. `hermes pm environment` builds (or reuses) an
+   isolated one from Hermes's own pinned `fal` extra and prints its Python. Set `PY`
+   at the start of every `terminal` call too:
    ```bash
-   python -c "import fal_client" 2>/dev/null || pip install fal-client==0.13.1
+   PY="$(hermes pm environment fal-music --extra fal)"
    test -n "$FAL_MUSIC_KEY" || echo "FAL_MUSIC_KEY missing — https://fal.ai/dashboard/keys"
    ```
    Loading this skill passes the saved `FAL_MUSIC_KEY` to the `terminal` tool. Hermes
@@ -87,28 +87,28 @@ fal's model API; the rest bill per fal's dashboard rate card.
    back 10.00 s.
 4. Preview the payload, then generate:
    ```bash
-   python "$SKILL_DIR/scripts/fal_music.py" --model elevenlabs-music \
+   "$PY" "$SKILL_DIR/scripts/fal_music.py" --model elevenlabs-music \
      --prompt "warm lofi hip hop, dusty drums, mellow Rhodes, vinyl crackle, 80 BPM" \
      --duration 45 --instrumental --dry-run
-   python "$SKILL_DIR/scripts/fal_music.py" --model elevenlabs-music \
+   "$PY" "$SKILL_DIR/scripts/fal_music.py" --model elevenlabs-music \
      --prompt "..." --duration 45 --instrumental -o lofi.mp3
    ```
    Lyrics-driven song:
    ```bash
-   python "$SKILL_DIR/scripts/fal_music.py" --model minimax-music-3 \
+   "$PY" "$SKILL_DIR/scripts/fal_music.py" --model minimax-music-3 \
      --prompt "upbeat synthpop, bright female vocals, 120 BPM" \
      --lyrics $'[verse]\nNeon lights on empty streets\n[chorus]\nRun with me tonight' \
      --duration 90 -o song.wav
    ```
    Voiced scene (Seed Audio 1.5):
    ```bash
-   python "$SKILL_DIR/scripts/fal_music.py" --model seed-audio \
+   "$PY" "$SKILL_DIR/scripts/fal_music.py" --model seed-audio \
      --prompt "Two speakers. [0s-3s] A tense old man whispers: 'Did you hear that?' [3s-5s] A heavy wooden door creaks open. [5s-9s] A young woman answers nervously: 'It is just the wind, grandpa.' Soft rain ambience throughout." \
      -o scene.mp3
    ```
    Sound effect:
    ```bash
-   python "$SKILL_DIR/scripts/fal_music.py" --model elevenlabs-sfx \
+   "$PY" "$SKILL_DIR/scripts/fal_music.py" --model elevenlabs-sfx \
      --prompt "heavy wooden door creaks open slowly, stone hallway reverb" --duration 4 -o door.mp3
    ```
    Give the `terminal` call `timeout=600`: the default 180 s can end a long track or a
@@ -117,7 +117,7 @@ fal's model API; the rest bill per fal's dashboard rate card.
    billed, so do not generate again. Download the URL, or look it up by request ID
    (the endpoint is in the Models table):
    ```bash
-   python -c "import os, fal_client; print(fal_client.SyncClient(key=os.environ['FAL_MUSIC_KEY']).result('<endpoint>', '<request_id>'))"
+   "$PY" -c "import os, fal_client; print(fal_client.SyncClient(key=os.environ['FAL_MUSIC_KEY']).result('<endpoint>', '<request_id>'))"
    ```
 5. The script prints JSON with `output`, `url`, and any extra fields the endpoint
    returned (`seed`, `duration`, `lyrics`). `output` is an absolute path; return the file as `MEDIA:<output>`

@@ -122,6 +122,7 @@ import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings/settings-search'
 import { useSettingsSearchCatalog } from '../settings/use-settings-search'
 
+import { AfterOpeningFrame } from './after-opening-frame'
 import { useAgentSettingsItems } from './agent-settings-items'
 import { type PaletteContributionRow, usePaletteContributions } from './contrib'
 import { HighlightWatcher } from './highlight-watcher'
@@ -346,8 +347,6 @@ const rankGroups = (groups: PaletteGroup[], search: string): PaletteGroup[] => {
 // field and a session can share a title). The id suffix disambiguates.
 const paletteValue = (item: PaletteItem): string => `${item.label}\u0001${item.id}`
 
-const EMPTY_GROUPS: PaletteGroup[] = []
-
 // Backstop only. The palette normally retires on the content's real
 // `animationend`, so the CSS owns the close duration; this just guarantees the
 // body can't stay mounted forever somewhere animations never run (jsdom,
@@ -355,22 +354,7 @@ const EMPTY_GROUPS: PaletteGroup[] = []
 // races the real signal and truncates the fade.
 const EXIT_FALLBACK_MS = 1000
 
-/**
- * The palette's row list, split out so an OPENING palette paints before it
- * renders rows. This component mounts with the portal, so `useDeferredValue`'s
- * initial value applies per open: the first commit is the frame + input
- * (instant), and the several-hundred-row list arrives in an interruptible
- * follow-up render. Opening ⌘K must never wait on building the list.
- */
-const PaletteGroups = memo(function PaletteGroups({
-  bindings,
-  groups,
-  modHeld,
-  noResultsLabel,
-  onSelectItem,
-  onSelectMods,
-  search
-}: {
+interface PaletteGroupsProps {
   bindings: Record<string, string[]>
   groups: PaletteGroup[]
   modHeld: boolean
@@ -378,10 +362,30 @@ const PaletteGroups = memo(function PaletteGroups({
   onSelectItem: (item: PaletteItem) => void
   onSelectMods: (event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => void
   search: string
-}) {
-  const deferred = useDeferredValue(groups, EMPTY_GROUPS)
+}
+
+/** The palette's row list, mounted one frame after the palette itself. */
+function PaletteGroups(props: PaletteGroupsProps) {
+  return (
+    <AfterOpeningFrame>
+      <PaletteGroupList {...props} />
+    </AfterOpeningFrame>
+  )
+}
+
+/** Changes to the rows are deferred, so typing stays ahead of them. */
+const PaletteGroupList = memo(function PaletteGroupList({
+  bindings,
+  groups,
+  modHeld,
+  noResultsLabel,
+  onSelectItem,
+  onSelectMods,
+  search
+}: PaletteGroupsProps) {
+  const deferred = useDeferredValue(groups)
   // While the rows are still catching up, an empty list means "not rendered
-  // yet", not "nothing matched" — don't flash the empty state on open.
+  // yet", not "nothing matched" — don't flash the empty state.
   const pending = deferred !== groups
 
   return (

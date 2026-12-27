@@ -58,10 +58,11 @@ describe('TerminalRail', () => {
     })
 
     const feed = (data: string) => act(() => new Promise<void>(resolve => term.write(data, resolve)))
-    const dot = () => document.querySelector('[data-program-status]')?.getAttribute('data-program-status')
 
     try {
-      render(<TerminalRail />)
+      const { container } = render(<TerminalRail />)
+      const dot = () => container.querySelector('[data-program-status]')?.getAttribute('data-program-status')
+
       await feed('\x1b]7501;?\x07')
       expect(replies).toEqual(['\x1b]7501;?\x1b\\'])
       expect(dot()).toBeUndefined()

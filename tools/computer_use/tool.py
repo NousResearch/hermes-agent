@@ -1256,7 +1256,7 @@ def _retitled(backend, target, anchor, hidden, first_only: bool) -> tuple[bool, 
     return current != (anchor or hidden), current
 
 
-_PAGE_CHANGED = "The page changed since the capture. No input was sent. Capture again."
+_PAGE_CHANGED = "The page changed since the capture, or someone was using it meanwhile. No input was sent. Capture again."
 
 
 def _page_changed(backend, target, page, fence) -> bool:

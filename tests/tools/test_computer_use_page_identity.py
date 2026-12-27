@@ -31,6 +31,19 @@ def test_the_frame_is_taken_between_two_equal_reads(monkeypatch, reads, frames, 
     assert (backend.capture_page, calls.count("get_window_state")) == (page, frames)
 
 
+@pytest.mark.parametrize("presses, frames, page", [("1222", 2, ONE), ("1234", 2, UNSETTLED), ("11", 1, ONE)],
+                         ids=["once", "all the time", "never"])
+def test_someone_who_left_the_page_and_came_back_during_the_frame_is_noticed(monkeypatch, presses, frames, page):
+    """Both reads then find the same page while the frame may show the other one."""
+    backend, taken, left = CuaDriverBackend(), [], list(presses)
+    reader = MagicMock(read=lambda *_: ONE, shows=lambda seen: seen == ONE)
+    monkeypatch.setattr(backend, "_page_reader", lambda target: (reader, {}))
+    monkeypatch.setattr(backend, "last_pressed", lambda target: left.pop(0))
+    monkeypatch.setattr(backend, "_capture_window_state", lambda: taken.append(1) or (None, None, [], "Twin"))
+    backend.capture(mode="ax", pid=100, window_id=11)
+    assert (backend.capture_page, len(taken), left) == (page, frames, [])
+
+
 @pytest.fixture
 def bus(monkeypatch):
     """Two browser windows of process 7 behind a scripted ``busctl``."""

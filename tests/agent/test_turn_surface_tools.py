@@ -38,14 +38,16 @@ def _names(tools):
 
 
 def test_only_the_submitted_hud_turn_sends_computer_use(tmp_path, monkeypatch, desktop_calls):
-    replies = [Text("one"), ToolCall("computer_use", {"action": "list_apps"}), Text("two"), Text("three"),
-               Text("four"), Text("five")]
+    replies = [Text("one"), ToolCall("computer_use", {"action": "list_apps"}), Text("two"),
+               *(Text(str(n)) for n in range(6))]
+    live = {"surface": "voice-live", "voice_context": "User: this one"}
     with FakeLLMServer(replies) as server:
         home = write_hermes_home(tmp_path / ".hermes", server.base_url)
         monkeypatch.setenv("HERMES_HOME", str(home))
         agent = _agent(home, server.base_url, ["file", "computer_use", "desktop_ui"])
         own_tools, own_names, history, notes = agent.tools, set(agent.valid_tool_names), None, []
-        for surface in ({}, {"surface": "hud"}, {"surface": "hud", "voice_turn": True}, "wake", {}):
+        for surface in ({}, {"surface": "hud"}, {"surface": "hud", "voice_turn": True}, "wake", {},
+                        live, live | {"hud_origin": True}, live):
             if surface != "wake":  # a wake that arms nothing must not inherit the HUD turn before it
                 with surface_turn_scope(surface):
                     arm_surface_turn(agent)
@@ -53,10 +55,11 @@ def test_only_the_submitted_hud_turn_sends_computer_use(tmp_path, monkeypatch, d
             history = agent.run_conversation("what is this?", conversation_history=history)["messages"]
         sent = [request["tools"] for request in server.main_requests()]
 
-    window, hud, hud_after_tool, hud_spoken, wake, window_again = sent
+    window, hud, hud_after_tool, hud_spoken, wake, window_again, live_app, live_hud, live_app_again = sent
     assert "computer_use" not in _names(window) and "tool_call" in _names(window)
-    assert window == wake == window_again
-    assert hud == hud_after_tool == hud_spoken
+    assert window == wake == window_again == live_app == live_app_again
+    assert hud == hud_after_tool == hud_spoken == live_hud
+    assert notes[4] == notes[5] == notes[6] != "", "where a live request was spoken changes no words the model reads"
     assert hud[:-1] == window and _names(hud)[-1] == "computer_use"
     assert desktop_calls == [{"action": "list_apps"}]
     called = [call["function"]["name"] for row in history for call in row.get("tool_calls") or ()]
@@ -86,3 +89,30 @@ def test_a_hud_turn_changes_nothing_without_a_deferred_computer_use(
         window, hud = [request["tools"] for request in server.main_requests()]
     assert hud == window
     assert _names(hud).count("computer_use") == (1 if config else 0)
+
+
+@pytest.mark.parametrize("surface", [{"surface": "hud"}, {"surface": "voice-live", "hud_origin": True}])
+def test_a_hud_turn_keeps_computer_use_direct_through_compaction(tmp_path, monkeypatch, desktop_calls, surface):
+    history = [{"role": role, "content": f"{role} {n} " + "words " * 1500} for n in range(12) for role in ("user", "assistant")]
+    look = ToolCall("computer_use", {"action": "list_apps"})
+    with FakeLLMServer([look, look, Text("done"), Text("app")]) as server:
+        server.push_aux(*[Text("## Goal\nSteps.")] * 4)
+        home = write_hermes_home(tmp_path / ".hermes", server.base_url)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        agent, compactions = _agent(home, server.base_url, ["file", "computer_use"]), []
+        agent.context_compressor.prepared_compaction = None  # summarized inside the turn, not ahead of it
+        compress = agent._compress_context
+        monkeypatch.setattr(agent, "_compress_context", lambda *a, **k: compactions.append(k) or compress(*a, **k))
+        # The provider reports a full context after the first call: the turn compacts before its second one.
+        server.prompt_tokens_fn = lambda body: 120_000 if len(server.main_requests()) == 1 else 100
+        with surface_turn_scope(surface):
+            arm_surface_turn(agent)
+        history = agent.run_conversation("what is this?", conversation_history=history)["messages"]
+        with surface_turn_scope({}):
+            arm_surface_turn(agent)
+        agent.run_conversation("thanks", conversation_history=history)
+        first, after_compaction, last, window = server.main_requests()
+    assert compactions and len(after_compaction["messages"]) < len(first["messages"])
+    assert first["tools"] == after_compaction["tools"] == last["tools"]
+    assert first["tools"][:-1] == window["tools"] and _names(first["tools"])[-1] == "computer_use"
+    assert len(desktop_calls) == 2

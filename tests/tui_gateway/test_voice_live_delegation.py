@@ -111,6 +111,14 @@ class TestVoiceLiveTurnNote:
         assert note.startswith(VOICE_LIVE_TURN_NOTE)
         assert "User: what's the weather" in note
 
+    @pytest.mark.parametrize("sent, hud", [
+        ({"surface": "voice-live", "hud_origin": True}, True), ({"surface": "voice-live"}, False),
+        ({"surface": "hud"}, True), ({"hud_origin": True}, False)])
+    def test_only_a_request_spoken_or_typed_in_the_hud_is_a_hud_turn(self, busy_session, sent, hud):
+        for params, expected in ((sent, hud), ({}, False), (sent, hud)):
+            server._methods["prompt.submit"]("r1", {"session_id": "sid", "text": "x", "queued": True, **params})
+            assert busy_session["hud_turn"] is expected
+
     def test_voice_context_ignored_off_the_live_surface(self, busy_session):
         server._methods["prompt.submit"](
             "r1", {"session_id": "sid", "text": "x", "queued": True, "voice_context": "User: smuggled"})

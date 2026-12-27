@@ -3203,6 +3203,7 @@ export interface PromptSubmitParams {
   queued?: boolean | null
   surface?: string | null
   voice_context?: string | null
+  hud_origin?: boolean | null
   voice_turn?: boolean | null
   voice_aside?: VoiceAside | null
   title_preview?: string | null
@@ -6080,6 +6081,7 @@ export interface CanonicalSubmitParams {
   interrupted?: boolean
   voice_turn?: boolean
   voice_aside?: VoiceAside | null
+  hud_origin?: boolean
   display_kind?: 'hidden' | null
   title_preview?: string | null
   reply_to?: Record<string, unknown> | null
@@ -6702,6 +6704,7 @@ export interface GatewayReadyPayload {
   heartbeat?: boolean | null
   session_authority?: boolean | null
   reply_surface?: boolean | null
+  hud_origin?: boolean | null
   observe_computer?: boolean | null
   skin_etag?: string
   skin_profile?: string | null

@@ -85,7 +85,7 @@ see the underlying tool, not the bridge. A deferred tool the model calls by
 its real name is rewritten into a `tool_call` first, so it runs through the
 same checks instead of failing as an unknown tool.
 
-A message sent from the Desktop [HUD](../desktop.md#hud-mode) is the one exception: if
+A message typed or spoken in the Desktop [HUD](../desktop.md#hud-mode) is the one exception: if
 `computer_use` is enabled and deferred, that turn sends its full schema directly, so the model
 can act on the app under the HUD without a lookup. The next message from the app window goes
 back to the deferred form. Moving between the HUD and the app window changes the tools array,

@@ -362,6 +362,9 @@ def start_deferred_title_upgrade(agent: Any) -> None:
     if upgrade is None:
         return
     agent._deferred_title_upgrade = None
+    followup = getattr(agent, "_title_followup", None)
+    if followup is not None:
+        followup.follow(agent)  # the turn may have failed over to another model since
     from agent.title_generator import start_title_upgrade
     start_title_upgrade(upgrade)
 

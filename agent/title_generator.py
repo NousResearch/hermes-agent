@@ -900,6 +900,7 @@ def auto_title_session(
     try:
         if followup is not None:
             followup.wait_for_previous_turn()
+            main_runtime, runtime_validator = followup.runtime()
         if not session_db or not session_id or _has_upgraded_title(session_db, session_id, persistence=persistence):
             return
         _bind_title_accounting(session_db, session_id, persistence=persistence)
@@ -1014,6 +1015,10 @@ class TitleFollowup:
         moves it to another model, which would fail the opener's own stale-model check."""
         self.session_id = agent.session_id
         self._request_kwargs.update(title_runtime(agent))
+
+    def runtime(self) -> tuple[Optional[dict], Optional[RuntimeValidator]]:
+        """The runtime a title request made now should use."""
+        return self._request_kwargs.get("main_runtime"), self._request_kwargs.get("runtime_validator")
 
     def expect_answer(self) -> None:
         """The opener is only an attachment, with no text to title: name an unnamed chat from the reply."""

@@ -195,7 +195,7 @@ const owed = new WeakSet<View>()
  *  when they settle. It names the view, so an edit still being saved says nothing about any other. */
 export const boardEditKey = (view: readonly unknown[]) => ['kanban', 'board-edit', ...view.slice(2)] as const
 
-const pendingEdits = (view: readonly unknown[]) =>
+export const pendingEdits = (view: readonly unknown[]) =>
   queryClient.isMutating({ exact: true, mutationKey: boardEditKey(view) })
 
 /**
@@ -514,9 +514,17 @@ export const orchestrationKey = (scope: string) => ['kanban', 'orchestration', s
 
 // ── reads ─────────────────────────────────────────────────────────────────────
 
-/** `slug` is the view's own: a failed read is tried again, by when another board may be selected. */
-export const fetchBoard = (archived: boolean, slug = $boardSlug.get()) =>
-  call<KanbanBoard>(withBoard('/board', archived ? { include_archived: 'true' } : {}, slug))
+/** The board: only what its cards draw, or with `whole` every field. A gateway from before `cards=` ignores
+ *  it and answers in full. `slug` is the view's own: a failed read is tried again, by when another board may
+ *  be selected. */
+export const fetchBoard = (archived: boolean, slug = $boardSlug.get(), whole = false) =>
+  call<KanbanBoard>(
+    withBoard(
+      '/board',
+      { ...(whole ? {} : { cards: 'compact' }), ...(archived ? { include_archived: 'true' } : {}) },
+      slug
+    )
+  )
 
 /** Per-status counts for the status bar. Takes the board from its key: a refetch
  *  racing a board switch must not write the new board's counts under the old one. */

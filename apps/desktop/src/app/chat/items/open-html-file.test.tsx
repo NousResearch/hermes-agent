@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -7,7 +7,7 @@ import { OverviewPane } from '@/app/redesign/overview-pane'
 import { I18nProvider } from '@/i18n'
 import type * as DesktopFs from '@/lib/desktop-fs'
 import { _resetItemIndexForTests } from '@/store/item-index'
-import { $previewTabs } from '@/store/preview'
+import { $previewTabs, setPreviewScope } from '@/store/preview'
 import { setSelectedStoredSessionId, setSessions } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
@@ -15,6 +15,7 @@ import type { SessionInfo } from '@/types/hermes'
 import { ChatItemsPane } from './chat-items-pane'
 
 const getSessionMessages = vi.hoisted(() => vi.fn())
+const readHtml = vi.hoisted(() => vi.fn(async () => `data:text/html;base64,${btoa('<p>hi</p>')}`))
 
 vi.mock('@/hermes', async () => ({
   ...(await vi.importActual('@/hermes')),
@@ -25,7 +26,7 @@ vi.mock('@/hermes', async () => ({
 vi.mock('@/lib/desktop-fs', async original => ({
   ...(await original<typeof DesktopFs>()),
   isDesktopFsRemoteMode: () => true,
-  readDesktopFileDataUrl: async () => `data:text/html;base64,${btoa('<p>hi</p>')}`
+  readDesktopFileDataUrl: readHtml
 }))
 
 beforeEach(() => {
@@ -44,6 +45,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $previewTabs.set([])
+  setPreviewScope('default')
+  readHtml.mockClear()
   $shellChoice.set(null)
   setSelectedStoredSessionId(null)
   setSessions([])
@@ -67,4 +70,17 @@ it.each(panes)('opens an HTML file from %s with its contents, not a bare file://
   fireEvent.click(await screen.findByRole('button', { name: /index\.html/ }))
 
   await waitFor(() => expect($previewTabs.get()[0]?.target.dataUrl).toMatch(/^data:text\/html/))
+})
+
+it.each(panes)('does not open a late read from %s in a different profile', async (_name, pane) => {
+  const pending = Promise.withResolvers<string>()
+  readHtml.mockReturnValueOnce(pending.promise)
+  render(<MemoryRouter>{pane}</MemoryRouter>)
+
+  fireEvent.click(await screen.findByRole('button', { name: /index\.html/ }))
+  await waitFor(() => expect(readHtml).toHaveBeenCalledOnce())
+  act(() => setPreviewScope('ops'))
+  await act(async () => pending.resolve(`data:text/html;base64,${btoa('<p>old profile</p>')}`))
+
+  expect($previewTabs.get()).toHaveLength(0)
 })

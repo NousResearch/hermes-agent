@@ -44,6 +44,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
@@ -92,6 +93,8 @@ _SELF_UPDATER_ALLOWLIST = Path(__file__).resolve().with_name("catalog_self_updat
 # 600s: listed repos reach >1 GB (hermes-jackal-verified 1.43 GB, hindsight 741 MB); 120s would
 # false-fail a re-pin on a slow runner.
 _CLONE_SECONDS = 600
+_CLONE_ATTEMPTS = 3
+_CLONE_RETRY_SECONDS = 10
 _VALIDATE_SECONDS = 600
 _ATTEST_SECONDS = 120
 _PROVENANCE = "https://slsa.dev/provenance/v1"
@@ -171,8 +174,15 @@ def escaping_symlink(clone_dir: str) -> str | None:
 
 def _checkout_pin(repo: str, sha: str, clone_dir: str) -> None:
     # Full clone (no --depth 1): the pinned sha may not be the branch tip.
-    if _run(["git", "clone", repo, clone_dir], timeout=_CLONE_SECONDS).returncode != 0:
-        raise EntryRejected(f"clone failed for {repo}")
+    for attempt in range(1, _CLONE_ATTEMPTS + 1):
+        returncode = _run(["git", "clone", repo, clone_dir], timeout=_CLONE_SECONDS).returncode
+        if returncode == 0:
+            break
+        # This gate blocks merges, so ride out a short outage at the host. Not a clone that hit
+        # its limit (124): repeating it would use up the job's own time limit.
+        if returncode == 124 or attempt == _CLONE_ATTEMPTS:
+            raise EntryRejected(f"clone failed for {repo}")
+        time.sleep(_CLONE_RETRY_SECONDS)
     # The pin must name a commit object -- a tag-object sha would peel to a commit the reviewer
     # never declared as the pin.
     kind = _run(["git", "-C", clone_dir, "cat-file", "-t", sha],

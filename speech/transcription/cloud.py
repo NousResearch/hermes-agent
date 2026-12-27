@@ -154,9 +154,10 @@ def _transcribe_groq(
 _refused_openai_models: set[tuple[str, str]] = set()
 
 
-def served_openai_model(api_key: str, model: str) -> str:
+def served_openai_model(api_key: str, model: str, base_url: Optional[str]) -> str:
     """*model*, or OpenAI's replacement once OpenAI has refused it for this key."""
-    return OPENAI_SUCCESSOR_MODEL if (api_key, model) in _refused_openai_models else model
+    refused = (api_key, model) in _refused_openai_models and serves_openai_models(base_url)
+    return OPENAI_SUCCESSOR_MODEL if refused else model
 
 
 def _transcribe_openai(
@@ -224,7 +225,7 @@ def _transcribe_openai(
 
     def _run_past_shutdown(client):
         """``_run``, moved to OpenAI's named replacement once OpenAI has shut the model down (a 404)."""
-        if served_openai_model(api_key, model_name) == model_name:
+        if served_openai_model(api_key, model_name, base_url) == model_name:
             try:
                 return _run(client)
             except Exception as exc:
@@ -233,8 +234,9 @@ def _transcribe_openai(
                 logger.warning("OpenAI no longer serves %s (%s); transcribing with %s instead. "
                                "Set stt.openai.model: %s to silence this.",
                                model_name, _status_error_detail(exc), OPENAI_SUCCESSOR_MODEL, OPENAI_SUCCESSOR_MODEL)
-                _refused_openai_models.add((api_key, model_name))
-        return _run(client, OPENAI_SUCCESSOR_MODEL)
+        result = _run(client, OPENAI_SUCCESSOR_MODEL)
+        _refused_openai_models.add((api_key, model_name))  # only once the replacement really answered
+        return result
 
     follows_openai = (provider_label == "openai" and model_name in RETIRING_OPENAI_MODELS
                       and serves_openai_models(base_url))

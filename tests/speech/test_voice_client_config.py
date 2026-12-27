@@ -209,6 +209,8 @@ def test_direct_openai_stt_names_the_replacement_once_openai_refused_the_model(v
     assert _resolve()["stt"]["model"] == "whisper-1"
     cloud._refused_openai_models.add(("sk-test", "whisper-1"))
     assert _resolve()["stt"]["model"] == "gpt-transcribe"
+    voice_home({"stt": {"provider": "openai", "openai": {"model": "whisper-1", "base_url": "http://speech.example/v1"}}})
+    assert _resolve()["stt"]["model"] == "whisper-1"
 
 
 def test_direct_openai_tts_carries_the_voice_and_pcm_rate_its_endpoint_takes(voice_home, monkeypatch):

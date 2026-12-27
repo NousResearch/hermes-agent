@@ -142,3 +142,16 @@ def test_a_refused_move_to_edit_can_be_corrected_and_sent_again(run, tmp_path):
     assert run(body)["error"] and not (tmp_path / "b.json").exists()
     assert not run(body + "2}").get("error")
     assert (tmp_path / "b.json").read_text() == '{"x": 2}\n' and not (tmp_path / "a.json").exists()
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("before, hunks, after", [
+    ("X = 0\nY = 0\n", "@@ X = 0\n+A = 1\n@@ Y = 0\n+B = 2\n@@ X = 0\n+C = 3", "X = 0\nA = 1\nC = 3\nY = 0\nB = 2\n"),
+    ("Y = 0\nX = 0", "@@ X = 0\n+A = 1\n@@\n-Y = 0\n+Y = 1\n@@ X = 0\n+C = 3", "Y = 1\nX = 0\nA = 1\nC = 3"),
+    ("X = 0\n", "@@ X = 0\n+def f():\n@@ def f():\n+    pass\n@@ X = 0\n+C = 3", "X = 0\ndef f():\n    pass\nC = 3\n"),
+], ids=["other-anchor-between", "replacement-between-no-final-newline", "anchor-inside-the-added-lines"])
+def test_additions_under_one_anchor_keep_order_across_other_hunks(run, tmp_path, before, hunks, after, newline):
+    (tmp_path / "a.cfg").write_bytes(before.replace("\n", newline).encode())
+    result = run("*** Update File: @D@/a.cfg\n" + hunks)
+    assert not result.get("error"), result
+    assert (tmp_path / "a.cfg").read_bytes().decode() == after.replace("\n", newline)

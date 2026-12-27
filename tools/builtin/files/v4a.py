@@ -332,6 +332,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
         if read_err or simulated is None:
             errors.append(f"{op.file_path}: {read_err or 'file content unavailable'}")
             return
+        placed: dict[str, str] = {}
         for hunk_index, hunk in enumerate(op.hunks, start=1):
             search_lines, replace_lines = _split_hunk(hunk)
             if search_lines == replace_lines:
@@ -349,7 +350,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                     elif ambiguous:
                         errors.append(f"{op.file_path}: addition-only hunk {ambiguous}")
                 # Later hunks see the added lines, as they will when the patch is applied.
-                simulated = _insert_addition_only(simulated, hunk, replace_lines)[0] or simulated
+                simulated = _insert_addition_only(simulated, hunk, replace_lines, placed)[0] or simulated
                 continue
             search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
             new_simulated, count, _strategy, match_error = fuzzy_find_and_replace(
@@ -562,9 +563,11 @@ def _apply_move(op: PatchOperation, file_ops: Any) -> ApplyResult:
         True, f"# Moved: {op.file_path} -> {op.new_path}")
 
 
-def _insert_addition_only(new_content: str, hunk: Hunk, lines: list[str]) -> tuple[Optional[str], Optional[str]]:
+def _insert_addition_only(new_content: str, hunk: Hunk, lines: list[str],
+                          placed: dict[str, str]) -> tuple[Optional[str], Optional[str]]:
     """Place an addition-only hunk after its context hint (or at EOF). Returns (content, error).
-    The added lines take the ending of the line they follow; nothing else changes."""
+    The added lines take the ending of the line they follow; nothing else changes. ``placed`` (one per
+    Update) holds what each hint already got, so a later hunk under the same hint goes below it."""
     if hunk.context_hint:
         occurrences, ambiguous = _hint_ambiguity(
             new_content, hunk.context_hint, " — provide a more unique hint")
@@ -572,12 +575,17 @@ def _insert_addition_only(new_content: str, hunk: Hunk, lines: list[str]) -> tup
             return None, f"Addition-only hunk: {ambiguous}"
         if occurrences == 1 and not hunk.at_eof:
             hint_at = new_content.find(hunk.context_hint)
-            eol = new_content.find('\n', hint_at)
             ending = _ending_of_line_at(new_content, hint_at) or '\n'
-            if eol == -1:
-                return new_content + ending + ending.join(lines), None
-            return (new_content[:eol + 1] + ending.join(lines) + ending
-                    + new_content[eol + 1:]), None
+            end = new_content.find(ending, hint_at)
+            end = len(new_content) if end == -1 else end
+            anchor, block = new_content[new_content.rfind('\n', 0, hint_at) + 1:end], placed.get(hunk.context_hint, '')
+            if not (new_content + ending).startswith(block + ending, end):
+                block = ''  # edited since: only the anchor itself is certain
+            added, at = ending + ending.join(lines), end + len(block)
+            for hint, text in placed.items():  # an anchor inside added lines grows that block too
+                placed[hint] = text.replace(anchor + block, anchor + block + added, 1)
+            placed[hunk.context_hint] = block + added
+            return new_content[:at] + added + new_content[at:], None
     # No hint / hint not found / closed by End of File — append at end.
     ending = _ending_of_line_at(new_content, len(new_content)) or '\n'
     separator = '' if not new_content or new_content.endswith('\n') else ending
@@ -594,13 +602,14 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
     new_content: str = current_content
     notes: list[str] = []  # escape-drift corrections, appended by fuzzy_find_and_replace
     strategies: list[str] = []  # the fuzzy strategies that located the hunks
+    placed: dict[str, str] = {}
     for hunk in op.hunks:
         search_lines, replace_lines = _split_hunk(hunk)
         if search_lines and search_lines == replace_lines:
             continue
         search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
         if not search_lines:
-            inserted, err = _insert_addition_only(new_content, hunk, replace_lines)
+            inserted, err = _insert_addition_only(new_content, hunk, replace_lines, placed)
             if err or inserted is None:
                 return _fail(err or "Could not insert addition-only hunk")
             new_content = inserted

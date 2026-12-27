@@ -525,7 +525,7 @@ class GatewayStatusCommandsMixin:
 
         Gauge, auto-compression threshold/headroom, compression count + last savings, and cumulative
         throughput (labelled as throughput, NOT context size). Resolution: running agent -> cached
-        agent -> SessionStore/SessionDB metadata -> stored usage anchor -> transcript estimate.
+        agent -> SessionStore/SessionDB metadata -> ``stored_occupancy`` -> transcript estimate.
         ``all`` adds listings.
         """
         source = event.source
@@ -554,7 +554,7 @@ class GatewayStatusCommandsMixin:
                 return history_unreadable()
             if used <= 0:
                 used = await self._stored_context_tokens(session_entry.session_id, history)
-                mark = "~"  # messages after the stored count are estimated
+                mark = "~"  # an estimate, at least for what followed the stored count
         # Gauge path: preserve the provenance of the selected occupancy figure.
         if used > 0 and context_length > 0:
             # The snapshot's percent when the gauge shows its own reading; a stored or resolved figure is priced here.
@@ -589,12 +589,12 @@ class GatewayStatusCommandsMixin:
         ])
 
     async def _stored_context_tokens(self, session_id: str, history: list | None) -> int:
-        """The provider count stored on the session row, for a session whose agent is gone or has made no
-        call (hygiene's fallback too); 0 when there is none or *history* no longer holds the messages it priced."""
-        from agent.compaction.usage_anchor import persisted_anchor_tokens
+        """``stored_occupancy`` off the loop; 0 when there is nothing to measure or it cannot be read."""
+        from agent.compaction.ui.display import stored_occupancy
         store = getattr(self, "persistence", None)
-        return await _quiet(lambda: asyncio.to_thread(
-            persisted_anchor_tokens, store, session_id, history, persistence=store)) or 0
+        if store is None or not history:
+            return 0
+        return await _quiet(lambda: asyncio.to_thread(stored_occupancy, store, session_id, history)) or 0
 
     async def _resolve_context_figures(self, agent, snapshot, session_entry, source):
         """``(used, context_length, model_name, window_suffix)`` for /context: used = the agent's

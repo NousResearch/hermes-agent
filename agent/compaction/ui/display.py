@@ -745,6 +745,20 @@ def stored_context_breakdown(system_prompt: str, tools: Sequence[dict], messages
     return _categories(_strip_blocks(system_prompt, skills_index), skills_index, tools, messages, replay=replay)
 
 
+def stored_occupancy(store: Any, session_id: str, history: list[dict]) -> int:
+    """Context size of a session whose agent is gone or has made no call: the provider count on its row while
+    that still prices *history* (hygiene's fallback too), else ``stored_context_breakdown`` over the whole
+    transcript, as the Desktop meter shows (after an undo or a compress); 0 before a first turn."""
+    from agent.compaction.context_accounting import persisted_anchor_tokens
+    from agent.tool_snapshot import pinned_tool_defs
+    if counted := persisted_anchor_tokens(store, session_id, history, persistence=store):
+        return counted
+    row = store.sessions.get(session_id)
+    if row is None or not row.system_prompt:
+        return 0
+    return stored_context_breakdown(row.system_prompt, pinned_tool_defs(row.tool_pin), history)["estimated_total"]
+
+
 def breakdown_replay_route(agent: Any) -> Optional[NativeReplayRoute]:
     """Resolve the wire model without refreshing the account catalog for a status read."""
     from agent.codex_responses_adapter import native_replay_route

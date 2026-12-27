@@ -540,6 +540,10 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
     if live is not None:
         if operation == 'rewind' and owns_projection:
             authority.runner._evict_cached_agent(live.route)
+            # Its prompt count priced the removed turn too (a chat app's /undo clears it the same way).
+            if (sessions := getattr(authority.runner, 'session_store', None)) is not None:
+                await asyncio.to_thread(partial(sessions.update_session, live.route, last_prompt_tokens=0,
+                                                touch_activity=False))
             # The removed turn may hold the result an "unchanged" stub points at.
             from agent.tool_guardrails import _reset_read_dedup_caches
             from gateway.session_ancillary import physical_target

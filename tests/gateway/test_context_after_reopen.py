@@ -3,12 +3,13 @@
 Closing evicts the agent and the reopen rebuilds the routing entry with no prompt count, so /context and /usage
 counted only the visible chat text and /status said 0, although the provider's count was still on the session row.
 """
+import re
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 
-from agent.compaction.usage_anchor import capture_usage_anchor
+from agent.compaction.context_accounting import capture_usage_anchor
 from gateway.config import GatewayConfig
 from gateway.run import GatewayRunner
 from gateway.session_authority import initialize_session_authority
@@ -37,7 +38,7 @@ def _exchange(i):
 
 @pytest_asyncio.fixture
 async def reopened(tmp_path, monkeypatch):
-    """``(db, sid, call)`` for a two-exchange chat priced at ``PRICED``, closed by its viewer and reopened."""
+    """``(runner, sid, call)`` for a two-exchange chat priced at ``PRICED``, closed by its viewer and reopened."""
     (tmp_path / "config.yaml").write_text(
         'model: {default: fake-model, provider: custom, base_url: "http://127.0.0.1:9/v1", context_length: 200000}\n',
         encoding="utf-8")
@@ -64,14 +65,14 @@ async def reopened(tmp_path, monkeypatch):
     await call("session.detach", session_id=sid, subscription_id=created["subscription_id"], end_reason="window_close")
     await async_wait_until(lambda: sid not in authority.sessions)
     await call("session.resume", session_id=sid)
-    yield db, sid, call
+    yield runner, sid, call
     await viewer.close()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("agent", [None, IDLE_AGENT], ids=["no_agent", "agent_without_a_call"])
 async def test_reopened_chat_shows_the_stored_count(reopened, monkeypatch, agent):
-    _db, sid, call = reopened
+    _runner, sid, call = reopened
     monkeypatch.setattr(GatewayRunner, "_cached_agent_for", lambda self, key, **_kw: agent)
     for command in ("context", "usage", "status"):
         output = (await call("slash.exec", session_id=sid, command=command))["output"]
@@ -81,18 +82,21 @@ async def test_reopened_chat_shows_the_stored_count(reopened, monkeypatch, agent
 
 
 @pytest.mark.asyncio
-async def test_a_count_that_cannot_be_checked_is_not_shown(reopened, monkeypatch):
-    """After an undo the stored count priced messages that are gone, and an unreadable transcript cannot confirm it."""
-    db, sid, call = reopened
+async def test_an_undo_leaves_no_count_from_before_it(reopened, monkeypatch):
+    """Also in a chat that was never closed, whose routing entry holds the old count too. The estimate covers the
+    prompt and tool results, not just the chat text. An unreadable transcript shows no count at all."""
+    runner, sid, call = reopened
+    db, route = runner.session_store.persistence, runner.session_authority.sessions[sid].route
+    db.sessions.update_system_prompt(sid, "You are Hermes. " * 1000)  # frozen by a first turn: about 4,000 tokens
+    runner.session_store.update_session(route, last_prompt_tokens=PRICED)
     row = session_row(db, sid)
     second_question = [r["id"] for r in transcript_rows(db, sid) if r["role"] == "user"][1]
     await call("session.mutate", session_id=sid, request_id="undo", operation="rewind",
                expected_revision=row["runtime_revision"], expected_generation=row["runtime_generation"],
                payload={"target_message_id": second_question})
-    for command in ("context", "usage"):
+    for command in ("context", "usage", "status"):
         output = (await call("slash.exec", session_id=sid, command=command))["output"]
-        assert "Estimated context: ~" in output and "64," not in output, command
-    assert "64," not in (await call("slash.exec", session_id=sid, command="status"))["output"]
+        assert re.search(r"~5,\d{3}\b", output) and "64,0" not in output, (command, output)
 
     def unreadable(*_args, **_kwargs):
         raise TranscriptReadError("unreadable")

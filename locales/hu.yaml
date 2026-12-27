@@ -293,8 +293,8 @@ gateway:
       crashed: "✖ {head} — a feldolgozója váratlanul leállt; automatikusan újrapróbáljuk."
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
-      artifact_failed: "{head} - Egy vagy több fájl feltöltése sikertelen volt. Kérd meg a tábla tulajdonosát, hogy keresse meg a hiányzó fájlokat a feladat eseménynaplójában, és küldje el őket újra."
-      artifact_unconfirmed: "{head} - A fájlok kézbesítése nincs megerősítve. Először ellenőrizd a beszélgetést, majd kérd meg a tábla tulajdonosát, hogy a feladat eseménynaplója alapján csak a hiányzó fájlokat küldje el újra."
+      artifact_failed: "⚠️ {head}: nem sikerült kézbesíteni: {files}. Semmi sem veszett el: a feladat előzményei mutatják, hol vannak a fájlok."
+      artifact_unconfirmed: "⚠️ {head}: lehet, hogy nem érkezett meg: {files}. Nézd meg ezt a csevegést, mielőtt újra kéred; a feladat előzményei mutatják, hol vannak a fájlok."
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}Kanban {task_id}"
   personality:

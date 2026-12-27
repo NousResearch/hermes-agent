@@ -293,8 +293,8 @@ gateway:
       crashed: "✖ {head} — its worker stopped unexpectedly; it will be retried automatically."
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
-      artifact_failed: "{head} - One or more file uploads failed. Ask the board owner to retrieve the missing files from the task's event history and resend them."
-      artifact_unconfirmed: "{head} - File delivery is unconfirmed. Check the chat first, then ask the board owner to resend only missing files from the task's event history."
+      artifact_failed: "⚠️ {head}: could not deliver {files}. Nothing is lost: the task's history says where each file is."
+      artifact_unconfirmed: "⚠️ {head}: {files} may not have arrived. Check this chat before asking for it again; the task's history says where each file is."
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}Kanban {task_id}"
 

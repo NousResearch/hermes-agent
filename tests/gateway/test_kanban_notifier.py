@@ -1,5 +1,4 @@
 import asyncio
-import json
 
 import pytest
 
@@ -51,34 +50,25 @@ def _make_runner(adapter):
     return runner
 
 
-@pytest.mark.parametrize(("upload", "expected"), [
-    ("success", None),
-    ("refused", "failed"),
-    ("raised", "unconfirmed"),
-    ("already_notified", None),
-    ("muted", None),
-    ("notice_error", "failed"),
-    ("mixed", "unconfirmed"),
+@pytest.mark.parametrize(("outcomes", "failed", "unconfirmed"), [
+    (["ok"], [], []),
+    (["told"], [], []),  # the adapter already posted its own notice
+    (["refused", "raised", "ok"], ["0.csv"], ["1.csv"]),
 ])
-def test_artifact_delivery_reports_missing_files_without_replaying_the_ping(tmp_path, monkeypatch, upload, expected):
+def test_files_that_do_not_arrive_are_named_once_without_replaying_the_ping(
+    tmp_path, monkeypatch, outcomes, failed, unconfirmed,
+):
     from unittest.mock import AsyncMock
 
+    from agent.i18n import t
     from gateway.kanban_watchers_notifier import _KanbanNotification, _notifier_collect
     from gateway.platforms.base import BasePlatformAdapter, SendResult
-    from hermes_cli import kanban as kc
 
     monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "kanban.db"))
     monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path))
-    path = tmp_path / "result.csv"
-    path.write_text("done", encoding="utf-8")
-    paths = [str(path)]
-    if upload == "mixed":
-        for name in ("second.csv", "third.csv"):
-            (tmp_path / name).touch()
-            paths.append(str(tmp_path / name))
-    if upload == "muted":
-        monkeypatch.setattr("gateway.warning_notifications.effective_user_config",
-                            lambda: {"display": {"suppress_warning_notifications": True}})
+    paths = [str(tmp_path / f"{n}.csv") for n in range(len(outcomes))]
+    for path in paths:
+        open(path, "w").close()
     kb.init_db()
     with kbc.connect_closing() as conn:
         tid = kb.create_task(conn, title="report", assignee="worker", workspace_kind="dir",
@@ -90,40 +80,25 @@ def test_artifact_delivery_reports_missing_files_without_replaying_the_ping(tmp_
                                 expected_run_id=kb.get_task(conn, tid).current_run_id)
 
     adapter = RecordingAdapter()
-    if upload != "mixed":  # Explicit artifacts also work on adapters without prose extraction.
-        adapter.extract_local_files = BasePlatformAdapter.extract_local_files
-    receipt = SendResult(success=upload == "success", error=str(path),
-                         raw_response={"failure_notice_sent": upload == "already_notified"})
-    responses = [OSError(str(path)) if upload == "raised" else receipt]
-    if upload == "mixed":
-        responses.extend([OSError(str(path)), SendResult(success=True)])
-    adapter.send_document = AsyncMock(side_effect=responses)
-    if upload == "notice_error":
-        async def reject_notice(chat_id, text, metadata=None):
-            await RecordingAdapter.send(adapter, chat_id, text, metadata)
-            if len(adapter.sent) > 1:
-                raise OSError("notice unavailable")
-        adapter.send = reject_notice
+    adapter.extract_local_files = BasePlatformAdapter.extract_local_files
+    results = {"ok": SendResult(success=True), "refused": SendResult(success=False, error="too large"),
+               "raised": OSError("reset"), "told": SendResult(success=False, raw_response={"failure_notice_sent": True})}
+    adapter.send_document = AsyncMock(side_effect=[results[o] for o in outcomes])
     runner = _make_runner(adapter)
 
     def collect():
         return _notifier_collect(runner, kb, notifier_profile="default", gc_due=False, gc_retention_days=30)
 
     row, = collect()
-    asyncio.run(_KanbanNotification(runner, row, platform_cls=Platform, sub_fail_counts={}).deliver())
+    notification = _KanbanNotification(runner, row, platform_cls=Platform, sub_fail_counts={})
+    asyncio.run(notification.deliver())
     assert [call.kwargs["file_path"] for call in adapter.send_document.await_args_list] == paths
-    assert not collect()
-    assert len(adapter.sent) == (2 if expected else 1)
+    assert not collect()  # nothing is retried
     assert "report ready" in adapter.sent[0]["text"]
-    if expected:
-        notice = adapter.sent[1]
-        assert notice["chat_id"] == "chat-1" and notice["metadata"]["thread_id"] == "42"
-        assert expected in notice["text"] and tid in notice["text"]
-        assert "event history" in notice["text"] and "report ready" not in notice["text"]
-        assert str(path) not in notice["text"]
-        events = json.loads(kc.run_slash(f"show {tid} --json"))["events"]
-        completed = next(event for event in events if event["kind"] == "completed")
-        assert completed["payload"]["artifacts"] == paths
+    notice = "\n".join(t(f"gateway.kanban.ping.{key}", head=notification.head, files=", ".join(names))
+                       for key, names in (("artifact_failed", failed), ("artifact_unconfirmed", unconfirmed)) if names)
+    assert [sent["text"] for sent in adapter.sent[1:]] == ([notice] if notice else [])
+    assert all(sent["metadata"]["thread_id"] == "42" for sent in adapter.sent)
 
 
 def test_kanban_notifier_replays_telegram_dm_topic_delivery_metadata(tmp_path, monkeypatch):

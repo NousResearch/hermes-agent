@@ -290,8 +290,8 @@ gateway:
       crashed: "✖ {head} — 其工作者意外停止；將自動重試。"
       status: "🔄 {head} → {status}"
       board_tag: "[{board}] "
-      artifact_failed: "{head} - 部分檔案上傳失敗。請聯絡看板負責人，根據任務事件記錄找回並補傳缺少的檔案。"
-      artifact_unconfirmed: "{head} - 尚未確認檔案是否送達。請先檢查聊天記錄，再聯絡看板負責人根據任務事件記錄僅補傳缺少的檔案。"
+      artifact_failed: "⚠️ {head}：未能送達 {files}。檔案沒有遺失，任務歷史記錄中有每個檔案的位置。"
+      artifact_unconfirmed: "⚠️ {head}：{files} 可能沒有送達。再次索取前請先查看此聊天；任務歷史記錄中有每個檔案的位置。"
       assignee_tag: "@{assignee} "
       head: "{board_tag}{assignee_tag}Kanban {task_id}"
   personality:

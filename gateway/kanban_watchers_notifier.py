@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import logging
 import re
 import time
 from functools import partial
@@ -775,44 +774,45 @@ class _KanbanNotification:
             raise RuntimeError(f"adapter send() reported failure: {getattr(_send_res, 'error', None) or 'unknown error'}")
         logger.debug("kanban notifier: delivered %s event for %s to %s/%s on board %s",
                      ev.kind, self.task_id, self.platform_str, sub["chat_id"], self.board_slug)
-        # The text has arrived. Neither a failed attachment nor a failed recovery
-        # notice should rewind the claim and replay the ping or successful files.
+        # Upload artifact paths from the handoff payload / legacy result as native files. Both handoff
+        # kinds stage files for exactly this: a review-bound card's files exist precisely so the human
+        # sees them at handoff time.
         if ev.kind in ("completed", "review_requested"):
-            await self._send_artifacts(ev, metadata)
+            try:
+                await self._send_artifacts(ev, metadata)
+            except Exception:  # health: allow BLE001 -- the text already landed: a failed upload must not resend it
+                logger.debug("kanban notifier: artifact delivery for %s failed", self.task_id, exc_info=True)
         return True
 
     async def _send_artifacts(self, ev: Any, metadata: dict) -> None:
-        from gateway.warning_notifications import present_notification
+        """Upload the handoff's files, then name the ones that did not arrive in ONE follow-up message.
 
+        The text already landed, so nothing here rewinds the claim: a retry would repeat the text and
+        every file that did arrive. The task's event keeps the paths for a resend.
+        """
+        from gateway.warning_notifications import present_notification
         chat_id = self.sub["chat_id"]
         # Text a chat member typed names no deliverable: neither this handoff's nor the card's result,
         # which someone else may have written since.
         typed = (ev.payload or {}).get("deliver_files") is False
-        try:
-            uploads = await self.runner._deliver_kanban_artifacts(
-                adapter=self.adapter, chat_id=chat_id, metadata=metadata,
-                event_payload=None if typed else getattr(ev, "payload", None),
-                task=self.task if self.d.get("result_files") else None,
-            )
-            if not uploads or not (uploads.failed or uploads.unconfirmed):
-                return
-            uncertain = uploads.unconfirmed
-        except Exception:
-            # Discovery can fail on a text-only adapter before we know of any files.
-            logging.getLogger(__name__).debug("kanban artifact discovery failed for %s", self.task_id, exc_info=True)
+        refused, unconfirmed = await self.runner._deliver_kanban_artifacts(
+            adapter=self.adapter, chat_id=chat_id, metadata=metadata,
+            event_payload=None if typed else getattr(ev, "payload", None),
+            task=self.task if self.d.get("result_files") else None,
+        )
+        lines = [t(f"gateway.kanban.ping.{key}", head=self.head, files=", ".join(names)[:300])
+                 for key, names in (("artifact_failed", refused), ("artifact_unconfirmed", unconfirmed)) if names]
+        if not lines:
             return
+        result = None
 
         async def send_notice():
-            key = "gateway.kanban.ping.artifact_unconfirmed" if uncertain else "gateway.kanban.ping.artifact_failed"
-            result = await self.adapter.send(chat_id, t(key, head=self.head), metadata=metadata)
-            if getattr(result, "success", True) is False:
-                logger.warning("kanban notifier: artifact notice rejected for %s", self.task_id)
-
-        try:
-            await present_notification(send_notice, platform=self.platform_str)
-        except Exception as exc:
-            logger.warning("kanban notifier: artifact notice for %s failed (%s)", self.task_id, type(exc).__name__)
-            logging.getLogger(__name__).debug("kanban artifact notice traceback", exc_info=True)
+            nonlocal result
+            result = await self.adapter.send(chat_id, "\n".join(lines), metadata=metadata)
+        await present_notification(send_notice, platform=self.platform_str)
+        if getattr(result, "success", True) is False:
+            logger.warning("kanban notifier: missing-file notice for %s was refused: %s",
+                           self.task_id, getattr(result, "error", None))
 
     async def _send_pings(self) -> bool:
         """Send every text ping; False when a send failed (claim already rewound/dropped)."""

@@ -60,6 +60,14 @@ def _run(script_text: str, tmp_path: Path, cwd: Path, env: dict) -> subprocess.C
 
 # ── pinned-source step ────────────────────────────────────────────────────────
 
+def test_pinned_source_validator_provisions_desktop_parser():
+    from scripts.ci.setup_toolchain import packages, parse_package_list
+
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pinned-source-validate"]["steps"]
+    inputs = next(step["with"] for step in steps if step.get("uses") == "./.github/actions/setup-pm")
+    assert "node" in packages(inputs["toolchain"], parse_package_list(inputs.get("packages", "")))
+
+
 @pytest.fixture
 def origin(tmp_path):
     repo = tmp_path / "origin"

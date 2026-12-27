@@ -68,6 +68,7 @@ jobs:
         uses: ./.github/actions/setup-pm
         with:
           toolchain: python
+          packages: node  # Desktop syntax checks resolve Node from the PM store.
           extras: '[]'
 
       - name: Clone each entry at its pinned sha and validate

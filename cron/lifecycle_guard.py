@@ -629,7 +629,7 @@ def _shell_regions(text: str) -> Iterator[str]:
 def _split_logical_lines(text: str) -> Iterator[str]:
     """A quoted newline is data; an apostrophe in a comment is not a quote."""
     if "\n" not in text:
-        yield text
+        yield expand_ansi_c_quotes(text)
         return
     for region in _shell_regions(text):
         start = 0
@@ -1212,9 +1212,9 @@ def _command_substitutions(command: str) -> Iterator[str]:
                 yield region[start:end - 1]
 
 
-def _iter_shell_command_payloads(command: str) -> Iterator[str]:
-    """Yield executable substitutions and string arguments to shell runners for the same bounded walk."""
-    yield from _command_substitutions(command)
+def _iter_shell_command_payloads(command: str, *, shell_text: str) -> Iterator[str]:
+    """Only shell text has substitutions; explicit shell runners remain visible everywhere."""
+    yield from _command_substitutions(shell_text)
     for segment in _iter_command_segments(command):
         index = _command_token_index(segment)
         if index is None:
@@ -1577,6 +1577,7 @@ def _contains_unsafe_gateway_action(
     read_remote_script: Optional[_ReadRemoteScriptFn] = None, executed: bool = True,
     written: Optional[dict[Path, list[str]]] = None, charge: bool = True,
     gateway_pid: Optional[int] = None, soft_refs: bool = False, rescan: bool = False,
+    shell_start: int = 0,
 ) -> bool:
     """``executed=False`` means *command* is the content of a file that is only MENTIONED in inert
     (masked) text: it is still scanned for a literal lifecycle command, but "could not scan" (budget,
@@ -1625,7 +1626,10 @@ def _contains_unsafe_gateway_action(
 
     walk_command = strip_inert_heredoc_bodies(command)
 
-    for payload in _iter_shell_command_payloads(walk_command):
+    # Backticks in Markdown and interpreter sources are not shell substitutions. Slice before
+    # masking: removing a heredoc body can change the offset of the attached job script.
+    shell_text = strip_inert_heredoc_bodies(command[shell_start:]) if shell_start else walk_command
+    for payload in _iter_shell_command_payloads(walk_command, shell_text="" if soft_refs else shell_text):
         if recurse(payload, cwd, executed):
             return True
 
@@ -1692,12 +1696,14 @@ def _contains_unsafe_gateway_action(
 def scan_gateway_lifecycle(
     command: str, *, cwd: Optional[str] = None,
     read_remote_script: Optional[_ReadRemoteScriptFn] = None,
-    gateway_pid: Optional[int] = None,
+    gateway_pid: Optional[int] = None, shell_start: int = 0,
 ) -> tuple[bool, Optional[str]]:
     """``(unsafe, refusal)``: *refusal* names a non-lifecycle reason the walk failed closed (budget,
     size, device, live SQLite, cloud, read time limit) so callers can tell the model; ``None`` when the verdict is a
     real lifecycle command or the command is allowed. *gateway_pid* additionally refuses executed
     literal-PID kills of that process; pass it only when the command runs in this PID namespace.
+    *shell_start* excludes a cron prompt prefix from substitution parsing only. Nested shell
+    payloads start at zero and share the original scan budget.
 
     Total by construction: never raises. Direct scans are pure string ops; the referenced-script
     walk (filesystem, remote backends, shlex on decoded bytes) is best-effort defense-in-depth — an
@@ -1712,7 +1718,7 @@ def scan_gateway_lifecycle(
     try:
         unsafe = _contains_unsafe_gateway_action(
             command, cwd=cwd, depth=0, visited={}, budget=budget,
-            read_remote_script=read_remote_script, gateway_pid=gateway_pid,
+            read_remote_script=read_remote_script, gateway_pid=gateway_pid, shell_start=shell_start,
         )
         return unsafe, budget.refusal if unsafe else None
     except Exception:
@@ -1746,6 +1752,7 @@ def check_gateway_lifecycle(prompt: Optional[str], script: Optional[str] = None)
     through by being split across the two. Callers let the ``ValueError``-shaped exception
     propagate."""
     combined = prompt or ""
+    script_text = ""
     python_script = False
     refusal: Optional[str] = None
     if script:
@@ -1787,7 +1794,8 @@ def check_gateway_lifecycle(prompt: Optional[str], script: Optional[str] = None)
             unsafe = _lifecycle_command_scan_with_data_exemption(combined)
     else:
         unsafe, refusal = scan_gateway_lifecycle(
-            combined, cwd=_resolve_script_directory(script) if script else None
+            combined, cwd=_resolve_script_directory(script) if script else None,
+            shell_start=len(combined) - len(script_text),
         )
     if unsafe and refusal:
         raise GatewayLifecycleBlocked(

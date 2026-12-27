@@ -70,12 +70,13 @@ plugin = Plugin()
 
 
 @plugin.tool
-def model_lookup(ctx: ToolCall, names: list[str], routes: list[list[str]]):
+def model_lookup(ctx: ToolCall, names: list[str], routes: list[list[str]], efforts: list[list[str]] | None = None):
     models = ctx.services.models
     return {
         "pid": os.getpid(),
         "ids": [models.normalize_provider(name) for name in names],
         "tiers": [models.service_tier(*route) for route in routes],
+        "efforts": [list(models.efforts(*route)) for route in (efforts or ())],
     }
 """
 
@@ -178,13 +179,16 @@ def lookup(request, tmp_path, monkeypatch):
     base = yaml.safe_load((home / "config.yaml").read_text())
     manager = plugins.get_plugin_manager()
 
-    def ask(config, names=(), routes=(), env=None):
+    def ask(config, names=(), routes=(), efforts=(), env=None):
         (home / "config.yaml").write_text(yaml.safe_dump({**base, **config}))
         with pytest.MonkeyPatch.context() as patch:
             for name, value in (env or {}).items():
                 patch.setenv(name, value)
             result = json.loads(handle_function_call(
-                "model_lookup", {"names": list(names), "routes": [list(route) for route in routes]}))
+                "model_lookup", {
+                    "names": list(names), "routes": [list(route) for route in routes],
+                    "efforts": [list(route) for route in efforts],
+                }))
         assert "error" not in result, result
         assert (result["pid"] != os.getpid()) == (request.param == "host")
         return result
@@ -223,6 +227,35 @@ def test_named_endpoints_offer_the_tiers_of_the_host_they_name(lookup) -> None:
     routes = [*((name, "gpt-6.2-astra", "fast") for name in names), ("myoai", "gpt-6.2-astra", "ultrafast"),
               ("anthropic", "claude-opus-5", "fast")]
     assert lookup(config, routes=routes)["tiers"] == [*["fast"] * 5, None, None, "ultrafast", None]
+
+
+def test_efforts_match_explicit_per_model_declarations(lookup) -> None:
+    from agent.reasoning_effort import offered_effort_levels
+
+    config = {
+        "providers": {
+            "relay-a": {
+                "base_url": "http://127.0.0.1:8081/v1",
+                "models": {"demo": {"reasoning_efforts": ["high", "low"]}, "off-only": {"reasoning_efforts": ["none"]}},
+            },
+            "relay-b": {
+                "base_url": "http://127.0.0.1:8082/v1",
+                "models": {"demo": {"reasoning_efforts": ["medium", "high"]}},
+            },
+        },
+        "custom_providers": [
+            {"name": "legacy-relay", "base_url": "http://127.0.0.1:8083/v1",
+             "models": {"demo": {"reasoning_efforts": ["low", "xhigh"]}}},
+        ],
+    }
+    routes = (
+        ("relay-a", "demo"), ("custom:relay-a", "demo"), ("relay-b", "demo"),
+        ("relay-a", "off-only"), ("legacy-relay", "demo"), ("unknown-xyz", "demo"),
+    )
+    got = lookup(config, efforts=routes)["efforts"]
+    assert got[:5] == [["low", "high"], ["low", "high"], ["medium", "high"], [], ["low", "xhigh"]]
+    assert got[:5] == [[lv for lv in offered_effort_levels(p, m) if lv != "none"] for p, m in routes[:5]]
+    assert "ultra" in got[5] and "persistent" not in got[5]
 
 
 _CLAUDE, _GPT, _GROK = ("claude-opus-5", "fast"), ("gpt-6.2-astra", "fast"), ("grok-4.6", "fast")

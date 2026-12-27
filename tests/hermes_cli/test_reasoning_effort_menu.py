@@ -59,3 +59,20 @@ def test_hermes_model_offers_reasoning_whenever_a_pick_is_saved(tmp_path, monkey
         monkeypatch.setitem(main._PROVIDER_MODEL_FLOWS, slug, flow)
         main.select_provider_and_model()
         assert prompted == expected
+
+
+def test_main_model_reasoning_efforts_honors_explicit_declarations(tmp_path, monkeypatch):
+    from hermes_cli.config import save_config
+    from hermes_cli.main_provider_setup import _main_model_reasoning_efforts
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    save_config({
+        "providers": {
+            "relay-a": {
+                "base_url": "http://127.0.0.1:8081/v1",
+                "models": {"demo": {"reasoning_efforts": ["low", "high"]}, "off": {"reasoning_efforts": ["none"]}},
+            },
+        },
+    })
+    assert _main_model_reasoning_efforts("demo", "relay-a") == ["low", "high"]
+    assert _main_model_reasoning_efforts("off", "relay-a") is None

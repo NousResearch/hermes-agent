@@ -317,6 +317,11 @@ function isSidebarChatSource(source: null | string | undefined): boolean {
   return !id || (!NON_CHAT_NO_PROJECT_SOURCES.has(id) && !isMessagingSource(id))
 }
 
+/** The project this window filed a chat under, for a chat with no listed row (an unsent project tab). */
+export function landedPortalMembership(owner: AgentSidebarOwner, sessionId: string): null | string | undefined {
+  return landedMemberships.get(portalOptimisticKey(owner, sessionId))?.projectId
+}
+
 export function patchLoadedSessionProjectId(
   owner: AgentSidebarOwner,
   sessionId: string,

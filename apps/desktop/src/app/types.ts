@@ -93,6 +93,7 @@ export interface SessionSteerResponse {
 }
 
 export interface SessionRedirectResponse {
+  correction_id?: string
   status?: 'redirected' | 'queued' | 'rejected'
   text?: string
   /** Accepted: the send id the stored row will carry. Absent from an older gateway. */
@@ -153,6 +154,8 @@ export interface PersistedDisplayTranscriptProvenance {
 }
 
 export interface ClientSessionState {
+  /** An execution event can beat its corresponding RPC response. */
+  recentCorrections?: string[]
   storedSessionId: string | null
   owner?: SessionOwnerScope
   transcriptAuthorityEpoch?: number

@@ -40,6 +40,7 @@ import { clearReplyTarget, type ReplyTarget, replyTargetFor } from '@/store/repl
 import { $sessionsLoading } from '@/store/session'
 
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
+import { safeQueueEnabled } from '../contrib'
 import { replaceQueuedPrompt } from '../discard-lost-prompt'
 import { composerPlainText } from '../rich-editor'
 import { useComposerScope } from '../scope'
@@ -792,8 +793,8 @@ export function useComposerQueue({
       triggerHaptic('submit')
 
       // Only `interrupt` may cut the reply being written; under the other modes it joins the turn.
-      const mode = busyInputMode === 'steer' || busyInputMode === 'queue' ? 'steer' : 'interrupt'
-      const accepted = await Promise.resolve(onSteer(resolved.transportText, mode))
+      const joins = safeQueueEnabled() || busyInputMode === 'steer' || busyInputMode === 'queue'
+      const accepted = await Promise.resolve(onSteer(resolved.transportText, joins ? 'steer' : 'interrupt'))
 
       // Rejected (turn already settling, gateway said no): leave the entry
       // queued exactly where it was — the settle drain picks it up, so the
@@ -831,8 +832,9 @@ export function useComposerQueue({
   // first Enter's steer didn't land, so retry that: the words join the live
   // turn as a bubble, with no interrupt and no settle wait. A payload a steer
   // can't carry (attachments, hidden notes, expanded skills) or a refused
-  // steer falls back to send-now's interrupt. A row the gateway holds goes through
-  // the gateway's own steer, like its Steer button: refused, it stays queued.
+  // steer falls back to send-now's interrupt, unless a contribution opted into
+  // safeQueue. A row the gateway holds goes through the gateway's own steer,
+  // like its Steer button: refused, it stays queued.
   const busyRef = useRef(busy)
   busyRef.current = busy
   const steeringIdsRef = useRef(new Set<string>())
@@ -842,6 +844,10 @@ export function useComposerQueue({
       if (sessionLoading) {
         return false
       }
+
+      // Snapshot before awaiting: unloading a contribution cannot turn a refusal into an interrupt.
+      const safe = safeQueueEnabled()
+      const sendNow = () => !safe && sendQueuedUnlessPaused(id)
 
       // A repeat Enter mid-steer must not interrupt the turn about to take it.
       if (steeringIdsRef.current.has(id)) {
@@ -866,7 +872,7 @@ export function useComposerQueue({
       }
 
       if (!busy || !entry || entry.displayKind || entry.displayText || !isSteerableEntry(entry)) {
-        return sendQueuedUnlessPaused(id)
+        return sendNow()
       }
 
       steeringIdsRef.current.add(id)
@@ -875,9 +881,7 @@ export function useComposerQueue({
       // Settled while we asked: the idle auto-drain already owns the entry.
       return (
         steered ||
-        (busyRef.current &&
-          getQueuedPrompts(activeQueueSessionKey!).some(e => e.id === id) &&
-          sendQueuedUnlessPaused(id))
+        (busyRef.current && getQueuedPrompts(activeQueueSessionKey!).some(e => e.id === id) && sendNow())
       )
     },
     [activeQueueSessionKey, backendSwitching, busy, queueEdit, sendQueuedUnlessPaused, sessionId, sessionLoading, steerQueuedUnlessPaused, t]

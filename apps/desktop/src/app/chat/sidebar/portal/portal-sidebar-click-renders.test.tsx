@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -8,7 +9,9 @@ import * as api from '@/api/client'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { registry } from '@/contrib/registry'
 import type { SessionInfo } from '@/hermes'
+import { migrateAgentSidebarPreferences, onSidebarOwnerChange } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
@@ -21,6 +24,8 @@ import {
 } from '@/store/session'
 import { $sessionTiles, recordSessionEventScope } from '@/store/session-states'
 import { stubMenuDomApis } from '@/test/jsdom'
+
+import type { SidebarSessionView } from '../session-view'
 
 import type * as RowIndicator from './portal-row-indicator'
 import type * as SidebarMotion from './portal-sidebar-motion'
@@ -269,6 +274,101 @@ describe('PortalSidebar session click', () => {
     expect(lit()[0]).not.toBe(home)
     act(() => $sessionTiles.set([]))
     expect(lit()).toEqual([home])
+  })
+
+  it('keeps the grouped copy its open tab uses when two connections reach one gateway', () => {
+    const connections = ['m0', 'm1']
+    $fleetRoster.set({
+      agents: [],
+      sources: connections.map(connectionId => ({
+        connectionId,
+        installId: 'gw-lan',
+        kind: 'remote',
+        label: connectionId,
+        reachable: true
+      }))
+    } as never)
+    $sessions.set(connections.map(connection_id => ({ ...SESSIONS[0], connection_id, id: 'shared', title: `Via ${connection_id}` })))
+    const view = atom<SidebarSessionView>({
+      group: () => 'all',
+      render: ({ sections }) => <section data-list="all">{sections.get('all')?.rows}</section>
+    })
+    const dispose = registry.register({ area: 'sidebar.sessions', data: view, id: 'all' })
+    try {
+      const { container } = mount()
+      const grouped = () => within(container.querySelector<HTMLElement>('[data-list="all"]')!).getByText(/^Via/).textContent
+      const first = grouped()
+      const other = first === 'Via m0' ? 'm1' : 'm0'
+      act(() => $sessionTiles.set([{ ownerRoute: { connectionId: other, profile: 'default' }, storedSessionId: 'shared' }]))
+      expect(grouped()).toBe(`Via ${other}`)
+      act(() => $sessionTiles.set([]))
+      expect(grouped()).toBe(first)
+    } finally {
+      dispose()
+    }
+  })
+
+  it('matches local filter owners, grouped rows and details to the same rename identity', () => {
+    const local = { connectionId: null, profile: 'coder' }
+    const renamed = { ...local, profile: 'renamed' }
+    const change = vi.fn()
+    const unsubscribe = onSidebarOwnerChange(change)
+    $sessions.set([{ ...SESSIONS[0], connection_id: 'local', profile: local.profile }])
+    const roster = vi.fn(() => 'Local')
+    const group = vi.fn(() => 'all')
+    const detail = vi.fn<NonNullable<SidebarSessionView['renderDetail']>>(() => null)
+    const view = atom<SidebarSessionView>({
+      includeOwner: owner => owner.connectionId === local.connectionId && owner.profile === local.profile,
+      filterLabel: roster,
+      group,
+      render: ({ sections }) => sections.get('all')?.rows,
+      renderDetail: detail
+    })
+    const dispose = registry.register({ area: 'sidebar.sessions', data: view, id: 'local' })
+    try {
+      mount()
+      act(() => migrateAgentSidebarPreferences({ ...local, connectionId: 'local' }, renamed.profile))
+      expect(change).toHaveBeenCalledWith(local, renamed)
+      expect(roster).toHaveBeenCalledWith(
+        expect.objectContaining({ agents: expect.arrayContaining([expect.objectContaining(local)]) })
+      )
+      expect(group).toHaveBeenCalledWith(expect.objectContaining(local))
+      expect(detail.mock.calls[0]?.[0]).toMatchObject({ agent: local })
+    } finally {
+      unsubscribe()
+      dispose()
+    }
+  })
+
+  it('partitions native rows, keeps clicks local and returns them to agents on disposal', () => {
+    const view = atom<SidebarSessionView>({
+      group: () => 'all',
+      render: ({ pinned, sections }) => (
+        <>
+          {pinned}
+          <section data-list="all">{sections.get('all')?.rows}</section>
+        </>
+      )
+    })
+    const dispose = registry.register({ area: 'sidebar.sessions', data: view, id: 'all' })
+    try {
+      const { container } = mount()
+      const rows = () => container.querySelectorAll('[data-list="all"] .portal-session-row')
+      expect(rows()).toHaveLength(SESSIONS.length)
+      expect(container.querySelectorAll('.portal-session-row')).toHaveLength(SESSIONS.length)
+      fireEvent.click(rows()[0])
+      renders.rows = 0
+      fireEvent.click(rows()[1])
+      expect(rows()[1].getAttribute('aria-current')).toBe('page')
+      expect(renders.rows).toBeLessThanOrEqual(2)
+      act(() => view.set({ ...view.get(), includeOwner: owner => owner.connectionId === 'm1' }))
+      expect(rows()).toHaveLength(SESSIONS.filter(row => row.connection_id === 'm1').length)
+      act(dispose)
+      expect(rows()).toHaveLength(0)
+      expect(container.querySelectorAll('.portal-session-row')).toHaveLength(SESSIONS.length)
+    } finally {
+      dispose()
+    }
   })
 
   it('keeps a click inside search results to the lists it leaves and lands on', () => {

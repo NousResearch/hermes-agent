@@ -137,7 +137,7 @@ it('pairs only the queue projection, preserving equal corrections and different 
       correction,
       chatMessageText(oldQueue)
     ])
-    expect(current.filter(row => row.id === 'user-queued-runtime')).toHaveLength(1)
+    expect(current.filter(row => row.id === 'user-queued-runtime')).toMatchObject([{ followUp: 'queue' }])
     expect(current).toContainEqual(unrelatedUser)
     expect(current).toContainEqual(oldQueue)
     expect(current).toContainEqual(response)

@@ -8,6 +8,7 @@ import { AttachmentList } from '../attachments'
 import { type CompactControlsSheetState, ComposerCompactKeyboardControlsButton } from '../compact-controls-sheet'
 import { COMPOSER_AREAS } from '../contrib'
 import { ComposerModelRow } from '../controls'
+import { NewChatSlot } from '../new-chat-slot'
 
 interface ClassicComposerBodyProps {
   attachments: ComposerAttachment[]
@@ -89,6 +90,7 @@ export function ClassicComposerBody({
             profile={profile}
           />
           <ContribSlot area={COMPOSER_AREAS.leading} />
+          <NewChatSlot />
         </div>
         <div className="min-w-0 [grid-area:input]">{input}</div>
         <div

@@ -542,6 +542,22 @@ it.each(rebuiltRuntimeCases)(
   }
 )
 
+it.each([
+  ['interrupt', 'queued', 'queue'],
+  ['interrupt', 'redirected', 'redirect'],
+  ['steer', 'queued', 'steer']
+] as const)('reports %s accepted as %s without inventing a receipt on an older gateway', async (mode, status, followUp) => {
+  seed()
+  vi.mocked(requestGatewayForAgent).mockResolvedValue({ status })
+  await act(async () => {
+    expect(await handle.actions.redirectPrompt('same', mode)).toBe(true)
+  })
+  const row = handle.cache.sessionStateByRuntimeIdRef.current.get('rt-B')?.messages.at(-1)
+  expect(row).toMatchObject({ role: 'user', followUp })
+  expect(row?.correctionId).toBeUndefined()
+  expect(row?.applied).toBeUndefined()
+})
+
 it.each(['interrupt', 'steer'] as const)(
   'a %s correction the owner consumed as a voice stop settles with no user bubble (TUI-26)',
   async mode => {

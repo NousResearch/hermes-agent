@@ -5241,6 +5241,7 @@
     "settings.connections.updateAllUnknown",
     "settings.connections.updateAvailableShort",
     "settings.connections.updateSkippedCloud",
+    "settings.connections.updateSkippedRunningWork",
     "settings.connections.updateSkippedTargetChanged",
     "settings.connections.updateUpToDate",
     "settings.connections.urlTitle",

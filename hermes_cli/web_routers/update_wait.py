@@ -13,6 +13,7 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -246,6 +247,22 @@ def _enrich_process_identity(
     return direct_sid, title
 
 
+_SIDE_AGENT_TITLES = {"bg": "Background prompt", "btw": "Side question", "preview": "Preview restart"}
+
+
+def _enrich_side_agent_identity(
+    unit: dict[str, Any],
+    _profile_home: Path,
+    _raw_session: Optional[str],
+    direct_sid: Optional[str],
+    _profile: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    # The thread is named after its task, ``side-agent-bg_1a2b3c`` (``gateway/session_tui_side.py``).
+    prefix, _, task = str(unit.get("thread") or "").removeprefix("side-agent-").partition("_")
+    title = _SIDE_AGENT_TITLES.get(prefix)
+    return direct_sid, f"{title} {task}".strip() if title else None
+
+
 _KIND_ENRICHERS: dict[
     str,
     Callable[
@@ -259,6 +276,7 @@ _KIND_ENRICHERS: dict[
     "cron": _enrich_cron_identity,
     "delegation": _enrich_delegation_identity,
     "process": _enrich_process_identity,
+    "side_agent": _enrich_side_agent_identity,
 }
 
 
@@ -324,9 +342,11 @@ def collect_update_active_work() -> list[dict[str, Any]]:
 
 
 def collect_gateway_active_work(homes: list[Path], *, timeout: float) -> list[dict[str, Any]]:
-    """The same for exactly the gateways of *homes*, each given *timeout* seconds to answer."""
+    """The same for exactly the gateways of *homes*, asked at once: *timeout* seconds bound them all."""
     root_home = get_default_hermes_root(home=get_hermes_home())
-    return _enriched_units(_raw_active_work_units(homes, root_home, timeout), root_home)
+    with ThreadPoolExecutor(max_workers=max(1, len(homes))) as pool:
+        answers = pool.map(lambda home: _raw_active_work_units([home], root_home, timeout), homes)
+        return _enriched_units([unit for units in answers for unit in units], root_home)
 
 
 def _enriched_units(raw_units: list[dict[str, Any]], root_home: Path) -> list[dict[str, Any]]:

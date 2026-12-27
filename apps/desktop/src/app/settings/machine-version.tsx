@@ -111,6 +111,7 @@ export function notifyMachineUpdateResults(
     } else if (row.skipped && row.reason === 'cloud-managed') {
       notify({ title: row.label, message: s.updateSkippedCloud })
     } else if (row.skipped && row.reason === 'active-work') {
+      notify({ title: row.label, message: s.updateSkippedRunningWork })
       confirmRunningWork(row.activeWork ?? [])
     } else if (row.skipped && row.reason === 'target-changed') {
       notify({ kind: 'warning', title: row.label, message: s.updateSkippedTargetChanged })

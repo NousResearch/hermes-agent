@@ -1355,11 +1355,11 @@ def _model_id_matches(candidate_id: str, lookup_model: str) -> bool:
 
 def _ollama_show(server_url: str, api_key: object, bare_model: str, timeout: float = 3.0, *, note_blackhole: bool = False, auth_url: str = "") -> Optional[dict[str, Any]]:
     """Ollama ``/api/show`` JSON for ``bare_model``, or None on any failure (``note_blackhole``: connect timeouts condemn the host)."""
-    import httpx
     try:
-        with httpx.Client(timeout=timeout, headers=_auth_headers(api_key, auth_url or server_url), verify=model_metadata_http.resolve_verify(server_url)) as client:
-            resp = client.post(f"{server_url}/api/show", json={"name": bare_model})
-            return resp.json() if resp.status_code == 200 else None
+        resp = model_metadata_http.post_json(f"{server_url}/api/show", {"name": bare_model}, timeout=timeout,
+                                             headers=_auth_headers(api_key, auth_url or server_url),
+                                             verify=model_metadata_http.resolve_verify(server_url))
+        return resp.json() if resp.status_code == 200 else None
     except Exception as exc:
         if note_blackhole:
             _note_if_connect_timeout(exc, server_url)

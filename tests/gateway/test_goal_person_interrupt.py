@@ -3,6 +3,8 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from gateway.run_goals import goal_round_key
 from gateway.session_authority import LiveSession, SessionAuthority
 from gateway.session_automation import GOAL_WAKE, queued_goal_wakes
@@ -40,6 +42,7 @@ def test_interruption_is_scoped_to_the_active_round_and_its_wakes(tmp_path):
         assert GoalState.from_json(store.state_meta.get("goal:s")).status == "active"
 
 
+@pytest.mark.requires_wal
 def test_a_stop_looks_for_a_goal_without_waiting_for_the_writer(tmp_path):
     """Stop's answer and a mid-turn correction both ask for the goal; another chat's long write must not hold them."""
     with open_persistence(profile_scope(home=tmp_path)) as store:

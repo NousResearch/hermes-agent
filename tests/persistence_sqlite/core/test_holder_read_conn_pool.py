@@ -629,6 +629,28 @@ def test_no_read_connection_is_opened_without_descriptor_headroom(db, monkeypatc
     db._close_read_conn(conn)
 
 
+@pytest.mark.requires_wal
+def test_a_burst_of_first_reads_counts_its_own_opens(tmp_path, monkeypatch):
+    """Many profiles read at once inside one cached count: together they still leave the reserve alone."""
+    monkeypatch.setattr(readpool_module, "_fd_soft_limit", lambda: 1024)
+    monkeypatch.setattr(readpool_module, "_open_fd_count", lambda: 940)  # room for 20 descriptors above the reserve
+    monkeypatch.setattr(readpool_module, "_FD_USAGE_CACHE_SECONDS", 3600.0)
+    dbs = [StoreHolder(tmp_path / f"p{i}" / "state.db") for i in range(20)]
+    try:
+        for d in dbs:
+            while not d._read_pool.empty():
+                d._close_read_conn(d._read_pool.get_nowait())
+        monkeypatch.setattr(readpool_module, "_fd_usage_cache", (0.0, None))
+        opened = [d._get_read_conn() for d in dbs]
+        assert sum(conn is not None for conn in opened) == 10
+        for d, conn in zip(dbs, opened):
+            if conn is not None:
+                d._close_read_conn(conn)
+    finally:
+        for d in dbs:
+            d.close()
+
+
 def test_fd_headroom_guard_fails_open_where_it_cannot_measure(monkeypatch):
     """No RLIMIT_NOFILE (Windows) means unmeasurable, not tight."""
     from persistence.sqlite._state import readpool

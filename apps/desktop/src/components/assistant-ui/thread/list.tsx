@@ -439,6 +439,7 @@ function TranscriptRows({
 }
 
 interface TurnRowProps {
+  beforeFork?: boolean
   components: ThreadMessageComponents
   estimatedHeightPx: number
   group: MessageGroup
@@ -477,7 +478,7 @@ interface TurnRowProps {
 // WebKit never skips: a remembered height goes stale once late content settles
 // or the width changes, and only Chromium moves scrollTop to make up for the
 // difference. In Safari a small scroll up threw the reader hundreds of pixels.
-const TurnRow = memo(function TurnRow({ components, estimatedHeightPx, group, resetKey, virtualized }: TurnRowProps) {
+const TurnRow = memo(function TurnRow({ beforeFork, components, estimatedHeightPx, group, resetKey, virtualized }: TurnRowProps) {
   const singleId = group.kind === 'turn' ? null : group.id
   const standaloneIds = useMemo(() => (singleId === null ? null : [singleId]), [singleId])
   const gateIds = group.kind === 'turn' ? group.ids : standaloneIds!
@@ -491,6 +492,7 @@ const TurnRow = memo(function TurnRow({ components, estimatedHeightPx, group, re
         'flex min-w-0 flex-col gap-(--conversation-turn-gap) pb-(--conversation-turn-gap)',
         virtualized && !isWebKitEngine() && '[content-visibility:auto]'
       )}
+      data-before-fork={beforeFork || undefined}
       data-slot="aui_message-group"
       style={intrinsicStyle}
     >

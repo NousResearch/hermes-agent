@@ -28,6 +28,15 @@ import re
 import sqlite3
 import threading
 from typing import TYPE_CHECKING, Any, Optional, cast
+# Re-exported API; in-tree callers import agent.compaction._feasibility directly (its docstring says why).
+from agent.compaction._feasibility import (
+    check_compression_model_feasibility,
+    compression_route_identity,
+    ensure_compression_feasibility_checked,
+    lazy_compression_feasibility_check,
+    replay_compression_warning,
+    revalidate_compression_feasibility,
+)
 
 # Every non-stdlib dependency is imported at call time: light modules (``agent.compaction.stubs``, whose ``elide`` the
 # tool layer and platform adapters import, the guard and the status filters) import this one at top level, and the
@@ -146,8 +155,8 @@ def _content_length_for_budget(raw_content: Any) -> int:
     if not isinstance(raw_content, list):
         return len(str(raw_content or ""))
     from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens
-    from agent.compaction.image_token_cost import current_image_token_cost
     from agent.compaction.media import _is_image_part
+    from agent.compaction.context_accounting import current_image_token_cost
 
     image_chars = current_image_token_cost() * _CHARS_PER_TOKEN
     return sum(

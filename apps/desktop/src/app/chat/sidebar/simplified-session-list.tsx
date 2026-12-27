@@ -575,7 +575,7 @@ function SessionRowTrailingMeta({
 
 interface SessionRowProps extends Omit<
   SimplifiedSessionListProps,
-  'sessions' | 'activeSessionId' | 'cap' | 'onReorder'
+  'sessions' | 'activeSessionId' | 'cap' | 'contextSessions' | 'onReorder'
 > {
   row: SessionInfo
   selected: boolean
@@ -1231,6 +1231,9 @@ const ROW_DRAG_SENSOR = { activationConstraint: { distance: 6 } }
 /** A flat v2 list: owner-qualified keys, live status marks and the desktop's row menu. */
 export function SimplifiedSessionList({
   cap,
+  // The list's own context, never a row's: every list is handed the whole pool, so passing it on
+  // would redraw every row whenever any chat anywhere changes.
+  contextSessions,
   sessions,
   activeSessionId,
   onReorder,
@@ -1280,7 +1283,7 @@ export function SimplifiedSessionList({
   })
 
   const allClusters = groupPortalBranches(sessions, {
-    contextSessions: props.contextSessions,
+    contextSessions,
     preserveOrder: Boolean(props.showAgent || props.searching),
     searching: Boolean(props.searching)
   })

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from .change_notice_log import ChangeNoticeLog
 from .method_ctx import HandlerRegistry, bind_module
+from .transport import post_frame
 
 if TYPE_CHECKING:
     _served_profile_homes: set[Path]
@@ -265,7 +266,7 @@ def _write_skin_frame(peers: list, payload: dict) -> None:
         frame = _event_frame("skin.changed", "", payload)
         for peer in peers:
             with contextlib.suppress(Exception):
-                peer.write(frame)
+                post_frame(peer, frame)
 
 
 def _deliver_skin(home: Path, payload: dict, transports: tuple[dict[str, list], list], launch: Path) -> None:

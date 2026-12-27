@@ -146,4 +146,32 @@ describe('timeline jump marker', () => {
 
     expect(viewport.dataset.timelineJumping).toBeUndefined()
   })
+
+  it('never moves away from its target when the first frame began before the click', async () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback))
+    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+    const { host, requests, viewport } = mount(12)
+    const target = window.document.createElement('div')
+    target.dataset.messageId = 'u0'
+    viewport.append(target)
+    viewport.scrollTop = 1_000
+    vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -1_000, 800, 100))
+
+    await act(async () => {
+      fireEvent.click(host.querySelector<HTMLButtonElement>('[data-timeline-id="u0"]')!)
+      await Promise.resolve()
+    })
+    frames.length = 0
+    await act(async () => {
+      requests[0].complete('u0')
+
+      for (let tick = 0; tick < 5; tick += 1) {
+        await Promise.resolve()
+      }
+    })
+    frames.at(-1)!(0) // before the click, however long this test takes
+
+    expect(viewport.scrollTop).toBe(1_000)
+  })
 })

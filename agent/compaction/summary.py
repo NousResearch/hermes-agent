@@ -66,7 +66,7 @@ from agent.compaction.stubs import (
     fallback_tool_action,
     unfinished_outcome,
 )
-from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding
+from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, typed_ask_text

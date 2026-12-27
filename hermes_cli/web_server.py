@@ -414,16 +414,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers as _StarletteHeaders
 from starlette.middleware.gzip import GZipResponder as _GZipResponder, IdentityResponder as _IdentityResponder
 
-_GZIP_CODING_RE = re.compile(r"^(?:x-)?gzip(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$", re.IGNORECASE)
-
-
-def _offers_gzip(accept_encoding: str) -> bool:
-    """True iff Accept-Encoding explicitly permits gzip/x-gzip with q > 0 (RFC 9110 §12.5.3)."""
-    for item in accept_encoding.split(","):
-        match = _GZIP_CODING_RE.fullmatch(item.strip())
-        if match and float(match.group(1) or 1) > 0:
-            return True
-    return False
+from hermes_cli.web_server_static_assets import offers_coding
 
 
 class _NegotiatedGZipResponder(_GZipResponder):
@@ -451,7 +442,7 @@ class _NegotiatedGZipMiddleware(GZipMiddleware):
         if "range" in headers:
             await self.app(scope, receive, send)
             return
-        if _offers_gzip(headers.get("accept-encoding", "")):
+        if offers_coding(headers.get("accept-encoding", ""), "gzip"):
             scope["hermes.gzip_minimum"] = self.minimum_size
             gzip_kwargs = {
                 key: getattr(self, key)

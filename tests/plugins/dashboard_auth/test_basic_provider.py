@@ -60,6 +60,28 @@ class TestPasswordHashing:
         # Distinct random salts → distinct encoded hashes.
         assert basic.hash_password("pw") != basic.hash_password("pw")
 
+    def test_loading_hashes_nothing_and_an_unknown_user_still_costs_one_equal_derivation(self, basic, monkeypatch):
+        """Every served profile imports this module at gateway start, whether or not a login is configured."""
+        import hashlib
+        import importlib.util
+
+        costs = []
+        real = hashlib.scrypt
+        monkeypatch.setattr(hashlib, "scrypt", lambda pw, **kw: costs.append(
+            (kw["n"], kw["r"], kw["p"], len(kw["salt"]), kw["dklen"])) or real(pw, **kw))
+        spec = importlib.util.spec_from_file_location("basic_auth_fresh_copy", basic.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fresh)
+        assert costs == []
+
+        provider = fresh.BasicAuthProvider(
+            username="admin", password_hash=fresh.hash_password("hunter2"), secret=secrets.token_bytes(32))
+        costs.clear()
+        for username in ("admin", "nobody"):
+            with pytest.raises(InvalidCredentialsError):
+                provider.complete_password_login(username=username, password="wrong")
+        assert len(costs) == 2 and costs[0] == costs[1]
+
 
 # ---------------------------------------------------------------------------
 # Provider behaviour

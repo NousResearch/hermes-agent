@@ -119,7 +119,7 @@ def startup_info(cli) -> dict:
 def banner_plan(cli, console) -> BannerPlan:
     """The welcome banner's plan. The compact banner (``banner_kw`` None) is for a narrow terminal,
     ``display.compact``, or a gateway session with no snapshot yet."""
-    from agent.compaction.context_pin import agent_context_marker
+    from agent.compaction.context_accounting import agent_context_marker
     from hermes_cli.gateway_tools_notify import gateway_store
     store = gateway_store(cli)
     inventory = store.banner_inventory() if store is not None else None
@@ -896,7 +896,7 @@ class CLIInfoMixin:
         print(f"  {'─' * 40}")
         from agent.compaction.context_breakdown import context_display_source
         mark = "~" if context_display_source(compressor) != "provider_usage" else ""
-        from agent.compaction.context_pin import agent_context_suffix
+        from agent.compaction.context_accounting import agent_context_suffix
         pin_suffix = agent_context_suffix(agent)  # " (pinned)" / " (fallback)"
         print(f"  {t('cli.usage.label_current_context'):<17} {mark}{last_prompt:,} / {ctx_len:,} ({mark}{pct:.0f}%){pin_suffix}")
         print(f"  {t('cli.usage.label_messages'):<17} {len(self.conversation_history)}")

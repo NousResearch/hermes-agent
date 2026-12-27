@@ -38,6 +38,7 @@ import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { translateNow } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
@@ -218,7 +219,8 @@ function BrowserTabLabel({ tabId }: { tabId: string }) {
 /** The tab's lead glyph — the same file/tool icon family the file tree and code
  *  fences resolve through, so a `.tsx` peek and its sidebar row agree. */
 function PreviewTabLead({ tabId }: { tabId: string }) {
-  const target = targetFor(tabId)
+  // Subscribed: the tab around it draws again only for its own changes.
+  const target = useStoreSelector($previewTabs, () => targetFor(tabId))
 
   if (!target) {
     return null

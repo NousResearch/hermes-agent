@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { AssistantRuntimeProvider, type ThreadMessage, useAuiState } from '@assistant-ui/react'
 import { act, cleanup, render } from '@testing-library/react'
-import { memo } from 'react'
+import { memo, useState } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
@@ -27,13 +27,14 @@ const Probe = memo(function Probe({
   label,
   onSelect
 }: {
-  id: string
+  /** Absent: the thread's last message. */
+  id?: string
   label: string
   onSelect: (label: string) => void
 }) {
   const text = useAuiState(s => {
     onSelect(label)
-    const found = s.thread.messages.find(m => m.id === id)
+    const found = id ? s.thread.messages.find(m => m.id === id) : s.thread.messages.at(-1)
     const first = found?.content[0]
 
     return first && first.type === 'text' ? first.text : ''
@@ -42,13 +43,29 @@ const Probe = memo(function Probe({
   return <span data-probe={label}>{text}</span>
 })
 
+let renameTurn: (ids: readonly string[]) => void
+
+/** A turn whose ids change by themselves: nothing else renders, and the runtime sends no update of its own. */
+function RenamedTurn({ onSelect }: { onSelect: (label: string) => void }) {
+  const [ids, setIds] = useState<readonly string[]>(TURN1_IDS)
+  renameTurn = setIds
+
+  return (
+    <SettledTurnAuiGate ids={ids}>
+      <Probe label="renamed" onSelect={onSelect} />
+    </SettledTurnAuiGate>
+  )
+}
+
 function Harness({
   isRunning,
   messages,
-  onSelect
+  onSelect,
+  turn1Ids = TURN1_IDS
 }: {
   isRunning: boolean
   messages: ChatMessage[]
+  turn1Ids?: readonly string[]
   onSelect: (label: string) => void
 }) {
   const messageRepository = useRuntimeMessageRepository(messages)
@@ -61,9 +78,10 @@ function Harness({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <Probe id="a2" label="raw" onSelect={onSelect} />
-      <SettledTurnAuiGate ids={TURN1_IDS}>
-        <Probe id="a1" label="a1" onSelect={onSelect} />
+      <SettledTurnAuiGate ids={turn1Ids}>
+        <Probe id={turn1Ids[1]!} label="a1" onSelect={onSelect} />
       </SettledTurnAuiGate>
+      <RenamedTurn onSelect={onSelect} />
       <SettledTurnAuiGate ids={TURN2_IDS}>
         <Probe id="a2" label="a2" onSelect={onSelect} />
       </SettledTurnAuiGate>
@@ -153,5 +171,43 @@ describe('SettledTurnAuiGate', () => {
       rerender(<Harness isRunning={false} messages={[u1, editedA1, u2, settledA2]} onSelect={onSelect} />)
     })
     expect(counts.a1).toBeGreaterThan(0)
+  })
+
+  it('leaves a turn asleep once the thread holds none of its messages, and catches it up under a new id', async () => {
+    const counts = { a1: 0, a2: 0, raw: 0 }
+    const onSelect = (label: string) => void (counts[label as keyof typeof counts] += 1)
+    const chat = [
+      msg('u1', 'user', 'q1'),
+      msg('a1', 'assistant', 'one'),
+      msg('u2', 'user', 'q2'),
+      msg('a2', 'assistant', 'two')
+    ]
+    const { container, rerender } = render(<Harness isRunning={false} messages={chat} onSelect={onSelect} />)
+    await act(async () => {})
+    counts.a1 = 0
+    counts.a2 = 0
+
+    // Another chat takes over the thread while the old turns are still mounted.
+    const other = [msg('u9', 'user', 'q9'), msg('a9', 'assistant', 'nine')]
+    await act(async () => rerender(<Harness isRunning={false} messages={other} onSelect={onSelect} />))
+    expect(counts.raw).toBeGreaterThan(0)
+    expect(counts.a1).toBe(0)
+    expect(counts.a2).toBe(0)
+
+    // A surviving turn whose messages were renamed reads the thread again, woken by nothing but its new ids.
+    const renamed = () => container.querySelector('[data-probe="renamed"]')?.textContent
+    expect(renamed()).toBe('two')
+    await act(async () => renameTurn(['u9', 'a9']))
+    expect(renamed()).toBe('nine')
+
+    await act(async () =>
+      rerender(<Harness isRunning={false} messages={other} onSelect={onSelect} turn1Ids={['u9', 'a9']} />)
+    )
+    expect(container.querySelector('[data-probe="a1"]')?.textContent).toBe('nine')
+
+    // Switching back wakes the turns the thread holds again.
+    await act(async () => rerender(<Harness isRunning={false} messages={chat} onSelect={onSelect} />))
+    expect(container.querySelector('[data-probe="a1"]')?.textContent).toBe('one')
+    expect(container.querySelector('[data-probe="a2"]')?.textContent).toBe('two')
   })
 })

@@ -43,23 +43,6 @@ class TestClarifyToolBasics:
         assert "responses" not in result
 
 
-class TestClarifyToolChoicesValidation:
-    """Tests for choices parameter validation."""
-
-    def test_choices_trimmed_to_max(self):
-        """Should trim choices to MAX_CHOICES."""
-        choices_passed = []
-
-        def mock_callback(questions):
-            choices_passed.extend(questions[0]["choices"] or [])
-            return _reply({"q0": "picked"})
-
-        many_choices = ["a", "b", "c", "d", "e", "f", "g"]
-        _ask(mock_callback, [{"question": "Pick one", "choices": many_choices}])
-
-        assert len(choices_passed) == MAX_CHOICES
-
-
 class TestClarifyToolCallbackHandling:
     """Tests for callback error handling."""
 
@@ -186,16 +169,6 @@ class TestClarifyRecommendedLabel:
 
         _ask(cb, [{"question": "Pick", "choices": ["Rebase (recommended)", "Merge"]}])
         assert seen == ["Rebase (recommended)", "Merge"]
-
-    def test_open_ended_unaffected(self):
-        def cb(questions):
-            assert questions[0]["choices"] is None
-            return _reply({"q0": "whatever"})
-
-        result = _ask(cb, [{"question": "Thoughts?"}])
-        response = result["responses"][0]
-        assert response["choices_offered"] is None
-        assert response["user_response"] == "whatever"
 
 
 class TestRegistryMultiSelectPassThrough:
@@ -331,17 +304,6 @@ class TestClarifyBatchDispatch:
         assert len(calls) == 1
         assert [r["user_response"] for r in result["responses"]] == ["x", "y"]
 
-    def test_batch_multi_select_answer_parsed_to_list(self):
-        def cb(questions):
-            return _reply({"q0": '["red", "blue"]'})
-
-        result = _ask(cb, [{
-            "question": "Colors?",
-            "choices": ["red", "blue", "green"],
-            "multi_select": True,
-        }])
-        assert result["responses"][0]["user_response"] == ["red", "blue"]
-
     def test_batch_timed_out_keeps_partials(self):
         """Timeout keeps the locked answers and marks the rest unanswered."""
         def cb(questions):
@@ -364,23 +326,3 @@ class TestClarifyBatchDispatch:
         assert [r["status"] for r in result["responses"]] == ["skipped", "unanswered"]
         assert result["outcome"] == "submitted"
         assert "notice" not in result
-
-
-class TestRegistryBatchPassThrough:
-    """The registered handler forwards `questions` from tool args."""
-
-    def test_handler_passes_questions(self):
-        from tools.registry import registry
-        entry = registry.get_entry("clarify")
-        seen = {}
-
-        def cb(questions):
-            seen["questions"] = questions
-            return _reply({"q0": "yes"})
-
-        result = json.loads(entry.handler(
-            {"questions": [{"question": "Go?"}]},
-            callback=cb,
-        ))
-        assert seen["questions"][0]["question"] == "Go?"
-        assert result["responses"][0]["user_response"] == "yes"

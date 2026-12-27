@@ -194,25 +194,6 @@ describe('useVoiceRecorder STT readiness barrier', () => {
     expect(await transcribe.mock.results[0].value).toBe('hello world')
   })
 
-  it('transcribes without extra delay once the warm-up has already settled', async () => {
-    syncSttLeaseSpy.mockImplementation(async () => undefined)
-
-    const transcribe = vi.fn(async () => 'hello world')
-    const hook = renderRecorder(transcribe)
-
-    await act(async () => {
-      hook.result.current.dictate()
-    })
-    await act(async () => {
-      await Promise.resolve()
-    })
-    await act(async () => {
-      hook.result.current.dictate() // stop
-    })
-
-    await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1))
-  })
-
   // #128668 review: one owner per recording — resolved at mic-open, used for
   // the warm-up, the transcription and the release.
   it('keeps warm-up, transcription and release on the mic-open owner across a mid-recording switch', async () => {

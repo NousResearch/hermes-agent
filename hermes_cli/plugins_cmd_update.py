@@ -123,7 +123,7 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
     from rich.markup import escape
     from hermes_cli import plugins_cmd_catalog as catalog
     from hermes_cli.plugins_cmd_install import interactive_scan_decision
-    sidecar = catalog.catalog_install_record(target)
+    sidecar = catalog.catalog_install_record(target, linked=True)
     if sidecar:  # catalog installs re-pin to the reviewed SHA — never `git pull`
         return catalog.cmd_update_catalog(name, target, sidecar, console, interactive=interactive)
     output = _pull_plugin_update(
@@ -386,7 +386,7 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
     from hermes_cli import plugins_cmd_catalog as catalog
     from hermes_cli.plugins_activation import activate_plugin_now
     from hermes_cli.plugins_cmd_install import scan_blocked_result
-    sidecar = catalog.catalog_install_record(target)
+    sidecar = catalog.catalog_install_record(target, linked=True)
     try:
         if sidecar:
             result = catalog.repin_catalog_plugin(

@@ -537,6 +537,7 @@ def _xai_oauth_inference_base_url() -> str:
 def resolve_xai_oauth_runtime_credentials(
     *, force_refresh: bool = False, refresh_if_expiring: bool = True,
     refresh_skew_seconds: Optional[int] = None,
+    expected_access_token: Optional[str] = None,
 ) -> dict[str, Any]:
     from hermes_cli.auth import _auth_store_lock, _is_terminal_xai_oauth_refresh_error, _refresh_xai_oauth_tokens
 
@@ -558,6 +559,13 @@ def resolve_xai_oauth_runtime_credentials(
             # Re-read under the lock: a concurrent caller may already have rotated the grant.
             data = _read_xai_oauth_tokens(_lock=False)
             tokens = dict(data["tokens"])
+            if expected_access_token and _clean(tokens.get("access_token")) != _clean(expected_access_token):
+                raise AuthError(
+                    provider="xai-oauth",
+                    code="account_changed",
+                    message="xAI OAuth singleton changed before refresh; refusing cross-account swap.",
+                    relogin_required=False,
+                )
             if _should_refresh(data):
                 discovery = data.get("discovery")
                 token_endpoint = _xai_resolve_token_endpoint(

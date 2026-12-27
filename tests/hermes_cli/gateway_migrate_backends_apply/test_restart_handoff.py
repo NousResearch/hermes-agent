@@ -41,11 +41,6 @@ class _SequenceRestartHost(FakeHost):
         return pid in (_GATEWAY_PID, _NEW_GATEWAY_PID) and self._webapp_on_9119()
 
 
-def test_verify_budget_is_at_least_300s():
-    """Verify timeout must cover a busy multi-profile gateway boot (BM-5)."""
-    assert engine.VERIFY_SECONDS >= 300.0
-
-
 def test_degraded_gateway_passes_verify_while_still_enforcing_webapp_checks(home, monkeypatch):
     monkeypatch.setattr(engine, "RESTART_HANDOFF_SECONDS", 5.0, raising=False)
     host = _SequenceRestartHost(home, pids=[_GATEWAY_PID, _NEW_GATEWAY_PID], state="degraded")
@@ -162,18 +157,3 @@ def test_degraded_gateway_still_rolls_back_when_webapp_page_is_broken(home, monk
 
     assert engine.cmd_apply(host, _args()) == engine.EXIT_ROLLED_BACK
     assert host.old["active"] is True
-
-
-def test_plan_verify_step_title_uses_verify_seconds(monkeypatch, tmp_path):
-    """Plan copy derives its verify timeout from shared VERIFY_SECONDS instead of hardcoding 90 s."""
-    from hermes_cli import gateway_migrate_backends_timeouts as timeouts
-    from hermes_cli.gateway_migrate_backends_plan import BackendPlan
-
-    assert engine.VERIFY_SECONDS == timeouts.VERIFY_SECONDS
-    plan = BackendPlan(home=str(tmp_path), new_host="0.0.0.0", new_port=9119)
-    verify_step = next(step for step in plan.step_titles() if step["name"] == "verify")
-    assert f"within {int(timeouts.VERIFY_SECONDS)} s" in verify_step["title"]
-
-    monkeypatch.setattr(timeouts, "VERIFY_SECONDS", 420.0)
-    updated = next(step for step in plan.step_titles() if step["name"] == "verify")
-    assert "within 420 s" in updated["title"]

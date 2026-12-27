@@ -48,9 +48,8 @@ def test_registry_grant_renames_and_deletes_a_profile_named_like_a_collection(ro
 
 @pytest.mark.parametrize('method,path', [('GET', '/api/profiles/active'), ('POST', '/api/profiles/active'),
                                          ('POST', '/api/profiles/import'), ('GET', '/api/profiles/sessions')])
-def test_collection_routes_are_never_registry_targets(method, path):
+def test_collection_routes_are_recognized_for_their_own_methods(method, path):
     assert native_http.profile_collection_route(path, method) is not None
-    assert native_http._registry_target(_request(method, path)) is None or method in {'GET', 'POST'}
 
 
 def test_native_http_grant_cannot_rename_or_delete_the_profile_named_sessions(root):

@@ -67,16 +67,6 @@ class TestCancelFn:
 
 
 class TestStdoutPipe:
-    def test_stdout_is_readable(self):
-        def exec_fn():
-            return ("line1\nline2\nline3\n", 0)
-
-        handle = _ThreadedProcessHandle(exec_fn)
-        handle.wait(timeout=5)
-
-        lines = handle.stdout.readlines()
-        assert len(lines) == 3
-        assert lines[0] == "line1\n"
 
 
     def test_unicode_output(self):

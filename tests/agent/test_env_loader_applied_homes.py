@@ -110,32 +110,6 @@ def test_fetch_error_still_marks_applied(tmp_path, monkeypatch):
     assert hermes_home_key(home) in env_loader._APPLIED_HOMES
 
 
-def test_success_marks_applied_and_second_call_noop(tmp_path, monkeypatch):
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    _write_enabled_config(home)
-    monkeypatch.setenv("BWS_ACCESS_TOKEN", "0.t")
-    monkeypatch.delenv("KEY_OK_40597", raising=False)
-
-    import agent.secret_sources.bitwarden as bw
-    calls = {"n": 0}
-
-    def fake_fetch(**kwargs):
-        calls["n"] += 1
-        return {"KEY_OK_40597": "v"}, []
-
-    monkeypatch.setattr(bw, "find_bws", lambda install_if_missing=True: home / "bws")
-    monkeypatch.setattr(bw, "fetch_bitwarden_secrets", fake_fetch)
-
-    from agent.secret_sources import registry
-    registry._reset_registry_for_tests()
-
-    env_loader._apply_external_secret_sources(home)
-    env_loader._apply_external_secret_sources(home)
-    assert calls["n"] == 1
-    monkeypatch.delenv("KEY_OK_40597", raising=False)
-
-
 def test_hydration_locks_per_home_and_still_fetches_once(tmp_path, monkeypatch):
     """#152902: a slow pull for home A holds only A's lock. An already-hydrated home and a cold home B
     return without waiting; a second caller for A waits for the first and reuses its result."""

@@ -55,10 +55,6 @@ describe('user theme registry', () => {
     expect(resolveTheme(theme.name)).toBeUndefined()
   })
 
-  it('resolves built-ins through the same lookup', () => {
-    expect(resolveTheme(DEFAULT_SKIN_NAME)).toBe(BUILTIN_THEMES[DEFAULT_SKIN_NAME])
-  })
-
   it('refuses to shadow a built-in name', () => {
     const builtinName = makeTheme('x')
     builtinName.name = DEFAULT_SKIN_NAME

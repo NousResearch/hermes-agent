@@ -126,9 +126,6 @@ class TestAppendMessagesBatch:
         assert row["message_count"] == 4
         assert row["tool_call_count"] == 1
 
-    def test_returns_inserted_count(self, db):
-        assert append_messages_batch(db, "sess-batch", _turn_messages()) == 4
-
     def test_empty_batch_is_noop(self, db):
         assert append_messages_batch(db, "sess-batch", []) == 0
         row = db._conn.execute(
@@ -192,10 +189,7 @@ class TestAppendMessagesBatch:
             }
         ]
         append_messages_batch(db, "sess-batch", msgs)
-        raw = db._conn.execute("SELECT content FROM messages").fetchone()[0]
-        # encoded via _encode_content: same sentinel prefix as append_message
-        loaded = get_messages(db, "sess-batch")
-        assert loaded, raw
+        assert [m["content"] for m in get_messages(db, "sess-batch")] == [msgs[0]["content"]]
 
     def test_tool_calls_json_string_not_double_encoded(self, db):
         msgs = [

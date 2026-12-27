@@ -1,10 +1,12 @@
 """Behavior contracts and Hypothesis state machine for FileLedger and write/patch staleness."""
 
+import base64
 import json
 import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 from hypothesis import settings
@@ -13,6 +15,7 @@ from hypothesis.stateful import Bundle, RuleBasedStateMachine, invariant, rule
 
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files import state as file_state, tool as file_tools, tracking as file_tools_read_tracking
+from tools.builtin.files.models import ReadResult
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.state import UNKNOWN, FileLedger, Refusal, Version
 from tools.builtin.files.tool import (
@@ -343,6 +346,32 @@ def test_paged_read_baseline_survives_compaction_and_partial_read_does_not_refre
     assert _j(write_file_tool(str(target), "stale\n", task_id="tp")).get("error")
 
 
+def test_compaction_keeps_the_record_of_a_file_changed_before_it(tmp_path, monkeypatch):
+    """Compaction must not hide an earlier outside edit, nor flag files and tasks it did not touch."""
+    _bind_local(monkeypatch, tmp_path)
+    changed, same = tmp_path / "changed.py", tmp_path / "same.py"
+    for f in (changed, same):
+        f.write_text("base = 30\nclient = 0\n", encoding="utf-8")
+        assert not _j(read_file_tool(str(f), task_id="tc")).get("error")
+    changed.write_text("base = 45\nclient = 0\n", encoding="utf-8")
+    file_tools_read_tracking.reset_file_dedup("tc")
+
+    # The parent's "subagent modified files you read" note is built from these reads.
+    assert str(changed) in file_state.known_reads("tc")
+    refused = _j(write_file_tool(str(changed), "lost\n", task_id="tc"))
+    assert refused.get("stale_write_blocked") is True and "modified since" in refused["error"], refused
+    warned = _j(patch_tool(path=str(changed), old_string="client = 0", new_string="client = 60", task_id="tc"))
+    assert not warned.get("error") and "modified since" in warned.get("_warning", ""), warned
+    assert changed.read_text() == "base = 45\nclient = 60\n"
+
+    # Said once; the unchanged file and a task that never read the file stay silent.
+    again = _j(patch_tool(path=str(changed), old_string="client = 60", new_string="client = 90", task_id="tc"))
+    assert not again.get("error") and "_warning" not in again, again
+    assert "_warning" not in _j(patch_tool(path=str(same), old_string="client = 0", new_string="client = 60", task_id="tc"))
+    changed.write_text("base = 50\n", encoding="utf-8")
+    assert "modified since" not in _j(patch_tool(path=str(changed), old_string="base = 50", new_string="base = 51", task_id="tn")).get("_warning", "")
+
+
 def test_blind_patch_and_v4a_multi_file_baseline_rules(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     a = tmp_path / "a.txt"
@@ -441,3 +470,39 @@ def test_module_level_compat_wrappers_for_child_run_consumers(tmp_path):
         assert file_state.check_stale("parent", target) is not None
         assert "child" in file_state.writes_since("parent", t0, [target])
 
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("on_host", [False, True])
+def test_document_read_fingerprints_only_a_host_file(tmp_path, monkeypatch, on_host):
+    """A document read through a sandbox must not open or fingerprint the file this host has at the same path."""
+    _bind_local(monkeypatch, tmp_path)
+    if not on_host:
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+    raw = json.dumps({"cells": [{"cell_type": "markdown", "metadata": {}, "source": ["served text"]}],
+                      "metadata": {}, "nbformat": 4, "nbformat_minor": 5}).encode()
+    doc = tmp_path / "doc.ipynb"
+    doc.write_bytes(raw)
+
+    class Ops:
+        env = SimpleNamespace(uses_host_filesystem=on_host)
+
+        def read_file_bytes(self, path, max_bytes=None):
+            return ReadResult(base64_content=base64.b64encode(raw).decode(), file_size=len(raw))
+
+    monkeypatch.setattr(file_tools, "_get_file_ops", lambda task_id="default": Ops())
+    opened = []
+    real_open = os.open
+
+    def recording_open(path, *args, **kwargs):
+        opened.append(str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    task = f"doc-read-{on_host}"
+    out = json.loads(read_file_tool(str(doc), task_id=task))
+
+    assert "served text" in out["content"], out
+    assert (str(doc) in opened) is on_host
+    # Only a host fingerprint can disagree with another version of the file.
+    verdict = file_state.get_ledger().decide(task, str(doc), Version("other"), whole_file=True)
+    assert (verdict is not None) is on_host

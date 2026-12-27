@@ -254,6 +254,11 @@ def mount_spa(application: FastAPI):
             for attr in ('href="/assets/', 'src="/assets/', 'href="/favicon.ico"', 'href="/fonts/',
                          'href="/ds-assets/', 'src="/ds-assets/'):
                 html = html.replace(attr, attr.replace('"/', f'"{prefix}/', 1))
+        if surface == "webapp" and "/" in request.url.path.lstrip("/"):
+            # Desktop builds with Vite base './'. On a nested SPA fallback such as
+            # /webapp/ the browser would request /webapp/assets/* and get HTML.
+            # Anchor the entry links at the listener mount, not the client route.
+            html = html.replace('src="./', f'src="{prefix}/').replace('href="./', f'href="{prefix}/')
         theme_bootstrap = _render_active_theme_bootstrap_css()
         if theme_bootstrap:
             html = html.replace("</head>", f"{theme_bootstrap}</head>", 1)
@@ -1529,7 +1534,8 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
             _warn_if_override(plugin)
             return False
         from hermes_cli.plugin_events import dashboard_router
-        router = dashboard_router(mod, plugin["name"])
+        from hermes_cli.plugin_sdk.dashboard import LocalDashboard
+        router = dashboard_router(mod, plugin["name"], LocalDashboard(plugin["name"], dashboard_dir))
         app.include_router(
             router,
             prefix=f"/api/plugins/{plugin['name']}",

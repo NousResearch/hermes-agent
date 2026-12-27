@@ -39,7 +39,7 @@ def _cells(record, **cells):
         "billing_base_url": None, "billing_mode": None, "estimated_cost_usd": None, "actual_cost_usd": None,
         "cost_status": None, "cost_source": None, "pricing_version": None, "title": None, "title_source": None,
         "last_activity_at": None, "last_activity_description": None, "last_activity_provenance": None,
-        "api_call_count": 0, "handoff_state": None, "handoff_platform": None, "handoff_error": None,
+        "turn_started_at": None, "api_call_count": 0, "handoff_state": None, "handoff_platform": None, "handoff_error": None,
         "compression_failure_cooldown_until": None, "compression_failure_error": None, "compression_fallback_streak": 0,
         "compression_ineffective_count": 0, "compression_recovery_deadline": None, "compression_overload_streak": 0,
         "profile_name": record.profile_name, "transport_profile": None, "rewind_count": 0, "archived": 0,

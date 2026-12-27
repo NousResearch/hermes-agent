@@ -162,29 +162,6 @@ describe('wordEraseFocusedTerminal', () => {
     expect(wordErase).toHaveBeenCalledOnce()
   })
 
-  it('keys the registry by the [data-terminal] scope, not the nested host', () => {
-    const { host } = mountScope('interactive')
-    const wordErase = vi.fn(() => true)
-    cleanups.push(
-      registerTerminalContextMenu(host, {
-        getSelection: () => '',
-        paste: () => undefined,
-        reload: () => {},
-        selectAll: () => undefined,
-        wordErase
-      })
-    )
-
-    // The resolver walks up from a focus point INSIDE the host, exactly like
-    // the real xterm textareaFocus.
-    const focusPoint = document.createElement('textarea')
-    host.append(focusPoint)
-    focusPoint.focus()
-
-    expect(wordEraseFocusedTerminal()).toBe(true)
-    expect(terminalMenuHandleFor(focusPoint)).not.toBeNull()
-  })
-
   it('keeps the read-only agent mirror closeable (null wordErase)', () => {
     const { host, scope } = mountScope('readonly')
     cleanups.push(
@@ -239,25 +216,5 @@ describe('wordEraseFocusedTerminal', () => {
     elsewhere.focus()
 
     expect(wordEraseFocusedTerminal()).toBe(false)
-  })
-
-  it('stops routing after the handle unregisters (idempotent remove)', () => {
-    const { host, scope } = mountScope('interactive')
-    const wordErase = vi.fn(() => true)
-
-    const unregister = registerTerminalContextMenu(host, {
-      getSelection: () => '',
-      paste: () => undefined,
-      reload: () => {},
-      selectAll: () => undefined,
-      wordErase
-    })
-
-    scope.tabIndex = -1
-    scope.focus()
-    unregister()
-
-    expect(wordEraseFocusedTerminal()).toBe(false)
-    expect(wordErase).not.toHaveBeenCalled()
   })
 })

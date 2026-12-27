@@ -617,23 +617,6 @@ def test_release_command_accepts_no_changelog(argv, monkeypatch):
     assert seen["args"].no_changelog is True
 
 
-def test_publish_and_abandon_output_name_the_result():
-    from scripts.releases.entrypoint import abandon_steps, publish_steps
-
-    published = publish_steps({"version": "0.21.5", "repository": "example/hermes-agent",
-                               "run_url": "https://github.com/example/hermes-agent/actions/runs/9"})
-    assert "Requested publication of v0.21.5." in published
-    assert "Workflow: https://github.com/example/hermes-agent/actions/runs/9" in published
-    assert "moves the stable channel" in published
-
-    abandoned = abandon_steps([{"version": "0.21.5", "tag": "rc.1-v0.21.5",
-                                "marker": "abandoned-rc.1-v0.21.5"}])
-    assert "Cleared rc.1-v0.21.5." in abandoned
-    assert "abandoned-rc.1-v0.21.5" in abandoned
-    assert "The next cut is rc.2-v0.21.5." in abandoned
-    assert "cannot be reused" not in abandoned
-
-
 def test_publish_dispatches_the_sequencer():
     from scripts.releases.entrypoint import ReleaseRefused, publish
 

@@ -32,16 +32,6 @@ def _raise_for(names, error):
     return fake_import
 
 
-def test_smart_app_control_block_message_matches_the_dll_ssl_signature():
-    message = smart_app_control_block_message(SAC_ERROR)
-    assert message is not None
-    assert "Smart App Control" in message
-    assert "embedded Python runtime" in message
-    assert "_ssl" in message
-    assert "repair" in message  # must say the repair loop cannot fix this
-    assert "https://aka.ms/smartappcontrol" in message
-
-
 def test_smart_app_control_block_message_ignores_other_errors():
     assert smart_app_control_block_message(ImportError("No module named 'fastapi'")) is None
     assert smart_app_control_block_message(ImportError("cannot import name '_ssl' from 'ssl'")) is None

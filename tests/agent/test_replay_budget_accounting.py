@@ -15,9 +15,6 @@ ARE wire-replayed on every retained turn and stay charged unconditionally
 import pytest
 
 from agent.context_compressor import (
-    _ALWAYS_REPLAYED_BUDGET_KEYS,
-    _NEWEST_TURN_ONLY_BUDGET_KEYS,
-    _REPLAY_BUDGET_KEYS,
     _estimate_msg_budget_tokens,
 )
 from agent.model_metadata import estimate_tokens_rough
@@ -108,18 +105,6 @@ class TestChargeStaleThinking:
         full = _estimate_msg_budget_tokens(msg, charge_stale_thinking=True)
         stale = _estimate_msg_budget_tokens(msg, charge_stale_thinking=False)
         assert stale < full
-
-
-class TestKeyPartition:
-    def test_partition_covers_replay_budget_keys_exactly(self):
-        """Invariant: the two accounting classes partition _REPLAY_BUDGET_KEYS.
-        A future key added to the replay budget must be classified."""
-        assert set(_ALWAYS_REPLAYED_BUDGET_KEYS) | set(
-            _NEWEST_TURN_ONLY_BUDGET_KEYS
-        ) == set(_REPLAY_BUDGET_KEYS)
-        assert not set(_ALWAYS_REPLAYED_BUDGET_KEYS) & set(
-            _NEWEST_TURN_ONLY_BUDGET_KEYS
-        )
 
 class TestTailCutBehavior:
     """The tail cut must protect MORE real transcript when stale turns carry

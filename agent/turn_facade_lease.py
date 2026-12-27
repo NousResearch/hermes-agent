@@ -334,6 +334,85 @@ def _durable_session_exists(db, store, session_id: str) -> Optional[bool]:
         return None
 
 
+def _find_matching_assistant_index(reloaded: Any, owner: Any) -> int | None:
+    if not (isinstance(owner, dict) and owner.get("role") == "assistant"):
+        return None
+    from session_rules.turns import message_uid_or_none
+    uid = message_uid_or_none(owner)
+    if uid:
+        hits = [i for i, m in enumerate(reloaded)
+                if isinstance(m, dict) and m.get("role") == "assistant" and message_uid_or_none(m) == uid]
+        return hits[0] if len(hits) == 1 else None
+    rid = owner.get("_row_id")
+    if isinstance(rid, int):
+        hits = [i for i, m in enumerate(reloaded)
+                if isinstance(m, dict) and m.get("role") == "assistant" and m.get("_row_id") == rid]
+        return hits[0] if len(hits) == 1 else None
+    # Fail closed when occurrence identity cannot be established uniquely.
+    return None
+
+
+def _trailing_projected_orphan_ids(history: Any) -> set[str]:
+    from session_rules.recovery import is_projected_orphan, trailing_tool_run_start
+    start = trailing_tool_run_start(history)
+    return {
+        msg["tool_call_id"]
+        for msg in (history or ())[start:]
+        if is_projected_orphan(msg) and isinstance(msg.get("tool_call_id"), str)
+    }
+
+
+def _refresh_resolved_tail_orphans(history: Any, reloaded: Any) -> Any:
+    from copy import deepcopy
+    from session_rules.recovery import is_projected_orphan, tool_run_end, trailing_tool_run_start
+    from session_rules.turns import repair_message_sequence
+    h_start = trailing_tool_run_start(history)
+    if h_start == 0:
+        return None
+    owner = history[h_start - 1]
+    # Run canonical store-read repair on the full authoritative reload so the matched
+    # trailing batch carries exact predecessor AND successor retirement coverage (provisional
+    # drafts, leading strays, and subsequently pruned read-only assistants, even when caller
+    # loaded with include_row_ids=False), while splicing only [f_owner, *its tool run] onto
+    # history[:h_start - 1] to preserve gateway observed-chatter isolation.
+    repaired = [deepcopy(m) for m in reloaded]
+    repair_message_sequence(None, repaired, store_read=True)
+    f_owner_idx = _find_matching_assistant_index(repaired, owner)
+    if f_owner_idx is None:
+        return None
+    f_tool_end = tool_run_end(repaired, f_owner_idx + 1)
+    reconciled = repaired[f_owner_idx:f_tool_end]
+    old_real = sum(
+        1 for m in history[h_start:]
+        if isinstance(m, dict) and m.get("role") == "tool" and not is_projected_orphan(m)
+    )
+    new_real = sum(
+        1 for m in reconciled[1:]
+        if isinstance(m, dict) and m.get("role") == "tool" and not is_projected_orphan(m)
+    )
+    if new_real <= old_real:
+        return None
+    return [*history[:h_start - 1], *reconciled]
+
+
+def _apply_reloaded_history(
+    admission: TurnLeaseAdmission, conversation_history: Any, reloaded: Any, *,
+    reload_needed: bool, durable: Any, adoption: Any, stale_orphan_ids: set[str],
+) -> None:
+    if reload_needed:
+        if durable or reloaded or adoption:
+            from agent.session_persistence import _PERSIST_AFTER_ADMISSION_INTERRUPT
+            reloaded.extend(
+                m for m in (conversation_history or [])
+                if isinstance(m, dict) and m.get(_PERSIST_AFTER_ADMISSION_INTERRUPT)
+                and "_row_id" not in m
+            )
+            admission.conversation_history = reloaded
+    elif stale_orphan_ids and reloaded and conversation_history is not None:
+        if refreshed := _refresh_resolved_tail_orphans(conversation_history, reloaded):
+            admission.conversation_history = refreshed
+
+
 def admit_durable_turn_lease(
     agent, *, session_id: str, relay_turn_id: str, task_context: dict[str, Any],
     conversation_history: Optional[list[dict[str, Any]]],
@@ -371,6 +450,7 @@ def admit_durable_turn_lease(
         else:
             adoption = None
     reload_needed = adoption is not None
+    stale_orphan_ids = _trailing_projected_orphan_ids(conversation_history)
     announced = False
 
     def _on_contended() -> None:
@@ -436,33 +516,37 @@ def admit_durable_turn_lease(
         # reads the transcript after a wait and adopts it only if it returns rows; that read
         # raising ends the turn.
         reloaded = []
-        if reload_needed and durable is not False:
-            if announced:
+        if (reload_needed or stale_orphan_ids) and durable is not False:
+            if reload_needed and announced:
                 agent._emit_status("Session is free; loading the latest transcript...")
             # The holder may have compressed/rotated the session while we waited: reload only
             # AFTER admission; only a retry needs to recheck its input even on immediate acquisition.
-            latest_session_id = (
-                store.lineage.resolve_resume_target(session_id) if store is not None
-                else db.resolve_resume_session_id(session_id)
-            )
-            if latest_session_id:
-                agent.session_id = latest_session_id
-                task_context["session_id"] = latest_session_id
+            if reload_needed:
+                latest_session_id = (
+                    store.lineage.resolve_resume_target(session_id) if store is not None
+                    else db.resolve_resume_session_id(session_id)
+                )
+                if latest_session_id:
+                    agent.session_id = latest_session_id
+                    task_context["session_id"] = latest_session_id
             # Compare the same projection the DM dispatcher adopted. Alternation repair
-            # can reorder parallel results or erase a newly parked call before validation.
-            repair = adoption is None
+            # can reorder parallel results or erase a newly parked call before validation;
+            # uncontended tail-orphan refresh also reads raw so pruned read-only siblings
+            # remain visible for cross-call receipt ambiguity checks.
+            repair = reload_needed and adoption is None
+            target_sid = agent.session_id if reload_needed else session_id
             if store is not None:
                 from persistence.conversation.messages import ConversationRequest
 
                 reloaded = [m.as_openai_message() for m in store.messages.read_conversation(
-                    agent.session_id, ConversationRequest(repair_alternation=repair, include_row_ids=True))]
+                    target_sid, ConversationRequest(repair_alternation=repair, include_row_ids=True))]
             else:
                 reloaded = db.get_messages_as_conversation(
-                    agent.session_id, repair_alternation=repair, include_row_ids=True
+                    target_sid, repair_alternation=repair, include_row_ids=True
                 )
         if adoption:
             from agent.session_persistence import adopt_unanswered_turn
-            from session_rules.turns import message_uid_or_none
+            from session_rules.turns import message_uid_or_none, repair_message_sequence
 
             if agent.session_id != session_id or not adopt_unanswered_turn(
                 reloaded, adoption[0]["content"], agent,
@@ -475,19 +559,14 @@ def admit_durable_turn_lease(
                     "error": "stale_turn_retry", "failure_reason": "stale_turn_retry", "failure_retryable": False,
                 }
                 return admission
-        if reload_needed:
-            # Decide on the stored rows alone: an unknown row that reloads nothing keeps the
-            # caller's history, which already holds any carried input below.
-            if durable or reloaded or adoption:
-                # A follow-up that aborted an earlier wait carries that turn's never-persisted
-                # input only in memory (see carry_unadmitted_user_message); the reload drops it.
-                from agent.session_persistence import _PERSIST_AFTER_ADMISSION_INTERRUPT
-                reloaded.extend(
-                    m for m in (conversation_history or [])
-                    if isinstance(m, dict) and m.get(_PERSIST_AFTER_ADMISSION_INTERRUPT)
-                    and "_row_id" not in m
-                )
-                admission.conversation_history = reloaded
+            # Raw rows were kept only to validate and pop the adopted trailing user turn; now
+            # run store-read repair on the remaining durable prefix so earlier zero-receipt
+            # side-effecting batches still project UNKNOWN.
+            repair_message_sequence(None, reloaded, store_read=True)
+        _apply_reloaded_history(
+            admission, conversation_history, reloaded,
+            reload_needed=reload_needed, durable=durable, adoption=adoption, stale_orphan_ids=stale_orphan_ids,
+        )
         lease.build_threads()
     except BaseException:
         # The façade never saw this lease; release here so an admitted row is not leaked.

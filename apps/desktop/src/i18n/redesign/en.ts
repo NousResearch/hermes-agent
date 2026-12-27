@@ -424,11 +424,11 @@ export const enRedesign: RedesignOverlay = {
     toolsets: {
       browserRealProfile: {
         prompt: {
-          body: 'Let the agent browse with a snapshot of your default browser profile, so sites open already signed in, both for the agent and in the in-app Browser tab.'
+          body: 'Let the agent browse with a snapshot of your browser profile, so sites open already signed in, both for the agent and in the in-app Browser tab.'
         },
         description:
-          "Copies your default browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new chats.",
-        enabledMessage: 'New chats will browse with a snapshot of your default browser profile.',
+          "Copies your browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new chats.",
+        enabledMessage: 'New chats will browse with a snapshot of your browser profile.',
         disabledMessage:
           'The profile snapshot will be deleted and the in-app browser signed out of it; new chats use a clean browser.'
       },
@@ -925,6 +925,20 @@ export const enRedesign: RedesignOverlay = {
       targetProfile: profile => `Installs for your ${profile} agent`
     },
     tool: {
+      cronRow: {
+        running: 'Setting up a routine',
+        leftOutUnnamed: 'Left out a routine',
+        done: {
+          create: name => `Set up "${name}"`
+        },
+        unnamed: {
+          create: 'Set up a routine',
+          update: 'Updated a routine',
+          remove: 'Removed a routine',
+          pause: 'Paused a routine',
+          resume: 'Resumed a routine'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Routine',

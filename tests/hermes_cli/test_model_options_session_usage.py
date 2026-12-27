@@ -68,6 +68,42 @@ def row(key, url, provider="openrouter"):
     return result.get("usage")
 
 
+def test_picker_keeps_primary_selection_but_reads_usage_on_the_serving_route(calls, bound_mirror, monkeypatch):
+    from hermes_cli import inventory
+    from tui_gateway.contracts.config_free_tier_control import ModelOptionsResult
+
+    primary = {"model": "picked", "provider": "custom", "requested_provider": "custom:mirror",
+               "base_url": MIRROR, "api_key": B}
+    agent = SimpleNamespace(provider="openrouter", model="backup", base_url=NATIVE, api_key=A,
+                            _provider_fallback_active=True, _primary_runtime=primary)
+    ctx = _model_picker_context(agent)
+    assert (ctx.current_model, ctx.current_provider, ctx.current_base_url) == ("picked", "custom:mirror", MIRROR)
+    assert (agent.model, agent.provider) == ("backup", "openrouter")
+    monkeypatch.setattr("hermes_cli.model_switch.list_authenticated_providers", lambda **kw: [])
+    monkeypatch.setattr(inventory, "_prewarm_pricing_async", lambda *a, **kw: None)
+    payload = inventory.build_model_options_payload(ctx)
+    ModelOptionsResult.model_validate(payload)
+    assert (payload["model"], payload["provider"]) == ("picked", "custom:mirror")
+    assert payload["serving_fallback"] == {"model": "backup", "provider": "openrouter"}
+    assert not any(secret in json.dumps(payload) for secret in (A, B))
+    _apply_usage([{"slug": "openrouter", "authenticated": True}], context=ctx)
+    join()
+    assert calls == [(NATIVE, A, "credits"), (NATIVE, A, "key")]
+
+
+def test_picker_only_uses_a_complete_provider_fallback_selection(calls):
+    agent = SimpleNamespace(provider="openrouter", model="current", base_url=NATIVE, api_key=A,
+                            _fallback_activated=True, _provider_fallback_active=False,
+                            _primary_runtime={"model": "old", "provider": "other"})
+    assert _model_picker_context(agent).current_model == "current"
+    agent._provider_fallback_active = True
+    agent._primary_runtime = {"model": "incomplete"}
+    assert _model_picker_context(agent).current_model == "current"
+    agent._primary_runtime = {"model": "current", "provider": "other", "base_url": None}
+    ctx = _model_picker_context(agent)
+    assert (ctx.current_model, ctx.current_provider, ctx.current_base_url) == ("current", "other", "")
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_session_switches_do_not_inherit_another_route_or_poll_ambient(calls, reverse, bound_mirror):
     routes = [(B, NATIVE, 23), (B, MIRROR, 55), (A, NATIVE, 92)]
@@ -183,19 +219,70 @@ async def test_canonical_session_options_use_retained_route_not_profile(calls, m
     assert len(calls) == 2
 
 
-def test_retained_session_preserves_multi_account_picker_without_aggregate(calls, tmp_path, monkeypatch):
+# A cold chat (no retained agent) and a provider no session route can prove (plugin subscriptions)
+# still list every pooled account, each read under its own credential.
+@pytest.mark.parametrize("session", ["proven", "cold", "plugin"])
+def test_retained_session_preserves_multi_account_picker_without_aggregate(calls, tmp_path, monkeypatch, session):
+    from hermes_cli.inventory import session_picker_context
+
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     home = tmp_path / "profile"
     home.mkdir(exist_ok=True)
+    slug = "acme-sub" if session == "plugin" else "openrouter"
     rows = [{"id": label, "label": label, "source": "manual", "auth_type": "api_key", "priority": i,
              "access_token": key, "base_url": NATIVE} for i, (label, key) in enumerate((("one", A), ("two", B)))]
-    (home / "auth.json").write_text(json.dumps({"credential_pool": {"openrouter": rows}}))
-    row(B, NATIVE)
+    (home / "auth.json").write_text(json.dumps({"credential_pool": {slug: rows}}))
+
+    def read():
+        if session != "cold":
+            return row(B, NATIVE, slug)
+        result = {"slug": slug, "authenticated": True}
+        _apply_usage([result], context=session_picker_context(None, session_requested=True))
+        return result.get("usage")
+
+    read()
     join()
-    usage = row(B, NATIVE)
+    usage = read()
     assert "windows" not in usage and "last_known" not in usage
     assert {account["label"] for account in usage["accounts"]} == {"one", "two"}
-    assert sorted(account["windows"][0]["used_percent"] for account in usage["accounts"]) == pytest.approx([23, 92])
+    if session != "plugin":  # the synthetic plugin has no usage reader: metadata rows only
+        assert sorted(account["windows"][0]["used_percent"] for account in usage["accounts"]) == pytest.approx([23, 92])
+
+
+@pytest.mark.parametrize("chat,slug,visible", [
+    ("cold", "acme-sub", True), ("cold", "chat-provider", False), ("plugin", "acme-sub", True)])
+def test_single_login_usage_survives_chats_that_cannot_claim_it(calls, monkeypatch, chat, slug, visible):
+    """Only the cold chat's own provider row is ambiguous; no other single login loses its reading."""
+    from datetime import UTC, datetime
+
+    from hermes_cli.inventory import session_picker_context
+
+    reading = account_usage.AccountUsageSnapshot(
+        provider=slug, source="test", fetched_at=datetime.now(UTC),
+        windows=(account_usage.AccountUsageWindow(label="Weekly", used_percent=8.0),))
+    monkeypatch.setattr(cache, "has_account_usage", lambda _: True)
+    monkeypatch.setattr(cache, "cached_account_usage", lambda *_, **__: reading)
+    monkeypatch.setattr(cache, "refresh_account_usage_async", lambda _: [])
+    policy = SimpleNamespace(provider="chat-provider", base_url=None, model="m")
+    agent = SimpleNamespace(provider=slug, model="m", api_key=B, base_url="process://acme") if chat == "plugin" else None
+    result = {"slug": slug, "authenticated": True}
+    _apply_usage([result], context=session_picker_context(agent, policy=policy, session_requested=True))
+    assert bool(result.get("usage")) is visible
+
+    # With nothing cached yet the row says a reading is on its way, so an open picker asks again.
+    reading = None
+    result = {"slug": slug, "authenticated": True}
+    _apply_usage([result], context=session_picker_context(agent, policy=policy, session_requested=True))
+    assert bool(result.get("usage_pending")) is visible and not result.get("usage")
+
+
+@pytest.mark.parametrize("chat_provider,allowed", [("openai-codex", True), ("nous", False)])
+def test_cold_chat_hides_the_portal_plan_only_on_its_own_provider(calls, chat_provider, allowed):
+    from hermes_cli.inventory import session_picker_context
+
+    policy = SimpleNamespace(provider=chat_provider, base_url=None, model="m")
+    assert session_picker_context(None, policy=policy, session_requested=True).allow_nous_plan() is allowed
+
 
 @pytest.mark.parametrize("provider", ["openrouter", "openai-codex"])
 def test_inherited_credential_is_not_a_destination_binding(provider, calls, bound_mirror):

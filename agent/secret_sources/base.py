@@ -117,9 +117,11 @@ class FetchResult:
 
     @property
     def ok(self) -> bool:
+        """Whether the fetch finished without an error."""
         return self.error is None
 
     def fail(self, error: str, kind: ErrorKind) -> FetchResult:
+        """Record an error and return this result."""
         self.error, self.error_kind = error, kind
         return self
 
@@ -165,6 +167,7 @@ class SecretSource(ABC):
         raw ``secrets.<name>`` section and may be malformed."""
 
     def is_enabled(self, cfg: dict) -> bool:
+        """Whether the source's config section turns it on."""
         return bool(isinstance(cfg, dict) and cfg.get("enabled"))
 
     def override_existing(self, cfg: dict) -> bool:

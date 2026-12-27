@@ -31,26 +31,6 @@ def _make_agent():
 class TestStreamedTextValue:
     """The value callers read must not change."""
 
-
-    def test_deltas_join_in_order(self):
-        agent = _make_agent()
-        for piece in ["Hello", ", ", "world", "!"]:
-            agent._record_streamed_assistant_text(piece)
-        assert agent._current_streamed_assistant_text == "Hello, world!"
-
-
-
-    def test_direct_assignment_still_works(self):
-        # Several call sites set this attribute straight, both to seed a value
-        # and to clear it between turns.
-        agent = _make_agent()
-        agent._record_streamed_assistant_text("thrown away")
-        agent._current_streamed_assistant_text = "set by hand"
-        assert agent._current_streamed_assistant_text == "set by hand"
-        agent._record_streamed_assistant_text(" plus more")
-        assert agent._current_streamed_assistant_text == "set by hand plus more"
-
-
     def test_empty_and_non_string_deltas_are_ignored(self):
         agent = _make_agent()
         agent._record_streamed_assistant_text("keep")

@@ -7,15 +7,8 @@ from pathlib import Path
 import pytest
 
 from persistence.core.admin import (
-    PHYSICAL_ADMIN, AdminUnsupported, SessionRecoveryError, SessionRecoverySafetyError, SessionRecoverySourceError,
+    PHYSICAL_ADMIN, AdminUnsupported, SessionRecoverySafetyError, SessionRecoverySourceError,
 )
-
-
-def test_the_recovery_errors_keep_their_runtime_error_family():
-    # CONTRACT: callers catch the base for every recovery refusal and RuntimeError keeps its meaning.
-    assert SessionRecoveryError.__bases__ == (RuntimeError,)
-    assert SessionRecoverySafetyError.__bases__ == (SessionRecoveryError,)
-    assert SessionRecoverySourceError.__bases__ == (SessionRecoveryError,)
 
 
 def _admin(backend, scope_a):

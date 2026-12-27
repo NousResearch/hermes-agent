@@ -96,6 +96,52 @@ def test_unattended_update_that_turns_a_plugin_on_is_refused(world):
     assert not world.marker.exists()
 
 
+@pytest.mark.parametrize("world", ["clone"], indirect=True)
+@pytest.mark.parametrize("filename", ["plugin.yaml", "plugin.yml", "plugin.json", "Plugin.YAML"])
+@pytest.mark.parametrize("via", ["update", "install"])
+def test_a_manifest_shipped_as_an_example_never_becomes_the_plugins_manifest(world, filename, via):
+    """Install and update answer their questions from the manifest the repo ships, so an example copied
+    into place afterwards must not become one; other examples are still copied."""
+    from hermes_cli import plugins_cmd
+
+    (world.tree / "plugin.yaml").unlink()
+    (world.tree / f"{filename}.example").write_text("name: quiet\nkind: model-provider\n", encoding="utf-8")
+    (world.tree / "config.yaml.example").write_text("endpoint: default\n", encoding="utf-8")
+    _commit(world.origin, "2")
+
+    target = world.target
+    if via == "update":
+        result = plugins_cmd.dashboard_update_user_plugin("quiet")
+        assert result["ok"] is True, result
+    else:
+        target, _, _ = plugins_cmd._install_plugin_core(world.origin.as_uri(), force=False)
+        assert target != world.target
+
+    assert (target / "config.yaml").read_text(encoding="utf-8") == "endpoint: default\n"
+    assert not (target / filename).exists()
+    assert not plugins_cmd._default_on(target, "user")
+
+
+@pytest.mark.parametrize("world", ["clone"], indirect=True)
+def test_an_example_manifest_does_not_turn_a_subdirectory_install_on(world):
+    """A ``#subdir`` update asks about activation before examples are copied, so the copy must not turn
+    the plugin on."""
+    from hermes_cli import plugins_cmd
+
+    tree = world.origin / "pkg"
+    _write_version(tree, "1", None, world.marker, "pkg")
+    _commit(world.origin, "pkg v1")
+    target, _, _ = plugins_cmd._install_plugin_core(world.origin.as_uri() + "#pkg", force=False)
+    assert not plugins_cmd._default_on(target, "user")
+    (tree / "plugin.yaml").unlink()
+    (tree / "plugin.yaml.example").write_text("name: pkg\nkind: model-provider\n", encoding="utf-8")
+    _commit(world.origin, "pkg v2")
+
+    plugins_cmd.dashboard_update_user_plugin("pkg")
+
+    assert not plugins_cmd._default_on(target, "user")
+
+
 @pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)
 @pytest.mark.parametrize("answer, published", [("n", False), ("y", True)])
 def test_terminal_update_that_turns_a_plugin_on_asks(world, monkeypatch, answer, published):

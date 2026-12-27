@@ -98,8 +98,9 @@ def _closed_schema_refusal(entry: Optional[ToolEntry], args: Any) -> Optional[st
     valid = ", ".join(properties) or "none"
     unwrap = (" Do not wrap the arguments in an \"arguments\" field (that shape is only for tool_call);"
               " pass each one at the top level." if "arguments" in unknown else "")
-    return tool_error(f"{', '.join(unknown)}: not a parameter of {entry.name}. The tool was NOT invoked. "
-                      f"Valid parameters: {valid}.{unwrap}")
+    message = (f"{', '.join(unknown)}: not a parameter of {entry.name}. The tool was NOT invoked. "
+               f"Valid parameters: {valid}.{unwrap}")
+    return tool_error(message, error_type="invalid_arguments") if entry.strict_args else tool_error(message)
 
 
 def check_tool_args(entry: Optional[ToolEntry], args: Any) -> tuple[Optional[str], list[str], str]:

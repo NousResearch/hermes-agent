@@ -1,0 +1,19 @@
+name: call4me
+title: call4me
+repo: https://github.com/skeptrunedev/call4me
+sha: "f73ed3859e762cafa61863e35ba862b5e4bfd1e0"
+subdir: hermes
+version: "1.0.0"
+description: "Real outbound phone calls from Hermes Agent through call4me's hosted MCP server (Streamable HTTP at https://call4.me/mcp, OAuth 2.1): book appointments and restaurant tables, call multiple businesses in parallel for price quotes or store stock checks, wait on hold with airlines or customer service, call pharmacies, or place international calls in the local language (US, Canada, UK, EU/EEA, Switzerland, UAE, Japan, Australia, Singapore, China and more), and ring your phone to join when a person answers. Prepaid credits from $10, $0.25/min from pickup, half price on hold, unanswered calls free, no subscription required; optional Zero Data Retention (1.5x per-minute rate). Agent Plugins v1 package (plugin.json + mcp.json + skills/call4me/SKILL.md), configuration only. Disclosure — call4me is a paid hosted service, and this package runs no local code. Each call rings a real person or business and is billed to your prepaid call4me balance. The number, the call brief, any personal details you give and your saved call4me profile are handled by call4me at call4.me. Calls are recorded and transcribed, and third-party monitoring is used, unless you choose Zero Data Retention, which costs 1.5 times the per-minute rate and deletes the call's records an hour after it ends. Hermes asks before placing, scheduling, steering or ending a call and refuses in unattended runs, unless you have turned approvals off or allowed the tool. The server's tool list can change without a plugin update."
+maintainer: skeptrunedev
+tier: community
+category: voice
+docs_url: https://call4.me/mcp
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

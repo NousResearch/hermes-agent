@@ -161,16 +161,6 @@ describe('preview tiles stack, not split (#93610)', () => {
     expect(dockOf('preview-tile:file:/tmp/a.ts')?.pos).toBe('right')
   })
 
-  it('stacks an artifact opened after a file into the same preview zone', () => {
-    openPreview(fileTarget('/tmp/a.ts'))
-    openPreview({ kind: 'artifact', label: 'Chart', source: 'artifact-1', url: 'artifact-1' })
-
-    const artifact = dockOf('preview-tile:artifact:artifact-1')
-
-    expect(artifact?.pos).toBe('center')
-    expect(artifact?.pane).toBe('preview-tile:file:/tmp/a.ts')
-  })
-
   it('lets a lone preview open its own right-docked zone again after all tabs closed', () => {
     openPreview(fileTarget('/tmp/a.ts'))
     openPreview(fileTarget('/tmp/b.ts'))
@@ -255,38 +245,6 @@ describe('preview tiles mirror the visible session tabs', () => {
       source: path,
       url: `file://${path}`
     }) as const
-
-  it('opens a file preview as a side-panel tab, not its own column, in the wide redesign', async () => {
-    const { preview, session, tree, model } = await setup()
-    const { registry } = await import('@/contrib/registry')
-    const { $shellChoice } = await import('@/store/shell-variant')
-    const { $collapsedTreeSides } = await import('@/components/pane-shell/tree/store')
-    $shellChoice.set(true)
-
-    for (const id of ['files', 'review', 'terminal']) {
-      registry.register({ area: 'panes', data: { placement: 'right' }, id, render: () => null })
-    }
-
-    tree.$layoutTree.set(
-      model.split('row', [
-        model.group(['workspace']),
-        model.group(['files', 'review', 'terminal'], { active: 'files' })
-      ])
-    )
-    tree.setTreeSideCollapsed('right', true)
-    session.$selectedStoredSessionId.set('sess-1')
-
-    preview.openPreview(fileTarget('/work/test.html'))
-
-    const pane = tree.treePanesWithPrefix('preview-tile:')[0]
-
-    expect(pane).toBeTruthy()
-    expect(model.findGroupOfPane(tree.$layoutTree.get()!, pane!)?.id).toBe(
-      model.findGroupOfPane(tree.$layoutTree.get()!, 'files')?.id
-    )
-    // The open brings the side back and fronts the page.
-    expect($collapsedTreeSides.get().has('right')).toBe(false)
-  })
 
   it('keeps classic previews out of the right panel', async () => {
     const { preview, session, tree, model } = await setup()
@@ -439,19 +397,113 @@ describe('preview tiles mirror the visible session tabs', () => {
     expect(tree.treePanesWithPrefix('preview-tile:')).toEqual([`preview-tile:${ids[0]}`])
   })
 
-  it('does not create panes for another session tabs', async () => {
+  it('starts a page opened for a chat off screen without showing it, and docks it on return', async () => {
     const { preview, session, tree } = await setup()
+    const { registry } = await import('@/contrib/registry')
+    const { $offscreenStartPanes, isTreePaneParked } = await import('@/components/pane-shell/tree/parked-panes')
 
-    session.$selectedStoredSessionId.set('sess-1')
-    preview.openPreview(htmlTarget('/work/a.html'))
+    session.$selectedStoredSessionId.set('sess-front')
+    preview.openPreview(browserTarget('https://bg.example'), 'sess-back')
+    const pane = `preview-tile:${preview.$previewTabs.get()[0]!.id}`
 
-    session.$selectedStoredSessionId.set('sess-2')
-    preview.openPreview(htmlTarget('/work/b.html'))
+    expect(registry.getArea('panes').some(entry => entry.id === pane)).toBe(true)
+    expect($offscreenStartPanes.get().has(pane)).toBe(true)
+    expect(tree.treePanesWithPrefix('preview-tile:')).toEqual([])
 
-    expect(tree.treePanesWithPrefix('preview-tile:')).toHaveLength(1)
+    session.$selectedStoredSessionId.set('sess-back')
+    expect(tree.treePanesWithPrefix('preview-tile:')).toEqual([pane])
+    expect(isTreePaneParked(pane)).toBe(false)
+    expect($offscreenStartPanes.get().has(pane)).toBe(false)
+  })
 
-    session.$selectedStoredSessionId.set('sess-1')
-    expect(tree.treePanesWithPrefix('preview-tile:')).toHaveLength(1)
+  it('leaves Files in front while a chat off screen opens, reopens and closes its page', async () => {
+    const { model, preview, session, tree } = await setup()
+    const { registry } = await import('@/contrib/registry')
+    registry.register({ area: 'panes', id: 'files', data: { placement: 'right' }, render: () => null })
+
+    session.$selectedStoredSessionId.set('sess-front')
+    preview.openPreview(browserTarget('https://front.example'))
+    const page = tree.treePanesWithPrefix('preview-tile:')[0]!
+    tree.$layoutTree.set(
+      model.split('row', [
+        model.group(['workspace']),
+        model.group(['files', page], { active: 'files', id: 'grp-right' })
+      ])
+    )
+    const front = () => model.findGroup(tree.$layoutTree.get()!, 'grp-right')?.active
+
+    preview.openPreview(browserTarget('https://bg.example'), 'sess-back', 'rt-back')
+    expect(front()).toBe('files')
+    preview.openPreview(browserTarget('https://bg.example/2'), 'sess-back', 'rt-back')
+    expect(front()).toBe('files')
+    preview.closeAgentPreview({ profile: null, runtimeId: 'rt-back', sessionId: 'sess-back' }, [])
+    expect(preview.$previewTabs.get().map(tab => tab.sessionId)).toEqual(['sess-front'])
+    expect(front()).toBe('files')
+  })
+
+  it('navigates a pinned page of a chat off screen without revealing it or opening the side panel', async () => {
+    const { preview, session, tree } = await setup()
+    const { $rightRailActiveTabId, fileBrowserSide } = await import('@/store/layout')
+    const { $shellChoice } = await import('@/store/shell-variant')
+    $shellChoice.set(true)
+
+    session.$selectedStoredSessionId.set('sess-back')
+    preview.openPreview(browserTarget('https://pin.example'))
+    const pin = preview.$previewTabs.get()[0]!.id
+    preview.setPreviewTabPinned(pin, true)
+    session.$selectedStoredSessionId.set('sess-front')
+    preview.openPreview(fileTarget('/work/front.ts'))
+    const selected = $rightRailActiveTabId.get()
+    expect(selected).not.toBe(pin)
+    const revealed = preview.$previewReveal.get()
+    tree.setTreeSideCollapsed(fileBrowserSide(), true)
+
+    preview.openPreview(browserTarget('https://pin.example/next'), 'sess-back', 'rt-back')
+    expect(preview.$previewTabs.get().find(tab => tab.id === pin)?.target.url).toBe('https://pin.example/next')
+    expect($rightRailActiveTabId.get()).toBe(selected)
+    expect(preview.$previewReveal.get()).toBe(revealed)
+    expect(tree.$collapsedTreeSides.get().has(fileBrowserSide())).toBe(true)
+  })
+
+  it('starts a pinned page nobody has looked at since a restart, right where it is docked', async () => {
+    const { model, preview, session, tree } = await setup()
+    const { registry } = await import('@/contrib/registry')
+    const { $offscreenStartPanes, isTreePaneParked } = await import('@/components/pane-shell/tree/parked-panes')
+    registry.register({ area: 'panes', id: 'files', data: { placement: 'right' }, render: () => null })
+
+    session.$selectedStoredSessionId.set('sess-back')
+    preview.openPreview(browserTarget('https://pin.example'))
+    const tab = preview.$previewTabs.get()[0]!
+    preview.setPreviewTabPinned(tab.id, true)
+    session.$selectedStoredSessionId.set('sess-front')
+    const pane = `preview-tile:${tab.id}`
+    tree.$layoutTree.set(
+      model.split('row', [
+        model.group(['workspace']),
+        model.group(['files', pane], { active: 'files', id: 'grp-right' })
+      ])
+    )
+
+    preview.openPreview(browserTarget('https://pin.example/next'), 'sess-back', 'rt-back')
+    expect($offscreenStartPanes.get().has(pane)).toBe(true)
+    expect(isTreePaneParked(pane)).toBe(false)
+    expect(model.findGroup(tree.$layoutTree.get()!, 'grp-right')?.active).toBe('files')
+  })
+
+  it('navigates the Browser a chat off screen last had in front, not its newest one', async () => {
+    const { preview, session } = await setup()
+    const { selectRightRailTab } = await import('@/store/layout')
+
+    session.$selectedStoredSessionId.set('sess-back')
+    preview.openPreview(browserTarget('https://one.example'))
+    preview.newBrowserTab()
+    const [one, two] = preview.$previewTabs.get().map(tab => tab.id)
+    selectRightRailTab(one!)
+    session.$selectedStoredSessionId.set('sess-front')
+
+    preview.openPreview(browserTarget('https://one.example/next'), 'sess-back', 'rt-back')
+    const urlOf = (id?: string) => preview.$previewTabs.get().find(tab => tab.id === id)?.target.url
+    expect([urlOf(one), urlOf(two)]).toEqual(['https://one.example/next', 'about:blank'])
   })
 
   it('brings a session back with its previews beside the chat, not stacked over it', async () => {

@@ -64,7 +64,6 @@ def test_a_prune_the_owner_would_refuse_is_released_before_it_is_journaled(worke
     from agent import runtime_session_store
     from agent.runtime_session_store import WorkerPersistenceError
     from persistence.sqlite.workers import _receipt
-    from persistence.workers import vocabulary
     persistence, store = worker
     live = _long_flushed(store, rows=40, size=2000)
     before = json.loads(json.dumps(store.journal))
@@ -77,7 +76,6 @@ def test_a_prune_the_owner_would_refuse_is_released_before_it_is_journaled(worke
         assert [m['content'] for m in store.get_messages_as_conversation('owned')] == [m['content'] for m in live]
         return
     monkeypatch.setattr(_receipt, 'RECEIPT_ANNOTATION_PAGE_BYTES', 2_000, raising=False)  # absent before paging
-    monkeypatch.setattr(vocabulary, 'TRANSCRIPT_APPEND_CHUNK_ROWS', 10, raising=False)  # the removed chunking
     executions = persistence.worker_executions
     calls, replies = [], []
 
@@ -157,14 +155,7 @@ def test_a_write_still_committing_when_the_rpc_wait_runs_out_is_waited_for_not_s
     from websockets.sync.server import serve
     import agent.runtime_session_store as rss
     from agent.runtime_session_store import RuntimeSessionStore, WorkerRPC, _OwnerLink
-    try:
-        from gateway.session_worker import persist_tracked, receipt_in_flight
-    except ImportError:  # before receipt.status
-        def persist_tracked(persistence, key, **kwargs):
-            return persistence.worker_executions.persist_operation(**kwargs)
-
-        def receipt_in_flight(key):
-            raise RuntimeError('invalid_params')
+    from gateway.session_worker import persist_tracked, receipt_in_flight
     persistence, fixture_store = worker
     scope = {k: fixture_store.scope[k] for k in ('epoch', 'execution_id', 'session_id', 'generation')}
     monkeypatch.setattr(rss, '_worker_rpc_patience_s', lambda: 0.4)

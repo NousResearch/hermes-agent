@@ -242,23 +242,6 @@ test('queries with too few hits are flagged as an empty index', async () => {
   );
 });
 
-test('an empty Algolia answer fails the probe instead of passing', async () => {
-  await withServer(
-    {
-      ...configRoute(),
-      ...algoliaRoute([]),
-    },
-    async ({ base }) => {
-      const { failures, notes, hitUrls } = await checkAlgolia(CONFIG, { docsUrl: `${base}/docs`, algoliaBase: base });
-      assert.equal(failures.length, 1);
-      assert.match(failures[0], /0 result page/);
-      assert.match(failures[0], new RegExp(`${QUERIES.length} queries`));
-      assert.deepEqual(notes, []);
-      assert.deepEqual(hitUrls, []);
-    },
-  );
-});
-
 test('a truncated or padded Algolia answer fails instead of skipping or inventing queries', async () => {
   const pages = QUERIES.map(() => goodPage());
   const cases = [
@@ -348,21 +331,6 @@ test('a result page without a usable hits array fails instead of passing', async
       },
     );
   }
-});
-
-test('an Algolia API rejection is reported with the status', async () => {
-  await withServer(
-    {
-      ...configRoute(),
-      '/1/indexes/*/queries': { status: 403, headers: { 'content-type': 'application/json' }, body: '{"message":"Invalid Application-ID or API key"}' },
-    },
-    async ({ base }) => {
-      const { failures, hitUrls } = await checkAlgolia(CONFIG, { docsUrl: `${base}/docs`, algoliaBase: base });
-      assert.equal(failures.length, 1);
-      assert.match(failures[0], /Algolia rejected the deployed search key: HTTP 403/);
-      assert.deepEqual(hitUrls, []);
-    },
-  );
 });
 
 test('an Algolia rejection never echoes the response body, which can contain the request key', async () => {

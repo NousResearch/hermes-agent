@@ -55,6 +55,16 @@ _PASSIVE_ROLES = frozenset((
 ))
 
 
+def _is_straight(path: list[list[int]]) -> bool:
+    """One line walked in one direction, so a plain drag passes every point in order, within the pixel that whole
+    screenshot coordinates round away."""
+    (ax, ay), (bx, by) = path[0], path[-1]
+    dx, dy = bx - ax, by - ay
+    along = [(x - ax) * dx + (y - ay) * dy for x, y in path]
+    return all(((x - ax) * dy - (y - ay) * dx) ** 2 <= dx * dx + dy * dy for x, y in path) and along == sorted(along) and (
+        (dx, dy) != (0, 0) or all(p == path[0] for p in path))
+
+
 def _ancestors(index: int, rows: dict[int, UIElement]) -> list[int]:
     chain: list[int] = []
     while (parent := rows[index].attributes.get("parent_index")) in rows and parent not in chain:
@@ -128,6 +138,7 @@ class _InputMixin:
         def _action(self, *args: Any, **kwargs: Any) -> ActionResult: ...
         def _changed_refusal(self, name: str, args: dict[str, Any]) -> Optional[ActionResult]: ...
         def _gws_args(self) -> dict[str, Any]: ...
+        def _wire(self, name: str) -> str: ...
         def _call_capture_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]: ...
 
     def _target_args(self, action: str, *, need_window: bool = False) -> tuple[Optional[ActionResult], dict[str, Any]]:
@@ -185,7 +196,7 @@ class _InputMixin:
         if delivery_mode != "foreground":
             return _refuse(action, f"unknown delivery_mode {delivery_mode!r} — use background|foreground.",
                            code="bad_delivery_mode")
-        if not self._session.supports_input_property(action, "delivery_mode"):
+        if not self._session.supports_input_property(self._wire(action), "delivery_mode"):
             return _refuse(action, _FOREGROUND_UNSUPPORTED_MSG, code="foreground_unsupported", delivery_mode="foreground")
         args["delivery_mode"] = "foreground"
         return None
@@ -330,6 +341,7 @@ class _InputMixin:
         return refusal if refusal is not None else self._run_input_action(tool, args, delivery_mode, bring_to_front)
 
     def _gesture_supported(self, name: str, *fields: str) -> bool:
+        name = self._wire(name)
         return self._session._has_tool(name) and all(
             self._session.supports_input_property(name, field) for field in (*fields, "session"))
 
@@ -340,7 +352,7 @@ class _InputMixin:
             return refusal
         window = {"kind": "window", **target}
         if not (self._gesture_supported("move_cursor", "target", "x", "y")
-                and self._session.supports_input_value("move_cursor", "target", window)):
+                and self._session.supports_input_value(self._wire("move_cursor"), "target", window)):
             return _refuse("move_cursor", "Window hover unavailable.", code="hover_unavailable")
         result = self._action("move_cursor", {"target": window, "x": x, "y": y})
         if result.meta.get("hover_delivered") is False:
@@ -355,6 +367,17 @@ class _InputMixin:
             return refusal
         if len(path) < 2:
             return _refuse("drag_path", "A held path requires at least two points.")
+        if self._session._has_tool("drag") and not self._session._has_tool("mouse_button_down"):
+            # cua-driver 0.86 has no separate press, move and release. Its one drag is the same hold along a line.
+            if not _is_straight(path):
+                return _refuse("drag_path", "This driver can only hold the button along one straight line, so a bent path "
+                               "is unavailable. No input was sent. Separate drags would release between them.",
+                               code="drag_path_unsupported")
+            fence()
+            result = self.drag(from_xy=(path[0][0], path[0][1]), to_xy=(path[-1][0], path[-1][1]),
+                               delivery_mode="foreground")
+            result.action = "drag_path"
+            return result
         if not (self._gesture_supported("mouse_button_down", *target, "x", "y")
                 and self._gesture_supported("mouse_drag", *target, "x", "y", "steps", "duration_ms")
                 and self._gesture_supported("mouse_button_up", *target)):

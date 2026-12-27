@@ -29,7 +29,7 @@ from tools.computer_use.cua_backend_driver import (
     _CUA_DRIVER_CMD_ENV, cua_driver_binary_available, cua_driver_runtime_contract_status,
     resolve_cua_driver_cmd)
 from tools.computer_use.cua_backend_input import _InputMixin
-from tools.computer_use.cua_backend_parse import _action_result_from
+from tools.computer_use.cua_backend_parse import _RENAMED_TOOLS, _action_result_from
 from tools.computer_use.cua_backend_session import _AsyncBridge, _CuaDriverSession
 
 from tools.computer_use.notebook import Notebook
@@ -623,6 +623,13 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
                                 message="Control changed since capture. No input was sent. Capture again.")
         return None
 
+    def _wire(self, name: str) -> str:
+        """The tool that does *name* on this driver, going by its live schemas: itself unless it was folded away."""
+        if name not in _RENAMED_TOOLS or self._session._has_tool(name):
+            return name
+        new, needs, _ = _RENAMED_TOOLS[name]
+        return new if self._session.supports_input_property(new, needs) else name
+
     def _action(self, name: str, args: dict[str, Any], *, inject_session: bool = True) -> ActionResult:
         # Attach the snapshot's `element_token` to an `element_index` call so a superseded snapshot yields an explicit
         # 'stale' error. Two ways to establish support, the live input schema first: cua-driver 0.21+ stopped
@@ -630,6 +637,9 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # bare `element_index` (`snapshot_id_required`) — gating on the capability alone broke EVERY element click and
         # left only pixel clicks working. The capability check stays so older drivers that shipped the vocabulary keep
         # working; drivers advertising neither (`additionalProperties: false`) must never see the property.
+        wire = self._wire(name)
+        if wire != name:
+            args = _RENAMED_TOOLS[name][2](args)
         idx = args.get("element_index")
         if (changed := self._changed_refusal(name, args)) is not None:
             return changed
@@ -638,10 +648,10 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # drop `element_index` entirely, so sending both gets the action rejected before it runs
         # (#132876). Older drivers' schemas keep `element_index` and accept both, so only a schema
         # that names the token but not the index warrants stripping the index.
-        token_only = (self._session.supports_input_property(name, "element_token")
-                      and not self._session.supports_input_property(name, "element_index"))
-        if token and (self._session.supports_input_property(name, "element_token")
-                      or self._session.supports_capability("accessibility.element_tokens", tool=name)):
+        token_only = (self._session.supports_input_property(wire, "element_token")
+                      and not self._session.supports_input_property(wire, "element_index"))
+        if token and (self._session.supports_input_property(wire, "element_token")
+                      or self._session.supports_capability("accessibility.element_tokens", tool=wire)):
             args["element_token"] = token
             if token_only:
                 args.pop("element_index", None)
@@ -655,9 +665,9 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         if inject_session:  # setdefault preserves any explicit session a caller already supplied
             args.setdefault("session", self._session_id)
         try:
-            out = self._session.call_tool(name, args)
+            out = self._session.call_tool(wire, args)
         except Exception as e:
-            logger.exception("cua-driver %s call failed", name)
+            logger.exception("cua-driver %s call failed", wire)
             return ActionResult(ok=False, action=name, message=f"cua-driver error: {e}")
         data = out["data"]
         structured = out.get("structuredContent") or {}

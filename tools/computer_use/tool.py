@@ -1347,6 +1347,10 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
                                                                          session_id=session_id, bound=bound)
 
 # ── Response shaping ────────────────────────────────────────────────────────
+_VERIFY_EFFECT = ("Verify the effect using a trusted file, log or app state, or a fresh capture for GUI changes. "
+                  "Do not repeat the input unless you confirm it had no effect.")
+
+
 def _classify_action_result(res: ActionResult) -> dict[str, Any]:
     """Next ladder step from semantic evidence, in precedence order. Escalation is advisory: it never overrides
     a confirmed effect nor licenses repeating input."""
@@ -1356,8 +1360,9 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
         return {"decision": "verify_fresh_state", "hint": ("The reply was lost. The input may have taken effect. "
                 "Check fresh state before retrying. If the outcome is still unclear, do not repeat the input.")}
     if res.effect == "unverifiable":
-        return {"decision": "verify_fresh_state", "hint": ("Input was delivered but not confirmed. Re-capture and check the "
-                "result BEFORE any retry — do not repeat the input on an escalation recommendation alone.")}
+        return {"decision": "verify_fresh_state", "hint": "Input was delivered but not confirmed. " + _VERIFY_EFFECT}
+    if res.code in ("window_target_required", "bring_to_front_target_required"):
+        return {"decision": "verify_fresh_state", "hint": "Select the target window before sending any input."}
     if res.code == "stale_element":  # refused before any input: the capture no longer describes the window
         return {"decision": "verify_fresh_state", "hint": (
             "No input was sent: the element changed since the capture. Capture again and act on the new index; "
@@ -1403,7 +1408,7 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
             "'foreground' (or a failed pixel click) → re-issue with delivery_mode='foreground' (separate approval). "
             "Do not predict the rung from the app being Electron/Chromium — react to this signal.")}
     return {"decision": "verify_fresh_state",  # transport success without semantic proof is not proof of effect
-            "hint": "Transport succeeded but the effect is unproven. Re-capture and confirm before continuing."}
+            "hint": "Transport succeeded but the effect is unproven. " + _VERIFY_EFFECT}
 
 def _present(**fields: Any) -> dict[str, Any]:
     return {k: v for k, v in fields.items() if v}  # only the truthy optional fields, in the given order

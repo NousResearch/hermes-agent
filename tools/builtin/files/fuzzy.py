@@ -417,19 +417,26 @@ _SIMILARITY_TIER = [entry for entry in STRATEGIES if entry[0] in SIMILARITY_STRA
 _WHOLE_LINE_STRATEGIES = [entry for entry in STRATEGIES if entry[0] == "line_trimmed"]
 _LINE_WINDOW_STRATEGIES = frozenset({
     _strategy_line_trimmed, _strategy_indentation_flexible, _strategy_trimmed_boundary,
-    _strategy_unicode_line_trimmed, _strategy_block_anchor, _strategy_context_aware})
+    _strategy_unicode_line_trimmed})
 
 
 def _find_spans(strategy: Callable[[str, str], list[Span]], content: str, old_string: str) -> list[Span]:
     """``strategy``'s spans, reading a trailing newline of ``old_string`` as its last line's end.
 
-    The line-window strategies split on newlines, so they would read it as one more, blank, line:
-    a file whose last line has no newline never matched, and a copy not followed by a blank line
-    was left out of the ambiguity count. The span takes in the line break the file has there."""
-    if strategy not in _LINE_WINDOW_STRATEGIES or not old_string.endswith("\n"):
+    The line-window strategies split on newlines, so they would read it as one more, blank, line
+    and miss every copy not followed by one. The others need a real newline and would miss a copy
+    on a last line that has none. The similarity strategies keep the stricter reading: matching
+    more loosely, a re-sent edit would land on a line that only resembles the one it replaced."""
+    if not old_string.endswith("\n") or strategy in (_strategy_block_anchor, _strategy_context_aware):
         return strategy(content, old_string)
-    return [(start, min(end + 1, len(content))) for start, end in strategy(content, old_string[:-1])
-            if end < len(content) or not content.endswith("\n")]
+    size, terminated = len(content), content.endswith("\n")
+    if strategy in _LINE_WINDOW_STRATEGIES:
+        return [(start, min(end + 1, size)) for start, end in strategy(content, old_string[:-1])
+                if end < size or not terminated]
+    if terminated:
+        return strategy(content, old_string)
+    return [(start, min(end, size)) for start, end in strategy(content + "\n", old_string)
+            if end <= size or not content[content.rfind("\n", 0, start) + 1:start].strip()]
 
 
 def boundary_note(strategies: Iterable[Optional[str]], target: str = "old_string's",
@@ -609,7 +616,8 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
             old_string=old_string if strategy_name != "exact" else None,
             unicode_plan=(_unicode_edit_plan(old_string, effective_new)
                           if strategy_name == "unicode_normalized" else None),
-            keep_line_endings=keep_line_endings)
+            keep_line_endings=keep_line_endings,
+            whole_lines=old_string.endswith("\n") and not joined_rows)
         _note_edit_match(strategy_name)
         return new_content, len(matches), strategy_name, None
     return None
@@ -935,24 +943,22 @@ def _paired_row_edit(content: str, start: int, end: int, replacement: str,
 def _apply_replacements(content: str, matches: list[Span],
                         new_string: str, old_string: Optional[str] = None,
                         unicode_plan: Optional[tuple[str, list]] = None,
-                        keep_line_endings: KeepEndings = False) -> str:
+                        keep_line_endings: KeepEndings = False,
+                        whole_lines: bool = False) -> str:
     """Splice ``new_string`` over each span (end-to-start so offsets stay valid);
     ``old_string`` non-None (non-exact match) re-indents it per region,
     ``unicode_plan`` (unicode_normalized match) keeps each region's typography, and
     ``keep_line_endings`` gives it the endings of the lines it replaces (a list is the
-    explicit ``kept_lines`` pairing of ``fuzzy_find_and_replace``)."""
+    explicit ``kept_lines`` pairing of ``fuzzy_find_and_replace``). ``whole_lines``: the
+    search text ended its last line, so on an unterminated last line the edit is shaped as
+    a whole line and its final break dropped, leaving the file without one as it was."""
     result = content
     right_start = len(content)
     for start, end in sorted(matches, key=lambda x: x[0], reverse=True):
         adjusted = new_string
+        unterminated = whole_lines and end == len(content) and not content.endswith("\n")
         if old_string is not None:
-            region = content[start:end]
-            # A whole-line old_string on an unterminated last line: shape the edit as a whole
-            # line, then leave the file without a final newline, as it was.
-            unterminated = (end == len(content) and old_string.endswith("\n") and not region.endswith("\n")
-                            and not isinstance(keep_line_endings, list))
-            if unterminated:
-                region += "\n"
+            region = content[start:end] + ("\n" if unterminated else "")
             if unicode_plan is not None:
                 # Each occurrence may use different typographic characters even
                 # though all normalize to the same old_string.
@@ -961,8 +967,8 @@ def _apply_replacements(content: str, matches: list[Span],
                 region, old_string, adjusted,
                 match_starts_mid_line=_match_starts_mid_line(content, start, end),
             )
-            if unterminated and adjusted.endswith("\n"):
-                adjusted = adjusted[:-1].removesuffix("\r")
+        if unterminated and adjusted.endswith("\n"):
+            adjusted = adjusted[:-1].removesuffix("\r")
         if keep_line_endings is not False:
             # An LF at the start of a nonempty match owns the entire CRLF,
             # even when the replacement joins the two lines or deletes text.

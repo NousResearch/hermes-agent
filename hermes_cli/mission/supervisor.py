@@ -61,6 +61,45 @@ def evaluator_title(slug: str, directive_no: int) -> str:
     return f"mission {slug} — evaluator d{directive_no:04d}"
 
 
+def child_title_prefix(slug: str) -> str:
+    """Environment value that prefixes brief-derived subagent titles (H1).
+
+    Exported as ``HERMES_CHILD_TITLE_PREFIX`` on executor and evaluator spawns so
+    mission-spawned subagent children are titled ``mission <slug> — <brief first line>``
+    at creation (agent/subagents/child_run.py reads it; unset = PR B behavior).
+    """
+    return f"mission {slug} — "
+
+
+def brief_first_line(text: Any) -> str:
+    """The first non-empty line of a brief, whitespace-collapsed (C22 child-title rule)."""
+    if not isinstance(text, str):
+        return ""
+    for raw in text.splitlines():
+        cleaned = " ".join(raw.split())
+        if cleaned:
+            return cleaned
+    return ""
+
+
+def child_title_candidates(prefix: str, line: str, session_id: str, max_length: int) -> list[str]:
+    """Candidate titles for a derived child title: the cut line, then a session-id suffix.
+
+    The prefix and the brief share the same head-cut rule (H1): the prefixed string is
+    truncated to ``max_length`` (rstrip). On a uniqueness collision the retry appends
+    `` (<first 6 chars of the session id>)``, cutting the head so the total stays within
+    the limit.
+    """
+    candidate = prefix + line
+    candidates = [candidate if len(candidate) <= max_length else candidate[:max_length].rstrip()]
+    if session_id:
+        suffix = f" ({session_id[:6]})"
+        room = max_length - len(suffix)
+        head = candidate if len(candidate) <= room else candidate[:room].rstrip()
+        candidates.append(head + suffix)
+    return candidates
+
+
 def _slug_from_query_file(query_file: Path | str) -> str:
     """The mission root is two levels above ``<mission>/run/<prompt>.md``."""
     return mission_slug(Path(query_file).parent.parent)
@@ -377,6 +416,9 @@ class Supervisor:
         # here). Missing = unsettled: a failed write fails closed.
         settlement_path = log_dir / f"{role}-{tag}.settlement.json"
         env["HERMES_MISSION_SETTLEMENT_FILE"] = str(settlement_path)
+        # Mission attribution for subagent children spawned under this child (H1):
+        # child_run.py prepends the value to brief-derived child titles.
+        env["HERMES_CHILD_TITLE_PREFIX"] = child_title_prefix(mission_slug(self.store.root))
         with contextlib.suppress(OSError):
             settlement_path.unlink()
         self._last_turn_report: dict | None = None
@@ -490,8 +532,15 @@ class Supervisor:
             with contextlib.suppress(Exception):
                 self.store.append_log("supervisor", f"title refresh failed: {exc}")
 
-    def _capture_evaluator_session_id(self, output: str) -> None:
-        """D8: record evaluator session ids in state.json evaluator_sessions[]."""
+    def _capture_evaluator_session_id(
+        self, output: str, directive_no: int | None = None, attempt: int = 1
+    ) -> None:
+        """D8: record evaluator session ids in state.json evaluator_sessions[].
+
+        C22: after the id is known, also set the evaluator row's title through the store API
+        when the row is still untitled. Every attempt is titled with the directive's scheme;
+        a retry attempt (attempt > 1) adds the " (<sid[:6]>)" suffix so the title stays unique.
+        """
         found = SESSION_ID_RE.findall(output or "")
         if not found:
             return
@@ -499,16 +548,97 @@ class Supervisor:
         recorded = self.state.get("evaluator_sessions")
         if not isinstance(recorded, list):
             recorded = []
-        if sid in recorded:
+        if sid not in recorded:
+            recorded.append(sid)
+            self.state["evaluator_sessions"] = recorded
+            self.store.save_state(self.state)
+            self._log("evaluator-session", sid)
+        self._title_evaluator_session(sid, directive_no, attempt)
+
+    def _title_evaluator_session(self, sid: str, directive_no: int | None, attempt: int = 1) -> None:
+        """C22 2a: set an untitled evaluator row's title via the store API (never fatal).
+
+        NULL/empty-title rows only (an existing title is never overwritten); idempotent; the
+        call is ``set_title`` on the evaluator profile's session store, the same proven path
+        as the executor refresh (title_source=user).
+        """
+        if not directive_no:
             return
-        recorded.append(sid)
-        self.state["evaluator_sessions"] = recorded
-        self.store.save_state(self.state)
-        self._log("evaluator-session", sid)
+        try:
+            from hermes_cli.mission import archive
+
+            sessions = archive.open_profile_sessions(self.state.get("evaluator_profile"))
+            record = sessions.get(sid)
+            if record is None:
+                self._log("evaluator-title", f"d{directive_no:04d}: no row for {sid}")
+                return
+            if str(getattr(record, "title", None) or "").strip():
+                return
+            base = evaluator_title(mission_slug(self.store.root), directive_no)
+            title = base if attempt <= 1 else f"{base} ({sid[:6]})"
+            if sessions.set_title(sid, title):
+                self._log("evaluator-title", f"d{directive_no:04d}: {title}")
+            else:
+                self._log("evaluator-title", f"d{directive_no:04d}: not applied")
+        except Exception as exc:
+            self._log("evaluator-title-error", f"d{directive_no:04d}: {type(exc).__name__}: {exc}")
+            with contextlib.suppress(Exception):
+                self.store.append_log("supervisor", f"evaluator title failed: {exc}")
+
+    def _title_cycle_children(self, sessions: Any, persistence: Any, executor_session: str) -> None:
+        """C22 2b: title the cycle's COMPLETED untitled subagent children from their brief.
+
+        Each child's brief is the first user message of its transcript; the title is
+        "mission <slug> — <brief first line>" (the C19 convention), sanitized and cut to
+        MAX_TITLE_LENGTH, written with ``set_title`` (title_source=user) only when the row's
+        title is NULL/empty. Idempotent; children with no recoverable brief stay untitled.
+        Never raises.
+        """
+        try:
+            from hermes_cli.mission import archive
+            from persistence.conversation.sessions import MAX_TITLE_LENGTH, sanitize_title
+
+            prefix = child_title_prefix(mission_slug(self.store.root))
+            children = [
+                record
+                for record in archive.subagent_children(sessions, executor_session)
+                if record.ended_at is not None and not str(getattr(record, "title", None) or "").strip()
+            ]
+            for record in children:
+                sid = str(record.session_id)
+                brief = archive.first_user_message_text(persistence, sid) if persistence is not None else None
+                line = brief_first_line(brief)
+                if not line:
+                    self._log("child-title-skip", f"{sid}: no brief text")
+                    continue
+                applied = False
+                for candidate in child_title_candidates(prefix, line, sid, MAX_TITLE_LENGTH):
+                    try:
+                        title = sanitize_title(candidate)
+                    except ValueError:
+                        continue
+                    if not title:
+                        continue
+                    try:
+                        if sessions.set_title(sid, title):
+                            self._log("child-title", f"{sid}: {title}")
+                            applied = True
+                            break
+                    except ValueError:
+                        continue
+                if not applied:
+                    self._log("child-title-skip", f"{sid}: no candidate applied")
+        except Exception as exc:
+            self._log("child-title-error", f"{type(exc).__name__}: {exc}")
+            with contextlib.suppress(Exception):
+                self.store.append_log("supervisor", f"child title failed: {exc}")
 
     # --- auto-archive (C5) --------------------------------------------------------
     def _archive_cycle_children(self) -> None:
-        """Archive COMPLETED subagent children of executor_session; never fails the cycle."""
+        """Title the cycle's completed untitled children (C22), then archive them (C5).
+
+        Never fails the cycle.
+        """
         executor_session = self.state.get("executor_session")
         if not executor_session:
             return
@@ -516,6 +646,11 @@ class Supervisor:
             from hermes_cli.mission import archive
 
             sessions = archive.open_profile_sessions(self.state.get("profile"))
+            try:
+                persistence = archive.open_profile_persistence(self.state.get("profile"))
+            except Exception:
+                persistence = None
+            self._title_cycle_children(sessions, persistence, executor_session)
             result = archive.archive_completed_children(sessions, executor_session)
             if result["archived"]:
                 self._log(
@@ -645,7 +780,7 @@ class Supervisor:
                 f"d{next_no:04d}-a{attempt}",
                 hard_timeout=budget + self.HARD_TIMEOUT_MARGIN,
             )
-            self._capture_evaluator_session_id(out)
+            self._capture_evaluator_session_id(out, next_no, attempt)
             # Uncertainty is classified by HOW the child stopped, not only by
             # who stopped it: any death by signal — our ladder, an external
             # kill, the gateway — leaves settlement unconfirmed. A

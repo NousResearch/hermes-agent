@@ -28,6 +28,38 @@ def open_profile_sessions(profile: Optional[str]):
     return open_persistence(scope).sessions
 
 
+def open_profile_persistence(profile: Optional[str]):
+    """The persistence handle of ``profile``'s store (sessions + messages read APIs)."""
+    from persistence_assembly import open_persistence, profile_scope
+
+    scope = profile_scope(profile if profile else "default")
+    return open_persistence(scope)
+
+
+def first_user_message_text(persistence: Any, session_id: str) -> Optional[str]:
+    """The first non-empty user message text of a session (read-only), or None.
+
+    Reads the replay projection (``persistence.messages.read_conversation``); a text part
+    list is joined, a non-string content is ignored. Any read failure returns None: callers
+    treat "no recoverable brief" as "stay untitled".
+    """
+    try:
+        for message in persistence.messages.read_conversation(session_id):
+            row = message.as_openai_message() if hasattr(message, "as_openai_message") else message
+            if not isinstance(row, dict) or row.get("role") != "user":
+                continue
+            content = row.get("content")
+            if isinstance(content, list):
+                content = " ".join(
+                    str(part.get("text") or "") for part in content if isinstance(part, dict)
+                )
+            if isinstance(content, str) and content.strip():
+                return content
+    except Exception:
+        return None
+    return None
+
+
 def archive_ids(sessions: Any, session_ids: Iterable[str]) -> dict[str, list]:
     """Archive each session id with ``set_archived(id, True)``.
 

@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from approval import notify_lease
 from hermes_cli import backend_retirement
+from home_retirement import in_use_while
 from hermes_constants import get_hermes_home, hermes_home_key
 from persistence import AuthorityRefusal
 from persistence.authority.coordination import (
@@ -983,6 +984,10 @@ def active_count(*, home: Optional[Path] = None) -> int:
     with _records_lock:
         return sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES
                    and (key is None or r.get("_home") == key))
+
+
+# A dispatched unit can still build its next child after the agent that asked for it is gone.
+in_use_while(lambda home_key: active_count(home=Path(home_key)) > 0)
 
 
 def active_task_count() -> int:

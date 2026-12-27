@@ -325,3 +325,12 @@ def test_a_live_program_may_load_another_page_itself(window):
     call("shot()")
     window.on["click 1"] = load(window, "page 2")
     assert call("live(function*(){yield refresh(); click(1,1); yield refresh(); click(1,1)})")["ok"] and window.clicks == 2
+
+
+@pytest.mark.parametrize("look, landed", [(CAPTURE, 2), ({"action": "program", "code": "shot()"}, 1)], ids=["capture", "shot"])
+def test_a_program_may_retitle_an_ordinary_window_itself(window, look, landed):
+    """An unsaved marker after the first key is its own doing. Only after shot() is each input compared."""
+    act(look)
+    window.on["click 1"] = rename(window)
+    result = call("click(1,1);click(1,1)")
+    assert (result["ok"], result["completed"], window.clicks) == (landed == 2, landed, landed)

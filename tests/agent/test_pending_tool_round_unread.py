@@ -198,3 +198,49 @@ def test_execute_code_stub_counts_lines_in_the_output():
 def test_output_text_falls_back_when_the_envelope_is_malformed():
     broken = '{"output": "unterminated'
     assert tool_output_text("terminal", broken) == broken
+
+
+def test_duplicate_in_an_unread_round_points_to_the_result_that_survived():
+    """A,B,A and B,B,A used to give the model the very same three results after pruning."""
+    a, b = "A" * 300, "B" * 300
+    second, third = _result(21, body=b), _result(22, body=a)
+
+    def first_pointer(first: str) -> str:
+        msgs = _wide_round(_result(20, body=first), second, third)
+        msgs.append({"role": "user", "content": "[background task finished]"})
+        pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
+        assert pruned[-3:-1] == [second, third]
+        return pruned[-4]["content"]
+
+    assert "call #3" in first_pointer(a)
+    assert "call #2" in first_pointer(b)
+
+
+def test_unread_duplicates_point_directly_to_the_newest_copy_within_the_round():
+    msgs = _wide_round(_result(20, 500), _result(21, 500), _result(22, 500))
+    msgs[1]["content"] = msgs[-1]["content"]  # The first, already answered round saw the same output.
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
+    assert "more recent call" in pruned[1]["content"]
+    assert "call #3" in pruned[-3]["content"]
+    assert pruned[-3]["content"] == pruned[-2]["content"]
+    assert pruned[-1] == msgs[-1]
+
+
+def test_reordering_completed_results_cannot_change_which_call_a_duplicate_names():
+    from session_rules.tool_result_order import order_tool_results_by_call
+
+    # The third call finished before the second. A replay can reorder these rows after compaction.
+    msgs = _wide_round(_result(20, 500), _result(21, 600), _result(22, 500))
+    msgs[-2], msgs[-1] = msgs[-1], msgs[-2]
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
+    replay, _ = order_tool_results_by_call(pruned)
+    assert "call #3" in replay[-3]["content"]
+    assert replay[-1]["content"] == msgs[-3]["content"]
+
+
+def test_no_call_number_when_a_provider_may_drop_an_intervening_pair():
+    # Responses can match the short alias, but Anthropic drops this pair and renumbers the third call.
+    msgs = _wide_round(_result(20, 500), _result(21, 600), _result(22, 500))
+    msgs[-4]["tool_calls"][1]["id"] = "c21|fc_21"
+    pruned, _ = _compressor()._prune_old_tool_results(msgs, protect_tail_count=4)
+    assert "more recent call" in pruned[-3]["content"]

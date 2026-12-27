@@ -37,7 +37,8 @@ from agent.compaction.attempt import (
     _append_text_to_content, _authored_request_text, _bullets, _collect_path_mentions, _collect_paths_from_jsonish,
     _compact_fallback_turn, _content_length_for_budget, _estimate_msg_budget_tokens, _extract_tool_call_name_and_args,
     _last_assistant_index, _last_index_with_role, _memory_provider_section, _model_threshold_key_rank,
-    _pending_tool_round, _reasoning_details_text_chars, _redact_compaction_text, _tc_get, _tool_calls_by_id,
+    _pending_call_numbers, _pending_tool_round, _reasoning_details_text_chars, _redact_compaction_text,
+    _tc_get, _tool_calls_by_id,
     resolve_model_threshold, RAPID_REFILL_REASON, RefillWatch, CompactionWindowMixin, summary_tail_offset, summary_view,
     demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, elide_keeping_skill_safety_rule,
     with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
@@ -1207,10 +1208,11 @@ class ContextCompressor(
         return min(boundary, len(result) - min_protect)
 
     @staticmethod
-    def _dedupe_tool_results(result: list[dict[str, Any]]) -> int:
+    def _dedupe_tool_results(result: list[dict[str, Any]], spared: range) -> int:
         """Pass 1: keep the newest copy of identical tool results, back-reference older ones."""
         pruned = 0
-        content_hashes: set = set()
+        newest: dict[str, int] = {}
+        call_numbers = None
         for i in range(len(result) - 1, -1, -1):
             msg = result[i]
             content = msg.get("content") or ""
@@ -1218,10 +1220,17 @@ class ContextCompressor(
             if msg.get("role") != "tool" or not isinstance(content, str) or len(content) < _PRUNE_MIN_CHARS:
                 continue
             h = hashlib.md5(content.encode("utf-8", errors="replace"), usedforsecurity=False).hexdigest()[:12]
-            if h in content_hashes:
-                result[i] = {**msg, "content": "[Duplicate tool output — same content as a more recent call]"}
-                pruned += 1
-            content_hashes.add(h)
+            match = newest.setdefault(h, i)
+            if match == i:
+                continue
+            pointer = "[Duplicate tool output — same content as a more recent call]"
+            if i in spared:
+                if call_numbers is None:
+                    call_numbers = _pending_call_numbers(result, spared)
+                if match in call_numbers:
+                    pointer = f"[Duplicate tool output — same as call #{call_numbers[match]} in this round]"
+            result[i] = {**msg, "content": pointer}
+            pruned += 1
         return pruned
 
     @staticmethod
@@ -1277,7 +1286,7 @@ class ContextCompressor(
         # is not room the round can keep) — the #61932 single-200KB-read case, which must still give way.
         spared = self._spared_pending_tool_round(result)
         prune_boundary = min(prune_boundary, spared.start) if spared else prune_boundary
-        pruned = self._dedupe_tool_results(result)
+        pruned = self._dedupe_tool_results(result, spared)
         # Just-loaded / tail-referenced skills keep full skill_view bodies through the ordinary passes.
         # Without this, a skill loaded moments before a compaction can be demoted to metadata while the
         # model still believes its instructions are in context. See #32106.

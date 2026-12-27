@@ -248,6 +248,37 @@ def _pending_tool_round(messages: list[dict[str, Any]]) -> range:
     return range(start, end)
 
 
+def _pending_call_numbers(messages: list[dict[str, Any]], spared: range) -> dict[int, int]:
+    """Result row to one-based call number, only for a complete, unambiguous protected round.
+
+    Results can be stored in completion order and put back into call order *after* pruning.
+    Refer to the assistant's calls, whose order does not change, without copying raw IDs into text.
+    """
+    if len(spared) < 3:  # The assistant and at least two results.
+        return {}
+    calls = messages[spared.start].get("tool_calls") or []
+    if len(calls) != len(spared) - 1:
+        return {}
+    from session_rules.turns import tool_call_id_variants
+
+    by_id: dict[str, int] = {}
+    for number, call in enumerate(calls, 1):
+        for key in tool_call_id_variants(call):
+            if key in by_id:
+                return {}
+            by_id[key] = number
+    numbers = {}
+    for i in range(spared.start + 1, spared.stop):
+        key = messages[i].get("tool_call_id")
+        if not isinstance(key, str) or key not in by_id:
+            return {}
+        # Providers that require exact IDs can drop an alias-only pair and shift later calls.
+        if _tc_get(calls[by_id[key] - 1], "id") != key:
+            return {}
+        numbers[i] = by_id[key]
+    return numbers if len(set(numbers.values())) == len(calls) else {}
+
+
 def _restated_request_text(content: Any) -> str:
     """A user turn's text, stripped, after the last in-flight replay header if present."""
     from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER, _content_text_for_contains

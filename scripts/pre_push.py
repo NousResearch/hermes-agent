@@ -63,6 +63,7 @@ _COVERED_CHECK_NAMES = frozenset(
         "profile-create-entry",
         "tool-discovery",
         "packaged-imports",
+        "bootstrap-entries",
         "os-marker-fakes",
         "agents-md",
         "shims",

@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from hermes_agent.compat.paths import current_path
+from scripts.check_bootstrap_entries import in_scope as _bootstrap_entries_reads
 from scripts.check_detached_spawns import (
     SCAN_ROOT_FILES as _DETACHED_ROOT_FILES,
     SCAN_TREES as _DETACHED_TREES,
@@ -152,6 +153,9 @@ def select_fast_guards(
         guards.append("shebangs")
     if any(p.startswith(tools_prefix) or p == "scripts/check_tool_discovery.py" for p in changed):
         guards.append("tool-discovery")
+    # Whether a module must bootstrap depends on which other files start it, so it has no per-file form.
+    if any(_bootstrap_entries_reads(p) or p == "scripts/check_bootstrap_entries.py" for p in changed):
+        guards.append("bootstrap-entries")
     if any(
         (p.startswith("tests/") and Path(p).name.startswith("test_") and p.endswith(".py"))
         or p == "scripts/ci/check_os_marker_fakes.py"

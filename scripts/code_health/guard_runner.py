@@ -216,6 +216,13 @@ def _run_packaged_imports(root: Path, index: RepoIndex) -> tuple[int, str]:
     )
 
 
+def _run_bootstrap_entries(root: Path, index: RepoIndex) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_bootstrap_entries", "scripts/check_bootstrap_entries.py")
+    return mod.run_check(
+        root, tracked=index.tracked_py(), read_text=index.file_text_strict, parse_ast=index.parse_ast_strict
+    )
+
+
 def _run_os_marker_fakes(root: Path, index: RepoIndex) -> tuple[int, str]:
     del index
     mod = _load_script(root, "_hermes_guard_os_marker_fakes", "scripts/ci/check_os_marker_fakes.py")
@@ -243,6 +250,7 @@ IN_PROCESS_GUARDS: dict[str, Callable[[Path, RepoIndex], tuple[int, str]]] = {
     "profile-create-entry": _run_profile_create_entry,
     "tool-discovery": _run_tool_discovery,
     "packaged-imports": _run_packaged_imports,
+    "bootstrap-entries": _run_bootstrap_entries,
     "os-marker-fakes": _run_os_marker_fakes,
     "desktop-design-tokens": _run_desktop_design_tokens,
     "shims": _run_shims,
@@ -257,6 +265,7 @@ _COST_ORDER = (
     "install-root",
     "backend-imports",
     "detached-spawns",
+    "bootstrap-entries",
     "desktop-design-tokens",
     "os-marker-fakes",
     "shims",

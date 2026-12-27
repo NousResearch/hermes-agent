@@ -73,6 +73,8 @@ export const arArtifacts = {
     popOut: 'إخراج',
     linkHint: '⌘/Ctrl-نقر لجزء المعاينة',
     sourceLineTitle: 'انقر للتحديد · shift-نقر للتوسيع · اسحب إلى المُنشئ',
+    wrap: 'التفاف',
+    wrapLongLines: 'التفاف الأسطر الطويلة',
     source: 'المصدر',
     renderedPreview: 'المعاينة',
     diff: 'الفرق',

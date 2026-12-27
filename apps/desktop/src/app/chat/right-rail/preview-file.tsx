@@ -65,6 +65,7 @@ import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
 import { usePreviewSelectAll } from './preview-select-all'
+import { $previewWrapLongLines } from './preview-wrap-pref'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
 import { ReportExportMenu } from './report-export-menu'
 
@@ -507,11 +508,15 @@ const PREVIEW_REHYPE_PLUGINS = [...Object.values(defaultRehypePlugins), rehypePr
 
 export function MarkdownPreview({ filePath, text }: { filePath?: string; text: string }) {
   const mathText = useMemo(() => normalizeFilePreviewMath(text), [text])
+  const wrapLongLines = useStore($previewWrapLongLines)
 
   return (
     <PreviewNoteContext.Provider value={filePath}>
       <div
-        className="preview-markdown mx-auto max-w-3xl px-4 py-3 text-sm text-foreground"
+        className={cn(
+          'preview-markdown mx-auto max-w-3xl px-4 py-3 text-sm text-foreground',
+          wrapLongLines && 'preview-wrap-lines'
+        )}
         data-preview-markdown=""
         data-selectable-text="true"
       >
@@ -954,6 +959,36 @@ function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, s
         </Tip>
       )}
     </>
+  )
+}
+
+/** "Wrap" toggle for the preview header: soft-wraps fenced code in the
+ *  rendered preview instead of scrolling it inside its box. Global renderer
+ *  pref so it sticks across files; source view chooses wrap by language
+ *  (`wrapsLongLines`) instead. Rendered mode only — that is the mode it
+ *  governs. */
+function PreviewWrapLinesToggle({ mode }: { mode: PreviewViewMode }) {
+  const wrap = useStore($previewWrapLongLines)
+  const { t } = useI18n()
+
+  if (mode !== 'rendered') {
+    return null
+  }
+
+  return (
+    <Tip label={t.preview.wrapLongLines}>
+      <button
+        aria-pressed={wrap}
+        className={cn(
+          'text-[0.625rem] font-bold underline-offset-4 transition-colors hover:text-foreground',
+          wrap ? 'text-foreground underline' : 'text-muted-foreground'
+        )}
+        onClick={() => $previewWrapLongLines.set(!wrap)}
+        type="button"
+      >
+        {t.preview.wrap}
+      </button>
+    </Tip>
   )
 }
 
@@ -1553,16 +1588,19 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
           modes={modes}
           onSelect={selectMode}
           trailing={
-            <PreviewTrailingActions
-              canEdit={canEdit}
-              filePath={filePath}
-              isMarkdown={isMarkdown}
-              mode={mode}
-              onEdit={beginEdit}
-              sessionId={sessionId}
-              text={state.text}
-              truncated={state.truncated}
-            />
+            <>
+              <PreviewWrapLinesToggle mode={mode} />
+              <PreviewTrailingActions
+                canEdit={canEdit}
+                filePath={filePath}
+                isMarkdown={isMarkdown}
+                mode={mode}
+                onEdit={beginEdit}
+                sessionId={sessionId}
+                text={state.text}
+                truncated={state.truncated}
+              />
+            </>
           }
         />
         {/* Find scope for ⌘F while this preview has focus (#174650). */}

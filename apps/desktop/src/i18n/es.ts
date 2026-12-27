@@ -5264,6 +5264,8 @@ export const esOverrides = {
     popOut: 'Desacoplar',
     linkHint: '⌘/Ctrl-clic para acceder al panel de vista previa',
     sourceLineTitle: 'Haz clic para seleccionar · Mayús-clic para ampliar · arrastra al compositor',
+    wrap: 'Ajustar',
+    wrapLongLines: 'Ajustar líneas largas',
     source: 'FUENTE',
     renderedPreview: 'VISTA PREVIA',
     diff: 'Diferencias',

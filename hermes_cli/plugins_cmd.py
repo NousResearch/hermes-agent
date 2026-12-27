@@ -686,13 +686,16 @@ def _disabled_by_update(key: str, aliases) -> bool:
     return isinstance(record, dict) and bool({key, *aliases} & set(record))
 
 
-def _forget_plugin_config(aliases: set, mcp_servers: set[str] | tuple[str, ...] = ()) -> dict[str, Any]:
+def _forget_plugin_config(
+    aliases: set, mcp_servers: set[str] | tuple[str, ...] = (), *, keep_disabled: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     """Drop every trace of a removed plugin (its :func:`_plugin_aliases`, taken BEFORE the tree went)
     from config.yaml: allow/deny-list entries, ``plugins.entries.<id>`` grants, ``plugins.mcp_tools``
     entries owned by the plugin, and a ``memory.provider`` selection naming it. A later reinstall under
     the same name must start from the "Enable now?" decision, not inherit a stale enable or grant
     (#54336); a dangling ``memory.provider`` would make the next agent init re-clone the plugin from
     the catalog, silently undoing the uninstall.
+    Preserve existing opt-outs in ``keep_disabled`` when a bundled plugin becomes visible again.
     Returns ``{"cleared_memory_provider": True}`` when the selection was reset."""
     from hermes_cli.config import load_config, save_config
     config = load_config()
@@ -700,10 +703,10 @@ def _forget_plugin_config(aliases: set, mcp_servers: set[str] | tuple[str, ...] 
     result: dict[str, Any] = {}
     plugins_cfg = config.get("plugins")
     if isinstance(plugins_cfg, dict):
-        for list_key in ("enabled", "disabled"):
+        for list_key, forgotten in (("enabled", aliases), ("disabled", aliases - keep_disabled)):
             names = plugins_cfg.get(list_key)
-            if isinstance(names, list) and aliases & set(names):
-                plugins_cfg[list_key] = sorted(set(names) - aliases)
+            if isinstance(names, list) and forgotten & set(names):
+                plugins_cfg[list_key] = sorted(set(names) - forgotten)
                 changed = True
         entries = plugins_cfg.get("entries")
         if isinstance(entries, dict) and aliases & set(entries):

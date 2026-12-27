@@ -149,6 +149,8 @@ def test_remove_unloads_a_missing_child_through_a_double_root(tmp_path, monkeypa
 
 
 def _check_missing_child_removal(tmp_path, monkeypatch, category_link):
+    from hermes_cli.config import load_config
+    from hermes_cli.plugins import discover_plugins
     from tools.registry import registry
 
     plugins = tmp_path / "plugins"
@@ -171,6 +173,13 @@ def _check_missing_child_removal(tmp_path, monkeypatch, category_link):
     assert not group.exists()
     assert all(registry.get_entry(name) is None for name in tools)
     assert tools.isdisjoint(new_chat_tools())
+    assert load_config()["plugins"]["enabled"] == []
+
+    # Reusing a child's key must require a new opt-in, even if it moved before removal.
+    _write_tool_plugin(group / "remove-probe", "remove-probe", "replacement_probe_tool")
+    discover_plugins(force=True)
+    assert "replacement_probe_tool" not in new_chat_tools()
+    assert registry.get_entry("replacement_probe_tool") is None
 
 
 @pytest.mark.parametrize("moved", [False, True], ids=["present", "moved"])
@@ -255,6 +264,106 @@ def test_unlink_keeps_the_surviving_category_plugins_activation(tmp_path, monkey
     assert load_config()["plugins"]["enabled"] == [activation]
     discover_plugins(force=True)
     assert "removed_probe_tool" in new_chat_tools()
+
+
+@pytest.mark.parametrize("blocked", [True, False], ids=["disabled-by-name", "enabled-by-name"])
+@pytest.mark.parametrize("isolation", ["in-process", "host"])
+def test_remove_directory_keeps_a_siblings_manifest_name(tmp_path, monkeypatch, blocked, isolation):
+    from hermes_cli.config import load_config
+    from hermes_cli.plugins import discover_plugins
+    from tools.registry import registry
+
+    group = tmp_path / "plugins" / "group"
+    _write_tool_plugin(group / "a-backup", "remove-probe", "removed_probe_tool")
+    _write_tool_plugin(group / "remove-probe", "other-plugin", "unrelated_tool")
+    enabled = ["group/a-backup"] if blocked else ["remove-probe"]
+    disabled = ["remove-probe"] if blocked else []
+    chat = _start_gateway(tmp_path, monkeypatch, enabled, disabled=[*disabled, "group/remove-probe"],
+                          isolation=isolation)
+    assert ("removed_probe_tool" in chat()) is not blocked
+
+    assert _remove("group/remove-probe")["result"]["ok"]
+    assert ("removed_probe_tool" in chat()) is not blocked
+    saved = load_config()["plugins"]
+    assert saved["enabled"] == enabled
+    assert saved["disabled"] == disabled
+    discover_plugins(force=True)
+    assert ("removed_probe_tool" in chat()) is not blocked
+    entry = registry.get_entry("removed_probe_tool")
+    if blocked:
+        assert entry is None
+    else:
+        assert entry.handler({}) == "{}"
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["directory", "symlink"])
+def test_remove_keeps_an_entry_points_activation_and_grants(tmp_path, monkeypatch, linked):
+    from hermes_cli import plugins
+    from hermes_cli.config import load_config, save_config
+
+    _write_tool_plugin(tmp_path / "installed_probe", "keep-probe", "kept_probe_tool")
+    metadata = tmp_path / "installed_probe-1.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Name: installed-probe\nVersion: 1.0\n", encoding="utf-8")
+    (metadata / "entry_points.txt").write_text("[hermes_agent.plugins]\nkeep-probe = installed_probe\n",
+                                              encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    root = tmp_path / "plugins"
+    child = root / "group" / "remove-probe"
+    target = root / "__checkout__" if linked else child
+    _write_tool_plugin(target, "keep-probe", "removed_probe_tool")
+    if linked:
+        child.parent.mkdir()
+        child.symlink_to(target, target_is_directory=True)
+    chat = _start_gateway(tmp_path, monkeypatch, ["keep-probe"], disabled=["group/remove-probe"])
+    assert "kept_probe_tool" in chat()
+    config = load_config()
+    grant = {"allow_tool_override": True}
+    config["plugins"]["entries"] = {"keep-probe": grant}
+    save_config(config)
+
+    assert _remove("group/remove-probe")["result"]["ok"]
+    saved = load_config()["plugins"]
+    assert saved["enabled"] == ["keep-probe"]
+    assert saved["entries"]["keep-probe"] == grant
+    plugins.discover_plugins(force=True)
+    assert "kept_probe_tool" in chat()
+
+
+@pytest.mark.parametrize("layout", ["directory", "category-link", "plugin-link"])
+@pytest.mark.parametrize("blocked", [True, False], ids=["opted-out", "automatic"])
+def test_remove_override_respects_bundled_backend_opt_out(tmp_path, monkeypatch, layout, blocked):
+    from hermes_cli import plugins
+    from hermes_cli.config import load_config
+    from tools.registry import registry
+
+    bundled = tmp_path / "bundled"
+    backend = bundled / "web" / "example"
+    _write_tool_plugin(backend, "keep-probe", "kept_probe_tool")
+    with (backend / "plugin.yaml").open("a", encoding="utf-8") as manifest:
+        manifest.write("kind: backend\n")
+    monkeypatch.setattr(plugins, "get_bundled_plugins_dir", lambda: bundled)
+    disabled = ["web/example"] if blocked else []
+    _start_gateway(tmp_path, monkeypatch, [], disabled=disabled)
+    assert (registry.get_entry("kept_probe_tool") is None) is blocked
+
+    root = tmp_path / "plugins"
+    override = root / ("web" if layout == "directory" else "__checkout__") / "example"
+    _write_tool_plugin(override, "remove-probe", "removed_probe_tool")
+    if layout == "category-link":
+        (root / "web").symlink_to(override.parent, target_is_directory=True)
+    elif layout == "plugin-link":
+        (root / "web").mkdir(exist_ok=True)
+        (root / "web" / "example").symlink_to(override, target_is_directory=True)
+    plugins.discover_plugins(force=True)
+    assert plugins.get_plugin_manager()._plugins["web/example"].manifest.source == "user"
+    assert registry.get_entry("kept_probe_tool") is None
+
+    assert _remove("web" if layout == "category-link" else "web/example")["result"]["ok"]
+    assert load_config()["plugins"]["disabled"] == disabled
+    plugins.discover_plugins(force=True)
+    assert plugins.get_plugin_manager()._plugins["web/example"].manifest.source == "bundled"
+    assert (registry.get_entry("kept_probe_tool") is None) is blocked
 
 
 @pytest.mark.parametrize("alias, separate", [

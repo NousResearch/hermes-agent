@@ -154,3 +154,45 @@ it('shows the saved text after Cancel drops what was typed during the save', asy
   fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
   expect(openEditor(container).state.doc.line(1).text).toBe('aX')
 })
+
+it('offers no Edit after Cancel until the running save has answered, then opens the saved text', async () => {
+  holdWrites = true
+  const container = show()
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  act(() => typeX(openEditor(container)))
+  save()
+  await waitFor(() => expect(answerWrite).not.toBeNull())
+  fireEvent.click(screen.getByRole('button', { name: /Cancel/ }))
+  expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+  answerWrite!()
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  expect(openEditor(container).state.doc.line(1).text).toBe('aX')
+
+  holdWrites = false
+  act(() => typeX(openEditor(container)))
+  save()
+  await waitFor(() => expect(disk).toBe('aXX\r\nb\r\n'))
+})
+
+it('writes what was typed when the pane reloads while the save still checks the file', async () => {
+  let answerCheck: (() => void) | null = null
+  const { api } = window.hermesDesktop!
+  const target = { kind: 'file' as const, label: 'notes.txt', path, previewKind: 'text' as const, source: path, url: 'file:///C:/work/notes.txt' }
+  const { container, rerender } = render(<LocalFilePreview reloadKey={0} target={target} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  act(() => typeX(openEditor(container)))
+  window.hermesDesktop!.api = (async (request: HermesApiRequest) => {
+    if (request.path.startsWith('/api/fs/read-text?') && !answerCheck) {
+      await new Promise<void>(resolve => (answerCheck = resolve))
+    }
+
+    return api(request)
+  }) as typeof api
+  save()
+  await waitFor(() => expect(answerCheck).not.toBeNull())
+  rerender(<LocalFilePreview reloadKey={1} target={target} />)
+  answerCheck!()
+  await waitFor(() => expect(disk).toBe('aX\r\nb\r\n'))
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  expect(openEditor(container).state.doc.line(1).text).toBe('aX')
+})

@@ -408,11 +408,31 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
   )
 }
 
-/** Simple mode's 32px right-sidebar toggle, at the trailing edge of its floating band. */
-function PortalSimplePanelToggle() {
+/** What both side-panel toggles show. While the panel is closed and no terminal is on screen, a
+ *  program waiting in one puts its status dot on the icon and its words in the label. */
+function useSidePanelToggle() {
   const { t } = useI18n()
   const { right } = useSidebarEdges()
-  const label = right.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
+  const terminalStatus = useLoudestTerminalStatusLabel()
+  const terminalHidden = !useStore($paneVisible('terminal')) && !right.open
+
+  const label = right.open
+    ? t.titlebar.hideRightSidebar
+    : [t.titlebar.showRightSidebar, terminalHidden && terminalStatus].filter(Boolean).join(' · ')
+
+  const icon = (
+    <span className="relative inline-grid place-items-center">
+      <TitlebarIcon name="layout-sidebar-right" />
+      {terminalHidden && <LoudestTerminalStatusDot className="absolute -right-1 -top-1" />}
+    </span>
+  )
+
+  return { icon, label, right }
+}
+
+/** Simple mode's 32px right-sidebar toggle, at the trailing edge of its floating band. */
+function PortalSimplePanelToggle() {
+  const { icon, label, right } = useSidePanelToggle()
 
   return (
     <Tip label={label} placement="toolbar">
@@ -426,7 +446,7 @@ function PortalSimplePanelToggle() {
         onPointerDown={event => event.stopPropagation()}
         type="button"
       >
-        <TitlebarIcon name="layout-sidebar-right" />
+        {icon}
       </button>
     </Tip>
   )
@@ -571,16 +591,9 @@ export function PortalChatsToggle({ variant = 'chrome' }: { variant?: 'chrome' |
 }
 
 /** The chat bar's side-panel toggle: the developer tool panel where it has a column, the pane
- *  sheets below wide (the same right edge the band's button drove). While the panel is closed no
- *  terminal tab is on screen, so a program waiting in one shows its status dot here. */
+ *  sheets below wide (the same right edge the band's button drove). */
 export function PortalSidePanelToggle() {
-  const { t } = useI18n()
-  const { right } = useSidebarEdges()
-  const terminalStatus = useLoudestTerminalStatusLabel()
-
-  const label = right.open
-    ? t.titlebar.hideRightSidebar
-    : [t.titlebar.showRightSidebar, terminalStatus].filter(Boolean).join(' · ')
+  const { icon, label, right } = useSidePanelToggle()
 
   return (
     <Tip label={label} placement="toolbar">
@@ -596,10 +609,7 @@ export function PortalSidePanelToggle() {
         type="button"
         variant="ghost"
       >
-        <span className="relative inline-grid place-items-center">
-          <TitlebarIcon name="layout-sidebar-right" />
-          {!right.open && <LoudestTerminalStatusDot className="absolute -right-1 -top-1" />}
-        </span>
+        {icon}
       </Button>
     </Tip>
   )

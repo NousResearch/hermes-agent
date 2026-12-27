@@ -5,6 +5,7 @@ import type { HermesTerminalSession } from '@/global'
 import { translateNow } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
 
+import { endTerminalProgramRun } from './program-status'
 import { defaultTerminalGateway, runsElsewhere, terminalGatewayOf } from './terminal-gateway'
 import { $terminals, adoptTerminalGateway, markTerminalPersistent, removeExitedTerminal } from './terminals'
 
@@ -135,6 +136,7 @@ export function createSessionAttemptController(
 
     // Arm Enter to start (or resume) the next attempt in the same scrollback.
     const armRetry = (message: string) => {
+      endTerminalProgramRun(id)
       setStatus('closed')
       retrySession = startSession
       term.write(`${message}\r\n`)
@@ -142,6 +144,7 @@ export function createSessionAttemptController(
 
     const showUnavailable = (reason: keyof typeof TERMINAL_UNAVAILABLE_KEYS) => {
       restoreHistory()
+      endTerminalProgramRun(id)
       setStatus('closed')
       term.write(`\r\n${translateNow(TERMINAL_UNAVAILABLE_KEYS[reason])}\r\n`)
     }

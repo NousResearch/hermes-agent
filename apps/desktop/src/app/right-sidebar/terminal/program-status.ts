@@ -288,12 +288,14 @@ export function reportTerminalProgramStatus(
     const records = applyProgramStatus(current.records, report)
     const unseen = Object.fromEntries(Object.keys(current.unseen).filter(key => key in records).map(key => [key, true]))
 
-    if (report.type === 'set') {
+    // Replayed history leaves the marks alone: a result nobody has looked at stays new.
+    if (report.type === 'set' && !replay) {
       const { state } = report.record
+
       if (current.records[report.id]?.state !== state) {
         delete unseen[report.id]
 
-        if ((state === 'done' || state === 'error') && !replay && !isViewing(id)) {
+        if ((state === 'done' || state === 'error') && !isViewing(id)) {
           unseen[report.id] = true
         }
       }
@@ -362,6 +364,7 @@ const hasLiveRun = (id: string) =>
 export function watchReporterExit(id: string, shellForeground: () => Promise<boolean | null>) {
   let timer: ReturnType<typeof setTimeout> | null = null
   let jobSeen = false
+  let asking = false
   let disposed = false
 
   const stop = () => {
@@ -380,7 +383,9 @@ export function watchReporterExit(id: string, shellForeground: () => Promise<boo
       return stop()
     }
 
+    asking = true
     const shellInFront = await shellForeground().catch(() => null)
+    asking = false
 
     if (disposed || shellInFront === null || !hasLiveRun(id)) {
       return stop()
@@ -402,7 +407,8 @@ export function watchReporterExit(id: string, shellForeground: () => Promise<boo
       stop()
     },
     reported: () => {
-      if (!timer && !disposed) {
+      // One poll per terminal, however many reports arrive while it waits for its answer.
+      if (!timer && !asking && !disposed) {
         void tick()
       }
     }

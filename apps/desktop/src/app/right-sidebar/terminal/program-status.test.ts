@@ -74,6 +74,11 @@ describe('OSC 7501 program status', () => {
     reportTerminalProgramStatus('t1', { id: 'build', record: { state: 'error' }, type: 'set' }, true)
     expect(summarizeProgramStatus($terminalProgramStatus.get().t1)?.state).toBe('done')
 
+    // A finished run replayed start to end keeps the mark of a result nobody has looked at.
+    reportTerminalProgramStatus('t1', { id: 'test', record: { state: 'working' }, type: 'set' }, true)
+    reportTerminalProgramStatus('t1', { id: 'test', record: { state: 'done' }, type: 'set' }, true)
+    expect(summarizeProgramStatus($terminalProgramStatus.get().t1)?.state).toBe('done')
+
     let records = {}
 
     for (let i = 0; i < MAX_RECORDS + 6; i++) {
@@ -114,6 +119,21 @@ describe('reporter exit', () => {
   it('drops working/blocked once the job that reported leaves the foreground, keeping results', async () => {
     // A job in front, still in front, then the shell is back: the reporter exited.
     expect(await run([false, false, true])).toEqual(['job'])
+  })
+
+  it('keeps one poll per terminal however many reports arrive at once', async () => {
+    vi.useFakeTimers()
+    const ask = vi.fn(async () => false)
+    const watch = watchReporterExit('t1', ask)
+    reportTerminalProgramStatus('t1', { id: '', record: { state: 'working' }, type: 'set' })
+
+    for (let i = 0; i < 20; i++) {
+      watch.reported()
+    }
+
+    await vi.advanceTimersByTimeAsync(3000)
+    watch.dispose()
+    expect(ask).toHaveBeenCalledTimes(4)
   })
 
   it('leaves a report alone when no job was ever seen in front, or the platform cannot tell', async () => {

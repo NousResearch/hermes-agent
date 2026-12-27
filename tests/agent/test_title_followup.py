@@ -8,7 +8,7 @@ import pytest
 
 from agent.title_generator import (
     apply_subagent_title, note_title_progress, settle_title_from_answer, wait_for_title_upgrades)
-from agent.turn_context import _maybe_title_session_at_turn_start
+from agent.turn_context import _maybe_title_session_at_turn_start, start_deferred_title_upgrade
 from persistence.conversation.sessions import TitleSource
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall, write_hermes_home
 from tests.fixtures.storage_seed import seed_session
@@ -216,7 +216,7 @@ def test_a_screenshot_sent_from_the_app_is_named_from_the_first_look(chat, fake_
     assert chat.stored() == ("Garbled sidebar text", TitleSource.DERIVED)
 
 
-@pytest.mark.parametrize("rejected", ["Code changes", "Greeting", "I cannot open that link, " + "so please tell me " * 4])
+@pytest.mark.parametrize("rejected", ["Code changes", "Friendly greeting", "I cannot open that link, " + "so please tell me " * 4])
 def test_a_flagged_opener_is_renamed_even_when_its_own_title_is_rejected(chat, fake_llm, rejected):
     fake_llm.push_aux(reply(rejected, True), reply("Gateway restart"))
     chat.user(OPENER)
@@ -228,6 +228,17 @@ def test_a_turn_that_failed_over_to_another_model_still_names_the_chat(chat, fak
     fake_llm.push_aux(reply("Discord thread link", True), reply("Gateway restart"))
     chat.user(OPENER)
     chat.agent.model = "fallback-model"
+    chat.answer(ANSWER)
+    assert chat.stored() == ("Gateway restart", TitleSource.LLM)
+
+
+def test_a_held_back_title_request_follows_a_failover_too(chat, fake_llm):
+    fake_llm.push_aux(reply("Discord thread link", True), reply("Gateway restart"))
+    chat.agent.provider = "custom"  # the title shares the chat's own local server
+    chat.user(OPENER)
+    assert not fake_llm.aux_requests()
+    chat.agent.model, chat.agent.provider = "fallback-model", ""
+    start_deferred_title_upgrade(chat.agent)
     chat.answer(ANSWER)
     assert chat.stored() == ("Gateway restart", TitleSource.LLM)
 

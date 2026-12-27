@@ -298,7 +298,7 @@ def _maybe_title_session_at_turn_start(
         from agent.agent_init_session import agent_interface
         from agent.compaction.media import _content_has_images
         from session_rules.turns import flatten_message_text
-        from agent.title_generator import TitleFollowup, apply_subagent_title, maybe_auto_title
+        from agent.title_generator import TitleFollowup, apply_subagent_title, maybe_auto_title, title_runtime
 
         # Turn's user message as text; image-only turns yield "" and are named from the reply.
         user_text = ""
@@ -329,31 +329,18 @@ def _maybe_title_session_at_turn_start(
         if platform == "subagent":
             apply_subagent_title(session_db, session_id, user_text, persistence=persistence)
             return
-        # Snapshot runtime identity so the background titler can skip if the user
-        # switches models before it fires.
-        # ``session_id`` rides along so the background titler's OpenCode request carries the
-        # same ``x-opencode-session`` affinity as the turn it belongs to (#112717).
-        main_runtime = {
-            k: getattr(agent, k, None)
-            for k in ("model", "provider", "base_url", "api_key", "api_mode", "session_id")
-        }
-        # See #19027.
         request_kwargs: dict[str, Any] = dict(
             failure_callback=(
                 getattr(agent, "_title_failure_callback", None)
                 or getattr(agent, "_emit_auxiliary_failure", None)
             ),
-            main_runtime=main_runtime,
             title_callback=getattr(agent, "_on_session_title", None),
-            runtime_validator=lambda: (
-                getattr(agent, "model", None) == main_runtime["model"]
-                and getattr(agent, "provider", None) == main_runtime["provider"]
-            ),
             title_preview=title_preview,
             persistence=persistence,
+            **title_runtime(agent),
         )
         agent._title_followup = TitleFollowup(
-            session_db, session_id, user_text, shows_image=shows_image, **request_kwargs)
+            session_db, session_id, user_text, content_attached=shows_image, **request_kwargs)
         if image_only:
             agent._title_followup.expect_answer()
             return

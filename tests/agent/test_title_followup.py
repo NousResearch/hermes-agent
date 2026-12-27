@@ -169,8 +169,8 @@ def test_an_update_that_arrives_while_the_opener_is_being_titled_is_kept(chat, f
     assert chat.stored() == ("Gateway restart", TitleSource.DERIVED)
 
 
-@pytest.mark.parametrize("fresh_agent", [False, True])
-def test_a_quick_second_message_does_not_take_the_name_from_the_first_answer(chat, fake_llm, fresh_agent):
+def test_a_quick_second_message_does_not_take_the_name_from_the_first_answer(chat, fake_llm):
+    """Even on another agent object: the gateway may rebuild a chat's agent between turns."""
     asked, release = threading.Event(), threading.Event()
 
     def titler(request):
@@ -185,9 +185,9 @@ def test_a_quick_second_message_does_not_take_the_name_from_the_first_answer(cha
     chat.user(OPENER)
     chat.answer(ANSWER, wait=False)
     assert asked.wait(20)
-    if fresh_agent:  # the gateway may rebuild a chat's agent between turns
-        chat.agent._title_followup = None
-    chat.user("now add tests for it", wait=False)
+    _maybe_title_session_at_turn_start(SimpleNamespace(**vars(chat.agent)), [
+        {"role": "user", "content": OPENER}, {"role": "assistant", "content": ANSWER},
+        {"role": "user", "content": "now add tests for it"}])
     release.set()
     wait_for_title_upgrades()
     assert chat.stored() == ("Gateway restart without dropping sessions", TitleSource.LLM)
@@ -206,6 +206,30 @@ def test_a_bare_screenshot_is_named_from_the_reply(chat, fake_llm):
     assert chat.stored() == ("Garbled sidebar text", TitleSource.DERIVED)
     chat.answer("The sidebar text is garbled after resume.")
     assert chat.stored() == ("Sidebar text garbled after resume", TitleSource.LLM)
+
+
+def test_a_screenshot_sent_from_the_app_is_named_from_the_first_look(chat, fake_llm):
+    """The apps add a default caption to a bare screenshot, so it is titled like any opener that names no topic."""
+    fake_llm.push_aux(reply("Image content description", True), reply("Garbled sidebar text"))
+    chat.user([{"type": "text", "text": "What do you see in this image?\n\n[Image attached at: /tmp/a.png]"}, SCREENSHOT])
+    chat.progress("The screenshot shows garbled sidebar text.", after_tool=False)
+    assert chat.stored() == ("Garbled sidebar text", TitleSource.DERIVED)
+
+
+@pytest.mark.parametrize("rejected", ["Code changes", "Greeting", "I cannot open that link, " + "so please tell me " * 4])
+def test_a_flagged_opener_is_renamed_even_when_its_own_title_is_rejected(chat, fake_llm, rejected):
+    fake_llm.push_aux(reply(rejected, True), reply("Gateway restart"))
+    chat.user(OPENER)
+    chat.answer(ANSWER)
+    assert chat.stored() == ("Gateway restart", TitleSource.LLM)
+
+
+def test_a_turn_that_failed_over_to_another_model_still_names_the_chat(chat, fake_llm):
+    fake_llm.push_aux(reply("Discord thread link", True), reply("Gateway restart"))
+    chat.user(OPENER)
+    chat.agent.model = "fallback-model"
+    chat.answer(ANSWER)
+    assert chat.stored() == ("Gateway restart", TitleSource.LLM)
 
 
 def test_two_quick_screenshots_are_named_after_the_first(chat, fake_llm):
@@ -233,8 +257,8 @@ def test_two_quick_screenshots_are_named_after_the_first(chat, fake_llm):
 def test_a_bare_attachment_is_named_without_sending_its_path(chat, fake_llm):
     fake_llm.push_aux(reply("Quarterly budget review"))
     chat.user("@file:`/home/me/private/budget.xlsx`")
-    chat.answer("The budget is over by ten percent.")
-    assert chat.stored() == ("Quarterly budget review", TitleSource.LLM)
+    chat.progress("The budget is over by ten percent.", after_tool=False)
+    assert chat.stored() == ("Quarterly budget review", TitleSource.DERIVED)
     assert "/home/me" not in fake_llm.aux_requests()[-1]["messages"][-1]["content"]
 
 

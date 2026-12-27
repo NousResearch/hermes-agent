@@ -1551,6 +1551,7 @@ class LocalEnvironment(HostEnvShell):
     is_local = True
     # A subclass that confines its commands (a sandbox) sets this False: see BaseEnvironment.
     uses_host_filesystem = True
+    supports_secret_env = True
 
     def _captured_env_names(self) -> set[str]:
         """Plus the secret exports handed off between commands and the exports in the snapshot files they source."""
@@ -1659,9 +1660,11 @@ class LocalEnvironment(HostEnvShell):
         return ()
 
     def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
-                  stdin_data: str | None = None) -> subprocess.Popen:
+                  stdin_data: str | None = None, extra_env: dict[str, str] | None = None) -> subprocess.Popen:
         bash = _find_bash()
         run_env = _make_run_env(self.env)
+        if extra_env:
+            run_env.update(extra_env)
         handoff = getattr(self, "_secret_handoff", None)  # absent on bare test doubles (__new__)
         session_id = getattr(self, "_session_id", "")
         token = _secret_fd_token(session_id)

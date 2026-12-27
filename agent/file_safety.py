@@ -561,6 +561,10 @@ _READ_DENIED_DIRS = (
     ("vault",
      "is the Hermes credential vault directory and cannot be read directly (secrets are filled server-side by browser_vault).",
      "is inside the Hermes credential vault (encrypted secrets + local key) and cannot be read directly (browser_vault resolves them server-side)."),
+    # The built-in agent secret store: store.key + store.json.enc are the same key-plus-ciphertext pair.
+    ("secrets",
+     "is the Hermes built-in secret store directory and cannot be read directly (use `hermes secrets` or $HERMES_SECRET_<NAME> references).",
+     "is inside the Hermes built-in secret store (encrypted secrets + local key) and cannot be read directly."),
     # session-token is the Webapp's browser credential (a bare token no redaction pattern masks); the
     # rest are its grants to native apps and its Web Access registration.
     ("webapp",
@@ -619,7 +623,7 @@ def get_read_block_error(path: str) -> Optional[str]:
     ``/proc/<pid>/environ``; the literal path and the one it resolves to), internal skill-hub
     caches (prompt-injection carriers), credential stores under HERMES_HOME, every profile home and
     the global root (exact files, plus anything under ``mcp-tokens/``, ``browser-profile/``,
-    ``vault/`` and ``webapp/``), and project-local ``.env`` files anywhere on disk (``.env.example`` is the documented-shape substitute).
+    ``vault/``, ``secrets/`` and ``webapp/``), and project-local ``.env`` files anywhere on disk (``.env.example`` is the documented-shape substitute).
 
     Callers that resolve relative paths against a non-process cwd (e.g.
     ``TERMINAL_CWD``) MUST pass an absolute path: ``resolve()`` here anchors at

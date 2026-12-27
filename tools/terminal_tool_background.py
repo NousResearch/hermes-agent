@@ -102,7 +102,8 @@ def _stamp_gateway_routing(proc_session, get_session_env) -> None:
 
 
 def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, task_id,
-           session_key, effective_pty, persist_on_release: bool = False, allow_cwd_fallback: bool = False):
+           session_key, effective_pty, persist_on_release: bool = False, allow_cwd_fallback: bool = False,
+           extra_env: Optional[dict[str, str]] = None):
     from tools.user_device.binding import current_process_owner  # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
     # The device environment is shared by a chat and its children, not the owner of their jobs.
     call = current_call.get() if env_type == "device" else None
@@ -115,8 +116,9 @@ def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, 
     if env_type == "local":
         return process_registry.spawn_local(
             env_vars=env.env if hasattr(env, 'env') else None, use_pty=effective_pty,
-            restore_login_path=True, **common)
-    session = process_registry.spawn_via_env(env=env, allow_cwd_fallback=allow_cwd_fallback, **common)
+            restore_login_path=True, secret_env=extra_env, **common)
+    session = process_registry.spawn_via_env(
+        env=env, allow_cwd_fallback=allow_cwd_fallback, extra_env=extra_env, **common)
     if call is not None and call.active:
         call.background_id = session.id
     return session
@@ -189,6 +191,7 @@ def spawn_background_process(
     persist_on_release: bool = False,
     mounted_host: Optional[str] = None,
     auto_backgrounded: bool = False,
+    extra_env: Optional[dict[str, str]] = None,
 ) -> str:
     """Spawn *command* as a tracked background process and return the JSON result.
 
@@ -214,6 +217,7 @@ def spawn_background_process(
             effective_task_id=effective_task_id, task_id=task_id, session_key=session_key,
             effective_pty=effective_pty, persist_on_release=persist_on_release,
             allow_cwd_fallback=not workdir,  # a named workdir is refused, never swapped for a parent
+            extra_env=extra_env,
         )
         result_data = {"output": "Background process started", "session_id": proc_session.id,
                        "pid": proc_session.pid, "exit_code": 0, "error": None}

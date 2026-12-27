@@ -41,6 +41,7 @@ def _redact_terminal_error_text(value: Any) -> str:
 
 from agent.deadline import run_bounded_sync
 from agent.delegation_context import is_delegated_child_context
+from agent.secret_store import SecretStoreError, resolve_secret_env
 from tools.context import acting_for_tid
 from tools.registry import tool_error
 from tools.user_device.routes import machine_shell_chain
@@ -185,7 +186,7 @@ from terminal_backends.environment import EnvironmentConnectionError
 
 
 # Tool description for LLM
-TERMINAL_TOOL_DESCRIPTION = """Run shell commands on the OS/shell/backend named in your environment section. The cwd and env persist between calls: activate a virtualenv or export once. Output is truncated, full text saved to a file; never pipe through head/tail just to shorten output.
+TERMINAL_TOOL_DESCRIPTION = """Run shell commands on the OS/shell/backend named in your environment section. The cwd and env persist between calls: activate a virtualenv or export once. Output is truncated, full text saved to a file; never pipe through head/tail just to shorten output. Stored secrets: reference $HERMES_SECRET_<NAME> in a command to use a stored credential without seeing its value; list names with `hermes secrets list`.
 
 Foreground (default) returns when done; to wait a fixed time, sleep in the foreground, never a background or polling loop. Health-check background servers separately; use process_manage for jobs. Trust the result's "cwd" after a cd."""
 
@@ -1560,11 +1561,9 @@ def _yield_kwargs(command: str, **ctx) -> dict:
     return {"yield_handler": handler} if handler is not None else {}
 
 
-def _run_foreground(
-    command: str, env: Any, plan: _ExecPlan, *,
+def _run_foreground(command: str, env: Any, plan: _ExecPlan, *,
     task_id: Optional[str], session_id: Optional[str], session_key: str, cwd_key: str,
-    workdir: Optional[str], approval_note: Optional[str], clear_interrupt: bool,
-    metered: bool = True,
+    workdir: Optional[str], approval_note: Optional[str], clear_interrupt: bool, metered: bool = True, extra_env: Optional[dict[str, str]] = None,
 ) -> str:
     """Execute in the foreground with retry on transient errors, then finalize. ``metered``
     is False for Hermes' own control-plane commands (``_host_local``)."""
@@ -1595,7 +1594,7 @@ def _run_foreground(
             # ``workdir`` the model named is refused, or a typo would run ``rm -f ./*`` a level up.
             result = env.execute(
                 command, timeout=effective_timeout, cwd=command_cwd, bounded_capture=True,
-                allow_cwd_fallback=not workdir,
+                allow_cwd_fallback=not workdir, extra_env=extra_env,
                 **_yield_kwargs(command, env_type=env_type, cwd=command_cwd, effective_task_id=eff,
                                 task_id=task_id, session_key=session_key),
             )
@@ -1797,6 +1796,7 @@ def terminal_tool(
                     heartbeat_seconds=heartbeat,
                     persist_on_release=persist_on_release,
                     auto_backgrounded=auto_bg is not None and plan.promoted_from_foreground_timeout is None,
+                    extra_env=resolve_secret_env(command, env_type=plan.env_type),
                 )
                 if plan.promoted_from_foreground_timeout is not None:
                     result = _with_promoted_note(result, plan.promoted_from_foreground_timeout)
@@ -1805,10 +1805,10 @@ def terminal_tool(
                 command, env, plan,
                 task_id=task_id, session_id=session_id, session_key=session_key, cwd_key=cwd_key,
                 workdir=workdir, approval_note=verdict.note, clear_interrupt=verdict.approved_run,
-                metered=not _host_local,
+                metered=not _host_local, extra_env=resolve_secret_env(command, env_type=plan.env_type),
             ))
-    except _Rejected as r:
-        return r.result_json
+    except (_Rejected, SecretStoreError) as r:
+        return r.result_json if isinstance(r, _Rejected) else _error_json(str(r), status="error")
     except EnvironmentConnectionError as e:
         return _metered(None if _host_local else plan, _degraded_result(e, task_id), error_class="tool_error")
     except Exception as e:

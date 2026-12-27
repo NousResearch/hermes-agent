@@ -197,7 +197,17 @@ def run_cell(request, execution_count):
                 _move_to_terminal_cwd(terminal_cwd)
                 _LAST_TERMINAL_CWD = terminal_cwd
             started_in = _starting_directory()
-            exec(compile(request["code"], "<cell>", "exec"), GLOBALS)
+            cell_env = request.get("env") or {}
+            saved_env = {name: os.environ.get(name) for name in cell_env}
+            os.environ.update(cell_env)
+            try:
+                exec(compile(request["code"], "<cell>", "exec"), GLOBALS)
+            finally:
+                for name, old in saved_env.items():
+                    if old is None:
+                        os.environ.pop(name, None)
+                    else:
+                        os.environ[name] = old
     except SystemExit as exc:
         status, trace = "exit", "SystemExit: " + repr(exc.code)
     except BaseException:
@@ -1185,7 +1195,7 @@ def execute_in_session_kernel(
     code: str, *, task_id: str, mode: str, child_python: str, child_cwd: str,
     sandbox_tools: frozenset, timeout: int, max_tool_calls: int, reset: bool, is_interrupted,
     session_id: str | None = None, turn_id: str | None = None, conversation_id: str | None = None,
-    missing_cwd: str = "",
+    missing_cwd: str = "", extra_env: dict[str, str] | None = None,
 ) -> str:
     """Run one cell in the (owner, mode, python, tools) session kernel. The owner is the
     session key (``_resolve_owner``), not the per-turn task id, so state survives across turns."""
@@ -1205,7 +1215,7 @@ def execute_in_session_kernel(
                          sandbox_tools=sandbox_tools, timeout=timeout, max_tool_calls=max_tool_calls,
                          is_interrupted=is_interrupted, exec_start=exec_start, state_reset=state_reset,
                          session_id=session_id, turn_id=turn_id, conversation_id=conversation_id,
-                         missing_cwd=missing_cwd)
+                         missing_cwd=missing_cwd, extra_env=extra_env)
     finally:
         with _REGISTRY.lock:
             kernel.attached -= 1
@@ -1221,7 +1231,8 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
               child_cwd: str, sandbox_tools: frozenset, timeout: int, max_tool_calls: int,
               is_interrupted, exec_start: float, state_reset: bool,
               session_id: str | None = None, turn_id: str | None = None,
-              conversation_id: str | None = None, missing_cwd: str = "") -> str:
+              conversation_id: str | None = None, missing_cwd: str = "",
+              extra_env: dict[str, str] | None = None) -> str:
     reused, lost_why = True, ""
     # Captured on the calling thread BEFORE the cell runs (the snapshot a per-call RPC thread
     # would get) and installed on the kernel so RPC dispatches under THIS cell's identity.
@@ -1244,7 +1255,10 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
             # Absolute, and never empty: a relative TERMINAL_CWD must not re-apply inside the kernel,
             # and with no usable rung the cell moves back to the staging dir the kernel launched in.
             cell_cwd = child_cwd or kernel.tmpdir  # already physical and absolute
-            kernel.proc.stdin.write((json.dumps({"id": uuid.uuid4().hex, "code": code, "cwd": cell_cwd}) + "\n").encode("utf-8"))
+            request = {"id": uuid.uuid4().hex, "code": code, "cwd": cell_cwd}
+            if extra_env:
+                request["env"] = extra_env
+            kernel.proc.stdin.write((json.dumps(request) + "\n").encode("utf-8"))
             kernel.proc.stdin.flush()
             status, payload = _await_cell(kernel, timeout, is_interrupted)
             result = _cell_result(

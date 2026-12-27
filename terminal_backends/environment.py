@@ -265,6 +265,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     # through the active profile scope; other backends keep plain snapshots.
     _profile_scoped_passthrough: bool = False
 
+    # True when _run_bash accepts ``extra_env`` and injects it into the child without putting
+    # values in argv (local and Docker). Other backends refuse stored-secret references.
+    supports_secret_env: bool = False
+
     # Per-session PIPESTATUS marker set in __init__; empty means the wrapper emits none.
     _pipe_marker: str = ""
     _shell_policy: ShellPolicy | None = None
@@ -365,6 +369,13 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     def _additional_profile_scoped_passthrough_names(self) -> Iterable[str]:
         """Return backend-specific names that must not persist in snapshots."""
         return ()
+
+    def _exclude_snapshot_names(self, names: Iterable[str]) -> None:
+        """Keep *names* out of the shell snapshot (injected stored secrets are per-command)."""
+        excluded = getattr(self, "_snapshot_passthrough_names", None)
+        if excluded is None:
+            excluded = self._snapshot_passthrough_names = set()
+        excluded.update(name for name in names if isinstance(name, str) and _SHELL_ENV_NAME_RE.fullmatch(name))
 
     def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
         """Profile-scoped names that must not persist in the snapshot. Monotonic for the
@@ -714,7 +725,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         rewrite_compound_background: bool = True,
         bounded_capture: bool = False,
         yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None,
-        allow_cwd_fallback: bool = False) -> dict:
+        allow_cwd_fallback: bool = False,
+        extra_env: dict[str, str] | None = None) -> dict:
         """Execute a command, return {"output": str, "returncode": int}. ``bounded_capture=True``
         caps retention at ``tool_output.max_bytes`` WHILE draining; only the foreground terminal
         tool may set it — internal full-fidelity consumers (file-op ``cat`` reads feeding the
@@ -733,6 +745,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         ancestor and read or write a different file.
         """
         self._before_execute()
+        if extra_env and not self.supports_secret_env:
+            raise ValueError(f"the {type(self).__name__} terminal backend cannot receive stored secrets")
+        if extra_env:
+            self._exclude_snapshot_names(extra_env)
 
         exec_command, sudo_stdin = self._prepare_command(command)
         # Guard against the `A && B &` subshell-wait trap by default; callers
@@ -781,7 +797,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             spawned = None
             kill_mode = ""
             try:
-                spawned = self._run_bash(wrapped, login=login, timeout=effective_timeout, stdin_data=effective_stdin)
+                spawned = self._run_bash(wrapped, login=login, timeout=effective_timeout, stdin_data=effective_stdin,
+                                         **({"extra_env": extra_env} if extra_env else {}))
             finally:
                 kill_mode = _leave_foreground_spawn(self, spawned, entered_epoch)
             proc_holder.append(spawned)

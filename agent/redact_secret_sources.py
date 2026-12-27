@@ -62,6 +62,7 @@ class _Applied:
     """A publish not yet classified: the applied ``{name: value}`` map and its length floor."""
     values: dict[str, str]
     min_chars: int
+    force: bool = False
 
 
 # (home key, origin) -> its registered exact values, longest first; or, until a scrub first reads it,
@@ -71,13 +72,15 @@ _VALUES_BY_HOME: dict[tuple[str, str], tuple[str, ...] | _Applied] = {}
 _LOCK = threading.Lock()
 
 
-def _worth_registering(name: str, value: str, min_chars: int = _MIN_VALUE_CHARS) -> bool:
-    from agent.redact import (_has_password_keyword, _is_glued_credential_env, _key_has_secret_keyword,
-                              redact_credential_shapes)
-
+def _worth_registering(name: str, value: str, min_chars: int = _MIN_VALUE_CHARS, force: bool = False) -> bool:
     stripped = value.strip()
     if len(stripped) < min_chars:
         return False
+    if force:
+        return True
+    from agent.redact import (_has_password_keyword, _is_glued_credential_env, _key_has_secret_keyword,
+                              redact_credential_shapes)
+
     if "\n" in stripped or redact_credential_shapes(stripped, force=True) != stripped:
         return True
     if _has_password_keyword(name) or _is_glued_credential_env(name):  # PGPASSWORD, MYSQL_PWD, SSHPASS
@@ -125,7 +128,7 @@ def _multiline_fragments(value: str) -> list[str]:
 def _exact_forms(applied: _Applied) -> tuple[str, ...]:
     exact: dict[str, None] = {}
     for name, value in applied.values.items():
-        if _worth_registering(name, value, applied.min_chars):
+        if _worth_registering(name, value, applied.min_chars, applied.force):
             exact[value] = None
             exact[value.strip()] = None  # what a shell prints after word splitting / echo
             # How a tool that serialises its result as JSON (MCP, read_file of a .json) carries it.
@@ -137,17 +140,19 @@ def _exact_forms(applied: _Applied) -> tuple[str, ...]:
 
 
 def publish_secret_source_values(hermes_home: str | Path, values: dict[str, str], *,
-                                 origin: str = SECRET_SOURCES_ORIGIN, min_chars: int = _MIN_VALUE_CHARS) -> None:
+                                 origin: str = SECRET_SOURCES_ORIGIN, min_chars: int = _MIN_VALUE_CHARS,
+                                 force: bool = False) -> None:
     """Replace ``hermes_home``'s values from *origin* with the ones it just applied (classified by the
     first scrub that reads them, see ``_VALUES_BY_HOME``). Only a publisher whose values are known
-    credentials lowers *min_chars*, to ``MIN_KNOWN_SECRET_CHARS`` at most (see there)."""
+    credentials lowers *min_chars*, to ``MIN_KNOWN_SECRET_CHARS`` at most (see there); *force* registers
+    every value at that floor regardless of name or shape (the built-in secret store's values)."""
     from hermes_constants import hermes_home_key
 
     applied = {name: value for name, value in values.items() if isinstance(value, str)}
     key = (hermes_home_key(hermes_home), origin)
     with _LOCK:
         if applied:
-            _VALUES_BY_HOME[key] = _Applied(applied, max(MIN_KNOWN_SECRET_CHARS, min_chars))
+            _VALUES_BY_HOME[key] = _Applied(applied, max(MIN_KNOWN_SECRET_CHARS, min_chars), force)
         else:  # revoked or never supplied: unregister, and keep the empty-registry fast path
             _VALUES_BY_HOME.pop(key, None)
 

@@ -463,6 +463,89 @@ def test_remove_category_clears_provider_selection_when_an_intermediate_link_dis
         manager.unload()
 
 
+@pytest.mark.parametrize("layout", ["directory", "sole-link", "renamed-link"])
+@pytest.mark.parametrize("explicit", [False, True], ids=["dormant-duplicate", "enabled-duplicate"])
+@pytest.mark.parametrize("preloaded", [False, True], ids=["fresh-cli", "already-discovered"])
+def test_remove_checks_duplicate_web_provider_against_final_activation(home, layout, explicit, preloaded):
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    from tools.web_tools import web_search_tool
+
+    plugins = home / "plugins"
+    linked = layout != "directory"
+    removed = "z-alias" if layout == "renamed-link" else "probe"
+    target = _write_web_plugin(plugins, "__checkouts__/probe" if linked else "probe", "probe", "probe-web")
+    if linked:
+        (plugins / removed).symlink_to(target, target_is_directory=True)
+    _write_web_plugin(plugins, "group/a-backup", "probe", "probe-web")
+    _write_web_plugin(plugins, "safe-other", "safe-other", "safe-web")
+    enabled = ["probe", "safe-other"]
+    if explicit:
+        enabled.append("group/a-backup")
+    web = {"backend": "safe-web", "search_backend": "probe-web", "keyless_fallback": False}
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        "plugins": {"enabled": enabled, "disabled": []}, "web": web,
+    }), encoding="utf-8")
+    manager = get_plugin_manager()
+    try:
+        assert not manager._discovered
+        if preloaded:
+            discover_plugins()
+            assert manager._plugins["group/a-backup"].enabled is explicit
+            assert json.loads(web_search_tool("before removing the provider owner"))["source"] == "probe-web"
+
+        assert plugins_cmd.dashboard_remove_user_plugin(removed)["ok"] is True
+
+        saved = _config(home)
+        assert saved["plugins"]["enabled"] == sorted(set(enabled) - {"probe"})
+        assert saved["plugins"]["disabled"] == []
+        assert saved["web"] == (web if explicit else {
+            key: value for key, value in web.items() if key != "search_backend"
+        })
+        assert not (plugins / removed).exists()
+        assert target.exists() is linked
+        expected = "probe-web" if explicit else "safe-web"
+        assert json.loads(web_search_tool("after removing the provider owner"))["source"] == expected
+        discover_plugins(force=True)
+        assert manager._plugins["group/a-backup"].enabled is explicit
+        assert json.loads(web_search_tool("after rediscovering the surviving plugins"))["source"] == expected
+    finally:
+        manager.unload()
+
+
+@pytest.mark.parametrize("survivor", ["a-alias", "group/direct"])
+def test_remove_renamed_web_link_preserves_a_surviving_installation(home, survivor):
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    from tools.web_tools import web_search_tool
+
+    plugins = home / "plugins"
+    target = _write_web_plugin(plugins, "__checkouts__/probe", "probe", "probe-web")
+    direct = plugins / survivor
+    direct.parent.mkdir(parents=True, exist_ok=True)
+    direct.symlink_to(target, target_is_directory=True)
+    (plugins / "z-alias").symlink_to(target, target_is_directory=True)
+    _write_web_plugin(plugins, "safe-other", "safe-other", "safe-web")
+    survivor_key = "group/direct" if "/" in survivor else "probe"
+    enabled = sorted({"probe", "safe-other", survivor_key})
+    web = {"backend": "safe-web", "search_backend": "probe-web", "keyless_fallback": False}
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        "plugins": {"enabled": enabled, "disabled": []}, "web": web,
+    }), encoding="utf-8")
+    manager = get_plugin_manager()
+    try:
+        assert plugins_cmd.dashboard_remove_user_plugin("z-alias")["ok"] is True
+
+        assert _config(home)["plugins"]["enabled"] == sorted({survivor_key, "safe-other"})
+        assert _config(home)["web"] == web
+        assert direct.is_dir() and target.is_dir()
+        assert not (plugins / "z-alias").is_symlink()
+        assert json.loads(web_search_tool("after unlinking the renamed owner"))["source"] == "probe-web"
+        discover_plugins(force=True)
+        assert manager._plugins[survivor_key].enabled
+        assert json.loads(web_search_tool("after rediscovering the surviving installation"))["source"] == "probe-web"
+    finally:
+        manager.unload()
+
+
 @pytest.mark.parametrize("layout", ["directory", "sole-link", "linked-home", "indirect-link", "disabled-duplicate"])
 @pytest.mark.parametrize("pin", ["probe-web", "${TEST_WEB_BACKEND}"], ids=["literal", "env-reference"])
 def test_remove_clears_web_selection_despite_its_own_active_registration(home, monkeypatch, layout, pin):

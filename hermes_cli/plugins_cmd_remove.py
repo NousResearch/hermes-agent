@@ -272,7 +272,7 @@ def _web_backend_declarations(manifests: list, removed: Path) -> list[tuple[Path
     return declarations
 
 
-def _lost_web_backends(names: set[str], active: set[str]) -> set[str]:
+def _lost_web_backends(names: set[str], active: set[str], aliases: set[str]) -> set[str]:
     if not names:
         return names
     from hermes_cli.plugins_discovery import (
@@ -286,6 +286,11 @@ def _lost_web_backends(names: set[str], active: set[str]) -> set[str]:
     remaining = {NOUS_MANAGED_PROVIDER}
     winners = resolve_manifest_winners(collect_directory_manifests())
     disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
+    # Match the activation lists _forget_plugin_config will persist. Otherwise
+    # a removed key may enable a surviving duplicate through its manifest name.
+    disabled -= aliases
+    if enabled is not None:
+        enabled -= aliases
     keys = frozenset(winners)
     for manifest in winners.values():
         if not manifest.path:
@@ -324,6 +329,7 @@ def _registered_web_backends() -> list[tuple[Path | None, set[str]]]:
 
 def _web_backends_after_removal(
     declarations: list[tuple[Path, set[str]]], registrations: list[tuple[Path | None, set[str]]],
+    aliases: set[str],
 ) -> set[str]:
     """Find declared providers that disappeared, accounting for surviving registrations."""
     # Keep the original paths: resolve() hides intermediate links, and unlinking
@@ -340,7 +346,7 @@ def _web_backends_after_removal(
             surviving.update(names)
         else:
             active.update(names)
-    return _lost_web_backends(removed - surviving, active)
+    return _lost_web_backends(removed - surviving, active, aliases)
 
 
 def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bool = False) -> dict[str, Any]:
@@ -368,10 +374,19 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     if unlink:
         remaining = {e[5] for e in entries if not _installed_in(e, link)}
         remaining |= _project_keys(manifests) - {e[5] for e in entries if _installed_in(e, link)}
+        aliases = {link.name} - remaining
+        removed_web_keys = {e[5] for e in entries if _installed_in(e, link) and "/" not in e[5]}
         link.unlink()
+        if web_declarations:
+            from hermes_cli.plugins_discovery import discover_entrypoint_manifests, resolve_manifest_winners
+            # A renamed link may own a different top-level key. Forget it only
+            # when no surviving copy still wins that key after unlinking.
+            surviving_keys = set(resolve_manifest_winners(collect_directory_manifests()))
+            surviving_keys.update(manifest.name for manifest in discover_entrypoint_manifests())
+            aliases |= removed_web_keys - surviving_keys
         return {"ok": True, "name": name, **_pc()._forget_plugin_config(
-            {link.name} - remaining,
-            web_backends=_web_backends_after_removal(web_declarations, web_registrations))}
+            aliases,
+            web_backends=_web_backends_after_removal(web_declarations, web_registrations, aliases))}
     rows = [e for e in entries if e[3] in ("user", "git")]
     # The exact path first: a linked category lists the same tree again under another key.
     entry = next((e for e in rows if Path(str(e[4])) == installed), None) or next(
@@ -407,7 +422,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
     return {"ok": True, "name": name, **_pc()._forget_plugin_config(
         aliases, mcp_servers=owned_mcp_servers,
-        web_backends=_web_backends_after_removal(web_declarations, web_registrations))}
+        web_backends=_web_backends_after_removal(web_declarations, web_registrations, aliases))}
 
 
 def dashboard_remove_user_plugin(name: str, *, force: bool = False) -> dict[str, Any]:

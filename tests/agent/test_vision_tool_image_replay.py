@@ -42,9 +42,13 @@ def _browser_screenshot(image):
     return "browser_exec", _native_screenshot_result({"success": True, "output": "captured"}, str(image))
 
 
-def _request(history):
+class _Claude(_Agent):
+    provider, model = "nous", "anthropic/claude-opus-5.6"
+
+
+def _request(history, agent=None):
     request, _ = build_api_messages(
-        _Agent(), history, current_turn_user_idx=len(history) - 1,
+        agent or _Claude(), history, current_turn_user_idx=len(history) - 1,
         ext_prefetch_cache="", plugin_user_context="", active_system_prompt="")
     return [(m["role"], m["content"]) for m in request]
 
@@ -70,6 +74,32 @@ def test_next_turn_repeats_every_tool_image_byte_identical(tmp_path, monkeypatch
 
     assert json.dumps(_request(live + follow_up)).count("base64,") == 12
     assert _request(conversation(db, "s") + follow_up) == _request(live + follow_up)
+
+
+def test_no_tool_image_goes_to_a_route_that_refuses_them():
+    """Xiaomi takes images from the user but not in tool results; any route can say so mid-session."""
+    _config()
+    _, hint = retain_tool_image("data:image/png;base64," + base64.b64encode(_png(3)).decode())
+    history = [{"role": "user", "content": "look"},
+               {"role": "assistant", "content": "", "tool_calls": [
+                   {"id": "c", "type": "function", "function": {"name": "vision_analyze", "arguments": "{}"}}]},
+               {"role": "tool", "tool_call_id": "c", "content": f"{hint}\n[screenshot]"},
+               {"role": "user", "content": "and now?"}]
+    xiaomi, refused = _Claude(), _Claude()
+    xiaomi.provider, xiaomi.model = "xiaomi", "mimo-v2.5"
+    refused._no_list_tool_content_models = {(refused.provider, refused.model)}
+
+    assert "base64," in json.dumps(_request(history))
+    assert "base64," not in json.dumps(_request(history, xiaomi))
+    assert "base64," not in json.dumps(_request(history, refused))
+
+
+def test_a_changed_kept_copy_never_reaches_the_model():
+    url = "data:image/png;base64," + base64.b64encode(_png(4)).decode()
+    _, hint = retain_tool_image(url)
+    Path(hint.removeprefix("[Image attached at: ").removesuffix("]")).write_bytes(_png(5))
+
+    assert retain_tool_image(url) == (url, None)
 
 
 def test_kept_tool_images_leave_at_the_media_cache_age():

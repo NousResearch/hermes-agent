@@ -15,13 +15,14 @@ import time
 from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Optional
 
-from agent.delegation_context import owned_kanban_task
+from agent.delegation_context import kanban_workspace_grant, owned_kanban_task
 from agent.redact import redact_sensitive_text
 from hermes_cli.goals import judge_goal
 from tools.registry import no_cache_check_fn, registry, tool_error
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
 from hermes_cli.config import cfg_get, load_config
 from hermes_cli.kanban_db_project_link import same_dir_workspace
+from terminal_backends.config import _tenv, translate_mounted_host_path
 from tools.kanban_tools_schemas import (
     KANBAN_ATTACH_SCHEMA,
     KANBAN_ATTACH_URL_SCHEMA, KANBAN_ATTACHMENTS_SCHEMA, KANBAN_BLOCK_SCHEMA, KANBAN_COMMENT_SCHEMA,
@@ -410,6 +411,36 @@ def _merge_artifacts(metadata: Any, artifacts: list[str]) -> dict:
     return metadata
 
 
+def _host_artifact_paths(metadata: Any) -> Any:
+    """Map a Docker worker's ``/workspace/...`` artifact paths onto the host workspace.
+
+    A dispatcher-granted workspace is bind-mounted at ``/workspace``, or elsewhere when
+    ``docker_volumes`` already claims that path, so the worker names its files by container
+    path. Completion resolves artifacts on the host; left as-is they look outside the
+    scratch workspace, nothing is preserved, and cleanup then deletes the files. Only a
+    Docker grant is mapped: elsewhere ``/workspace`` is a real host path. Paths that escape
+    the mount are left for the containment check in ``kanban_db`` to reject.
+    """
+    grant = kanban_workspace_grant({"env_type": _tenv("TERMINAL_ENV", "local")})
+    if not grant or not owned_kanban_task() or not isinstance(metadata, dict):
+        return metadata
+    raw = metadata.get("artifacts")
+    if not isinstance(raw, (list, tuple)):
+        return metadata
+    # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a Docker card's artifacts
+    from terminal_backends.docker import planned_host_cwd_mount
+    # health: allow PLC0415 -- the terminal tool is heavy; only a Docker card's artifacts need its volume config
+    from tools.terminal_tool import _get_env_config
+    mount = planned_host_cwd_mount(_get_env_config().get("docker_volumes") or [], grant)
+    if not mount:
+        return metadata
+    mapped = [
+        (translate_mounted_host_path(item, mount, grant) or item) if isinstance(item, str) else item
+        for item in raw
+    ]
+    return {**metadata, "artifacts": mapped}
+
+
 def _require_text(args: dict, name: str, message: Optional[str] = None) -> Any:
     """``args[name]``; rejects when missing or blank."""
     value = args.get(name)
@@ -773,6 +804,7 @@ def _handle_complete(args: dict, **kw) -> str:
         metadata = _merge_artifacts(metadata, artifacts)
     _check(summary or result, "provide at least one of: summary (preferred), result")
     _require_dict_metadata(metadata)
+    metadata = _host_artifact_paths(metadata)
     metadata = _stamp_worker_session_metadata(tid, metadata)
     with _board(args.get("board")) as (kb, conn):
         # Goal-mode pre-completion judge gate (Issue #38367). Prevent workers from bypassing the auxiliary

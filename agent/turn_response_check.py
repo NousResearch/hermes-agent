@@ -95,10 +95,12 @@ def _bound_repeated_call_cuts(agent: Any, response: Any, finish_reason: str) -> 
     """A cut reply normally goes on as a tool round, so the model can recover. One that keeps coming back
     looping is stuck: hand it to the runaway-repetition stop instead of requesting forever."""
     cut = getattr(response, "_repeated_call_cut", False) is True
-    agent._repeated_call_cuts = getattr(agent, "_repeated_call_cuts", 0) + 1 if cut else 0
+    if not cut:
+        agent._repeated_call_cuts = 0
+        return finish_reason
+    agent._repeated_call_cuts += 1
     if agent._repeated_call_cuts <= MAX_REPEATED_CALL_CUTS:
         return finish_reason
-    agent._repeated_call_cuts = 0
     response._runaway_repetition = True
     return "length"
 

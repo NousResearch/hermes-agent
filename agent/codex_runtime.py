@@ -1594,7 +1594,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                     continue
                 _log_failure(exc)
                 raise
-            if not agent._interrupt_requested:
+            # A reply cut for looping is still being generated: draining would read the loop on.
+            if not agent._interrupt_requested and not final._repeated_call_cut:
                 _drain_for_finalizer(event_stream)
             if final.status in {"incomplete", "failed"}:
                 logger.warning("Codex Responses stream terminal status=%s "

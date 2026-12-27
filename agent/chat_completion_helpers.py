@@ -3169,7 +3169,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 self._note_tool_started(name)
             looped = looped or tool_calls.loops()
         if looped:
-            tool_calls.drop_open_call()
+            tool_calls.drop_unfinished_calls()
         return looped
 
     def _note_tool_started(self, name: str) -> None:

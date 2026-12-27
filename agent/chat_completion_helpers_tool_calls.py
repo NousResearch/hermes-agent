@@ -96,10 +96,10 @@ class _ToolCallAccumulator:
         self._counted_slot = slot
         return self._repeat_watch.feed(self.acc[slot]["function"]["name"], "".join(self._argument_parts[slot]))
 
-    def drop_open_call(self) -> None:
-        """After a cut: forget a call whose arguments had only begun to stream, so every kept call is whole."""
-        slot = self._newest_slot
-        if slot is not None and not self._arguments_closed(slot):
+    def drop_unfinished_calls(self) -> None:
+        """After a cut: forget every call whose arguments were still streaming, so each kept call is whole
+        (argument repair would otherwise close the prefix of a call the model never finished)."""
+        for slot in [slot for slot in self.acc if not self._arguments_closed(slot)]:
             self.acc.pop(slot)
             self._argument_parts.pop(slot)
 

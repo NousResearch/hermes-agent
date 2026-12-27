@@ -79,7 +79,7 @@ def run_turn(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
     stop, servers = threading.Event(), []
 
-    def run(wire, calls, stuck=False):
+    def run(wire, calls, stuck=False, spent_cuts=0):
         requests = []
 
         class Handler(BaseHTTPRequestHandler):
@@ -116,6 +116,7 @@ def run_turn(monkeypatch):
             model="fixture-local", provider="custom", base_url=f"http://127.0.0.1:{server.server_port}/v1",
             api_key="fixture", api_mode=wire, quiet_mode=True, skip_memory=True, skip_context_files=True,
             enabled_toolsets=["file"], max_iterations=20)
+        agent._repeated_call_cuts = spent_cuts  # left behind by an earlier turn that ended while looping
         outcome = {}
         turn = threading.Thread(target=lambda: outcome.update(agent.run_conversation("Read the file.")), daemon=True)
         turn.start()
@@ -159,6 +160,35 @@ def test_a_large_batch_of_different_calls_is_left_whole(run_turn, tmp_path, wire
 
     assert result["final_response"] == "done"
     assert sum(m["role"] == "tool" for m in result["messages"]) == len(paths)
+
+
+def test_loop_cuts_do_not_carry_into_the_next_turn(run_turn, tmp_path):
+    (tmp_path / "a.txt").write_text("hello")
+    call = json.dumps({"path": str(tmp_path / "a.txt")})
+
+    result, _requests = run_turn(
+        "chat_completions", lambda _stop: [call] * REPEATED_TOOL_CALL_LIMIT, spent_cuts=MAX_REPEATED_CALL_CUTS)
+
+    assert result["final_response"] == "done"
+
+
+def test_an_unfinished_sibling_call_is_dropped_at_the_cut():
+    from types import SimpleNamespace as NS
+
+    from agent.chat_completion_helpers_tool_calls import _ToolCallAccumulator
+
+    calls = _ToolCallAccumulator()
+
+    def feed(index, name, arguments):
+        calls.feed(NS(index=index, id=f"call_{index}", function=NS(name=name, arguments=arguments)))
+        return calls.loops()
+
+    assert not feed(0, "write_file", '{"path": "x", "content": "short')
+    looped = [feed(n, "read_file", '{"path": "a"}') for n in range(1, REPEATED_TOOL_CALL_LIMIT + 1)]
+    calls.drop_unfinished_calls()
+
+    assert looped == [False] * (REPEATED_TOOL_CALL_LIMIT - 1) + [True]
+    assert {call["function"]["name"] for call in calls.materialize().values()} == {"read_file"}
 
 
 def test_a_batch_streamed_out_of_index_order_is_left_whole(run_turn, tmp_path):

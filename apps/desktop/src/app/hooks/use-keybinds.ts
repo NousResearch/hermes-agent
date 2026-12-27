@@ -48,6 +48,7 @@ import {
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
 import { cachedDeclaredEffortLevels } from '@/lib/model-options'
+import { openForTyping } from '@/lib/open-for-typing'
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
 import { $archiveUndoPending } from '@/store/archive-undo'
 import { openWorktreeDialog } from '@/store/coding-status'
@@ -409,9 +410,11 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // Toggle the composer pill's live model dropdown (pane under the pointer,
     // else active composer); no chat surface on screen → the full dialog.
     'composer.modelPicker': () => {
-      if (!requestModelMenuToggle()) {
-        setModelPickerOpen(true)
-      }
+      openForTyping(() => {
+        if (!requestModelMenuToggle({ now: true })) {
+          setModelPickerOpen(true)
+        }
+      })
     },
     'composer.voice': requestVoiceToggle,
     'composer.dictate': requestComposerDictation,
@@ -549,7 +552,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
       // Other overlays have their own search surfaces; chats keep the find bar.
       if (!isOverlayView(view)) {
-        openFindBar()
+        openForTyping(openFindBar)
       }
     },
     // ⌘G / ⌘⇧G are handled by the find bar's own capture-phase listener while

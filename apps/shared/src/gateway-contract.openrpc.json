@@ -2168,7 +2168,7 @@
     },
     {
       "name": "model.options",
-      "summary": "Provider/model inventory for the picker, layered over the session's live provider when given.",
+      "summary": "Provider/model inventory with the session's selection and, during provider fallback, the serving route.",
       "params": [
         {
           "name": "params",
@@ -5440,6 +5440,18 @@
             "default": null,
             "title": "Catalog Default"
           },
+          "installed_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Installed Source"
+          },
           "installed_sha": {
             "anyOf": [
               {
@@ -5870,6 +5882,31 @@
         "title": "ApprovalEffectAction",
         "type": "string"
       },
+      "ApprovalFileDiff": {
+        "additionalProperties": false,
+        "description": "A file write awaiting approval (tools/builtin/files/guards.py): the full target path(s) and a\nunified diff, secrets already masked. ``partial``: too long to send whole, its middle is left out.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "diff": {
+            "title": "Diff",
+            "type": "string"
+          },
+          "partial": {
+            "default": false,
+            "title": "Partial",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "diff"
+        ],
+        "title": "ApprovalFileDiff",
+        "type": "object"
+      },
       "ApprovalJob": {
         "additionalProperties": false,
         "description": "One job of a batched ``schedule`` card: ``index`` (1-based) is what ``include`` names.",
@@ -6218,6 +6255,17 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ApprovalEffect"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "file_diff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalFileDiff"
               },
               {
                 "type": "null"
@@ -10165,6 +10213,19 @@
             ],
             "default": null,
             "title": "Replay Epoch"
+          },
+          "max_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Bytes"
           }
         },
         "required": [
@@ -10210,6 +10271,18 @@
           "count": {
             "title": "Count",
             "type": "integer"
+          },
+          "more": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "More"
           },
           "open_requests": {
             "anyOf": [
@@ -11039,6 +11112,17 @@
             ],
             "default": null,
             "title": "Effect"
+          },
+          "file_diff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalFileDiff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -12135,6 +12219,18 @@
             "default": null,
             "title": "Last Active At"
           },
+          "turn_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Started At"
+          },
           "yolo": {
             "anyOf": [
               {
@@ -12538,6 +12634,18 @@
           "running": {
             "title": "Running",
             "type": "boolean"
+          },
+          "turn_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Started At"
           },
           "authority_epoch": {
             "title": "Authority Epoch",
@@ -13102,6 +13210,18 @@
             ],
             "default": null,
             "title": "Last Active At"
+          },
+          "turn_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Started At"
           },
           "yolo": {
             "anyOf": [
@@ -14160,6 +14280,11 @@
             "default": false,
             "title": "Device Bridge Allowlist",
             "type": "boolean"
+          },
+          "device_bridge_hardware": {
+            "default": false,
+            "title": "Device Bridge Hardware",
+            "type": "boolean"
           }
         },
         "required": [
@@ -14218,6 +14343,19 @@
             "maxProperties": 256,
             "title": "Session Profiles",
             "type": "object"
+          },
+          "replay_budget_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replay Budget Bytes"
           }
         },
         "title": "ClientHelloParams",
@@ -21997,6 +22135,18 @@
             ],
             "default": null,
             "title": "Resumed Handshake"
+          },
+          "replay_paging": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replay Paging"
           }
         },
         "required": [
@@ -28975,6 +29125,17 @@
             "default": "",
             "title": "Provider",
             "type": "string"
+          },
+          "serving_fallback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PickerFallbackRoute"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -30263,6 +30424,17 @@
             ],
             "default": null,
             "title": "Why"
+          },
+          "file_diff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalFileDiff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "rule_proposal": {
             "anyOf": [
@@ -31892,6 +32064,25 @@
           "slug"
         ],
         "title": "PetThumbResult",
+        "type": "object"
+      },
+      "PickerFallbackRoute": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "provider"
+        ],
+        "title": "PickerFallbackRoute",
         "type": "object"
       },
       "PingParams": {
@@ -42124,7 +42315,7 @@
       },
       "SessionActiveItem": {
         "additionalProperties": false,
-        "description": "``server._session_live_item``.",
+        "description": "``server._session_live_item`` / ``gateway.session_active_list.active_list``. ``started_at`` is when the\nsession was created; ``turn_started_at`` when its running turn started (null while idle).",
         "properties": {
           "current": {
             "title": "Current",
@@ -42176,6 +42367,18 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "turn_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Started At"
           }
         },
         "required": [
@@ -43034,7 +43237,7 @@
       },
       "SessionContextBreakdownResult": {
         "additionalProperties": false,
-        "description": "``agent.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)\nplus the per-file context manifest (empty until the agent exists).",
+        "description": "``agent.compaction.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)\nplus the per-file context manifest (empty until the agent exists).",
         "properties": {
           "categories": {
             "items": {
@@ -45449,6 +45652,18 @@
           "count": {
             "title": "Count",
             "type": "integer"
+          },
+          "more": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "More"
           },
           "open_requests": {
             "anyOf": [
@@ -53568,7 +53783,7 @@
       },
       "Usage": {
         "additionalProperties": true,
-        "description": "``tui_gateway/server.py::_get_usage`` + ``agent/context_breakdown.py::context_usage_fields``.",
+        "description": "``tui_gateway/server.py::_get_usage`` + ``agent/compaction/context_breakdown.py::context_usage_fields``.",
         "properties": {
           "model": {
             "default": "",
@@ -54220,6 +54435,17 @@
             "title": "App Version",
             "type": "string"
           },
+          "hardware": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserDeviceHardware"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "off_profiles": {
             "default": [],
             "items": {
@@ -54269,6 +54495,44 @@
           "temp_dir"
         ],
         "title": "UserDeviceDescriptor",
+        "type": "object"
+      },
+      "UserDeviceHardware": {
+        "additionalProperties": false,
+        "description": "What the user's computer can take on, so the agent can pick a machine for a job. A value the app\ncould not read is left out.",
+        "properties": {
+          "cpu": {
+            "default": "",
+            "maxLength": 512,
+            "title": "Cpu",
+            "type": "string"
+          },
+          "cores": {
+            "default": 0,
+            "maximum": 65536,
+            "minimum": 0,
+            "title": "Cores",
+            "type": "integer"
+          },
+          "memory_gb": {
+            "default": 0,
+            "maximum": 1048576,
+            "minimum": 0,
+            "title": "Memory Gb",
+            "type": "integer"
+          },
+          "gpus": {
+            "default": [],
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Gpus",
+            "type": "array"
+          }
+        },
+        "title": "UserDeviceHardware",
         "type": "object"
       },
       "UserDeviceOff": {
@@ -56136,7 +56400,7 @@
       },
       "WakeStartResult": {
         "additionalProperties": false,
-        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
+        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / misconfigured: ``hint`` names the\nwake_word setting that cannot work / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
         "properties": {
           "started": {
             "title": "Started",
@@ -56551,7 +56815,7 @@
       },
       "WorkerAdoption": {
         "additionalProperties": true,
-        "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);\n``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;\n``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the\ntranscript. An owner predating any of them omits it.",
+        "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);\n``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;\n``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the\ntranscript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``. An owner predating any of them omits it.",
         "properties": {
           "execution_id": {
             "title": "Execution Id",
@@ -56593,6 +56857,11 @@
           "compaction_prompt": {
             "default": false,
             "title": "Compaction Prompt",
+            "type": "boolean"
+          },
+          "turn_clock": {
+            "default": false,
+            "title": "Turn Clock",
             "type": "boolean"
           }
         },

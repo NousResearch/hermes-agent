@@ -17,7 +17,7 @@ def isolated_attestations(monkeypatch):
     monkeypatch.setattr(attestation, "_IN_PLACE_FENCED", {})
 
 
-def _real_agent(tmp_path, sid, *, in_place):
+def _real_agent(tmp_path, sid):
     import os
     from unittest.mock import patch
 
@@ -33,15 +33,14 @@ def _real_agent(tmp_path, sid, *, in_place):
         agent = AIAgent(api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model",
                         quiet_mode=True, persistence=db, session_id=sid, skip_context_files=True,
                         skip_memory=True)
-    _configure_attempt(agent, in_place)
+    _configure_attempt(agent)
     from tests.fixtures.storage_read import conversation
 
     return db, agent, conversation(db, sid)
 
 
-def _configure_attempt(agent, in_place):
+def _configure_attempt(agent):
     agent._compression_feasibility_checked = True
-    agent.compression_in_place = in_place
     agent._cached_system_prompt = "sys"
     agent.context_compressor.threshold_tokens = 1_000
 
@@ -63,26 +62,13 @@ def _run_real_attempt(agent, messages, during=lambda: None):
     return seen["holder"], seen["attested"]
 
 
-@pytest.mark.parametrize("flip", [False, True])
-def test_real_in_place_attempt_attests_until_release(tmp_path, flip):
-    """The attempt's own mode decides, not the current setting: flipping it mid-attempt changes nothing."""
-    db, agent, messages = _real_agent(tmp_path, "sess-in-place", in_place=True)
-    flip_setting = (lambda: setattr(agent, "compression_in_place", False)) if flip else (lambda: None)
-    holder, attested = _run_real_attempt(agent, messages, flip_setting)
+def test_real_in_place_attempt_attests_until_release(tmp_path):
+    db, agent, messages = _real_agent(tmp_path, "sess-in-place")
+    holder, attested = _run_real_attempt(agent, messages)
     assert holder and attested
     assert agent._last_compaction_in_place is True and agent.session_id == "sess-in-place"
     assert not attestation.is_in_place_fenced(holder)  # withdrawn with the lock
     assert db.coordination.get_compression_lock_holder(session_id="sess-in-place") is None
-
-
-@pytest.mark.parametrize("flip", [False, True])
-def test_real_rotating_attempt_never_attests(tmp_path, flip):
-    _db, agent, messages = _real_agent(tmp_path, "sess-rotate", in_place=False)
-    flip_setting = (lambda: setattr(agent, "compression_in_place", True)) if flip else (lambda: None)
-    holder, attested = _run_real_attempt(agent, messages, flip_setting)
-    assert holder and not attested
-    assert agent.session_id != "sess-rotate"  # it really rotated
-    assert not attestation.is_in_place_fenced(holder)
 
 
 def test_real_in_place_attempt_without_watermark_never_attests(tmp_path, monkeypatch):
@@ -93,7 +79,7 @@ def test_real_in_place_attempt_without_watermark_never_attests(tmp_path, monkeyp
         raise RuntimeError("watermark read failed")
 
     monkeypatch.setattr(conversation_compression, "_active_watermark", no_watermark)
-    _db, agent, messages = _real_agent(tmp_path, "sess-no-watermark", in_place=True)
+    _db, agent, messages = _real_agent(tmp_path, "sess-no-watermark")
     holder, attested = _run_real_attempt(agent, messages)
     assert holder and not attested
 

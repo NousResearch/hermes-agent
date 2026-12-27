@@ -16,6 +16,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.prompt_commands import typed_prompt_command
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
 )
@@ -1936,7 +1937,7 @@ def describe_skill_invocation(content: Any, separator: str = " — ") -> Optiona
     if content.startswith(_AUTO_LOAD_PREFIX):
         return _describe_auto_loaded_skill_turn(content)
     if not content.startswith(_SKILL_INVOCATION_PREFIX):
-        return None
+        return typed_prompt_command(content)  # /plan, /learn, /init, /blueprint
     match = _SKILL_NAME_RE.match(content)
     name = (match.group(1) if match else "").strip()
     # Bundle headers already carry their typed "/a /b" keys; a single skill is a bare name.

@@ -202,7 +202,7 @@ def test_moa_records_the_resolved_aggregator_route_and_payload(monkeypatch):
 ])
 def test_context_line_shows_the_wall_clock_expiry_then_how_long_ago(now, expected, monkeypatch):
     import agent.prompt_cache_clock as clock
-    from agent.context_breakdown import render_context_breakdown_lines
+    from agent.compaction.context_breakdown import render_context_breakdown_lines
 
     monkeypatch.setattr(clock.time, "localtime", lambda ts: clock.time.gmtime(ts))
     window = {"guaranteed_until": 4_600.0, "estimated_until": 4_600.0, "tier": "1h", "confidence": "proven",

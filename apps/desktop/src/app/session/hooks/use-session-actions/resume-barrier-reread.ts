@@ -158,6 +158,31 @@ async function readReplayGapPage(
   return { page: null, owner: owner && { ...owner, replyUnread: true } }
 }
 
+/** The paged history a resume without a prefetched page still needs, if any. */
+async function readPageForBareResume(
+  resumed: Pick<SessionResumeResult, 'messages'>,
+  storedSessionId: string,
+  scope: ProfileScope,
+  gap: ReplayGapRereadOptions,
+  owner: OwnerPendingTurns | undefined
+): Promise<ResumeBarrierReread> {
+  // Replay-gap recovery omits the WS transcript so huge sessions never serialize a full
+  // compression lineage over WebSocket; read the bounded newest REST page AFTER the attach
+  // barrier so every pre-attach durable row is included while live events stream in.
+  if (gap.authoritativeSnapshot && !gap.watchWindow && !resumed.messages?.length) {
+    return readReplayGapPage(storedSessionId, scope, gap, owner)
+  }
+
+  // A watch window takes its transcript from the resume, which leaves out the oldest compacted rows
+  // past its byte budget. Show the paged history instead, so scrolling up reaches the first message;
+  // if that read fails, the cut snapshot still shows.
+  if (resumed.messages?.[0]?.archived_truncated) {
+    return { page: (await readReplayGapPage(storedSessionId, scope, gap, owner)).page, owner }
+  }
+
+  return { page: null, owner }
+}
+
 export async function rereadPageAfterResumeBarrier(
   resumed: Pick<SessionResumeResult, 'inflight' | 'messages' | 'pending' | 'queued'> & { running?: boolean },
   early: GraftedTranscriptPage | null,
@@ -167,12 +192,10 @@ export async function rereadPageAfterResumeBarrier(
 ): Promise<ResumeBarrierReread> {
   const owner = ownerPendingTurns(resumed.pending)
 
-  // Replay-gap recovery omits the WS transcript so huge sessions never serialize a full
-  // compression lineage over WebSocket; read the bounded newest REST page AFTER the attach
-  // barrier so every pre-attach durable row is included while live events stream in.
-  if (!early && gap?.authoritativeSnapshot && !gap.watchWindow && !resumed.messages?.length) {
-    return readReplayGapPage(storedSessionId, scope, gap, owner)
+  if (!early && gap) {
+    return readPageForBareResume(resumed, storedSessionId, scope, gap, owner)
   }
+
   const tail = early?.snapshot.at(-1)
 
   if (!early || !tail || resumed.messages?.length) {

@@ -627,22 +627,29 @@ def _accepted_mimes() -> frozenset:
     return _UNIVERSALLY_SUPPORTED_MIMES
 
 
-def _file_to_data_url(path: Path) -> Optional[str]:
-    """Encode a local image as a base64 data URL at native size (the agent retry
-    loop shrinks on rejection, so lenient providers pay no silent quality tax);
-    MIMEs outside the accepted set are transcoded to PNG. None when unreadable,
-    blocked by the read guard, or untranscodable — the caller reports ``skipped``."""
+def _read_blocked(path: Path) -> bool:
     try:
         from agent.file_safety import raise_if_read_blocked
 
         raise_if_read_blocked(str(path))
     except ValueError as exc:
         logger.warning("image_routing: blocked local image attachment %s -- %s", path, exc)
+        return True
+    except Exception:  # attachment routing stays best-effort if the guard itself is unavailable
+        logger.debug("image_routing: read guard unavailable for %s", path, exc_info=True)
+    return False
+
+
+def _file_to_data_url(path: Path, raw: Optional[bytes] = None) -> Optional[str]:
+    """Encode a local image as a base64 data URL at native size (the agent retry
+    loop shrinks on rejection, so lenient providers pay no silent quality tax);
+    MIMEs outside the accepted set are transcoded to PNG. None when unreadable,
+    blocked by the read guard, or untranscodable — the caller reports ``skipped``. ``raw``: the
+    file's bytes when the caller already read them."""
+    if _read_blocked(path):
         return None
-    except Exception:
-        pass  # Keep attachment routing best-effort if the guard itself is unavailable.
     try:
-        raw = path.read_bytes()
+        raw = path.read_bytes() if raw is None else raw
     except Exception as exc:
         logger.warning("image_routing: failed to read %s — %s", path, exc)
         return None

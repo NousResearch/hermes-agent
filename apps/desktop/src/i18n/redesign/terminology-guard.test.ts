@@ -119,6 +119,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.fieldDescriptions.browser.useRealProfile',
     'settings.fieldDescriptions.memory.userProfileEnabled',
     'settings.memoryLayers.builtinDesc',
+    'settings.memoryLayers.pendingMemory.targetUser',
     'settings.toolsets.browserRealProfile.label',
     'settings.toolsets.browserRealProfile.description',
     'settings.toolsets.browserRealProfile.enabledTitle',

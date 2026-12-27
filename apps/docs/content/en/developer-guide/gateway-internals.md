@@ -475,6 +475,9 @@ ordinary calls never reinstall a missing service based only on stored preference
 Clients (Desktop, `hermes chat`, the TUI) discover or start the agent's session
 runtime with `hermes gateway ensure --json --timeout 60`; the summary is in the
 [CLI reference](../reference/cli-commands.md#local-runtime-discovery-and-startup).
+On Linux and macOS a Desktop launch first asks the
+[local control socket](#local-control-socket-public-client-contract), and runs `ensure` only when
+that does not name a ready gateway running the installed commit.
 
 The timeout is a finite, positive total deadline in seconds (default `60`, enough for a
 cold daemon boot on a loaded host). An

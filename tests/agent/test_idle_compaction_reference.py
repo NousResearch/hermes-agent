@@ -18,7 +18,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from agent.turn_context_compaction import idle_reference_timestamp
+from agent.compaction.turn_context_compaction import idle_reference_timestamp
 from tests.agent.test_idle_compaction_lock_and_guards import _prep_idle_agent, _run_prologue
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle

@@ -52,6 +52,10 @@ export const esApproval: Partial<ApprovalCopy> = {
     deny: 'No permitir',
     askFailed: 'No se pudo guardar tu respuesta'
   },
+  fileEdit: {
+    title: '¿Permitir este cambio en el archivo?',
+    partial: 'Este cambio es demasiado largo para mostrarlo completo: falta la parte central.'
+  },
   schedule: {
     title: '¿Programar esta tarea?',
     allowSession: 'Permitir en este chat',

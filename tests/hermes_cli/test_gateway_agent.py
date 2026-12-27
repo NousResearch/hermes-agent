@@ -279,8 +279,8 @@ SESSION_USAGE = {"input_tokens": 500, "output_tokens": 80, "cache_read_tokens": 
 def test_session_usage_event_feeds_mains_status_bar_attributes(make_agent):
     """The wave_a2 `session.usage` frame (session-cumulative) lands on the attributes main's status
     bar, spinner and /usage read: counters, pin, estimate marker, latency/velocity, rate limits."""
-    from agent.context_breakdown import context_display_source
-    from agent.context_pin import is_context_pinned
+    from agent.compaction.context_breakdown import context_display_source
+    from agent.compaction.context_pin import is_context_pinned
     agent, _ = make_agent([frame("session.usage", {"usage": SESSION_USAGE}, admission=None),
                            frame("message.complete", {"text": "x", "outcome": "completed"})])
     agent.run_conversation("q")
@@ -336,7 +336,7 @@ def test_turn_end_reads_session_stats_cumulative(make_agent):
 def test_status_bar_context_is_the_gateways_anchored_figure_with_mains_estimate_marker(make_agent):
     """Main's bar re-derives context_tokens from _turn_base_usage_anchor over _session_messages and
     shows `~` when rows follow the turn's first response; an interrupted turn (no response) is `~`."""
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.compaction.usage_anchor import anchored_context_tokens
     usage = dict(SESSION_USAGE, context_tokens=700, api_calls=2)
     suffix = [{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
                "function": {"name": "read_file", "arguments": "{}"}}]},
@@ -1066,7 +1066,7 @@ def test_ctrl_c_during_the_first_api_call_keeps_mains_estimate_marker(make_agent
     """T4: Ctrl+C while the turn's first request is in flight. The gateway agent counted the attempt
     (``api_calls: 1`` in the turn result) but no response priced the ask, so main's in-process bar kept
     the previous turn's anchor and estimated the ask (``~``). The stand-in must not anchor after the ask."""
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.compaction.usage_anchor import anchored_context_tokens
     usage = dict(SESSION_USAGE, context_tokens=700, api_calls=2)  # no response: cumulative calls unchanged
     agent, client = make_agent([frame("message.complete", {"text": "", "outcome": "cancelled", "status": "interrupted"})],
                                result={"final_response": "", "api_calls": 1, "interrupted": True, "messages": []})

@@ -277,7 +277,7 @@ class SessionListingMixin:
             session_id=tip.session_id, ended_at=tip.ended_at, end_reason=tip.end_reason, message_count=tip.message_count,
             tool_call_count=tip.tool_call_count, title=tip.title if tip.title is not None else root.title, model=tip.model,
             system_prompt=tip.system_prompt, cwd=tip.cwd, git_branch=tip.git_branch, git_repo_root=tip.git_repo_root,
-            transcript_revision=tip.transcript_revision,
+            transcript_revision=tip.transcript_revision, turn_started_at=tip.turn_started_at,
         )
 
     def _entry(
@@ -413,6 +413,25 @@ class SessionListingMixin:
         table = self._table(scope)
         row = table.get(session_id)
         return None if row is None else self._entry(scope, table, row, compact=compact_rows)
+
+    def summaries_by_ids(
+        self,
+        session_ids: Sequence[SessionId],
+        *,
+        compact_rows: bool = False,
+        include_preview: bool = True,
+    ) -> dict[SessionId, SessionListEntry]:
+        out: dict[SessionId, SessionListEntry] = {}
+        for sid in session_ids:
+            if not sid or sid in out:
+                continue
+            entry = self.summary(sid, compact_rows=compact_rows)
+            if entry is None:
+                continue
+            if not include_preview:
+                entry = dataclasses.replace(entry, preview="", first_branch_message=None)
+            out[SessionId(str(sid))] = entry
+        return out
 
     def list_row(self, session_id: SessionId) -> Optional[SessionListRow]:
         scope = self._backend.scope
@@ -763,7 +782,7 @@ class SessionListingMixin:
         wanted = set(session_ids)
         for admission_id, row in sorted(snapshot["admissions"].items(), key=lambda item: item[1]["seq"]):
             if row.get("target_session_id") in wanted and row.get("status") in ("queued", "started", "unknown"):
-                ref = PendingAdmissionRef(admission_id=str(admission_id), seq=int(row["seq"]), status=str(row["status"]))
+                ref = PendingAdmissionRef(admission_id=str(admission_id), seq=int(row["seq"]), status=str(row["status"]), started_at=row.get("started_at"))
                 pending.setdefault(SessionId(row["target_session_id"]), []).append(ref)
         return LiveListingFacts(rows=rows, pending={sid: tuple(refs) for sid, refs in pending.items()})
 

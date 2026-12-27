@@ -1017,25 +1017,22 @@ export async function openTextPreviewForIpc(filePath: string, workspaceRoot?: st
   }
 }
 
-async function readFileDataUrlForIpc(
-  filePath,
-  options: {
-    purpose?: string
-    baseDir?: fs.PathOrFileDescriptor
-    fs?: typeof fs
-    automatic?: boolean
-    blockSensitive?: boolean
-    maxBytes?: number
-    mimeType: string
-  }
-): Promise<string> {
+interface IpcFileReadOptions {
+  purpose?: string
+  baseDir?: fs.PathOrFileDescriptor
+  fs?: typeof fs
+  automatic?: boolean
+  blockSensitive?: boolean
+  maxBytes?: number
+}
+
+/** Check a file the renderer named; a missing percent-encoded name is retried decoded. */
+async function resolveNamedFileForIpc(filePath, options: IpcFileReadOptions) {
   const purpose = String(options.purpose || 'File read')
-  const fsImpl = options.fs || fs
   const initialResolvedPath = resolveRequestedPathForIpc(filePath, { baseDir: options.baseDir, purpose })
-  let resolved: { realPath: string; resolvedPath: string; stat: fs.Stats }
 
   try {
-    resolved = await validateReadableResolvedPathForIpc(initialResolvedPath, options)
+    return await validateReadableResolvedPathForIpc(initialResolvedPath, options)
   } catch (error) {
     const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
     const decoded =
@@ -1046,12 +1043,38 @@ async function readFileDataUrlForIpc(
     }
 
     rejectUnsafePathSyntax(decoded, purpose)
-    resolved = await validateReadableResolvedPathForIpc(decoded, options)
-  }
 
-  const data = await fsImpl.promises.readFile(resolved.resolvedPath)
+    return await validateReadableResolvedPathForIpc(decoded, options)
+  }
+}
+
+async function readFileDataUrlForIpc(filePath, options: IpcFileReadOptions & { mimeType: string }): Promise<string> {
+  const { resolvedPath } = await resolveNamedFileForIpc(filePath, options)
+  const data = await (options.fs || fs).promises.readFile(resolvedPath)
 
   return `data:${options.mimeType};base64,${data.toString('base64')}`
+}
+
+/** `readFileDataUrlForIpc`'s checks, then the file itself, open for reading. The caller closes it. */
+export async function openFileForIpc(filePath: string, options: IpcFileReadOptions & { maxBytes: number }) {
+  const { resolvedPath, stat } = await resolveNamedFileForIpc(filePath, options)
+  const handle = await fs.promises.open(resolvedPath, 'r')
+
+  try {
+    const opened = await handle.stat()
+
+    // The checked file, not one swapped in since. Windows may give a path and a handle different ids.
+    const swapped = process.platform !== 'win32' && (opened.dev !== stat.dev || opened.ino !== stat.ino)
+
+    if (swapped || !opened.isFile() || opened.size > options.maxBytes) {
+      throw ipcPathError('EACCES', `${options.purpose || 'File read'} failed: the file changed while opening.`)
+    }
+
+    return { handle, size: opened.size }
+  } catch (error) {
+    await handle.close()
+    throw error
+  }
 }
 
 /** True when a read failed because the file (or its parent) is not on disk.

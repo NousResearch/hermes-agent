@@ -1363,8 +1363,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     if turn_abandoned(ctx):  # history and attachment preparation can outlive the turn
                         raise TurnAbandoned(ctx.session_key)
                     from agent.anthropic_credentials import capture_claude_code_refusal
+                    from gateway.hud_tab_turn import hud_tab_result
                     with capture_claude_code_refusal() as claude_refused:
-                        result = agent.run_conversation(api_message, **kwargs)
+                        result = hud_tab_result(agent, agent_history, kwargs) or agent.run_conversation(api_message, **kwargs)
                         _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())
                 finally:
                     agent._silence_marker_needs_reply = False
@@ -1698,6 +1699,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         pr = session_routing(active_authority(runner), policy) if policy else runner._provider_routing
         reasoning_config = (policy.current_reasoning_config(runner, ctx.session_key) if policy else
             runner._resolve_session_reasoning_config(source=ctx.source, session_key=ctx.session_key, model=model))
+        session_reasoning = reasoning_config  # the chat's own level: no one-turn level, no request option
         from gateway.session_cli_turn import one_turn_reasoning
         reasoning_config = one_turn_reasoning(self, reasoning_config)  # `/model --once --reasoning X`
         service_tier = (policy.current_service_tier(runner, ctx.session_key) if policy else
@@ -1770,6 +1772,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.session_local_inventory import publish_settled_info
                 publish_settled_info(self, agent)
         persisted_turn = _persisted_turn(agent, agent_history, result, compressions)
+        from gateway.session_setting_commands import leave_rejected_persistent
+        leave_rejected_persistent(self._runner, ctx.source, ctx.session_key, getattr(agent, "model", ""), result,
+                                  session_reasoning)
         self._finish_stream_consumer(result, agent_history, stream_consumer)
         if _finite_viewer_turn() and getattr(agent, "_codex_session", None) is not None:
             # The classic `chat -q` process exit bounded the codex app-server child; a finite turn

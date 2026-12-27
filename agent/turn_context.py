@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
-from agent.wire_projection import project_tool_calls
+from agent.request_tool_rows import tool_call_projection
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
 from session_rules.turns import (
@@ -45,10 +45,10 @@ from agent.model_metadata import (
     estimate_native_anthropic_request_tokens_rough,
     estimate_request_tokens_rough,
 )
-from agent.compaction.image_token_cost import bind_image_token_cost
+from agent.compaction.context_accounting import anchored_context_tokens, bind_image_token_cost, restore_usage_anchor
 from tools.connectors.data_use import record_data_use
-from agent.compaction.usage_anchor import anchored_context_tokens, restore_usage_anchor
 from agent.turn_author import parse_turn_author
+from agent.turn_surface_tools import bind_turn_tools, request_tools
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +69,7 @@ def _preflight_request_tokens(
         agent._request_pressure_anchored = reading is not None
         if reading is not None:
             return reading
-    tools = getattr(agent, "tools", None) or None
+    tools = request_tools(agent, getattr(agent, "tools", None)) or None
     try:
         from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
 
@@ -966,7 +966,7 @@ def _hydrate_from_history(agent: Any, conversation_history: Optional[list[Any]])
     # optional hook.
     if agent._user_turn_count == 0:
         # A fresh process has no in-memory anchor; the persisted one is honored only while the
-        # restored transcript still carries the priced prefix (see agent/compaction/usage_anchor.py).
+        # restored transcript still carries the priced prefix (see agent/compaction/context_accounting.py).
         restore_usage_anchor(agent, conversation_history)
         note_checkpoint = getattr(
             getattr(agent, "context_compressor", None),
@@ -985,7 +985,7 @@ def _hydrate_from_history(agent: Any, conversation_history: Optional[list[Any]])
                     note_checkpoint()
                     # Restored usage can describe the input that produced this
                     # checkpoint rather than its compacted replay.
-                    from agent.compaction.usage_anchor import set_usage_anchor
+                    from agent.compaction.context_accounting import set_usage_anchor
 
                     set_usage_anchor(agent, None)
             except Exception:
@@ -1238,7 +1238,7 @@ def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> st
     the search with ``""``. A multimodal turn's injected context sits in its parts, so its ask is read from
     the ``TYPED_ASK`` stamp; an older row without one has only the memory fence stripped."""
     from agent.context_compressor import user_originated_turn_view
-    from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding, without_merged_todo_snapshot
+    from agent.compaction._scaffolding import is_user_role_scaffolding, without_merged_todo_snapshot
     from agent.prompt_builder import STEER_MARKER_OPEN
     from gateway.message_timestamps import strip_leading_message_timestamps
 
@@ -1569,7 +1569,7 @@ def build_turn_context(
     compression."""
     # The updater imports transcript helpers here without the full prompt builder.
     from agent.surface_switch import stage_turn_reply_surface
-    from agent.compaction.turn.context_compaction import CompactionOutcome, run_turn_start_compaction
+    from agent.compaction.turn.preflight_flow import CompactionOutcome, run_turn_start_compaction
 
     turn_trace_mark("prompt_start")
     # Guard stdio against OSError from broken pipes (systemd/headless/daemon).
@@ -1692,6 +1692,7 @@ def build_turn_context(
     # `/delegation <backend> --now`: after the pin restore, so a fresh agent rebuilds too.
     from agent.delegation_backends import apply_requested_tool_rebuild
     apply_requested_tool_rebuild(agent)
+    bind_turn_tools(agent)
 
     # Bot Mode DM tool — injected ONLY into a bot's canonical "Bot Chat" session (same
     # gate as the protocol section); gate is session-stable, so cache-safe.
@@ -1883,7 +1884,7 @@ def build_api_messages(
     from session_rules.recovery import alias_duplicate_occurrence_wire_ids
     canonical_messages = alias_duplicate_occurrence_wire_ids(canonical_messages)
 
-    api_messages = []
+    api_messages, project_tool_calls = [], tool_call_projection(agent)
     # Only the Responses converter needs the root boundary. Mark its wire copy, not durable
     # history or unrelated transports: later user-role nudges must not renew a task deadline.
     root = len(canonical_messages) - (len(messages) - split) if has_current else len(canonical_messages)
@@ -1947,7 +1948,7 @@ def build_api_messages(
             api_msg["_turn_continuation"] = True
         # Strip Codex Responses fields (call_id, response_item_id): strict providers
         # reject unknown fields. New dicts keep the internal list intact for Codex.
-        project_tool_calls(agent, api_msg)
+        project_tool_calls(api_msg)
         api_messages.append(api_msg)
 
     # Rows rebuilt from the session DB carry ``[screenshot]`` lines: re-attach the newest retained

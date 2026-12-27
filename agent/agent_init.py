@@ -52,7 +52,7 @@ from hermes_cli.route_identity import normalize_route_base_url, provider_bound_b
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
-from agent.compaction.in_place_config import in_place_compaction
+from agent.compaction._in_place import in_place_compaction
 from utils import base_url_host_matches, is_truthy_value
 
 # Same logger name as run_agent so caplog/patches on "run_agent" see our records.
@@ -1380,7 +1380,6 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         codex_responses_compact_threshold=compact_threshold,
         idle_compact_after_seconds=max(0, int(cfg.get("idle_compact_after_seconds", 0))),  # 0 disables idle compaction
         prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=True),
-        post_tool_latency_first=cfg.get("post_tool_compaction") == "latency-first",
     )
 
 
@@ -1671,7 +1670,7 @@ def _resolve_context_length(agent, _agent_cfg, base_url):
     # Persisted for switch_model / fallback AFTER the custom_providers branch (per-model overrides).
     agent._config_context_length = _config_context_length
     if _config_context_length is not None:
-        from agent.compaction.context_pin import warn_once_on_pin_disagreement
+        from agent.compaction.context_accounting import warn_once_on_pin_disagreement
         warn_once_on_pin_disagreement(agent.model, agent.base_url or "", _config_context_length)
 
     _lmstudio_runtime_context_length = agent._ensure_lmstudio_runtime_loaded(_config_context_length)
@@ -1797,7 +1796,6 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
                                 **context_engine_persistence(_bind_session_state, persistence))
     agent.compression_enabled = cs.enabled
     agent.compression_in_place = cs.in_place
-    agent.post_tool_latency_first = cs.post_tool_latency_first
     _cc = agent.context_compressor
     if cs.prepare_ahead and isinstance(_cc, ContextCompressor):
         from agent.compaction.prepared_compaction import PreparedCompaction
@@ -1943,7 +1941,7 @@ def _init_usage_state(agent):
 _USAGE_STATE: dict[str, Any] = {
     "_user_turn_count": 0,
     "_is_user_initiated_turn": False,  # first API call of a user turn (provider request_headers attribution)
-    # Usage anchors (agent/compaction/usage_anchor.py); invalidated on compaction/session switch.
+    # Usage anchors (agent/compaction/context_accounting.py); invalidated on compaction/session switch.
     "_usage_anchor": None,
     "_turn_base_usage_anchor": None,
     "_turn_preflight_display_snapshot": None,

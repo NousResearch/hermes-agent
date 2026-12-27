@@ -403,6 +403,8 @@ class StoreHolder:
         # is transient EMFILE, and a permanent flag would demote every reader forever.
         self._read_open_failed_at = 0.0
         self._wal_active, self._write_count = False, 0
+        # Session id -> (highest id checked, ids still held, repairs counted); see reply_delivery.pending_reply_holds.
+        self.checked_reply_holds: dict[str, tuple[int, tuple[int, ...], Optional[str]]] = {}
         # File identity of the opened state.db, compared on every write so an out-of-band
         # replace cannot limp through in-place surgery (inode: mv/new-file; application_id: cp).
         self._db_file_identity: Optional[tuple] = None
@@ -1687,6 +1689,13 @@ class StoreHolder:
             conn = self._conn if self._conn is not None else self._reopen_after_close_locked(context="meta read")
             row = conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
         return None if row is None else row[0]
+
+    def get_meta_many(self, keys: tuple[str, ...]) -> tuple[Optional[str], ...]:
+        """Read a fixed key set in one committed statement on the WAL read path, in request order."""
+        placeholders = ",".join("?" for _ in keys)
+        rows = self._read_all(f"SELECT key, value FROM state_meta WHERE key IN ({placeholders})", keys)
+        found = {row[0]: row[1] for row in rows}
+        return tuple(found.get(key) for key in keys)
 
     def set_meta(self, key: str, value: str, *, cursor: Optional[sqlite3.Cursor] = None) -> None:
         """Upsert state_meta[key]; with ``cursor`` the write is inline (the caller already holds a

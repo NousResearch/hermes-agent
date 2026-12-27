@@ -36,6 +36,7 @@ from agent.turn_interrupt_exit import (
     end_turn_on_compression_interrupt, is_interrupt_requested, restart_after_compression,
 )
 from agent.turn_retry_state import TurnRetryState
+from agent.turn_surface_tools import request_tools
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -277,7 +278,7 @@ class _Recovery(OverflowVerdict):
         recovery arms on the TRUE request, not the tool-blind message count."""
         from agent.model_metadata import estimate_request_tokens_rough
 
-        return estimate_request_tokens_rough(self.api_messages, tools=self.agent.tools or None)
+        return estimate_request_tokens_rough(self.api_messages, tools=request_tools(self.agent, self.agent.tools) or None)
 
 
 _MAX_413_IMAGE_SHRINK_ATTEMPTS = 2
@@ -499,7 +500,7 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
 
     The agent's ``CompactionSession`` decides: ``on_overflow`` reads the stated window and
     clamps (never grows) the session policy; the engine then adopts the clamped window."""
-    from agent.compaction.turn.session_host import agent_compaction_session
+    from agent.compaction.turn.runtime_bridge import agent_compaction_session
     from agent.model_metadata import save_provider_context_length
 
     agent = st.agent

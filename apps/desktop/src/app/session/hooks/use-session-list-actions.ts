@@ -53,6 +53,7 @@ import {
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
+import { keepUnchangedRows } from '@/store/session-row-identity'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
 import { recordSessionWindows } from '@/store/session-windows'
 import {
@@ -520,7 +521,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       setMessagingSessions(prev => {
         const previousInPlatform = prev.filter(inPlatform)
 
-        return [
+        return keepUnchangedRows(prev, [
           ...prev.filter(s => !inPlatform(s)),
           ...mergeSessionPage(
             previousInPlatform,
@@ -533,7 +534,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             }),
             sessionsToKeep(displayProfile)
           )
-        ]
+        ])
       })
 
       const total = result.total ?? incoming.length
@@ -744,7 +745,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
               removalSnapshot
             )
             carriedRecents = carriedRowsFromPrevious(previous, recents.sessions, merged)
-            const next = keepLandedPortalMemberships(merged, membershipEpoch)
+            const next = keepUnchangedRows(previous, keepLandedPortalMemberships(merged, membershipEpoch))
 
             committedRecents = next
 

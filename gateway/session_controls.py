@@ -1206,7 +1206,7 @@ class AuthorityConnection:
         if ref.session_id not in self.subscriptions:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
-                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
+                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside', 'hud_origin',
                                    'display_kind', 'title_preview', 'reply_to',
                                    'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer'}
         if forbidden or (params.get('observe_computer') and not self.native_owner):
@@ -1365,8 +1365,9 @@ class AuthorityConnection:
             result['hold_stored'] = False
         # A person can also stop without parking anything (explicit false). Send now, rewind and
         # other internal interrupts omit the flag. Idle replays can still match the last generation.
-        if (isinstance(params.get('hold_queue'), bool) and handle.execution_state == 'running'
-                and handle.execution_generation == generation):
+        if isinstance(params.get('hold_queue'), bool) and (
+                (handle.execution_state == 'running' and handle.execution_generation == generation)
+                or self.authority.sessions[ref.session_id].returned_generation == generation is not None):
             from gateway.session_control_actions import pause_interrupted_goal
             await pause_interrupted_goal(self.authority, ref, interrupted_at)
         return result

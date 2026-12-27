@@ -655,8 +655,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "idle_compact_after_seconds": 0,
         # Write the next summary in the background near the trigger (false: write each one when compaction runs).
         "prepare_ahead": True,
-        # Tool jumps: overlap on warm, mostly cached input. latency-first also permits cold input.
-        "post_tool_compaction": "cost-aware",
     },
     # Anthropic prompt caching (Claude via OpenRouter or native API). cache_ttl: "auto" (default) | "5m" | "1h"
     # (auto = 1h for human-paced sessions — cli/tui/desktop/messaging — and 5m for subagent, cron,

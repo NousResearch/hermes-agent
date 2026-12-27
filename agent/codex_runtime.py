@@ -23,7 +23,7 @@ from agent.stream_single_writer import claim_stream_writer, stream_writer_is_cur
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
-from agent.compaction.usage_anchor import set_usage_anchor
+from agent.compaction.context_accounting import set_usage_anchor
 from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
@@ -222,7 +222,7 @@ def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bo
         except Exception:
             logger.debug("codex app-server usage update failed", exc_info=True)
     if adjudicate and isinstance(messages, list):
-        from agent.compaction.usage_anchor import capture_usage_anchor, set_usage_anchor
+        from agent.compaction.context_accounting import capture_usage_anchor, set_usage_anchor
 
         anchor = capture_usage_anchor(prompt_tokens, canonical_usage.output_tokens, messages,
                                       previous=getattr(agent, "_usage_anchor", None))
@@ -640,7 +640,11 @@ def _codex_turn_effort(agent, model: str | None) -> str | None:
     to the route's vocabulary like the Responses path (a level the model lacks fails the turn with 400
     "Unsupported value"). ``ultra`` stays ``ultra`` where the model reaches ``max``: codex runs it as its
     harness mode. Disabled reasoning goes out as ``none`` where the route accepts it."""
-    reasoning_config = getattr(agent, "reasoning_config", None)
+    from agent.codex_persistent_turn import request_reasoning
+    reasoning_config, set_aside = request_reasoning(agent, model)
+    if set_aside:
+        # App-server bypasses the chat request builder that records this for delegation reports.
+        agent._wire_reasoning_config = reasoning_config
     # Guard first: _resolve_reasoning fills an unset config with "medium", which would override codex's default.
     if not isinstance(reasoning_config, dict) or not (
             reasoning_config.get("enabled") is False or reasoning_config.get("effort")):

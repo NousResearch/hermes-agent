@@ -1303,8 +1303,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if not claim.proceed:
                 return claim.early_result
             if getattr(self, 'session_authority', None) is not None:
-                from gateway.session_automation import completion_admission
-                if completion_admission(self, evt) is not None:
+                from gateway.session_automation import committed_completion
+                if await committed_completion(self, evt) is not None:
                     accepted = True  # Lost ACK: finish durable claims, never infer again.
                     return True
             if identity is not None:
@@ -1402,7 +1402,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             delivered = None
             entries_to_deliver = entries
             if getattr(self, 'session_authority', None) is not None:
-                from gateway.session_automation import completion_admission, producer_identity
+                from gateway.session_automation import committed_completion, producer_identity
                 first = entries[0][1]
                 scope = await completion_event_scope_or_refuse(self, first, "process completion batch")
                 if scope is None:
@@ -1410,7 +1410,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 async with scope:
                     route = await batch_admission_route(self, first, len(entries))
                     entries_to_deliver = [item for item in entries
-                                          if completion_admission(self, item[1], route=route) is None]
+                                          if await committed_completion(self, item[1], route=route) is None]
                 if not entries_to_deliver:
                     delivered = True
                     return
@@ -1555,8 +1555,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if not synth_text:
                 continue
             if getattr(self, 'session_authority', None) is not None:
-                from gateway.session_automation import completion_admission
-                if completion_admission(self, evt, route=route) is not None:
+                from gateway.session_automation import committed_completion
+                if await committed_completion(self, evt, route=route) is not None:
                     acknowledged = await self._deliver_completion_notification(synth_text, evt) is True or acknowledged
                     continue
             parent = str(evt.get("parent_session_id") or "")
@@ -1882,6 +1882,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         if exit != 0) / off."""
         from terminal_backends.process_registry import process_registry
         from agent.completion_notices.rendering import format_process_notification, should_surface_notification
+        from agent.completion_notices.offload import built_with_siblings
         from gateway.session_finite import held_for_finite_turn
         session_id = watcher["session_id"]
         interval = watcher["check_interval"]
@@ -1924,9 +1925,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 # Agent-notify: inject a synthetic message unless the agent already consumed the result via
                 # wait/log (poll() is read-only and deliberately does NOT mark consumed).
                 if agent_notify and not process_registry.is_completion_consumed(session_id):
-                    completion_evt = self._build_process_completion_event(watcher, session, session_id)
+                    completion_evt = await built_with_siblings(
+                        self.__dict__.setdefault("_completion_builds", {}), [watcher.get(k) for k in _WATCHER_ROUTE_FIELDS],
+                        self._build_process_completion_event, watcher, session, session_id)
                     synth_text = format_process_notification(completion_evt)
-                    if not synth_text:
+                    if not synth_text or process_registry.is_completion_consumed(session_id):
                         break
                     # Captured before injection: afterwards the key is busy either way (the injected
                     # turn itself installs the guard).
@@ -1953,11 +1956,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                         continue
                     if (getattr(self, 'session_authority', None) is not None
                             and self._completion_delivery_identity(completion_evt) is not None):
-                        from gateway.session_automation import completion_admission
+                        from gateway.session_automation import committed_completion
                         try:
                             # The owning profile's authority, as on the delivery path.
                             async with self._completion_event_scope(completion_evt):
-                                committed = completion_admission(self, completion_evt) is not None
+                                committed = await committed_completion(self, completion_evt) is not None
                         except Exception:
                             # Failing open sends the notice; a dead watcher would send nothing.
                             logger.debug("Process watcher: admission recheck failed for %s", session_id,

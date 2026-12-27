@@ -481,11 +481,17 @@ def _stop_spawning_managed(authority, workers, reason):
 def stop_managed_turns(runner, reason=None):
     """``stop_authority_turns`` across every served authority (whole-runtime shutdown). Every later
     stop of those authorities (the settle join's polls) hands off too, unless a retire reassigns
-    ``_stop_hands_off`` (see ``_retire_profile_authority``)."""
+    ``_stop_hands_off`` (see ``_retire_profile_authority``). In-process cron turns get their cancel event."""
     signalled = 0
     for authority in _authorities(runner):
         authority._stop_hands_off = True
         signalled += stop_authority_turns(authority, reason=reason)
+        for cancel in list(getattr(authority, '_cron_cancellations', {}).values()):
+            if not cancel.is_set():
+                if reason:
+                    cancel.reason = reason  # read by cron.cancellation.cancel_reason
+                cancel.set()
+                signalled += 1
     return signalled
 
 

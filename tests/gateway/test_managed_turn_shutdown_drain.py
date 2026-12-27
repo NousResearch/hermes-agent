@@ -6,6 +6,7 @@ bounded while keeping the admission's own fenced settlement (real subprocess wor
 import asyncio
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -70,3 +71,53 @@ def test_settlement_stops_a_silent_managed_worker_instead_of_waiting_unbounded(m
     assert task.done() and not task.cancelled() and task.result() == ''
     assert authority.pending_results['adm']['result']['interrupted'] is True
     assert authority._managed_workers == {}
+
+
+@pytest.mark.asyncio
+async def test_the_timeout_path_cancels_a_cron_turn_running_in_the_gateway(tmp_path, monkeypatch):
+    """The timed-out drain stops an in-process cron turn and gives it the shutdown reason."""
+    from contextlib import nullcontext
+    import json
+    from cron import scheduler
+    from cron.cancellation import cancel_reason
+    from gateway import run, session_cron
+    from gateway.session_authority import LiveSession, SessionAuthority, admission_row
+    from tests.fixtures.storage_seed import seed_session
+    from tests.gateway.fixtures.storage_handles import storage_handle
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr(run, '_profile_runtime_scope', lambda home: nullcontext())
+    db = storage_handle(tmp_path)
+    seed_session(db, 's', 'cron')
+    runner, _adapter = make_restart_runner()
+    authority = SessionAuthority(runner, profile_id='p', instance_id='test', persistence=storage_handle(tmp_path),
+                                 epoch=db.runtime.begin_epoch(instance_id='test'))
+    authority.sessions['s'] = LiveSession(SimpleNamespace(platform=None, user_id='cron-owner'), 'route')
+    runner.session_authority = authority
+    started, release, seen = threading.Event(), threading.Event(), {}
+
+    def run_job(job, *, extra_prompt, execution_id, cancel_event):
+        started.set()
+        while not cancel_event.is_set() and not release.wait(.01):
+            pass
+        seen['cancelled'] = cancel_event.is_set()
+        seen['reason'] = cancel_reason(cancel_event)
+        return (False, '', '', 'stopped')
+    monkeypatch.setattr(scheduler, 'run_job', run_job)
+    with db:
+        db.admissions.admit(epoch=authority.epoch, principal_id='cron-owner', session_id='s',
+                            request_id='cron:job:fire', payload={'text': ''})
+        row = admission_row(db.admissions.claim(epoch=authority.epoch, session_id='s'))
+        policy = SimpleNamespace(request_json=json.dumps({
+            'extra_prompt': None, 'request_id': 'cron:job:fire', 'cron_job': {'id': 'job'}}))
+        turn = asyncio.create_task(session_cron.execute(authority, SessionRef('p', 's'), row, policy))
+        try:
+            assert await asyncio.to_thread(started.wait, 10)
+            runner._interrupt_running_agents('Gateway shutting down')
+            await asyncio.wait([turn], timeout=5)
+            assert turn.done(), 'the cron turn never heard the stop'
+        finally:
+            release.set()
+            await asyncio.wait([turn], timeout=10)
+        assert isinstance(turn.exception(), RuntimeError)
+    assert seen == {'cancelled': True, 'reason': 'Gateway shutting down'}

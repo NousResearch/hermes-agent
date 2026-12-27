@@ -1,7 +1,7 @@
 name: orchestra
 title: Orchestra
 repo: https://github.com/kaganpmk/orchestra
-sha: 839b308289cfee185a214374ccba60686295829c
+sha: 47a749afd961e8976c45dfeb2a40f53930b93905
 description: >-
   Live parallel-agent pane for the Desktop sidebar: one box per chat session, listing only the
   sub-agents running right now with their role, task and elapsed time. Hover expands a box in place
@@ -11,13 +11,13 @@ maintainer: kaganpmk
 tier: community
 category: desktop
 requires_hermes: ">=0.23.0"
-version: "1.0.14"
-docs_url: https://github.com/kaganpmk/orchestra/blob/839b308289cfee185a214374ccba60686295829c/README.md
+version: "1.0.15"
+docs_url: https://github.com/kaganpmk/orchestra/blob/47a749afd961e8976c45dfeb2a40f53930b93905/README.md
 platforms: []
-image: https://raw.githubusercontent.com/kaganpmk/orchestra/839b308289cfee185a214374ccba60686295829c/docs/banner.png
+image: https://raw.githubusercontent.com/kaganpmk/orchestra/47a749afd961e8976c45dfeb2a40f53930b93905/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/kaganpmk/orchestra/839b308289cfee185a214374ccba60686295829c/docs/panel.png
-  - https://raw.githubusercontent.com/kaganpmk/orchestra/839b308289cfee185a214374ccba60686295829c/docs/agents.png
+  - https://raw.githubusercontent.com/kaganpmk/orchestra/47a749afd961e8976c45dfeb2a40f53930b93905/docs/panel.png
+  - https://raw.githubusercontent.com/kaganpmk/orchestra/47a749afd961e8976c45dfeb2a40f53930b93905/docs/agents.png
 capabilities:
   provides_tools: []
   provides_hooks: []

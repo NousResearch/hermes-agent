@@ -1,6 +1,6 @@
 /**
  * Task modal — the desktop port of the dashboard's task detail, Linear-style:
- * a centered two-column dialog (main: diagnostics, description, result,
+ * a centered two-column dialog (main: description, progress, diagnostics, result,
  * dependencies, comments, activity, runs, log tail; right sidebar: property
  * rows with the inline editors), instead of the old cramped right drawer.
  */
@@ -57,6 +57,7 @@ import {
   uploadAttachment,
   useKanbanScope
 } from './api'
+import { ProgressList, ProgressPreview, useTaskMinutes } from './minutes'
 import { ModelOverrideField, overridePatch } from './model-override'
 import {
   type Diagnostic,
@@ -66,7 +67,8 @@ import {
   type KanbanTaskDetail,
   SEVERITY_TONE,
   type TaskEstimate,
-  type WorkerLog
+  type WorkerLog,
+  type WorkerMinute
 } from './types'
 import {
   ago,
@@ -682,43 +684,45 @@ function LinkChips({
   )
 }
 
-/** The main column's feed: Comments (default) / Activity / Runs / Worker log,
+type FeedTab = 'activity' | 'comments' | 'log' | 'progress' | 'runs'
+
+/** The main column's feed: Comments (default) / Activity / Progress / Runs / Worker log,
  *  selected Jira-style with a segmented control ("Activity ▸ Show: …"). The
  *  control hides itself when only comments exist — nothing to switch to. */
 function FeedTabs({
   commentPending,
   detail,
   log,
+  minutes,
   onComment,
   onRequeue,
-  running
+  running,
+  setTab,
+  tab: selected
 }: {
   commentPending: boolean
   detail: KanbanTaskDetail
   log: null | WorkerLog
+  minutes?: WorkerMinute[]
   onComment: (body: string) => void
   onRequeue: (body: string) => void
   running: boolean
+  setTab: (tab: FeedTab) => void
+  tab: FeedTab
 }) {
   const k = useKanban()
-  const [tab, setTab] = useState<'activity' | 'comments' | 'log' | 'runs'>('comments')
-
-  const hasLog = !!log?.exists && !!log.content
-  const switchable = detail.events.length > 0 || detail.runs.length > 0 || hasLog
 
   const tabs = [
-    { id: 'comments' as const, label: k.comments(detail.comments.length) },
-    { id: 'activity' as const, label: k.activity(detail.events.length) },
-    { id: 'runs' as const, label: k.runs(detail.runs.length) },
-    { id: 'log' as const, label: k.workerLog }
-  ].filter(
-    t =>
-      t.id === 'comments' ||
-      (t.id === 'activity' ? detail.events.length > 0 : t.id === 'runs' ? detail.runs.length > 0 : hasLog)
-  )
+    { id: 'comments' as const, label: k.comments(detail.comments.length), visible: true },
+    { id: 'activity' as const, label: k.activity(detail.events.length), visible: detail.events.length > 0 },
+    { id: 'progress' as const, label: k.progress(minutes?.length ?? 0), visible: !!minutes?.length },
+    { id: 'runs' as const, label: k.runs(detail.runs.length), visible: detail.runs.length > 0 },
+    { id: 'log' as const, label: k.workerLog, visible: log?.exists && !!log.content }
+  ].filter(t => t.visible)
+  const tab = tabs.find(t => t.id === selected)?.id ?? 'comments'
 
   const help = (
-    <Tip label={running ? k.commentsHelpRunning : k.commentsHelp}>
+    <Tip label={tab === 'progress' ? k.progressHelp : running ? k.commentsHelpRunning : k.commentsHelp}>
       <span className="grid size-5 place-items-center rounded text-(--ui-text-quaternary) hover:text-(--ui-text-secondary)">
         <Codicon name="question" size="0.8rem" />
       </span>
@@ -727,24 +731,23 @@ function FeedTabs({
 
   const body = (
     <div className="flex flex-col gap-4">
-      {tab === 'comments' && (
-        <>
-          {detail.comments.length > 0 && (
-            <ul className="flex flex-col gap-3">
-              {detail.comments.map(comment => (
-                <li className="flex flex-col gap-0.5" key={comment.id}>
-                  <div className="flex items-baseline gap-2 text-[0.75rem]">
-                    <span className="font-medium text-(--ui-text-secondary)">{comment.author}</span>
-                    <span className="text-[0.625rem] text-(--ui-text-quaternary)">{ago(comment.created_at)}</span>
-                  </div>
-                  <TaskMarkdown text={comment.body} />
-                </li>
-              ))}
-            </ul>
-          )}
-          <CommentComposer onRequeue={onRequeue} onSubmit={onComment} pending={commentPending} running={running} />
-        </>
+      {tab === 'comments' && detail.comments.length > 0 && (
+        <ul className="flex flex-col gap-3">
+          {detail.comments.map(comment => (
+            <li className="flex flex-col gap-0.5" key={comment.id}>
+              <div className="flex items-baseline gap-2 text-[0.75rem]">
+                <span className="font-medium text-(--ui-text-secondary)">{comment.author}</span>
+                <span className="text-[0.625rem] text-(--ui-text-quaternary)">{ago(comment.created_at)}</span>
+              </div>
+              <TaskMarkdown text={comment.body} />
+            </li>
+          ))}
+        </ul>
       )}
+      {/* Keep the draft on this card while the user checks progress. */}
+      <div hidden={tab !== 'comments'}>
+        <CommentComposer onRequeue={onRequeue} onSubmit={onComment} pending={commentPending} running={running} />
+      </div>
       {tab === 'activity' && (
         <ScrollFade deps={detail.events.length} max="7rem">
           <ul className="flex flex-col gap-1">
@@ -764,6 +767,11 @@ function FeedTabs({
               )
             })}
           </ul>
+        </ScrollFade>
+      )}
+      {tab === 'progress' && minutes && (
+        <ScrollFade key={detail.task.minutes_run_id} max="16rem">
+          <ProgressList minutes={minutes} />
         </ScrollFade>
       )}
       {tab === 'runs' && (
@@ -812,7 +820,7 @@ function FeedTabs({
 
   // With something to switch to, the segmented control IS the heading — a
   // label above it only repeated the active tab ("Comments · 2" twice).
-  if (!switchable) {
+  if (tabs.length === 1) {
     return (
       <Section action={help} label={k.comments(detail.comments.length)}>
         {body}
@@ -823,7 +831,7 @@ function FeedTabs({
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-2">
-        <SegmentedControl onChange={setTab} options={tabs} value={tab} />
+        <SegmentedControl onChange={setTab} options={tabs} sizing={minutes?.length ? 'content' : 'equal'} value={tab} />
         {help}
       </div>
       {body}
@@ -858,6 +866,10 @@ export function TaskDrawer({
   const task = detail?.task
   const running = task?.status === 'running'
   const defaultAssignee = useDefaultAssignee()
+  const run = task?.minutes_run_id
+  const minutes = useTaskMinutes(run, running)
+  const [tab, setTab] = useState<FeedTab>('comments')
+  useEffect(() => setTab('comments'), [id, run])
 
   const { data: log } = useQuery({
     enabled: query => !!id && routedToScope(query),
@@ -1049,6 +1061,17 @@ export function TaskDrawer({
             <div className="flex min-h-0 flex-1">
               <div className="min-w-0 flex-1 overflow-y-auto px-5 pb-5">
                 <div className="flex flex-col gap-5">
+                  <DescriptionSection
+                    body={task.body}
+                    onSave={body => void mutate(() => patchTask(task.id, { body }))()}
+                  />
+
+                  <ProgressPreview
+                    expanded={tab === 'progress'}
+                    minutes={minutes}
+                    onExpand={() => setTab('progress')}
+                  />
+
                   {task.status === 'ready' && !task.assignee && !defaultAssignee && (
                     <Callout title={k.readyUnassignedTitle} tone={SEVERITY_TONE.warning}>
                       <p className="text-[0.6875rem] leading-relaxed text-(--ui-text-secondary)">
@@ -1072,11 +1095,6 @@ export function TaskDrawer({
                     </Section>
                   )}
 
-                  <DescriptionSection
-                    body={task.body}
-                    onSave={body => void mutate(() => patchTask(task.id, { body }))()}
-                  />
-
                   {task.result && (
                     <Section label={k.result}>
                       <TaskMarkdown text={task.result} />
@@ -1092,10 +1110,14 @@ export function TaskDrawer({
                   <FeedTabs
                     commentPending={commentMut.isPending || requeueMut.isPending}
                     detail={detail}
+                    key={`${scope}:${slug}:${task.id}`}
                     log={log ?? null}
+                    minutes={minutes}
                     onComment={body => commentMut.mutate(body)}
                     onRequeue={body => requeueMut.mutate(body)}
                     running={running}
+                    setTab={setTab}
+                    tab={tab}
                   />
                 </div>
               </div>

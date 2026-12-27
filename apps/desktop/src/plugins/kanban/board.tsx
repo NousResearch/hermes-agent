@@ -86,9 +86,10 @@ import {
 import { BoardSwitcher } from './board-switcher'
 import { useBoard, useCardFilter } from './card-filter'
 import { TaskDrawer } from './drawer'
+import { MinuteRow, useWorkerMinutes } from './minutes'
 import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
 import { OrchestrationPanel } from './orchestration'
-import { columnMeta, type KanbanBoard, type KanbanTask, type TaskEstimate } from './types'
+import { columnMeta, type KanbanBoard, type KanbanTask, type TaskEstimate, type WorkerMinute } from './types'
 import {
   $newTaskLane,
   ago,
@@ -252,6 +253,7 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
 
 function Card({
   columns,
+  minute,
   onDelete,
   onMove,
   onOpen,
@@ -261,6 +263,7 @@ function Card({
   tenants
 }: {
   columns: string[]
+  minute?: WorkerMinute
   onDelete: (id: string) => void
   onMove: (id: string, status: string) => void
   onOpen: (id: string) => void
@@ -316,6 +319,7 @@ function Card({
           {summary && (
             <span className="line-clamp-2 text-[0.6875rem] leading-snug text-(--ui-text-tertiary)">{summary}</span>
           )}
+          {minute && <MinuteRow compact k={k} minute={minute} />}
           <CardFooter arc={arc} task={task} />
         </div>
       </ContextMenuTrigger>
@@ -353,6 +357,7 @@ function Column({
   collapsed,
   column,
   columns,
+  drawerOpen,
   onAdd,
   onDelete,
   onDropTask,
@@ -366,6 +371,7 @@ function Column({
   collapsed: boolean
   column: { name: string; tasks: KanbanTask[] }
   columns: string[]
+  drawerOpen: boolean
   onAdd: (status: string) => void
   onDelete: (id: string) => void
   onDropTask: (id: string, status: string) => void
@@ -382,6 +388,11 @@ function Column({
   const label = columnLabel(k, column.name)
   const locked = isLockedTarget(column.name)
   const byProfile = useValue($lanesByProfile)
+  const runs =
+    !collapsed && column.name === 'running'
+      ? column.tasks.flatMap(task => (task.minutes_run_id ? [task.minutes_run_id] : []))
+      : []
+  const minutes = useWorkerMinutes(runs, 'board', drawerOpen)
 
   // The dashboard's "lanes by profile": sub-group Running by assignee so a
   // fleet's in-flight work reads per-worker. Null = flat (off, or trivial).
@@ -492,6 +503,7 @@ function Column({
                   <Card
                     columns={columns}
                     key={task.id}
+                    minute={task.minutes_run_id ? minutes?.[task.minutes_run_id]?.[0] : undefined}
                     onDelete={onDelete}
                     onMove={onMove}
                     onOpen={onOpen}
@@ -507,6 +519,7 @@ function Column({
               <Card
                 columns={columns}
                 key={task.id}
+                minute={task.minutes_run_id ? minutes?.[task.minutes_run_id]?.[0] : undefined}
                 onDelete={onDelete}
                 onMove={onMove}
                 onOpen={onOpen}
@@ -1423,6 +1436,7 @@ export function KanbanBoardPage() {
                 collapsed={laneOverrides[col.name] ?? auto}
                 column={col}
                 columns={columnNames}
+                drawerOpen={!!openId}
                 key={col.name}
                 onAdd={setAddStatus}
                 onDelete={id => deleteMut.mutate(id)}

@@ -24,6 +24,8 @@ export interface KanbanTask {
   /** Start of the CURRENT run row; null/absent when the task has no active
    *  run (or the backend predates it) — the clock falls back to started_at. */
   current_run_started_at?: null | number
+  /** Active run on the board, most recent run in a closed task's drawer. */
+  minutes_run_id?: null | number
   worker_pid?: null | number
   last_heartbeat_at?: null | number
   /** Typed block reason set by the backend on kanban_block (one of
@@ -34,6 +36,46 @@ export interface KanbanTask {
   /** Unblock-loop counter — how many times this task re-blocked for the same
    *  reason after a human unblock. 0/absent on legacy payloads. */
   block_recurrences?: number
+}
+
+export const MINUTE_FACTS = [
+  'blocked',
+  'failed',
+  'subtasksFailed',
+  'buildFailed',
+  'lintFailed',
+  'errors',
+  'cardDone',
+  'consoleErrors',
+  'passed',
+  'built',
+  'committed',
+  'diffFiles',
+  'changed',
+  'subtasksDone',
+  'completed',
+  'openParents',
+  'delegated',
+  'commented',
+  'screenshots',
+  'elements',
+  'sources',
+  'inspected',
+  'matches',
+  'read',
+  'researched',
+  'searched',
+  'reviewed'
+] as const
+
+export const MINUTE_FILES = ['failed', 'changed', 'created', 'deleted', 'read', 'matches'] as const
+
+export interface WorkerMinute {
+  at: number
+  facts: Partial<
+    Record<(typeof MINUTE_FACTS)[number] | 'total' | 'atLeast' | 'consoleWarnings' | 'added' | 'removed', number>
+  >
+  files?: Partial<Record<(typeof MINUTE_FILES)[number], string[]>>
 }
 
 export interface KanbanColumn {

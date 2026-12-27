@@ -8,7 +8,18 @@
 import { type PluginLocaleBundles, type PluginTranslate, usePluginI18n } from '@hermes/plugin-sdk'
 import { useMemo } from 'react'
 
-type KanbanMessages = {
+import type { MINUTE_FACTS, MINUTE_FILES } from './types'
+
+type MinuteMessages = {
+  minuteFiles: Record<(typeof MINUTE_FILES)[number], string>
+  progress: (n: number) => string
+  progressHelp: string
+  recentResults: string
+  showAllResults: string
+  minute: Record<(typeof MINUTE_FACTS)[number], (n: number, total: number) => string>
+}
+
+type KanbanMessages = MinuteMessages & {
   nav: string
   openBoard: string
   /** Command label — shows in the ⌘K palette AND as the keybind panel row,
@@ -397,6 +408,50 @@ export const en: KanbanMessages = {
   notePosted: 'Note posted — worker requeued',
   activity: n => `Activity · ${n}`,
   runs: n => `Runs · ${n}`,
+  progress: n => `Progress · ${n}`,
+  progressHelp: 'Results from the last 100 messages of the latest run, grouped by minute. Newest first, in local time.',
+  recentResults: 'Recent results',
+  showAllResults: 'Show all',
+  minuteFiles: {
+    failed: 'Error in',
+    changed: 'Edited',
+    created: 'Created',
+    deleted: 'Deleted',
+    read: 'Read',
+    matches: 'Matches in'
+  },
+  minute: {
+    openParents: n => (n === 1 ? 'Checked card awaits 1 prerequisite' : `Checked card awaits ${n} prerequisites`),
+    blocked: () => 'Card blocked',
+    cardDone: () => 'Card completed',
+    commented: n => (n === 1 ? 'Comment posted' : `${n} comments posted`),
+    subtasksDone: n => (n === 1 ? '1 subtask completed' : `${n} subtasks completed`),
+    subtasksFailed: n => (n === 1 ? '1 subtask failed' : `${n} subtasks failed`),
+    committed: n => (n === 1 ? 'Commit created' : `${n} commits created`),
+    diffFiles: n => (n === 1 ? '1 file in diff' : `${n} files in diff`),
+    consoleErrors: (n, w) =>
+      n || w
+        ? `Console · ${n} ${n === 1 ? 'error' : 'errors'}, ${w} ${w === 1 ? 'warning' : 'warnings'}`
+        : 'Console clear',
+    elements: n => (n === 1 ? '1 matching element' : `${n} matching elements`),
+    screenshots: n => (n === 1 ? 'Screenshot captured' : `${n} screenshots captured`),
+    sources: n => (n === 1 ? '1 web result' : `${n} web results`),
+    lintFailed: () => 'Lint failed',
+    failed: n => (n === 1 ? '1 test failed' : `${n} tests failed`),
+    buildFailed: () => 'Build failed',
+    errors: n => (n === 1 ? '1 error' : `${n} errors`),
+    passed: n => (n === 1 ? '1 test passed' : `${n} tests passed`),
+    built: () => 'Build succeeded',
+    changed: n => (n === 1 ? '1 edit made' : `${n} edits made`),
+    completed: (n, total) => `${n} of ${total} steps done`,
+    delegated: n => (n === 1 ? '1 task delegated' : `${n} tasks delegated`),
+    inspected: n => (n === 1 ? '1 visual check' : `${n} visual checks`),
+    matches: n => (n === 1 ? '1 match found' : `${n} matches found`),
+    read: n => (n === 1 ? '1 file read' : `${n} files read`),
+    researched: n => (n === 1 ? '1 page consulted' : `${n} pages consulted`),
+    searched: n => (n === 1 ? '1 search' : `${n} searches`),
+    reviewed: () => 'Reviewed context'
+  },
   workerLog: 'Worker log',
   workerLogTail: 'Worker log · tail',
   attachments: n => `Attachments · ${n}`,
@@ -431,7 +486,8 @@ export const en: KanbanMessages = {
   deleteBoardConfirm: 'The board is archived, not erased — its tasks and attachments stay on disk and can be restored.',
   boardArchived: path => `Board archived to ${path}`,
   boardSettingsFor: name => `Board settings — ${name}`,
-  projectOwnerMissing: agent => `This board's project belonged to agent “${agent}”, which no longer has it. New tasks are refused until you pick a project here.`,
+  projectOwnerMissing: agent =>
+    `This board's project belonged to agent “${agent}”, which no longer has it. New tasks are refused until you pick a project here.`,
   name: 'Name',
   boardNamePlaceholder: 'Board name',
   slug: slug => `slug: ${slug}`,
@@ -629,6 +685,47 @@ const ja: KanbanMessages = {
   notePosted: 'メモを投稿しました — ワーカーを再キューしました',
   activity: n => `アクティビティ・${n}`,
   runs: n => `実行・${n}`,
+  progress: n => `進捗・${n}`,
+  progressHelp: '直近の実行の最新100件のメッセージから結果を分ごとにまとめ、現地時間で新しい順に表示します。',
+  recentResults: '最近の結果',
+  showAllResults: 'すべて表示',
+  minuteFiles: {
+    failed: 'エラー箇所',
+    changed: '変更',
+    created: '作成',
+    deleted: '削除',
+    read: '読み取り',
+    matches: '一致したファイル'
+  },
+  minute: {
+    openParents: n => `確認したカードの未完了の依存先 ${n} 件`,
+    blocked: () => 'カードがブロックされました',
+    cardDone: () => 'カード完了',
+    commented: n => `コメントを ${n} 件投稿`,
+    subtasksDone: n => `サブタスク ${n} 件完了`,
+    subtasksFailed: n => `サブタスク ${n} 件失敗`,
+    committed: n => `${n} 件コミット`,
+    diffFiles: n => `差分 ${n} ファイル`,
+    consoleErrors: (n, w) => (n || w ? `コンソール · エラー ${n} 件、警告 ${w} 件` : 'コンソールにエラー、警告なし'),
+    elements: n => `一致した要素 ${n} 件`,
+    screenshots: n => `スクリーンショット ${n} 枚`,
+    sources: n => `ウェブ検索結果 ${n} 件`,
+    lintFailed: () => 'Lint エラー',
+    failed: n => `テスト ${n} 件失敗`,
+    buildFailed: () => 'ビルド失敗',
+    errors: n => `エラー ${n} 件`,
+    passed: n => `テスト ${n} 件成功`,
+    built: () => 'ビルド成功',
+    changed: n => `${n} 件編集`,
+    completed: (n, total) => `${total} ステップ中 ${n} 件完了`,
+    delegated: n => `${n} 件委任`,
+    inspected: n => `画面確認 ${n} 回`,
+    matches: n => `${n} 件一致`,
+    read: n => `${n} ファイル読み取り`,
+    researched: n => `${n} ページ参照`,
+    searched: n => `${n} 回検索`,
+    reviewed: () => '関連情報を確認'
+  },
   workerLog: 'ワーカーログ',
   workerLogTail: 'ワーカーログ・末尾',
   attachments: n => `添付・${n}`,
@@ -663,7 +760,8 @@ const ja: KanbanMessages = {
   deleteBoardConfirm: 'ボードは消去されずアーカイブされます。タスクと添付ファイルはディスクに残り、復元できます。',
   boardArchived: path => `ボードを ${path} にアーカイブしました`,
   boardSettingsFor: name => `ボード設定 — ${name}`,
-  projectOwnerMissing: agent => `このボードのプロジェクトはエージェント「${agent}」のものでしたが、そのエージェントにはもうありません。ここでプロジェクトを選び直すまで新しいタスクは作成できません。`,
+  projectOwnerMissing: agent =>
+    `このボードのプロジェクトはエージェント「${agent}」のものでしたが、そのエージェントにはもうありません。ここでプロジェクトを選び直すまで新しいタスクは作成できません。`,
   name: '名前',
   boardNamePlaceholder: 'ボード名',
   slug: slug => `slug: ${slug}`,
@@ -859,6 +957,47 @@ const zh: KanbanMessages = {
   notePosted: '备注已发布 — 工作单元已重新入队',
   activity: n => `活动・${n}`,
   runs: n => `运行・${n}`,
+  progress: n => `进度・${n}`,
+  progressHelp: '最近一次运行最新 100 条消息中的结果按分钟汇总，按本地时间从新到旧排列。',
+  recentResults: '最近的结果',
+  showAllResults: '查看全部',
+  minuteFiles: {
+    failed: '出错文件',
+    changed: '已修改',
+    created: '已创建',
+    deleted: '已删除',
+    read: '已读取',
+    matches: '匹配文件'
+  },
+  minute: {
+    openParents: n => `已查看的卡片有 ${n} 个未完成的依赖项`,
+    blocked: () => '卡片已阻塞',
+    cardDone: () => '卡片已完成',
+    commented: n => `已发布 ${n} 条评论`,
+    subtasksDone: n => `已完成 ${n} 项子任务`,
+    subtasksFailed: n => `${n} 项子任务失败`,
+    committed: n => `已创建 ${n} 次提交`,
+    diffFiles: n => `${n} 个文件有差异`,
+    consoleErrors: (n, w) => (n || w ? `控制台 · ${n} 个错误，${w} 个警告` : '控制台无错误或警告'),
+    elements: n => `${n} 个匹配元素`,
+    screenshots: n => `已截取 ${n} 张屏幕截图`,
+    sources: n => `${n} 条网页搜索结果`,
+    lintFailed: () => '代码检查失败',
+    failed: n => `${n} 项测试失败`,
+    buildFailed: () => '构建失败',
+    errors: n => `${n} 个错误`,
+    passed: n => `${n} 项测试通过`,
+    built: () => '构建成功',
+    changed: n => `已修改 ${n} 处`,
+    completed: (n, total) => `已完成 ${n}/${total} 步`,
+    delegated: n => `已委派 ${n} 项任务`,
+    inspected: n => `${n} 次视觉检查`,
+    matches: n => `找到 ${n} 个匹配项`,
+    read: n => `已读取 ${n} 个文件`,
+    researched: n => `已查阅 ${n} 个页面`,
+    searched: n => `搜索 ${n} 次`,
+    reviewed: () => '已查看相关信息'
+  },
   workerLog: '工作单元日志',
   workerLogTail: '工作单元日志・末尾',
   attachments: n => `附件・${n}`,
@@ -893,7 +1032,8 @@ const zh: KanbanMessages = {
   deleteBoardConfirm: '面板会被归档而非清除，其任务和附件仍保留在磁盘上，可以恢复。',
   boardArchived: path => `面板已归档至 ${path}`,
   boardSettingsFor: name => `面板设置 — ${name}`,
-  projectOwnerMissing: agent => `此面板的项目属于智能体“${agent}”，但该智能体已不再拥有它。在此重新选择项目之前，无法新建任务。`,
+  projectOwnerMissing: agent =>
+    `此面板的项目属于智能体“${agent}”，但该智能体已不再拥有它。在此重新选择项目之前，无法新建任务。`,
   name: '名称',
   boardNamePlaceholder: '面板名称',
   slug: slug => `slug: ${slug}`,
@@ -1088,6 +1228,47 @@ const zhHant: KanbanMessages = {
   notePosted: '備註已發布 — 工作單元已重新排入佇列',
   activity: n => `活動・${n}`,
   runs: n => `執行・${n}`,
+  progress: n => `進度・${n}`,
+  progressHelp: '最近一次執行最新 100 則訊息中的結果按分鐘彙整，依當地時間由新到舊排列。',
+  recentResults: '最近的結果',
+  showAllResults: '查看全部',
+  minuteFiles: {
+    failed: '出錯檔案',
+    changed: '已修改',
+    created: '已建立',
+    deleted: '已刪除',
+    read: '已讀取',
+    matches: '符合的檔案'
+  },
+  minute: {
+    openParents: n => `已檢視的卡片有 ${n} 個未完成的相依項目`,
+    blocked: () => '卡片已受阻',
+    cardDone: () => '卡片已完成',
+    commented: n => `已發佈 ${n} 則留言`,
+    subtasksDone: n => `已完成 ${n} 項子任務`,
+    subtasksFailed: n => `${n} 項子任務失敗`,
+    committed: n => `已建立 ${n} 次提交`,
+    diffFiles: n => `${n} 個檔案有差異`,
+    consoleErrors: (n, w) => (n || w ? `主控台 · ${n} 個錯誤，${w} 個警告` : '主控台無錯誤或警告'),
+    elements: n => `${n} 個相符元素`,
+    screenshots: n => `已擷取 ${n} 張螢幕截圖`,
+    sources: n => `${n} 則網頁搜尋結果`,
+    lintFailed: () => '程式碼檢查失敗',
+    failed: n => `${n} 項測試失敗`,
+    buildFailed: () => '建置失敗',
+    errors: n => `${n} 個錯誤`,
+    passed: n => `${n} 項測試通過`,
+    built: () => '建置成功',
+    changed: n => `已修改 ${n} 處`,
+    completed: (n, total) => `已完成 ${n}/${total} 步`,
+    delegated: n => `已委派 ${n} 項任務`,
+    inspected: n => `${n} 次視覺檢查`,
+    matches: n => `找到 ${n} 個符合項目`,
+    read: n => `已讀取 ${n} 個檔案`,
+    researched: n => `已查閱 ${n} 個頁面`,
+    searched: n => `搜尋 ${n} 次`,
+    reviewed: () => '已查看相關資訊'
+  },
   workerLog: '工作單元日誌',
   workerLogTail: '工作單元日誌・末尾',
   attachments: n => `附件・${n}`,
@@ -1122,7 +1303,8 @@ const zhHant: KanbanMessages = {
   deleteBoardConfirm: '面板會被封存而非清除，其任務和附件仍保留在磁碟上，可以還原。',
   boardArchived: path => `面板已封存至 ${path}`,
   boardSettingsFor: name => `面板設定 — ${name}`,
-  projectOwnerMissing: agent => `此面板的專案屬於代理「${agent}」，但該代理已不再擁有它。在此重新選擇專案之前，無法新增任務。`,
+  projectOwnerMissing: agent =>
+    `此面板的專案屬於代理「${agent}」，但該代理已不再擁有它。在此重新選擇專案之前，無法新增任務。`,
   name: '名稱',
   boardNamePlaceholder: '面板名稱',
   slug: slug => `slug: ${slug}`,
@@ -1153,8 +1335,77 @@ const zhHant: KanbanMessages = {
   }
 }
 
+const de: MinuteMessages & Partial<KanbanMessages> = {
+  description: 'Beschreibung',
+  editDescription: 'Beschreibung bearbeiten',
+  cancelEdit: 'Bearbeitung abbrechen',
+  save: 'Speichern',
+  noDescription: 'Noch keine Beschreibung.',
+  result: 'Ergebnis',
+  latestSummary: 'Letzte Zusammenfassung',
+  comments: n => `Kommentare · ${n}`,
+  commentsHelpRunning:
+    'Der Worker erhält deine Nachricht in wenigen Sekunden. „Mit Hinweis neu starten“ startet die Aufgabe mit deinem Hinweis von vorn.',
+  commentsHelp: 'Der Worker liest die Kommentare, sobald er die Aufgabe übernimmt.',
+  send: 'Senden',
+  comment: 'Kommentieren',
+  messageWorker: 'Nachricht an den laufenden Worker…',
+  addComment: 'Kommentar hinzufügen…',
+  deliveredLive: 'Der Worker erhält die Nachricht in wenigen Sekunden.',
+  requeueWithNote: 'Mit Hinweis neu starten',
+  notePosted: 'Hinweis gesendet und Aufgabe erneut eingereiht',
+  activity: n => `Aktivität · ${n}`,
+  runs: n => `Läufe · ${n}`,
+  workerLog: 'Worker-Log',
+  progress: n => `Fortschritt · ${n}`,
+  progressHelp:
+    'Ergebnisse aus den letzten 100 Nachrichten des jüngsten Laufs, nach Minuten gruppiert. Neueste zuerst, in Ortszeit.',
+  recentResults: 'Letzte Ergebnisse',
+  showAllResults: 'Alle anzeigen',
+  minuteFiles: {
+    failed: 'Fehler in',
+    changed: 'Geändert',
+    created: 'Erstellt',
+    deleted: 'Gelöscht',
+    read: 'Gelesen',
+    matches: 'Treffer in'
+  },
+  minute: {
+    openParents: n => (n === 1 ? 'Geprüfte Karte wartet auf 1 Vorgänger' : `Geprüfte Karte wartet auf ${n} Vorgänger`),
+    blocked: () => 'Karte blockiert',
+    cardDone: () => 'Karte abgeschlossen',
+    commented: n => (n === 1 ? 'Kommentar hinzugefügt' : `${n} Kommentare hinzugefügt`),
+    subtasksDone: n => (n === 1 ? '1 Teilaufgabe erledigt' : `${n} Teilaufgaben erledigt`),
+    subtasksFailed: n => (n === 1 ? '1 Teilaufgabe fehlgeschlagen' : `${n} Teilaufgaben fehlgeschlagen`),
+    committed: n => (n === 1 ? 'Commit erstellt' : `${n} Commits erstellt`),
+    diffFiles: n => (n === 1 ? '1 Datei im Diff' : `${n} Dateien im Diff`),
+    consoleErrors: (n, w) =>
+      n || w
+        ? `Konsole · ${n} Fehler, ${w} ${w === 1 ? 'Warnung' : 'Warnungen'}`
+        : 'Konsole ohne Fehler oder Warnungen',
+    elements: n => (!n ? 'Kein Element gefunden' : n === 1 ? '1 Element gefunden' : `${n} Elemente gefunden`),
+    screenshots: n => (n === 1 ? 'Screenshot erstellt' : `${n} Screenshots erstellt`),
+    sources: n => (n === 1 ? '1 Webtreffer' : `${n} Webtreffer`),
+    lintFailed: () => 'Lint-Prüfung fehlgeschlagen',
+    failed: n => (n === 1 ? '1 Test fehlgeschlagen' : `${n} Tests fehlgeschlagen`),
+    buildFailed: () => 'Build fehlgeschlagen',
+    errors: n => `${n} Fehler`,
+    passed: n => (n === 1 ? '1 Test bestanden' : `${n} Tests bestanden`),
+    built: () => 'Build erfolgreich',
+    changed: n => (n === 1 ? '1 Änderung vorgenommen' : `${n} Änderungen vorgenommen`),
+    completed: (n, total) => `${n} von ${total} Schritten erledigt`,
+    delegated: n => (n === 1 ? '1 Teilaufgabe abgegeben' : `${n} Teilaufgaben abgegeben`),
+    inspected: n => (n === 1 ? '1 Sichtprüfung' : `${n} Sichtprüfungen`),
+    matches: n => `${n} Treffer gefunden`,
+    read: n => (n === 1 ? '1 Datei gelesen' : `${n} Dateien gelesen`),
+    researched: n => (n === 1 ? '1 Seite geprüft' : `${n} Seiten geprüft`),
+    searched: n => (n === 1 ? '1 Suche' : `${n} Suchen`),
+    reviewed: () => 'Vorgaben geprüft'
+  }
+}
+
 /** Registered via `ctx.i18n.register` at plugin load (disposer tracked). */
-export const KANBAN_LOCALES: PluginLocaleBundles = { en, ja, zh, 'zh-hant': zhHant }
+export const KANBAN_LOCALES: PluginLocaleBundles = { en, de, ja, zh, 'zh-hant': zhHant }
 
 // Bind the message SHAPE to a plugin translator: string leaves resolve now,
 // function leaves forward their args through t(path, …). One tiny generic

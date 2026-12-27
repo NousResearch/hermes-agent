@@ -58,6 +58,13 @@ def agent_compaction_session(agent: Any) -> CompactionSession:
     return CompactionSession(engine_policy(engine))
 
 
+def sync_engine_compaction_session(engine: Any) -> None:
+    """Align the engine's ``compaction_session`` with its current window after ``update_model``."""
+    from agent.context_engine.contract import ContextEngine
+    if isinstance(engine, ContextEngine):
+        engine.rebase_compaction_session()
+
+
 def reset_engine_compaction_session(engine: Any) -> None:
     """Session boundary: clear the engine's ``compaction_session`` (no-op outside the contract)."""
     from agent.context_engine.contract import ContextEngine

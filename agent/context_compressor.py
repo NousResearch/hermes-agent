@@ -85,7 +85,8 @@ from agent.compaction.cut_plan import (
 )
 from agent.compaction.guard import (
     GuardDecision, GuardSnapshot, Trigger, TriggerClass, block_reason as _guard_block_reason,
-    is_tripped as _guard_is_tripped, trigger_class as _guard_trigger_class,
+    evaluate_local as _guard_evaluate_local, is_tripped as _guard_is_tripped,
+    trigger_class as _guard_trigger_class,
 )
 from agent.compaction.session import CompactionSession
 from agent.compaction.policy import (
@@ -377,6 +378,10 @@ class ContextCompressor(
             session.rebase(self.policy)
         session.guard_snapshot = self._guard_snapshot()
         return session
+
+    def rebase_compaction_session(self) -> None:
+        if self._compaction_session is not None:
+            self._compaction_session.rebase(self.policy, force=True)
 
     @property
     def max_summary_tokens(self) -> int:
@@ -822,6 +827,7 @@ class ContextCompressor(
         # Runway was computed against the previous model's trigger; clear the durable copy too.
         self._reset_proactive_prune_rearm()
         self._clear_durable_proactive_prune_rearm()
+        self.rebase_compaction_session()
 
     # When the MINIMUM_CONTEXT_LENGTH floor binds on a small window, trigger near the top instead.
     _MIN_CTX_TRIGGER_RATIO = 0.85
@@ -1105,9 +1111,15 @@ class ContextCompressor(
         return self._session_guard_decision(ignore_cooldown=tclass is TriggerClass.OVERFLOW, now_monotonic=mono, now_wall=wall)
 
     def _session_guard_decision(self, *, ignore_cooldown: bool, now_monotonic: float, now_wall: float) -> GuardDecision:
-        """Ask :attr:`compaction_session` (latches adopted from this compressor) for the automatic verdict."""
-        return self.compaction_session.evaluate_guard(
-            Trigger.OVERFLOW if ignore_cooldown else Trigger.PRE_API, now_monotonic=now_monotonic, now_wall=now_wall,
+        """Evaluate local latches without forcing deferred context-length resolution."""
+        session = self._compaction_session
+        if session is not None:
+            session.guard_snapshot = self._guard_snapshot()
+            return session.evaluate_guard(
+                Trigger.OVERFLOW if ignore_cooldown else Trigger.PRE_API, now_monotonic=now_monotonic, now_wall=now_wall,
+            )
+        return _guard_evaluate_local(
+            self._guard_snapshot(), now_monotonic=now_monotonic, now_wall=now_wall, ignore_cooldown=ignore_cooldown,
         )
 
     def _compression_block_reason(self, *, ignore_cooldown: bool = False) -> str | None:

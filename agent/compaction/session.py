@@ -342,11 +342,13 @@ class CompactionSession:
 
     # -- boundary ----------------------------------------------------------------------------
 
-    def rebase(self, policy: CompactionPolicy) -> None:
+    def rebase(self, policy: CompactionPolicy, *, force: bool = False) -> None:
         """The host re-resolved the window (model switch, adopted provider limit): make *policy* the
-        baseline ``reset`` returns to. A no-op when it is already the baseline, so a stated-window
-        clamp the host has not adopted yet survives; latches and counters are untouched."""
-        if policy == self._initial_policy:
+        baseline ``reset`` returns to. When *force* is False, a no-op if *policy* already matches
+        the baseline so a stated-window clamp the host has not adopted yet survives; when *force*
+        is True, always align both baseline and active policy to *policy*. Latches and counters are
+        untouched."""
+        if not force and policy == self._initial_policy:
             return
         self._initial_policy = policy
         self.policy = policy

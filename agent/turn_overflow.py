@@ -500,7 +500,7 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
 
     The agent's ``CompactionSession`` decides: ``on_overflow`` reads the stated window and
     clamps (never grows) the session policy; the engine then adopts the clamped window."""
-    from agent.compaction.turn.runtime_bridge import agent_compaction_session
+    from agent.compaction.turn.runtime_bridge import agent_compaction_session, sync_engine_compaction_session
     from agent.model_metadata import save_provider_context_length
 
     agent = st.agent
@@ -517,6 +517,7 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
             model=agent.model, context_length=new_ctx, base_url=agent.base_url,
             api_key=getattr(agent, "api_key", ""), provider=agent.provider, api_mode=agent.api_mode,
         )
+        sync_engine_compaction_session(compressor)
         # Persist the provider-reported limit BEFORE compression/retry: rate limit,
         # missing usage, or restart must not lose confirmed metadata. Probe flags
         # remain a fallback if this write fails.

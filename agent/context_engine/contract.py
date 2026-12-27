@@ -365,6 +365,12 @@ class ContextEngine(ABC):
             session.rebase(policy)
         return session
 
+    def rebase_compaction_session(self) -> None:
+        """Host-called after ``update_model``: align ``_compaction_session`` to this engine's current window."""
+        if self._compaction_session is not None:
+            from agent.compaction.turn.runtime_bridge import engine_policy
+            self._compaction_session.rebase(engine_policy(self), force=True)
+
     def reset_compaction_session(self) -> None:
         """Host-called at a session boundary: clear the ``compaction_session`` latches and window clamp."""
         if self._compaction_session is not None:

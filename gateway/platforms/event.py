@@ -433,8 +433,9 @@ class MessageEvent:
         self.text = text[:len(text) - len(self._command_text())] + prompt
 
     def is_command(self) -> bool:
-        """Check if this is a command message (e.g., /new, /reset)."""
-        return self.allow_gateway_control and self._command_text().startswith("/")
+        """Check if this is a command message (e.g., /new, /reset); ``/ some words`` is prose."""
+        text = self._command_text()
+        return self.allow_gateway_control and text.startswith("/") and (text.strip() == "/" or not text[1].isspace())
 
     def get_command(self) -> Optional[str]:
         """Extract command name if this is a command message."""

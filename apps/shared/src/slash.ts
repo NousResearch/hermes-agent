@@ -7,8 +7,9 @@
  */
 
 /** A slash COMMAND invocation: `/` at position 0, a bare name, then whitespace
- *  or end. `/usr/local` (second slash) and `run /clean` (not at 0) are prose. */
-export const SLASH_COMMAND_RE = /^\/[^\s/]*(?:\s|$)/
+ *  or end; or a lone `/`, which opens the menu. `/usr/local` (second slash),
+ *  `run /clean` (not at 0) and `/ some words` (no name) are prose. */
+export const SLASH_COMMAND_RE = /^\/(?:[^\s/]+(?:\s|$)|\s*$)/
 
 export const looksLikeSlashCommand = (text: string): boolean => SLASH_COMMAND_RE.test(text)
 

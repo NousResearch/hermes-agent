@@ -704,8 +704,8 @@ _OSC_ESCAPE_RE = re.compile(r"\x1b\][\s\S]*?(?:\x07|\x1b\\)")
 
 
 def _looks_like_slash_command(text: str) -> bool:
-    """``/help`` yes, ``/Users/x/file.md`` no: a command's first word has no further ``/``."""
-    if not text or not text.startswith("/"):
+    """``/help`` yes; ``/Users/x/file.md`` (a further ``/`` in the first word) and ``/ some words`` no."""
+    if not text or not text.startswith("/") or (text[1:2].isspace() and text.strip() != "/"):
         return False
     return "/" not in text.split()[0][1:]
 

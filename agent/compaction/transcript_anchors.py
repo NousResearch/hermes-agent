@@ -16,7 +16,8 @@ from typing import Any, Literal, Optional
 
 from agent.compaction._scaffolding import _SYNTHETIC_USER_FLAGS, _message_text
 from agent.compaction.host_defaults import attempt_in_place, attempt_recorded, compacted_in_place
-from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message
+from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message, request_behind_summary
+from agent.message_metadata import data_use_requirement, stamp_data_use
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough, message_token_weights
 from agent.turn_surface_tools import request_tools
 from session_rules.turns import (
@@ -24,6 +25,7 @@ from session_rules.turns import (
     coalesce_tool_call_id,
     is_compaction_summary_message,
     message_uid_or_none,
+    split_user_originated_turn,
     tool_call_id_variants,
     tool_result_id_variants,
 )
@@ -207,7 +209,7 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     # walk treats the whole compacted transcript as unpersisted and re-INSERTs it — the live set doubles on
     # every compaction (~58K → ~512K tokens in production).
     from agent.compaction.context_compressor import ContextCompressor, _fresh_compaction_message_copy
-    if any(ContextCompressor._has_merged_inflight_replay(message) for message in compressed):
+    if any(ContextCompressor._has_merged_inflight_replay(message) or request_behind_summary(message) for message in compressed):
         # The in-flight request was restated onto the summary carrier (#100818); an anchor would duplicate it.
         return "already_present"
     # One reversed scan over BOTH kinds: scanning steer then user would let an older
@@ -493,6 +495,15 @@ def _insert_missing_reply_slice(
             continue
         for anchor in anchors:
             anchor[_DB_PERSISTED_MARKER] = True
+        if (
+            index < len(compressed) and (request := request_behind_summary(compressed[index]))
+            and (summary := split_user_originated_turn(compressed[index])[0])
+        ):
+            # Summary and request share the row that opens the transcript. A reply in front of it would lead with an
+            # assistant row, which strict providers reject (#144167): put the reply between the two instead.
+            stamp_data_use(summary, sorted(data_use_requirement([compressed[index]])))
+            compressed[index:index + 1] = [summary, request]
+            index += 1
         compressed[index:index] = anchors
         if cand_start > start and skip_reason:
             _log_skip_reason(skip_reason, session_id)

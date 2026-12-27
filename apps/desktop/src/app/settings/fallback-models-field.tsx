@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { getGlobalModelOptions } from '@/hermes'
+import { getGlobalModelOptions, type ProfileScope, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, ChevronUp, Plus, X } from '@/lib/icons'
 import { catalogProviderMatches } from '@/lib/model-options'
@@ -13,7 +13,7 @@ import { $customModels, withCustomModels } from '@/store/custom-models'
 
 import { CONTROL_TEXT } from './constants'
 import { ModelSelect } from './model-select'
-import { useSettingsRequestScope } from './profile-scope'
+import { useSettingsOwner } from './profile-scope'
 import { SettingsAddRow, SettingsCard, SettingsEmptyRow } from './settings-card'
 
 // An entry is `{provider, model}` plus whatever routing the user hand-wrote
@@ -65,6 +65,11 @@ function completeEntries(rows: FallbackEntry[]): FallbackEntry[] {
   return rows.filter(entry => entry.provider && entry.model)
 }
 
+/** The complete `{provider, model}` pairs of a stored chain, extra keys included. */
+export function fallbackChain(value: unknown): FallbackEntry[] {
+  return completeEntries(normalizeEntries(value))
+}
+
 function entriesEqual(a: FallbackEntry[], b: FallbackEntry[]): boolean {
   return a.length === b.length && a.every((entry, index) => JSON.stringify(entry) === JSON.stringify(b[index]))
 }
@@ -88,20 +93,30 @@ function endpointKey(url: unknown): string {
 export function FallbackModelsField({
   value,
   onChange,
+  onIncompleteChange,
+  scope,
+  bleed = true,
   variant = 'inline'
 }: {
   value: unknown
   onChange: (next: FallbackEntry[]) => void
+  /** After each edit: whether a row has only one of provider and model (`onChange` leaves it out). */
+  onIncompleteChange?: (incomplete: boolean) => void
+  /** Whose provider list to offer; an embedded agent page's owner wins. */
+  scope?: ProfileScope
+  /** False where the card sits in a dialog and must not bleed past the text edge. */
+  bleed?: boolean
   /** `card`: the agent Model page's numbered list card ending in "+ Add fallback" (895:10560). */
   variant?: 'card' | 'inline'
 }) {
   const { t } = useI18n()
   const m = t.settings.model
-  const scope = useSettingsRequestScope(undefined)
+  const owner = useSettingsOwner()
+  const effective = owner ?? scope
 
   const modelOptions = useQuery({
-    queryKey: scope ? ['model-options', 'global', scope.connectionId, scope.profile] : ['model-options', 'global'],
-    queryFn: () => getGlobalModelOptions(undefined, scope)
+    queryKey: effective ? ['model-options', 'global', profileScopeKey(effective)] : ['model-options', 'global'],
+    queryFn: () => getGlobalModelOptions(undefined, effective)
   })
 
   const customModels = useStore($customModels)
@@ -145,6 +160,7 @@ export function FallbackModelsField({
     setRows(next)
     lastEmittedRef.current = complete
     onChange(complete)
+    onIncompleteChange?.(next.some(({ entry }) => Boolean(entry.provider) !== Boolean(entry.model)))
   }
 
   const updateRow = (index: number, patch: Partial<FallbackEntry>) =>
@@ -262,7 +278,10 @@ export function FallbackModelsField({
         <Select onValueChange={provider => updateRow(index, { provider, model: '' })} value={entry.provider}>
           <SelectTrigger
             aria-label={`Fallback ${index + 1} ${m.provider}`}
-            className={cn(isCard ? 'fallback-models-select min-w-32' : 'min-w-36', CONTROL_TEXT)}
+            className={cn(
+              isCard ? 'fallback-models-select min-w-32 [&_[data-slot=select-value]]:truncate' : 'min-w-36',
+              CONTROL_TEXT
+            )}
           >
             <SelectValue placeholder={m.provider} />
           </SelectTrigger>
@@ -281,7 +300,9 @@ export function FallbackModelsField({
         ) : null}
         <ModelSelect
           aria-label={`Fallback ${index + 1} ${m.model}`}
-          className={cn(isCard ? 'fallback-models-select min-w-44 flex-1' : 'min-w-52 flex-1')}
+          className={cn(
+            isCard ? 'fallback-models-select min-w-44 flex-1 [&_[data-slot=select-value]]:truncate' : 'min-w-52 flex-1'
+          )}
           models={providerRow?.models ?? []}
           onValueChange={model => updateRow(index, { model })}
           provider={providerRow}
@@ -293,6 +314,7 @@ export function FallbackModelsField({
           className="fallback-models-remove shrink-0"
           onClick={() => commit(rows.filter((_, i) => i !== index))}
           size="icon-xs"
+          type="button"
           variant="ghost"
         >
           <X className="size-3.5" />
@@ -304,7 +326,7 @@ export function FallbackModelsField({
   const addRow = () => commit([...rows, ...wrapRows([{ provider: '', model: '' }])])
   if (variant === 'card') {
     return (
-      <SettingsCard className="fallback-models-card">
+      <SettingsCard className="fallback-models-card" data-bleed={bleed ? undefined : 'false'}>
         {rows.length === 0 && <SettingsEmptyRow title={m.fallbackEmpty} />}
         {rows.map(renderRow)}
         <SettingsAddRow onClick={addRow}>{m.fallbackAdd}</SettingsAddRow>

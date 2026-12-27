@@ -36,7 +36,7 @@ def _context(agent, compressor) -> dict:
     last = display_prompt_tokens(compressor)
     tokens = last
     with contextlib.suppress(Exception):
-        from agent.compaction.usage_anchor import anchored_context_tokens
+        from agent.compaction.context_accounting import anchored_context_tokens
         messages = getattr(agent, "_session_messages", None)
         anchored = anchored_context_tokens(messages if isinstance(messages, list) else [],
                                            getattr(agent, "_turn_base_usage_anchor", None),

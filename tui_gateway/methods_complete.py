@@ -55,8 +55,9 @@ def _(rid, params: dict) -> dict:
     line_count = text.count("\n") + 1
     # The shared owner's legacy fallback serves secondary profiles too: write under the ticket's home.
     from tui_gateway.ws_legacy_fallback import connection_profile_home
+    from hermes_constants import ensure_private_store
     paste_dir = Path(connection_profile_home() or _hermes_home) / "pastes"
-    paste_dir.mkdir(parents=True, exist_ok=True)
+    ensure_private_store(paste_dir, home=paste_dir.parent)  # a paste can hold credentials
     from datetime import datetime
     paste_file = paste_dir / f"paste_{_paste_counter}_{datetime.now().strftime('%H%M%S')}.txt"
     paste_file.write_text(text, encoding="utf-8")

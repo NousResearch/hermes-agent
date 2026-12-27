@@ -224,9 +224,10 @@ def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
 # the local gateway, and it ensures no other profile's.
 _EXIT_WAIT_SECONDS = 15.0
 _RESTART_TIMEOUT_SECONDS = 30.0
-# Desktop stops this command after five seconds, Python's start included. Gateways that are busy can
-# answer late: give them all of that time but what it takes to report the ones that did answer.
-_ACTIVE_WORK_SECONDS = 4.5
+# Desktop stops this command after five seconds, Python's start included. A busy gateway can answer late.
+_ACTIVE_WORK_SECONDS = 5.0
+# Kept back with several gateways, to report the ones that answered when another does not.
+_ACTIVE_WORK_REPORT_SECONDS = 0.5
 
 
 def active_work() -> dict:
@@ -239,8 +240,8 @@ def active_work() -> dict:
         return {"active_work": []}
     gateways = package_gateways(find_profile_gateway_processes(), own_package, _process_exe, os.environ)
     spent = time.time() - (_process_started(os.getpid()) or time.time())
-    return {"active_work": collect_gateway_active_work([gateway.home for gateway in gateways],
-                                                       timeout=max(1.0, _ACTIVE_WORK_SECONDS - spent))}
+    left = _ACTIVE_WORK_SECONDS - spent - (_ACTIVE_WORK_REPORT_SECONDS if len(gateways) > 1 else 0)
+    return {"active_work": collect_gateway_active_work([gateway.home for gateway in gateways], timeout=max(1.0, left))}
 
 
 def _restart_exited(pid: int, started: float | None, home: Path, *, idle_exit: bool = False,

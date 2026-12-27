@@ -14,6 +14,8 @@ Image-too-large / HTTP 413 recovery (reached through the agent's
 - ``compute_payload_image_target_bytes`` / ``parse_payload_limit_bytes``: 413 per-image budget.
 - ``record_shrunk_image_replacements`` / ``apply_cached_image_shrinks``: route-scoped reuse of
   shrunk bytes across tool-loop iterations without mutating canonical history.
+
+Also re-exports the per-image token cost (``agent.compaction.context_accounting``), priced by the provider.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import contextlib
 import hashlib
 import io
 import logging
+import importlib
 import re
 import tempfile
 from collections import OrderedDict
@@ -760,3 +763,25 @@ def try_shrink_image_parts_in_messages(
         )
         return False
     return changed_count > 0
+
+
+# Re-exports, resolved on first use so importing the index stays light. In-repo callers import these names
+# from their defining module: a process that outlived the update may hold a copy of this module from before
+# the re-exports existed, and a name imported through it would fail there.
+_REEXPORTS: dict[str, str] = {
+    "DEFAULT_IMAGE_TOKEN_COST": "agent.compaction.context_accounting",
+    "bind_image_token_cost": "agent.compaction.context_accounting",
+    "calibrate_from_usage": "agent.compaction.context_accounting",
+    "current_image_token_cost": "agent.compaction.context_accounting",
+    "image_cost_context": "agent.compaction.context_accounting",
+    "learned_image_token_cost": "agent.compaction.context_accounting",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module = _REEXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value

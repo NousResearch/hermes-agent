@@ -155,8 +155,8 @@ def _content_length_for_budget(raw_content: Any) -> int:
     if not isinstance(raw_content, list):
         return len(str(raw_content or ""))
     from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens
-    from agent.compaction.image_token_cost import current_image_token_cost
     from agent.compaction.media import _is_image_part
+    from agent.compaction.context_accounting import current_image_token_cost
 
     image_chars = current_image_token_cost() * _CHARS_PER_TOKEN
     return sum(

@@ -711,11 +711,11 @@ class HandoffAndInflightMixin:
 
         carrier = compressed[carrier_idx]
         carrier_text = _content_text_for_contains(carrier.get("content"))
-        if _SUMMARY_END_MARKER not in carrier_text:
-            return compressed
-        if carrier_text.rsplit(_SUMMARY_END_MARKER, 1)[1].strip():
-            # The _force_user_leading layout keeps the live request on the
-            # carrier itself, after the marker. Already actionable.
+        # As every reader: a merged summary starts after its delimiter line.
+        merged = after_marker(carrier_text, _MERGED_SUMMARY_DELIMITER)
+        live = after_marker(carrier_text if merged is None else merged, _SUMMARY_END_MARKER)
+        if live is None or live.strip():
+            # No boundary, or the _force_user_leading layout keeps the live request after it.
             return compressed
 
         from agent.compaction.attempt import (

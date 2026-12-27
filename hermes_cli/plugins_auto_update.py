@@ -242,12 +242,14 @@ def plugins_slash_action(parts: list[str]) -> list[str]:
 
 # ── after `hermes update` ─────────────────────────────────────────────────────────────────────
 
+@refresh_catalog_once()
 def catalog_pins_behind(home: Path) -> list[str]:
-    """Catalog installs under *home* whose installed pin is not the in-tree catalog's pin. Offline:
-    reads the install records and the catalog shipped with this checkout. An install held with
+    """Catalog installs under *home* that the live plugin check would move. An install is only a
+    candidate when it is off the in-tree pin; the live catalog and the same stale-pin guard as
+    ``plugins check-updates`` decide whether that pin actually moves it. An install held with
     ``--ref`` is not behind: the user chose that commit."""
-    from hermes_cli.plugin_catalog import get_catalog_entry
-    from hermes_cli.plugins_cmd_catalog import at_catalog_pin
+    from hermes_cli.plugin_catalog import get_catalog_entry, get_live_catalog_entry
+    from hermes_cli.plugins_cmd_catalog import at_catalog_pin, stale_catalog_pin
     from hermes_cli.plugins_provenance import read_sidecar_rows
 
     behind = []
@@ -255,12 +257,19 @@ def catalog_pins_behind(home: Path) -> list[str]:
         block = row.get("catalog") if isinstance(row, dict) else None
         if not isinstance(block, dict) or not block.get("name") or held_with_ref(row):
             continue
-        entry = get_catalog_entry(str(block["name"]))
-        if entry is not None and not at_catalog_pin(block, entry.sha):
-            behind.append(str(name))
+        shipped = get_catalog_entry(str(block["name"]))
+        if shipped is None or at_catalog_pin(block, shipped.sha):
+            continue
+        entry = get_live_catalog_entry(str(block["name"]))
+        if entry is None or at_catalog_pin(block, entry.sha):
+            continue
+        if stale_catalog_pin(home / "plugins" / str(name), entry):
+            continue
+        behind.append(str(name))
     return sorted(behind)
 
 
+@refresh_catalog_once()
 def report_catalog_updates_after_hermes_update(home: Path, sibling_homes: list[tuple[str, Path]]) -> None:
     """An update can move catalog pins; installed plugins stay on their old pin until updated. Name
     them per profile, and clear that profile's check marker so its gateway re-checks on the next tick

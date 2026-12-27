@@ -42,6 +42,20 @@ def build_mcp_parser(subparsers, *, cmd_mcp: Callable) -> None:
 
     mcp_test_p = mcp_sub.add_parser("test", help="Probe an MCP server connection (alias for `get --probe`)")
     mcp_test_p.add_argument("name", help="Server name to test")
+    mcp_test_p.add_argument(
+        "--digest", action="store_true",
+        help="Print only the server's tool-list digest (sha256:...); calls no tool",
+    )
+    mcp_test_p.add_argument("--expect", metavar="DIGEST", help="With --digest: exit 4 unless the digest matches")
+    mcp_test_p.add_argument(
+        "--receipt", action="store_true",
+        help="Call one read-only tool once (after you confirm) and print a test receipt as JSON",
+    )
+    mcp_test_p.add_argument("--call", metavar="TOOL", help="With --receipt: the read-only tool to call")
+    mcp_test_p.add_argument(
+        "--arguments", metavar="JSON", help="With --receipt: JSON object passed to the call (never recorded)"
+    )
+    mcp_test_p.add_argument("-y", "--yes", action="store_true", help="With --receipt: skip the confirmation")
 
     mcp_cfg_p = mcp_sub.add_parser("configure", aliases=["config"], help="Toggle tool selection")
     mcp_cfg_p.add_argument("name", help="Server name to configure")

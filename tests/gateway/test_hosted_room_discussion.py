@@ -301,52 +301,35 @@ def test_mentions_select_handles_or_everyone(
 
 
 @pytest.mark.parametrize(
-    ("text", "expected_profile"),
+    ("text", "expected"),
     [
-        ("@build: please inspect this", "build"),
-        ("Thanks @build.", "build"),
-        ("@review... take a look", "review"),
-        ("@BUILD: ask about the release", "build"),
+        ("@build: please inspect this", ["build"]),
+        ("Thanks @build.", ["build"]),
+        ("@build- please inspect this", ["build"]),
+        ("Waiting for @build...", ["build"]),
+        ("@Builder: please inspect this", ["build"]),
+        ("@everyone.", ["build", "docs.", "docs"]),
+        ("@all:", ["build", "docs.", "docs"]),
+        ("@docs. please check", ["docs."]),
+        ("@team. please check", ["docs."]),
+        ("@docs: please check", ["docs"]),
+        ("@docs.. please check", ["docs."]),
+        ("@docs.: please check", ["docs."]),
+        ("@team.: please check", ["docs."]),
+        ("@build-x: please check", []),
     ],
 )
-def test_a_mention_written_in_prose_addresses_its_member(
-    room_db: tuple[Persistence, dict],
-    text: str,
-    expected_profile: str,
-):
-    """#151802: the capture includes the sentence punctuation after a handle, so an addressed member was
-    never cited and the room fell back to naming nobody (or to the default first member)."""
-    db, room = room_db
-    _append_user(db, event_id="user-1", text=text)
+def test_punctuation_after_a_mention_is_not_part_of_the_name(text: str, expected: list[str]):
+    """#151802: a name may itself end in punctuation, so the exact name wins over the trimmed one."""
+    members = [
+        discussion.DiscussionMember("m-1", "build", "build", aliases=("builder",)),
+        discussion.DiscussionMember("m-2", "ops", "docs.", aliases=("team.",)),
+        discussion.DiscussionMember("m-3", "docs", "docs"),
+    ]
 
-    assert _next_task(room, db).member.profile == expected_profile
+    resolved = discussion.resolve_mentions((text,), members, default_all=False)
 
-
-@pytest.mark.parametrize("text", ["@everyone.", "@all:", "@Everyone please"])
-def test_a_broadcast_handle_written_in_prose_addresses_the_room(text: str):
-    """#151802: `@everyone.`/`@all:` captured the punctuation and named no broadcast handle."""
-    members = discussion.validate_roster(MEMBERS, local_profiles=LOCAL_PROFILES)
-
-    assert discussion.resolve_mentions((text,), members, default_all=False) == members
-
-
-@pytest.mark.parametrize(
-    ("handle", "text"),
-    [("docs.trailing.", "@docs.trailing. please"), ("docs.colon:", "@docs.colon: please")],
-)
-def test_a_handle_that_ends_in_punctuation_itself_still_resolves(handle: str, text: str):
-    """The prose trim must not hide a roster handle whose own last character is `.` or `:`."""
-    extra = discussion.DiscussionMember("member-extra", "docs", handle)
-    members = (*discussion.validate_roster(MEMBERS, local_profiles=LOCAL_PROFILES), extra)
-
-    assert discussion.resolve_mentions((text,), members, default_all=False) == (extra,)
-
-
-def test_a_longer_non_member_name_does_not_resolve_a_member():
-    """No prefix matching: `@build-x:` names nobody, and must not cite `build`."""
-    members = discussion.validate_roster(MEMBERS, local_profiles=LOCAL_PROFILES)
-
-    assert discussion.resolve_mentions(("@build-x: hi",), members, default_all=False) == ()
+    assert [member.handle for member in resolved] == expected
 
 
 def test_member_mention_joins_the_next_round_not_the_current_round(

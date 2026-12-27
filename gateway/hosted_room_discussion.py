@@ -368,16 +368,19 @@ def is_pass_text(value: Any) -> bool:
 def mention_handles(text: Any, known: Iterable[str]) -> Iterator[str]:
     """Yield the known handle every ``@`` token in ``text`` names, tolerating prose punctuation (#151802).
 
-    ``common.IDENTIFIER_RE`` admits ``.`` and ``:`` inside a handle, so a mention written in prose captures
+    ``common.IDENTIFIER_RE`` admits ``.``, ``:`` and ``-`` inside a handle, so a mention written in prose captures
     its trailing punctuation too (``@build: please``, ``Thanks @build.``) and then matched no roster member,
     which settled a room that had just addressed a peer. Each capture is matched verbatim first — a handle
-    may legitimately end in either character — then with trailing ``.``/``:`` trimmed. ``@all``/``@everyone``
-    always address the whole room.
+    may legitimately end in one of these characters — then with them trimmed one at a time, so the longest
+    known handle wins. ``@all``/``@everyone`` always address the whole room.
     """
     handles = {handle.casefold() for handle in known} | _BROADCAST_HANDLES
+    longest = max(map(len, handles))
     for match in _MENTION_RE.finditer(str(text or "")):
         handle = match.group(1).casefold()
-        while handle and handle not in handles and handle[-1] in ".:":
+        # Nothing longer than the longest name can match: cut there first, so a long punctuation run stays cheap.
+        handle = handle[:max(longest, len(handle.rstrip(".:-")))]
+        while handle and handle not in handles and handle[-1] in ".:-":
             handle = handle[:-1]
         if handle in handles:
             yield handle

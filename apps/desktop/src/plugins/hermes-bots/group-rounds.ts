@@ -47,6 +47,27 @@ import type { Attachment, GroupMember, GroupMessage } from './types'
 // turn in its OWN persistent per-group Hermes session and is fed only the
 // room messages that are NEW since it last saw the room.
 
+/** "@everyone." ends a sentence: trim the token's punctuation until it is a member's name (an exact one wins). */
+function mentionedName(token: string, known: Map<string, string>): string {
+  const name = token.toLowerCase()
+  let stem = name.length
+
+  while (stem > 0 && '._-'.includes(name[stem - 1])) {
+    stem -= 1
+  }
+
+  // Nothing longer than the longest name can match, so a long punctuation run stays cheap.
+  const longest = Math.max(0, ...Array.from(known.keys(), key => key.length))
+
+  for (let end = Math.min(name.length, longest); end > stem; end -= 1) {
+    if (known.has(name.slice(0, end))) {
+      return name.slice(0, end)
+    }
+  }
+
+  return name.slice(0, stem)
+}
+
 /** Deterministic @mention parse. Handles @name, @"two words" via display
  *  titles, and @everyone/@all. Names match case-insensitively against member
  *  profile names, display titles, and collapsed no-space forms. */
@@ -119,7 +140,7 @@ export function parseGroupChatMentions(text: unknown, members: GroupMember[]) {
   }
 
   for (const match of source.matchAll(/@([a-z0-9][a-z0-9._-]*)/gi)) {
-    const handle = match[1].toLowerCase()
+    const handle = mentionedName(match[1], handles)
 
     if (handle === 'everyone' || handle === 'all') {
       everyone = true

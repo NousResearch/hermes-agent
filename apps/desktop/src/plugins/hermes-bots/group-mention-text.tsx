@@ -25,19 +25,18 @@ const MENTION = /@([a-z0-9][a-z0-9._-]*)/gi
 
 /** What a lone `@token` means in this room, or null when routing ignores it. */
 export function classifyGroupMention(token: string, members: GroupMember[]): GroupMentionKind | null {
-  const handle = token.toLowerCase()
-
-  if (handle === 'user') {
-    return 'human'
-  }
-
   const parsed = parseGroupChatMentions(`@${token}`, members)
 
   if (parsed.everyone) {
     return 'broadcast'
   }
 
-  return parsed.mentioned.size ? 'agent' : null
+  if (parsed.mentioned.size) {
+    return 'agent'
+  }
+
+  // The parser never routes @user, so it is what is left over ("@user." ends a sentence).
+  return /^user[._-]*$/i.test(token) ? 'human' : null
 }
 
 const TITLE_KEYS = {

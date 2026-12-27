@@ -45,6 +45,7 @@ describe('group mention rendering', () => {
     expect(classifyGroupMention('planner', members)).toBe('agent')
     expect(classifyGroupMention('reviewer-mac-mini', members)).toBe('agent')
     expect(classifyGroupMention('user', members)).toBe('human')
+    expect(classifyGroupMention('user.', members)).toBe('human')
     expect(classifyGroupMention('everyone', members)).toBe('broadcast')
     expect(classifyGroupMention('all', members)).toBe('broadcast')
     expect(classifyGroupMention('stranger', members)).toBeNull()

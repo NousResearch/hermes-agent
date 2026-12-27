@@ -348,11 +348,15 @@ def test_lead_assignment_accepts_core_aliases_without_broadcasting():
             "members": [
                 {"member_id": "m-default", "profile": "default", "handle": "spark", "display_name": "Spark"},
                 {"member_id": "m-research", "profile": "research", "handle": "research"},
+                {"member_id": "m-ops", "profile": "ops", "handle": "all."},
             ],
         },
-        local_profiles=("default", "research"),
+        local_profiles=("default", "research", "ops"),
     )
     assert lead_routing.parse_assignment('{"assign": ["@hermes"]}', validated) == ("m-default",)
     assert lead_routing.parse_assignment('{"assign": ["default"]}', validated) == ("m-default",)
     assert lead_routing.parse_assignment('{"assign": ["@all"]}', validated) == ()
+    assert lead_routing.parse_assignment('{"assign": ["@all:"]}', validated) == ()
+    # A member may be called "all."; that is a name, not the whole room.
+    assert lead_routing.parse_assignment('{"assign": ["@all.:"]}', validated) == ("m-ops",)
     assert lead_routing.parse_assignment('{"assign": ["hermes extra"]}', validated) == ()

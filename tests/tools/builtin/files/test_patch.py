@@ -476,6 +476,20 @@ def test_already_applied_idempotency_and_similarity_boundary_notes(tmp_path):
     assert "block_anchor" in (r_mixed.note or "") and str(approx) in r_mixed.note and str(exact) not in r_mixed.note
 
 
+def test_block_anchor_wrong_region_is_rejected(tmp_path):
+    """The first and last lines match, the middle names a line the file does not have: patch_replace
+    must report an error and leave the on-disk file byte-identical."""
+    content = "def handler(request):\n    audit_log(request.user_id)\n    return process(request)\n"
+    target = tmp_path / "service.py"
+    target.write_text(content, encoding="utf-8")
+    result = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path)).patch_replace(
+        str(target),
+        "def handler(request):\n    validate(request.token)\n    return process(request)",
+        "def handler(request):\n    rate_limit(request)\n    return process(request)")
+    assert result.error is not None
+    assert target.read_text(encoding="utf-8") == content
+
+
 def test_patch_shape_gate_v4a_layer_and_sensitive_header_blocking(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     target = tmp_path / "edit.txt"

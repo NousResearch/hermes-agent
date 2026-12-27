@@ -1,0 +1,19 @@
+name: laen24
+title: Laen24
+repo: https://github.com/meelis545/laen24-mcp
+sha: 5d1d8d92353f2148e3178a3fb44eb9eab9e3de44
+version: "1.0.0"
+description: "Check published Estonian consumer loan terms through Laen24's hosted MCP server (Streamable HTTP at https://laen24.com/mcp, no sign-in, no keys in config): which products cover an amount and repayment period, which have a missing or open-ended term, and which amount and term an advertised APR (KKM) example uses, with the source and check date of each figure. Answers are in Estonian. Three read-only tools and one workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to laen24.com. The server stores no amounts, terms, questions or answers, only daily totals of calls per tool and result type; Cloudflare uses the IP address for a one-minute rate limit. Laen24 covers selected providers and may earn referral fees through its website; partner agreements decide which providers are included, not their order or figures. It takes no applications and gives no credit decisions. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Credit Season OÜ
+tier: community
+category: tools
+docs_url: https://laen24.com/mcp-server/
+requires_hermes: ">=0.21.6"
+image: https://raw.githubusercontent.com/meelis545/laen24-mcp/5d1d8d92353f2148e3178a3fb44eb9eab9e3de44/icon.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

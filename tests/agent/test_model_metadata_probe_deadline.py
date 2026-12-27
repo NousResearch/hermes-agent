@@ -50,3 +50,11 @@ def test_endpoint_models_probe_on_a_trickling_server_returns_within_the_deadline
     assert mm.fetch_endpoint_model_metadata(trickling_endpoint + "/v1", force_refresh=True) == {}
     # Two candidates (/v1 and bare), each capped: well under the ~8 s the body takes to arrive.
     assert time.monotonic() - started < 3.0
+
+
+def test_litellm_vision_probe_on_a_trickling_server_returns_within_the_deadline(trickling_endpoint):
+    from agent.model_metadata_litellm import query_litellm_supports_vision
+
+    started = time.monotonic()
+    assert query_litellm_supports_vision("team-vision", trickling_endpoint + "/v1", "sk-test-not-real") is None
+    assert time.monotonic() - started < 3.0

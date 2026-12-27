@@ -400,12 +400,19 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
     """Discard changes back to the committed state (restore tracked, remove untracked)."""
     if _git_argv0_unusable(["git"], cwd=cwd):
         raise RuntimeError("git is not available")
-    target = ["--", file_path or "."]
+    paths = [file_path or "."]
+    if file_path:
+        # A staged rename is one row named after its new path: put the old file back too.
+        _, out, _ = _git_write(cwd, ["diff", "--cached", "-M", "--diff-filter=R", "--relative", "--name-status", "-z", "HEAD"])
+        fields = out.split("\0")
+        paths += [old for old, new in zip(fields[1::3], fields[2::3]) if new == file_path]
+    target = ["--", *paths]
     # Unstage first: a *staged* new file is invisible to both commands below. ``checkout HEAD``
     # can't restore what HEAD never had, and ``clean`` skips it as tracked.
     _git_ok(cwd, ["reset", "-q", *target])
-    if _head_has(cwd, target):
-        _git_ok(cwd, ["checkout", "HEAD", *target])
+    for path in paths:
+        if _head_has(cwd, ["--", path]):
+            _git_ok(cwd, ["checkout", "HEAD", "--", path])
     _git_ok(cwd, ["clean", "-fd", *target])
     return {"ok": True}
 

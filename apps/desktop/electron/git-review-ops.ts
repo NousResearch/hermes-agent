@@ -590,17 +590,34 @@ async function headHas(git, target) {
 async function reviewRevert(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review revert' })
   const git = gitFor(cwd, requireGit(gitBin))
-  const target = ['--', filePath || '.']
+  const paths = [filePath || '.']
+
+  if (filePath) {
+    // A staged rename is one row named after its new path: put the old file back too.
+    const renames = await git
+      .raw(['diff', '--cached', '-M', '--diff-filter=R', '--relative', '--name-status', '-z', 'HEAD'])
+      .catch(() => '')
+
+    const fields = renames.split('\0')
+
+    for (let i = 0; i + 2 < fields.length; i += 3) {
+      if (fields[i + 2] === filePath) {
+        paths.push(fields[i + 1])
+      }
+    }
+  }
 
   // Unstage first: a *staged* new file is invisible to both commands below.
   // `checkout HEAD` can't restore what HEAD never had, and `clean` skips it as tracked.
-  await git.raw(['reset', '-q', ...target])
+  await git.raw(['reset', '-q', '--', ...paths])
 
-  if (await headHas(git, target)) {
-    await git.raw(['checkout', 'HEAD', ...target])
+  for (const file of paths) {
+    if (await headHas(git, ['--', file])) {
+      await git.raw(['checkout', 'HEAD', '--', file])
+    }
   }
 
-  await git.raw(['clean', '-fd', ...target])
+  await git.raw(['clean', '-fd', '--', ...paths])
 
   return { ok: true }
 }

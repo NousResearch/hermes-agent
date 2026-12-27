@@ -16,7 +16,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { translateBotsIn } from './i18n-test-helper'
 
-const { connections, profileRoutes, requestProfile } = vi.hoisted(() => ({
+const { classic, connections, profileRoutes, requestProfile } = vi.hoisted(() => ({
+  classic: { on: false },
   connections: vi.fn(),
   profileRoutes: vi.fn(),
   requestProfile: vi.fn()
@@ -27,6 +28,8 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
 
   return {
     ...sdk,
+    // The classic list reads one profile at a time; the redesign's reads the whole machine.
+    usePortalShell: () => !classic.on,
     host: {
       ...sdk.host,
       connections,
@@ -68,6 +71,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $canonicalGroupBindings.set({})
+  classic.on = false
   vi.clearAllMocks()
 })
 
@@ -106,9 +110,17 @@ it('an unreachable gateway hides no other gateway\'s rooms and keeps its own las
   expect(screen.getAllByRole('button', { name: 'Launch' })).toHaveLength(2)
   expect(screen.getByRole('button', { name: 'Studio, Garage' })).toBeTruthy()
   expect(screen.queryByRole('alert')).toBeNull()
+  // The machine that stopped answering says so on its rows; the active one's do not.
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Studio, Garage' }).textContent).toContain('Studio · offline'))
+  expect(screen.getAllByRole('button', { name: 'Launch' }).filter(row => row.textContent?.includes('offline'))).toHaveLength(1)
+
+  rooms['studio/default'] = () => ({ rooms: [room('room-2', 'Studio, Garage')], next_offset: null })
+  refreshGatewayGroupRooms()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Studio, Garage' }).textContent).not.toContain('offline'))
 })
 
 it('one gateway answering for a room under two profiles lists it once', async () => {
+  classic.on = true
   profileRoutes.mockResolvedValue([route('local', 'default'), route('local', 'launch-ops')])
   rooms['local/launch-ops'] = () => ({ rooms: [room('room-mac', 'Launch'), room('room-ops', 'Ops only')], next_offset: null })
   renderGatewayRooms()

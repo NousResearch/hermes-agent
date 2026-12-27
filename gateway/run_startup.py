@@ -1313,19 +1313,16 @@ class GatewayStartupMixin:
                 break
         else:
             results = [_t.exception() or _t.result() for _t in _task_map]
-            if not any(isinstance(r, tuple) and r[3] == "aborted" for r in results):
+            if not self._startup_should_abort() and not any(
+                    isinstance(r, tuple) and r[3] == "aborted" for r in results):
                 return results
+        # Settle in-flight connects FIRST so a completed adapter's disconnect cannot unblock a sibling.
         for _t in _pending_tasks:
             _t.cancel()
-        await asyncio.gather(*_pending_tasks, return_exceptions=True)
-        # Tear down in-flight, aborted, and connected adapters once before running stop() outside child tasks (#177282).
-        _done_teardown = [
-            _t for _t in _task_map
-            if _t not in _pending_tasks and not _t.cancelled() and _t.exception() is None
-            and _t.result()[3] in ("ok", "aborted")
-        ]
-        for _t in [*_pending_tasks, *_done_teardown]:
-            await self._startup_teardown_adapter(_task_map[_t][2], _task_map[_t][0])
+        await asyncio.gather(*_task_map, return_exceptions=True)
+        # None is registered, so stop() reaches none of them; a failed connect() can hold resources too.
+        for platform, _cfg, adapter in _task_map.values():
+            await self._startup_teardown_adapter(adapter, platform)
         await self._abort_startup_if_shutdown_requested()
         return None
 

@@ -458,7 +458,8 @@ async def main():
     stopping = asyncio.create_task(runner.stop())
     if ending == "stop_cancelled":
         await asyncio.wait_for(settling.wait(), 30)
-        stopping.cancel()
+        assert runner._stop_task is not None
+        runner._stop_task.cancel()
     try:
         await stopping
     except (Exception, asyncio.CancelledError) as exc:
@@ -496,7 +497,7 @@ def _run_stop_child(tmp_path, ending):
 def test_stop_that_does_not_complete_is_still_ended_by_the_watchdog(tmp_path, ending):
     """A stop that raises or is cancelled midway leaves teardown as unfinished as one that hangs:
     nothing releases ``wait_for_shutdown()``, so the thread watchdog must stay armed and force the
-    exit (#158360). Cancelling a task that awaits ``_stop_task`` tunnels into it (#12875)."""
+    exit (#158360). ``stop()`` shields ``_stop_task`` from its callers, so the child cancels it directly."""
     proc = _run_stop_child(tmp_path, ending)
 
     output = f"{proc.stdout}\n{proc.stderr[-3000:]}"
@@ -507,6 +508,8 @@ def test_stop_that_does_not_complete_is_still_ended_by_the_watchdog(tmp_path, en
     if ending == "phase_raises":
         assert "Gateway stop failed" in proc.stderr, output
         assert "RuntimeError: settle failed" in proc.stderr, output
+    else:
+        assert "Gateway stop interrupted (CancelledError)" in proc.stderr, output
 
 
 def test_stop_that_completes_disarms_the_watchdog(tmp_path):

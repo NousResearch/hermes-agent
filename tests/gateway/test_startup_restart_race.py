@@ -479,3 +479,60 @@ async def test_cancelling_waiter_of_runner_stop_does_not_cancel_stop_impl(tmp_pa
     await asyncio.wait_for(runner._stop_task, timeout=5.0)
     assert stop_state["cancelled"] is False
     assert stop_state["completed"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["ok", "failed", "exception"])
+@pytest.mark.parametrize("sibling", [None, "aborted", "in_flight"])
+async def test_abort_during_connect_tears_down_every_adapter_once(tmp_path, outcome, sibling):
+    """A stop that begins mid-connect disconnects every adapter exactly once, whatever its own connect
+    returned: none is registered, so ``stop()`` reaches none of them (#177282)."""
+    runner = make_startup_runner(tmp_path)
+    runner.stop = AsyncMock()
+    sibling_connecting = asyncio.Event()
+
+    async def connect_as_the_stop_begins(**_kwargs):
+        if sibling == "in_flight":
+            await sibling_connecting.wait()
+        runner._draining = True
+        if outcome == "exception":
+            raise RuntimeError("connect failed")
+        return outcome == "ok"
+
+    async def connect_forever(**_kwargs):
+        sibling_connecting.set()
+        await asyncio.Event().wait()
+
+    first = StartupRaceAdapter(Platform.TELEGRAM)
+    first.connect = connect_as_the_stop_begins
+    adapters = [first]
+    if sibling == "aborted":  # the real connect yields first, which would let the sibling start its own
+        runner._connect_initial_adapter_with_timeout = lambda adapter, _platform: adapter.connect()
+    if sibling is not None:
+        # "aborted": runs only once the stop has begun. "in_flight": already connecting by then.
+        second = StartupRaceAdapter(Platform.SLACK)
+        second.connect = connect_forever
+        adapters.append(second)
+    for adapter in adapters:
+        adapter.disconnect = AsyncMock()
+
+    raw = await asyncio.wait_for(
+        runner._start_connect_pending([(a.platform, a.config, a) for a in adapters]), timeout=5.0)
+
+    assert raw is None
+    assert sibling_connecting.is_set() is (sibling == "in_flight")
+    assert [a.disconnect.await_count for a in adapters] == [1] * len(adapters)
+    runner.stop.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_stop_called_from_inside_the_stop_raises_instead_of_deadlocking(tmp_path, monkeypatch):
+    """The shield around ``_stop_task`` hides a self-await from asyncio's own check (#177282)."""
+    runner = make_startup_runner(tmp_path)
+
+    async def reentrant_stop_impl(self):
+        await self.stop()
+
+    monkeypatch.setattr(gateway_run.GatewayRunner, "_stop_impl", reentrant_stop_impl)
+    with pytest.raises(RuntimeError, match="cannot await on itself"):
+        await asyncio.wait_for(runner.stop(), timeout=5.0)

@@ -157,7 +157,7 @@ async def dispatch_earlier_album_items(adapter: Any, msg: Any) -> None:
         except Exception:  # health: allow BLE001 -- an optional sibling; the addressed item still runs
             logger.warning("[Telegram] Could not include earlier album item %s", getattr(item, "message_id", None), exc_info=True)
         finally:
-            if claim is not None:
+            if admission is not None and claim is not None:
                 admission.reset(claim)
             release_text_claim(adapter, item)  # the handler's decorator only releases ``msg``'s own claim
 

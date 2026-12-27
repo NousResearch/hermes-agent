@@ -369,6 +369,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     removal_path = link if unlink else installed
     if not force:
         _refuse_remove_while_running(name, removal_path, entries, manifests)
+    memory_owner = _pc()._selected_memory_owner()
     web_declarations = _web_backend_declarations(manifests, link if unlink else target.resolve())
     web_registrations = _registered_web_backends() if web_declarations else []
     if unlink:
@@ -385,7 +386,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
             surviving_keys.update(manifest.name for manifest in discover_entrypoint_manifests())
             aliases |= removed_web_keys - surviving_keys
         return {"ok": True, "name": name, **_pc()._forget_plugin_config(
-            aliases,
+            aliases, memory_owner=memory_owner,
             web_backends=_web_backends_after_removal(web_declarations, web_registrations, aliases))}
     rows = [e for e in entries if e[3] in ("user", "git")]
     # The exact path first: a linked category lists the same tree again under another key.
@@ -421,7 +422,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     _remove_plugin_core(target)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
     return {"ok": True, "name": name, **_pc()._forget_plugin_config(
-        aliases, mcp_servers=owned_mcp_servers,
+        aliases, memory_owner=memory_owner, mcp_servers=owned_mcp_servers,
         web_backends=_web_backends_after_removal(web_declarations, web_registrations, aliases))}
 
 

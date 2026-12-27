@@ -58,6 +58,75 @@ def _write_web_plugin(root, rel, name, provider, *, declare=True):
     return plugin
 
 
+def _install_memory_entry_point(home, monkeypatch, source, *, archived):
+    from zipfile import ZipFile
+
+    # A pip provider can live in a single module, with no package directory.
+    site = home / "site"
+    info = site / "external_store-1.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text("Name: external-store\nVersion: 1.0\n", encoding="utf-8")
+    (info / "entry_points.txt").write_text(
+        "[hermes_agent.memory_providers]\nsharedstore = external_store_probe:Store\n", encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(site))
+    if archived:
+        source = site / "provider.zip"
+        with ZipFile(source, "w") as archive:
+            archive.writestr("external_store_probe.py", "class Store: pass\n")
+    else:
+        source.mkdir(exist_ok=True)
+        (source / "external_store_probe.py").write_text("class Store: pass\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(source))
+
+
+@pytest.mark.parametrize(("removed", "installation", "cleared"), [
+    ("z-alias", "external", False),
+    ("z-alias", "archive", False),
+    ("group", "external", False),
+    ("sharedstore", "directory", True),
+    ("sharedstore", "editable", True),
+])
+def test_remove_checks_who_provides_the_selected_memory_backend(home, monkeypatch, removed, installation, cleared):
+    from plugins.memory import find_provider_dir, find_provider_entry_point
+
+    plugins = home / "plugins"
+    source = plugins / "sharedstore" if installation == "editable" else home / "site"
+    _install_memory_entry_point(home, monkeypatch, source, archived=installation == "archive")
+    enabled = ["sharedstore"]
+    if removed == "z-alias":
+        target = _write_plugin(plugins, "__checkout__/sharedstore", "sharedstore",
+                               "kind: backend\nprovides_web_providers: [probe-web]\n")
+        (plugins / removed).symlink_to(target, target_is_directory=True)
+    elif removed == "group":
+        _write_plugin(plugins, "group/third", "sharedstore")
+        _write_plugin(plugins, "group/second", "second")
+        enabled = ["group/second"]
+    elif installation == "editable":
+        # The distribution metadata survives, but its module goes with the category.
+        _write_plugin(plugins, "sharedstore/second", "second")
+        enabled = ["sharedstore/second"]
+    else:
+        # Removing the selected directory must not switch memory to the pip provider.
+        owner = _write_plugin(plugins, "sharedstore", "sharedstore", "kind: exclusive\n")
+        (owner / "__init__.py").write_text(
+            "from agent.memory_provider import MemoryProvider\nclass Store(MemoryProvider): pass\n",
+            encoding="utf-8",
+        )
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        "plugins": {"enabled": enabled}, "memory": {"provider": "sharedstore"},
+    }), encoding="utf-8")
+    assert find_provider_entry_point("sharedstore") is not None
+    assert (find_provider_dir("sharedstore") is not None) == (installation == "directory")
+
+    result = plugins_cmd.dashboard_remove_user_plugin(removed)
+
+    assert result["ok"] and not (plugins / removed).exists()
+    assert result.get("cleared_memory_provider", False) is cleared
+    assert _config(home)["memory"]["provider"] == ("" if cleared else "sharedstore")
+    assert find_provider_entry_point("sharedstore") is not None
+
+
 def test_remove_forgets_every_config_trace_and_resets_the_memory_provider(home):
     """After an uninstall, plugins.enabled/disabled/entries no longer name the plugin (a reinstall
     must start from the "Enable now?" decision) and a ``memory.provider`` pointing at it is reset —

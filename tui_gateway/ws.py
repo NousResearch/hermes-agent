@@ -1077,6 +1077,7 @@ class _WSDispatchLanes:
         await _settle(self.concurrent_reads, cancel=False, bounded=stalled)
         while self.held_lanes:  # again: a frame may have handed its request to a profile's held lane
             await _settle(self.held_lanes, cancel=shutting_down or _cancelling(), bounded=stalled)
+            await asyncio.sleep(0)  # a finished lane leaves the set in its callback: without a yield this never ends
             if stalled:
                 break
         getattr(self, "_received_at", {}).clear()

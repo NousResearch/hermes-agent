@@ -82,6 +82,8 @@ function AuthModeSwitch({
 }: Pick<RemoteSetupFieldsProps, 'setup' | 'disabled' | 'urlDisabled' | 'urlOnly'>): ReactElement | null {
   const g = useI18n().t.settings.gateway
   const usingToken = setup.credentials.authMode === 'token'
+  // Swapping mid sign-out would drop its result and keep showing the ended session as signed in.
+  const signingOut = setup.signingIn && setup.credentials.oauthConnected
 
   // An env-owned remote takes its token from the environment, so one typed here would go unused.
   if (urlOnly || urlDisabled || !setup.offersBoth) {
@@ -91,7 +93,7 @@ function AuthModeSwitch({
   return (
     <Button
       className="justify-self-start"
-      disabled={disabled}
+      disabled={disabled || signingOut}
       onClick={() => setup.chooseAuthMode(usingToken ? 'oauth' : 'token')}
       size="inline"
       variant="text"

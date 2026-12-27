@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { DesktopConnectionProbeResult } from '@/global'
+import { deferred } from '@/test/deferred'
 
 import { RemoteSetupFields } from './fields'
 import { type RemoteSetup, type RemoteSetupHost, useRemoteSetup } from './use-remote-setup'
@@ -103,6 +104,22 @@ it('a signed-in user can still switch to a token, and back without signing in ag
   fireEvent.click(screen.getByRole('button', { name: USE_SIGN_IN }))
   expect(setup.credentials.oauthConnected).toBe(true)
   expect(setup.canTest).toBe(true)
+})
+
+it('waits for a sign-out to finish before switching to a token', async () => {
+  renderForm('settings', true)
+  const pending = deferred<{ ok: boolean; connected: boolean; remoteConfirmed: boolean }>()
+  Object.assign(window.hermesDesktop, { oauthLogoutConnectionConfig: () => pending.promise })
+  act(() => setup.reset({ authMode: 'oauth', oauthConnected: true, url: URL }))
+  await settle()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+  fireEvent.click(screen.getByRole('button', { name: USE_TOKEN }))
+  await act(async () => pending.resolve({ ok: true, connected: false, remoteConfirmed: true }))
+
+  expect(setup.credentials.oauthConnected).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: USE_TOKEN }))
+  expect(screen.getByLabelText('Session token')).toBeTruthy()
 })
 
 it('a gateway without a session token offers only its sign-in', async () => {

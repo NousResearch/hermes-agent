@@ -1269,6 +1269,7 @@ export function useGatewayBoot({
 
       if (st === 'open') {
         bootSnapshotSuperseded = true
+        desktop.gatewayConnected?.()
         openedAt = Date.now()
         primaryReauth.clear()
         clearReconnectTimer()

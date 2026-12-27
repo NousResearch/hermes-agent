@@ -3321,7 +3321,7 @@ const updateOperation: UpdateOperation = new UpdateOperation(createPackagedUpdat
   prestageController.markApplying(active)
 )
 
-const desktopMetrics: DesktopSharedMetrics = registerDesktopSharedMetrics()
+const desktopMetrics: DesktopSharedMetrics = registerDesktopSharedMetrics(rememberLog)
 
 function resolvePackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
   return updateOperation.resolve()

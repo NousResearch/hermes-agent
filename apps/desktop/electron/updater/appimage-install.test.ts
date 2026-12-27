@@ -8,7 +8,7 @@ import path from 'node:path'
 import type { AppAdapter } from 'electron-updater/out/AppAdapter'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { APPIMAGE_ROLLBACK_BACKUP_ENV, cleanupPendingAppImageRollback, spawnRelaunch } from '../relaunch-target'
+import { APPIMAGE_ROLLBACK_BACKUP_ENV, releasePendingAppImageRollback, spawnRelaunch } from '../relaunch-target'
 
 import { RelaunchingAppImageUpdater, relaunchUpdatedAppImage } from './appimage-client'
 
@@ -620,9 +620,10 @@ it.skipIf(process.platform !== 'linux').each([
       APPIMAGE: newOk,
       [APPIMAGE_ROLLBACK_BACKUP_ENV]: backupName
     }
-    expect(cleanupPendingAppImageRollback(path.join(mount, 'hermes'), nextEnv)).toBe(true)
+    const previousOk = path.join(okApps, 'Hermes-0.99.0-linux-arm64-previous.AppImage')
+    expect(releasePendingAppImageRollback(() => false, path.join(mount, 'hermes'), nextEnv)).toEqual({ previous: previousOk })
     expect(nextEnv).not.toHaveProperty(APPIMAGE_ROLLBACK_BACKUP_ENV)
-    expect(fs.readdirSync(okApps)).toEqual([newNameOk])
+    expect(fs.readdirSync(okApps).sort()).toEqual([path.basename(previousOk), newNameOk])
 
     // Once the replacement removes its backup (acknowledgement), a later nonzero exit does not roll back.
     const ackApps = path.join(dir, 'ack-then-exit', 'Applications')
@@ -715,7 +716,7 @@ it.skipIf(process.platform !== 'linux').each([
         APPIMAGE: oldLong,
         [APPIMAGE_ROLLBACK_BACKUP_ENV]: longBackup
       }
-      expect(cleanupPendingAppImageRollback(path.join(mount, 'hermes'), longEnv)).toBe(true)
+      expect(releasePendingAppImageRollback(() => false, path.join(mount, 'hermes'), longEnv)).not.toBeNull()
       await vi.waitFor(
         () => {
           expect(() => process.kill(supPid, 0)).toThrow()

@@ -55,13 +55,14 @@ import { resolveMacAppBundle } from './mac-bundle-location'
 import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
 import { bundledPayload, type PayloadInfo, runnableBundledPayload } from './payload-backend'
 import { hasClosePreviewFlag } from './preview-guest-escape'
+import { loadPreviousAppImage, mayDiscardAppImage, recordPreviousAppImage } from './previous-appimage'
 import {
   APPIMAGE_IN_APP_UPDATE_ENV,
   APPIMAGE_ROLLBACK_BACKUP_ENV,
-  cleanupPendingAppImageRollback,
   markPendingAppImageRollbackRequested,
   ownAppImage,
-  pausePendingAppImageRollbackTimeout
+  pausePendingAppImageRollbackTimeout,
+  releasePendingAppImageRollback
 } from './relaunch-target'
 import { removeStaleSingletonLock } from './singleton-lock'
 import {
@@ -667,6 +668,12 @@ function createLinuxGuardOptions(
         )
       }
     },
+    mayDiscardAppImage: file => {
+      adoptUpdaterBackup(userDataDir, runningBuildKey)
+
+      return mayDiscardAppImage(userDataDir, file)
+    },
+    recordPreviousAppImage: file => recordPreviousAppImage(userDataDir, runningBuildKey, file),
     relaunchTarget: target => relaunchUpdatedAppImage(target, process.env),
     checkStateCompat: buildPayloadStateCompatChecker(deps),
     log: deps.log
@@ -975,6 +982,20 @@ async function runSourceShortcutRepair(
   })
 }
 
+/** Take over the old version an in-app update left hidden, unless the last one that worked is kept already. */
+export function adoptUpdaterBackup(
+  userDataDir: string,
+  build: string | null,
+  execPath: string = process.execPath,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const released = releasePendingAppImageRollback(file => mayDiscardAppImage(userDataDir, file), execPath, env)
+
+  if (released) {
+    recordPreviousAppImage(userDataDir, build, released.previous)
+  }
+}
+
 /**
  * Full primary-instance startup guard sequence (ordered strictly AFTER macOS relocation
  * and BEFORE ensureLocalGateway / window creation):
@@ -1193,7 +1214,9 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
       }
     }
 
-    cleanupPendingAppImageRollback()
+    const build = payloadCopyKey(deps.installStamp)
+    adoptUpdaterBackup(userDataDir, build)
+    loadPreviousAppImage(userDataDir, build)
     delete process.env[APPIMAGE_IN_APP_UPDATE_ENV]
   }
 

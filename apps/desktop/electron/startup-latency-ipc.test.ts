@@ -6,6 +6,9 @@ vi.mock('electron', () => ({
   ipcMain: {
     handle: (channel: string, fn: (...args: unknown[]) => unknown) => {
       handlers.set(channel, fn)
+    },
+    on: (channel: string, fn: (...args: unknown[]) => unknown) => {
+      handlers.set(channel, fn)
     }
   }
 }))
@@ -13,7 +16,7 @@ vi.mock('electron', () => ({
 const { registerStartupLatencyIpc } = await import('./startup-latency-ipc')
 
 test('the launch latency is claimable once per app launch, whichever window asks', () => {
-  registerStartupLatencyIpc()
+  registerStartupLatencyIpc(() => undefined)
 
   const claim = handlers.get('hermes:startup-latency:claim')
 
@@ -26,4 +29,14 @@ test('the launch latency is claimable once per app launch, whichever window asks
   // A renderer reload, a second window or a post-reconnect boot all land here.
   expect(claim!({})).toBeNull()
   expect(claim!({})).toBeNull()
+})
+
+test('a window reports each time its gateway connection opens', () => {
+  const onConnected = vi.fn()
+  registerStartupLatencyIpc(onConnected)
+  handlers.get('hermes:startup-latency:claim')!({})
+  expect(onConnected).not.toHaveBeenCalled()
+
+  handlers.get('hermes:gateway:connected')!({})
+  expect(onConnected).toHaveBeenCalledOnce()
 })

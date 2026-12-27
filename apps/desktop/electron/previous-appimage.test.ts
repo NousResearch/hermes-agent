@@ -203,6 +203,18 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
     expect(previousAppImage()).toBe(failed)
   })
 
+  it('is not removed by another copy of the same version once it is the installed one again', () => {
+    const failed = put('H-0.24.0.AppImage', 'never connected')
+    starts('H-0.24.0.AppImage')
+    connects(path.basename(put('Hermes.AppImage', 'works')))
+    updateInApp('broken', at('Hermes.AppImage'))
+    // A file with a version in its name is not replaced: the kept one is installed where it is.
+    expect(upgradeFromDownload('works', at('Hermes-previous.AppImage'), failed)).toBe(at('Hermes-previous.AppImage'))
+    connects(path.basename(put('Copy.AppImage', 'works')))
+
+    expect(images()).toEqual({ 'Copy.AppImage': 'works', 'Hermes-previous.AppImage': 'works', 'Hermes.AppImage': 'broken' })
+  })
+
   it('is not taken for the file that replaced it while it was still running', () => {
     const installed = put('Hermes.AppImage', 'old')
     updateInApp('new', installed, installed, starts('Hermes.AppImage'))

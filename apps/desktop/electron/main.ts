@@ -113,6 +113,7 @@ import {
   shouldLatchSshClientFailure,
   sshClientFailedError
 } from './backend-start-failure'
+import { createBatteryState } from './battery-state'
 import { describeBootstrapFailure } from './bootstrap-failure-copy'
 import {
   detectRemoteDisplay,
@@ -627,6 +628,7 @@ import {
 } from './secret-storage-policy'
 import { selectPathsDialogProperties } from './select-paths-dialog'
 import { selectRunnableBinary } from './select-runnable-binary'
+import { onSessionEnd } from './session-end'
 import { denyAllPermissions, installSessionPermissionPolicy } from './session-permission-policy'
 import { assembleSidebarSessionSlices, withProfileTruncatedFlag } from './session-slice-assembly'
 import {
@@ -1336,14 +1338,16 @@ const crashRecovery = createCrashRecoveryTracker({
   log: rememberLog
 })
 
+// A deliberate exit is no crash and no GPU failure: settle every witness the next launch reads.
+function settleLinuxExit() {
+  crashRecovery.markCleanExit()
+  nvidiaEglRecovery.cleanExit()
+  clearLinuxGpuBootMarker(app.getPath('userData'), linuxGpuFallbackSticky)
+}
+
 // Linux: a runtime `--no-sandbox` kills renderers on /dev/shm (linux-sandbox-relaunch.ts).
 if (isPrimaryInstance) {
-  // A deliberate restart is no GPU failure: settle both ladders' boot witnesses before it.
-  relaunchIfNoSandboxCameTooLate(relauncher, () => {
-    nvidiaEglRecovery.cleanExit()
-    crashRecovery.markCleanExit()
-    clearLinuxGpuBootMarker(app.getPath('userData'), linuxGpuFallbackSticky)
-  })
+  relaunchIfNoSandboxCameTooLate(relauncher, settleLinuxExit)
 }
 
 // ACTIVE_HERMES_ROOT — the canonical mutable Hermes install. Same path
@@ -5781,24 +5785,7 @@ function sendPowerResume() {
 }
 
 let powerResumeRegistered = false
-
-// Mirror of powerMonitor's AC/battery state, broadcast to every window so
-// renderer backstop polls can slow down on battery (see store/power.ts).
-// `null` until the first powerMonitor read after app ready.
-let onBatteryPower: boolean | null = null
-
-// Renderer-side battery gating seeds from this and stays current via the
-// 'hermes:power-battery' push below.
-ipcMain.handle('hermes:power-battery:get', () => onBatteryPower === true)
-
-function broadcastBatteryState(next: boolean) {
-  if (onBatteryPower === next) {
-    return
-  }
-
-  onBatteryPower = next
-  sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:power-battery', next)
-}
+const batteryState = createBatteryState()
 
 function registerPowerResumeListeners() {
   if (powerResumeRegistered) {
@@ -5814,9 +5801,7 @@ function registerPowerResumeListeners() {
     powerMonitor.on('suspend', () => keepAwake.noteSuspend(powerMonitor.getSystemIdleTime()))
     powerMonitor.on('resume', () => keepAwake.noteResume())
     powerMonitor.on('unlock-screen', sendPowerResume)
-    powerMonitor.on('on-battery', () => broadcastBatteryState(true))
-    powerMonitor.on('on-ac', () => broadcastBatteryState(false))
-    onBatteryPower = powerMonitor.isOnBatteryPower()
+    batteryState.watch()
     // Pooled remote/SSH backends are also suspect after a wake (#93910): the
     // renderer nudge above only re-drives the PRIMARY socket, while pooled
     // tunnels have no renderer loop of their own. Bounded + coalesced inside;
@@ -16625,6 +16610,16 @@ app.whenReady().then(async () => {
     return
   }
 
+  // Ahead of the launch guards, which can wait on a dialog. At a session end nobody can answer the active-work question.
+  onSessionEnd({
+    powerMonitor,
+    quit: () => app.quit(),
+    settle: reason => {
+      settleLinuxExit()
+      rememberLog(`[quit] the desktop session is ending (${reason})`)
+      quitConfirmedWithActiveWork = true
+    }
+  })
   const launchGuards = await runBundleLaunchGuards({
     app,
     dialog,
@@ -17077,9 +17072,7 @@ app.on('before-quit', event => {
   }
 
   // #124843: a clean quit mid-boot must not trip next-launch --disable-gpu.
-  if (process.platform === 'linux') {
-    clearLinuxGpuBootMarker(app.getPath('userData'), linuxGpuFallbackSticky)
-  }
+  clearLinuxGpuBootMarker(app.getPath('userData'), linuxGpuFallbackSticky)
 
   // The always-on-top overlay isn't a "real" app window; close it so a stray
   // pet can't keep the process alive or float over a quit app.

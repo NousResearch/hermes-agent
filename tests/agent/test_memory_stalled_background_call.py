@@ -4,6 +4,8 @@ _MAX_STUCK_CALLS calls that started after the provider's last success are stuck,
 probe per interval while closed, and caps calls in flight, so a wedged backend pins a bounded number of
 threads and a recovered one keeps its memory."""
 import threading
+from itertools import count
+from types import SimpleNamespace
 
 import pytest
 
@@ -62,7 +64,8 @@ def _clear_gate():
 
 @pytest.fixture(autouse=True)
 def _short_stall(monkeypatch):
-    monkeypatch.setattr(mm, "_BACKGROUND_CALL_STALL_S", 0.0)
+    # Advance the gate clock past the default stall window without delaying worker threads.
+    monkeypatch.setattr(mm, "time", SimpleNamespace(monotonic=count(step=60).__next__))
     monkeypatch.setattr(mm, "_PROBE_INTERVAL_S", 1e9)  # no half-open probe unless a test asks for one
     _clear_gate()
     yield
@@ -260,7 +263,7 @@ def test_sustained_wedge_with_probes_never_exceeds_the_inflight_cap(monkeypatch)
 
 
 def test_slow_call_below_threshold_is_not_skipped(monkeypatch):
-    monkeypatch.setattr(mm, "_BACKGROUND_CALL_STALL_S", 60.0)
+    monkeypatch.setattr(mm, "time", SimpleNamespace(monotonic=count(step=1).__next__))
     provider = _HangingProvider()
     first = _manager(provider)
     first.sync_all("hello", "hi")

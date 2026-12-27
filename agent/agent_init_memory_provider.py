@@ -4,14 +4,31 @@ and build the kwargs ``MemoryProvider.initialize`` receives."""
 from __future__ import annotations
 
 import logging
+import threading
 from contextlib import suppress
 from typing import Any
 
 from agent.agent_init_params import _GATEWAY_IDENTITY_PARAMS
 from agent.agent_init_session import agent_interface
+from hermes_cli.config_defaults import DEFAULT_CONFIG
 from hermes_constants import get_hermes_home
 
+
 logger = logging.getLogger("run_agent")
+
+
+def external_prefetch_timeout(memory_config: dict[str, Any]) -> float:
+    """Resolve the per-profile wait without disabling the provider on invalid config."""
+    default = DEFAULT_CONFIG["memory"]["external_prefetch_timeout"]
+    value = memory_config.get("external_prefetch_timeout", default)
+    if type(value) in (int, float) and 0 < value <= threading.TIMEOUT_MAX:
+        return float(value)
+    logger.warning(
+        "Invalid memory.external_prefetch_timeout: expected positive seconds within the platform "
+        "thread wait limit; using %.1fs",
+        default,
+    )
+    return default
 
 
 # Deduped: the gateway builds a fresh AIAgent per message, so it would warn every turn.

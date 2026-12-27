@@ -41,6 +41,7 @@ import { type MenuKit } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { runtimeTranslations, useI18n } from '@/i18n'
+import { subscribeRuntimeI18nLocale } from '@/i18n/runtime'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { useStoresSelector } from '@/lib/use-session-slice'
@@ -1227,6 +1228,9 @@ function useTileMenuRow(storedSessionId: string): {
 
   const subscribe = useCallback((onChange: () => void) => {
     const stops = [...TILE_ROW_STORES, $sessionTiles].map(store => store.listen(onChange))
+
+    // An untitled chat's name is in the app's language.
+    stops.push(subscribeRuntimeI18nLocale(onChange))
 
     return () => stops.forEach(stop => stop())
   }, [])

@@ -65,6 +65,10 @@ def test_another_gesture_is_sent_whole_or_refused_never_sent_as_a_plain_left_one
     plain = tuple(p for p in _PINNED[name] if p not in ("button", "modifier"))
     backend, sent = driver({**_PINNED, name: plain})
     assert not call(backend, **asked).ok and sent == []
+    if name == "double_click":  # Windows lists `modifier` alone, for parity, and clicks without the held key
+        backend, sent = driver({**_PINNED, name: (*plain, "modifier")})
+        assert not call(backend, **asked).ok and sent == []
+        assert call(backend).ok and sent == [(name, {"x": 5, "y": 5})]
     backend, sent = driver({**_PINNED, name: (*plain, "button", "modifier")})
     assert call(backend, **asked).ok
     assert [(n, {k: v for k, v in a.items() if k in ("button", "modifier")}) for n, a in sent] == [(name, wire)]

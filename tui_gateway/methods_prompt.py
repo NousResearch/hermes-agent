@@ -931,6 +931,7 @@ def _(rid, params: dict) -> dict:
     from tui_gateway.session_notifications import bind_voice_live_turn  # bodies run on server.py's globals
     display_metadata = bind_voice_live_turn(session, params.get("voice_context"), display_metadata)
     session["voice_turn"] = params.get("voice_turn") is True
+    session["hud_turn"] = session["client_surface"] == "hud"  # the turn this submit starts takes it
     # Words said aloud to a voice chat that become this turn (agent/voice_turn_route.py).
     from agent.voice_turn_route import voice_aside_mode  # bodies run on server.py's globals
     session["voice_aside"] = voice_aside_mode(params.get("voice_aside"))

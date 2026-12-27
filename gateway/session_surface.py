@@ -145,7 +145,8 @@ def surface_turn_client():
 def agent_surface_note(committed, agent):
     """The note for a surface, gated on the tools this agent can call. The gateway and the TUI both
     build it here, so they count the same tools."""
-    direct = getattr(agent, 'valid_tool_names', None) or set()
+    from agent.turn_surface_tools import pending_turn_tool_names
+    direct = {*(getattr(agent, 'valid_tool_names', None) or ()), *pending_turn_tool_names(agent)}
     deferred = frozenset()
     from session_rules.tool_call_entries import TOOL_CALL_NAME
     if committed.get('surface') == 'hud' and TOOL_CALL_NAME in direct:
@@ -184,5 +185,7 @@ def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     # A client voice conversation (Desktop / TUI / CLI) speaks every reply it marks as a voice turn.
     agent._spoken_reply_pending = bool(spoken_reply) or surface_voice_turn()
     agent._voice_aside_pending = ((_surface_turn.get() or {}).get('voice_aside') or {}).get('mode')
+    from agent.turn_surface_tools import mark_hud_turn
+    mark_hud_turn(agent, surface == 'hud')  # before the note, which names what is direct
     agent._gateway_turn_context_notes = '\n\n'.join(
         note for note in (*notes, surface_turn_note(agent)) if note)

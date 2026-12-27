@@ -8,7 +8,12 @@ The classes are deliberately narrow:
 
 * model-unreachable: a transient network/DNS failure with zero completed API calls;
 * session-storage-busy: the turn failed closed on a locked session store before any
-  tool call or tool result in the current turn (#138160).
+  tool call or tool result in the current turn (#138160);
+* gateway-fence: ``hermes update`` held the install fence (``Gateway draining:
+  update_paused``) after the restarted gateway already reported ready, so the
+  dispatch failed in ``ensure_gateway_runtime`` before any model call — a tick that
+  lands in the update window is held to a short re-run instead of booked as a
+  job failure.
 
 Either way, re-running cannot double a tool side effect — unlike a generic failure
 retry (see PR #16512), which has to answer for one-shot dispatch accounting and mid-run
@@ -38,15 +43,21 @@ RETRY_DELAYS_SECONDS: tuple[int, ...] = (300, 900, 1800)
 
 MODEL_UNREACHABLE_CAUSE = "model_unreachable"
 STORAGE_BUSY_CAUSE = "storage_busy"
+GATEWAY_FENCE_CAUSE = "gateway_fence"
 
 # A locked session store has already outwaited the store's own write patience by
 # the time the turn fails closed, so its ladder is shorter: two re-runs, then the
 # schedule's own next occurrence.
 STORAGE_BUSY_RETRY_DELAYS_SECONDS: tuple[int, ...] = (60, 300)
 
+# An update fence clears when the updater exits — typically well under two
+# minutes — so the gateway-fence ladder matches the storage-busy short ladder.
+GATEWAY_FENCE_RETRY_DELAYS_SECONDS: tuple[int, ...] = (60, 300)
+
 _RETRY_DELAYS_BY_CAUSE: dict[str, tuple[int, ...]] = {
     MODEL_UNREACHABLE_CAUSE: RETRY_DELAYS_SECONDS,
     STORAGE_BUSY_CAUSE: STORAGE_BUSY_RETRY_DELAYS_SECONDS,
+    GATEWAY_FENCE_CAUSE: GATEWAY_FENCE_RETRY_DELAYS_SECONDS,
 }
 
 # Persisted on the job while a retry cycle is active: {"attempt": <1-based count of
@@ -80,6 +91,27 @@ def is_model_unreachable_failure(exc: BaseException, agent: Any = None) -> bool:
     from cron.scheduler_preflight import _is_transient_provider_resolve_error
 
     return _is_transient_provider_resolve_error(exc)
+
+
+def is_gateway_update_fence_failure(exc: BaseException, agent: Any = None) -> bool:
+    """True when *exc* is the update fence refusing dispatch before any model call.
+
+    ``ensure_gateway_runtime`` answers ``Gateway draining: update_paused`` while a
+    ``hermes update`` owns the install — including the window after the restarted
+    gateway already reports ``ready`` but the updater still holds the fence. The
+    turn never started: zero API calls, zero side effects, so a bounded re-run
+    cannot double anything. String-matched as a fallback for exceptions that
+    crossed a process boundary and lost their type."""
+    if int(getattr(agent, "session_api_calls", 0) or 0) > 0:
+        return False
+    try:
+        from hermes_cli.gateway_client import GatewayUnavailableError
+    except Exception:
+        GatewayUnavailableError = ()  # type: ignore[assignment]
+    if GatewayUnavailableError and isinstance(exc, GatewayUnavailableError):
+        return exc.reason_code == "update_paused" or exc.state == "draining"
+    text = str(exc).lower()
+    return "gateway draining: update_paused" in text or "gateway draining" in text
 
 
 def is_session_storage_busy_failure(result: Any) -> bool:
@@ -121,6 +153,9 @@ def flag_transient_retry_failure(
     if is_session_storage_busy_failure(result):
         job["_session_storage_busy"] = True
         return STORAGE_BUSY_CAUSE
+    if is_gateway_update_fence_failure(exc, agent):
+        job["_gateway_fence"] = True
+        return GATEWAY_FENCE_CAUSE
     return None
 
 
@@ -131,6 +166,8 @@ def _normalize_cause(cause: Any) -> str:
 def _retry_cause(job: dict[str, Any]) -> str:
     if job.get("_session_storage_busy"):
         return STORAGE_BUSY_CAUSE
+    if job.get("_gateway_fence"):
+        return GATEWAY_FENCE_CAUSE
     if job.get("_model_unreachable"):
         return MODEL_UNREACHABLE_CAUSE
     return _normalize_cause((job.get(STATE_KEY) or {}).get("cause"))
@@ -229,7 +266,9 @@ def plan_retry(job: dict[str, Any], *, cause: Any = MODEL_UNREACHABLE_CAUSE) -> 
                 "Job '%s': %s after %d automatic re-runs — waiting for the "
                 "scheduled occurrence at %s",
                 job.get("name", job.get("id", "?")),
-                "session storage still busy" if cause == STORAGE_BUSY_CAUSE else "model unreachable",
+                {STORAGE_BUSY_CAUSE: "session storage still busy",
+                 GATEWAY_FENCE_CAUSE: "gateway still fenced by an update"}.get(
+                     cause, "model unreachable"),
                 attempt, job.get("next_run_at"))
         clear_state(job)
         return False
@@ -246,6 +285,11 @@ def plan_retry(job: dict[str, Any], *, cause: Any = MODEL_UNREACHABLE_CAUSE) -> 
         logger.info(
             "Job '%s': session storage busy before any tool ran — automatic re-run %d/%d "
             "in %ds (at %s)",
+            job.get("name", job.get("id", "?")), attempt + 1, len(delays), delay, retry_at)
+    elif cause == GATEWAY_FENCE_CAUSE:
+        logger.info(
+            "Job '%s': gateway fenced by an update before any model call — automatic "
+            "re-run %d/%d in %ds (at %s)",
             job.get("name", job.get("id", "?")), attempt + 1, len(delays), delay, retry_at)
     else:
         logger.info(

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -15,9 +15,10 @@ import {
   loadAgentPlugins
 } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
-import type { SkillInfo } from '@/types/hermes'
+import type { SkillInfo, ToolsetConfig, ToolsetInfo, ToolsetModelsResponse } from '@/types/hermes'
 
 import { skillsQueryKey } from '../capabilities/skills/skills-data'
+import { toolsetsQueryKey } from '../capabilities/toolsets/toolsets-data'
 
 import {
   AgentCollectionPage,
@@ -53,8 +54,37 @@ const getSkills = vi.fn(async (..._args: unknown[]): Promise<SkillInfo[]> => [])
 const setSkillEnabled = vi.fn(async (..._args: unknown[]) => ({ enabled: true, name: 'twin', ok: true }))
 const uninstallDiskPlugin = vi.fn(async (_id: string) => ({ ok: true }))
 
+const getToolsets = vi.fn(async (..._args: unknown[]): Promise<ToolsetInfo[]> => [])
+const getToolsetConfig = vi.fn(
+  async (..._args: unknown[]): Promise<ToolsetConfig> => ({
+    active_provider: null,
+    has_category: false,
+    name: '',
+    providers: []
+  })
+)
+const getToolsetModels = vi.fn(
+  async (..._args: unknown[]): Promise<ToolsetModelsResponse> => ({
+    current: null,
+    default: null,
+    has_models: false,
+    models: [],
+    name: ''
+  })
+)
+const setEnvVar = vi.fn(async (..._args: unknown[]) => ({ ok: true }))
+const deleteEnvVar = vi.fn(async (..._args: unknown[]) => ({ ok: true }))
+const getEnvVars = vi.fn(async (..._args: unknown[]) => ({}))
+
 vi.mock('../settings/settings-owner-request', () => ({
   useSettingsGatewayRequest: () => Object.assign(request, { ownerKey: '["homelab","workbot"]' })
+}))
+vi.mock('../settings/config-settings', () => ({ ConfigSettings: () => null }))
+vi.mock('@/api/config', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  deleteEnvVar: (...args: unknown[]) => deleteEnvVar(...args),
+  getEnvVars: (...args: unknown[]) => getEnvVars(...args),
+  setEnvVar: (...args: unknown[]) => setEnvVar(...args)
 }))
 vi.mock('@/api/skills', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -63,7 +93,9 @@ vi.mock('@/api/skills', async importOriginal => ({
 }))
 vi.mock('@/api/toolsets', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getToolsets: vi.fn(async () => []),
+  getToolsetConfig: (...args: unknown[]) => getToolsetConfig(...args),
+  getToolsetModels: (...args: unknown[]) => getToolsetModels(...args),
+  getToolsets: (...args: unknown[]) => getToolsets(...args),
   setToolsetEnabled: (...args: unknown[]) => setToolsetEnabled(...args)
 }))
 const discoverRuntimePlugins = vi.fn(async () => undefined)
@@ -83,6 +115,18 @@ beforeEach(() => {
   $pluginDecisions.set({})
   request.mockReset()
   request.mockImplementation(async () => ({ plugins: [] }))
+  getToolsets.mockReset()
+  getToolsets.mockResolvedValue([])
+  getToolsetConfig.mockReset()
+  getToolsetConfig.mockResolvedValue({ active_provider: null, has_category: false, name: '', providers: [] })
+  getToolsetModels.mockReset()
+  getToolsetModels.mockResolvedValue({ current: null, default: null, has_models: false, models: [], name: '' })
+  getEnvVars.mockReset()
+  getEnvVars.mockResolvedValue({})
+  setEnvVar.mockReset()
+  setEnvVar.mockResolvedValue({ ok: true })
+  deleteEnvVar.mockReset()
+  deleteEnvVar.mockResolvedValue({ ok: true })
   setToolsetEnabled.mockClear()
   uninstallDiskPlugin.mockClear()
   discoverRuntimePlugins.mockClear()
@@ -636,5 +680,145 @@ describe('PluginsCollection', () => {
 
     resolveToggle()
     sharedQueryClient.removeQueries({ queryKey: key })
+  })
+})
+
+describe('ActionsCollection setup sheet', () => {
+  it('updates both missing-key marks in the open sheet when saving and clearing a key, without closing it', async () => {
+    const key = toolsetsQueryKey(owner)
+    const imageGen = (configured: boolean): ToolsetInfo => ({
+      configured,
+      description: 'Create images',
+      enabled: false,
+      label: 'Image Generation',
+      name: 'image_gen',
+      tools: ['image_generate']
+    })
+
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void
+      const promise = new Promise<T>(next => {
+        resolve = next
+      })
+
+      return { promise, resolve }
+    }
+
+    const origScrollIntoView = Element.prototype.scrollIntoView
+    const origHasPointerCapture = Element.prototype.hasPointerCapture
+    const origReleasePointerCapture = Element.prototype.releasePointerCapture
+    Element.prototype.scrollIntoView = vi.fn()
+    Element.prototype.hasPointerCapture = vi.fn(() => false)
+    Element.prototype.releasePointerCapture = vi.fn()
+
+    getToolsets.mockResolvedValueOnce([imageGen(false)])
+    getToolsetConfig.mockResolvedValue({
+      active_provider: null,
+      has_category: true,
+      name: 'image_gen',
+      providers: [
+        {
+          badge: 'paid',
+          env_vars: [
+            {
+              default: null,
+              is_set: false,
+              key: 'FAL_KEY',
+              prompt: 'FAL API key',
+              url: 'https://fal.ai'
+            }
+          ],
+          is_active: false,
+          name: 'FAL.ai',
+          post_setup: null,
+          requires_nous_auth: false,
+          status: 'needs_keys',
+          tag: 'Multi-model image generation'
+        }
+      ]
+    })
+
+    try {
+      render(
+        <QueryClientProvider client={sharedQueryClient}>
+          <MemoryRouter>
+            <AgentCollectionPage collection="actions" owner={owner} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      )
+
+      const row = (await screen.findByText('Image Generation')).closest('.agent-collection-row') as HTMLElement
+      expect(within(row).getByText('Needs a key')).toBeTruthy()
+      fireEvent.click(within(row).getByRole('button', { name: 'Set up' }))
+
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByText('Needs a key')).toBeTruthy()
+      expect(within(dialog).getByText('Needs keys')).toBeTruthy()
+      expect(await within(dialog).findByText('FAL_KEY')).toBeTruthy()
+      expect(window.document.documentElement.hasAttribute('data-agent-sheet')).toBe(true)
+
+      // Save the key while the toolset list reload stays pending to confirm the sheet stays open.
+      const afterSave = deferred<ToolsetInfo[]>()
+      getToolsets.mockReturnValueOnce(afterSave.promise)
+
+      const openEnvMenu = () => {
+        const trigger = within(dialog).getByRole('button', { name: /^Actions$/ })
+        fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+        fireEvent.pointerUp(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+        fireEvent.click(trigger)
+      }
+
+      openEnvMenu()
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Set' }))
+      fireEvent.change(await within(dialog).findByPlaceholderText('FAL API key'), {
+        target: { value: 'fal-test-key' }
+      })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+      await waitFor(() => expect(setEnvVar).toHaveBeenCalledWith('FAL_KEY', 'fal-test-key', owner))
+      await waitFor(() => expect(getToolsets).toHaveBeenCalledTimes(2))
+      expect(screen.getByRole('dialog')).toBe(dialog)
+      expect(window.document.documentElement.hasAttribute('data-agent-sheet')).toBe(true)
+
+      afterSave.resolve([imageGen(true)])
+
+      await waitFor(() => {
+        expect(within(dialog).queryByText('Needs a key')).toBeNull()
+        expect(within(dialog).queryByText('Needs keys')).toBeNull()
+      })
+      expect(screen.getByRole('dialog')).toBe(dialog)
+      expect(within(dialog).getByText('Set')).toBeTruthy()
+      expect(within(row).queryByText('Needs a key')).toBeNull()
+      expect(within(row).getByRole('button', { hidden: true, name: 'Settings: Image Generation' })).toBeTruthy()
+
+      // Clear the key with the same sheet open.
+      const afterClear = deferred<ToolsetInfo[]>()
+      getToolsets.mockReturnValueOnce(afterClear.promise)
+
+      openEnvMenu()
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Clear' }))
+      await waitFor(() => expect($confirmRequest.get()?.title).toContain('FAL_KEY'))
+      settleConfirm(true)
+
+      await waitFor(() => expect(deleteEnvVar).toHaveBeenCalledWith('FAL_KEY', owner))
+      await waitFor(() => expect(getToolsets).toHaveBeenCalledTimes(3))
+      expect(screen.getByRole('dialog')).toBe(dialog)
+      expect(window.document.documentElement.hasAttribute('data-agent-sheet')).toBe(true)
+
+      afterClear.resolve([imageGen(false)])
+
+      await waitFor(() => {
+        expect(within(dialog).getByText('Needs a key')).toBeTruthy()
+        expect(within(dialog).getByText('Needs keys')).toBeTruthy()
+      })
+      expect(screen.getByRole('dialog')).toBe(dialog)
+      expect(within(row).getByText('Needs a key')).toBeTruthy()
+      expect(within(row).getByRole('button', { hidden: true, name: 'Set up' })).toBeTruthy()
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView
+      Element.prototype.hasPointerCapture = origHasPointerCapture
+      Element.prototype.releasePointerCapture = origReleasePointerCapture
+      sharedQueryClient.removeQueries({ queryKey: key })
+    }
   })
 })

@@ -9,6 +9,7 @@ import time
 from collections.abc import Collection
 from typing import Any, Optional
 from persistence.sqlite._state.common import _BOUNDARY_END_REASONS, _ended_by_compression, is_automatic_end_reason
+from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract
 from persistence.sqlite.conversation._store.compaction_display import carried_text
 from persistence.sqlite.conversation._store.core import _session_row_dict
@@ -755,11 +756,11 @@ def get_compression_chains(holder: ReadHolder, session_ids: Collection[str]) -> 
     ids = (json.dumps(list(session_ids)),)
     with holder._read_ctx() as conn:
         try:
-            steps = conn.execute(_CHAIN_STEPS_SQL, ids).fetchall()
+            steps = fetch_rows(conn, _CHAIN_STEPS_SQL, ids)
         except sqlite3.OperationalError as exc:
             if "created_source" not in str(exc):
                 raise
-            steps = conn.execute(_CHAIN_STEPS_SQL_WITHOUT_CREATED, ids).fetchall()
+            steps = fetch_rows(conn, _CHAIN_STEPS_SQL_WITHOUT_CREATED, ids)
     step_from = {row["parent"]: row for row in steps}
     return {session_id: _walk_compression_chain(session_id, step_from.get) for session_id in session_ids}
 

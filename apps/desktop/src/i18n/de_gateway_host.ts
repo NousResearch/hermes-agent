@@ -7,6 +7,8 @@ export const deGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Hermes-Host',
   webappHostDesc:
     'Die Webapp läuft immer auf dem Hermes-Host, der sie bereitstellt. Die gespeicherten Verbindungen unten sind die Liste dieses Rechners, geteilt mit der Hermes-Desktop-App; andere Gateways werden über diesen Host erreicht.',
+  useTokenInstead: 'Stattdessen Session-Token verwenden',
+  signInInstead: 'Stattdessen anmelden',
   webappOauthPaste: {
     title: 'Anmeldung abschließen',
     description:

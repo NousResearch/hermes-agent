@@ -241,8 +241,8 @@ def declared_schema_drift(conn: sqlite3.Connection, home: Path) -> Optional[str]
     from persistence.sqlite._state.repair import _schema_not_built
 
     try:
-        for statement in schema_read_probe_statements(home, READER_OPTIONAL_COLUMNS):
-            conn.execute(statement).fetchone()
+        probes = schema_read_probe_statements(home, READER_OPTIONAL_COLUMNS)
+        conn.execute("SELECT " + ", ".join(f"EXISTS ({probe})" for probe in probes)).fetchone()  # one wait, not one a table
     except sqlite3.OperationalError as exc:
         if _schema_not_built(exc):
             return str(exc)

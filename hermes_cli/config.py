@@ -929,7 +929,6 @@ _EXTRA_KNOWN_ROOT_KEYS = {
     "image_gen",         # agent/image_gen_registry.py
     "video_gen",         # agent/video_gen_registry.py
     "plugins",           # plugin enable/disable lists (hermes_cli/plugins_cmd.py)
-    "smart_model_routing",   # written by the setup wizard
     "platform_toolsets",     # written by the setup wizard
     "known_plugin_toolsets", # hermes_cli/tools_config.py toolset-save flow
     "known_builtin_toolsets",  # ditto — builtin toolsets a platform's checklist has offered
@@ -2557,7 +2556,7 @@ def _known_top_level_keys() -> set[str]:
     """Return the union of known top-level config keys for validation.
 
     ``_EXTRA_KNOWN_ROOT_KEYS`` are roots the runtime reads but DEFAULT_CONFIG deliberately
-    omits (``platform_toolsets``, ``smart_model_routing``, ...); without them every path under
+    omits (``platform_toolsets``, ``plugins``, ...); without them every path under
     such a root was flagged "not a recognized config key" with a difflib near-miss suggestion.
     """
     return set(DEFAULT_CONFIG) | _EXTRA_KNOWN_ROOT_KEYS | _OPEN_SUBKEY_TOP_LEVEL_KEYS

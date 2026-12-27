@@ -11,6 +11,7 @@ The other half of a link may run an older Hermes; ``test_cross_machine_rooms_ske
 Rows share machines and each uses a room of its own, so a row that fails leaves the others standing.
 """
 import json
+import sqlite3
 from pathlib import Path
 import shlex
 
@@ -234,6 +235,23 @@ def test_a_member_with_approvals_off_asks_before_it_runs(up):
         once(studio, 'DANGER')
     finally:
         studio.configure(approvals={'mode': 'manual'})
+
+
+def test_a_member_whose_chat_an_older_hermes_split_still_answers(up):
+    """Compaction used to move the member's chat, and its label, to a new session; every later turn was refused."""
+    home, laptop = up('home', 'laptop')
+    room = Room(home, 'split', rev=(laptop, 'default')).seat()
+    room.answer(room.say('BEFORE-SPLIT'))
+    laptop.kill()
+    with sqlite3.connect(laptop.home / 'state.db') as db:
+        (sid, title), = db.execute("SELECT id, title FROM sessions WHERE source='bot_room' AND title=?", (f'Group: {room.id}',))
+        db.execute("UPDATE sessions SET title=NULL, ended_at=started_at+1, end_reason='compression' WHERE id=?", (sid,))
+        db.execute("INSERT INTO sessions(id, source, title, hidden, started_at, parent_session_id) "
+                   "SELECT 'split-child', 'api_server', ?, 0, started_at+1, id FROM sessions WHERE id=?", (title, sid))
+    db.close()
+    laptop.start()
+    assert room.answer(room.say('AFTER-SPLIT'), timeout=90) == 'LAPTOP'
+    once(laptop, 'AFTER-SPLIT')
 
 
 @saved_machine_only

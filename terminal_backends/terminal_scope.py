@@ -68,7 +68,7 @@ class TerminalPolicyRefusal(dict[str, str]):
         self.reason = reason
 
 
-def set_terminal_scope(mapping: Optional[dict[str, str]], *, profile_home: Any = None):
+def set_terminal_scope(mapping: Optional[dict[str, str] | DeferredTerminalPolicy], *, profile_home: Any = None):
     """Install *mapping* as the current context's terminal policy; returns a token for
     :func:`reset_terminal_scope`.
 

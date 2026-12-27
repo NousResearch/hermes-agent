@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from hermes_cli.config_store import ConfigStore
     from hermes_cli.home_layout import HomeLayout, ProfileState
     from hermes_cli.secret_snapshot import ProfileSecretSnapshot
+    from terminal_backends.terminal_scope import DeferredTerminalPolicy
 
 __all__ = [
     "Profile", "bind_profile_scope", "bind_state", "bind_terminal_policy", "bind_turn", "carry",
@@ -242,14 +243,15 @@ def owns_bound_scope(home: str | Path | None) -> bool:
     return current is not None and current.is_local and home is not None and _same_home(current.agent, home)
 
 
-def bind_terminal_policy(policy: Mapping[str, str], *, profile_home: str | Path | None) -> StateToken:
+def bind_terminal_policy(policy: Mapping[str, str] | DeferredTerminalPolicy, *, profile_home: str | Path | None) -> StateToken:
     """Run under *policy*, a terminal policy owned by *profile_home* (a session's frozen policy, or one
     built from a profile's config); returns its token. With no scope bound it just installs the
     policy. Inside a bound scope the policy must belong to the bound agent: anything else raises
     :class:`~hermes_scope.ScopeSwitchRefused`, since the scope's home and secrets would stay behind
     with another profile's backend. To run under another profile's policy, bind that profile."""
-    from terminal_backends.terminal_scope import set_terminal_scope
-    return set_terminal_scope(dict(policy), profile_home=profile_home)
+    from terminal_backends.terminal_scope import DeferredTerminalPolicy, set_terminal_scope
+    deferred = isinstance(policy, DeferredTerminalPolicy)  # built, or refused, on the first terminal read
+    return set_terminal_scope(policy if deferred else dict(policy), profile_home=profile_home)
 
 
 @dataclass(frozen=True, slots=True)

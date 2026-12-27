@@ -392,7 +392,8 @@ class GatewayGoalsMixin:
         # _run_in_executor_with_context carries the profile secret scope / aux runtime contextvars
         # without which aux credential resolution fails under multiplexing.
         def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
-            with mgr.unless_replaced():
+            from gateway.session_commands import goal_workspace
+            with goal_workspace(self, source, mgr.session_id, gates=True), mgr.unless_replaced():
                 result = mgr.evaluate_after_turn(
                     final_response or "", user_initiated=bool(user_message), user_message=user_message,
                 )

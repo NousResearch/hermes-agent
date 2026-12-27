@@ -1,0 +1,21 @@
+name: neurosa-memory
+repo: https://github.com/HazEOskA/neurosa-human-brain
+sha: a9f534e21f60c38d3a46a8247f70c1995fea8d35
+subdir: plugins/neurosa-memory
+description: Local-first long-term memory for Hermes agents, backed by the NeurOSA Brain API (revisioned SQLite, HTTP on loopback).
+maintainer: HazEOskA
+tier: community
+category: memory
+requires_hermes: ">=1.0.0"
+version: "0.1.0"
+readme: true
+capabilities:
+  provides_tools:
+  - neurosa_remember
+  - neurosa_recall
+  - neurosa_document
+  - neurosa_status
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - NEUROSA_API_TOKEN

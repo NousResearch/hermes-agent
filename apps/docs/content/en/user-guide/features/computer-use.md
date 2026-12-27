@@ -27,7 +27,7 @@ input stack under the hood:
 |---|---|---|
 | macOS | AX (private SkyLight SPIs) | `SLPSPostEventRecordTo` — pid-scoped, no cursor warp |
 | Windows | UIAutomation | `SendInput` + `PostMessage` — no focus steal |
-| Linux | AT-SPI (X11 + Wayland) | XTest (X11) / virtual-keyboard (Wayland) |
+| Linux | AT-SPI (X11 + Wayland) | XTest (X11) / libei with KWin target-window gating (KDE Wayland) |
 
 The result is the same on every platform: the agent can read the
 accessibility tree of any visible window AND post synthesized events
@@ -203,7 +203,7 @@ platform-appropriate prereqs:
 |---|---|
 | **macOS** | System Settings → Privacy & Security → **Accessibility** + **Screen & System Audio Recording** (named **Screen Recording** on macOS 14 and earlier). Grant the identity named by `hermes computer-use doctor` (CuaDriver, `com.trycua.driver`, in every permission mode — the driver daemon always launches through `CuaDriver.app`). |
 | **Windows** | None at install time. If you're driving over SSH (not RDP / console), you need the autostart pattern — see [cua.ai/docs/how-to-guides/driver/windows-ssh](https://cua.ai/docs/how-to-guides/driver/windows-ssh) for the Session 0 ↔ Session 1+ proxy. |
-| **Linux** | A reachable display server: `DISPLAY` set for X11, or `XDG_SESSION_TYPE=wayland`. Wayland sessions need an XWayland bridge for capture. AT-SPI must be on (default on GNOME/KDE/Xfce). |
+| **Linux** | A reachable display server: `DISPLAY` set for X11, or `XDG_SESSION_TYPE=wayland`. The experimental native Wayland backend is opt-in: set `CUA_DRIVER_RS_ENABLE_WAYLAND=1` for native Wayland windows; without it the driver falls back to X11-only (XWayland windows only). On KDE, verify the helper with `cua-driver kwin-capture status` (exact window capture, activation, and the input gate). Foreground input also needs a working libei connection, normally via RemoteDesktop consent. AT-SPI must be on (default on GNOME/KDE/Xfce). |
 
 In a regular chat with `computer_use` enabled, ask Hermes to use the desktop.
 If your profile excludes it, add `computer_use` to your enabled toolsets in

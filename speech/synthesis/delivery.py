@@ -224,6 +224,38 @@ def _remove_quietly(path: Optional[str]) -> None:
             pass
 
 
+def _atempo_filter(speed: float) -> str:
+    """ffmpeg ``atempo`` chain for *speed*, each stage inside the portable 0.5-2.0 range."""
+    stages = []
+    while speed > 2.0:
+        stages.append(2.0)
+        speed /= 2.0
+    while speed < 0.5:
+        stages.append(0.5)
+        speed /= 0.5
+    return ",".join(f"atempo={stage:g}" for stage in (*stages, speed))
+
+
+def _change_pcm_speed(pcm: bytes, speed: float, sample_rate: int = 24000) -> bytes:
+    """Time-stretch mono int16 PCM without shifting pitch, for APIs that have no rate parameter.
+    Without ffmpeg the audio is returned at normal speed (logged), so speech still works."""
+    if speed == 1.0 or not pcm:
+        return pcm
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        logger.warning("ffmpeg not found; ignoring TTS speed %s", speed)
+        return pcm
+    raw = ["-f", "s16le", "-ar", str(sample_rate), "-ac", "1"]
+    result = subprocess.run(
+        [ffmpeg, "-loglevel", "error", *raw, "-i", "pipe:0", "-filter:a", _atempo_filter(speed),
+         *raw, "pipe:1"],
+        input=pcm, capture_output=True, check=False, timeout=60, creationflags=windows_hide_flags())
+    if result.returncode != 0 or not result.stdout:
+        stderr = result.stderr.decode("utf-8", errors="ignore")[:300]
+        raise RuntimeError(f"ffmpeg speed change failed: {stderr}")
+    return result.stdout
+
+
 def _wav_sidecar_path(output_path: str) -> str:
     """Path a WAV-native engine writes to before conversion to *output_path*'s format."""
     return output_path if output_path.endswith(".wav") else output_path.rsplit(".", 1)[0] + ".wav"

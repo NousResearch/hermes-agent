@@ -22,11 +22,12 @@ from agent.think_scrubber import THINK_TAG_NAMES
 from speech.elevenlabs_error import elevenlabs_api_failure
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, resolve_openai_audio_api_key
 from tools.tts_tool import _get_provider, _load_tts_config
+from speech.synthesis.delivery import _change_pcm_speed
 from speech.synthesis.openai_compatible import (
     DEFAULT_OPENAI_MODEL, MANAGED_OPENAI_TTS_MODELS, _has_openai_audio_backend, _openai_extra_body,
     _resolve_openai_audio_client_config, default_openai_voice, openai_tts_instructions)
 from speech.synthesis.plugins import _plugin_pcm_streaming_provider, _plugin_voice_kwargs
-from speech.synthesis.providers import DEFAULT_XAI_SAMPLE_RATE
+from speech.synthesis.providers import DEFAULT_XAI_SAMPLE_RATE, _gemini_speed
 
 logger = logging.getLogger(__name__)
 
@@ -398,7 +399,13 @@ class GeminiStreamer(StreamingTTSProvider):
                         except (ValueError, TypeError) as exc:
                             logger.warning("Gemini SSE: bad base64 audio: %s", exc)
 
-        yield from _capped(_sse_chunks(), "Gemini streaming TTS")
+        chunks = _capped(_sse_chunks(), "Gemini streaming TTS")
+        speed = _gemini_speed(self.tts_config)
+        if speed == 1.0:
+            yield from chunks
+        elif pcm := _change_pcm_speed(b"".join(chunks), speed, self.sample_rate):
+            # Stretched one sentence at a time: atempo needs context across chunk boundaries.
+            yield pcm
 
 
 # Bounded like SpeakerPipeline's _CHUNK_QUEUE_MAX: the pump waits for the consumer instead of

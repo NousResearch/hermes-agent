@@ -86,6 +86,9 @@ const IDLE: UpdateApplyState = {
   log: []
 }
 
+/** Like IDLE, but no install ended here. */
+const STOPPED_FOR_WORK: UpdateApplyState = { ...IDLE, stage: 'activeWork' }
+
 export const $desktopVersion = atom<DesktopVersionInfo | null>(null)
 export const $desktopVersionScope = atom<string | null>(null)
 $desktopVersion.listen(info => $desktopVersionScope.set(info ? versionScopeKey() : null))
@@ -901,7 +904,7 @@ export function setBackendUpdateChannel(
 
 /** Show the work that stopped an install of the app update; the dialog's button then installs. */
 export function confirmRunningWork(work: readonly UpdateActiveWorkUnit[]): void {
-  $updateApply.set(IDLE)
+  $updateApply.set(STOPPED_FOR_WORK)
   $updateRunningWork.set(work)
   $updateOverlayTarget.set('client')
   $updateOverlayOpen.set(true)
@@ -1829,6 +1832,12 @@ async function runEverythingUpdate(options?: ApplyEverythingOptions): Promise<vo
 }
 
 function ingestProgress(payload: DesktopUpdateProgress): void {
+  if (payload.stage === 'activeWork') {
+    $updateApply.set(STOPPED_FOR_WORK)
+
+    return
+  }
+
   const current = $updateApply.get()
   const entry = { stage: payload.stage, message: payload.message, at: payload.at }
   const log = [...current.log, entry].slice(-UPDATE_LOG_LINES)

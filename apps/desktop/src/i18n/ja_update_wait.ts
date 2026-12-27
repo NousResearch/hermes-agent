@@ -31,7 +31,7 @@ export const jaUpdateWait = {
   kindProcess: 'バックグラウンドコマンド',
   kindApi: 'API リクエスト',
   kindDeferred: '以前のターンの残り作業',
-  kindMutation: 'セッションの変更',
+  kindMutation: 'チャットの変更',
   kindNotice: '配信待ちのサブエージェントの結果',
   kindBackgroundPrompt: 'バックグラウンドプロンプト',
   kindSideQuestion: '補足の質問',

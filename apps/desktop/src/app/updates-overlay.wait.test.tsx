@@ -96,7 +96,7 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
   it.each([
     [{ kind: 'api' }, 'API-Anfrage'],
     [{ kind: 'deferred' }, 'Arbeit aus einer früheren Antwort'],
-    [{ kind: 'mutation', work_id: 'Task-7' }, 'Änderung an einer Sitzung'],
+    [{ kind: 'mutation', work_id: 'Task-7' }, 'Änderung an einem Chat'],
     [{ kind: 'notice', work_id: 'd1' }, 'Subagent-Ergebnis zur Zustellung'],
     [{ kind: 'side_agent', work_id: 'side-agent-bg_1a2b3c' }, 'Hintergrund-Prompt 1a2b3c'],
     [{ kind: 'side_agent', work_id: 'side-agent-btw_4d5e6f' }, 'Nebenfrage 4d5e6f'],

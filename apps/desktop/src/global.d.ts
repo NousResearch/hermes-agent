@@ -1249,6 +1249,9 @@ export type DesktopUpdateStage =
    *  changed — the user must update/reinstall the desktop app. Terminal,
    *  closeable; never claims the GUI was updated. (#45205) */
   | 'guiSkew'
+  /** Work that began during the download stopped the install. Nothing changed; the window that
+   *  started it asks the user. */
+  | 'activeWork'
   | 'error'
 
 export interface DesktopUpdateProgress {

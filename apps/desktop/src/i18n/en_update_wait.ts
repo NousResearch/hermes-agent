@@ -38,7 +38,7 @@ export const enUpdateWait: UpdateWaitCopy = {
   kindProcess: 'Background command',
   kindApi: 'API request',
   kindDeferred: 'Work left from an earlier turn',
-  kindMutation: 'Session change',
+  kindMutation: 'Change to a chat',
   kindNotice: 'Subagent result to deliver',
   kindBackgroundPrompt: 'Background prompt',
   kindSideQuestion: 'Side question',

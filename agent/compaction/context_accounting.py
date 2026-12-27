@@ -283,8 +283,12 @@ def _known_window(agent: Any) -> Optional[int]:
     when it cannot resolve one offline. Never resolves one."""
     compressor = getattr(agent, "context_compressor", None)
     window = getattr(compressor, "_resolved_context_length", None)
-    from agent.context_default_record import was_context_confirmed
-    if type(window) is not int or window <= 0 or not was_context_confirmed(
+    from agent import context_default_record
+
+    # A process started before the update may hold a context_default_record without the confirmation
+    # record (v0.23.0..v1.0.0): nothing it resolved was confirmed, so no window is known.
+    was_context_confirmed = getattr(context_default_record, "was_context_confirmed", None)
+    if was_context_confirmed is None or type(window) is not int or window <= 0 or not was_context_confirmed(
             window, getattr(compressor, "model", ""), getattr(compressor, "base_url", "")):
         return None  # a default or catalog guess the route's endpoint never confirmed is not its window
     return None if agent_context_marker(agent) else window
@@ -296,7 +300,8 @@ def persist_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]], *, readin
     if getattr(agent, "_persist_disabled", False):
         return
     from agent.agent_init_session import agent_interface
-    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY, USAGE_ANCHOR_MODEL_CONFIG_KEY
+    USAGE_ANCHOR_MODEL_CONFIG_KEY = _vocabulary_key("USAGE_ANCHOR_MODEL_CONFIG_KEY")
+    CONTEXT_ROUTE_MODEL_CONFIG_KEY = _vocabulary_key("CONTEXT_ROUTE_MODEL_CONFIG_KEY")
     session_id = getattr(agent, "session_id", None)
     store = agent_interface(agent)
     patcher = (store.sessions.patch_model_config if store is not None
@@ -347,7 +352,7 @@ def restore_usage_anchor(agent: Any, conversation_history: Optional[list[dict[st
     if getattr(agent, "_usage_anchor", None) is not None or getattr(agent, "_persist_disabled", False):
         return
     from agent.agent_init_session import agent_interface
-    from persistence.workers.vocabulary import USAGE_ANCHOR_MODEL_CONFIG_KEY
+    USAGE_ANCHOR_MODEL_CONFIG_KEY = _vocabulary_key("USAGE_ANCHOR_MODEL_CONFIG_KEY")
     session_id = getattr(agent, "session_id", None)
     store = agent_interface(agent)
     getter = (store.sessions.get_model_config_value if store is not None
@@ -372,7 +377,7 @@ def persisted_anchor_tokens(session_db: Any, session_id: Any, messages: Any, *, 
     """Anchored token figure from the session row's persisted anchor, for callers without a live
     agent (gateway hygiene); None when absent, unreadable, or stale against ``messages``."""
     from agent.agent_init_session import writer_interface
-    from persistence.workers.vocabulary import USAGE_ANCHOR_MODEL_CONFIG_KEY
+    USAGE_ANCHOR_MODEL_CONFIG_KEY = _vocabulary_key("USAGE_ANCHOR_MODEL_CONFIG_KEY")
     store = writer_interface(persistence, session_db)
     getter = (store.sessions.get_model_config_value if store is not None
               else getattr(session_db, "get_session_model_config_value", None))
@@ -671,14 +676,19 @@ def calibrate_from_usage(agent: Any, messages: list[dict[str, Any]], prompt_toke
     return learned
 
 
-# Releases v0.23.2..v1.0.0 import these keys from agent.usage_anchor, which re-exported them at module level.
-# Resolved on first use so a normal import of this module does not load the persistence vocabulary.
-_VOCABULARY_KEYS = frozenset({"CONTEXT_ROUTE_MODEL_CONFIG_KEY", "USAGE_ANCHOR_MODEL_CONFIG_KEY"})
+# Releases v0.23.2..v1.0.0 import these keys from agent.usage_anchor, which defined them itself. Resolved on
+# first use so a normal import of this module does not load the persistence vocabulary. A process started on
+# one of those releases may hold a vocabulary module without them, so each falls back to its persisted value.
+_VOCABULARY_KEYS = {"USAGE_ANCHOR_MODEL_CONFIG_KEY": "_usage_anchor", "CONTEXT_ROUTE_MODEL_CONFIG_KEY": "_context_route"}
+
+
+def _vocabulary_key(name: str) -> str:
+    from persistence.workers import vocabulary
+
+    return getattr(vocabulary, name, _VOCABULARY_KEYS[name])
 
 
 def __getattr__(name: str) -> Any:
     if name in _VOCABULARY_KEYS:
-        from persistence.workers import vocabulary
-
-        return getattr(vocabulary, name)
+        return _vocabulary_key(name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

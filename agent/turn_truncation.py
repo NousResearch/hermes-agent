@@ -49,7 +49,7 @@ _CONTEXT_OVERFLOW_PARTIAL_FINAL = (
 
 def collapse_continuation_trail(
     agent: Any, messages: list[dict[str, Any]], current_turn_user_idx: Any, *,
-    finish_reason: str, parts: Optional[list[str]] = None,
+    finish_reason: str, parts: Optional[list[str]] = None, in_place: bool = False,
 ) -> str:
     """Drop this turn's ``_length_continuation_fragment``/``_nudge`` rows and append one
     assistant row holding the joined, think-stripped partial (a held turn's rewrite); returns
@@ -59,6 +59,7 @@ def collapse_continuation_trail(
     nothing happens without a valid turn index or a trail — an unanswered synthetic nudge
     must never be persisted, and an earlier turn's rows must never be read. Explicit
     ``parts`` (the continuation ceiling) always appends, scanning from 0 without an index.
+    ``in_place`` puts the row where the trail began, ahead of rows a later route added.
     """
     idx = current_turn_user_idx
     valid_idx = isinstance(idx, int) and idx >= 0
@@ -67,18 +68,19 @@ def collapse_continuation_trail(
     turn_start = idx + 1 if valid_idx else 0
     fragment_parts: list[str] = []
     retained: list[Any] = []
-    found_trail = False
+    trail_at: Optional[int] = None
     for message in messages[turn_start:]:
         if isinstance(message, dict) and (
             message.get("_length_continuation_fragment") or message.get("_length_continuation_nudge")
         ):
-            found_trail = True
+            if trail_at is None:
+                trail_at = turn_start + len(retained)
             content = message.get("content")
             if message.get("_length_continuation_fragment") and isinstance(content, str) and content:
                 fragment_parts.append(content)
             continue
         retained.append(message)
-    if parts is None and not found_trail:
+    if parts is None and trail_at is None:
         return ""
     messages[turn_start:] = retained
     from agent.conversation_loop import _join_truncated_parts
@@ -99,8 +101,43 @@ def collapse_continuation_trail(
         partial, _, _ = apply_llm_output_transform(agent, partial, turn_id=getattr(agent, "_current_turn_id", "") or "")
     if partial:
         append_message(messages, {"role": "assistant", "content": partial, "finish_reason": finish_reason})
+        if in_place and trail_at is not None:
+            messages.insert(trail_at, messages.pop())
     agent._session_messages = messages
     return partial
+
+
+def unmark_continuation_rows(rows: list[Any]) -> None:
+    """Make continuation rows ordinary history: a later collapse leaves them alone."""
+    for row in rows:
+        if isinstance(row, dict):
+            row.pop("_length_continuation_fragment", None)
+            row.pop("_length_continuation_nudge", None)
+
+
+def settle_handed_over_text(agent: Any, messages: list[dict[str, Any]]) -> None:
+    """Every ending saves through ``_persist_session``, which calls this: after a handoff, collapse a trail
+    the ending left open and keep its text for ``lead_with_handed_over_text``. An ending that settled the
+    trail itself leaves nothing to find; a refusal discards the turn without saving it."""
+    if agent._truncation_handoff is not None:
+        agent._truncation_handoff = collapse_continuation_trail(
+            agent, messages, 0, finish_reason="length", in_place=True,
+        ) or agent._truncation_handoff
+
+
+def lead_with_handed_over_text(agent: Any, result: Any) -> None:
+    """Put the text ``settle_handed_over_text`` saved in front of the ending's own notice (``error`` keeps
+    the notice alone)."""
+    shown = agent._truncation_handoff
+    # A real answer already carries it (a mid-turn correction saves, and so settles, before the answer).
+    if not shown or not isinstance(result, dict) or str(result.get("turn_exit_reason")).startswith("text_response("):
+        return
+    from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
+    notice = str(result.get("final_response") or "").strip()
+    if notice.startswith(INTERRUPT_WAITING_FOR_MODEL_PREFIX):
+        notice = ""  # a marker every surface hides, not a notice
+    # A rolled-back copy taken before the save still holds the open trail.
+    result.update(final_response=f"{shown}\n\n{notice}".strip(), messages=agent._session_messages)
 
 
 _THINKING_EXHAUSTED = (
@@ -250,9 +287,10 @@ class _Trunc(TruncationVerdict):
         return getattr(self.response, "id", "") == PARTIAL_STREAM_STUB_ID
 
     @property
-    def carries_earlier_route(self) -> bool:
-        """More fragments than this route's attempts: an exhausted route handed its text over."""
-        return len(self.truncated_response_parts) > self.length_continue_retries
+    def out_of_calls(self) -> bool:
+        """The call budget ended on a route that took over from an exhausted one."""
+        return self.agent._truncation_handoff is not None and not allows_another_model_call(
+            self.agent, self.api_call_count)
 
 
 def _abort_reason(agent: Any, content: Any, has_tool_calls: bool) -> Optional[tuple]:
@@ -291,10 +329,7 @@ def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[Tru
         # coherent continuation point; unmark survivors (their text left the partial).
         if st.truncated_response_parts:
             st.messages = agent._get_messages_up_to_last_assistant(st.messages)
-        for _frag in st.messages:
-            if isinstance(_frag, dict):
-                _frag.pop("_length_continuation_fragment", None)
-                _frag.pop("_length_continuation_nudge", None)
+        unmark_continuation_rows(st.messages)
         agent._session_messages = st.messages
         st.length_continue_retries = 0
         st.truncated_response_parts = []
@@ -313,15 +348,20 @@ def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[Tru
 
 def _hand_exhausted_to_fallback(st: _Trunc, _retry: TurnRetryState) -> bool:
     """Every attempt on this route was cut off: switch to the next fallback with fresh counters. False
-    (the caller ends the turn) without a pending fallback, after a stop, or when the prompt filled the
-    window. The chain index only moves forward, so a chain that truncates throughout still ends."""
+    (the caller ends the turn) without a pending fallback, after a stop, when the prompt filled the
+    window, or when an earlier handoff's route spent the last call (a switch refunds one). The chain
+    index only moves forward, so a chain that truncates throughout still ends."""
     agent = st.agent
-    if st.window_filled is not None or is_interrupt_requested(agent) or not agent._has_pending_fallback():
+    if (st.window_filled is not None or st.out_of_calls or is_interrupt_requested(agent)
+            or not agent._has_pending_fallback()):
         return False
     model = agent.model
     if not agent._try_activate_fallback(reason=FailoverReason.incomplete_response):
         return False
     logger.warning("%s%s was cut off on every attempt — switched to fallback", agent.log_prefix, model)
+    agent._truncation_handoff = ""
+    # Marks an earlier turn left behind must not read as this turn's trail.
+    unmark_continuation_rows(st.messages[:st.current_turn_user_idx or 0])
     # The one-shot overrides were sized for the route that just gave up.
     agent._ephemeral_reasoning_off = False
     agent._ephemeral_max_output_tokens = None
@@ -359,11 +399,8 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
             note_model_response(agent)
 
     filled = st.window_filled
-    # The call budget can end before the fallback's attempts do; settle here, since the
-    # iteration-limit summary would replace the text this turn already showed.
-    out_of_calls = st.carries_earlier_route and not allows_another_model_call(agent, st.api_call_count)
     _dropped_tools = getattr(st.response, "_dropped_tool_names", None)
-    if n < 4 and filled is None and not out_of_calls:
+    if n < 4 and filled is None and not st.out_of_calls:
         if st.is_stub and _dropped_tools:
             agent._vprint(
                 f"{agent.log_prefix}↻ Stream interrupted mid "
@@ -493,17 +530,11 @@ def _retry_truncated_tool_call(st: _Trunc, api_kwargs: Any) -> TruncationVerdict
             force=True, diagnostic=True,
         )
         _final_response = _TRUNCATED_FINAL
-    _error = _final_response
-    if st.carries_earlier_route and (partial := collapse_continuation_trail(
-        agent, st.messages, st.current_turn_user_idx, finish_reason="length",
-    )):
-        # Text an earlier route already showed: keep it, as the text ending does.
-        _final_response = f"{partial}\n\n{_final_response}"
     agent._cleanup_task_resources(st.effective_task_id)
     # Prior tool batches can leave a tool-result tail; this path never reaches finalize_turn.
     close_interrupted_tool_sequence(st.messages, _final_response)
     return st.end_turn(
-        _final_response, _error, cleanup=False,
+        _final_response, cleanup=False,
         failure=(_failure, True),
     )
 

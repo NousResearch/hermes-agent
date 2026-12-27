@@ -36,6 +36,8 @@ _OVERFLOW_TEMPLATES = (
     "prompt is too long: 999999 tokens > {n} maximum",
     "The input exceeds the context window; the model supports up to {n} tokens",
     "context length of {n} exceeded",
+    "request (999999 tokens) exceeds the available context size ({n} tokens), try increasing it",
+    "input (999999 tokens) is larger than the max context size ({n} tokens). skipping",
 )
 _NOISE = (
     "Request too large for gpt in organization: Limit 30000 tokens per minute (TPM)",

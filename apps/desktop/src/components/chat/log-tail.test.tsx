@@ -85,4 +85,14 @@ describe('LogTail layout', () => {
     expect(pre.className).not.toContain('min-w-max')
     expect(body.className).not.toContain('min-w-max')
   })
+
+  it('lays out the scroller as a flex child so a max-height on the pane bounds scrolling', () => {
+    const { container } = render(<Harness lines={['first', 'last']} />)
+    const scroller = container.querySelector<HTMLElement>('[data-selectable-text]')!
+    const root = scroller.parentElement!
+
+    expect(root.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex', 'flex-col']))
+    expect(scroller.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex-1', 'min-h-0', 'overflow-y-auto']))
+    expect(scroller.className.split(/\s+/)).not.toContain('h-full')
+  })
 })

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import threading
 import time
@@ -216,7 +217,7 @@ def _resolve_discovery_timeout(explicit: float | None, *, single_query: bool = F
 # event loop — for tens of seconds (#60371: "agent initialization timed out" after a serve
 # restart, _wait_agent(30s) error 5032). While discovery runs we drop the switch interval so its
 # CPU bursts are sliced finely enough that waiters stay responsive, then restore it.
-_DISCOVERY_SWITCH_INTERVAL_S = 0.0005
+_DISCOVERY_SWITCH_INTERVAL_S = 0.001 if os.name == "nt" else 0.0005  # Windows rounds down to whole ms; 0 would spin
 _gil_budget_lock = threading.Lock()
 _gil_budget_holders = 0
 _gil_budget_prev = 0.0

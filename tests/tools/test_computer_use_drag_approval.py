@@ -7,13 +7,13 @@ from tools.computer_use.cua_backend import CuaDriverBackend
 
 
 class _Driver:
-    """The cua-driver MCP session: records every call, answers ok."""
+    """A cua-driver session whose ``drag`` takes elements itself: records every call, answers ok."""
 
     def __init__(self):
         self.calls = []
 
     def supports_input_property(self, name, prop):
-        return False
+        return name == "drag" and prop in ("from_element", "to_element")
 
     def supports_capability(self, cap, tool=None):
         return False

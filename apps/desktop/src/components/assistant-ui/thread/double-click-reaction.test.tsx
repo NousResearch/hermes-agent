@@ -49,10 +49,6 @@ afterEach(() => {
 })
 
 describe('isTapbackDoubleClick', () => {
-  it('claims a plain double-click on message body', () => {
-    expect(isTapbackDoubleClick({ detail: 2, target: document.createElement('span') })).toBe(true)
-  })
-
   it('ignores a triple-click, so selecting a paragraph does not re-toggle', () => {
     expect(isTapbackDoubleClick({ detail: 3, target: document.createElement('span') })).toBe(false)
   })

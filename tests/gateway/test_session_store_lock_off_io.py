@@ -696,7 +696,7 @@ def test_route_mutations_do_no_storage_io_under_the_session_store_lock(tmp_path,
     assert store.adopt_compression_child(keys[0], reset.session_id, "sid-child")
     assert store.release_route(keys[0], "sid-child")
     assert store.remove_by_session_id(removed_sid) == 1
-    assert store.rekey_profile_routing("main", "renamed") == 1
+    assert store.rekey_profile_routing("default", "renamed") == 1
     assert store.purge_profile_routing("renamed") == 1
     assert store.list_sessions() == []
 
@@ -747,8 +747,8 @@ _KEY = "agent:main:telegram:dm:1"
 _ROUTE_MUTATIONS = {
     "release_route": (lambda s: s.release_route(_KEY, "sid-old"), _expect_gone(_KEY)),
     "remove_by_session_id": (lambda s: s.remove_by_session_id("sid-old"), _expect_gone(_KEY)),
-    "purge_profile_routing": (lambda s: s.purge_profile_routing("main"), _expect_gone(_KEY)),
-    "rekey_profile_routing": (lambda s: s.rekey_profile_routing("main", "renamed"), _expect_rekeyed),
+    "purge_profile_routing": (lambda s: s.purge_profile_routing("default"), _expect_gone(_KEY)),
+    "rekey_profile_routing": (lambda s: s.rekey_profile_routing("default", "renamed"), _expect_rekeyed),
     "reset_session": (lambda s: s.reset_session(_KEY), _expect_sid(_KEY)),
     "switch_session": (lambda s: s.switch_session(_KEY, "sid-target"), _expect_sid(_KEY, "sid-target")),
     "restore_route": (lambda s: s.restore_route(

@@ -1,0 +1,31 @@
+name: customerio
+title: Customer.io
+repo: https://github.com/customerio/hermes-plugin
+sha: "91e35336ebdb9e9f9a5d0fe1845fa6ad023ac623"
+subdir: ""
+description: "Connect Hermes to your Customer.io accounts and workspaces with read, write, and delete access through OAuth. New to Customer.io? Create your account while you connect. A plugin that connects Hermes's own MCP client to Customer.io's hosted MCP connector (https://mcp.customer.io/mcp, OAuth sign-in, no keys in config) and adds one skill; configuration, Markdown and images, with no code. Disclosure — tool calls go to Customer.io's MCP server and return workspace data, including people's profile data, to the model context and so to the user's model provider. Peaberry Software, Inc. d/b/a Customer.io operates the server. Reads, writes, and deletes go through separate general-purpose API tools (cio_read_api, cio_write_api, cio_delete_api), bounded by the scopes the user grants, their role and their admin's settings, not by a fixed list of operations; the server is built to refuse a write or delete whose account and workspace names don't match the destination in the request path. The package marks the server trust: untrusted, so Hermes (tested on v1.0.2, v1.0.4 and v1.0.5) asks before each call to one of its MCP tools, read tools included, until the user approves that tool for the session or permanently, and declines the call when nobody can approve. Such an approval covers that tool with any arguments; for cio_write_api that is every later write, sends included. YOLO and approvals.mode: off skip the prompts. A same-name config.yaml entry keeps trust: untrusted only while the plugin is enabled, unless it sets trust itself. cio_feedback sends the agent's feedback to Customer.io, with the names and IDs of the accounts the connection can reach, the workspace IDs and the AI client's name. The skill tells the agent to use the Customer.io CLI (cio) through Hermes's terminal tool only if the user already works in it or asks, and to install it from npm (unpinned) only on request; if the user signs up through the CLI, the agent asks for the emailed signup code in chat, so the code can reach the user's model provider. The server's tool list, and the instructions it serves to the agent, can change without a new pin."
+maintainer: customerio
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/customerio/hermes-plugin/blob/91e35336ebdb9e9f9a5d0fe1845fa6ad023ac623/README.md
+version: "1.0.1"
+image: https://raw.githubusercontent.com/customerio/hermes-plugin/91e35336ebdb9e9f9a5d0fe1845fa6ad023ac623/assets/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/customerio/hermes-plugin/91e35336ebdb9e9f9a5d0fe1845fa6ad023ac623/assets/screenshots/01-answer.png
+  - https://raw.githubusercontent.com/customerio/hermes-plugin/91e35336ebdb9e9f9a5d0fe1845fa6ad023ac623/assets/screenshots/02-connected.png
+  - https://raw.githubusercontent.com/customerio/hermes-plugin/91e35336ebdb9e9f9a5d0fe1845fa6ad023ac623/assets/screenshots/03-tools.png
+  - https://raw.githubusercontent.com/customerio/hermes-plugin/91e35336ebdb9e9f9a5d0fe1845fa6ad023ac623/assets/screenshots/04-approval.png
+  - https://raw.githubusercontent.com/customerio/hermes-plugin/91e35336ebdb9e9f9a5d0fe1845fa6ad023ac623/assets/screenshots/05-consent.png
+readme: true
+platforms: []
+known_issues:
+  - "`hermes mcp list`, `hermes mcp get` and `hermes mcp test` show only servers in config.yaml, so the plugin's server doesn't appear there; `hermes mcp login`, `logout`, `enable` and `disable` do work on it."
+  - "An existing customerio entry under mcp_servers in config.yaml takes precedence over the plugin's server; installing the plugin does not change it. The entry keeps the package's trust: untrusted only while the plugin is enabled, unless it sets trust itself, and tool exclusions set for the plugin's server (plugins.mcp_tools) don't apply to it."
+  - "Hermes asks Customer.io for every scope the server advertises (read, read:sensitive, write, write:live, configure); the user chooses what to grant on the consent page, where read is required and optional permissions can start selected. oauth.scope on a same-name config.yaml entry can request fewer scopes. The README has the steps."
+  - "Uninstalling the plugin does not delete the saved sign-in; run `hermes mcp logout customerio` first."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

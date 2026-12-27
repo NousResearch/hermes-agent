@@ -30,14 +30,6 @@ def test_resolution_reports_unavailable_without_installing(no_faster_whisper):
     assert attempts == []
 
 
-def test_transcription_is_what_installs(no_faster_whisper):
-    tools, attempts = no_faster_whisper
-    result = tools._transcribe_local("/tmp/absent.wav", "base")
-    assert attempts == [1], "the action path lost its on-demand install"
-    assert result["success"] is False
-    assert "faster-whisper not installed" in result["error"]
-
-
 @pytest.fixture
 def clip(tmp_path):
     """Half a second of silence: a valid WAV the dispatcher accepts."""

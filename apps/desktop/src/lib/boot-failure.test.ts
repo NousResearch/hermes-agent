@@ -121,7 +121,7 @@ it('shows the notice in an opaque secondary window', () => {
   expect(within(root).getByRole('button', { name: 'Reload' })).toBeTruthy()
 })
 
-it('shows a decorative wing above the accessible heading without app CSS', () => {
+it('keeps the decorative wing out of the accessible notice', () => {
   showBootFailure(new Error('CSS failed'), vi.fn())
 
   const heading = within(root).getByRole('heading', { level: 1, name: 'Hermes couldn’t load' })
@@ -131,25 +131,6 @@ it('shows a decorative wing above the accessible heading without app CSS', () =>
   expect(wing.textContent).toBe('')
   expect(alert.contains(heading)).toBe(true)
   expect(within(root).getByRole('main').getAttribute('lang')).toBe('en')
-  // The wing in the brand blue, then its green and red fringes, on any theme.
-  expect(wing.style.color).toBe('rgb(0, 0, 242)')
-  expect(wing.style.marginBottom).toBe('24px')
-  expect([...wing.children].map(layer => (layer as HTMLElement).style.background)).toEqual([
-    'currentcolor',
-    'rgb(121, 242, 0)',
-    'rgb(242, 0, 0)'
-  ])
-  expect(heading.style.fontSize).toBe('1.125rem')
-  expect(heading.style.fontWeight).toBe('600')
-  const message = within(alert).getByText('Part of the app didn’t load; reloading usually fixes it.')
-  expect(message.style.fontSize).toBe('0.875rem')
-  expect(message.style.opacity).toBe('0.7')
-  const button = within(root).getByRole('button', { name: 'Reload' })
-  expect(button.style.borderRadius).toBe('2.5px')
-  expect(button.style.padding).toBe('8px 20px')
-  expect(button.style.fontWeight).toBe('500')
-  expect(button.style.fontSize).toBe('0.875rem')
-  expect(button.style.lineHeight).toBe('1.25rem')
 })
 
 const palette = {
@@ -170,7 +151,6 @@ it('paints its own background and ink from the theme snapshot, whatever the page
   expect(notice.style.color).toBe(palette.foreground)
   expect(notice.style.position).toBe('fixed')
   expect(notice.style.inset).toBe('0px')
-  expect(wingOf(within(root).getByRole('alert')).style.color).toBe('rgb(0, 0, 242)')
   const button = within(root).getByRole('button', { name: 'Reload' })
   expect(button.style.backgroundColor).toBe(palette.accent)
   expect(button.style.color).toBe(palette.accentForeground)

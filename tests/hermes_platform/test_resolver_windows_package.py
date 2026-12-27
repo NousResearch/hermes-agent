@@ -6,6 +6,7 @@ from hermes_platform.resolver import windows_package
 from hermes_platform.resolver.windows_package import (
     APPEXECLINK_TAG,
     alias_present,
+    alias_replaces_command,
     app_execution_alias,
     package_family_name,
     package_full_name,
@@ -26,6 +27,9 @@ _PYTHON = r"\app\resources\agent-payload\tools\python-3.14\python.exe"
     (rf"C:\Program Files\WindowsApps\{_FULL}{_PYTHON}",
      {"ProgramFiles": r"C:\Program Files (x86)", "ProgramW6432": r"C:\Program Files"}),
     (rf"D:\WindowsApps\{_FULL}{_PYTHON}", _ENV),  # Settings moved new apps to another drive
+    (rf"\\?\C:\Program Files\WindowsApps\{_FULL}{_PYTHON}", _ENV),  # long-path prefix
+    (rf"\\?\D:\WindowsApps\{_FULL}{_PYTHON}", _ENV),
+    (rf"\\?\UNC\host\share\WindowsApps\{_FULL}{_PYTHON}", {"ProgramFiles": r"\\host\share"}),
 ])
 def test_a_path_inside_an_installed_package_names_it(path, env):
     assert package_full_name(path, env).casefold() == _FULL.casefold()
@@ -44,6 +48,21 @@ def test_a_path_inside_an_installed_package_names_it(path, env):
 ])
 def test_other_paths_are_not_inside_a_package(path):
     assert package_full_name(path, _ENV) is None
+
+
+def test_every_spelling_of_one_file_is_the_same_package_member(monkeypatch):
+    # A junction to the package folder (Windows only resolves it; the seam stands in for that).
+    junction = r"C:\Hermes"
+    monkeypatch.setattr(windows_package, "_realpath", lambda path: path.replace(
+        junction, rf"C:\Program Files\WindowsApps\{_FULL}") if path.startswith(junction) else path)
+    spellings = [rf"C:\Program Files\WindowsApps\{_FULL}{_PYTHON}",
+                 rf"\\?\c:\PROGRAM FILES\windowsapps\{_FULL}{_PYTHON.upper()}",
+                 rf"C:/Program Files/WindowsApps/{_FULL}{_PYTHON.replace(chr(92), '/')}",
+                 rf"{junction}{_PYTHON}"]
+
+    found = {m and (m[1], m[2].casefold()) for m in (windows_package.package_member(s, _ENV) for s in spellings)}
+
+    assert found == {(_FULL, _PYTHON.lstrip("\\").casefold())}
 
 
 def test_the_family_name_is_the_first_and_last_field():
@@ -65,3 +84,22 @@ def test_only_an_app_execution_link_is_an_alias(tmp_path, monkeypatch):
         assert not alias_present(str(path))
     monkeypatch.setattr(windows_package, "_reparse_tag", lambda path: APPEXECLINK_TAG)
     assert alias_present(str(marker))
+
+
+def test_only_the_removed_launcher_may_shadow_the_package(monkeypatch):
+    shim = r"C:\Source\bin\hermes.exe"
+    alias = app_execution_alias("hermes", _FULL, _ENV)
+    assert alias is not None
+    apps = _ENV["LOCALAPPDATA"] + r"\Microsoft\WindowsApps"
+    env = {"PATH": rf'"C:\SOURCE\bin";{apps};C:\Other', "PATHEXT": ".COM;.EXE;.CMD"}
+    files = {r"c:\source\bin\hermes.exe", r"c:\other\hermes.cmd"}
+    monkeypatch.setattr(windows_package.ntpath, "lexists", lambda path: path.lower() in files)
+    monkeypatch.setattr(windows_package, "alias_present", lambda path: True)
+    monkeypatch.setattr(windows_package, "_alias_payload", lambda path: None)
+    assert not alias_replaces_command(shim, alias, env)
+    monkeypatch.setattr(windows_package, "_alias_payload", lambda path: b"same package")
+    assert alias_replaces_command(shim, alias, env)
+    assert not alias_replaces_command(shim, alias, dict(env, PATHEXT=".CMD"))
+    assert not alias_replaces_command(shim, alias, dict(env, PATH=rf"C:\Other;{apps}"))
+    files.add(r"c:\source\bin\hermes.ps1")
+    assert not alias_replaces_command(shim, alias, env)

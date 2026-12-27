@@ -10,6 +10,7 @@ import type {
 } from '@/global'
 import { translateNow } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
+import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import {
   $remoteFsRenameByKey,
   isRemoteFsRenameSupported,
@@ -246,12 +247,15 @@ export async function readDesktopDir(path: string, scope?: DesktopFsSessionScope
 export async function readDesktopFileText(
   path: string,
   scope?: DesktopFsSessionScope,
-  fullHtml = false
+  options?: boolean | { automatic?: boolean; full?: boolean; workspaceRoot?: string }
 ): Promise<HermesReadFileTextResult> {
   const route = fsRoute(scope)
+  const fullHtml = options === true
+  const full = fullHtml || Boolean(typeof options === 'object' && options?.full)
 
   if (readsThisMachine(route)) {
-    const result = await bridge().readFileText(path)
+    const flags = typeof options === 'object' ? options : full ? { full: true } : undefined
+    const result = flags ? await bridge().readFileText(path, flags) : await bridge().readFileText(path)
 
     if (isReadFileErrorResult(result)) {
       throwForReadErrorResult(result)
@@ -260,9 +264,22 @@ export async function readDesktopFileText(
     return result
   }
 
-  const url = fsPath('read-text', path, route.sessionId)
+  const baseUrl = fsPath('read-text', path, route.sessionId)
+  const url = fullHtml ? `${baseUrl}&full_html=true` : full ? `${baseUrl}&full=1` : baseUrl
 
-  return remoteFsApi<HermesReadFileTextResult>(fullHtml ? `${url}&full_html=true` : url, undefined, route.owner)
+  return remoteFsApi<HermesReadFileTextResult>(url, undefined, route.owner)
+}
+
+export type TextFileSource = Pick<HermesReadFileTextResult, 'exactWrites' | 'path'>
+
+// Desktop and gateway update separately. A Windows gateway without `exactWrites` saves in text mode, which
+// adds a CR before every LF, so CRLF text goes to it as LF.
+function textWriteFields(content: string, source?: TextFileSource) {
+  if (source?.exactWrites) {
+    return { content, exact: true }
+  }
+
+  return { content: isWindowsAbsolutePath(source?.path ?? '') ? content.replace(/\r\n/g, '\n') : content }
 }
 
 // Save UTF-8 text back to a file. Local writes go through the hardened Electron
@@ -270,10 +287,12 @@ export async function readDesktopFileText(
 // hardening, parent-must-exist, size cap) so the editor behaves identically in
 // both modes. Stale-on-disk detection is the caller's job (re-read before save).
 // A gateway save names the session the file was read for, so it lands where that read did.
+// `source` is the read the text came from: with it, the file's own line endings are kept.
 export async function writeDesktopFileText(
   path: string,
   content: string,
-  scope?: DesktopFsSessionScope
+  scope?: DesktopFsSessionScope,
+  source?: TextFileSource
 ): Promise<{ path: string }> {
   const desktop = bridge()
   const route = fsRoute(scope)
@@ -288,7 +307,7 @@ export async function writeDesktopFileText(
 
   const result = await remoteFsApi<{ ok?: boolean; path?: string }>(
     '/api/fs/write-text',
-    { content, path, ...(route.sessionId ? { session_id: route.sessionId } : {}) },
+    { ...textWriteFields(content, source), path, ...(route.sessionId ? { session_id: route.sessionId } : {}) },
     route.owner
   )
 

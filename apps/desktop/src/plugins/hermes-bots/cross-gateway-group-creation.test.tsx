@@ -119,6 +119,13 @@ async function pick(roster: RosterRow[], names: string[], previous?: ReturnType<
   return { onCreated, view }
 }
 
+it.each([true, false])('shares the machine label across agents (named first: %s)', async namedFirst => {
+  const named = { ...alpha, connectionLabel: 'Studio' }
+  const unnamed = { ...beta, connectionLabel: undefined }
+  const { view } = await pick(namedFirst ? [named, unnamed, remote] : [unnamed, named, remote], [])
+  expect([...view.baseElement.querySelectorAll('[data-device-badge]')].map(node => node.textContent)).toEqual(['Studio', 'Studio', 'Other box'])
+})
+
 it('offers bots from every reachable connection, each with its device badge', async () => {
   const { view } = await pick([alpha, beta, remote, unreachable], [])
   const badges = [...view.baseElement.querySelectorAll('[data-device-badge]')].map(node => node.textContent)

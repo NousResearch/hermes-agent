@@ -716,18 +716,21 @@ class _HealPass:
             if block_result:
                 self.root_changed = self.summary["adopted"] = True
 
-    def heal_profile_singleton(self, profile_singleton: Optional[Path]) -> None:
+    def forked_singleton(self, profile_singleton: Optional[Path]) -> Optional[dict[str, Any]]:
         if profile_singleton is None or not profile_singleton.exists():
-            return
+            return None
         from hermes_cli.auth import _is_same_auth_store
         if self.root_singleton is not None and _is_same_auth_store(profile_singleton, self.root_singleton):
-            return  # an aliased singleton pair is one shared grant, not a fork: never self-compare/unlink
+            return None  # an aliased singleton pair is one shared grant, not a fork: never self-compare/unlink
         # See #101356.
         p_single = _singleton_as_row(profile_singleton)
         root_has_grant = bool(self.r_oauth) or self.root_singleton_row is not None
         # Otherwise root has NO grant for this provider (or the file is not a grant): the
         # profile's singleton may be the only surviving copy — never delete it.
-        if p_single is None or not root_has_grant:
+        return p_single if root_has_grant else None
+
+    def heal_profile_singleton(self, profile_singleton: Optional[Path]) -> None:
+        if profile_singleton is None or (p_single := self.forked_singleton(profile_singleton)) is None:
             return
         if self.root_singleton_row is not None:
             self._adopt_root_singleton(p_single)
@@ -785,6 +788,32 @@ class _HealPass:
             f"profile {profile_name}: consolidated forked {self.provider_id} OAuth grant "
             f"({'; '.join(log_bits) or 'no-op'}) into the root grant — {verdict}; "
             f"this profile now borrows the root grant (#100339)")
+
+
+def anthropic_heal_pending() -> bool:
+    """Would load_pool consolidate a grant? Don't preview a login across that ownership change."""
+    from hermes_cli.auth import _auth_file_path, _global_auth_file_path, _is_same_auth_store
+    from hermes_cli.auth_store_read import read_store_text
+
+    def snapshot(path: Path) -> dict:
+        # _load_auth_store backs up malformed JSON. Never enter that recovery path
+        # on behalf of an identity lookup: invalid stores cannot prove a login.
+        return json.loads(read_store_text(path)) if path.exists() else {}
+
+    profile = _auth_file_path()
+    local_store = snapshot(profile)
+    root = _global_auth_file_path()
+    if root is None or _is_same_auth_store(profile, root):
+        return False
+    root_store = snapshot(root)
+    singleton = profile.with_name(".anthropic_oauth.json")
+    if not (local_store or singleton.exists()):
+        return False
+    # Detached stores only: heal_pool_rows edits the dictionaries it receives. Never
+    # run heal_profile_singleton (unlinks a file) or enter the commit/clean-mark path.
+    preview = _HealPass(local_store, root_store, "anthropic", root.with_name(".anthropic_oauth.json"))
+    preview.heal_pool_rows()
+    return preview.dirty or preview.forked_singleton(singleton) is not None
 
 
 def _heal_forked_single_use_oauth_grants(provider_id: str) -> Optional[dict[str, Any]]:

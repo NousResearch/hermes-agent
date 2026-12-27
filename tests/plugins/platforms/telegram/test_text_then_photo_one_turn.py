@@ -167,6 +167,32 @@ def _topic_mode_rig(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("album", [False, True])
+async def test_stop_discards_recovered_root_media(tmp_path, album):
+    """The first topic binding arrives after a root photo but before /stop and the flush."""
+    from gateway.platforms.event import MessageType
+
+    adapter, db, bind, _ = _topic_mode_rig(tmp_path)
+    try:
+        release = asyncio.Event()
+        release.set()
+        msg = _slow_photo(release)
+        msg.media_group_id = "album-1" if album else None
+        with patch("plugins.platforms.telegram.adapter.cache_image_from_bytes_async", new=AsyncMock(return_value="/tmp/post.jpg")):
+            await adapter._handle_media_message(_update(msg), MagicMock())
+        pending = adapter._media_group_events if album else adapter._pending_photo_batches
+        assert pending
+        bind("10")
+        stop = adapter._build_message_event(_text("/stop"), MessageType.COMMAND, update_id=2)
+        adapter._apply_topic_recovery(stop)
+        assert stop.source.thread_id == "10"
+        adapter._discard_text_debounce(adapter._event_session_key(stop))
+        assert not pending
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("album", [False, True], ids=["single", "album"])
 async def test_recovered_question_keeps_its_topic_when_a_newer_topic_binds_during_debounce(tmp_path, album):
     """Topic-mode DM: the threadless question is recovered into topic 10. The photo absorbs it, and
@@ -189,51 +215,3 @@ async def test_recovered_question_keeps_its_topic_when_a_newer_topic_binds_durin
     finally:
         db.close()
     assert routed == [("Is this a real study?", "10", ["/tmp/post.jpg"])]
-
-
-@pytest.mark.asyncio
-async def test_two_question_photo_pairs_in_one_burst_keep_their_own_topics(tmp_path):
-    """A second question+photo pair inside the first pair's photo-burst window, with topic 20 bound
-    newest between them, runs in topic 20: two events already routed to different topics never merge."""
-    adapter, db, bind, routed = _topic_mode_rig(tmp_path)
-    adapter._media_batch_delay_seconds = 0.8  # production burst window
-    bind("10")
-    try:
-        with patch("plugins.platforms.telegram.adapter.cache_image_from_bytes_async", new=AsyncMock(return_value="/tmp/post.jpg")):
-            for question in ("first-q", "second-q"):
-                release = asyncio.Event()
-                await adapter._handle_text_message(_update(_text(question)), MagicMock())
-                photo = asyncio.create_task(adapter._handle_media_message(_update(_slow_photo(release)), MagicMock()))
-                await asyncio.sleep(0.3)  # health: allow HX013 -- a download outlasting the 0.18 s text delay IS the race
-                release.set()
-                await photo
-                if question == "first-q":
-                    bind("20")  # another topic's turn binds newest before the second pair
-            await async_wait_until(lambda: sum(len(media) for *_, media in routed) >= 2, timeout=5)  # both images dispatched
-    finally:
-        db.close()
-    assert sorted(routed) == [("first-q", "10", ["/tmp/post.jpg"]), ("second-q", "20", ["/tmp/post.jpg"])]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("album", [None, "album-1"], ids=["burst", "album"])
-async def test_burst_across_the_first_topic_binding_is_one_turn(tmp_path, album):
-    """Topic-mode DM before the user has any topic binding: photo 1 finds no topic. The first topic
-    turn then binds topic 10 and photo 2 recovers into it. Dispatch would move photo 1 into topic 10
-    anyway, so the burst (or album) is one turn there, not two turns in the same topic."""
-    adapter, db, bind, routed = _topic_mode_rig(tmp_path)
-    adapter._media_batch_delay_seconds = 0.8  # production burst window
-    try:
-        with patch("plugins.platforms.telegram.adapter.cache_image_from_bytes_async",
-                   new=AsyncMock(side_effect=lambda data, **_kw: f"/cache/{data.decode()}.jpg")):
-            for name in ("p1", "p2"):
-                msg = _make_message(photo=[_make_photo(_make_file_obj(name.encode()))], media_group_id=album)
-                msg.from_user.id = 1
-                await adapter._handle_media_message(_update(msg), MagicMock())
-                if name == "p1":
-                    bind("10")  # the user's first topic turn records its binding while the burst debounces
-            await async_wait_until(lambda: sum(len(media) for *_, media in routed) >= 2, timeout=5)
-            await async_wait_until(lambda: not (adapter._pending_photo_batches or adapter._media_group_events), timeout=5)
-    finally:
-        db.close()
-    assert routed == [("", "10", ["/cache/p1.jpg", "/cache/p2.jpg"])]

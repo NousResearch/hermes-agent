@@ -118,6 +118,57 @@ def test_annotate_waiting_prompts_marks_only_sessions_with_open_prompts() -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delivered", [True, False])
+async def test_store_cancel_undoes_only_its_own_pause_when_the_reply_is_lost(tmp_path, monkeypatch, delivered):
+    import os
+
+    import gateway.control_socket as control
+    import hermes_cli.gateway
+    from gateway.restart_when_idle import request_restart
+    from gateway.run_bootstrap import _start_gateway_start_control_socket
+    from hermes_cli import update_lock, windows_package_update_gateways as release
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(update_lock, "update_marker_path", lambda: tmp_path / "marker")
+    monkeypatch.setattr(release, "package_full_name", lambda *args: "Hermes")
+    monkeypatch.setattr(release, "_wait_for_release", lambda *args: [{"pid": os.getpid()}])
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes",
+                        lambda: [SimpleNamespace(pid=os.getpid(), profile="default", path=tmp_path)])
+    query = control.query_gateway_control_checked
+    pending = {}
+
+    def drop_reply(home, verb, **kwargs):
+        if verb == "pause-for-update":
+            pending.update(kwargs)
+            if delivered:
+                query(home, verb, **kwargs)
+            return None, True
+        return query(home, verb, **kwargs)
+
+    monkeypatch.setattr(control, "query_gateway_control_checked", drop_reply)
+    runner = _DummyRunner(active=1)
+    server = await _start_gateway_start_control_socket(runner)
+    assert server is not None
+    record = tmp_path / "pause.json"
+    try:
+        if not delivered:
+            assert request_restart(runner, detached=True, via_service=False)
+        result = await asyncio.to_thread(release.pause, os.getpid(), record, wait_seconds=1)
+        assert runner._restart_requested and not result["all_exited"]
+        assert not result["gateways"][0]["paused"]  # no ACK for the relaunch waiter
+        await asyncio.to_thread(release.cancel, record)
+        assert not record.exists()
+        assert runner._restart_requested is not delivered
+        # Even a request still queued at rollback must not start or adopt a restart later.
+        late, _ = await asyncio.to_thread(query, tmp_path, "pause-for-update", **pending)
+        assert late and not late["pausing"]
+        assert runner._restart_detached is not delivered
+    finally:
+        cancel_update_pause(runner)
+        server.stop()
+
+
+@pytest.mark.asyncio
 async def test_control_socket_dispatches_cancel_update_pause_and_only_if_draining(
     tmp_path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -147,7 +198,7 @@ async def test_control_socket_dispatches_cancel_update_pause_and_only_if_drainin
         assert paused.get("pausing") is True
         assert runner._restart_requested is True
 
-        # A1: cancel-update-pause must dispatch cleanly through GatewayControlServer (0-arg handler).
+        # A1: cancel-update-pause must dispatch cleanly through GatewayControlServer without params.
         cancelled = await asyncio.to_thread(cancel_gateway_update_pause, tmp_path, timeout=3.0)
         assert isinstance(cancelled, dict)
         assert cancelled.get("cancelled") is True

@@ -5,6 +5,11 @@ description: "Read-only telemetry contract for plugins: event families, correlat
 
 # Hermes Observer Hooks
 
+:::caution[Legacy native API]
+`ctx.register_hook` is deprecated for new Python plugins. Use `@plugin.on(...)` with the [hook targets](./plugins/sdk/hooks.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API. `llm_http_response` has no SDK target; a plugin that needs it stays on this API.
+:::
+
 Hermes observer hooks are the read-only telemetry contract for plugins that
 need to reconstruct agent execution without changing runtime behavior. This
 contract supports trace, metrics, audit, replay, and export integrations such

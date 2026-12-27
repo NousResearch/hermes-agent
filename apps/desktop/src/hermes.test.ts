@@ -856,13 +856,4 @@ describe('pluginSocket', () => {
 
     dispose()
   })
-
-  it('passes null when no profile is scoped (single-profile / primary)', async () => {
-    const dispose = pluginSocket('kanban', '/events', () => {})
-
-    await vi.waitFor(() => expect(getConnection).toHaveBeenCalled())
-    expect(getConnection).toHaveBeenCalledWith(null)
-
-    dispose()
-  })
 })

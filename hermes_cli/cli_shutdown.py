@@ -201,9 +201,11 @@ def _oneshot_agent_and_session(cli):
 def _invoke_interrupted_session_end(agent, session_id, reason: str, **extra) -> None:
     """Best-effort ``on_session_end`` hook for a turn cut short (never raises)."""
     with suppress(Exception):
+        from agent.turn_observer_lifecycle import turn_conversation_id
         from hermes_cli.lifecycle import invoke_hook as _invoke_hook
         _invoke_hook(
             "on_session_end", session_id=session_id, completed=False, interrupted=True,
+            conversation_id=turn_conversation_id(agent),
             model=getattr(agent, "model", None), platform=getattr(agent, "platform", None) or "cli",
             reason=reason, **extra,
         )

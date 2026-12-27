@@ -93,15 +93,15 @@ export function CheckIn({ target }: CheckInProps) {
         ))}
       </ul>
       <div className="discovery-check-in-answers">
-        <Button className="discovery-landing-action" onClick={() => answerCheckIn('going_well')}>
-          {copy.goingWell}
-        </Button>
         <Button
           className="discovery-landing-action"
           onClick={() => answerCheckIn('could_be_better')}
           variant="secondary"
         >
           {copy.couldBeBetter}
+        </Button>
+        <Button className="discovery-landing-action" onClick={() => answerCheckIn('going_well')}>
+          {copy.goingWell}
         </Button>
       </div>
       <Button className="discovery-ideas-toggle" onClick={dismissCheckIn} size="inline" variant="text">

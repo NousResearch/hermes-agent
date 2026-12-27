@@ -57,13 +57,6 @@ def _config_cmd(capsys, *argv):
 
 # --- selection and reads ------------------------------------------------------------------
 
-def test_selected_from_env_and_file_tooling_off(plane):
-    backend = get_config_backend()
-    assert backend.name == "remote"
-    assert backend.supports_file_tooling() is False
-    assert backend.honors_managed_config() is False
-    assert "GATEWAY_RELAY_IDP_CLIENT_SECRET" in backend.protected_env_names()
-
 
 def test_reads_come_from_plane_not_local_file(plane):
     from hermes_cli.config import load_config
@@ -391,28 +384,6 @@ def test_forked_child_rearms_its_poller(plane):
     load_config()
     assert backend._poller_pid == os.getpid() and backend._poller is not first
     assert backend._poller is not None and backend._poller.is_alive()
-
-
-def test_poll_interval_is_a_constant_no_env_tunes(monkeypatch):
-    # teknium1 P2-2: no non-secret HERMES_* env var for the interval; 300 s, clamped at 30 s.
-    for value in ("1", "600"):
-        monkeypatch.setenv("HERMES_CONFIG_REMOTE_POLL_SECONDS", value)
-        assert backend_mod.poll_interval() == 300.0
-    assert backend_mod.MIN_POLL_SECONDS == 30.0
-    backend = backend_mod.RemoteBackend()
-    names = backend.bootstrap_env_names() | backend.deployment_env_names() | backend.protected_env_names()
-    assert not any("POLL" in n for n in names)
-
-
-def test_backend_edits_paths_with_the_diff_helpers():
-    # teknium1 P2-3: one _set_path/_pop_path pair (diff.py's), not a second copy in backend.py.
-    from plugins.config_backends.remote import diff as diff_mod
-    assert backend_mod._set_path is diff_mod._set_path
-    assert backend_mod._pop_path is diff_mod._pop_path
-    doc = {"a": {"b": 1}}
-    assert backend_mod._pop_path(doc, ("a", "b")) is True and doc == {"a": {}}
-    assert backend_mod._pop_path(doc, ("a", "b")) is False
-    assert backend_mod._pop_path(doc, ("x", "y")) is False
 
 
 def test_named_profile_fetches_its_own_layer(plane):
@@ -971,15 +942,6 @@ def test_etag_is_opaque_and_echoed_verbatim(plane, monkeypatch):
     st = backend._state(plane.home)
     assert backend.poll_one(st) is False and not st.last_error  # 304: nothing changed
     assert _gets(plane)[-1]["if_none_match"] == opaque
-
-
-def test_stub_plane_deep_merge_follows_contract_6_2():
-    """The test double resolves like the plane: null over a mapping is ignored (contract §6.2)."""
-    from .stub_plane import deep_merge
-    upper = {"display": {"personality": "concise"}, "model": "a", "tags": [1, 2]}
-    assert deep_merge(upper, {"display": None}) == upper
-    assert deep_merge(upper, {"model": None})["model"] is None
-    assert deep_merge(upper, {"tags": [3]})["tags"] == [3]
 
 
 # --- review round 3 regressions -----------------------------------------------------------

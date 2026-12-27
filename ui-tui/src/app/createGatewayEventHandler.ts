@@ -48,6 +48,8 @@ import { getOverlayState, patchOverlayState, SENSITIVE_PROMPTS } from './overlay
 import { takePastes } from './pasteStore.js'
 import { markBubbleShown, newlyStartedRows } from './pendingBubbles.js'
 import { flashGoodVibes, flashPet } from './petFlashStore.js'
+import { notePromptSuggestionFrame } from './promptSuggestionStore.js'
+import { createProviderAuthHealthHandler } from './providerAuthHealth.js'
 import { forgetServerRequest } from './serverRequestStore.js'
 import { noteCanonicalCompletion } from './slash/canonicalSessionCommands.js'
 import {
@@ -571,6 +573,13 @@ function handleVoiceTranscript(
   })
 }
 
+// What the ended turn's job card saved, one transcript line each, below the reply.
+function writeHeldOutcomes(sys: (text: string) => void) {
+  for (const line of turnController.takeHeldOutcomes()) {
+    sys(line)
+  }
+}
+
 interface ErrorEventSinks {
   panel: GatewayEventHandlerContext['transcript']['panel']
   setStatus: (status: string) => void
@@ -592,6 +601,7 @@ function handleErrorEvent(
   const message = String(payload?.message || t('gatewayMsg.error.unknown'))
 
   turnController.recordError(message)
+  writeHeldOutcomes(sys)
   flashPet('failed')
 
   turnController.pushActivity(message, 'error')
@@ -618,6 +628,12 @@ function applyUsageTick(payload: Extract<AnyGatewayEvent, { type: 'session.usage
   }
 }
 
+function reportDeferredEffort(update: Record<string, unknown> | undefined, sys: (text: string) => void) {
+  if (update?.operation === 'reasoning' && update.status === 'refused') {
+    sys(`error: ${String(update.detail ?? update.reason ?? 'refused')}`)
+  }
+}
+
 /** A model pick made during a turn resolves at the next turn boundary. The owner announces a pick
  *  that did not apply on `session.updated`: a refusal is named and the committed model shown again;
  *  a guarded target asks with the same dialog as `/model`. Applied picks arrive as session.info. */
@@ -628,6 +644,8 @@ function applyDeferredPickOutcome(
   sys: (text: string) => void
 ): void {
   if (update?.operation !== 'model' || !sid) {
+    reportDeferredEffort(update, sys)
+
     return
   }
 
@@ -657,7 +675,7 @@ function applyDeferredPickOutcome(
             sys(t('slashCmd.session.model.confirmStale'))
           }
         },
-        (error: unknown) => sys(`error: ${error instanceof Error ? error.message : String(error)}`)
+        (error: unknown) => sys(`error: ${rpcErrorMessage(error)}`)
       )
     )
   }
@@ -1100,6 +1118,16 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       applySkin(skin)
     }
 
+    // Requesting the snapshot also subscribes this gateway to future transitions.
+    const authBaseline = providerAuthHealth.snapshotBaseline()
+    void rpc<{ providers: unknown[] }>('provider.auth.status', {})
+      .then(snapshot => {
+        if (Array.isArray(snapshot?.providers)) {
+          providerAuthHealth.hydrate(snapshot.providers, authBaseline)
+        }
+      })
+      .catch(() => undefined) // Older gateways have no health endpoint.
+
     reportStartupLatency(gw)
 
     // Kick off the config fetch once the gateway is actually ready. If handler
@@ -1209,9 +1237,83 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     })
   }
 
-  // Shared-control settles and the skills.changed catalog refetch need no per-event state.
-  const handledBeforeSwitch = (ev: AnyGatewayEvent) =>
-    settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog)
+  const handleStatusUpdate = (p: Extract<AnyGatewayEvent, { type: 'status.update' }>['payload']) => {
+    if (!p?.text) {
+      return
+    }
+
+    // The transcript keeps what a job card saved; the status bar and activity list would repeat it.
+    if (p.kind === 'schedule_outcome') {
+      if (!turnController.holdOutcome(p.text)) {
+        sys(p.text)
+      }
+
+      return
+    }
+
+    if (p.kind === 'goal') {
+      sys(p.text)
+
+      const brief = p.text.startsWith('✓')
+        ? t('gatewayMsg.goal.complete')
+        : p.text.startsWith('↻')
+          ? t('gatewayMsg.goal.continuing')
+          : p.text.startsWith('⏸')
+            ? t('gatewayMsg.goal.paused')
+            : 'ready'
+
+      setStatus(brief)
+      restoreStatusAfter(6000)
+
+      return
+    }
+
+    setStatus(p.text)
+
+    if (p.kind === 'compressing' || p.kind === 'compacting') {
+      sys(p.text)
+      turnController.clearStatusTimer()
+      patchUiState({ compacting: true })
+
+      return
+    }
+
+    if (p.kind === 'compacted') {
+      patchUiState({ compacting: false })
+    }
+
+    if (!p.kind || p.kind === 'status') {
+      return
+    }
+
+    if (turnController.lastStatusNote !== p.text) {
+      turnController.lastStatusNote = p.text
+      turnController.pushActivity(
+        p.text,
+        p.kind === 'error' ? 'error' : p.kind === 'warn' || p.kind === 'approval' ? 'warn' : 'info'
+      )
+    }
+
+    restoreStatusAfter(4000)
+  }
+
+  const providerAuthHealth = createProviderAuthHealthHandler({
+    clearNotice: key => turnController.clearNotice(key),
+    showNotice: payload => showGatewayNotice(payload)
+  })
+
+  // Shared-control settles and the skills.changed catalog refetch need no per-event state. The
+  // next-prompt suggestion track only watches the frames, so nothing here stops on it.
+  const handledBeforeSwitch = (ev: AnyGatewayEvent, sid: null | string) => {
+    notePromptSuggestionFrame(ev, sid)
+    if (ev.type === 'provider.auth.changed') {
+      providerAuthHealth.handleEvent(ev.payload)
+
+      return true
+    }
+
+    return settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog)
+  }
 
   return (ev: AnyGatewayEvent) => {
     const sid = getUiState().sid
@@ -1227,7 +1329,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       return
     }
 
-    if (handledBeforeSwitch(ev)) {
+    if (handledBeforeSwitch(ev, sid)) {
       return
     }
 
@@ -1335,63 +1437,14 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
       case 'message.start':
         resetAgentsNudgeTurnState()
+        writeHeldOutcomes(sys) // the last turn ended without its message.complete
         turnController.startMessage()
 
         return
-      case 'status.update': {
-        const p = ev.payload
-
-        if (!p?.text) {
-          return
-        }
-
-        if (p.kind === 'goal') {
-          sys(p.text)
-
-          const brief = p.text.startsWith('✓')
-            ? t('gatewayMsg.goal.complete')
-            : p.text.startsWith('↻')
-              ? t('gatewayMsg.goal.continuing')
-              : p.text.startsWith('⏸')
-                ? t('gatewayMsg.goal.paused')
-                : 'ready'
-
-          setStatus(brief)
-          restoreStatusAfter(6000)
-
-          return
-        }
-
-        setStatus(p.text)
-
-        if (p.kind === 'compressing' || p.kind === 'compacting') {
-          sys(p.text)
-          turnController.clearStatusTimer()
-          patchUiState({ compacting: true })
-
-          return
-        }
-
-        if (p.kind === 'compacted') {
-          patchUiState({ compacting: false })
-        }
-
-        if (!p.kind || p.kind === 'status') {
-          return
-        }
-
-        if (turnController.lastStatusNote !== p.text) {
-          turnController.lastStatusNote = p.text
-          turnController.pushActivity(
-            p.text,
-            p.kind === 'error' ? 'error' : p.kind === 'warn' || p.kind === 'approval' ? 'warn' : 'info'
-          )
-        }
-
-        restoreStatusAfter(4000)
+      case 'status.update':
+        handleStatusUpdate(ev.payload)
 
         return
-      }
 
       case 'notification.show': {
         // Credits/usage notice from the gateway. Payload is snake_case on the
@@ -1915,6 +1968,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           ringCompleteBell()
         }
 
+        writeHeldOutcomes(sys)
         setStatus('ready')
 
         noteCompletionWarning(ev.payload)

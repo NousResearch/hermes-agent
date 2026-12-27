@@ -40,7 +40,9 @@ plugins:
     - disk-cleanup
 ```
 
-This is the same mechanism user-installed plugins use. Bundled plugins are never auto-enabled — not on fresh install, not for existing users upgrading to a newer Hermes. You always opt in explicitly.
+This is the same mechanism user-installed plugins use. In-repo **bundled** plugins (`<repo>/plugins/`) are never auto-enabled — not on fresh install, not on upgrade. You always opt in explicitly.
+
+By contrast, **default catalog plugins** — official or verified entries in `plugin-catalog/` marked `default: true` (such as the official `hermes-mobile-app-connector` plugin for Hermes Mobile push notifications) — are installed and enabled once automatically during install, `hermes update`, or agent creation unless `security.allow_lazy_installs` is disabled. Disabling or removing a default catalog plugin is remembered across later updates; see [Plugin Catalog](./plugin-catalog.md) for details.
 
 To turn a bundled plugin off again:
 

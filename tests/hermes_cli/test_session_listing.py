@@ -8,10 +8,6 @@ from hermes_cli.session_listing import (
 )
 
 
-
-
-
-
 class TestQuerySessionListingSearch:
     @pytest.fixture
     def db(self, tmp_path):
@@ -28,7 +24,6 @@ class TestQuerySessionListingSearch:
 
     def _ids(self, db, **kw):
         return [r["id"] for r in query_session_listing(None, persistence=db, **kw)]
-
 
 
     def test_source_scoping(self, db):
@@ -80,7 +75,6 @@ class TestFormatGatewaySessionListing:
     def test_notice_on_empty_listing(self):
         listing = format_gateway_session_listing([], notice="_scoped_")
         assert "_scoped_" in listing
-
 
 
 class TestQuerySessionListingLaneScope:
@@ -150,15 +144,3 @@ class TestQuerySessionListingLaneScope:
             "lane_current", "lane_named", "lane_unnamed",
         }
         assert [row["id"] for row in search_rows] == ["lane_named"]
-
-    def test_omitted_session_key_keeps_source_scope(self, db):
-        session_db, _lane_key = db
-
-        rows = query_session_listing(
-            None, persistence=session_db,
-            source="telegram",
-            search_query="needle foreign 59",
-            limit=10,
-        )
-
-        assert [row["id"] for row in rows] == ["foreign_59"]

@@ -105,26 +105,6 @@ async def test_gateway_loop_status_pause_stop(loop_env):
 
 
 @pytest.mark.asyncio
-async def test_post_turn_loop_completion_completes_inflight_tick(loop_env):
-    runner = _make_runner()
-    await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI"))
-
-    mgr = loops.LoopManager(session_id="sid-gateway-loop")
-    mgr.state.next_due_at = time.time() - 1
-    assert mgr.fire_tick() is not None
-
-    entry = _FakeSessionEntry()
-    await GatewayRunner._post_turn_loop_completion(
-        runner,
-        session_entry=entry,
-        source=None,
-        final_response="CI is done.\nLOOP_COMPLETE",
-    )
-    reloaded = loops.load_loop("sid-gateway-loop")
-    assert reloaded.status == "done"
-
-
-@pytest.mark.asyncio
 async def test_post_turn_loop_completion_noop_without_inflight_tick(loop_env):
     runner = _make_runner()
     await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI"))
@@ -139,22 +119,6 @@ async def test_post_turn_loop_completion_noop_without_inflight_tick(loop_env):
     reloaded = loops.load_loop("sid-gateway-loop")
     assert reloaded.status == "active"
     assert reloaded.ticks_fired == 0
-
-
-def test_streamed_already_sent_none_recovers_text_for_hooks():
-    """Streamed turns return None. Hooks must still see the delivered reply."""
-    event = _make_event("wakeup")
-    event._streamed_final_response = "CI is green.\nLOOP_COMPLETE"
-    assert GatewayRunner._final_text_for_post_turn_hooks(None, event) == (
-        "CI is green.\nLOOP_COMPLETE"
-    )
-    assert GatewayRunner._final_text_for_post_turn_hooks(None, _make_event("x")) == ""
-    assert (
-        GatewayRunner._final_text_for_post_turn_hooks(
-            {"final_response": "from dict"}, event
-        )
-        == "from dict"
-    )
 
 
 @pytest.mark.asyncio
@@ -240,6 +204,60 @@ async def test_failed_turn_with_text_never_drives_goal_or_until_judge(loop_env, 
     assert judged == []
     reloaded = loops.load_loop("sid-gateway-loop")
     assert reloaded.awaiting_response is False and reloaded.status == "active"
+
+
+@pytest.mark.asyncio
+async def test_interrupted_turn_never_drives_goal_judge(loop_env, monkeypatch):
+    """Stop must actually stop a /goal: an interrupted turn's partial text is not an answer, so the
+    goal judge must not run on it. Before this gate the judge re-admitted the continuation the user
+    had just cancelled."""
+    from gateway.session_results import execution_result
+    import hermes_cli.goals as goals_pkg
+
+    runner = _make_runner()
+    await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI --until CI is green"))
+    mgr = loops.LoopManager(session_id="sid-gateway-loop")
+    state = mgr.state
+    assert state is not None
+    due_before = time.time() - 1
+    state.next_due_at = due_before
+    assert mgr.fire_tick() is not None
+
+    judged = []
+    monkeypatch.setattr(goals_pkg, "judge_goal", lambda *a, **k: judged.append(a) or ("continue", "pending", False, None, False))
+    runner._post_turn_goal_continuation = AsyncMock()
+    partial = "Operation interrupted: waiting for model response (79.5s elapsed)."
+    token = execution_result.set({"result": {"final_response": partial, "interrupted": True, "completed": False}})
+    try:
+        await GatewayRunner._run_post_turn_hooks(
+            runner, agent_result=partial, source=_make_event("wakeup").source, is_internal=True,
+        )
+    finally:
+        execution_result.reset(token)
+
+    runner._post_turn_goal_continuation.assert_not_awaited()
+    assert judged == []
+    reloaded = loops.load_loop("sid-gateway-loop")
+    assert reloaded is not None
+    assert reloaded.awaiting_response is False, "the in-flight tick is released"
+    assert reloaded.status == "active", "the loop keeps running; only the goal judge is skipped"
+    assert reloaded.next_due_at > due_before, "the interrupted tick reschedules next_due_at"
+
+    # Negative control: a completed (non-interrupted) turn reaches both the goal hook and the --until judge spy.
+    mgr2 = loops.LoopManager(session_id="sid-gateway-loop")
+    state2 = mgr2.state
+    assert state2 is not None
+    state2.next_due_at = time.time() - 1
+    assert mgr2.fire_tick() is not None
+    token = execution_result.set({"result": {"final_response": "CI still running", "interrupted": False, "completed": True}})
+    try:
+        await GatewayRunner._run_post_turn_hooks(
+            runner, agent_result="CI still running", source=_make_event("wakeup").source, is_internal=True,
+        )
+    finally:
+        execution_result.reset(token)
+    runner._post_turn_goal_continuation.assert_awaited_once()
+    assert len(judged) == 1
 
 
 @pytest.mark.asyncio

@@ -85,6 +85,8 @@ MATRIX_REACTIONS=true          # 默认：true——处理过程中发送 emoji 
 
 :::note
 如果你从没有 `MATRIX_REQUIRE_MENTION` 的版本升级，机器人之前会响应房间中的所有消息。要保留该行为，请设置 `MATRIX_REQUIRE_MENTION=false`。
+
+机器人在某个线程中回复后，会继续跟进该线程而无需再次提及。设置 `MATRIX_THREAD_REQUIRE_MENTION=true`（或在 `platforms.matrix.extra` 下设置 `thread_require_mention: true`）后，这些线程中的每条消息也需要 `@提及`——适用于多个机器人共享同一线程的情况。自由响应房间不受影响。
 :::
 
 本指南将引导你完成完整的设置流程——从创建机器人账户到发送第一条消息。

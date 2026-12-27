@@ -1,4 +1,5 @@
-"""Plugin tool handlers and tool hooks get a ``conversation_id`` that compression rotation keeps and a
+"""Plugin tool handlers and tool hooks get a ``conversation_id`` that compaction keeps (as does an older build's
+compression-rotation lineage) and a
 delegated child shares with its delegator; ``session_id`` stays the physical segment id."""
 import asyncio
 from types import SimpleNamespace
@@ -67,38 +68,41 @@ def _call(agent, path):
     getattr(agent, f"_execute_tool_calls_{path}")(SimpleNamespace(content="", tool_calls=[call]), [], "task")
 
 
-# ``tool``: rotation copies a ``--source tool`` run's source, which the lineage walk reads as a fork.
 @pytest.mark.parametrize("path,source", [("sequential", "cli"), ("concurrent", "tool")])
-def test_conversation_id_survives_compression_rotation(path, source, tmp_path, probe):
+def test_conversation_id_survives_compaction(path, source, tmp_path, probe):
     db = open_persistence(profile_scope(home=tmp_path))
     agent = _agent(db)
     try:
         root = agent.session_id
         seed_session(db, root, source)
         _call(agent, path)
-        # Only the summary model is stubbed; the rotation and the child row are the real runtime's.
+        # Only the summary model is stubbed; the in-place commit is the real runtime's.
         compressor = MagicMock(compression_count=1, last_prompt_tokens=0, last_completion_tokens=0,
                                _last_summary_error=None, _last_compress_aborted=False)
         compressor.compress.return_value = [{"role": "user", "content": "[CONTEXT COMPACTION] summary"}]
         agent.context_compressor, agent._compression_feasibility_checked = compressor, True
-        agent.compression_in_place = False
         agent._compress_context([{"role": "user", "content": "history " * 200}], "sys", approx_tokens=10000)
-        assert agent.session_id != root
+        assert agent.session_id == root
         _call(agent, path)
-        assert {sid for _, sid, _ in probe} == {root, agent.session_id}
+        assert {sid for _, sid, _ in probe} == {root}
         assert sorted({kind for kind, _, _ in probe}) == [
             "handler", "post_tool_call", "pre_tool_call", "tool_execution", "tool_request"]
         assert {cid for kind, _, cid in probe if kind in _GETS_CONVERSATION_ID} == {root}
-        # A managed worker reads the same rows through its RuntimeSessionStore and must agree.
+        # A segment an older build rotated into keeps the root's conversation; a managed worker reads the
+        # same rows through its RuntimeSessionStore and must agree. (``tool``: an old rotation copied a
+        # ``--source tool`` run's source, which the lineage walk reads as a fork.)
+        db.sessions.end(root, "compression")
+        seed_session(db, f"{root}-seg2", source, parent_session_id=root)
         scope = dict(epoch=db.runtime.begin_epoch(instance_id="fixture"), execution_id="w",
-                     session_id=agent.session_id, generation=0)
+                     session_id=f"{root}-seg2", generation=0)
         db.worker_executions.register(**scope, kind="compute", adoption_secret="secret")
         store = RuntimeSessionStore(lambda method, **p: db.worker_executions.persist_operation(**p), scope,
                                     tmp_path / "outbox")
         try:
-            assert conversation_id(SimpleNamespace(session_id=agent.session_id, _session_db=store)) == root
+            assert conversation_id(SimpleNamespace(session_id=f"{root}-seg2", _session_db=store)) == root
         finally:
             store.close()
+        assert conversation_id(SimpleNamespace(session_id=f"{root}-seg2", _session_db=db, persistence=db)) == root
         # A tool-source fork of another source's compacted session is its own conversation.
         seed_session(db, "cli-parent", "cli", end_reason="compression")
         seed_session(db, "tool-fork", "tool", parent_session_id="cli-parent")

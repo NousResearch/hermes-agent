@@ -6,8 +6,9 @@ memory review (``memory.nudge_interval``) and tool-calling iterations since the 
 :meth:`PluginContext.fork_session`, say) can follow the same cadence instead of counting tool calls
 itself. ``post_llm_call`` fires before the review decision, so the due flags here are the exact
 values that decision uses: :func:`skill_review_due` is evaluated once per turn by the finalizer
-and passed both to the hook and to the spawn; ``memory_review_due`` was decided when the turn
-started (and that counter was already reset to 0 when it fired).
+and passed both to the hook and to the spawn; :func:`memory_review_due` was decided when the turn
+started (and that counter was already reset to 0 when the hook runs). An interrupted turn resets
+neither counter, so a review it owed runs after the next completed turn.
 """
 
 from __future__ import annotations
@@ -28,6 +29,17 @@ class ReviewSignals(dict):
 
     def __reduce__(self):
         return (ReviewSignals, (dict(self),))
+
+
+def memory_review_due(agent: Any) -> bool:
+    """The memory-review trigger: enough user turns since the last memory review (or ``memory``
+    call) and the built-in memory store is available."""
+    return bool(
+        agent._memory_nudge_interval > 0
+        and agent._turns_since_memory >= agent._memory_nudge_interval
+        and "memory" in agent.valid_tool_names
+        and agent._memory_store
+    )
 
 
 def skill_review_due(agent: Any) -> bool:

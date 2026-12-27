@@ -63,6 +63,7 @@ afterEach(() => { cleanup(); setPluginCtx(null); localStorage.clear() })
 const box = (row: Element | undefined) => row?.closest('label')?.querySelector('button[role="checkbox"]') as HTMLButtonElement
 
 /** The dialog asks the picked Bots' machines once they are picked. */
+// eslint-disable-next-line no-restricted-globals -- the dialog is portalled into the live document
 const hostChosen = () => waitFor(() => expect(document.querySelector('[data-group-engine]')?.getAttribute('data-group-engine')).not.toBe('checking'))
 
 async function openDialog(onCreated = vi.fn()) {

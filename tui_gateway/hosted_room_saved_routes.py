@@ -272,7 +272,7 @@ class SavedRoutes:
                 client = PeerRunsHTTPClient(base_url=saved_machine_url(connection_id, target["profile"]), api_key="",
                                             receipt_store=service.store, receipt_placement=service.placement)
                 route = self._invite(key, client, authority, target["installation_id"], target["profile"],
-                                     background=False, reach_timeout=_SEAT_REACH_SECONDS)
+                                     reach_timeout=_SEAT_REACH_SECONDS)
         except LinkRefused as exc:
             raise AuthorityRefusal(exc.reason) from exc
         except HostedRoomPeerError as exc:
@@ -378,7 +378,8 @@ class SavedRoutes:
         try:
             for key in filter(self.owns, tuple(self.service.peer_routes)):
                 try:
-                    self._keep_route(key)
+                    with machine_link.upkeep():
+                        self._keep_route(key)
                 except Exception as exc:  # health: allow BLE001 -- recorded; one route's fault must not stop the others' renewal
                     self.service.runtime._record_error(f"saved-machine route {key[0]}:{key[1]}: {exc}")
         finally:
@@ -387,7 +388,7 @@ class SavedRoutes:
 
     def _keep_route(self, key: Key) -> None:
         """Renew a route before it lapses, and look again at one that was not reachable, so an idle room
-        recovers before its next message. Never wakes a sleeping Cloud machine (``background``)."""
+        recovers before its next message. Runs as upkeep: never wakes a sleeping Cloud machine."""
         route = self.service.peer_routes.get(key)
         if route is None:
             return
@@ -415,4 +416,7 @@ class SavedRoutes:
 
     def pay_revoke(self, pay: Callable[[], Any]) -> None:
         """An owed revoke for a saved machine, off the supervisor thread."""
-        self._spawn(pay, "room-link-revoke")
+        def upkeep() -> None:
+            with machine_link.upkeep():
+                pay()
+        self._spawn(upkeep, "room-link-revoke")

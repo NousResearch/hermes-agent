@@ -22,14 +22,16 @@ export interface GroupHostPlan extends GroupCreationPlan {
 
 /** One machine that never answers must not hold up asking the next. */
 const HOST_DEADLINE_MS = 20_000
+/** Asking for a Hermes Cloud machine wakes it, and a sleeping one takes this long to start. */
+const CLOUD_DEADLINE_MS = 100_000
 const LOCAL = 'local'
 const NO_TARGETS: ReadonlyMap<string, PeerTargetState> = new Map()
 
 export const canCreateGroup = (plan: GroupCreationPlan) => plan.engine === 'gateway' || plan.engine === 'gateway-peer'
 
-function withDeadline<T>(work: Promise<T>): Promise<T> {
+function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
-  const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('unreachable')), HOST_DEADLINE_MS) })
+  const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('unreachable')), ms) })
 
   return Promise.race([work, deadline]).finally(() => clearTimeout(timer))
 }
@@ -104,7 +106,7 @@ export async function chooseGroupHost(picked: RosterRow[], active: CanonicalGrou
     const host = hostRoute(connectionId, picked, active)
 
     const plan = await withDeadline((async () => planOn(host,
-      connectionId === active.connectionId ? snapshot : await canonicalGroupRequest<unknown>(host, 'groups.capabilities'), picked, active))())
+      connectionId === active.connectionId ? snapshot : await canonicalGroupRequest<unknown>(host, 'groups.capabilities'), picked, active))(), picked.some(bot => bot.connectionKind === 'cloud') ? CLOUD_DEADLINE_MS : HOST_DEADLINE_MS)
       .catch((): GroupHostPlan => ({ engine: 'unavailable', reason: 'unreachable', connectionId,
         connection: connectionName(picked.find(bot => machineOf(bot, active.connectionId) === connectionId)) || undefined }))
 

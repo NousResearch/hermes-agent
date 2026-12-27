@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { setRuntimeI18nLocale } from '@/i18n'
+import { BUNDLED_LOCALES, TRANSLATIONS } from '@/i18n/catalog'
 
 import {
   buildToolView,
@@ -275,6 +276,71 @@ describe('buildToolView browser_navigate title', () => {
 
     expect(view.status).toBe('success')
     expect(view.title).toContain('hermes-agent.nousresearch.com/docs')
+  })
+})
+
+describe('buildToolView image_generate title', () => {
+  it('shows a failed title across direct and bridged error shapes', () => {
+    const cases: Array<Partial<ToolPart>> = [
+      { result: { success: false, image: null, error: 'OpenAI image generation failed: Error code: 401' } },
+      { result: JSON.stringify({ success: false, image: null, error: 'FAL rejected the prompt' }) },
+      { isError: true, result: 'Tool crashed' },
+      {
+        innerToolName: 'image_generate',
+        toolName: 'Generating image',
+        result: { success: false, image: null, error: 'FAL rejected the prompt' }
+      }
+    ]
+
+    for (const overrides of cases) {
+      const view = buildToolView(part({ toolName: 'image_generate', ...overrides }), '')
+
+      expect(view.status, JSON.stringify(overrides)).toBe('error')
+      expect(view.title, JSON.stringify(overrides)).toBe('Failed to generate image')
+    }
+  })
+
+  it('keeps running and successful titles, including stale isError over success', () => {
+    const pending = buildToolView(part({ result: undefined, toolName: 'image_generate' }), '')
+    expect(pending.status).toBe('running')
+    expect(pending.title).toBe('Generating image')
+    expect(pending.titleAction).toEqual({ prefix: '', text: 'Generating', suffix: ' image' })
+
+    const success = buildToolView(
+      part({ result: { success: true, image: 'https://cdn.example/cat.png' }, toolName: 'image_generate' }),
+      ''
+    )
+    expect(success.status).toBe('success')
+    expect(success.title).toBe('Generated image')
+
+    const staleError = buildToolView(
+      part({
+        isError: true,
+        result: { success: true, image: 'https://cdn.example/cat.png' },
+        toolName: 'image_generate'
+      }),
+      ''
+    )
+    expect(staleError.status).toBe('success')
+    expect(staleError.title).toBe('Generated image')
+  })
+
+  it('uses the translated failed title in every bundled locale', () => {
+    for (const locale of BUNDLED_LOCALES) {
+      setRuntimeI18nLocale(locale)
+      const view = buildToolView(
+        part({
+          result: { success: false, image: null, error: 'FAL rejected the prompt' },
+          toolName: 'image_generate'
+        }),
+        ''
+      )
+
+      const copy = TRANSLATIONS[locale].assistant.tool
+      expect(view.status, locale).toBe('error')
+      expect(view.title, locale).toBe(copy.imageGenerateFailed)
+      expect(view.title, locale).not.toBe(copy.titles.image_generate.done)
+    }
   })
 })
 

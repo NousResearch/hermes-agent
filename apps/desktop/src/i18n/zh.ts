@@ -5099,6 +5099,7 @@ export const zhOverrides = {
         unknownDetail: '没有收到回应，因此此操作可能已在应用中完成。如果它会更改应用中的内容，请先在应用中确认，再重试。'
       },
       memoryWriteNoted: '已记下记忆写入',
+      imageGenerateFailed: '图片生成失败',
       previewSummary: size => `当前为预览（共 ${size}）`,
       previewSummaryUnknown: '当前为预览',
       showAllOutput: '显示全部',

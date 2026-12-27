@@ -5155,6 +5155,7 @@ export const en: Translations = {
         unknownDetail: 'No answer came back, so this may already have happened in the app. If it changes something there, check before trying again.'
       },
       memoryWriteNoted: 'Memory write noted',
+      imageGenerateFailed: 'Failed to generate image',
       previewSummary: size => `Showing preview (${size} total)`,
       previewSummaryUnknown: 'Showing preview',
       showAllOutput: 'Show all',

@@ -5804,6 +5804,7 @@ export const esOverrides = {
         unknownDetail: 'No llegó ninguna respuesta, así que puede que esto ya haya ocurrido en la app. Si cambia algo allí, compruébalo antes de volver a intentarlo.'
       },
       memoryWriteNoted: 'Escritura de memoria anotada',
+      imageGenerateFailed: 'No se pudo generar la imagen',
       previewSummary: size => `Mostrando vista previa (${size} en total)`,
       previewSummaryUnknown: 'Mostrando vista previa',
       showAllOutput: 'Mostrar todo',

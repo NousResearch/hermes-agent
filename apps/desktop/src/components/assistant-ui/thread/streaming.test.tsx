@@ -848,6 +848,7 @@ describe('assistant-ui streaming renderer', () => {
     await waitFor(() => {
       expect(container.textContent).toContain('FAL rejected the prompt')
     })
+    expect(container.querySelector('[data-slot="tool-title"]')?.textContent).toBe('Failed to generate image')
     expect(container.querySelector('[data-slot="aui_generated-image"]')).toBeNull()
     expect(container.textContent).not.toContain('"success":false')
   })

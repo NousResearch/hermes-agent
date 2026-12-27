@@ -4142,6 +4142,7 @@ export const jaOverrides = {
         unknownDetail: '応答が返ってこなかったため、アプリではすでに実行されている可能性があります。アプリ内の内容を変更する操作なら、再試行する前にアプリで確認してください。'
       },
       memoryWriteNoted: 'メモリへの書き込みを記録',
+      imageGenerateFailed: '画像の生成に失敗しました',
       previewSummary: size => `プレビューを表示中（合計 ${size}）`,
       previewSummaryUnknown: 'プレビューを表示中',
       showAllOutput: 'すべて表示',

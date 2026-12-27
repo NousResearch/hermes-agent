@@ -500,6 +500,7 @@ export const zhHantAssistant = {
         unknownDetail: '沒有收到回應，因此此動作可能已在應用程式中完成。如果它會變更應用程式中的內容，請先在應用程式中確認，再重試。'
       },
       memoryWriteNoted: '已記下記憶寫入',
+      imageGenerateFailed: '圖片生成失敗',
       previewSummary: size => `目前為預覽（共 ${size}）`,
       previewSummaryUnknown: '目前為預覽',
       showAllOutput: '顯示全部',

@@ -572,6 +572,7 @@
     "assistant.tool.failedCalls",
     "assistant.tool.failedMany",
     "assistant.tool.failedOne",
+    "assistant.tool.imageGenerateFailed",
     "assistant.tool.loadFullOutputFailed",
     "assistant.tool.loadingFullOutput",
     "assistant.tool.memoryWriteNoted",

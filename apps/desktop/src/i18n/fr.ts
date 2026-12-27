@@ -5828,6 +5828,7 @@ export const frOverrides = {
         unknownDetail: 'Aucune réponse n’est revenue : l’action a peut-être déjà eu lieu dans l’app. Si elle y modifie quelque chose, vérifiez avant de réessayer.'
       },
       memoryWriteNoted: 'Écriture en mémoire enregistrée',
+      imageGenerateFailed: "Échec de la génération de l'image",
       previewSummary: size => `Aperçu (${size} au total)`,
       previewSummaryUnknown: 'Aperçu affiché',
       showAllOutput: 'Tout afficher',

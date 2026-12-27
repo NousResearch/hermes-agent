@@ -1402,14 +1402,29 @@ function withoutLeadingAction(value: string, action: string): string {
 }
 
 /** A title the tool alone decides, ahead of the per-tool heuristics in `dynamicTitle`. */
-function presetTitle(part: ToolPart, args: Record<string, unknown>): ToolTitleParts | undefined {
+function presetTitle(
+  part: ToolPart,
+  args: Record<string, unknown>,
+  result: Record<string, unknown>
+): ToolTitleParts | undefined {
   const skillTitle = skillActivityTitle(part)
 
   if (skillTitle) {
     return { title: skillTitle }
   }
 
-  return canonicalTool(rowToolName(part)) === 'cronjob' ? cronRowTitle(part, args) : undefined
+  const tool = canonicalTool(rowToolName(part))
+
+  if (tool === 'cronjob') {
+    return cronRowTitle(part, args)
+  }
+
+  // Failed image calls fall back from the image card to this row; match the error mark.
+  if (tool === 'image_generate' && part.result !== undefined && toolStatus(part, result) !== 'success') {
+    return { title: translateNow('assistant.tool.imageGenerateFailed') }
+  }
+
+  return undefined
 }
 
 const CRON_ROW_ACTIONS: ReadonlySet<string> = new Set(['create', 'pause', 'remove', 'resume', 'update'])
@@ -1478,7 +1493,7 @@ function dynamicTitle(
   result: Record<string, unknown>,
   fallback: ToolTitleParts
 ): ToolTitleParts {
-  const preset = presetTitle(part, args)
+  const preset = presetTitle(part, args, result)
 
   if (preset) {
     return preset

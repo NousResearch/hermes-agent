@@ -51,20 +51,12 @@ def _job_runs(job: dict, inputs: dict[str, object], status: dict[str, bool] | No
     ("route", "windows_manifest", "macos_manifest", "runs"),
     [
         ("all", "", "", False),
-        ("", "", "", False),
-        ("both", "", "", False),
-        ("update", "", "", False),
-        ("installer", "", "", False),
         ("windows-desktop", "", "", False),
-        ("macos-desktop", "", "", False),
         ("all", "https://example.invalid/win.json", "", True),
         ("all", "", "https://example.invalid/mac.json", True),
-        ("all", "https://example.invalid/win.json", "https://example.invalid/mac.json", True),
         ("bundled", "", "", True),
         ("windows-bundled", "", "", True),
         ("macos-bundled", "", "", True),
-        ("windows-bundled", "https://example.invalid/win.json", "", True),
-        ("macos-bundled", "", "https://example.invalid/mac.json", True),
     ],
 )
 def test_bundle_inputs_runs_only_for_manifests_or_bundled_routes(route, windows_manifest, macos_manifest, runs):

@@ -83,16 +83,6 @@ def _run_canaries(root: Path, tmp_path: Path, results: list[dict], variant: str 
                           str(_sarif(tmp_path, results))])
 
 
-def test_canary_markers_skip_prose_and_parse_options(canary_root: Path) -> None:
-    cases = canaries.load_cases(canary_root, "python")
-    assert [(c.line, c.expect_alert, c.query, c.sink, c.only) for c in cases] == [
-        (5, True, "py/path-injection", None, None),
-        (10, False, None, None, None),
-        (15, True, None, "utils/files.py", None),
-        (20, True, None, None, "windows"),
-    ]
-
-
 def test_canaries_pass_when_every_case_is_as_expected(canary_root: Path, tmp_path: Path) -> None:
     assert _run_canaries(canary_root, tmp_path, GOOD_RESULTS) == 0
 

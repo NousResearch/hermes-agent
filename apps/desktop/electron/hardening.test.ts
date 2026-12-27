@@ -17,9 +17,11 @@ import {
   homeRelativeAttachmentCandidates,
   isMissingFileError,
   missingFileResult,
+  openTextPreviewForIpc,
   readFileDataUrlForIpc,
   resolveDirectoryForIpc,
   resolvePersistedRemoteToken,
+  resolvePreviewFilePath,
   resolveReadableFileForIpc,
   resolveRemoteTokenPlainText,
   resolveRequestedPathForIpc,
@@ -1112,6 +1114,69 @@ function trySymlink(target: string, link: string, type?: 'dir' | 'file' | 'junct
   }
 }
 
+test('automatic text previews respect a home-relative workspace', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-home-'))
+  const homeDir = vi.spyOn(os, 'homedir').mockReturnValue(home)
+  try {
+    const page = path.join(home, 'project', 'card.html')
+    fs.mkdirSync(path.dirname(page))
+    fs.writeFileSync(page, 'inside')
+    fs.writeFileSync(path.join(home, 'other.html'), 'outside')
+
+    const options = { workspaceRoot: '~/project' }
+    const file = await resolveReadableFileForIpc('~/project/card.html', options)
+    assert.equal(file.realPath, await fs.promises.realpath(page))
+    await rejectsWithCode(resolveReadableFileForIpc('~/other.html', options), 'EACCES')
+  } finally {
+    homeDir.mockRestore()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('automatic text previews follow links only within the resolved workspace', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-workspace-'))
+  const root = path.join(dir, 'work')
+  const sibling = path.join(dir, 'work-other')
+  const workspaceRoot = path.join(dir, 'alias')
+  const type = process.platform === 'win32' ? 'junction' : 'dir'
+
+  try {
+    fs.mkdirSync(root)
+    fs.mkdirSync(sibling)
+    fs.writeFileSync(path.join(root, 'card.html'), 'inside')
+    fs.writeFileSync(path.join(sibling, 'card.html'), 'outside')
+    fs.symlinkSync(root, workspaceRoot, type)
+    fs.symlinkSync(root, path.join(root, 'local'), type)
+    fs.symlinkSync(sibling, path.join(root, 'other'), type)
+
+    const outside = path.join(workspaceRoot, 'other', 'card.html')
+    await rejectsWithCode(resolveReadableFileForIpc(outside, { workspaceRoot }), 'EACCES')
+    await rejectsWithCode(openTextPreviewForIpc(outside, workspaceRoot), 'EACCES')
+    const local = path.join(workspaceRoot, 'local', 'card.html')
+    for (const [file, scope, expected] of [[outside, undefined, 'outside'], [local, workspaceRoot, 'inside']] as const) {
+      const { handle } = await openTextPreviewForIpc(file, scope)
+      try {
+        assert.equal(await handle.readFile('utf8'), expected)
+      } finally {
+        await handle.close()
+      }
+    }
+
+    const open = fs.promises.open
+    const spy = vi.spyOn(fs.promises, 'open').mockImplementationOnce(async target => {
+      assert.equal(target, fs.realpathSync(path.join(root, 'card.html')))
+      return open(outside, 'r')
+    })
+    try {
+      await rejectsWithCode(openTextPreviewForIpc(local, workspaceRoot), 'EACCES')
+    } finally {
+      spy.mockRestore()
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('resolveReadableFileForIpc blocks a link outside the home that resolves to a Hermes store', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-creds-link-'))
   const hermesHome = path.join(tempDir, 'hermes-home')
@@ -1410,6 +1475,21 @@ test('missingFileResult builds the structured missing-file IPC answer', () => {
   // match it back to the tab that probed it.
   const url = 'file:///tmp/gone.txt'
   assert.equal(missingFileResult(url, { code: 'ENOTDIR' }).path, url)
+})
+
+test.skipIf(path.sep !== '/')('decoded preview retries cannot add a second leading separator', () => {
+  const stat = vi.spyOn(fs, 'statSync').mockImplementation(() => {
+    throw new Error('missing')
+  })
+
+  try {
+    const raw = '/%2Fnas/share/notes.txt'
+    resolvePreviewFilePath(raw, raw, '/', '/', '/', true)
+    assert.ok(stat.mock.calls.length > 0)
+    assert.ok(stat.mock.calls.every(([name]) => name === raw))
+  } finally {
+    stat.mockRestore()
+  }
 })
 
 test('readFileDataUrlForIpc decodes percent-encoded filenames on ENOENT without allowing traversal', async () => {

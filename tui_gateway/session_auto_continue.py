@@ -635,6 +635,7 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
         _notif_release_claim(session, claim)  # ty: ignore[unresolved-reference]  # server globals
         return _drain_queued_prompt(rid, sid, session)  # a different sender may still be queued
     text = _ac_batch_text(texts)
+    human_text = text
     # Results that arrived while the user waited ride the same turn, labelled as the messaging gateway labels a
     # mixed batch. Not into a bot sender's turn (``turn_author``) nor a compute host (its registry is remote).
     notes, settle_notes = (None, None) if use_compute_host or batch[0].get("turn_author") else _notif_take_for_turn(
@@ -645,13 +646,15 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     kinds = {e.get("_queued_display_kind") for e in batch}
     display_kind = kinds.pop() if len(kinds) == 1 else None
     kwargs: dict = {"queued_prompt_generation": queue_generation}
+    if display_kind:
+        kwargs["display_kind"] = display_kind
     # Mixed batches keep every item in the model input, but only user text can answer a paused goal.
     kwargs["goal_reply"] = tuple(part for e in batch for part in e.get("_goal_replies", ()))
     if image_paths := [p for e in batch for p in (e.get("image_paths") or [])]:
         kwargs["image_paths"] = image_paths
-    metadata = [e["_queued_display_metadata"] for e in batch if e.get("_queued_display_metadata")]
-    if metadata and all(entry == metadata[0] for entry in metadata):
-        kwargs["display_metadata"] = metadata[0]
+    from session_rules.voice_transcripts import merged_batch_display_metadata
+    if metadata := merged_batch_display_metadata([e.get("_queued_display_metadata") for e in batch]):
+        kwargs["display_metadata"] = metadata
     # Re-place the accept-time rows (if any) at the transcript END before the turn's rows follow
     # them, and slot the dispatching batch's fresh row for adoption. EVERY still-queued envelope is
     # re-placed in acceptance order: a later-accepted prompt's row must never sit behind while an
@@ -676,7 +679,12 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     dispatch_failed = accepted = False
     try:
         if not use_compute_host:
-            accepted = _run_prompt_submit(rid, sid, session, text, **kwargs, **author_kwargs)
+            if notes is not None:
+                session["_start_user_text"] = human_text
+            try:
+                accepted = _run_prompt_submit(rid, sid, session, text, **kwargs, **author_kwargs)
+            finally:
+                session.pop("_start_user_text", None)
         elif (resp := _submit_prompt_to_compute_host(rid, sid, session, text, **kwargs)).get("error"):
             with session["history_lock"]:
                 session["running"] = False
@@ -709,7 +717,8 @@ def _inflight_snapshot(session: dict) -> dict | None:
     if isinstance(display_kind := turn.get("display_kind"), str) and display_kind:
         snapshot["display_kind"] = display_kind
     if isinstance(display_metadata := turn.get("display_metadata"), dict):
-        snapshot["display_metadata"] = dict(display_metadata)
+        from tui_gateway.display_bounds import bounded_display_metadata  # model-only speech stays off resume
+        snapshot["display_metadata"] = bounded_display_metadata(display_metadata)
     raw_offsets = turn.get("correction_offsets") or []
     correction_pairs = [(str(c), raw_offsets[i] if i < len(raw_offsets) else None)
                         for i, c in enumerate(turn.get("corrections") or []) if str(c).strip()]

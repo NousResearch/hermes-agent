@@ -265,7 +265,8 @@ def _spec(child: Any) -> Optional[dict[str, Any]]:
     route = build.get("route")
     return {"goal": build.get("goal"), "context": build.get("context"), "toolsets": build.get("toolsets"),
             "endpoint": list(build.get("endpoint") or ()), "model": getattr(child, "model", None),
-            "session_id": session_id, "route_request": getattr(route, "request", None)}
+            "session_id": session_id, "route_request": getattr(route, "request", None),
+            "output_schema": build.get("output_schema")}
 
 
 def record_start(run: Any) -> None:
@@ -313,8 +314,8 @@ def record_start(run: Any) -> None:
                       # The async unit whose ledger row reports this run (``<call>-k`` with independent completions).
                       "unit_id": getattr(child, "_delegation_unit_id", None),
                       "task_index": getattr(run, "task_index", None),
-                      "start_cwd": start_cwd, "cwd": durable["cwd"], "worktree": prev.get("worktree")
-                      or run.worktree_info, "outcome": "running", "resume_mode": None,
+                      "start_cwd": start_cwd, "cwd": durable["cwd"], "worktree": run.worktree_info
+                      or prev.get("worktree"), "outcome": "running", "resume_mode": None,
                       # Kept across continues: a tree the child made in an earlier run is still its own.
                       "worktrees_at_start": prev.get("worktrees_at_start") or start_trees,
                       # A promise belongs to one stop: this run's own stop (or boot recovery) makes it afresh.
@@ -731,13 +732,23 @@ def retry_hand_backs() -> None:
 
 
 def last_workspace(parent_agent: Any, sid: str) -> Optional[dict[str, Any]]:
-    """``{cwd, worktree}`` the child stopped in, for a continue to start there instead of the parent's cwd."""
+    """``{cwd, worktree}`` the child stopped in, for a continue to start there instead of the parent's cwd. An
+    isolated child gets its own worktree back or ``WorktreeUnavailable`` is raised."""
     record = _write(_db_path_for(parent_agent), lambda ledger: _row(ledger, sid)) or {}
     cwd = record.get("cwd")
+    worktree = record.get("worktree") if isinstance(record.get("worktree"), dict) else None
+    if worktree and worktree.get("path"):
+        from agent.subagents.worktree import reattach_subagent_worktree
+        kept = os.path.isdir(worktree["path"]) and not worktree.get("pruned")
+        info = reattach_subagent_worktree(worktree)
+        root = os.path.realpath(info["path"])
+        # A tree that was removed took the child's directory along: then only one inside it is a place to resume.
+        stay = isinstance(cwd, str) and os.path.isdir(cwd) and (
+            kept or os.path.realpath(cwd).startswith(root + os.sep))
+        return {"cwd": cwd if stay else info["path"], "worktree": info}
     if not (isinstance(cwd, str) and os.path.isdir(cwd)):
         return None
-    worktree = record.get("worktree") if isinstance(record.get("worktree"), dict) else None
-    return {"cwd": cwd, "worktree": worktree if worktree and os.path.isdir(worktree.get("path") or "") else None}
+    return {"cwd": cwd, "worktree": None}
 
 
 # ── worktree sweep pin ─────────────────────────────────────────────────────

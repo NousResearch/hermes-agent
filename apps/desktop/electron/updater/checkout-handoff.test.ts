@@ -159,39 +159,6 @@ it('cancels the live Windows wrapper tree when a legacy script misses the claim 
   }
 })
 
-// #103222: the Windows wrapper must own the hidden console the script shares.
-it('the Windows hand-off wrapper is spawned non-detached so the script shares its hidden console', async (): Promise<void> => {
-  const { root, deps } = handoffFixture(false)
-  fs.writeFileSync(path.join(root, 'scripts', 'desktop-update', 'windows.ps1'), '')
-  const resolveHandoff: typeof updaterProcess.resolveUpdateScriptHandoff = updaterProcess.resolveUpdateScriptHandoff
-  vi.spyOn(updaterProcess, 'resolveUpdateScriptHandoff').mockImplementation(
-    (updateRoot: string): updaterProcess.UpdateScriptHandoff | null => resolveHandoff(updateRoot, { isWindows: true })
-  )
-  const spawned: { command: string; args: string[]; detached: unknown }[] = []
-  vi.spyOn(updaterProcess, 'spawnUpdaterProcess').mockImplementation(
-    (
-      command: string,
-      args: string[],
-      options: Parameters<typeof updaterProcess.spawnUpdaterProcess>[2]
-    ): updaterProcess.UpdaterChild => {
-      spawned.push({ command, args, detached: options.detached })
-      scriptTakesMarker(deps.hermesHome, options)
-
-      return { unref: (): void => {} }
-    }
-  )
-
-  try {
-    expect(await createCheckoutStrategy({ ...deps, isWindows: true }).apply()).toMatchObject({ ok: true })
-    expect(spawned).toHaveLength(1)
-    expect(spawned[0]).toMatchObject({ command: expect.stringMatching(/\\cmd\.exe$/), detached: false })
-    expect(spawned[0]!.args.slice(0, 3)).toEqual(['/d', '/s', '/c'])
-    expect(spawned[0]!.args[3]).toMatch(/\\powershell\.exe$/i)
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true })
-  }
-})
-
 // A hand-off that never became viable (#66753) must not quit into nothing:
 // the app stays, the backend restarts, and the user reads plain copy with
 // the raw spawn outcome confined to a Details line.

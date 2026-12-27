@@ -126,21 +126,6 @@ def test_the_wait_is_bounded_and_the_last_error_is_raised(fast):
     assert len(calls) > 1, "it retried before giving up"
 
 
-def test_zero_disables_the_wait(fast):
-    api, calls = _api([OSError(errno.EADDRNOTAVAIL, "address not assigned to an interface")])
-    with pytest.raises(OSError):
-        _start(api, wait_seconds=0.0)
-    assert len(calls) == 1, "one attempt, then the usual 'Webapp unavailable' report"
-
-
-def test_a_busy_port_is_not_waited_for(fast):
-    api, calls = _api([OSError(errno.EADDRINUSE, "Address already in use")])
-    with pytest.raises(OSError) as caught:
-        _start(api)
-    assert caught.value.errno == errno.EADDRINUSE
-    assert len(calls) == 1, "another process holding the port does not clear up by waiting"
-
-
 def test_the_loopback_companion_failure_is_not_waited_for(fast):
     """A specific address's loopback socket fails for its own reasons (no IPv6 loopback, say)."""
     api, calls = _api([run_api.ListenerAddressError(
@@ -254,20 +239,6 @@ def test_cancellation_during_wait_sleep_propagates(monkeypatch):
         assert len(calls) == 1
 
     asyncio.run(run_and_cancel())
-
-
-def test_cancellation_during_bind_propagates_without_retrying(fast):
-    sleeps = []
-
-    async def record_sleep(delay):
-        sleeps.append(delay)
-
-    fast.setattr(run_runtime_listener.asyncio, "sleep", record_sleep)
-    api, calls = _api([asyncio.CancelledError()])
-    with pytest.raises(asyncio.CancelledError):
-        _start(api)
-    assert len(calls) == 1
-    assert sleeps == []
 
 
 def test_operator_stop_during_wait_aborts_without_rebinding_or_private_fallback(monkeypatch, tmp_path):

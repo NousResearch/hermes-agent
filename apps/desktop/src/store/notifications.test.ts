@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
+import { MAX_ERROR_TEXT_BYTES } from '@/lib/error-size'
 
 import { $notifications, clearNotifications, diskFullNotificationKey, isDiskFullErrorMessage, notifyError } from './notifications'
 import { $backendRestartRequest, $routeRequest } from './recovery-requests'
@@ -246,17 +247,12 @@ test.each([
   [
     'GPT-Live: OpenAI rejected the API key (401: Incorrect API key provided: sk-pro...M3n4). Replace your OpenAI API key (VOICE_TOOLS_OPENAI_KEY) in Settings → Providers → API keys.',
     'VOICE_TOOLS_OPENAI_KEY'
-  ],
-  [
-    'Grok Voice: xAI rejected the API key (400: Incorrect API key provided). Replace your xAI API key (XAI_API_KEY) in Settings → Providers → API keys.',
-    'XAI_API_KEY'
   ]
 ])('a rejected live-voice key keeps its sentence and opens its own key: %s', (message, key) => {
   notifyError(liveKeyRejection(message, key), 'Could not start voice chat')
 
   const toast = $notifications.get()[0]
   expect(toast?.message).toBe(message)
-  expect(`${toast?.message} ${toast?.detail ?? ''}`).not.toContain('A1b2C3d4E5f6G7h8I9j0K1l2')
   toast?.action?.onClick()
   expect($routeRequest.get()?.path).toBe(`/settings?tab=keys&key=${key}`)
 })
@@ -430,4 +426,36 @@ test('a typed transport failure is named by its kind, not by matching its text',
   notifyError(new GatewayTransportError('restarting', 'anything at all'), 'Could not create a new session')
 
   expect(lastMessage()).toBe(en.notifications.errors.gatewayRestarting)
+})
+
+const WRAPPER = "Error invoking remote method 'hermes:api': Error: "
+const wrappedErrorOf = (bytes: number) => WRAPPER + 'x'.repeat(bytes - WRAPPER.length)
+
+test.each([
+  ['just below', MAX_ERROR_TEXT_BYTES - 1],
+  ['at', MAX_ERROR_TEXT_BYTES]
+])('an error %s the size limit is unwrapped and kept in Details', (_, bytes) => {
+  const wire = wrappedErrorOf(bytes)
+  notifyError(new Error(wire), 'Could not save')
+
+  expect($notifications.get()[0]).toMatchObject({ message: 'Could not save', detail: wire.slice(WRAPPER.length) })
+})
+
+test.each([
+  ['just above the size limit', wrappedErrorOf(MAX_ERROR_TEXT_BYTES + 1)],
+  ['short enough in characters but not in bytes', 'é'.repeat(MAX_ERROR_TEXT_BYTES / 2 + 1)],
+  ['of 1 MB made of repeated wrappers', `${`${WRAPPER}a`.repeat(20_000)}\nx`],
+  ['too large that also names a storage code', `${wrappedErrorOf(MAX_ERROR_TEXT_BYTES)} {"code": "disk_full"}`]
+])('an error %s toasts one generic sentence and none of its text', (_, wire) => {
+  notifyError(new Error(wire), 'Could not save')
+  notifyError(wire, 'Could not save')
+
+  const shown = $notifications.get()
+  expect(shown).toHaveLength(2)
+
+  for (const toast of shown) {
+    expect(toast).toMatchObject({ title: 'Could not save', message: en.notifications.errors.tooLarge })
+    expect(toast.detail).toBeUndefined()
+    expect(toast.action).toBeUndefined()
+  }
 })

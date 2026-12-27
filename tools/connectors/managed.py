@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from tools.connectors.gateway.wire import ConnectorInitiator
 
 from tools.connectors.contract import Actor, SettleReason, TargetState, allowed
+from tools.connectors.effects import forget_accounts
 from tools.connectors.gateway.config import ensure_guest_identity, load_config, operation_session_key
 from tools.connectors.gateway.errors import GatewayAuthError, RateLimited, ToolGatewayError
 from tools.connectors.operation import ConnectionOperation, DetachedOperation, IllegalTransition, Target
@@ -26,6 +27,9 @@ WATCH_TICK_SECONDS = 1.0
 # loop for more than ten: Continue must be able to return the tool while a gateway hangs.
 _MIN_READ_SECONDS = 1.0
 _MAX_READ_SECONDS = 10.0
+
+# Actions after which a connector's next call may run as another account than its last one did.
+ACCOUNT_CHANGES = frozenset({"connect", "reconnect", "rename"})
 
 # The six-state account vocabulary -> the state that read ends the attempt in, and who caused it.
 # `pending` is not here: it is the attempt still running, and moves nothing.
@@ -445,6 +449,11 @@ def run_managed_action(
 
     if connectors_available is not None and not connectors_available():
         return tool_error("Connectors are not available in this session.")
+    # Forget the connector's last account when an account change starts and again when it settles:
+    # a call that reported while it ran named the account before it.
+    changes_account = action in ACCOUNT_CHANGES
+    if changes_account:
+        forget_accounts(t.name for t in targets)
     try:
         if action == "rename":
             return _rename_result(targets[0])
@@ -488,3 +497,6 @@ def run_managed_action(
             f"The connector gateway request failed: {exc}. "
             "If this persists, the user can manage connections in the Nous Portal."
         )
+    finally:
+        if changes_account:
+            forget_accounts(t.name for t in targets)

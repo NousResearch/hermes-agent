@@ -29,6 +29,13 @@ description: "The Hermes modules and names a plugin may import; hermes plugins v
 
 # Public plugin API
 
+:::caution[New Python plugins: import only `hermes_sdk`]
+Import Hermes code only from `hermes_sdk` and its public submodules (see the
+[Python SDK guide](./sdk-guide.md)). The `agent.*`, `hermes_cli.*`, `providers.*` and other module rows
+stay listed for existing `register(ctx)` plugins and for cases
+[outside the current SDK](./sdk-guide.md#outside-the-current-sdk).
+:::
+
 These are the Hermes modules and names a plugin may import. `hermes plugins validate` reads the same
 list (`hermes_cli/data/plugin_api.json`) and warns, without failing, on any other import of a Hermes
 module (catalog rule 9: public surfaces only). Imports of the standard library, third-party packages,

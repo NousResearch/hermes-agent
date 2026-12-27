@@ -49,7 +49,7 @@ def test_the_owning_session_runs_it_typed_and_titled_even_with_process_notificat
     ((text, kwargs),) = submits
     assert text == format_process_notification(HOOK_WAKE)
     assert (kwargs["display_kind"], kwargs["display_metadata"]) == (
-        "internal_notification", {"display_text": "Shell Hook Wake: agent-bus ready"})
+        "internal_notification", {"display_text": "Shell Hook Wake: agent-bus ready", "presentation": "notice"})
     assert [s["text"] for s in statuses] == ["Shell Hook Wake: agent-bus ready"]
 
 

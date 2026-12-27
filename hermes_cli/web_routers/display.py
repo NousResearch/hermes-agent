@@ -101,11 +101,9 @@ async def display_ws(ws: WebSocket) -> None:
 
 
 def _signed_out(ws: WebSocket, info: dict) -> bool:
-    """True when the browser tab that asked for this viewer has signed out since (the ticket's
-    browser credential generation is no longer current); otherwise the viewer is tracked with that
-    tab's sockets, so signing out closes it too. A ticket a native client minted carries no browser
-    credential and is left alone."""
-    from hermes_cli.browser_credential import is_current
+    """A viewer follows its browser or native login, including sign-out while viewing.
+    Other grants have no login binding and are left alone."""
+    from hermes_cli.webapp_sign_in import is_current
     from hermes_cli.web_session_sockets import track
     admitted = info.get("admitted_with")
     if admitted is None:

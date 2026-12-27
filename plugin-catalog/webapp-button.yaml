@@ -1,0 +1,22 @@
+# Webapp Button — one-click access to the Hermes Webapp from Desktop.
+name: webapp-button
+title: Webapp Button
+repo: https://github.com/g3org3yo/webapp-button
+sha: 638d9824a85714a44dba02ea945b22842bd72cd5
+description: "One-click access to the Hermes Webapp (or standalone Dashboard) from Hermes Desktop: a \"Webapp\" statusbar chip with a live liveness dot and a \"Webapp\" sidebar launcher that opens the configured Webapp URL in your default browser via ordinary navigation (`os.openExternal`, with `ctx.runAction('nav.settings')` shortcut when Web Access is disabled). Backend `GET /api/plugins/webapp-button/status` uses only the public `hermes_cli.config.load_config_readonly()` API and performs a read-only unauthenticated `GET /api/status` probe — no private gateway control, no host credentials, no sign-in ticket minting, and zero private core imports. Automatically migrates `hermes.plugin.dashboard-button.autoOpen` and `plugins.entries.dashboard-button.settings` from the old `dashboard-button` plugin ID."
+maintainer: g3org3yo
+tier: community
+category: desktop
+requires_hermes: ">=0.21.2"
+version: "1.3.0"
+docs_url: https://github.com/g3org3yo/webapp-button/blob/638d9824a85714a44dba02ea945b22842bd72cd5/README.md
+platforms: [linux, macos, windows]
+readme: true
+known_issues:
+  - "Hermes Webapp sets `Content-Security-Policy: frame-ancestors 'none'`, so the launcher opens an ordinary full browser tab instead of embedding in an iframe; sign in through Webapp normally if authentication is enabled."
+  - "The sidebar row and statusbar chip appear after one desktop restart because desktop plugins load from `<HERMES_HOME>/desktop-plugins/` at app startup."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

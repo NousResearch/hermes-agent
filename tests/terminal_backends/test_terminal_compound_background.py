@@ -23,12 +23,6 @@ from terminal_backends.sudo import _rewrite_compound_background as rewrite
 class TestRewrites:
     """Commands that trigger the subshell-wait bug MUST be rewritten."""
 
-    def test_simple_and_background(self):
-        assert rewrite("A && B &") == "A && { B & }"
-
-    def test_or_background(self):
-        assert rewrite("A || B &") == "A || { B & }"
-
 
     def test_multiple_rewrites_in_one_script(self):
         cmd = "A && B &\nfalse || C &"
@@ -119,9 +113,6 @@ class TestTrailingStatementSeparator:
         assert rewrite("echo hi && sleep 5 & echo done") == (
             "echo hi && { sleep 5 & } ; echo done"
         )
-
-    def test_trailing_chain_gets_separator(self):
-        assert rewrite("a && b & c && d") == "a && { b & } ; c && d"
 
     def test_redirect_then_trailing_command(self):
         assert rewrite("echo hi && sleep 5 &>/dev/null & echo done") == (

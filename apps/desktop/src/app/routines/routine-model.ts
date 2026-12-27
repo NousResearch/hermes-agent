@@ -11,9 +11,9 @@ import { jobRunInFlight } from '../cron/run-control'
 /** Why a routine needs attention (proposal point 3: "Problems first"). */
 export type RoutineIssue = 'delivery' | 'failed' | 'overdue'
 
-export type RoutineGroup = 'attention' | 'finished' | 'paused' | 'scheduled'
+export type RoutineGroup = 'attention' | 'external' | 'finished' | 'paused' | 'scheduled'
 
-export const ROUTINE_GROUPS: readonly RoutineGroup[] = ['attention', 'scheduled', 'paused', 'finished']
+export const ROUTINE_GROUPS: readonly RoutineGroup[] = ['attention', 'scheduled', 'external', 'paused', 'finished']
 
 export type RoutineStatus = 'delivery' | 'failed' | 'finished' | 'on' | 'overdue' | 'paused' | 'running'
 
@@ -63,6 +63,11 @@ export function routineSpent(job: CronJob): boolean {
   return state === 'completed' || (state === 'error' && !RECURRING.has(job.schedule?.kind ?? ''))
 }
 
+/** Whether the next run on show depends on an external scheduler, whatever group the routine is in. */
+export function nextRunIsExternal(job: CronJob): boolean {
+  return Boolean(job.external_scheduler && job.next_run_at) && !resting(job)
+}
+
 export function routineGroup(job: CronJob, nowMs = Date.now()): RoutineGroup {
   if (routineIssue(job, nowMs)) {
     return 'attention'
@@ -72,7 +77,12 @@ export function routineGroup(job: CronJob, nowMs = Date.now()): RoutineGroup {
     return 'finished'
   }
 
-  return routinePaused(job) ? 'paused' : 'scheduled'
+  if (routinePaused(job)) {
+    return 'paused'
+  }
+
+  // Not a problem: it is on, but nothing here knows whether the external scheduler holds the next run.
+  return job.external_scheduler ? 'external' : 'scheduled'
 }
 
 /** Every routine in the panel's order: its groups top to bottom, each by title. */
@@ -99,7 +109,13 @@ export function routineNeedsAttention(job: CronJob, nowMs = Date.now()): boolean
 
 /** The panel's groups, each sorted by title; a group with nothing in it is left out by the caller. */
 export function groupRoutines(jobs: readonly CronJob[], nowMs = Date.now()): Record<RoutineGroup, CronJob[]> {
-  const groups: Record<RoutineGroup, CronJob[]> = { attention: [], finished: [], paused: [], scheduled: [] }
+  const groups: Record<RoutineGroup, CronJob[]> = {
+    attention: [],
+    external: [],
+    finished: [],
+    paused: [],
+    scheduled: []
+  }
 
   for (const job of jobs) {
     groups[routineGroup(job, nowMs)].push(job)

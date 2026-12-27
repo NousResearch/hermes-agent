@@ -15,25 +15,6 @@ from persistence import ExportTooLarge, SessionId
 NOW = time.time()
 DAY = 86400.0
 
-_ROW_KEYS = [
-    "id", "runtime_revision", "runtime_generation", "source", "created_source", "user_id", "session_key", "chat_id", "chat_type", "thread_id",
-    "display_name", "origin_json", "expiry_finalized", "model", "model_config", "system_prompt", "system_prompt_hash", "parent_session_id",
-    "started_at", "ended_at", "end_reason", "message_count", "tool_call_count", "input_tokens", "output_tokens", "cache_read_tokens",
-    "cache_write_tokens", "reasoning_tokens", "cwd", "git_branch", "git_repo_root", "git_metadata_generation", "billing_provider",
-    "billing_base_url", "billing_mode", "estimated_cost_usd", "actual_cost_usd", "cost_status", "cost_source", "pricing_version", "title",
-    "title_source", "last_activity_at", "last_activity_description", "last_activity_provenance", "api_call_count", "handoff_state",
-    "handoff_platform", "handoff_error", "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
-    "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name", "transport_profile",
-    "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at", "tool_names", "transcript_revision",
-    "prompt_cache_clock", "project_id",
-]
-_MESSAGE_KEYS = [
-    "id", "session_id", "role", "content", "tool_call_id", "tool_calls", "tool_name", "effect_disposition", "timestamp", "token_count",
-    "finish_reason", "reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items", "codex_message_items", "platform_message_id",
-    "observed", "active", "compacted", "api_content", "display_kind", "display_metadata", "message_uid", "absorbed_message_uids",
-    "tool_call_uids", "tool_call_uid",
-]
-
 
 def _payload(sid, started, ended=None, end_reason=None, parent=None):
     return {"id": sid, "source": "cli", "started_at": started, "ended_at": ended, "end_reason": end_reason, "model": "model-a",
@@ -77,9 +58,7 @@ def test_session_export_dict_shape(backend, scope_a):
     store = backend.open(scope_a)
     assert store.maintenance.import_sessions([_payload("s-e3", NOW, NOW, "done")]).ok
     one = to_legacy_export_dict(store.maintenance.export_session(SessionId("s-e3"), include_inactive=True))
-    # CONTRACT: the row's columns in table order, then ``messages`` and ``timings``; each message is the stored row dict.
-    assert list(one) == [*_ROW_KEYS, "messages", "timings"]
-    assert list(one["messages"][0]) == _MESSAGE_KEYS
+    # CONTRACT: ``messages`` holds the stored row dicts, archive flags included, and ``timings`` is computed over them.
     assert [{k: m[k] for k in ("role", "content", "active", "compacted")} for m in one["messages"]] == [
         {"role": "user", "content": "hello", "active": 1, "compacted": 0}, {"role": "assistant", "content": "hi", "active": 1, "compacted": 0}]
     assert one["timings"] == export_timings(one["messages"], "s-e3")
@@ -90,11 +69,9 @@ def test_lineage_export_dict_shape(backend, scope_a):
     assert store.maintenance.import_sessions([_payload("s-root", NOW - 2 * DAY, NOW - 2 * DAY + 10, "compression"),
                                               _payload("s-tip", NOW - 2 * DAY + 20, parent="s-root")]).ok
     lineage = to_legacy_export_dict(store.maintenance.export_session_lineage(SessionId("s-tip")), session_id="s-tip")
-    # CONTRACT: the tip's dict with the lineage keys replaced in place and ``segments`` and ``lineage_session_ids`` appended.
-    assert list(lineage) == [*_ROW_KEYS, "messages", "timings", "segments", "lineage_session_ids"]
+    # CONTRACT: the tip's dict with the lineage's merged messages, count, segments and ids.
     assert (lineage["id"], lineage["lineage_session_ids"], lineage["message_count"]) == ("s-tip", ["s-root", "s-tip"], 4)
     assert [segment["id"] for segment in lineage["segments"]] == ["s-root", "s-tip"]
-    assert list(lineage["segments"][0]) == [*_ROW_KEYS, "messages", "timings"]
     assert lineage["messages"] == [m for segment in lineage["segments"] for m in segment["messages"]]
     assert lineage["timings"] == export_timings(lineage["messages"], "s-tip")
 

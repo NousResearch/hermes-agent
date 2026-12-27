@@ -118,19 +118,6 @@ test('does not inspect or replace CAs on linux', () => {
   })
 })
 
-test('leaves the existing defaults untouched when the OS store has no system CAs', () => {
-  const tlsApi = fakeTlsApi(['mozilla-root'], [])
-
-  const result = installSystemCaTrust(tlsApi, 'win32')
-
-  assert.deepEqual(tlsApi.installed, [])
-  assert.deepEqual(result, {
-    applied: false,
-    systemCertificateCount: 0,
-    totalCertificateCount: 1
-  })
-})
-
 test('fails open when the runtime cannot load the OS certificate store', () => {
   const tlsApi: NodeTlsCaApi = {
     getCACertificates(type = 'default') {

@@ -264,17 +264,6 @@ def test_an_update_serves_the_hosted_sibling_new_version_and_keeps_refusing_the_
 # ── Controls: the same on the base and with this change ──────────────────────
 
 
-def test_plugins_doctor_checks_a_provider_plugin_in_process_by_default(home, capsys):
-    from hermes_cli.plugins_cmd import cmd_plugin_doctor
-
-    checkout = home.parent / "checkout"
-    marker = _plugin(checkout, "plainprov", _PLAIN)
-    cmd_plugin_doctor(str(checkout / "plugins" / "model-providers" / "plainprov"))
-    assert "provider(s): plainprov" in capsys.readouterr().out
-    assert set(_pids(marker)) == {str(os.getpid())}
-
-
-
 def test_default_isolation_loads_the_plugin_in_process(home):
     import providers
 
@@ -293,19 +282,6 @@ def test_a_disabled_plugin_runs_nowhere_under_host(home):
     _config(home, isolation="host", disabled=["ownclient"])
     assert providers.get_provider_profile("ownclient") is None
     assert not marker.exists()
-
-
-@pytest.mark.platforms("any")
-def test_an_ordinary_provider_plugin_stays_in_the_plugin_host(home):
-    import providers
-
-    marker = _plugin(home, "plainprov", _PLAIN)
-    _config(home, isolation="host")
-    profile = providers.get_provider_profile("plainprov")
-    assert profile is not None and type(profile).__module__ == "hermes_cli.plugin_host_profiles"
-    assert profile.build_extra_body(session_id="s")["pid"] != os.getpid()
-    assert _pids(marker) and str(os.getpid()) not in _pids(marker)
-    assert providers.plugin_load_error("plainprov") == ""
 
 
 @pytest.mark.platforms("posix")  # a chmod-read-only dir

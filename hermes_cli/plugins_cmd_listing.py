@@ -77,6 +77,12 @@ def _json_value(value: Any, active: set[int] | None = None) -> Any:
 
 def cmd_list(args: Any | None = None) -> None:
     """List all plugins (bundled + user) with enabled/disabled state."""
+    from hermes_cli.plugins_cmd_catalog import same_source_snapshot
+    with same_source_snapshot():  # one catalog read for every pinned repo-link row
+        _list(args)
+
+
+def _list(args: Any | None) -> None:
     console = _pc()._console()
     entries = _pc()._discover_all_plugins()
     if not entries:

@@ -43,7 +43,7 @@ export function modelResetMs(provider: ModelOptionProvider, model: string, nowMs
   return limit?.scope === 'models' ? parseMs(limit.models?.[model]) : null
 }
 
-/** Remaining share at or under which a picker shows the usage chip, and turns it amber. */
+/** Remaining share at or under which a picker says the limit is close, and turns the chip amber. */
 export const USAGE_NOTICE_PERCENT = 20
 export const USAGE_WARN_PERCENT = 10
 

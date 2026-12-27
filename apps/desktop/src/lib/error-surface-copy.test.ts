@@ -5,6 +5,23 @@ import { TRANSLATIONS } from '@/i18n'
 import { errorCardActions, parseErrorSurface } from './error-surface'
 import { errorCardText } from './error-surface-copy'
 
+it('keeps the Claude Code renewal step and offers Retry instead of updating an API key', () => {
+  const message = 'Renew your login in Claude Code on this Mac, then retry.'
+  const surface = parseErrorSurface({
+    layer: 'auth',
+    code: 'claude_code_refresh_blocked',
+    auth_kind: 'oauth',
+    provider: 'anthropic',
+    provider_label: 'Anthropic',
+    message,
+    retryable: false
+  })
+  const copy = errorCardText(TRANSLATIONS.en.assistant.thread, surface)
+  expect(copy.title).toContain('Claude Code')
+  expect(copy.body).toBe(message)
+  expect(errorCardActions(surface)).toEqual({ primary: 'retry', secondary: 'sign_in_again' })
+})
+
 const codes = [
   'provider_policy_blocked',
   'data_policy_denied',

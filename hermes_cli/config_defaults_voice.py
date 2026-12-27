@@ -30,7 +30,9 @@ VOICE_DEFAULTS = {
         #   api_key      — the OpenAI API key only
         #   nous         — the Nous credits only (billed per second)
         "auth": "auto",
-        "model": "gpt-live-1.1",
+        # Unset: gpt-live-1.2 on Nous credits, gpt-live-1.1 on an OpenAI key (the ChatGPT sign-in
+        # always runs gpt-live-1.1-codex). gpt-live-1.2 | gpt-live-1.1 | gpt-live-1 (deprecated)
+        "model": "",
         "voice": "cedar",  # cedar | marin | quartz | ripple | vesper | willow | stone | gleam | meridian | ...
         # Extra sentences appended to the live model's conversation persona (tone, pacing, language).
         "instructions": "",

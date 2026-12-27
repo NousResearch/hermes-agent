@@ -128,14 +128,36 @@ function isBeforeCursorMessageUrl(url: string): boolean {
   return url.includes(`/api/sessions/${SEG3_ID}/messages?`) && url.includes('before_cursor=')
 }
 
+/**
+ * Wheel up like a reader, until the transcript's start or `done`. Only reader input moves a transcript
+ * that follows its live end: the scroll a Playwright click does by itself is layout to the app, which
+ * may put the view back while the click is still aiming, for as long as the click retries.
+ */
+async function wheelUp(page: Page, transcript: Locator, done: () => boolean = () => false): Promise<void> {
+  await transcript.hover()
+
+  for (let notch = 0; notch < 200 && !done(); notch += 1) {
+    if ((await transcript.evaluate(el => el.scrollTop)) === 0) {
+      return
+    }
+
+    await page.mouse.wheel(0, -1200)
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  }
+}
+
 async function pageBackToCursorCount(
   page: Page,
+  transcript: Locator,
   showEarlier: Locator,
   targetCount: number,
   getStartedCount: () => number,
   getCompletedCount: () => number
 ): Promise<void> {
   for (let attempt = 0; attempt < 10 && getCompletedCount() < targetCount; attempt += 1) {
+    // Reaching the top can page by itself; stop there, so the next page waits for its own step.
+    await wheelUp(page, transcript, () => getStartedCount() >= targetCount)
+
     // Once a before_cursor request for this page is already in flight (or awaiting body parse),
     // wait for its response instead of clicking Show earlier again while the landing page may
     // retire and detach the button mid-click.
@@ -148,9 +170,9 @@ async function pageBackToCursorCount(
     await expect(showEarlier).toBeVisible({ timeout: 15_000 })
     const startedBeforeClick = getStartedCount()
 
-    // Bounded click timeout: scrolling Show earlier into view can trigger top-edge auto-paging
-    // and retire the button before the pointer click finishes; if a cursor request fired, that
-    // detachment is the expected completion, not a hang.
+    // Bounded click timeout: reaching Show earlier can trigger top-edge auto-paging and retire
+    // the button before the pointer click finishes; if a cursor request fired, that detachment
+    // is the expected completion, not a hang.
     await showEarlier.click({ timeout: 5_000 }).catch(() => false)
 
     if (getStartedCount() > startedBeforeClick || getStartedCount() >= targetCount) {
@@ -175,10 +197,11 @@ async function pageBackToCursorCount(
   await expect.poll(getCompletedCount, { timeout: 15_000 }).toBeGreaterThanOrEqual(targetCount)
 }
 
-async function revealMessageByText(page: Page, showEarlier: Locator, text: string): Promise<void> {
+async function revealMessageByText(page: Page, transcript: Locator, showEarlier: Locator, text: string): Promise<void> {
   const target = page.getByText(text)
 
   for (let clicks = 0; clicks < 10; clicks += 1) {
+    await wheelUp(page, transcript)
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 
     if (await target.isVisible().catch(() => false)) {
@@ -269,6 +292,7 @@ test('Webapp pages older messages by before_cursor without drift under live appe
 
       await pageBackToCursorCount(
         page,
+        transcript,
         showEarlier,
         1,
         () => cursorRequestsStarted,
@@ -294,6 +318,7 @@ test('Webapp pages older messages by before_cursor without drift under live appe
 
       await pageBackToCursorCount(
         page,
+        transcript,
         showEarlier,
         2,
         () => cursorRequestsStarted,
@@ -322,7 +347,7 @@ test('Webapp pages older messages by before_cursor without drift under live appe
       expect(String(olderToolMsg?.content ?? '')).not.toContain(OLDER_TERMINAL_TAIL)
 
       // Reveal remaining in-memory DOM window slices until SEG1_MSG_000 is mounted and Show earlier retires.
-      await revealMessageByText(page, showEarlier, 'SEG1_MSG_000 first prompt')
+      await revealMessageByText(page, transcript, showEarlier, 'SEG1_MSG_000 first prompt')
 
       await expect(page.getByText('SEG1_MSG_000 first prompt')).toBeVisible({ timeout: 15_000 })
       // Once has_more: false landed and DOM window reached the start, Show earlier is retired with no 3rd cursor call.
@@ -335,6 +360,8 @@ test('Webapp pages older messages by before_cursor without drift under live appe
         .locator('[data-slot="disclosure-row-toggle"]')
         .filter({ hasText: 'older-page-check' })
         .first()
+
+      await wheelUp(page, transcript)
 
       if (!(await terminalToggle.isVisible().catch(() => false))) {
         const runToggle = page

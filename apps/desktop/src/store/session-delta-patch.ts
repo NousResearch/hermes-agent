@@ -491,7 +491,8 @@ function upsertInDestinationSlice(
   row: SessionInfo,
   destination: 'cron' | 'messaging' | 'recents',
   allow: AllowedDeltaTargets,
-  activeConnectionId: null | string
+  activeConnectionId: null | string,
+  skipProjectCaches = false
 ): { needsProjectTreeRefresh: boolean; stalePortalProjects: StalePortalProjectTarget[] } {
   if (destination === 'cron') {
     if (allow.cron) {
@@ -513,6 +514,10 @@ function upsertInDestinationSlice(
     upsertInSlice(setSessions, owner, row)
   }
 
+  if (skipProjectCaches) {
+    return { needsProjectTreeRefresh: false, stalePortalProjects: [] }
+  }
+
   return patchProjectCaches(owner, row, allow, activeConnectionId)
 }
 
@@ -522,7 +527,8 @@ function routePatchedSessionRow(
   existing: SessionInfo | undefined,
   hidden: boolean,
   allow: AllowedDeltaTargets,
-  activeConnectionId: null | string
+  activeConnectionId: null | string,
+  subagentVisibleInSidebar = false
 ): SessionDeltaPatchResult {
   const touchedArchived = reconcileArchivedForDelta(owner, row, allow.archived)
 
@@ -534,7 +540,7 @@ function routePatchedSessionRow(
 
   const source = normalizeSessionSource(row.source ?? '')
 
-  if (source && NON_SIDEBAR_LOCAL_SOURCES.has(source)) {
+  if (source && NON_SIDEBAR_LOCAL_SOURCES.has(source) && !subagentVisibleInSidebar) {
     const projectSync = routeNonSidebarLocalSource(owner, row, source, allow, activeConnectionId)
 
     return {
@@ -544,7 +550,6 @@ function routePatchedSessionRow(
       touchedArchived
     }
   }
-
   const destination: 'cron' | 'messaging' | 'recents' =
     source === 'cron' ? 'cron' : isMessagingSource(source) ? 'messaging' : 'recents'
 
@@ -554,11 +559,13 @@ function routePatchedSessionRow(
   // the list endpoint, unless a fresher refresh for that slice fenced this owner.
   // For Recents rows, still patch project caches (and keep their refresh targets)
   // because the flat-list fallback does not refresh `$projectTree` or Portal projects.
+  const skipProjectCaches = Boolean(source && NON_PROJECT_LOCAL_SOURCES.has(source))
+
   if (!existing && !row.title?.trim() && !row.preview?.trim()) {
     const destinationAllowed =
       destination === 'cron' ? allow.cron : destination === 'messaging' ? allow.messaging : allow.recents
     const projectSync =
-      destination === 'recents'
+      destination === 'recents' && !skipProjectCaches
         ? patchProjectCaches(owner, row, allow, activeConnectionId)
         : { needsProjectTreeRefresh: false, stalePortalProjects: [] }
 
@@ -570,7 +577,14 @@ function routePatchedSessionRow(
     }
   }
 
-  const upsertSync = upsertInDestinationSlice(owner, row, destination, allow, activeConnectionId)
+  const upsertSync = upsertInDestinationSlice(
+    owner,
+    row,
+    destination,
+    allow,
+    activeConnectionId,
+    skipProjectCaches
+  )
 
   return {
     fallbackToFullRefresh: false,
@@ -643,9 +657,25 @@ async function applySingleSessionDelta(
       return emptyDeltaPatchResult({ fallbackToFullRefresh: anyListTargetAllowed(allow) })
     }
 
-    const raw = fetched as SessionInfo & { end_reason?: null | string; hidden?: boolean | number }
-
-    if (raw.end_reason === 'compression' || (fetched.parent_session_id && !existing)) {
+    const raw = fetched as SessionInfo & {
+      end_reason?: null | string
+      hidden?: boolean | number
+      show_subagents?: boolean
+    }
+    const source = normalizeSessionSource(fetched.source ?? '')
+    // Honor an explicit boolean from the backend (false wins over any leftover cached row);
+    // only fall back to scanning $sessions on older backends that omit show_subagents.
+    const subagentVisibleInSidebar =
+      source === 'subagent' &&
+      (typeof raw.show_subagents === 'boolean'
+        ? raw.show_subagents
+        : $sessions.get().some(entry => normalizeSessionSource(entry.source ?? '') === 'subagent' && rowMatchesOwner(entry, owner)))
+    const isNonSidebarSource = Boolean(source && NON_SIDEBAR_LOCAL_SOURCES.has(source) && !subagentVisibleInSidebar)
+    // compression lineage rotation — never trigger a full sidebar reload for them.
+    if (
+      raw.end_reason === 'compression' ||
+      (fetched.parent_session_id && !existing && !isNonSidebarSource && !subagentVisibleInSidebar)
+    ) {
       return emptyDeltaPatchResult({ fallbackToFullRefresh: anyListTargetAllowed(allow) })
     }
 
@@ -657,7 +687,15 @@ async function applySingleSessionDelta(
 
     const [row] = keepLandedPortalMemberships([normalized], membershipEpoch)
 
-    return routePatchedSessionRow(owner, row, existing, Boolean(raw.hidden), allow, activeConnectionId)
+    return routePatchedSessionRow(
+      owner,
+      row,
+      existing,
+      Boolean(raw.hidden),
+      allow,
+      activeConnectionId,
+      subagentVisibleInSidebar
+    )
   } finally {
     endDeltaFenceRead(startedAt)
   }

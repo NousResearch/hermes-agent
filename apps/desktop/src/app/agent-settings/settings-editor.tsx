@@ -19,7 +19,7 @@ import { PluginSettingsPane, usePluginSettingsRoute } from '../settings/plugin-s
 import { SettingsBreadcrumbContext } from '../settings/primitives'
 import { SettingsOwnerContext } from '../settings/profile-scope'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from '../settings/providers-settings'
-import { SettingsDisclosure, SettingsOverview } from '../settings/settings-card'
+import { SettingsCard, SettingsDisclosure, SettingsOverview } from '../settings/settings-card'
 import type { SettingsPageProps } from '../settings/types'
 import { VaultSettings } from '../settings/vault-settings'
 
@@ -162,18 +162,18 @@ function AgentSettingsEditorContent({
             onOpenAdvanced={() => open(section === 'tools-advanced' ? 'tools' : 'tools-advanced')}
             owner={owner}
             params={params}
+            primary={
+              section === 'tools' || section === 'tools-advanced' ? <AgentToolKeys owner={owner} /> : undefined
+            }
             section={section}
           >
             {(section === 'tools' || section === 'tools-advanced') && (
-              <>
-                <AgentToolKeys owner={owner} />
-                <ConfigSettings
-                  activeSectionId="advanced"
-                  importInputRef={importInputRef}
-                  onConfigSaved={onConfigSaved}
-                  subpage="tools"
-                />
-              </>
+              <ConfigSettings
+                activeSectionId="advanced"
+                importInputRef={importInputRef}
+                onConfigSaved={onConfigSaved}
+                subpage="tools"
+              />
             )}
           </AgentCapabilitiesSettings>
         )}
@@ -183,19 +183,23 @@ function AgentSettingsEditorContent({
         {section === 'browser' && (
           <VaultSettings
             after={
-              <SettingsDisclosure
-                description={layout.summaries.browser}
-                open={tab === 'config:browser' && Boolean(page)}
-                title={t.settings.sections.advanced}
-              >
-                <BrowserRealProfilePanel profile={owner} />
-                <ConfigSettings
-                  activeSectionId="browser"
-                  importInputRef={importInputRef}
-                  onConfigSaved={onConfigSaved}
-                  subpage="network"
-                />
-              </SettingsDisclosure>
+              <>
+                <SettingsCard>
+                  <BrowserRealProfilePanel profile={owner} />
+                </SettingsCard>
+                <SettingsDisclosure
+                  description={layout.summaries.browser}
+                  open={tab === 'config:browser' && page === 'network'}
+                  title={t.settings.sections.advanced}
+                >
+                  <ConfigSettings
+                    activeSectionId="browser"
+                    importInputRef={importInputRef}
+                    onConfigSaved={onConfigSaved}
+                    subpage="network"
+                  />
+                </SettingsDisclosure>
+              </>
             }
             subpage={tab === 'vault' ? page : undefined}
           />
@@ -253,6 +257,8 @@ interface AgentCapabilitiesSettingsProps {
   section: AgentSettingsSection
   params: URLSearchParams
   onOpenAdvanced: () => void
+  /** Everyday controls rendered above Advanced (the Tools page's API keys). */
+  primary?: ReactNode
   children: ReactNode
 }
 
@@ -262,6 +268,7 @@ function AgentCapabilitiesSettings({
   section,
   params,
   onOpenAdvanced,
+  primary,
   children
 }: AgentCapabilitiesSettingsProps) {
   const { t } = useI18n()
@@ -282,6 +289,7 @@ function AgentCapabilitiesSettings({
         fixedProfile={owner.profile}
         installedPluginsOnly
       />
+      {tools && primary}
       {tools && (
         // The route owns the expanded state (tab=agent:tools-advanced): opening follows a deep link,
         // and the user's toggle writes back to it.

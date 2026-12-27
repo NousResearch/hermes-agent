@@ -40,50 +40,41 @@ function renderSettings(onClose: () => void, entry = '/settings?tab=about') {
 
 const closeButton = () => screen.queryByRole('button', { name: 'Close settings' })
 
-// HADESK-717: the redesign leaves Settings through one visible Back arrow on its home (no corner
-// close), and Escape still does the same.
-it('leaves the redesign through one Back arrow on the Settings home, and Escape still works', () => {
+it.each(['/settings', '/settings?tab=home'])('keeps %s at the top level on Escape, without Back or Close', entry => {
   $shellChoice.set(true)
   const close = vi.fn()
-  renderSettings(close, '/settings')
+  renderSettings(close, entry)
 
   expect(closeButton()).toBeNull()
-  const back = screen.getAllByRole('button', { name: 'Back' })
-  expect(back).toHaveLength(1)
-
-  fireEvent.click(back[0])
-  expect(close).toHaveBeenCalledOnce()
-
+  expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
   fireEvent.keyDown(window, { key: 'Escape' })
-  expect(close).toHaveBeenCalledTimes(2)
+  expect(close).not.toHaveBeenCalled()
+  expect(screen.getByTestId('location').textContent).toBe(entry)
 })
 
-// HADESK-998: Back on a detail page returns to the Settings home, not to the page Settings was
-// opened from; Escape still leaves Settings.
-it('steps back from a detail page to the Settings home', () => {
+it('steps from a deep link to the Settings home on Escape, but no further', () => {
   $shellChoice.set(true)
   const close = vi.fn()
   renderSettings(close)
 
-  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-  expect(close).not.toHaveBeenCalled()
-  expect(screen.getByTestId('location').textContent).toBe('/settings')
-  // Replaced, so browser Back does not reopen the detail page the arrow just left.
-  expect(screen.getByTestId('location').dataset.navigation).toBe('REPLACE')
-
   fireEvent.keyDown(window, { key: 'Escape' })
-  expect(close).toHaveBeenCalledOnce()
+  expect(screen.getByTestId('location').textContent).toBe('/settings')
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(close).not.toHaveBeenCalled()
 })
 
-it('shows the same Back arrow in the redesigned browser host', () => {
+it('shows Back only inside Account & Plan and replaces the detail page with the Settings home', () => {
   $shellChoice.set(true)
   document.documentElement.dataset.hermesDesktopHost = 'browser'
   const close = vi.fn()
   renderSettings(close, '/settings')
 
-  expect(closeButton()).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: /^Account & Plan/ }))
   fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-  expect(close).toHaveBeenCalledOnce()
+  expect(screen.getByTestId('location').textContent).toBe('/settings')
+  expect(screen.getByTestId('location').dataset.navigation).toBe('REPLACE')
+  expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
+  expect(close).not.toHaveBeenCalled()
 })
 
 it('keeps classic’s one close button', () => {

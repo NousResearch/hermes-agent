@@ -19,7 +19,8 @@ from hermes_constants import get_hermes_home
 from agent import file_safety
 from tools.connectors.gateway.errors import ToolGatewayError
 
-_CHOOSE_TARGET = "Choose a new empty folder in the project you are working on, outside the Hermes home."
+_CHOOSE_TARGET = ("Choose a new empty folder in the project you are working on, outside the Hermes home "
+                  "or in its workspace folder.")
 _RESERVED = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", re.IGNORECASE)
 
 
@@ -100,7 +101,8 @@ def _target_refusal(path: Path, workspace: Path | None, home: Path) -> str | Non
                and workspace.name == "workspace" and path.is_relative_to(workspace))
     if not path.is_absolute() or file_safety.is_broad_root(str(path)):
         return "is a filesystem root or a home folder"
-    if path.is_relative_to(home) and not sandbox:
+    # In the Docker image the home is the only writable place, and workspace is its folder for the agent's files.
+    if path.is_relative_to(home) and not sandbox and not path.is_relative_to(home / "workspace"):
         return f"is inside the Hermes home ({home}), which holds Hermes state and its temporary files"
     if path.resolve() != path:
         return "passes through a symbolic link"

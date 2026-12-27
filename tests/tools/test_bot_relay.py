@@ -14,6 +14,7 @@ relay adds to message_agent:
 
 import json
 import re
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -371,7 +372,7 @@ def test_waiter_is_a_runner_entrypoint_the_approval_gate_lets_through(root):
 
     assert detect_dangerous_command(cmd)[0] is False, cmd
     assert parts[1].endswith(Path(runner_script()).name) and parts[2] == "--wait-reply"
-    assert parts[3] == str(bot_relay.relay_root(root) / bot_relay.REPLIES_DIR / f"{'b' * 32}.json")
+    assert parts[3] == (bot_relay.relay_root(root) / bot_relay.REPLIES_DIR / f"{'b' * 32}.json").as_posix()
     assert parts[4:] == ["@researcher on ssh-vps", str(bot_relay.REPLY_WAIT_SECONDS)]
 
 
@@ -643,9 +644,10 @@ def test_a_mailbox_lock_that_cannot_be_taken_says_why(root, monkeypatch):
     (base / "roster.json.lock").mkdir()  # the real lock cannot open this
     (base / "outbox.lock").mkdir()
 
-    with pytest.raises(bot_relay.MailboxBusyError, match="^IsADirectoryError taking roster.json.lock"):
+    error = "PermissionError" if sys.platform == "win32" else "IsADirectoryError"
+    with pytest.raises(bot_relay.MailboxBusyError, match=rf"^{error} taking roster\.json\.lock:"):
         bot_relay.write_remote_roster(root, _rows(), DESKTOP_A)
-    with pytest.raises(bot_relay.MailboxBusyError, match="^IsADirectoryError taking outbox.lock"):
+    with pytest.raises(bot_relay.MailboxBusyError, match=rf"^{error} taking outbox\.lock:"):
         bot_relay.claim_pending_envelopes(root, DESKTOP_A)
 
     class _Denied:

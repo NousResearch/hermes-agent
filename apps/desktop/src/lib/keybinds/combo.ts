@@ -267,6 +267,28 @@ export function isFocusWithin(selector: string): boolean {
 // user has inside it, are the overlay's own.
 export const OVERLAY_SURFACE =
   '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper],[data-overlay-surface]:not([data-in-tile])'
+
+/** True while an open overlay that does not contain `el` has focus: only the user may move it to `el`.
+ *  An overlay's focus trap takes stolen focus back by selecting its box's text, so the next letter
+ *  would replace what is typed there. One animating closed has already let go. */
+export function overlayHoldsFocusFrom(el: Element): boolean {
+  let held = false
+
+  for (
+    let overlay = document.activeElement?.closest<HTMLElement>(OVERLAY_SURFACE);
+    overlay;
+    overlay = overlay.parentElement?.closest<HTMLElement>(OVERLAY_SURFACE)
+  ) {
+    if (overlay.contains(el)) {
+      return false
+    }
+
+    held ||= overlay.dataset.state !== 'closed'
+  }
+
+  return held
+}
+
 // True when focus is in a text-entry surface, so bare-key shortcuts don't fire
 // while the user is typing.
 export function isEditableTarget(target: EventTarget | null): boolean {

@@ -619,6 +619,18 @@ export function CommandPalette() {
   const open = useStore($commandPaletteOpen)
   const [mounted, setMounted] = useState(open)
   const [openCount, setOpenCount] = useState(0)
+  const [wasOpen, setWasOpen] = useState(open)
+
+  // During render, not in an effect: the body mounts in the same pass that opens the palette, so its
+  // box has focus before the shortcut's key event ends (see openForTyping).
+  if (open !== wasOpen) {
+    setWasOpen(open)
+
+    if (open) {
+      setOpenCount(count => count + 1)
+      setMounted(true)
+    }
+  }
 
   const retire = useCallback(() => {
     // Only retire the body if the palette is still closed — a reopen mid-fade
@@ -630,9 +642,6 @@ export function CommandPalette() {
 
   useEffect(() => {
     if (open) {
-      setOpenCount(count => count + 1)
-      setMounted(true)
-
       return
     }
 
@@ -703,12 +712,11 @@ export function useEnsurePaletteProjects(): void {
 }
 
 /** The palette's live inputs that outlast a selecting row: the mode row reads the mode, and a
- *  reopened page reads the stashed page/seed. */
+ *  reopened page reads the stashed page. */
 function usePaletteInputs() {
   return {
     interfaceMode: useStore($interfaceMode),
-    pendingPage: useStore($commandPalettePage),
-    pendingSeed: useStore($commandPaletteSeed)
+    pendingPage: useStore($commandPalettePage)
   }
 }
 
@@ -717,7 +725,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const { t, locale } = useI18n()
   const portal = usePortalShell()
   const connections = useConnectionsPaletteTerms(portal)
-  const { interfaceMode, pendingPage, pendingSeed } = usePaletteInputs()
+  const { interfaceMode, pendingPage } = usePaletteInputs()
   const bindings = useStore($bindings)
   const worktrees = useStore($repoWorktrees)
   const projectTree = useStore($projectTree)
@@ -737,8 +745,10 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     [systemDark]
   )
 
-  const [search, setSearch] = useState('')
-  const [page, setPage] = useState<string | null>(null)
+  // The first render already has the page and the seed (the key typed on Settings that opened the
+  // palette): the next letters can arrive before an effect's update would.
+  const [search, setSearch] = useState(() => $commandPaletteSeed.get() ?? '')
+  const [page, setPage] = useState(pendingPage)
   const inputRef = useRef<HTMLInputElement>(null)
 
   const updateVersionLabel = useUpdateRowLabel()
@@ -855,14 +865,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     inputRef.current?.focus()
   }, [page])
 
-  // Type-to-search hand-off: the keystroke that opened the palette (typing on
-  // the Settings page) prefills the filter so the first character isn't lost.
-  useEffect(() => {
-    if (pendingSeed !== null) {
-      setSearch(pendingSeed)
-      $commandPaletteSeed.set(null)
-    }
-  }, [pendingSeed])
+  useEffect(() => $commandPaletteSeed.set(null), [])
 
   const go = useCallback((path: string) => () => navigateToWorkspacePage(navigate, path), [navigate])
 
@@ -1775,6 +1778,12 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           if (event.target === event.currentTarget && event.currentTarget.dataset.state === 'closed') {
             onExited()
           }
+        }}
+        // Radix would select the box's text, and the next letter would replace a seed.
+        onOpenAutoFocus={event => {
+          event.preventDefault()
+          inputRef.current?.focus({ preventScroll: true })
+          inputRef.current?.setSelectionRange(search.length, search.length)
         }}
       >
         <DialogPrimitive.Title className="sr-only">{t.commandCenter.paletteTitle}</DialogPrimitive.Title>

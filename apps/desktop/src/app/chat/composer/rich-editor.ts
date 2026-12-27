@@ -16,6 +16,7 @@ import {
   slashIconElement
 } from '@/components/assistant-ui/directive-text'
 import { referenceKind, referenceRe, unwrapReferenceValue } from '@/components/assistant-ui/reference-kinds'
+import { overlayHoldsFocusFrom } from '@/lib/keybinds/combo'
 
 import { slashCommandMatches, type SlashCommandScanOptions } from './slash-refs'
 
@@ -680,7 +681,9 @@ export function placeCaretEnd(element: HTMLElement) {
   // bar toggles with the thread's loading gate). Selecting into a detached
   // node throws `addRange(): The given range isn't in document` from inside
   // the commit phase, and React re-renders in a loop on it (#117285).
-  if (!element.isConnected) {
+  // Chromium also moves focus to an editor whose caret is set, so a repaint
+  // behind an open overlay must leave the caret alone.
+  if (!element.isConnected || overlayHoldsFocusFrom(element)) {
     return
   }
 

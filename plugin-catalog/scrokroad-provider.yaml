@@ -1,0 +1,33 @@
+name: scrokroad-provider
+title: Scrokroad
+repo: https://github.com/pcaarvalho/hermes-scrokroad
+sha: 73862aa8b99d54f5c6d034786f61503303cc6983
+description: >-
+  Scrokroad as a Hermes model provider: open-weight chat models, including uncensored variants
+  (MiniMax M3.1 Flash, Qwen4 35B Uncensored, DeepSeek V4.1 Flash and its uncensored variants,
+  GLM-5.3 Flash Uncensored and GLM-5.3 Uncensored, Kimi K3.1 Pro, Turbo and Uncensored), through one
+  OpenAI-compatible API on prepaid USD credits with optional per-key spend limits. Each model's
+  context window, tool support, reasoning and image input are declared, and reasoning effort is
+  sent as the top-level reasoning_effort clamped to each model's levels. Pick Scrokroad in
+  `hermes model` or use `--provider scrokroad`. Disclosure — registers one model provider at import
+  and nothing else (no tools, hooks, middleware, commands, background work or file access); chat
+  requests (prompts, tool schemas and results, attached images) and the model list go to
+  https://api.scrokroad.com/v1 (or SCROKROAD_BASE_URL) through Hermes's own client with
+  SCROKROAD_API_KEY, which Hermes reads; usage is billed to your Scrokroad account; the plugin
+  itself opens no connections.
+maintainer: pcaarvalho
+tier: community
+category: models
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/pcaarvalho/hermes-scrokroad#readme
+version: "1.0.1"
+platforms: []
+known_issues:
+  - "The picker lists eleven models, fixed per release. Any other callable Scrokroad model id works with -m."
+  - "Images must be base64 data URLs (how Hermes sends local images); remote image URLs are rejected."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - SCROKROAD_API_KEY

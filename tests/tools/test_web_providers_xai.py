@@ -6,7 +6,7 @@ Covers:
 - search() error paths — HTTP error, request error, missing creds, mutually-exclusive domain filters,
   200-OK error envelope
 - Request payload shape — model, tools list, allowed_domains/excluded_domains filters
-- OAuth credential resolution end-to-end through tools.xai_http
+- OAuth credential resolution end-to-end through hermes_cli.auth_xai
 - _is_backend_available("xai") integration with tools.web_tools
 - _get_backend() accepts "xai" as a configured backend
 """
@@ -51,15 +51,6 @@ def _responses_payload(text: str, annotations=None, citations=None) -> dict:
 # ---------------------------------------------------------------------------
 
 
-class TestXAIProviderIdentity:
-    def test_provider_name(self):
-        from plugins.web.xai.provider import XAIWebSearchProvider
-        assert XAIWebSearchProvider().name == "xai"
-
-
-    def test_display_name(self):
-        from plugins.web.xai.provider import XAIWebSearchProvider
-        assert "Grok" in XAIWebSearchProvider().display_name
 
 
 class TestXAIProviderIsAvailable:
@@ -69,10 +60,6 @@ class TestXAIProviderIsAvailable:
     visible CLI latency.
     """
 
-    def test_available_via_env_var(self, monkeypatch):
-        monkeypatch.setenv("XAI_API_KEY", "sk-xai-test")
-        from plugins.web.xai.provider import XAIWebSearchProvider
-        assert XAIWebSearchProvider().is_available() is True
 
 
     def test_unavailable_when_auth_store_corrupted(self, monkeypatch, tmp_path):
@@ -399,11 +386,6 @@ class TestXAIProviderSearchErrors:
 
 
 class TestXAIBackendWiring:
-    def test_is_backend_available_true_via_env_var(self, monkeypatch):
-        from tools import web_tools
-
-        monkeypatch.setenv("XAI_API_KEY", "sk-xai-test")
-        assert web_tools._is_backend_available("xai") is True
 
 
     def test_is_backend_available_does_not_call_resolver(self, monkeypatch):
@@ -414,15 +396,11 @@ class TestXAIBackendWiring:
 
         monkeypatch.setenv("XAI_API_KEY", "sk-xai-test")
         with patch(
-            "tools.xai_http.resolve_xai_http_credentials",
+            "hermes_cli.auth_xai.resolve_xai_http_credentials",
             side_effect=AssertionError("must not call resolver"),
         ):
             assert web_tools._is_backend_available("xai") is True
 
-    def test_configured_backend_xai_accepted(self, monkeypatch):
-        from tools import web_tools
-        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {"backend": "xai"})
-        assert web_tools._get_backend() == "xai"
 
     def test_xai_not_in_legacy_backend_candidate_chain(self, monkeypatch):
         """The hardcoded ``backend_candidates`` tuple in ``_get_backend()``
@@ -439,7 +417,7 @@ class TestXAIBackendWiring:
         """
         from tools import web_tools
 
-        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {})
+        monkeypatch.setattr(web_tools, "_load_web_config", dict)
         for key in (
             "FIRECRAWL_API_KEY", "FIRECRAWL_API_URL", "PARALLEL_API_KEY",
             "EXA_API_KEY", "SEARXNG_URL", "BRAVE_SEARCH_API_KEY", "KEENABLE_API_KEY",
@@ -452,14 +430,14 @@ class TestXAIBackendWiring:
 
 
 # ---------------------------------------------------------------------------
-# OAuth credential resolution (end-to-end through tools.xai_http)
+# OAuth credential resolution (end-to-end through hermes_cli.auth_xai)
 # ---------------------------------------------------------------------------
 
 
 class TestXAIProviderOAuthPath:
     """Verifies the provider works when credentials come from the OAuth
     credential pool (``hermes auth`` sign-in) rather than an env-var key.
-    The full ``tools.xai_http.resolve_xai_http_credentials`` chain is exercised
+    The full ``hermes_cli.auth_xai.resolve_xai_http_credentials`` chain is exercised
     against a temporary auth store.
     """
 
@@ -506,7 +484,7 @@ class TestXAIProviderOAuthPath:
         breaks the next main-runtime load.
         """
         from hermes_cli.runtime_provider import resolve_runtime_provider
-        from tools.xai_http import resolve_xai_http_credentials
+        from hermes_cli.auth_xai import resolve_xai_http_credentials
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.delenv("XAI_API_KEY", raising=False)

@@ -1,0 +1,17 @@
+name: hermes-lang-el
+repo: https://github.com/axiom-agent-ai/hermes-lang-el
+sha: 263b4d18a9c59aac7378ebbf23ba13f2e9306dfb
+description: >-
+  Greek (Ελληνικά) language pack for Hermes Agent — Desktop UI (5,703 of 5,715 keys) plus the 102 most visible core CLI slash-command descriptions; missing keys fall back to English. TUI and the remaining core CLI strings are not covered yet. Disclosure — text-only catalogs; registering the pack never changes display.language, the user opts in via config.
+maintainer: axiom-agent-ai
+tier: community
+category: general
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/axiom-agent-ai/hermes-lang-el#readme
+version: "1.1.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

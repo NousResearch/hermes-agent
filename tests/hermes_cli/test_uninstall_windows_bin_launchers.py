@@ -1,47 +1,59 @@
 """Uninstall must not leave a dangling ``hermes`` command on Windows.
 
-Every uninstall mode deletes the code checkout, but the launchers install.ps1
-staged in the managed binary dir (the default Hermes root's ``bin``, shared
-with the managed uv) live outside it. A surviving launcher makes ``hermes``
-in a new terminal resolve and then error on its missing venv target — worse
-than command-not-found. The managed uv next to them must survive keep-data
-uninstalls, so the PATH sweep takes the ``bin`` entry only on a full wipe.
+Every uninstall mode deletes the code checkout, but the launcher copies
+staged onto PATH in the managed binary dir (the default Hermes root's
+``bin``) live outside it. A surviving launcher makes ``hermes`` in a new
+terminal resolve and then error on its missing venv target — worse than
+command-not-found. The dir is wholly hermes-owned (pm keeps uv in its own
+store entry), so its owning checkout's sweep takes everything in it.
+Unrelated source checkouts must preserve these launchers.
 
-Platform verdicts are injected parameters (input→output, not host fakes).
+Pure cleanup tests inject platform verdicts. Orchestration and native path
+comparisons run on Windows without faking the host.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
 
-from hermes_cli import uninstall
-from hermes_cli._install_repair import _WINDOWS_BIN_LAUNCHERS
+from hermes_cli import _launchers, gui_uninstall, uninstall
+
+
+def _write_cmd_launcher(bin_dir: Path, name: str, checkout: Path, python: Path) -> None:
+    """The ``.cmd`` form ``_launchers`` publishes, starting *checkout*."""
+    with pytest.MonkeyPatch.context() as mp:
+        # Mint through the real publisher's ``.cmd`` fallback (no distlib).
+        mp.setattr(_launchers, "_is_windows", lambda: True)
+        mp.setattr(_launchers, "_load_script_maker", lambda: None)
+        mp.setattr(_launchers, "_store_script_maker", lambda _python: None)
+        assert _launchers.mint_launcher(name, checkout, bin_dir, python, None) is not None
 
 
 @pytest.fixture
 def managed_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Default-root ``bin`` holding launchers of both forms plus managed uv."""
+    """Default-root ``bin`` holding launchers of the managed ``<home>/hermes-agent``."""
     home = tmp_path / "hermes"
     bin_dir = home / "bin"
     bin_dir.mkdir(parents=True)
+    python = home / "tools" / "python.exe"
+    python.parent.mkdir()
+    python.write_bytes(b"")
     (bin_dir / "hermes.exe").write_bytes(b"MZ launcher")
-    (bin_dir / "hermes-acp.cmd").write_text("@echo off\r\n", encoding="ascii")
-    (bin_dir / "uv.exe").write_bytes(b"MZ managed uv")
-    (bin_dir / "uvx.exe").write_bytes(b"MZ managed uvx")
+    _write_cmd_launcher(bin_dir, "hermes-acp", home / "hermes-agent", python)
     monkeypatch.setenv("HERMES_HOME", str(home))
     return bin_dir
 
 
-def test_removes_both_launcher_forms_and_keeps_managed_uv(managed_bin: Path):
-    removed = uninstall.remove_windows_bin_launchers(windows=True)
+@pytest.mark.parametrize("checkout_name", ["hermes-agent", "renamed-checkout"])
+def test_removes_the_whole_managed_bin_dir(managed_bin: Path, checkout_name: str):
+    removed = uninstall.remove_windows_bin_launchers(
+        managed_bin.parent / checkout_name, windows=True
+    )
 
     assert sorted(p.name for p in removed) == ["hermes-acp.cmd", "hermes.exe"]
-    assert not (managed_bin / "hermes.exe").exists()
-    assert not (managed_bin / "hermes-acp.cmd").exists()
-    # The managed uv stays — keep-data reinstalls still need it.
-    assert (managed_bin / "uv.exe").exists()
-    assert (managed_bin / "uvx.exe").exists()
+    assert not managed_bin.exists()
 
 
 def test_anchors_on_default_root_not_profile_home(
@@ -52,65 +64,127 @@ def test_anchors_on_default_root_not_profile_home(
     home = managed_bin.parent
     monkeypatch.setenv("HERMES_HOME", str(home / "profiles" / "work"))
 
-    removed = uninstall.remove_windows_bin_launchers(windows=True)
+    removed = uninstall.remove_windows_bin_launchers(
+        home / "hermes-agent", windows=True
+    )
 
     assert sorted(p.name for p in removed) == ["hermes-acp.cmd", "hermes.exe"]
     assert not (managed_bin / "hermes.exe").exists()
 
 
 def test_noop_on_posix(managed_bin: Path):
-    assert uninstall.remove_windows_bin_launchers(windows=False) == []
+    assert (
+        uninstall.remove_windows_bin_launchers(
+            managed_bin.parent / "hermes-agent", windows=False
+        )
+        == []
+    )
     assert (managed_bin / "hermes.exe").exists()
 
 
-def test_noop_when_no_launchers_staged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_noop_when_no_bin_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     home = tmp_path / "hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
 
-    assert uninstall.remove_windows_bin_launchers(windows=True) == []
+    assert (
+        uninstall.remove_windows_bin_launchers(home / "hermes-agent", windows=True)
+        == []
+    )
 
 
-def test_launcher_names_stay_in_lockstep_with_install_ps1():
-    """The sweep must cover exactly the names install.ps1 stages, and no
-    generic name it could clobber. Reads the real installer list so the two
-    sides cannot drift apart silently."""
-    import re
-
-    install_ps1 = (
-        Path(uninstall.__file__).resolve().parents[1] / "scripts" / "install.ps1"
-    ).read_text(encoding="ascii")
-    match = re.search(r"foreach \(\$launcher in @\(([^)]*)\)\)", install_ps1)
-    assert match, "launcher staging loop not found in install.ps1"
-    staged = set(re.findall(r'"([^"]+)"', match.group(1)))
-
-    assert staged == set(_WINDOWS_BIN_LAUNCHERS)
-    for name in _WINDOWS_BIN_LAUNCHERS:
-        assert name.startswith("hermes")  # never a generic name it could clobber
+def test_unrelated_checkout_preserves_managed_bin(managed_bin: Path, tmp_path: Path):
+    (managed_bin.parent / "hermes-agent").mkdir()
+    assert (
+        uninstall.remove_windows_bin_launchers(
+            tmp_path / "src" / "hermes-agent", windows=True
+        )
+        == []
+    )
+    assert (managed_bin / "hermes.exe").read_bytes() == b"MZ launcher"
+    assert (managed_bin / "hermes-acp.cmd").exists()
 
 
-class TestManagedBinPathMarker:
-    """The managed ``bin`` PATH entry goes only when the dir itself goes.
+def test_custom_install_dir_checkout_removes_its_own_launchers(
+    managed_bin: Path, tmp_path: Path
+):
+    # install.ps1 -InstallDir publishes <home>\bin for a checkout outside the home.
+    custom = tmp_path / "D" / "dev" / "hermes"
+    custom.mkdir(parents=True)
+    python = managed_bin.parent / "tools" / "python.exe"
+    for name in _launchers.WINDOWS_BIN_LAUNCHERS:
+        _write_cmd_launcher(managed_bin, name, custom, python)
+    (managed_bin / "hermes.exe").unlink()
 
-    Markers match against Windows registry PATH entries, so the inputs here
-    are Windows-shaped path strings regardless of the host — feeding
-    ``tmp_path`` would make the test pass only on Windows hosts.
-    """
+    removed = uninstall.remove_windows_bin_launchers(custom, windows=True)
 
-    HOME = r"C:\Users\me\AppData\Local\hermes"
-    BIN_ENTRY = r"C:\Users\me\AppData\Local\hermes\bin"
+    assert sorted(p.name for p in removed) == ["hermes-acp.cmd", "hermes.cmd"]
+    assert not managed_bin.exists()
 
-    def test_keep_data_markers_spare_the_managed_bin(self):
-        markers = [m.lower() for m in uninstall._hermes_path_markers(Path(self.HOME))]
 
-        assert not any(self.BIN_ENTRY.lower().startswith(m) for m in markers)
+@pytest.fixture
+def isolated_uninstall(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Exercise orchestration with real temporary files, never workstation services."""
+    path_calls: list[bool] = []
 
-    def test_full_wipe_markers_take_the_managed_bin(self):
-        markers = [
-            m.lower()
-            for m in uninstall._hermes_path_markers(
-                Path(self.HOME), include_managed_bin=True
-            )
-        ]
+    def no_subprocess(*args, **kwargs):
+        pytest.fail("Uninstall test attempted to operate a real subprocess")
 
-        assert any(self.BIN_ENTRY.lower().startswith(m) for m in markers)
+    monkeypatch.setattr(uninstall.subprocess, "run", no_subprocess)
+    monkeypatch.setattr(uninstall.subprocess, "Popen", no_subprocess)
+    for name in (
+        "uninstall_gateway_service",
+        "remove_path_from_shell_configs",
+        "remove_hermes_env_vars_windows",
+        "remove_wrapper_script",
+    ):
+        monkeypatch.setattr(uninstall, name, list)
+    for name in (
+        "remove_node_symlinks",
+        "remove_portable_tooling_windows",
+        "remove_legacy_runtime_trees",
+    ):
+        monkeypatch.setattr(uninstall, name, lambda _home: [])
+    monkeypatch.setattr(uninstall, "remove_desktop_app_leftovers", lambda **kwargs: [])
+    monkeypatch.setattr(uninstall, "_xdg_leftover_paths", lambda **kwargs: ([], []))
+    monkeypatch.setattr(gui_uninstall, "uninstall_gui", lambda _home, **kwargs: [])
+    monkeypatch.setattr(
+        gui_uninstall, "desktop_userdata_dir", lambda: tmp_path / "desktop-userdata"
+    )
+
+    def remove_path(_home, *, include_managed_bin=False):
+        path_calls.append(include_managed_bin)
+        return []
+
+    monkeypatch.setattr(uninstall, "remove_path_from_windows_registry", remove_path)
+    return path_calls
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("managed,full", [(False, False), (True, False), (True, True)])
+def test_uninstall_only_removes_owned_launchers(
+    managed_bin: Path,
+    tmp_path: Path,
+    isolated_uninstall: list[bool],
+    managed: bool,
+    full: bool,
+):
+    home = managed_bin.parent
+    (home / "hermes-agent").mkdir()
+    project_root = home / "hermes-agent" if managed else tmp_path / "src" / "hermes-agent"
+    project_root.mkdir(parents=True, exist_ok=True)
+    config = home / "config.yaml"
+    config.write_text("model: test\n", encoding="utf-8")
+
+    uninstall._perform_uninstall(
+        project_root=project_root,
+        hermes_home=home,
+        full_uninstall=full,
+        remove_profiles=False,
+        named_profiles=[],
+    )
+
+    assert not project_root.exists()
+    assert managed_bin.exists() is not managed
+    assert config.exists() is not full
+    assert isolated_uninstall == [full]

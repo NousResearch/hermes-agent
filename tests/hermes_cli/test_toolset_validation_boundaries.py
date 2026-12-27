@@ -39,8 +39,9 @@ def test_real_config_warning_path_matches_runtime_resolution(
     from hermes_cli.config import _warn_invalid_platform_toolsets, read_raw_config
     from hermes_cli.tools_config import _get_platform_tools
 
+    config = read_raw_config()
     results = {"warnings": []}
-    _warn_invalid_platform_toolsets(results, quiet=True)
+    _warn_invalid_platform_toolsets(config, results, quiet=True)
 
     assert any(
         "platform 'cli'" in warning
@@ -51,7 +52,7 @@ def test_real_config_warning_path_matches_runtime_resolution(
     assert not any("no valid toolsets" in warning for warning in results["warnings"])
 
     enabled = _get_platform_tools(
-        read_raw_config(), "cli", include_default_mcp_servers=False
+        config, "cli", include_default_mcp_servers=False
     )
     assert str(invalid_member) in enabled
     assert "web" in enabled

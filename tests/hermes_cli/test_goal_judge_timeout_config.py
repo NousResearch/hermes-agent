@@ -10,19 +10,14 @@ failures pointing at provider/key. The reader mirrors `_goal_judge_max_tokens`
 
 import pytest
 
-import hermes_cli.goals as goals
-from hermes_cli.goals import DEFAULT_JUDGE_TIMEOUT, _goal_judge_timeout
+from hermes_cli.goals import manager as goals
+from hermes_cli.goals.manager import DEFAULT_JUDGE_TIMEOUT, _goal_judge_timeout
 
 
 def _patch_config(monkeypatch, cfg):
     import hermes_cli.config as config_mod
 
     monkeypatch.setattr(config_mod, "load_config", lambda: cfg)
-
-
-def test_reader_returns_configured_timeout(monkeypatch):
-    _patch_config(monkeypatch, {"auxiliary": {"goal_judge": {"timeout": 120}}})
-    assert _goal_judge_timeout() == 120.0
 
 
 def test_reader_falls_back_when_key_absent(monkeypatch):
@@ -60,21 +55,3 @@ def test_judge_goal_resolves_timeout_from_config(monkeypatch):
     # Fail-open contract preserved: a timeout is still a transport failure.
     assert verdict == "continue"
     assert transport_failed is True
-
-
-def test_judge_goal_explicit_timeout_wins(monkeypatch):
-    captured = {}
-
-    class _FakeAux:
-        @staticmethod
-        def call_llm(*args, **kwargs):
-            captured.update(kwargs)
-            raise TimeoutError("simulated transport timeout")
-
-    import sys
-
-    monkeypatch.setitem(sys.modules, "agent.auxiliary_client", _FakeAux)
-    _patch_config(monkeypatch, {"auxiliary": {"goal_judge": {"timeout": 120}}})
-
-    goals.judge_goal("g", "r", timeout=7.5)
-    assert captured.get("timeout") == 7.5

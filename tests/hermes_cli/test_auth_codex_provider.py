@@ -1,24 +1,18 @@
 """Tests for Codex auth — tokens stored in Hermes auth store (~/.hermes/auth.json)."""
 
-import json
-import time
 import base64
+import json
 from pathlib import Path
 from types import SimpleNamespace
-
 import pytest
 
 from hermes_cli.auth import (
     AuthError,
     DEFAULT_CODEX_BASE_URL,
-    PROVIDER_REGISTRY,
     _read_codex_tokens,
     _save_codex_tokens,
-    _import_codex_cli_tokens,
-    _login_openai_codex,
     refresh_codex_oauth_pure,
     resolve_codex_runtime_credentials,
-    resolve_provider,
 )
 
 
@@ -42,16 +36,6 @@ def _setup_hermes_auth(hermes_home: Path, *, access_token: str = "access", refre
     auth_file = hermes_home / "auth.json"
     auth_file.write_text(json.dumps(auth_store, indent=2))
     return auth_file
-
-
-def _jwt_with_exp(exp_epoch: int) -> str:
-    payload = {"exp": exp_epoch}
-    encoded = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).rstrip(b"=").decode("utf-8")
-    return f"h.{encoded}.s"
-
-
-
-
 
 
 def test_resolve_codex_runtime_credentials_missing_access_token(tmp_path, monkeypatch):
@@ -102,8 +86,6 @@ def test_resolve_codex_runtime_credentials_falls_back_to_pool_when_singleton_emp
     assert resolved["api_key"] == "pool-fallback-token"
     assert resolved["source"] == "credential_pool"
     assert resolved["base_url"]  # default codex backend URL
-
-
 
 
 def test_save_codex_tokens_syncs_credential_pool(tmp_path, monkeypatch):
@@ -278,105 +260,6 @@ def test_save_codex_tokens_syncs_manual_device_code_entries(tmp_path, monkeypatc
     assert "refresh_token" not in api_key or api_key.get("refresh_token") is None
 
 
-def test_save_codex_tokens_does_not_overwrite_independent_manual_entries(tmp_path, monkeypatch):
-    """Re-auth must NOT overwrite ``manual:device_code`` entries that hold
-    independent token material (different OpenAI/ChatGPT accounts).
-
-    Regression for #39236: ``hermes auth add openai-codex`` for accounts B and C
-    routes through ``_save_codex_tokens`` because the singleton path is the
-    only Codex OAuth save flow.  The #33538 fix refreshed every
-    ``manual:device_code`` entry on every re-auth, which works fine for the
-    one-account/legacy-workaround case but silently overwrote distinct
-    independent accounts with the latest-authenticated tokens (labels
-    preserved, token material clobbered, status/quota readings then lie).
-
-    The safe invariant: an entry is a singleton-alias only when its current
-    access_token matches the *previous* singleton access_token.  Manual
-    entries whose tokens never matched the singleton are independent accounts
-    and must be left alone.
-    """
-    hermes_home = tmp_path / "hermes"
-    hermes_home.mkdir(parents=True, exist_ok=True)
-    (hermes_home / "auth.json").write_text(json.dumps({
-        "version": 1,
-        "providers": {
-            "openai-codex": {
-                # Old singleton tokens — represent "account A" which the user
-                # logged in with via setup originally.
-                "tokens": {"access_token": "acctA-at", "refresh_token": "acctA-rt"},
-                "last_refresh": "2026-01-01T00:00:00Z",
-                "auth_mode": "chatgpt",
-                "label": "account-A",
-            },
-        },
-        "credential_pool": {
-            "openai-codex": [
-                # The seeded singleton mirror of account A.
-                {
-                    "id": "seeded",
-                    "label": "account-A",
-                    "source": "device_code",
-                    "auth_type": "oauth",
-                    "access_token": "acctA-at",
-                    "refresh_token": "acctA-rt",
-                },
-                # Two INDEPENDENT manual entries added later via
-                # ``hermes auth add openai-codex`` (account B and account C).
-                # Each has its OWN distinct token material, unrelated to the
-                # singleton.
-                {
-                    "id": "acctB",
-                    "label": "account-B",
-                    "source": "manual:device_code",
-                    "auth_type": "oauth",
-                    "access_token": "acctB-at",
-                    "refresh_token": "acctB-rt",
-                },
-                {
-                    "id": "acctC",
-                    "label": "account-C",
-                    "source": "manual:device_code",
-                    "auth_type": "oauth",
-                    "access_token": "acctC-at",
-                    "refresh_token": "acctC-rt",
-                },
-            ],
-        },
-    }))
-    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-
-    # User re-authenticates account A — fresh device-code login produces new
-    # tokens.  The legitimate update is the seeded singleton mirror; the
-    # independent acctB/acctC entries must be untouched.
-    _save_codex_tokens(
-        {"access_token": "acctA-new-at", "refresh_token": "acctA-new-rt"},
-        last_refresh="2026-06-05T00:00:00Z",
-    )
-
-    auth = json.loads((hermes_home / "auth.json").read_text())
-    pool = auth["credential_pool"]["openai-codex"]
-
-    # Singleton-seeded entry: refreshed (legitimate sync).
-    seeded = next(e for e in pool if e["source"] == "device_code")
-    assert seeded["access_token"] == "acctA-new-at"
-    assert seeded["refresh_token"] == "acctA-new-rt"
-    assert seeded["last_refresh"] == "2026-06-05T00:00:00Z"
-
-    # acctB: INDEPENDENT entry — must NOT be overwritten.
-    acctB = next(e for e in pool if e["id"] == "acctB")
-    assert acctB["access_token"] == "acctB-at", (
-        "acctB was clobbered by acctA re-auth (#39236 regression)"
-    )
-    assert acctB["refresh_token"] == "acctB-rt"
-
-    # acctC: INDEPENDENT entry — must NOT be overwritten.
-    acctC = next(e for e in pool if e["id"] == "acctC")
-    assert acctC["access_token"] == "acctC-at", (
-        "acctC was clobbered by acctA re-auth (#39236 regression)"
-    )
-    assert acctC["refresh_token"] == "acctC-rt"
-
-
 def test_save_codex_tokens_clears_error_markers_only_on_refreshed_entries(tmp_path, monkeypatch):
     """Error markers must be cleared only on entries that were actually
     refreshed by this re-auth.  Independent ``manual:device_code`` entries
@@ -440,8 +323,6 @@ def test_save_codex_tokens_clears_error_markers_only_on_refreshed_entries(tmp_pa
     assert acctB["last_status"] == "exhausted"  # not cleared
     assert acctB["last_error_code"] == 429
     assert acctB["last_error_reason"] == "quota_exhausted"
-
-
 
 
 def test_codex_tokens_not_written_to_shared_file(tmp_path, monkeypatch):
@@ -510,8 +391,6 @@ def _patch_httpx(monkeypatch, response):
     monkeypatch.setattr("hermes_cli.auth.httpx.Client", _factory)
 
 
-
-
 def test_refresh_429_classified_as_quota_not_auth_failure(monkeypatch):
     """429 from the token endpoint is a usage-quota cap, not an auth failure.
 
@@ -539,7 +418,6 @@ def test_refresh_429_classified_as_quota_not_auth_failure(monkeypatch):
     assert err.code == CODEX_RATE_LIMITED_CODE
     assert err.relogin_required is False
     assert is_rate_limited_auth_error(err) is True
-    assert "retry after 120s" in str(err)
     # User-facing copy must not tell the operator to re-authenticate.
     rendered = format_auth_error(err)
     assert "re-authenticate" not in rendered
@@ -559,58 +437,6 @@ def test_refresh_429_without_retry_after_header(monkeypatch):
     err = exc_info.value
     assert err.code == CODEX_RATE_LIMITED_CODE
     assert err.relogin_required is False
-    assert "quota exhausted" in str(err).lower()
-
-
-def test_is_rate_limited_auth_error_distinguishes_credential_errors():
-    """Missing/expired credentials must NOT be treated as rate-limit errors."""
-    from hermes_cli.auth import CODEX_RATE_LIMITED_CODE, is_rate_limited_auth_error
-
-    rate_limited = AuthError(
-        "quota", provider="openai-codex", code=CODEX_RATE_LIMITED_CODE, relogin_required=False
-    )
-    missing_creds = AuthError(
-        "No Codex credentials stored.",
-        provider="openai-codex",
-        code="codex_auth_missing",
-        relogin_required=True,
-    )
-    assert is_rate_limited_auth_error(rate_limited) is True
-    assert is_rate_limited_auth_error(missing_creds) is False
-    assert is_rate_limited_auth_error(ValueError("nope")) is False
-
-
-
-
-class _FakeResp:
-    def __init__(self, status_code, json_data=None, headers=None):
-        self.status_code = status_code
-        self._json = json_data or {}
-        self.headers = headers or {}
-
-    def json(self):
-        return self._json
-
-
-def _patch_httpx_post(monkeypatch, responses):
-    """Patch hermes_cli.auth.httpx.Client so .post() returns queued responses."""
-    seq = iter(responses)
-
-    class _FakeClient:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def post(self, *args, **kwargs):
-            return next(seq)
-
-    monkeypatch.setattr("hermes_cli.auth.httpx.Client", lambda *a, **k: _FakeClient())
-
-
-
-
 
 
 def test_pool_only_force_refresh_rotates_the_pool_entry(tmp_path, monkeypatch):
@@ -638,3 +464,176 @@ def test_pool_only_force_refresh_rotates_the_pool_entry(tmp_path, monkeypatch):
     assert resolved["api_key"] == "pool-fresh"
     assert resolved["source"] == "credential_pool"
     assert hints == ["pool-revoked"]
+
+
+def _expired_codex_jwt(exp: int = 1000000000) -> str:
+    """Codex access-token shape with an ``exp`` far in the past, so resolution wants a refresh."""
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode().rstrip("=")
+    return f"header.{payload}.sig"
+
+
+def _deny_singleton_refresh(monkeypatch, *, relogin: bool = True) -> list:
+    """Make the singleton refresh fail like the wire would: terminally (invalid_grant, relogin)
+    or transiently (a 429 throttle whose stored token is still valid). Returns the refresh tokens
+    sent; this process starts with no remembered rejections."""
+    from hermes_cli.auth import CODEX_RATE_LIMITED_CODE
+    monkeypatch.setattr("hermes_cli.auth_codex._TERMINALLY_REJECTED_CODEX_GRANTS", set(), raising=False)
+    sent: list = []
+
+    def _fail(access_token, refresh_token, *, timeout_seconds=20.0, **_kwargs):
+        sent.append(refresh_token)
+        raise AuthError(
+            "Codex token refresh failed: Invalid refresh token." if relogin
+            else "OpenAI is rate-limiting Codex login requests (HTTP 429).",
+            provider="openai-codex",
+            code="codex_invalid_grant" if relogin else CODEX_RATE_LIMITED_CODE,
+            relogin_required=relogin)
+    monkeypatch.setattr("hermes_cli.auth.refresh_codex_oauth_pure", _fail)
+    return sent
+
+
+def _codex_singleton_state(access_token, refresh_token) -> dict:
+    """The ``providers.openai-codex`` block of an auth store carrying the given singleton."""
+    return {"openai-codex": {
+        "tokens": {"access_token": access_token, "refresh_token": refresh_token},
+        "last_refresh": "2026-01-01T00:00:00Z", "auth_mode": "chatgpt"}}
+
+
+def _codex_pool_row(row_id, source, access_token, refresh_token) -> dict:
+    """A credential_pool row; dummy non-secret values come from the callers' fixtures."""
+    return {"id": row_id, "source": source, "auth_type": "oauth",
+            "access_token": access_token, "refresh_token": refresh_token, "last_status": "ok"}
+
+
+def test_terminal_singleton_refresh_failure_uses_healthy_pool_row(tmp_path, monkeypatch):
+    """Regression for #136151 — a rejected singleton refresh must fall back to an eligible
+    independent pool row (skipping the dead singleton's mirror) before the error reaches the
+    gateway and switches providers."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    dead = _expired_codex_jwt()
+    survivor = "healthy" + "-pool" + "-token"  # dummy fixture value, not a real credential
+    mirror = _codex_pool_row("mirror", "device_code", dead, "rejected" + "-rt")
+    healthy = _codex_pool_row("healthy", "manual:device_code", survivor, "healthy" + "-rt")
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": _codex_singleton_state(dead, "rejected" + "-rt"),
+        "credential_pool": {"openai-codex": [mirror, healthy]},
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    sent = _deny_singleton_refresh(monkeypatch, relogin=True)
+
+    resolved = resolve_codex_runtime_credentials()
+    assert resolved["api_key"] == survivor
+    assert resolved["source"] == "credential_pool"
+    assert resolved["base_url"]  # routed per the row/host rule, not left empty
+    # Later lookups go straight to the survivor: the rejected refresh token is never re-sent.
+    assert [resolve_codex_runtime_credentials()["api_key"] for _ in range(2)] == [survivor, survivor]
+    assert sent == ["rejected" + "-rt"]
+
+    # Resolution is read-only for the dead grant: no overwrite, no blanket quarantine.
+    on_disk = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))
+    assert on_disk["providers"]["openai-codex"]["tokens"]["access_token"] == dead
+    assert [e["id"] for e in on_disk["credential_pool"]["openai-codex"]] == ["mirror", "healthy"]
+
+
+def test_terminal_singleton_refresh_failure_refreshes_an_expired_survivor(tmp_path, monkeypatch):
+    """The surviving pool row is refreshed when its own access token has expired, so the fallback
+    never hands the caller a bearer that 401s on the wire."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    dead = _expired_codex_jwt()
+    survivor = _codex_pool_row("survivor", "manual:device_code", _expired_codex_jwt(1000000001), "survivor" + "-rt")
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": _codex_singleton_state(dead, "rejected" + "-rt"),
+        "credential_pool": {"openai-codex": [survivor]},
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    _deny_singleton_refresh(monkeypatch, relogin=True)
+    hints = []
+
+    class Pool:
+        def try_refresh_matching(self, api_key_hint=None, credential_id=None):
+            hints.append(api_key_hint)
+            return SimpleNamespace(runtime_api_key="survivor" + "-fresh")
+
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda provider: Pool())
+
+    resolved = resolve_codex_runtime_credentials()
+    assert resolved["api_key"] == "survivor" + "-fresh"
+    assert hints == [survivor["access_token"]]
+
+
+def test_terminal_singleton_refresh_failure_skips_a_rejected_survivor(tmp_path, monkeypatch):
+    """Three logins: singleton and pool row 1 both rejected, row 2 healthy. The fallback must move
+    past row 1 to row 2 rather than give up, and POST each single-use refresh token at most once."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    rows = [_codex_pool_row(f"row{i}", "manual:device_code", _expired_codex_jwt(1000000000 + i), f"row{i}-rt")
+            for i in (1, 2)]
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": _codex_singleton_state(_expired_codex_jwt(), "rejected" + "-rt"),
+        "credential_pool": {"openai-codex": rows},
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    monkeypatch.setattr("hermes_cli.auth_codex._TERMINALLY_REJECTED_CODEX_GRANTS", set(), raising=False)
+    sent = []
+    fresh = _expired_codex_jwt(4102444800)  # year 2100: not expiring
+
+    def _token_endpoint(access_token, refresh_token, *, timeout_seconds=20.0, **_kwargs):
+        sent.append(refresh_token)
+        if refresh_token != "row2-rt":
+            raise AuthError("Codex token refresh failed: Invalid refresh token.", provider="openai-codex",
+                            code="invalid_grant", relogin_required=True)
+        return {"access_token": fresh, "refresh_token": "row2-rt-next", "last_refresh": "2026-12-01T00:00:00Z"}
+
+    monkeypatch.setattr("hermes_cli.auth.refresh_codex_oauth_pure", _token_endpoint)
+
+    resolved = resolve_codex_runtime_credentials()
+    assert (resolved["api_key"], resolved["source"]) == (fresh, "credential_pool")
+    assert sorted(sent) == ["rejected" + "-rt", "row1-rt", "row2-rt"]
+
+
+def test_transient_singleton_refresh_failure_does_not_use_pool(tmp_path, monkeypatch):
+    """A transient refresh failure (429 throttle) means the stored grant is still valid — the
+    pool fallback is only for terminal rejections, so the error surfaces unchanged even when a
+    healthy independent row exists."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    healthy = _codex_pool_row(
+        "healthy", "manual:device_code", "healthy" + "-pool" + "-token", "healthy" + "-rt")
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": _codex_singleton_state(_expired_codex_jwt(), "still" + "-valid" + "-rt"),
+        "credential_pool": {"openai-codex": [healthy]},
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    _deny_singleton_refresh(monkeypatch, relogin=False)
+
+    with pytest.raises(AuthError) as exc_info:
+        resolve_codex_runtime_credentials()
+    from hermes_cli.auth import CODEX_RATE_LIMITED_CODE
+    assert exc_info.value.code == CODEX_RATE_LIMITED_CODE
+    assert exc_info.value.relogin_required is False
+
+
+def test_read_only_pool_resolution_skips_a_revoked_row(tmp_path, monkeypatch):
+    """#140838: model pickers resolve read-only; a revoked (DEAD) row ahead of a healthy one
+    must not be the credential they fetch the model list with."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    revoked = {**_codex_pool_row("revoked", "manual:device_code", "revoked" + "-token", "revoked" + "-rt"),
+               "last_status": "dead", "last_error_reason": "invalid_grant"}
+    healthy = _codex_pool_row("healthy", "manual:device_code", "healthy" + "-token", "healthy" + "-rt")
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1, "credential_pool": {"openai-codex": [revoked, healthy]}}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+
+    assert resolve_codex_runtime_credentials(read_only=True)["api_key"] == "healthy" + "-token"

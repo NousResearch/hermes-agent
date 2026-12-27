@@ -41,8 +41,14 @@
   opacity: 1;
 }
 
-/* Hidden content stays mounted, keeping the grip available to reopen it. */
-[data-slot='composer-dock']:not(:has([data-slot='composer-status-stack'], .coding-status-bar)) .status-drawer-toggle {
+/* Hidden content stays mounted, keeping the grip available to reopen it. Anchored on the
+   drawer and the grip, never the dock: a `:not(:has())` on the dock (an ancestor of the editor)
+   restyled the dock on every keystroke. The drawer and the composer root are dock siblings;
+   the grip precedes the surface that carries the coding strip. */
+[data-slot='composer-dock']
+  > :where(.status-drawer:not(:has([data-slot='composer-status-stack'])))
+  ~ :where([data-slot='composer-root'])
+  .status-drawer-toggle:not(:has(~ [data-slot='composer-surface'] .coding-status-bar)) {
   display: none;
 }
 

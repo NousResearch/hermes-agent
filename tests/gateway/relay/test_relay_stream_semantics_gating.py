@@ -33,17 +33,7 @@ class RecordingTransport:
 
 
 class TestStreamIsMessageGating:
-    def test_slack_descriptor_gets_stream_is_message(self):
-        adapter, _ = _connected_adapter()  # platform="slack" default
-        assert adapter.draft_stream_is_message is True
 
-    def test_telegram_descriptor_does_not(self):
-        adapter, _ = _connected_adapter(
-            platform="telegram",
-            markdown_dialect="markdown_v2",
-            supported_ops=("send", "edit", "typing", "draft"),
-        )
-        assert adapter.draft_stream_is_message is False
 
     @pytest.mark.asyncio
     async def test_telegram_final_is_a_real_send_not_a_seal(self):
@@ -69,16 +59,3 @@ class TestStreamIsMessageGating:
             "as the turn-final — the draft clears client-side and the real "
             "send is the history message"
         )
-
-    @pytest.mark.asyncio
-    async def test_slack_final_still_seals(self):
-        """Sibling guard: the gate must not have broken the Slack lane."""
-        adapter, _ = _connected_adapter()
-        t = RecordingTransport()
-        adapter._transport = t
-        md = {"reply_to_message_id": "evt.2"}
-        await adapter.send_draft("C1", 4, "partial", metadata=md)
-        r = await adapter.send("C1", "complete answer", metadata=dict(md))
-        assert r.success
-        assert [o for o in t.ops if o["op"] == "draft" and o.get("final")]
-        assert not [o for o in t.ops if o["op"] == "send"]

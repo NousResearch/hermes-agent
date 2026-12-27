@@ -7,6 +7,7 @@ import {
   hasPersistedDisplayTranscriptProvenance,
   invalidatePersistedDisplayTranscriptAuthority,
   suppressTranscriptForView,
+  transcriptRowContentKey,
   withoutTranscriptProvenance
 } from './transcript-provenance'
 
@@ -48,12 +49,47 @@ describe('transcript provenance', () => {
     expect(withoutTranscriptProvenance(state).transcriptProvenance).toBeUndefined()
   })
 
-  it('hides messages from the view without dropping the cache entry', () => {
+  it('fail-closed still hides history but keeps an answerable clarify row', () => {
     const state = createClientSessionState('stored-1')
-    state.messages = [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }]
+    const history = { id: 'cached-1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'old' }] }
 
-    expect(suppressTranscriptForView(state, false)).toBe(state)
-    expect(suppressTranscriptForView(state, true).messages).toEqual([])
-    expect(state.messages).toHaveLength(1)
+    const clarify = {
+      id: 'live-clarify',
+      pending: true,
+      role: 'assistant' as const,
+      parts: [
+        {
+          args: { choices: ['safe', 'fast'], question: 'Which path?' },
+          toolCallId: 'req-1',
+          toolName: 'clarify',
+          type: 'tool-call' as const
+        }
+      ]
+    }
+
+    state.messages = [history, clarify]
+
+    expect(suppressTranscriptForView(state, { cutoffIds: new Set() }).messages).toEqual([clarify])
+  })
+
+  it('does not let a content fingerprint hide an answerable clarify row', () => {
+    const clarifyPart = {
+      args: { question: 'Which path?' },
+      toolCallId: 'req-1',
+      toolName: 'clarify',
+      type: 'tool-call' as const
+    }
+
+    const cached = { id: 'cached-clarify', role: 'assistant' as const, parts: [clarifyPart] }
+    const live = { id: 'live-clarify', pending: true, role: 'assistant' as const, parts: [clarifyPart] }
+    const state = createClientSessionState('stored-1')
+    state.messages = [cached, live]
+
+    const suppressed = suppressTranscriptForView(state, {
+      cutoffIds: new Set(['cached-clarify']),
+      cutoffKeys: new Set([transcriptRowContentKey(cached)])
+    })
+
+    expect(suppressed.messages.map(message => message.id)).toEqual(['live-clarify'])
   })
 })

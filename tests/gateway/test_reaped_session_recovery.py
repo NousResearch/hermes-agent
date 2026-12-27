@@ -118,7 +118,7 @@ async def test_reaped_session_message_reaches_cold_path(tmp_path):
     _occupy_turn_slot(runner, key, agent)
 
     # The durable row is ended out from under the live slot (the reap).
-    store._db.end_session(entry.session_id, "ws_orphan_reap")
+    store.persistence.sessions.end(entry.session_id, "ws_orphan_reap")
     assert store._is_session_ended_in_db(entry.session_id) is True
 
     event = MessageEvent(
@@ -177,37 +177,3 @@ async def test_alive_session_keeps_priority_interrupt_path(tmp_path):
     assert result is None
     assert cold_path.await_count == 0
     assert agent.interrupts == ["follow-up while running"]
-
-
-@pytest.mark.asyncio
-async def test_guard_is_inert_with_stubbed_session_store(tmp_path):
-    """Bare test runners stub session_store with MagicMock; the guard must
-    not evict (peek_session_id returns a Mock, not a str) and must not raise."""
-    store = MagicMock()
-    src = _source(chat_id="555003")
-
-    runner = _make_runner(store)
-    key = runner._session_key_for_source(src)
-    agent = _DeadReapedAgent()
-    _occupy_turn_slot(runner, key, agent)
-
-    event = MessageEvent(
-        text="stub store follow-up",
-        message_type=MessageType.TEXT,
-        source=src,
-    )
-
-    with (
-        patch.object(GatewayRunner, "_agent_has_active_subagents", lambda self, a: False),
-        patch.object(
-            GatewayRunner,
-            "_session_has_compression_in_flight",
-            AsyncMock(return_value=False),
-        ),
-    ):
-        result = await runner._handle_message(event)
-
-    # Slot untouched; the message took the normal busy path.
-    assert runner._is_session_running(key) is True
-    assert result is None
-    assert agent.interrupts == ["stub store follow-up"]

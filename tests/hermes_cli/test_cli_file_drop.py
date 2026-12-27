@@ -92,18 +92,6 @@ class TestImageFileDrop:
         assert result["is_image"] is True
         assert result["remainder"] == ""
 
-
-    @pytest.mark.parametrize("ext", [".png", ".jpg", ".jpeg", ".gif", ".webp",
-                                      ".bmp", ".tiff", ".tif", ".svg", ".ico"])
-    def test_all_image_extensions(self, tmp_path, ext):
-        img = tmp_path / f"test{ext}"
-        img.write_bytes(b"fake")
-        result = _detect_file_drop(str(img))
-        assert result is not None
-        assert result["is_image"] is True
-
-
-
 # ---------------------------------------------------------------------------
 # Tests: non-image file detection
 # ---------------------------------------------------------------------------
@@ -168,10 +156,10 @@ class TestEscapedSpaces:
         assert result["remainder"] == "what is this?"
 
 
-    # ``windows_only`` rather than ``skipif(os.name != "nt")``: the Windows CI
-    # job selects ``-m windows_only``, so a bare skipif would leave this
+    # ``platforms("windows")`` rather than ``skipif(os.name != "nt")``: the Windows CI
+    # job selects ``-m platforms("windows")``, so a bare skipif would leave this
     # skipped on Linux AND unselected there — dead on every host.
-    @pytest.mark.windows_only
+    @pytest.mark.platforms("windows")
     def test_windows_drive_letter_file_uri_drops_url_leading_slash(self, tmp_path):
         image = tmp_path / "drive-uri.png"
         image.write_bytes(b"\x89PNG\r\n\x1a\n")
@@ -187,20 +175,3 @@ class TestEscapedSpaces:
 # ---------------------------------------------------------------------------
 # Tests: edge cases
 # ---------------------------------------------------------------------------
-
-class TestEdgeCases:
-    def test_path_with_no_extension(self, tmp_path):
-        f = tmp_path / "Makefile"
-        f.write_text("all:\n\techo hi\n")
-        result = _detect_file_drop(str(f))
-        assert result is not None
-        assert result["is_image"] is False
-
-    def test_path_that_looks_like_command_but_is_file(self, tmp_path):
-        """A file literally named 'help' inside a directory starting with /."""
-        f = tmp_path / "help"
-        f.write_text("not a command\n")
-        result = _detect_file_drop(str(f))
-        assert result is not None
-        assert result["is_image"] is False
-

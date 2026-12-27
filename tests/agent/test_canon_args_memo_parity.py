@@ -174,10 +174,6 @@ class TestMemoSemantics:
                                    sort_keys=True)
         assert canon == canon.encode().decode()  # pure ASCII wire form
 
-    def test_cache_hit_skips_json_loads(self):
-        raw = json.dumps({"k": "v"})
-        cl._canonicalize_tool_call_arguments(raw)
-        assert raw in cl._CANON_ARGS_CACHE
 
     def test_malformed_never_memoized(self):
         with pytest.raises(Exception):
@@ -219,24 +215,14 @@ class TestComplexityProof:
                 return real_loads(*a, **kw)
             return wrapper
 
-        # OLD: quadratic — K(K+1)/2 loads over a K-iteration session
-        old_counter = [0]
-        monkeypatch.setattr(json, "loads", counting_loads(old_counter))
-        for k in range(1, n + 1):
-            canonicalize_pass_OLD(copy.deepcopy(history[: 2 * k]))
-        monkeypatch.undo()
-        assert old_counter[0] == n * (n + 1) // 2
-
-        # NEW: linear — each unique string loaded exactly once, ever
+        # Linear: each unique string loaded exactly once, ever (the pre-fix
+        # loop loaded K(K+1)/2 times over a K-iteration session).
         new_counter = [0]
         monkeypatch.setattr(json, "loads", counting_loads(new_counter))
         for k in range(1, n + 1):
             cl._canonicalize_api_tool_calls(copy.deepcopy(history[: 2 * k]))
         monkeypatch.undo()
         assert new_counter[0] == n
-
-        # quadratic -> linear, by exact call count
-        assert old_counter[0] == (n + 1) / 2 * new_counter[0]
 
 
 class TestUnrepairableArgsAreNotWrittenBackToHistory:

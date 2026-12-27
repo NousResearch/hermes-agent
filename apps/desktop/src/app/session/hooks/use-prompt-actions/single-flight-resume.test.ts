@@ -1,4 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  _resetSettledTurnsForTests,
+  captureSettleWatermark,
+  noteTurnSettled,
+  settledRunning,
+  turnSettledSinceAnyView
+} from '../use-session-actions/settled-turns'
 
 import {
   clearSingleFlightSessionResumeState,
@@ -7,6 +15,10 @@ import {
   takeRecoveredRuntime
 } from './single-flight-resume'
 import { resumeStoredRuntimeSession, SessionRecoveryAborted, withSessionNotFoundResume } from './utils'
+
+beforeEach(() => {
+  _resetSettledTurnsForTests()
+})
 
 afterEach(() => {
   clearSingleFlightSessionResumeState()
@@ -54,6 +66,62 @@ describe('singleFlightSessionResume', () => {
     expect(requestGateway).toHaveBeenCalledTimes(2)
   })
 
+  it('does not coalesce the same stored id across backend owners', async () => {
+    let release!: () => void
+    const pending = new Promise<void>(resolve => (release = resolve))
+
+    const runA = vi.fn(async () => {
+      await pending
+
+      return { session_id: 'runtime-a' }
+    })
+
+    const runB = vi.fn(async () => {
+      await pending
+
+      return { session_id: 'runtime-b' }
+    })
+
+    const a = singleFlightSessionResume('stored-shared', runA, {
+      scope: { connectionId: 'backend-a', profile: 'default' }
+    })
+
+    const b = singleFlightSessionResume('stored-shared', runB, {
+      scope: { connectionId: 'backend-b', profile: 'default' }
+    })
+
+    await vi.waitFor(() => {
+      expect(runA).toHaveBeenCalledTimes(1)
+      expect(runB).toHaveBeenCalledTimes(1)
+    })
+    release()
+
+    await expect(Promise.all([a, b])).resolves.toEqual([
+      { session_id: 'runtime-a' },
+      { session_id: 'runtime-b' }
+    ])
+  })
+
+  it('coalesces a scoped foreground resume with an unscoped recovery for the same runtime under a non-default profile', async () => {
+    // use-session-actions passes the owner scope; submit/rewind recovery and
+    // the route resolver pass none. Both dial the same socket, so they must
+    // share ONE flight or a wake-up storm mints two runtimes (#91276).
+    const run = vi.fn(async () => {
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      return { session_id: 'rt-work' }
+    })
+
+    const [scoped, unscoped] = await Promise.all([
+      singleFlightSessionResume('stored-work', run, { scope: 'work' }),
+      singleFlightSessionResume('stored-work', run)
+    ])
+
+    expect(scoped).toEqual({ session_id: 'rt-work' })
+    expect(unscoped).toEqual({ session_id: 'rt-work' })
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
   it('a rejected flight is not cached: the next caller retries', async () => {
     const run = vi
       .fn<() => Promise<{ session_id: string }>>()
@@ -63,6 +131,60 @@ describe('singleFlightSessionResume', () => {
     await expect(singleFlightSessionResume('stored-a', run)).rejects.toThrow('boom')
     await expect(singleFlightSessionResume('stored-a', run)).resolves.toEqual({ session_id: 'rt-second' })
     expect(run).toHaveBeenCalledTimes(2)
+  })
+
+  it('shares the flight start watermark with a joiner so a mid-RPC settle keeps the turn idle', async () => {
+    const { promise: response, resolve: release } = Promise.withResolvers<{
+      running: boolean
+      session_id: string
+    }>()
+    const first = singleFlightSessionResume('stored-coalesce', () => response)
+    const flightWatermark = first.settleWatermark
+
+    expect(first.settleWatermark).toBe(captureSettleWatermark())
+
+    // The turn completes while F1 is still reading its snapshot.
+    noteTurnSettled('rt-coalesce', false)
+
+    const joinedRun = vi.fn(async () => ({ running: false, session_id: 'rt-coalesce' }))
+    const second = singleFlightSessionResume('stored-coalesce', joinedRun)
+
+    expect(second.settleWatermark).toBe(flightWatermark)
+    expect(joinedRun).not.toHaveBeenCalled()
+
+    // F1 answers with the pre-settle `running: true` snapshot.
+    release({ running: true, session_id: 'rt-coalesce' })
+    const resumed = await second
+    const completed = () => turnSettledSinceAnyView(resumed.session_id, second.settleWatermark)
+
+    expect(completed()).toBe(true)
+    expect(settledRunning(completed, false, resumed.running)).toBe(false)
+  })
+
+  it('preserves the earlier flight watermark when a fresh retry races an in-flight resume', async () => {
+    const { promise: firstResponse, resolve: releaseFirst } = Promise.withResolvers<{
+      running: boolean
+      session_id: string
+    }>()
+    const { promise: retryResponse } = Promise.withResolvers<{
+      running: boolean
+      session_id: string
+    }>()
+    const first = singleFlightSessionResume('stored-fresh-race', () => firstResponse)
+    const firstWatermark = first.settleWatermark
+
+    noteTurnSettled('rt-fresh-race', false)
+
+    const fresh = singleFlightSessionResume('stored-fresh-race', () => retryResponse, { fresh: true })
+
+    expect(fresh.settleWatermark).toBe(firstWatermark)
+
+    releaseFirst({ running: true, session_id: 'rt-fresh-race' })
+    const resumed = await fresh
+    const completed = () => turnSettledSinceAnyView(resumed.session_id, fresh.settleWatermark)
+
+    expect(completed()).toBe(true)
+    expect(settledRunning(completed, false, resumed.running)).toBe(false)
   })
 })
 

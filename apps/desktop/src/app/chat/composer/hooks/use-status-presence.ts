@@ -2,8 +2,11 @@ import { useSyncExternalStore } from 'react'
 
 import { $composerActionsBySession } from '@/store/composer-actions'
 import { $statusItemsBySession } from '@/store/composer-status'
+import { $durableStatusItemsByStoredSession } from '@/store/composer-status-durable'
 import { $previewStatusBySession } from '@/store/preview-status'
 import { $sessionControlBySession } from '@/store/session-control'
+import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+import { $retainedTodosBySession } from '@/store/todos'
 
 /** Structural view of the per-session feeds — they hold different item
  *  types, and all this hook needs from each is "does this key have rows". */
@@ -12,10 +15,20 @@ interface PresenceFeed {
   listen(listener: () => void): () => void
 }
 
-const FEEDS: PresenceFeed[] = [$statusItemsBySession, $composerActionsBySession, $previewStatusBySession]
+const FEEDS: PresenceFeed[] = [
+  $statusItemsBySession,
+  $durableStatusItemsByStoredSession,
+  $composerActionsBySession,
+  $previewStatusBySession
+]
 
 const subscribe = (onChange: () => void) => {
-  const offs = [...FEEDS.map(feed => feed.listen(onChange)), $sessionControlBySession.listen(onChange)]
+  const offs = [
+    ...FEEDS.map(feed => feed.listen(onChange)),
+    $sessionControlBySession.listen(onChange),
+    $sessionSubagentSummaryById.listen(onChange),
+    $retainedTodosBySession.listen(onChange)
+  ]
 
   return () => {
     for (const off of offs) {
@@ -35,13 +48,34 @@ const subscribe = (onChange: () => void) => {
  * OTHER sessions. The boolean snapshot bails out of all of that, re-rendering
  * only on the actual show/hide transition.
  */
-export function useSessionStatusPresence(sessionId: string | null): boolean {
+export function useSessionStatusPresence(
+  sessionId: string | null,
+  busy = false,
+  durableSessionId: null | string = null
+): boolean {
   return useSyncExternalStore(subscribe, () => {
+    if (sessionId && FEEDS.some(feed => (feed.get()[sessionId]?.length ?? 0) > 0)) {
+      return true
+    }
+
+    // The durable stored-id projection paints the tray before the runtime
+    // rebinds; presence must agree with it or the styling edge flickers one
+    // frame behind the stack.
+    if (durableSessionId) {
+      if (($durableStatusItemsByStoredSession.get()[durableSessionId]?.length ?? 0) > 0) {
+        return true
+      }
+
+      if (($sessionSubagentSummaryById.get()[durableSessionId]?.activeCount ?? 0) > 0) {
+        return true
+      }
+    }
+
     if (!sessionId) {
       return false
     }
 
-    if (FEEDS.some(feed => (feed.get()[sessionId]?.length ?? 0) > 0)) {
+    if (!busy && ($retainedTodosBySession.get()[sessionId]?.length ?? 0) > 0) {
       return true
     }
 

@@ -54,10 +54,10 @@ class FakeOpenRouter(ThreadingHTTPServer):
 
 
 class _Handler(BaseHTTPRequestHandler):
-    def log_message(self, *a):  # noqa: A003
+    def log_message(self, *a):
         return
 
-    def do_POST(self):  # noqa: N802
+    def do_POST(self):
         srv: FakeOpenRouter = self.server  # type: ignore[assignment]
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0")) or 0) or b"{}")
         srv.exchanges.append(body)
@@ -88,7 +88,7 @@ def scripted_browser(fake: FakeOpenRouter, *, tamper_path=False, pre_consume=Fal
     def _open(url):
         q = parse_qs(urlparse(url).query)
         callback = q["callback_url"][0]
-        code = "auth_code_" + hashlib.sha1(callback.encode()).hexdigest()[:12]
+        code = "auth_code_" + hashlib.sha1(callback.encode(), usedforsecurity=False).hexdigest()[:12]
         fake.issued[code] = q["code_challenge"][0]
         if pre_consume:
             fake.consumed.add(code)

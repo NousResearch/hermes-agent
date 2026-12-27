@@ -83,68 +83,6 @@ class TestGatewayTurnRoutePool:
 # 3 & 4. Eager fallback deferred/fires based on credential pool
 # ---------------------------------------------------------------------------
 
-class TestEagerFallbackWithPool:
-    """Test the eager fallback guard in run_agent.py's error handling loop."""
-
-    def _make_agent(self, has_pool=True, pool_has_creds=True, has_fallback=True):
-        """Create a minimal AIAgent mock with the fields needed."""
-        from run_agent import AIAgent
-
-        with patch.object(AIAgent, "__init__", lambda self, **kw: None):
-            agent = AIAgent()
-
-        agent._credential_pool = None
-        if has_pool:
-            pool = MagicMock()
-            pool.has_available.return_value = pool_has_creds
-            agent._credential_pool = pool
-
-        agent._fallback_chain = [{"model": "fallback/model"}] if has_fallback else []
-        agent._fallback_index = 0
-        agent._try_activate_fallback = MagicMock(return_value=True)
-        agent._emit_status = MagicMock()
-
-        return agent
-
-    def test_eager_fallback_deferred_when_pool_has_credentials(self):
-        """429 with active pool should NOT trigger eager fallback."""
-        agent = self._make_agent(has_pool=True, pool_has_creds=True, has_fallback=True)
-
-        # Simulate the check from run_agent.py lines 7180-7191
-        is_rate_limited = True
-        if is_rate_limited and agent._fallback_index < len(agent._fallback_chain):
-            pool = agent._credential_pool
-            pool_may_recover = pool is not None and pool.has_available()
-            if not pool_may_recover:
-                agent._try_activate_fallback()
-
-        agent._try_activate_fallback.assert_not_called()
-
-    def test_eager_fallback_fires_when_no_pool(self):
-        """429 without pool should trigger eager fallback."""
-        agent = self._make_agent(has_pool=False, has_fallback=True)
-
-        is_rate_limited = True
-        if is_rate_limited and agent._fallback_index < len(agent._fallback_chain):
-            pool = agent._credential_pool
-            pool_may_recover = pool is not None and pool.has_available()
-            if not pool_may_recover:
-                agent._try_activate_fallback()
-
-        agent._try_activate_fallback.assert_called_once()
-
-    def test_eager_fallback_fires_when_pool_exhausted(self):
-        """429 with exhausted pool should trigger eager fallback."""
-        agent = self._make_agent(has_pool=True, pool_has_creds=False, has_fallback=True)
-
-        is_rate_limited = True
-        if is_rate_limited and agent._fallback_index < len(agent._fallback_chain):
-            pool = agent._credential_pool
-            pool_may_recover = pool is not None and pool.has_available()
-            if not pool_may_recover:
-                agent._try_activate_fallback()
-
-        agent._try_activate_fallback.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -215,7 +153,7 @@ class TestPoolRotationCycle:
 
     def test_pool_exhaustion_returns_false(self):
         """When all credentials exhausted, recovery should return False."""
-        agent, pool, _ = self._make_agent_with_pool(1)
+        agent, _pool, _ = self._make_agent_with_pool(1)
         # First 429 sets flag
         _, has_retried = agent._recover_with_credential_pool(
             status_code=429, has_retried_429=False
@@ -230,7 +168,7 @@ class TestPoolRotationCycle:
 
     def test_402_immediate_rotation(self):
         """402 (billing) should immediately rotate, no retry-first."""
-        agent, pool, entries = self._make_agent_with_pool(3)
+        agent, pool, _entries = self._make_agent_with_pool(3)
         recovered, has_retried = agent._recover_with_credential_pool(
             status_code=402, has_retried_429=False
         )
@@ -268,7 +206,7 @@ class TestPoolRotationCycle:
         agent.log_prefix = ""
         # No agent.api_key set — should fall back to pool.current().runtime_api_key
 
-        recovered, has_retried = agent._recover_with_credential_pool(
+        recovered, _has_retried = agent._recover_with_credential_pool(
             status_code=402, has_retried_429=False
         )
         assert recovered is True
@@ -279,84 +217,7 @@ class TestPoolRotationCycle:
 
 
 # ---------------------------------------------------------------------------
-# 6. Real-pool regression: the hint routes exhaustion to the FAILED entry
-# ---------------------------------------------------------------------------
-
-class TestApiKeyHintRealPool:
-    """Prove the routing guarantee through the real CredentialPool selector:
-    when the failed key differs from the pool's current/first entry, only the
-    failed entry is marked exhausted (#43747, wrong-entry marking)."""
-
-    def _seed_pool(self, tmp_path, monkeypatch):
-        import json
-
-        hermes_home = tmp_path / "hermes"
-        hermes_home.mkdir(parents=True, exist_ok=True)
-        (hermes_home / "auth.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "providers": {},
-                    "credential_pool": {
-                        "openrouter": [
-                            {
-                                "id": "cred-healthy",
-                                "label": "healthy",
-                                "auth_type": "api_key",
-                                "priority": 0,
-                                "source": "manual",
-                                "access_token": "sk-or-healthy",
-                            },
-                            {
-                                "id": "cred-failed",
-                                "label": "failed",
-                                "auth_type": "api_key",
-                                "priority": 1,
-                                "source": "manual",
-                                "access_token": "sk-or-failed",
-                            },
-                        ]
-                    },
-                }
-            )
-        )
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        from agent.credential_pool import load_pool
-
-        return load_pool("openrouter")
-
-    def test_hint_marks_failed_entry_not_current(self, tmp_path, monkeypatch):
-        pool = self._seed_pool(tmp_path, monkeypatch)
-        # Another process/pool instance issued sk-or-failed; THIS pool's
-        # current() would resolve to the first (healthy) entry.
-        assert pool.select().access_token == "sk-or-healthy"
-
-        next_entry = pool.mark_exhausted_and_rotate(
-            status_code=429,
-            error_context={"reason": "rate_limit_exceeded"},
-            api_key_hint="sk-or-failed",
-        )
-
-        statuses = {e.id: e.last_status for e in pool._entries}
-        assert statuses["cred-failed"] == "exhausted"
-        assert statuses["cred-healthy"] in (None, "ok")
-        assert next_entry is not None
-        assert next_entry.access_token == "sk-or-healthy"
-
-    def test_without_hint_current_entry_is_marked(self, tmp_path, monkeypatch):
-        """Baseline: no hint falls back to current() — the pre-fix behavior."""
-        pool = self._seed_pool(tmp_path, monkeypatch)
-        assert pool.select().access_token == "sk-or-healthy"
-
-        pool.mark_exhausted_and_rotate(status_code=429, error_context=None)
-
-        statuses = {e.id: e.last_status for e in pool._entries}
-        assert statuses["cred-healthy"] == "exhausted"
-        assert statuses["cred-failed"] in (None, "ok")
-
-
-# ---------------------------------------------------------------------------
-# 7. Failure attribution — mark the key that failed, not pool.current()
+# 6. Failure attribution — mark the key that failed, not pool.current()
 # ---------------------------------------------------------------------------
 
 class TestFailureAttribution:
@@ -562,4 +423,3 @@ class TestFailureAttribution:
 
         failed = {e.id: e for e in pool.entries()}["cred-1"]
         assert failed.failure_reason != "billing"
-

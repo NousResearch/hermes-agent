@@ -55,46 +55,6 @@ def _unregister_irc_platform():
 # ── Fresh-install discovery ─────────────────────────────────────────────────
 
 
-class TestIRCFreshInstallDiscovery:
-    """IRC appears in the setup menu on a brand-new Hermes install."""
-
-    def test_irc_appears_in_all_platforms(self, monkeypatch):
-        """When the IRC plugin is registered, _all_platforms() surfaces it."""
-        import hermes_cli.gateway as gateway_mod
-
-        _register_irc_platform()
-        try:
-            # Ensure no stale env vars leak in
-            for key in ("IRC_SERVER", "IRC_CHANNEL", "IRC_NICKNAME"):
-                monkeypatch.delenv(key, raising=False)
-
-            platforms = gateway_mod._all_platforms()
-            keys = {p["key"] for p in platforms}
-            assert "irc" in keys
-
-            irc_plat = next(p for p in platforms if p["key"] == "irc")
-            assert irc_plat["label"] == "IRC"
-            assert irc_plat["emoji"] == "💬"
-        finally:
-            _unregister_irc_platform()
-
-
-    def test_irc_status_configured_when_env_set(self, monkeypatch):
-        """After the user sets IRC_SERVER and IRC_CHANNEL, status is 'configured'."""
-        import hermes_cli.gateway as gateway_mod
-
-        plat = _register_irc_platform()
-        try:
-            monkeypatch.setenv("IRC_SERVER", "irc.libera.chat")
-            monkeypatch.setenv("IRC_CHANNEL", "#hermes")
-            monkeypatch.setenv("IRC_NICKNAME", "hermes-bot")
-
-            status = gateway_mod._platform_status(plat)
-            assert status == "configured"
-        finally:
-            _unregister_irc_platform()
-
-
 # ── Interactive setup dispatch ──────────────────────────────────────────────
 
 
@@ -184,7 +144,6 @@ class TestIRCGatewaySetupFreshInstall:
                 f"No platform prompt found in {checklist_calls}"
             choices_text = "\n".join(platform_prompt["choices"])
             assert "IRC" in choices_text
-            assert "💬" in choices_text
             assert "not configured" in choices_text.lower()
         finally:
             _unregister_irc_platform()

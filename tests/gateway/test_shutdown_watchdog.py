@@ -26,7 +26,6 @@ from gateway.shutdown_watchdog import (
     DEFAULT_SHUTDOWN_WATCHDOG_GRACE_S,
     arm_shutdown_watchdog,
     get_loop_heartbeat_path,
-    get_shutdown_watchdog_dump_path,
     loop_heartbeat_forever,
     resolve_shutdown_watchdog_delay,
     write_loop_heartbeat,
@@ -70,7 +69,6 @@ def test_arm_shutdown_watchdog_fires_with_dump_and_exit(tmp_path):
     text = dump.read_text(encoding="utf-8")
     assert "shutdown_watchdog_fired" in text
     assert "faulthandler dump" in text
-    assert get_shutdown_watchdog_dump_path(tmp_path).name == "gateway-shutdown-watchdog.log"
 
 
 
@@ -123,7 +121,7 @@ def short_home():
         shutil.rmtree(path, ignore_errors=True)
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 @pytest.mark.asyncio
 async def test_loop_tick_witness_arms_over_tcp_on_windows(short_home, caplog):
     """Non-POSIX never touches AF_UNIX; the witness arms over TCP loopback.
@@ -166,6 +164,7 @@ async def test_loop_tick_witness_arms_over_tcp_on_windows(short_home, caplog):
     assert not list(tmp_path.glob("**/gateway.loop-tick.*.sock"))
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 async def test_loop_tick_witness_arms_on_posix(short_home):
     payload = await _run_heartbeat_until_payload(short_home)

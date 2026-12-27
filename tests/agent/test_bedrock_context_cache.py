@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from agent import bedrock_adapter as ba
 from agent import model_metadata as mm
@@ -30,7 +30,7 @@ def isolated_home(tmp_path, monkeypatch):
     mm._BEDROCK_PROBE_FAILURE_CACHE.clear()
 
 
-@pytest.mark.parametrize("model", ["xai.grok-4.6", "global.xai.grok-4.6", "us.xai.grok-4.6"])
+@pytest.mark.parametrize("model", ["global.xai.grok-4.6"])  # prefix variants resolve identically
 @pytest.mark.parametrize("base_url", ["", "https://bedrock-runtime.us-east-1.amazonaws.com"])
 @pytest.mark.parametrize("legacy", [None, 128_000, 700_000])
 @pytest.mark.parametrize("probed", [None, 128_000, 800_000])
@@ -150,9 +150,9 @@ def test_provider_confirmed_writers_survive_restart(monkeypatch, base_url, write
                             context_compressor=compressor, _buffer_vprint=lambda *a: None,
                             _safe_print=lambda *a: None, log_prefix="", client=None,
                             _session_db=None, verbose_logging=False, quiet_mode=True,
-                            session_api_calls=0, session_estimated_cost_usd=0)
+                            session_api_calls=0, session_estimated_cost_usd=0, _usage_anchor=None)
     if writer == "overflow":
-        assert _adopt_provider_context_limit(SimpleNamespace(agent=agent),
+        assert _adopt_provider_context_limit(SimpleNamespace(agent=agent, approx_tokens=120_000),
             "maximum context length is 96000 tokens", 500_000) == 96_000
     else:
         compressor.context_length = 96_000

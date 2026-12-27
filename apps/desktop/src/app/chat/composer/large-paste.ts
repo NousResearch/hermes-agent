@@ -10,6 +10,9 @@
 /** Characters beyond which a plain-text paste becomes a `.txt` attachment. */
 export const LARGE_PASTE_ATTACHMENT_THRESHOLD = 3_000
 
+/** savePastedText's byte cap (`electron/hardening.ts` COMPOSER_PASTE_MAX_BYTES); a paste kept inline honours it too. */
+export const LARGE_PASTE_MAX_BYTES = 64 * 1024 * 1024
+
 /** Maximum source text retained exclusively for automatic title generation. */
 export const LARGE_PASTE_TITLE_PREVIEW_CHARS = 1_000
 
@@ -26,9 +29,32 @@ export function shouldConvertPasteToAttachment(
   return typeof text === 'string' && threshold > 0 && text.length > threshold
 }
 
+// `electron/composer-paste.ts` names every saved paste `pasted_content_<stamp>_<hex>.txt`;
+// staging into the session may append `-N`. Anything else is a real file.
+const PASTED_CONTENT_FILE_RE = /(?:^|[\\/])pasted_content_[\w-]+\.txt$/
+
+/** True for a large-paste file, whose chip reads "Pasted content" instead of its path. */
+export function isPastedContentPath(path: string): boolean {
+  return PASTED_CONTENT_FILE_RE.test(path)
+}
+
+const utf8ByteLength = (text: string) => new TextEncoder().encode(text).length
+
+/** The paste's UTF-8 byte count when it is over `LARGE_PASTE_MAX_BYTES`, else
+ *  null. One UTF-16 unit is at most three UTF-8 bytes, so a paste under a third
+ *  of the cap is settled by its length, without encoding a copy. */
+export function oversizedPasteBytes(text: string): null | number {
+  if (text.length * 3 <= LARGE_PASTE_MAX_BYTES) {
+    return null
+  }
+
+  const bytes = utf8ByteLength(text)
+
+  return bytes > LARGE_PASTE_MAX_BYTES ? bytes : null
+}
+
 /** Human-readable size of a paste's UTF-8 bytes, for the attachment chip. */
-export function pasteSizeLabel(text: string): string {
-  const bytes = new TextEncoder().encode(text).length
+export function pasteSizeLabel(text: string, bytes: number = utf8ByteLength(text)): string {
 
   if (bytes < 1024) {
     return `${bytes} B`

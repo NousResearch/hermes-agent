@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
@@ -12,14 +13,16 @@ import {
   isHideOnlyPane,
   revealTreePane,
   setStripTabHidden,
-  setTreeGroupTabStrip,
-  tabStripVisibleForGroup,
   treeTabCloseTargets
 } from './store'
 
 vi.mock('@/store/notifications', () => ({ notify: vi.fn() }))
 
 import { notify } from '@/store/notifications'
+import { $shellChoice } from '@/store/shell-variant'
+
+// These contracts pin the classic shell's layout keys; the redesign keeps its own (`.portal`).
+$shellChoice.set(false)
 
 const disposers: (() => void)[] = []
 
@@ -116,16 +119,6 @@ describe('hide-only strip tabs', () => {
       { hidden: true, id: 'hermes-bots:pane', title: 'hermes-bots:pane' }
     ])
     expect(hideOnlyZoneTabs('g-main')).toEqual([])
-  })
-
-  it('honors never on the sessions/Bots strip', () => {
-    sessionsBotsTree()
-    setTreeGroupTabStrip('g-side', 'never')
-
-    const side = $layoutTree.get()
-    const group = side && side.type === 'split' ? side.children[0] : side
-
-    expect(group && group.type === 'group' ? tabStripVisibleForGroup(group) : true).toBe(false)
   })
 
   it('excludes hide-only tabs from every close verb', () => {

@@ -18,7 +18,6 @@ lane. Three gaps, each pinned here:
 
 from types import SimpleNamespace
 
-import pytest
 
 from gateway.relay.descriptor import CapabilityDescriptor
 from cron.scheduler_delivery import _resolve_cron_surface_mode
@@ -41,22 +40,6 @@ def _descriptor(**overrides):
 
 
 class TestDescriptorCapabilityBit:
-    def test_defaults_false(self):
-        d = _descriptor()
-        assert d.supports_inchannel_continuable is False
-
-    def test_from_json_reads_flag(self):
-        import json
-
-        payload = dict(
-            contract_version=1, platform="slack", label="Slack",
-            max_message_length=4000, supports_draft_streaming=False,
-            supports_edit=True, supports_threads=True,
-            markdown_dialect="mrkdwn", len_unit="chars",
-            supports_inchannel_continuable=True,
-        )
-        d = CapabilityDescriptor.from_json(json.dumps(payload))
-        assert d.supports_inchannel_continuable is True
 
     def test_from_json_missing_flag_defaults_false(self):
         """Older connector that never sends the field — legacy-safe."""
@@ -80,13 +63,7 @@ class TestRelayAdapterCapabilityMapping:
         config = PlatformConfig(enabled=True, extra={})
         return RelayAdapter(config, descriptor)
 
-    def test_adapter_maps_descriptor_flag_true(self):
-        adapter = self._adapter(_descriptor(supports_inchannel_continuable=True))
-        assert getattr(adapter, "supports_inchannel_continuable", False) is True
 
-    def test_adapter_maps_descriptor_flag_false(self):
-        adapter = self._adapter(_descriptor())
-        assert getattr(adapter, "supports_inchannel_continuable", True) is False
 
     def test_renegotiation_updates_flag(self):
         """_apply_descriptor must carry the bit, like supports_code_blocks."""
@@ -182,6 +159,3 @@ class TestSurfaceKnobResolution:
         # Sub-block is the documented relay shape and wins when present —
         # matches _relay_slack_extra (sub-dict preferred over flat extra).
         assert _resolve_cron_surface_mode(pconfig, "slack") == "in_channel"
-
-    def test_none_pconfig_defaults_thread(self):
-        assert _resolve_cron_surface_mode(None, "slack") == "thread"

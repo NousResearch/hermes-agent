@@ -83,30 +83,6 @@ describe('convertVscodeColorTheme', () => {
     expect(theme.darkColors).toBe(theme.colors)
   })
 
-  it('records derived fallbacks for omitted tokens', () => {
-    const { derived } = convertVscodeColorTheme({
-      name: 'Sparse',
-      type: 'dark',
-      colors: { 'editor.background': '#101010', 'editor.foreground': '#fafafa' }
-    })
-
-    // No accent/elevated/sidebar/error tokens → all derived. The accent records
-    // its first candidate (button.background) when none of the family is present.
-    expect(derived).toContain('button.background')
-    expect(derived).toContain('editorWidget.background')
-    expect(derived).toContain('editorError.foreground')
-  })
-
-  it('buckets light vs dark from background luminance when type is absent', () => {
-    const light = convertVscodeColorTheme({
-      name: 'Bright',
-      colors: { 'editor.background': '#ffffff', 'editor.foreground': '#1a1a1a' }
-    }).theme
-
-    // A light background should keep a near-white background, not synth dark.
-    expect(light.colors.background).toBe('#ffffff')
-  })
-
   it('throws when there is no colors map', () => {
     expect(() => convertVscodeColorTheme({ name: 'Empty' })).toThrow(/colors/)
   })

@@ -1,0 +1,21 @@
+name: memory-shaper
+title: "Dynmem (keyword index)"
+repo: https://github.com/ockentap/hermes-dynamic-memory
+sha: "7bbbc6a66237c2d1c2ddb873cd9c5d4875c37a6b"
+subdir: plugin/dynmem
+description: "Keyword-index memory for Hermes: a small resident index of 'keyword keyword -> file.md' routing lines stays in the system prompt while verbose topic files stay on disk and are read only when the conversation touches their keywords. Retrieval is done by the model reading a literal index — no embeddings, no vector store, no retrieval service. Disclosure — makes no network calls and starts no other programs. Refuses writes to the memory index that do not follow its format, that come from tools other than memory, or that would change the index header; refuses topic files over 7,000 bytes; and refuses a keyword or topic file that is already used elsewhere in the index. Shell commands are checked on a best-effort basis, and a Python script the agent runs is read to see whether it would write the index. A sentinel file or DYNMEM_ALLOW_REWRITE=1 lifts the index checks for a planned rewrite. On update it rewrites the header at the top of an existing index and refreshes its own unedited guide files, each after a backup; files you edited and your memory archive are left alone. Topic files you mark with !!! are added in full to the first message of each session (up to 24,000 bytes and 12 files) and so go to your model provider. A setup question about usage preference is added to the first conversation after install, and a one-line reminder once per session after that. An optional self-check, off by default, adds a hidden question to the first four messages of a session and saves the last four user messages and short samples on your machine."
+maintainer: ockentap
+tier: community
+category: tools
+version: "1.15.6"
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/ockentap/hermes-dynamic-memory#readme
+readme: true
+platforms: [linux, macos]
+known_issues:
+  - "The routing rule from skill/ (or an equivalent line in your personality file) is part of the setup: stock Hermes injects the index with no instructions, so without the rule the agent still finds the right file, but by brute-force filesystem search which does not scale."
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_tool_call, pre_llm_call, transform_llm_output]
+  provides_middleware: [tool_execution]
+  requires_env: []

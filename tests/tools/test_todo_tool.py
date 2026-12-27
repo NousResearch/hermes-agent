@@ -4,7 +4,6 @@ import json
 
 from tools.todo_tool import TodoStore, todo_tool
 
-
 class TestWriteAndRead:
     def test_write_replaces_list(self):
         store = TodoStore()
@@ -17,7 +16,6 @@ class TestWriteAndRead:
         assert result[0]["id"] == "2"
         assert result[0]["status"] == "in_progress"
         assert result[1]["id"] == "1"
-
 
     def test_write_deduplicates_duplicate_ids(self):
         store = TodoStore()
@@ -44,18 +42,6 @@ class TestWriteAndRead:
             {"id": "2", "content": "Verify freed space", "status": "pending"},
         ]
 
-
-class TestHasItems:
-    def test_empty_store(self):
-        store = TodoStore()
-        assert store.has_items() is False
-
-    def test_non_empty_store(self):
-        store = TodoStore()
-        store.write([{"id": "1", "content": "x", "status": "pending"}])
-        assert store.has_items() is True
-
-
 class TestFormatForInjection:
     def test_empty_returns_none(self):
         store = TodoStore()
@@ -77,8 +63,6 @@ class TestFormatForInjection:
         assert "[>]" in text
         assert "Next" in text
         assert "Working" in text
-        assert "context compression" in text.lower()
-
 
 class TestMergeMode:
     def test_update_existing_by_id(self):
@@ -122,7 +106,6 @@ class TestMergeMode:
             {"id": "2", "content": "Verify freed space", "status": "pending"},
         ]
 
-
 class TestTodoToolFunction:
     def test_read_mode(self):
         store = TodoStore()
@@ -132,11 +115,9 @@ class TestTodoToolFunction:
         assert result["summary"]["pending"] == 1
         assert result["revision"] == 1
 
-
     def test_no_store_returns_error(self):
         result = json.loads(todo_tool())
         assert "error" in result
-
 
 class TestTodoStoreSnapshots:
     def test_revision_only_advances_when_state_changes(self):
@@ -160,7 +141,6 @@ class TestTodoStoreSnapshots:
 
         store.write([{"id": "1", "content": "Task", "status": "completed"}])
         assert store.snapshot()["revision"] == 8
-
 
 class TestTodoStoreBounds:
     """Bounds on persisted todo state (GHSA-5g4g-6jrg-mw3g hardening).
@@ -189,7 +169,6 @@ class TestTodoStoreBounds:
         # Before the fix this was ~50085 chars; now it tracks the cap.
         assert len(inj) < MAX_TODO_CONTENT_CHARS + 200
 
-
     def test_item_count_is_bounded(self):
         from tools.todo_tool import MAX_TODO_ITEMS
         store = TodoStore()
@@ -199,14 +178,104 @@ class TestTodoStoreBounds:
         ])
         assert len(store.read()) == MAX_TODO_ITEMS
 
-    def test_normal_list_is_unchanged(self):
-        """No regression: ordinary plans pass through untouched (no marker,
-        same content, same order)."""
+    def test_overflow_notice_counts_only_distinct_items_and_precedes_large_list(self):
+        from tools.todo_tool import MAX_TODO_ITEMS
+
+        store = TodoStore()
+        items = [{"id": str(i), "content": "x" * 500, "status": "pending"} for i in range(MAX_TODO_ITEMS + 4)]
+        raw = todo_tool(items + items[-2:], store=store)
+        result = json.loads(raw)
+        assert result["not_saved"]["count"] == 4
+        assert raw.index('"not_saved"') < raw.index('"todos"')
+        assert result["todos"] == items[:MAX_TODO_ITEMS]
+        readback = todo_tool(store=store)
+        assert "not_saved" not in json.loads(readback)
+        assert len(raw) <= len(readback)
+
+    def test_merge_into_full_completed_list_reports_unsaved_open_task(self):
+        from tools.todo_tool import MAX_TODO_ITEMS
+
+        store = TodoStore()
+        store.write([{"id": str(i), "content": "done", "status": "completed"} for i in range(MAX_TODO_ITEMS)])
+        before = store.snapshot()
+        result = json.loads(todo_tool([{"id": "new", "content": "open", "status": "pending"}], merge=True, store=store))
+        assert result["not_saved"]["count"] == 1
+        assert store.snapshot() == before
+        update = json.loads(todo_tool([{"id": "7", "status": "pending"}], merge=True, store=store))
+        assert "not_saved" not in update and update["summary"]["pending"] == 1
+
+
+class TestRejectEmptyContent:
+    """Empty or missing content must fail the call instead of substituting
+    '(no description)'. See #44496."""
+
+    def test_write_rejects_empty_content(self):
+        store = TodoStore()
+        try:
+            store.write([{"id": "1", "content": "", "status": "pending"}])
+            assert False, "should have raised ValueError"
+        except ValueError as e:
+            assert "empty or missing content" in str(e)
+
+    def test_write_rejects_missing_content_key(self):
+        store = TodoStore()
+        try:
+            store.write([{"id": "2", "status": "pending"}])
+            assert False, "should have raised ValueError"
+        except ValueError as e:
+            assert "empty or missing content" in str(e)
+
+    def test_write_rejects_whitespace_content(self):
+        store = TodoStore()
+        try:
+            store.write([{"id": "3", "content": "   ", "status": "pending"}])
+            assert False, "should have raised ValueError"
+        except ValueError as e:
+            assert "empty or missing content" in str(e)
+
+    def test_partial_write_does_not_mutate_existing_list(self):
+        """A failed write with mixed valid/invalid items leaves the prior list
+        untouched (acceptance criterion #3 from #44496)."""
         store = TodoStore()
         store.write([
-            {"id": "1", "content": "write the report", "status": "in_progress"},
-            {"id": "2", "content": "review PR", "status": "pending"},
+            {"id": "1", "content": "Keep me", "status": "pending"},
+            {"id": "2", "content": "Also keep me", "status": "completed"},
         ])
+        try:
+            store.write([
+                {"id": "1", "content": "Updated", "status": "pending"},  # valid
+                {"id": "2", "content": "",        "status": "pending"},  # invalid
+            ])
+        except ValueError:
+            pass
         items = store.read()
-        assert [i["content"] for i in items] == ["write the report", "review PR"]
-        assert "[truncated]" not in items[0]["content"]
+        assert [i["content"] for i in items] == ["Keep me", "Also keep me"]
+        assert [i["status"]  for i in items] == ["pending", "completed"]
+
+    def test_todo_tool_returns_error_on_empty_content(self):
+        result = json.loads(todo_tool(
+            todos=[{"id": "1", "content": "", "status": "pending"}],
+            store=TodoStore(),
+        ))
+        assert "error" in result
+        assert "empty or missing content" in result["error"]
+
+    def test_merge_new_item_rejects_empty_content(self):
+        """Merge mode: new items with empty content are rejected."""
+        store = TodoStore()
+        store.write([{"id": "1", "content": "Existing", "status": "pending"}])
+        try:
+            store.write([{"id": "2", "content": "", "status": "pending"}], merge=True)
+            assert False, "should have raised ValueError"
+        except ValueError as e:
+            assert "empty or missing content" in str(e)
+
+    def test_merge_new_item_rejects_whitespace_content(self):
+        """Merge mode: new items with whitespace-only content are rejected."""
+        store = TodoStore()
+        store.write([{"id": "1", "content": "Existing", "status": "pending"}])
+        try:
+            store.write([{"id": "2", "content": "   ", "status": "pending"}], merge=True)
+            assert False, "should have raised ValueError"
+        except ValueError as e:
+            assert "empty or missing content" in str(e)

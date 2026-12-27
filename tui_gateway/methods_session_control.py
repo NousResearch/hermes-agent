@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 import time
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -34,6 +35,7 @@ _ACTION_COMMAND_MAP: dict[str, tuple[str, str]] = {
 }
 
 _MANAGER_ACTIONS = frozenset({
+    "goal.edit",
     "subgoal.add",
     "subgoal.remove",
     "subgoal.clear",
@@ -55,7 +57,7 @@ def _safe_goal_snapshot(state) -> dict | None:
         "turns_used": state.turns_used,
         "max_turns": state.max_turns,
         "contract": state.contract.to_dict(),
-        "subgoals": list(state.subgoals),
+        "subgoals": state.display_subgoals(),
         "gates": [
             {
                 "command": gate.command,
@@ -74,7 +76,10 @@ def _safe_goal_snapshot(state) -> dict | None:
     if state.paused_reason:
         snapshot["paused_reason"] = state.paused_reason
     if state.last_verdict:
-        snapshot["last_verdict"] = state.last_verdict
+        # Desktop's snapshot parser rejects an unknown verdict (and with it the whole update), so an
+        # older Desktop would drop every goal row on ``needs_user``. It is a kind of block on the wire;
+        # the waiting-on-you state rides in ``paused_reason``, which every Desktop already reads.
+        snapshot["last_verdict"] = "blocked" if state.last_verdict in {"needs_user", "needs_external"} else state.last_verdict
     if state.last_reason:
         snapshot["last_reason"] = state.last_reason
     if barrier := _extract_wait_barrier(state):
@@ -210,23 +215,43 @@ def _goal_blocks_loop_tick(session_key: str) -> bool:
 
 
 # Slash commands whose success changes the snapshot; ``command.dispatch`` (/goal, /loop built-ins) and the
-# slash worker (/heartbeat, /subgoal) both publish after these so the Desktop card never waits for a turn.
-_SESSION_CONTROL_SLASHES = frozenset({"goal", "heartbeat", "loop", "subgoal"})
+# slash worker (/heartbeat, /goal add) both publish after these so the Desktop card never waits for a turn.
+_SESSION_CONTROL_SLASHES = frozenset({"goal", "heartbeat", "loop"})
 
 
-def _publish_session_control_snapshot(sid: str, session: dict | None, *, only_if_present: bool = False) -> None:
+# Tool completions publish from the agent thread while control actions and slash commands publish from
+# RPC threads: the snapshot read, the revision compare and the emit happen as one step, so an update read
+# before a user's change can never be emitted after it. The lock is the SESSION's: a stalled socket write
+# (up to the transport's write timeout) only holds back that session's own later updates, never another's.
+_PUBLISH_LOCK_GUARD = threading.Lock()
+
+
+def _session_publish_lock(session: dict) -> threading.Lock:
+    lock = session.get("control_publish_lock")
+    if lock is None:
+        with _PUBLISH_LOCK_GUARD:
+            lock = session.setdefault("control_publish_lock", threading.Lock())
+    return lock
+
+
+def _publish_session_control_snapshot(sid: str, session: dict | None, *, only_if_present: bool = False,
+                                      only_if_changed: bool = False) -> None:
     """Best-effort ``session.control.update`` for one live session. Also called after the post-turn hooks,
     because the goal judge and loop tick evaluation mutate persisted state AFTER ``message.complete`` — a
     client refresh keyed on that event reads the pre-judge turn count. ``only_if_present`` keeps the
-    post-turn event stream of a session with no automation state byte-identical to today's."""
+    post-turn event stream of a session with no automation state byte-identical to today's;
+    ``only_if_changed`` (every tool completion) also skips a snapshot equal to the last one published."""
     if not session or not (session_key := str(session.get("session_key") or "")):
         return
     try:
-        with _session_profile_runtime_scope(session):
-            control = _snapshot_control(session_key)
-        if only_if_present and not control["revision"]:
-            return
-        _emit("session.control.update", sid, {"control": control})
+        with _session_publish_lock(session):
+            with _session_profile_runtime_scope(session):
+                control = _snapshot_control(session_key)
+            if (only_if_present and not control["revision"]) or (
+                    only_if_changed and control["revision"] == session.get("control_revision", "")):
+                return
+            session["control_revision"] = control["revision"]
+            _emit("session.control.update", sid, {"control": control})
     except Exception:
         logger.debug("session.control.update publish failed for %s", sid, exc_info=True)
 
@@ -295,22 +320,34 @@ def _(rid, params: dict) -> dict:
         logger.debug("session.control snapshot after %s failed: %s", action, exc, exc_info=True)
         return _err(rid, 5031, f"session.control snapshot failed: {exc}")
 
-    # command.dispatch already published the update for goal/loop actions; manager actions publish here.
+    # command.dispatch already published the update for goal/loop actions; manager actions publish here,
+    # through the one publisher that records the revision the tool-completion gate compares against.
     if action not in _ACTION_COMMAND_MAP:
-        try:
-            _emit("session.control.update", params.get("session_id") or "", {"control": control})
-        except Exception as exc:
-            logger.debug("session.control.update emit failed (best-effort): %s", exc, exc_info=True)
-    return _ok(rid, {"control": control, "dispatch": _dispatch_envelope(action_result)})
+        _publish_session_control_snapshot(params.get("session_id") or "", session)
+    token = action_result["result"].get("goal_resume")
+    return _ok(rid, {"control": control, "dispatch": _dispatch_envelope(action_result),
+                     **({"goal_resume": token} if token else {})})
 
 
 def _validate_action_args(rid, action: str, args: dict):
     """Validate the only actions with input before any manager is constructed."""
+    created = args.get("expected_created_at")
+    if action in {"goal.edit", "subgoal.add"} and created is not None and (
+        isinstance(created, bool) or not isinstance(created, (int, float))
+    ):
+        return None, _err(rid, 4004, "goal round must be a number")  # ty: ignore[unresolved-reference]  # bound by method_ctx
+    if action == "goal.edit":
+        text, expected = args.get("text"), args.get("expected_title")
+        if not isinstance(text, str) or not text.strip() or not isinstance(expected, str):
+            return None, _err(rid, 4004, "goal text and original title are required")  # ty: ignore[unresolved-reference]  # bound by method_ctx
+        return {"text": text.strip(), "expected_title": expected, "expected_created_at": created}, None
     if action == "subgoal.add":
-        text = args.get("text")
+        text, expected = args.get("text"), args.get("expected_title")
         if not isinstance(text, str) or not (text := text.strip()):
             return None, _err(rid, 4004, "subgoal text is required")
-        return {"text": text}, None
+        if expected is not None and not isinstance(expected, str):
+            return None, _err(rid, 4004, "subgoal goal title must be a string")  # ty: ignore[unresolved-reference]  # bound by method_ctx
+        return {"text": text, "expected_title": expected, "expected_created_at": created}, None
     if action == "subgoal.remove":
         index = args.get("index")
         if type(index) is not int:
@@ -335,6 +372,11 @@ def _dispatch_command(rid, *, session_id: str, name: str, arg: str) -> dict:
 
 def _execute_manager_action(session_key: str, action: str, args: dict) -> dict:
     """Use manager APIs for controls that have no TUI command handler."""
+    if action == "goal.edit":
+        from hermes_cli.goals import GoalManager
+
+        GoalManager(session_key).edit(**args)
+        return {"result": {"type": "exec"}}
     if action.startswith("subgoal."):
         return _execute_subgoal_action(session_key, action, args)
     return _execute_heartbeat_action(session_key, action)
@@ -345,7 +387,8 @@ def _execute_subgoal_action(session_key: str, action: str, args: dict) -> dict:
 
     manager = GoalManager(session_id=session_key)
     if action == "subgoal.add":
-        text = manager.add_subgoal(args["text"])
+        guards = {k: args[k] for k in ("expected_title", "expected_created_at") if args.get(k) is not None}
+        text = manager.add_subgoal(args["text"], **guards)
         return {"result": {"type": "exec", "output": f"✓ Added subgoal {len(manager.state.subgoals)}: {text}"}}
     if action == "subgoal.remove":
         index = args["index"]
@@ -378,9 +421,9 @@ def _execute_heartbeat_action(session_key: str, action: str) -> dict:
 
 def _manager_error_message(action: str, exc: Exception) -> str:
     prefixes = {
-        "subgoal.add": "/subgoal",
-        "subgoal.remove": "/subgoal remove",
-        "subgoal.clear": "/subgoal clear",
+        "subgoal.add": "/goal add",
+        "subgoal.remove": "/goal remove",
+        "subgoal.clear": "/goal remove all",
     }
     return f"{prefixes.get(action, action)}: {exc}"
 

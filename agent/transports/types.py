@@ -38,6 +38,7 @@ class ToolCall:
 
     call_id = property(lambda self: self._pd("call_id"))
     response_item_id = property(lambda self: self._pd("response_item_id"))
+    _codex_output_index = property(lambda self: self._pd("_codex_output_index"))
     # Gemini thought_signature; must be replayed on later calls or the API returns HTTP 400.
     extra_content = property(lambda self: self._pd("extra_content"))
 
@@ -71,6 +72,9 @@ class NormalizedResponse:
     reasoning: str | None = None
     usage: Usage | None = None
     provider_data: dict[str, Any] | None = field(default=None, repr=False)
+    # Internal only: explicit Google thoughts and signed blocks are never final answers,
+    # even on routes that normally return answers in a reasoning field.
+    reasoning_promotion_veto: bool = field(default=False, repr=False)
 
     # Back-compat accessors so NormalizedResponse passes through where the old
     # _nr_to_assistant_message() shim mapped these from provider_data.

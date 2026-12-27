@@ -36,6 +36,7 @@ import { admitPreviewExternalUrl, PREVIEW_EXTERNAL_CHANNEL } from '@/lib/preview
 import { reachablePreviewUrl } from '@/lib/preview-reach'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
+import { shouldOfferRemoteFileDownload } from '@/store/file-actions'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
 import {
@@ -80,6 +81,7 @@ import {
 } from './preview-console'
 import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-state'
 import { previewConsoleState } from './preview-console-store'
+import { PreviewDownload } from './preview-download'
 import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
 import { LocalFilePreview, PreviewEmptyState, PreviewModeSwitcher } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
@@ -1481,6 +1483,11 @@ export function PreviewPane({
             active="rendered"
             modes={['rendered', 'source']}
             onSelect={mode => selectRenderMode(mode === 'source' ? 'source' : 'preview')}
+            trailing={
+              target.path && shouldOfferRemoteFileDownload(false) ? (
+                <PreviewDownload path={target.path} sessionId={sessionId} />
+              ) : undefined
+            }
           />
         )}
 

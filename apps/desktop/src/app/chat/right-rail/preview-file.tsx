@@ -51,7 +51,12 @@ import {
 } from '@/lib/preview-markdown-links'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { cn } from '@/lib/utils'
-import { getFileRenameSeq, wasFilePathRenamedSince, withFileSaveLock } from '@/store/file-actions'
+import {
+  getFileRenameSeq,
+  shouldOfferRemoteFileDownload,
+  wasFilePathRenamedSince,
+  withFileSaveLock
+} from '@/store/file-actions'
 import {
   isPreviewTargetRetargeted,
   isRenamedPreviewTarget,
@@ -63,6 +68,7 @@ import { setPreviewDirty } from '@/store/preview-edit'
 import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
+import { PreviewDownload } from './preview-download'
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
 import { usePreviewSelectAll } from './preview-select-all'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
@@ -933,8 +939,9 @@ function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, s
   const { t } = useI18n()
   // Export works on the whole rendered report, never a truncated read.
   const exportable = isMarkdown && mode === 'rendered' && !truncated
+  const downloadable = shouldOfferRemoteFileDownload(false)
 
-  if (!canEdit && !exportable) {
+  if (!canEdit && !exportable && !downloadable) {
     return null
   }
 
@@ -953,7 +960,25 @@ function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, s
           </button>
         </Tip>
       )}
+      {downloadable && <PreviewDownload path={filePath} sessionId={sessionId} />}
     </>
+  )
+}
+
+/** Images and PDFs have no view modes, so their header exists only to carry the download. */
+function PreviewMediaFrame({ children, filePath, sessionId }: { children: ReactNode; filePath: string; sessionId?: string }) {
+  return (
+    <div className="flex h-full w-full flex-col overflow-hidden bg-transparent">
+      {shouldOfferRemoteFileDownload(false) && (
+        <PreviewModeSwitcher
+          active="rendered"
+          modes={[]}
+          onSelect={() => {}}
+          trailing={<PreviewDownload path={filePath} sessionId={sessionId} />}
+        />
+      )}
+      <div className="min-h-0 flex-1">{children}</div>
+    </div>
   )
 }
 
@@ -1480,27 +1505,29 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   if (isImage && state.dataUrl) {
     return (
-      <div className="flex h-full w-full items-center justify-center overflow-auto bg-transparent p-4">
-        <img
-          alt={target.label}
-          className="max-h-full max-w-full rounded-lg object-contain shadow-sm"
-          draggable={false}
-          src={state.dataUrl}
-        />
-      </div>
+      <PreviewMediaFrame filePath={filePath} sessionId={sessionId}>
+        <div className="flex h-full w-full items-center justify-center overflow-auto p-4">
+          <img
+            alt={target.label}
+            className="max-h-full max-w-full rounded-lg object-contain shadow-sm"
+            draggable={false}
+            src={state.dataUrl}
+          />
+        </div>
+      </PreviewMediaFrame>
     )
   }
 
   if (isPdf && state.dataUrl && pdfUrl) {
     return (
-      <div className="h-full w-full overflow-hidden bg-transparent">
+      <PreviewMediaFrame filePath={filePath} sessionId={sessionId}>
         <iframe
           aria-label={target.label}
           className="h-full w-full border-0 bg-white"
           src={pdfUrl}
           title={target.label}
         />
-      </div>
+      </PreviewMediaFrame>
     )
   }
 

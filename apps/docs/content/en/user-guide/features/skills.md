@@ -1087,9 +1087,11 @@ Users can also install a single skill from any public GitHub repo without adding
 
 ```bash
 hermes skills install owner/repo/skills/my-workflow
+# The folder URL from your browser works too, and pins the branch, tag or commit it names:
+hermes skills install https://github.com/owner/repo/tree/main/skills/my-workflow
 ```
 
-Useful when you want to share one skill without asking the user to subscribe to your whole registry.
+Useful when you want to share one skill without asking the user to subscribe to your whole registry. A URL naming another branch, tag or commit installs from that ref and is always scanned as a community source, even in a trusted repo, because GitHub also serves commits from forks under the parent repo's URL. The lock file records the canonical `owner/repo/path` identifier, so `hermes skills update` follows the default branch.
 
 #### Trust levels for taps
 

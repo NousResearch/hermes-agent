@@ -162,8 +162,11 @@ class TestProviderModelsSWR:
             assert mod.cached_provider_model_ids("openai-codex", non_blocking=True) == []
         spawn.assert_called_once_with("openai-codex")
 
-    @pytest.mark.parametrize("fallback,age,expected", [(False, 0, True), (True, 0, False), (False, 2, False)])
-    def test_codex_gpt62_cache_requires_fresh_verified_discovery(self, monkeypatch, fallback, age, expected):
+    @pytest.mark.parametrize("fallback,age,expected", [(False, 0, True), (True, 0, False), (False, 2, True)])
+    def test_codex_gpt62_cache_requires_verified_discovery(self, monkeypatch, fallback, age, expected):
+        """A real same-credential catalog proves entitlement for its whole SWR window; only a
+        curated fallback (no discovery) hides gated models. The stale row is still served while a
+        background refresh revalidates it."""
         from hermes_cli import models as mod
 
         gated = ["gpt-6.2-sol", "openai/gpt-6.2-astra"]
@@ -174,7 +177,43 @@ class TestProviderModelsSWR:
         monkeypatch.setattr(mod, "provider_model_ids", lambda *a, **kw: [])
         assert mod.cached_provider_model_ids("openai-codex", ttl_seconds=1, non_blocking=True) == (
             row["models"] if expected else ["gpt-6-sol"])
+        # A live fetch that degrades to the curated list must not restore gated rows either.
         assert mod.cached_provider_model_ids("openai-codex", force_refresh=True) == ["gpt-6-sol"]
+
+    def test_stale_codex_catalog_keeps_account_models_while_refreshing(self):
+        """Regression: a real 1h+ catalog for this exact principal must keep its discovered
+        models (gpt-6.3-astra / gpt-6.2-sol / ...) on the stale-serve path instead of collapsing
+        to the hardcoded list until the next refresh lands."""
+        import hermes_cli.models as mod
+
+        models = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6-sol"]
+        cache = {"openai-codex": self._cache_entry(models, age_seconds=7200)}
+        with patch.object(mod, "_load_provider_models_cache", return_value=cache), \
+             patch.object(mod, "_credential_fingerprint", return_value="fp"), \
+             patch.object(mod, "_spawn_swr_refresh") as spawn, \
+             patch.object(mod, "provider_model_ids") as live:
+            out = mod.cached_provider_model_ids("openai-codex")
+        assert out == models
+        spawn.assert_called_once_with("openai-codex")
+        live.assert_not_called()
+
+    @pytest.mark.parametrize("fp,fallback,expected", [
+        ("fp", True, ["gpt-6-sol"]),   # curated placeholder: never proves account entitlement
+        ("other", False, []),          # another principal's catalog: not this picker's models
+    ])
+    def test_unverified_codex_catalog_still_hides_account_models(self, fp, fallback, expected):
+        import hermes_cli.models as mod
+
+        gated = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-sol"]
+        row = {**self._cache_entry(gated, age_seconds=7200, fp=fp), "fallback": fallback}
+        with patch.object(mod, "_load_provider_models_cache", return_value={"openai-codex": row}), \
+             patch.object(mod, "_credential_fingerprint", return_value="fp"), \
+             patch.object(mod, "_save_provider_models_cache"), \
+             patch.object(mod, "_spawn_swr_refresh") as spawn, \
+             patch.object(mod, "provider_model_ids", return_value=[]):
+            out = mod.cached_provider_model_ids("openai-codex")
+        assert out == expected
+        spawn.assert_not_called()
 
     def test_force_refresh_bypasses_swr(self):
         import hermes_cli.models as mod

@@ -400,9 +400,13 @@ class HermesIndexSource(SkillSource):
 
     @staticmethod
     def _to_meta(entry: dict) -> SkillMeta:
+        source, identifier = entry.get("source", "hermes-index"), entry.get("identifier", "")
+        if source == "clawhub" and identifier and "/" not in identifier:
+            # Only the full identifier installs from ClawHub; the row's bare slug is a short name.
+            identifier = f"clawhub/{identifier}"
         return SkillMeta(
             name=entry.get("name", ""), description=entry.get("description", ""),
-            source=entry.get("source", "hermes-index"), identifier=entry.get("identifier", ""),
+            source=source, identifier=identifier,
             trust_level=entry.get("trust_level", "community"), repo=entry.get("repo"), path=entry.get("path"),
             tags=entry.get("tags", []), extra=entry.get("extra", {}),
         )

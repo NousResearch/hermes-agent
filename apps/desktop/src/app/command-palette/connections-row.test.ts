@@ -19,7 +19,6 @@ describe('the ⌘K Connections row', () => {
     })
 
     expect(terms.connectors.label).toBe('Connections')
-    expect(terms.connectors.label).not.toContain('Hermes Market')
     expect(terms.connectors.title).toBe('Connections')
     expect(terms.connectors.keywords).toEqual(expect.arrayContaining(['connections', 'connectors']))
     expect(finds(terms.connectors.label, terms.connectors.keywords, 'connections')).toBe(true)

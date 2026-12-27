@@ -36,6 +36,7 @@ import {
   SENSITIVE_PROMPTS
 } from './overlayStore.js'
 import { togglePasteSections } from './pasteStore.js'
+import { handlePromptSuggestionKey } from './promptSuggestionStore.js'
 import { respondToServerRequest } from './serverRequestStore.js'
 import { turnController } from './turnController.js'
 import { patchTurnState } from './turnStore.js'
@@ -153,7 +154,10 @@ function runDoubleEsc(o: {
   // swallow discarding an unsent draft. The interrupt does NOT — an approval/clarify overlay owns
   // Esc/Ctrl+C until answered, so it only fires with no overlay up.
   if (escAction === 'interrupt' && live.sid && !isBlocked) {
-    void turnController.interruptTurn({ appendMessage: actions.appendMessage, gw, sid: live.sid, sys: actions.sys })
+    void turnController.interruptTurn(
+      { appendMessage: actions.appendMessage, gw, sid: live.sid, sys: actions.sys },
+      { userStop: true }
+    )
 
     return true
   }
@@ -251,6 +255,26 @@ export function handleEscBacktrack(
   }
 
   return runBacktrackEsc(o)
+}
+
+/** A painted next-prompt suggestion answers Tab/→ first (its Esc hides it and falls through), then
+ * Esc backtrack. True when the key was consumed. */
+function handleLeadKeys(
+  key: Key,
+  composer: Pick<InputHandlerContext['composer'], 'liveInputRef' | 'suggestion'>,
+  o: Parameters<typeof handleEscBacktrack>[0]
+): boolean {
+  const suggestion = o.isVoiceKey ? null : composer.suggestion
+
+  return (
+    handlePromptSuggestionKey(
+      key,
+      suggestion,
+      o.cState.completions.length > 0,
+      o.cActions.setInput,
+      composer.liveInputRef?.current
+    ) || handleEscBacktrack(o)
+  )
 }
 
 /**
@@ -718,7 +742,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       lastEscRef.current = isDouble || isVoiceKey ? 0 : now
     }
 
-    const escHandled = handleEscBacktrack({
+    const leadHandled = handleLeadKeys(key, composer, {
       actions,
       cActions,
       cState,
@@ -731,7 +755,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       live
     })
 
-    if (escHandled) {
+    if (leadHandled) {
       return
     }
 
@@ -962,7 +986,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
           gw: gateway.gw,
           sid: live.sid,
           sys: actions.sys
-        })
+        }, { userStop: true })
       }
 
       // An armed edit whose text was erased: this press cancels it and never exits.

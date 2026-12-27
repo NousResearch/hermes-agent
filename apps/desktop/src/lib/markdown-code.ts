@@ -35,15 +35,6 @@ const COMMON_CODE_LANGUAGES = new Set([
   'yml'
 ])
 
-interface CodeSignals {
-  bulletLines: number
-  codeSignals: number
-  hasMarkdown: boolean
-  proseLines: number
-  trimmed: string
-  urlLines: number
-}
-
 export function sanitizeLanguageTag(tag: string): string {
   const trimmed = tag.trim()
   const first = trimmed.split(/\s/, 1)[0] || ''
@@ -242,13 +233,13 @@ export function shikiLanguageForFilename(path: string | undefined): string {
   return SHIKI_LANGUAGE_BY_EXTENSION[filenameExtToken(path)] || ''
 }
 
-function proseLineCount(body: string): number {
-  return body.split('\n').filter(line => {
-    const trimmed = line.trim()
-
-    return Boolean(trimmed) && /^[A-Za-z0-9"'`*-]/.test(trimmed)
-  }).length
+/** Prose files (`.txt`, Markdown, anything without a grammar) soft-wrap in the
+ *  file preview and its editor; code keeps its line shape and scrolls sideways. */
+export function wrapsLongLines(language: string): boolean {
+  return ['', 'markdown', 'mdx', 'text'].includes(language)
 }
+
+const PROSE_LINE_START_RE = /^[A-Za-z0-9"'`*-]/
 
 const CODE_SIGNAL_RE = [
   /(^|\s)(const|let|var|function|class|import|export|return|if|for|while|switch)\b/gim,
@@ -256,23 +247,49 @@ const CODE_SIGNAL_RE = [
   /^\s*(#include|SELECT|INSERT|UPDATE|DELETE|CREATE|DROP)\b/gim
 ]
 
-function codeSignalCount(body: string): number {
-  return CODE_SIGNAL_RE.reduce((total, pattern) => total + (body.match(pattern)?.length ?? 0), 0)
-}
+const BULLET_LINE_RE = /^\s*[-*]\s+\S+/gm
 
-function codeSignals(body: string): CodeSignals {
-  const trimmed = body.trim()
-  const markdownSignals = (trimmed.match(/\*\*[^*]+\*\*/g) || []).length + (trimmed.match(/`[^`\n]+`/g) || []).length
+// These run on every flush of a growing fence, and each caller only compares a
+// count with a small threshold. So count up to that threshold and stop: real
+// code settles within its first lines instead of after a full-body scan.
+function countUpTo(limit: number, body: string, pattern: RegExp): number {
+  let count = 0
+  pattern.lastIndex = 0
 
-  return {
-    bulletLines: (trimmed.match(/^\s*[-*]\s+\S+/gm) || []).length,
-    codeSignals: codeSignalCount(trimmed),
-    hasMarkdown: markdownSignals > 0,
-    proseLines: proseLineCount(trimmed),
-    trimmed,
-    urlLines: (trimmed.match(/^\s*https?:\/\/\S+\s*$/gim) || []).length
+  while (count < limit && pattern.test(body)) {
+    count += 1
   }
+
+  return count
 }
+
+function codeSignalsUpTo(limit: number, body: string): number {
+  return CODE_SIGNAL_RE.reduce((total, pattern) => total + countUpTo(limit - total, body, pattern), 0)
+}
+
+function hasProseLines(needed: number, body: string): boolean {
+  let count = 0
+
+  for (let start = 0; start < body.length && count < needed; ) {
+    const newline = body.indexOf('\n', start)
+    const end = newline === -1 ? body.length : newline
+
+    if (PROSE_LINE_START_RE.test(body.slice(start, end).trimStart())) {
+      count += 1
+    }
+
+    start = end + 1
+  }
+
+  return count >= needed
+}
+
+const hasBulletLines = (needed: number, body: string): boolean =>
+  countUpTo(needed, body, BULLET_LINE_RE) === needed
+
+const hasUrlLine = (body: string): boolean => /^\s*https?:\/\/\S+\s*$/im.test(body)
+
+const hasMarkdown = (body: string): boolean => /\*\*[^*]+\*\*/.test(body) || /`[^`\n]+`/.test(body)
 
 // A sentence-ending punctuation mark followed by whitespace or end-of-line.
 // Real wrapped prose has these; config/structured listings almost never do.
@@ -318,23 +335,72 @@ function isConfigDirectiveLine(line: string): boolean {
  *     `Key value` / `Key: value` directives (see isConfigDirectiveLine).
  */
 export function isLikelyStructuredText(body: string): boolean {
-  const lines = body.split('\n').filter(line => line.trim())
+  const lines = scanLines(body)
 
-  if (lines.length < 2) {
+  if (lines.total < 2) {
     return false
   }
 
-  if (lines.some(line => /^\s+\S/.test(line))) {
+  if (lines.indented) {
     return true
   }
 
-  if (lines.some(line => SENTENCE_PUNCTUATION_RE.test(line.trim()))) {
-    return false
+  return !lines.sentence && lines.config >= Math.max(2, Math.ceil(lines.total * 0.6))
+}
+
+/** What isLikelyStructuredText needs to know about the non-blank lines of a body. */
+interface LineScan {
+  config: number
+  indented: boolean
+  sentence: boolean
+  total: number
+}
+
+function addLines(body: string, from: number, to: number, scan: LineScan): LineScan {
+  const next = { ...scan }
+
+  for (let start = from; start < to; ) {
+    const newline = body.indexOf('\n', start)
+    const end = newline === -1 ? to : newline
+    const line = body.slice(start, end)
+    const trimmed = line.trim()
+
+    if (trimmed) {
+      next.total += 1
+      next.indented ||= /^\s/.test(line)
+      next.sentence ||= SENTENCE_PUNCTUATION_RE.test(trimmed)
+      next.config += isConfigDirectiveLine(trimmed) ? 1 : 0
+    }
+
+    start = end + 1
   }
 
-  const configLines = lines.filter(line => isConfigDirectiveLine(line)).length
+  return next
+}
 
-  return configLines >= Math.max(2, Math.ceil(lines.length * 0.6))
+// The scan of each recent body's complete lines. A streamed fence only grows, so
+// the next flush resumes here and reads just the new lines. Keyed purely on
+// content; a few entries cover the fences that stream at once.
+const LINE_SCANS_MAX = 4
+const lineScans: { complete: string; scan: LineScan }[] = []
+const NO_LINES: LineScan = { config: 0, indented: false, sentence: false, total: 0 }
+
+function scanLines(body: string): LineScan {
+  const completeLength = body.lastIndexOf('\n') + 1
+  // Slices compare as whole buffers; startsWith walks a 32 KB fence by character.
+  const known = lineScans.findIndex(({ complete }) => body.slice(0, complete.length) === complete)
+  const from = known === -1 ? { complete: '', scan: NO_LINES } : lineScans.splice(known, 1)[0]
+  const scan = addLines(body, from.complete.length, completeLength, from.scan)
+
+  if (completeLength > 0) {
+    lineScans.push({ complete: body.slice(0, completeLength), scan })
+
+    if (lineScans.length > LINE_SCANS_MAX) {
+      lineScans.shift()
+    }
+  }
+
+  return addLines(body, completeLength, body.length, scan)
 }
 
 export function isLikelyProseFence(info: string, body: string): boolean {
@@ -348,61 +414,67 @@ export function isLikelyProseFence(info: string, body: string): boolean {
     return true
   }
 
-  const signals = codeSignals(body)
+  const plainText = NON_CODE_FENCE_LANGUAGES.has(language)
 
-  if (!signals.trimmed) {
+  // A bare code tag (```ts) is a code fence whatever its body says.
+  if (!hasInfoTail && !plainText) {
+    return false
+  }
+
+  const trimmed = body.trim()
+
+  if (!trimmed) {
     return false
   }
 
   if (
     hasInfoTail &&
-    signals.codeSignals <= 2 &&
-    (signals.proseLines >= 2 || signals.bulletLines >= 1 || signals.urlLines >= 1)
+    (hasProseLines(2, trimmed) || hasBulletLines(1, trimmed) || hasUrlLine(trimmed)) &&
+    codeSignalsUpTo(3, trimmed) <= 2
   ) {
     return true
-  }
-
-  if (!NON_CODE_FENCE_LANGUAGES.has(language)) {
-    return false
   }
 
   // Config / key-value / indented listings are not prose — keep their fence
   // so an SSH config, .env, or INI block renders as a code block instead of
   // being unwrapped into a paragraph.
-  if (isLikelyStructuredText(body)) {
+  if (!plainText || isLikelyStructuredText(body)) {
     return false
   }
 
+  const signals = codeSignalsUpTo(3, trimmed)
+
   return (
-    (signals.bulletLines >= 2 && signals.hasMarkdown && signals.codeSignals <= 2) ||
-    (signals.proseLines >= 3 && signals.codeSignals === 0)
+    (signals === 0 && hasProseLines(3, trimmed)) ||
+    (signals <= 2 && hasBulletLines(2, trimmed) && hasMarkdown(trimmed))
   )
 }
 
 export function isLikelyProseCodeBlock(language: string | undefined, code: string | undefined): boolean {
   const cleanLanguage = sanitizeLanguageTag(language || '')
-  const signals = codeSignals(code || '')
+  const body = code || ''
+  const trimmed = body.trim()
 
-  if (!signals.trimmed || signals.codeSignals >= 3) {
+  if (!trimmed) {
     return false
   }
 
   // A bullet list with markdown emphasis is prose even when it happens to be
   // structured; the config veto below is only meant to protect config/kv
   // listings, so let the bullet-prose case win first.
-  if (signals.bulletLines >= 1 && (signals.hasMarkdown || signals.proseLines >= 2)) {
-    return true
+  if (hasBulletLines(1, trimmed) && (hasMarkdown(trimmed) || hasProseLines(2, trimmed))) {
+    return codeSignalsUpTo(3, trimmed) < 3
   }
+
+  const plainText = NON_CODE_FENCE_LANGUAGES.has(cleanLanguage)
 
   // Config / key-value / indented listings are code, not prose — never
   // unwrap them (SSH config, .env, INI, key/value tables).
-  if (isLikelyStructuredText(code || '')) {
+  if ((!plainText && COMMON_CODE_LANGUAGES.has(cleanLanguage)) || isLikelyStructuredText(body)) {
     return false
   }
 
-  if (NON_CODE_FENCE_LANGUAGES.has(cleanLanguage)) {
-    return signals.proseLines >= 3 && signals.codeSignals === 0
-  }
-
-  return !COMMON_CODE_LANGUAGES.has(cleanLanguage) && signals.proseLines >= 2 && signals.codeSignals <= 1
+  return plainText
+    ? hasProseLines(3, trimmed) && codeSignalsUpTo(1, trimmed) === 0
+    : hasProseLines(2, trimmed) && codeSignalsUpTo(2, trimmed) <= 1
 }

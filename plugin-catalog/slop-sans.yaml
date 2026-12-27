@@ -1,0 +1,31 @@
+name: slop-sans
+title: Slop Sans
+repo: https://github.com/NousResearch/hermes-labs-plugins
+sha: 39fa2bdb4bbd77d7ed6d2feac9532fbe5ee95761
+subdir: slop-sans
+version: "1.0.0"
+requires_hermes: ">=1.0.3"
+maintainer: NousResearch
+tier: community
+category: desktop
+description: >-
+  Shows your Hermes Desktop chats in Slop Sans, a font that puts a red squiggle under AI clichés:
+  in replies as they stream in, in your own messages, and in the message box as you type. Code and
+  the rest of the app keep their own fonts, and one switch turns it off. The font matches a list of
+  stock phrases, so a squiggle doesn't prove AI wrote something. A Hermes Labs plugin: built by Nous
+  Research, not supported. Disclosure — no network requests, agent tools or changes to what is sent
+  to the model; it saves only your on/off choice. Slop Sans is by Context.dev, built with
+  DualDet-v3-9B by EcoGPT (ecogpt.com).
+image: https://gist.githubusercontent.com/teknium1/378a73dee63d6ae290c466236952d238/raw/534e1b07cf43213665df3eb65840d6e4809f3c83/slop-sans-card.png
+screenshots:
+  - https://gist.githubusercontent.com/teknium1/378a73dee63d6ae290c466236952d238/raw/534e1b07cf43213665df3eb65840d6e4809f3c83/slop-sans-chat.png
+  - https://gist.githubusercontent.com/teknium1/378a73dee63d6ae290c466236952d238/raw/534e1b07cf43213665df3eb65840d6e4809f3c83/slop-sans-off.png
+docs_url: https://github.com/NousResearch/hermes-labs-plugins/tree/main/slop-sans
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - It styles the chat area through Desktop's own page markup, so a future Hermes redesign may need an update here.

@@ -21,7 +21,8 @@ import { useContributions } from '@/contrib'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Loader2, Plus } from '@/lib/icons'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { qualifiedAgentLabel } from '@/lib/machine-label'
+import { useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $botMeta, $lastRoster, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
 import { isBotPinned } from '@/plugins/hermes-bots/hidden-bots'
@@ -56,7 +57,7 @@ import { $sessionProfilesTruncated, $sessionProfilesUsage, knownSessionOwner } f
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 
-import type { NewSessionSplitHandler } from '../../new-session-drag'
+import { type NewSessionSplitHandler, startNewSessionDrag } from '../../new-session-drag'
 import { $pendingNewSessionTabs, newSessionTabKey } from '../../new-session-tab'
 import { tileOwnerRoute } from '../../session-tile-owner'
 import { useAgentSections } from '../agent-sections'
@@ -139,8 +140,8 @@ function AgentNewChatButton({ agent, ...props }: ComponentProps<typeof Button> &
 
 interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onNewSessionSplit' | 'onToggle' | 'onOpenAgent' | 'pending'> {
   agent: SimplifiedAgent
-  /** The agent key the focused chat belongs to: each card asks it for itself, so a click
-   *  re-renders the card it leaves and the card it lands on, not the whole list. */
+  /** The agent key the focused chat belongs to, read from the open tiles: each card asks it for
+   *  itself, so a click re-renders the card it leaves and the card it lands on, not the whole list. */
   viewedAgentKeyOf: (focused: null | string) => string
   open: boolean
   /** Whether the machine around this agent is open: its outline only shows while the device shows. */
@@ -242,7 +243,10 @@ function AgentCard({
 }: AgentCardProps) {
   const { t } = useI18n()
   const c = useHiddenAgentCopy()
-  const selected = useStoreSelector($focusedStoredSessionId, focused => viewedAgentKeyOf(focused) === agentKey(agent))
+  const selected = useStoresSelector(
+    [$focusedStoredSessionId, $sessionTiles],
+    () => viewedAgentKeyOf($focusedStoredSessionId.get()) === agentKey(agent)
+  )
   const caretRef = useCaretFlip(open)
   const outlineRef = useAgentOutline(open, deviceOpen)
   const headingRef = useRevealWhenSelected<HTMLDivElement>(selected)
@@ -293,7 +297,7 @@ function AgentCard({
   return (
     <div
       aria-current={selected ? 'true' : undefined}
-      aria-label={`${agent.label} · ${agent.gateway}`}
+      aria-label={qualifiedAgentLabel(agent.label, agent.gateway)}
       data-slot="agent-group"
       role="group"
     >
@@ -344,7 +348,37 @@ function AgentCard({
             pending={pending !== null}
           />
           <Tip label={c.newChat}>
-            <AgentNewChatButton agent={agent} aria-label={`${c.newChat}: ${agent.label}`} onClick={startNewChat} />
+            <AgentNewChatButton
+              agent={agent}
+              aria-label={`${c.newChat}: ${agent.label}`}
+              onClick={startNewChat}
+              onPointerDown={
+                onNewSessionSplit
+                  ? event => {
+                      // Agent's New chat is a drag source too (HADESK-418): drop it on a chat
+                      // zone's strip/edge/center to create that agent's chat exactly there. The
+                      // drag session owns the gesture — a sub-threshold release stays the click
+                      // above, and an engaged drag suppresses that click so it never
+                      // double-creates. The create callback clears the armed project itself
+                      // (the suppressed click can't).
+                      const target = newSessionSplitTarget(agent)
+
+                      startNewSessionDrag(
+                        placement => {
+                          clearPendingPortalProjectNewChat()
+                          onNewSessionSplit(placement.dir, {
+                            anchor: placement.anchor,
+                            before: placement.before,
+                            ...target
+                          })
+                        },
+                        event,
+                        { label: agent.label, ...target }
+                      )
+                    }
+                  : undefined
+              }
+            />
           </Tip>
           {foldable && (
             <SearchHeldTip held={forcedOpen} label={toggleLabel} reason={t.simplifiedAgents.clearSearchToCollapse}>
@@ -630,7 +664,6 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const activeConnection = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
   const { agents, sessionsByAgent, owner } = props.agents
-  const tiles = useStore($sessionTiles)
   const truncated = useStore($sessionProfilesTruncated)
   const usage = useStore($sessionProfilesUsage)
   const machineOrder = useStore($portalMachineOrder)
@@ -688,7 +721,14 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   }
 
   const viewedAgentKeyOf = (focused: null | string) =>
-    viewedAgentKey({ activeConnection, activeProfile, allSessions: props.allSessions, focused, owner, tiles })
+    viewedAgentKey({
+      activeConnection,
+      activeProfile,
+      allSessions: props.allSessions,
+      focused,
+      owner,
+      tiles: $sessionTiles.get()
+    })
 
   const isHidden = (agent: SimplifiedAgent) => hidden.has(agentKey(agent))
 
@@ -986,7 +1026,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                   <div className="portal-machine-agents">
                     {group.length > 0 ? (
                       renderMachineAgents(connectionId, machineKey, group, open)
-                    ) : (
+                    ) : machine.selected && machine.state !== 'open' ? null : (
                       <div className="portal-machine-empty" data-slot="gateway-empty">
                         <p className="portal-sidebar-empty">
                           {props.filtering && total > 0 ? t.sidebar.noFilterMatches : t.profiles.noProfiles}

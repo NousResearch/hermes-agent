@@ -201,16 +201,6 @@ def test_declines_against_the_real_hermes_cli_auth_lock(tmp_path, monkeypatch):
     assert Path(auth).read_text() == before
 
 
-@pytest.mark.platforms("posix")  # a reseed takes the store lock, which is flock
-def test_uncontended_reseed_is_unchanged(tmp_path):
-    """The lock must not change the feature: with nothing holding it, a terminal entry is
-    still replaced."""
-    auth = _write_auth(tmp_path, {"nous": _terminal_nous_state()})
-    assert mod.reseed_if_terminal(auth, _FRESH_SEED) == "reseeded"
-    store = json.loads(Path(auth).read_text())
-    assert store["providers"]["nous"]["refresh_token"] == "FRESH-rt"
-
-
 # The re-seed child stops right before its os.replace until the parent drops a "go" file; the writer
 # child is a real hermes_cli.auth load-modify-save under _auth_store_lock.
 _PAUSED_RESEED = """

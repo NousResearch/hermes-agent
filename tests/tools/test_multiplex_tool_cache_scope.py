@@ -66,7 +66,7 @@ def test_home_keyed_caches_serve_each_profile_its_own_config(tmp_path, monkeypat
     (b / "cache" / "image_token_costs.json").write_text(json.dumps({"m@gw.example": 3000}), encoding="utf-8")
 
     import agent.auxiliary_client as ac
-    import agent.image_token_cost as itc
+    import agent.compaction.image_token_cost as itc
     from agent import models_dev
     import tools.computer_use.tool as cu
     from tools.mcp import runtime as mcp_tool_loop

@@ -159,21 +159,36 @@ def test_a_hosted_named_profile_plugin_reads_its_own_profile(tmp_path, monkeypat
         manager._plugin_host().shutdown()
 
 
-def test_a_profile_without_config_yaml_ignores_a_managed_overlay(tmp_path, monkeypatch):
-    """cron/scheduler.py reads no config when ``config.yaml`` is absent; the seam must agree."""
+@pytest.mark.parametrize("has_config", [False, True])
+def test_managed_toolsets_and_scheduling_agree_with_cron(tmp_path, monkeypatch, has_config):
+    """Only the scheduling opt-in needs a user file, even when managed."""
     from hermes_cli import managed_scope
+    from tests.cron.test_cron_memory_contract import _run_job_patches
+    from tests.cron.test_scheduler import _run_owned_job
 
-    bare = tmp_path / "bare"
-    bare.mkdir()
+    home = tmp_path / "profile"
+    home.mkdir()
+    if has_config:
+        _write_config(home, None)
     managed = tmp_path / "managed"
     managed.mkdir()
-    (managed / "config.yaml").write_text(yaml.safe_dump({"cron": {"allow_agent_scheduling": True}}), encoding="utf-8")
+    settings = {
+        "cron": {"allow_agent_scheduling": True},
+        "agent": {"disabled_toolsets": ["memory"]},
+        "platform_toolsets": {"cron": ["file", "cronjob"]},
+    }
+    (managed / "config.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     managed_scope.invalidate_managed_cache()
     try:
-        assert agent_scheduling_allowed(home=bare) is False
-        _write_config(bare, None)  # an empty user config: the managed overlay applies, as in cron
-        assert agent_scheduling_allowed(home=bare) is True
+        assert agent_scheduling_allowed(home=home) is has_config
+        job = {"id": "managed", "name": "managed", "prompt": "hi", "model": "test-model"}
+        with _run_job_patches(home) as (db, agent):
+            _run_owned_job(job, home, db)
+        kwargs = agent.call_args.kwargs
+        assert set(kwargs["enabled_toolsets"]) == {"file", "cronjob"}
+        assert "memory" in kwargs["disabled_toolsets"]
+        assert ("cronjob" not in kwargs["disabled_toolsets"]) is has_config
     finally:
         monkeypatch.delenv("HERMES_MANAGED_DIR", raising=False)
         managed_scope.invalidate_managed_cache()

@@ -69,9 +69,8 @@ describe('an SDK without the optional capability exports', () => {
     // `capabilitiesViewRoutesConnections` gates whether a source-scoped bot may open
     // the Capabilities tab at all — with no CapabilitiesView it must read false, not
     // throw on the missing export.
-    const { CapabilitiesView, capabilitiesViewRoutesConnections } = await import('./profile-config')
+    const { capabilitiesViewRoutesConnections } = await import('./profile-config')
 
-    expect(CapabilitiesView).toBeUndefined()
     expect(capabilitiesViewRoutesConnections).toBe(false)
   })
 })

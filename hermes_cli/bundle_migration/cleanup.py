@@ -10,11 +10,13 @@ Never calls ``hermes_cli.uninstall._perform_uninstall`` wholesale:
 
 from __future__ import annotations
 
+import contextlib
+import threading
 from contextlib import suppress
 import os
 from pathlib import Path
 import sys
-from typing import Callable
+from typing import Any, Callable
 
 from hermes_cli.bundle_migration._paths import _norm_path_key
 from hermes_cli.bundle_migration.inspect import inspect_source_install
@@ -30,6 +32,7 @@ from hermes_cli.bundle_migration.service_handoff import (
     _stop_source_gateway_pids,
 )
 from hermes_cli.bundle_migration.shim_repair import desktop_launcher_blocker, switch_desktop_launcher
+from hermes_cli.bundle_migration.state_compat import state_compat_migration_refusal
 
 
 def _remove_path_safe(path: Path) -> bool:
@@ -562,6 +565,59 @@ def _cleanup_dangling_artifacts_only(
     )
 
 
+_CUSTODY: dict[str, Any] = {}  # checkout -> the updater lock this migration holds on it
+_CUSTODY_SERIAL = threading.RLock()  # migrations in other threads take turns; nesting another root is refused
+
+
+@contextlib.contextmanager
+def _checkout_custody(home: Path, source_root: Path | None, running_bundle_root: Path | None, platform: str | None):
+    """Hold the source checkout's updater lock (``hermes_cli.update_lock``) for the whole handoff, so a
+    `hermes update` of the old install cannot start during it; yields a refusal when it cannot be taken."""
+    from hermes_cli.bundle_migration.inspect import detect_source_root
+    from hermes_cli.update_lock import UpdateLock
+
+    root, _via, _dangling = detect_source_root(home, running_bundle_root=running_bundle_root,
+                                               explicit_source_root=source_root, platform=platform)
+    if root is None or not (root / ".git").exists():
+        yield None
+        return
+    with _CUSTODY_SERIAL:
+        key = os.path.normcase(str(root))
+        if (other := next((held for held in _CUSTODY if held != key), None)) is not None:
+            # UpdateLock tracks one checkout lock per process: a second root here would overwrite the first.
+            yield MigrationResult(ok=False, status="refused", source_root=str(root), deleted_checkout=False,
+                                  error=(f"Another switch in this process already holds the checkout at {other}; "
+                                         "a second checkout cannot be switched until it finishes. Nothing was changed."))
+            return
+        lock = UpdateLock(install_root=root)
+        if not lock.acquire_checkout(root):
+            yield _custody_refusal(root, lock.holder)
+            return
+        _CUSTODY[key] = lock
+        try:
+            yield None
+        finally:
+            _release_checkout_custody(root)
+
+
+def _custody_refusal(root: Path, holder) -> MigrationResult:
+    if holder is not None and getattr(holder, "pid", 0):
+        error = (f"Your previous Hermes install is updating right now (process {holder.pid}). Let it finish, "
+                 "then reopen Hermes to switch to this app. Nothing was changed.")
+    else:
+        reason = getattr(holder, "reason", None) or "its lock file could not be opened"
+        error = (f"Hermes could not lock your previous install at {root} to switch it safely: {reason}. "
+                 "Fix that (or remove the folder yourself), then reopen Hermes. Nothing was changed.")
+    return MigrationResult(ok=False, status="refused", source_root=str(root), deleted_checkout=False, error=error)
+
+
+def _release_checkout_custody(root: Path) -> None:
+    """Let go of *root*'s lock only (another checkout's custody is not this call's)."""
+    lock = _CUSTODY.pop(os.path.normcase(str(root)), None)
+    if lock is not None:
+        lock.release()
+
+
 def migrate_from_source(
     *,
     source_root: Path | None = None,
@@ -592,7 +648,10 @@ def migrate_from_source(
         else get_default_hermes_root().resolve()
     )
     try:
-        with bundle_migration_lock(lock_home):
+        with bundle_migration_lock(lock_home), _checkout_custody(
+                lock_home, source_root, running_bundle_root, platform) as busy:
+            if busy is not None:
+                return busy
             return _migrate_from_source_locked(
                 source_root=source_root,
                 hermes_home=lock_home,
@@ -635,6 +694,105 @@ def _desktop_handoff_blocker(
     return None
 
 
+def _source_update_refusal(inspection: SourceInstallInspection, warnings: list[str]) -> MigrationResult | None:
+    """The old install is updating itself (it holds its checkout's updater lock): switching now would race its
+    checkout rewrite (#125437 V). Checked before every deferral: the update's autostash makes the checkout
+    read as modified."""
+    if not inspection.running_update_pids:
+        return None
+    named = [str(p) for p in inspection.running_update_pids if p > 0]
+    return MigrationResult(
+        ok=False,
+        status="refused",
+        source_root=inspection.source_root,
+        deleted_checkout=False,
+        warnings=tuple(warnings),
+        error=("Your previous Hermes install is still running `hermes update`"
+               + (f" (process {', '.join(named)})" if named else "")
+               + ". Let it finish or close its window, then reopen Hermes to switch to this app. "
+               "Nothing was changed."),
+    )
+
+
+def _stop_source_dashboards(
+    inspection: SourceInstallInspection,
+    home: Path,
+    warnings: list[str],
+    *,
+    source_root: Path,
+    platform: str,
+    stop_pids_fn: Callable[[tuple[int, ...], Path, list[str]], list[int]] | None,
+) -> list[int]:
+    """The old dashboard serves the old layout to whatever opens it (the Start-menu entry, #125437 V). It is
+    stopped after the gateways by the same matcher that found it (``live_cli``), each PID alone."""
+    from hermes_cli.bundle_migration.live_cli import stop_source_dashboards
+
+    pids = inspection.running_dashboard_pids
+    if not pids:
+        return []
+    if stop_pids_fn is not None:
+        return stop_pids_fn(pids, home, warnings)
+    return stop_source_dashboards(pids, source_root, home, warnings,
+                                  expected_start_times=dict(inspection.running_dashboard_start_times),
+                                  platform=platform)
+
+
+def _check_migration_preflight(
+    inspection: SourceInstallInspection,
+    home: Path,
+    *,
+    source_root: Path | None,
+    require_compatible: bool,
+    desktop_switch: bool,
+    bundle_version: str | None,
+    bundle_commit: str | None,
+    warnings: tuple[str, ...],
+) -> MigrationResult | None:
+    risk = inspection.downgrade_risk
+    if (
+        desktop_switch
+        and inspection.found
+        and (source_root is None or not inspection.git or not inspection.git.safe_to_switch)
+    ):
+        return MigrationResult(
+            ok=False,
+            status="deferred",
+            source_root=inspection.source_root,
+            deleted_checkout=False,
+            error="Could not verify an unmodified managed checkout and compatible data.",
+        )
+    if inspection.found or inspection.dangling_shims or inspection.services:
+        target_label = bundle_version or (bundle_commit[:12] if bundle_commit else "this bundle")
+        effective_root = inspection.source_root if inspection.found else (str(source_root) if source_root else None)
+        if (
+            compat_refusal := state_compat_migration_refusal(
+                home,
+                source_root=effective_root,
+                target_label=target_label,
+                warnings=warnings,
+            )
+        ) is not None:
+            return compat_refusal
+    if desktop_switch and "state_db_schema_unavailable" in risk.reasons:
+        return MigrationResult(
+            ok=False,
+            status="deferred",
+            source_root=inspection.source_root,
+            deleted_checkout=False,
+            error="Could not verify an unmodified managed checkout and compatible data.",
+        )
+    if require_compatible and (risk.newer_than_bundle or risk.schema_newer):
+        return MigrationResult(
+            ok=False,
+            status="refused",
+            source_root=inspection.source_root,
+            deleted_checkout=False,
+            error=risk.warning or "The existing installation or data is newer than this version of Hermes.",
+            warnings=warnings,
+        )
+    return None
+
+
 def _migrate_from_source_locked(
     *,
     source_root: Path | None,
@@ -671,26 +829,24 @@ def _migrate_from_source_locked(
     home = Path(inspection.hermes_home)
     warnings: list[str] = list(inspection.warnings)
 
+    if (refusal := _source_update_refusal(inspection, warnings)) is not None:
+        return refusal
+
     # Desktop inspected outside the lock. Recheck before stopping anything, even after a warning.
-    risk = inspection.downgrade_risk
     desktop_switch = require_compatible or confirmed_downgrade
-    if desktop_switch and (
-        (inspection.found and (source_root is None or not inspection.git or not inspection.git.safe_to_switch))
-        or "state_db_schema_unavailable" in risk.reasons
-    ):
-        return MigrationResult(
-            ok=False, status="deferred", source_root=inspection.source_root, deleted_checkout=False,
-            error="Could not verify an unmodified managed checkout and compatible data.",
-        )
-    if require_compatible and (risk.newer_than_bundle or risk.schema_newer):
-        return MigrationResult(
-            ok=False,
-            status="refused",
-            source_root=inspection.source_root,
-            deleted_checkout=False,
-            error=risk.warning or "The existing installation or data is newer than this version of Hermes.",
+    if (
+        preflight := _check_migration_preflight(
+            inspection,
+            home,
+            source_root=source_root,
+            require_compatible=require_compatible,
+            desktop_switch=desktop_switch,
+            bundle_version=bundle_version,
+            bundle_commit=bundle_commit,
             warnings=tuple(warnings),
         )
+    ) is not None:
+        return preflight
 
     all_shims = tuple(dict.fromkeys((*inspection.cli_shims, *inspection.dangling_shims)))
     if desktop_switch and (reason := _desktop_handoff_blocker(inspection, all_shims, home, plat)):
@@ -794,6 +950,8 @@ def _migrate_from_source_locked(
             platform=plat,
         )
     )
+    stopped_pids = [*stopped_pids, *_stop_source_dashboards(
+        inspection, home, warnings, source_root=target_root, platform=plat, stop_pids_fn=stop_pids_fn)]
 
     # 2. Re-register gateway service against the bundled runtime BEFORE removing the source checkout.
     reregistered, clear_failures = _reregister_bundled_services(
@@ -866,11 +1024,17 @@ def _migrate_from_source_locked(
     deleted_checkout = False
     removed_runtimes: list[str] = []
     if delete_checkout and inspection.can_delete_checkout:
+        _release_checkout_custody(target_root)  # its lock file lives in the checkout's git directory
         try:
             deleted_checkout = bool(_remove_path_safe(target_root))
         except OSError as exc:
             warnings.append(f"Could not fully remove source checkout {target_root}: {exc}")
-        removed_runtimes = _remove_source_runtime_trees(target_root, home, platform=plat, warnings=warnings)
+        if deleted_checkout and not target_root.exists():
+            removed_runtimes = _remove_source_runtime_trees(target_root, home, platform=plat, warnings=warnings)
+        else:  # partly removed: what is left still needs its runtimes, and stays a switched-only checkout
+            deleted_checkout = False
+            warnings.append(f"Kept the previous install's runtimes because {target_root} was not fully removed; "
+                            "delete that folder yourself when you no longer need it.")
 
     if plat == "win32":
         removed_git = any(Path(p).name.lower() == "git" for p in removed_runtimes)

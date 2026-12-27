@@ -116,6 +116,16 @@ function freezeStamp(stamp: InstallStamp): Readonly<InstallStamp> {
 export const INSTALL_STAMP: Readonly<InstallStamp> | null =
   typeof __HERMES_INSTALL_STAMP__ === 'undefined' ? null : freezeStamp(__HERMES_INSTALL_STAMP__)
 
+export function isLightVariant(): boolean {
+  return INSTALL_STAMP?.payload === 'light'
+}
+
+export function assertLocalBackendAllowed(): void {
+  if (isLightVariant()) {
+    throw new Error('Hermes Light is remote-only. Connect to an existing Hermes gateway.')
+  }
+}
+
 /**
  * The install shape this process runs as — THE single split every
  * lifecycle decision gates on (mirror of Python's runtime_tree()):

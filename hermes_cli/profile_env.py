@@ -75,7 +75,9 @@ def is_process_home(hermes_home: Path) -> bool:
     Both sides compare through ``hermes_home_key`` (the resolved-key cache the registry overlays
     and MCP trust already key on), not a raw ``Path.resolve()`` per call: this runs on the gateway
     event loop for every admitted turn, and Windows watchdog dumps caught that resolve stalling it
-    (#145022). A moved home goes through ``reset_hermes_home_key_cache()``."""
+    (#145022). That key is the directory this process first opened the name as, for its whole life:
+    nothing resets it at runtime, and a home whose name now leads elsewhere is refused for plugin code
+    until a restart (``plugin_isolation.home_moved_refusal``)."""
     try:
         own = hermes_constants.get_routing_process_hermes_home()
         return hermes_constants.hermes_home_key(hermes_home) == hermes_constants.hermes_home_key(own)

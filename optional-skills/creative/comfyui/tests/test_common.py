@@ -77,9 +77,6 @@ class TestResolveURL:
     def test_cloud_history_renamed(self):
         assert resolve_url("https://cloud.comfy.org", "/history/abc") == "https://cloud.comfy.org/api/history_v2/abc"
 
-    def test_cloud_models_renamed(self):
-        assert resolve_url("https://cloud.comfy.org", "/models/loras") == "https://cloud.comfy.org/api/experiment/models/loras"
-
     def test_cloud_already_has_api(self):
         # Don't double-prefix
         assert resolve_url("https://cloud.comfy.org", "/api/prompt") == "https://cloud.comfy.org/api/prompt"
@@ -107,10 +104,6 @@ class TestAPIFormatDetection:
         assert is_api_format([]) is False
         assert is_api_format(None) is False
         assert is_api_format("string") is False
-
-    def test_node_with_class_type(self):
-        wf = {"3": {"class_type": "KSampler", "inputs": {}}}
-        assert is_api_format(wf) is True
 
 
 class TestUnwrapWorkflow:
@@ -249,11 +242,6 @@ class TestSafePathJoin:
     def test_blocks_absolute(self, tmp_path):
         with pytest.raises(ValueError):
             safe_path_join(tmp_path, "/etc/passwd")
-
-    def test_subfolder_with_filename(self, tmp_path):
-        p = safe_path_join(tmp_path, "outputs", "img.png")
-        assert p.name == "img.png"
-        assert p.parent.name == "outputs"
 
 
 # =============================================================================

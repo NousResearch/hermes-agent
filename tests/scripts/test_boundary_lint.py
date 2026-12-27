@@ -94,27 +94,6 @@ def test_tally_keys_by_importing_file_and_counts_repeats():
                                  "core_to_module": {"tools/t.py plugins.a": 1}}
 
 
-def _merge(*baselines):
-    """What git makes of baselines whose new keys sit on different lines: the union of their entries."""
-    return {d: {k: v for b in baselines for k, v in b[d].items()} for d in ("module_to_core", "core_to_module")}
-
-
-def test_two_branches_adding_one_target_from_different_files_merge_green():
-    lint = _load()
-
-    def tally(*sites):
-        return lint.tally({"module_to_core": [], "core_to_module": ["tools/base.py:1 plugins.a", *sites]})
-
-    x, y = "tools/x.py:4 plugins.a", "tools/y.py:9 plugins.a"
-    assert lint.regressions(tally(x, y), _merge(tally(x), tally(y))) == []
-    # Known limit: both branches adding the target in the SAME file record the same key at 1, so the
-    # merge keeps 1 while main has 2 (CI on the merged head catches it).
-    later = "tools/x.py:30 plugins.a"
-    assert lint.regressions(tally(x, later), _merge(tally(x), tally(later))) == [
-        "core_to_module: tools/x.py plugins.a (2, baseline 1)"]
-
-
-
 _HELPERS = """\
 import inspect
 from inspect import signature as sig

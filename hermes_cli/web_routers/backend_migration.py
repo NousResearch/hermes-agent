@@ -367,14 +367,22 @@ def _unfinished(host, target: Target) -> Optional[JSONResponse]:
                    command=command)
 
 
-def _parse_address(value: Optional[str]):
-    if value is None:
+def _asserted_address(body: ApplyBody):
+    if body.keep_webapp_address:
+        raise HTTPException(status_code=400, detail="keep_webapp_address is no longer supported. "
+                            "The Webapp always takes the old backend's address.")
+    if body.address is None:
         return None
     from hermes_cli.gateway_migrate_backends_plan import parse_address
-    parsed = parse_address(value)
+    parsed = parse_address(body.address)
     if parsed is None:
         raise HTTPException(status_code=400, detail="address must be HOST:PORT")
     return parsed
+
+
+def _plan_changed(host, view: dict) -> JSONResponse:
+    return _refuse(host, 409, "plan_changed", "What this server would move changed since it was shown. "
+                   "Check the new details and confirm again.", plan=view)
 
 
 class _Detached:
@@ -408,8 +416,7 @@ def _build_plan(host, body: ApplyBody):
     m = read_manifest(host.home)
     if m is not None and m.get("state") == "done":
         return BackendPlan(home=str(host.home))  # already migrated: a retired unit is never offered again
-    plan = build_plan(host, address=_parse_address(body.address), keep_webapp=body.keep_webapp_address,
-                      force_interrupt=body.force_interrupt)
+    plan = build_plan(host, force_interrupt=body.force_interrupt)
     if plan.rec and plan.rec.get("supervisor") == "systemd" and _own_cgroup_inside(plan):
         # The button's run is always --detach: "this command runs inside the old unit" is true of THIS
         # process, not of the run it starts outside that unit. Strip it before _owner_blockers so it does
@@ -462,12 +469,8 @@ def _plan_read(host, body: ApplyBody, profile: Optional[str]) -> tuple[Any, list
 
 def _apply_argv(body: ApplyBody) -> list[str]:
     argv = ["gateway", "migrate", "--backends", "--apply", "--yes", "--detach", "--json"]
-    if body.address:
-        argv += ["--address", body.address.strip()]
     if body.expect:
         argv += ["--expect", body.expect]
-    if body.keep_webapp_address:
-        argv.append("--keep-webapp-address")
     if body.force_interrupt:
         argv.append("--force-interrupt")
     return argv
@@ -593,7 +596,10 @@ async def backend_migration_plan(address: Optional[str] = None, keep_webapp_addr
         return _unknown_profile(str(exc))
     host = _host(target.home)
     body = ApplyBody(address=address, keep_webapp_address=keep_webapp_address, force_interrupt=force_interrupt)
+    asserted = _asserted_address(body)
     plan, items, run = await _off_loop(target, lambda: _plan_read(host, body, target.profile))
+    if asserted and asserted != (plan.old_host, plan.old_port):
+        return _plan_changed(host, _plan_view(plan, target.profile))
     return _respond({"applied": False, "dry_run": True, "exit_code": plan.exit_code(),
                      "plan": _plan_view(plan, target.profile), "report": _report_view(items), "run": run,
                      "profile": target.profile, "commands": target.commands()}, host)
@@ -605,6 +611,7 @@ async def backend_migration_apply(body: Optional[ApplyBody] = None, profile: Opt
     (nothing started) when the plan is blocked, unsupported or empty, differs from the confirmed one
     (``expect``), or a run is live or unfinished."""
     body = body or ApplyBody()
+    asserted = _asserted_address(body)
     try:
         target = await _target(profile)
     except UnknownProfile as exc:
@@ -615,17 +622,15 @@ async def backend_migration_apply(body: Optional[ApplyBody] = None, profile: Opt
     if (refusal := await _off_loop(target, lambda: _unfinished(host, target))) is not None:
         return refusal
     plan = await _off_loop(target, lambda: _build_plan(host, body))
+    view = _plan_view(plan, target.profile)
+    if asserted and asserted != (plan.old_host, plan.old_port):
+        return _plan_changed(host, view)
     if plan.nothing_to_do:
         return _refuse(host, 409, "nothing_to_do", "No older Hermes server serves this home: nothing to move.")
-    view = _plan_view(plan, target.profile)
-    from hermes_cli.gateway_migrate_backends_apply import plan_token
-    if body.expect is not None and plan_token(plan) != body.expect:
-        # The plan to confirm again is the whole fresh one: filtered to the confirmed address, a backend that
-        # moved to another port would show only a blocker and nothing to move.
-        fresh = plan if body.address is None else await _off_loop(
-            target, lambda: _build_plan(host, body.model_copy(update={"address": None})))
-        return _refuse(host, 409, "plan_changed", "What this server would move changed since it was shown. "
-                       "Check the new details and confirm again.", plan=_plan_view(fresh, target.profile))
+    if body.expect is not None and view[TOKEN_KEY] != body.expect:
+        return _plan_changed(host, view)
+    if asserted and not body.expect:  # carry a cached UI's address assertion through the worker's lock
+        body = body.model_copy(update={"expect": view[TOKEN_KEY]})
     if plan.unsupported:
         return _refuse(host, 409, "unsupported", "This server cannot be moved automatically.",
                        unsupported=view["unsupported"])

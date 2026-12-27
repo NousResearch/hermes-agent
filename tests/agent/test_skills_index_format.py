@@ -61,6 +61,12 @@ def test_clip_cuts_at_any_whitespace_never_inside_a_word(sep):
     assert set(shown[:-3].split(sep)) == {"alpha", "bravo"}  # whole words only, no "bra..."
 
 
+def test_clip_keeps_last_complete_word_before_final_newline():
+    prefix = "Use when reviewing deployment records for staging release"
+    for sep in (" ", "\n", "\t", "\u00a0"):
+        assert clip_skill_description(prefix + sep + "notes", limit=60) == prefix + "..."
+
+
 def test_line_breaks_in_a_description_keep_each_skill_one_row(monkeypatch, tmp_path):
     """A YAML literal block or an escaped Unicode line separator must not split a row: the delta
     parser reads rows by line, so a wrapped bullet became a phantom skill and the real row lost

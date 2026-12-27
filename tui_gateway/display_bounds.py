@@ -92,7 +92,8 @@ def bounded_display_metadata(metadata: Any) -> Any:
     """Return a copy of ``metadata`` with string prompt mirrors bounded; stored rows stay untouched."""
     if not isinstance(metadata, dict):
         return metadata
+    from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY  # model-only speech, never displayed
     return {
         key: bounded_display_text(value) if key in _PROMPT_METADATA_KEYS and isinstance(value, str) else value
-        for key, value in metadata.items()
+        for key, value in metadata.items() if key != VOICE_TRANSCRIPT_METADATA_KEY
     }

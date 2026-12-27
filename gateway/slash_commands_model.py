@@ -336,7 +336,7 @@ class GatewayModelCommandsMixin:
             custom_providers=ctx.custom_provs, config_context_length=config_ctx,
         )
         if ctx_len:
-            from agent.context_pin import context_window_suffix
+            from agent.compaction.context_pin import context_window_suffix
             lines.append(t("gateway.model.context_label", tokens=f"{ctx_len:,}") + context_window_suffix(
                 ctx_len, config_ctx, model=result.new_model, provider=result.target_provider, base_url=base_url))
         if mi and mi.max_output:
@@ -528,7 +528,7 @@ class GatewayModelCommandsMixin:
         display_provider = ctx.current_provider
         if str(ctx.route_provider or "").strip().lower() in ("", "auto"):
             display_provider = await self._resolve_display_provider(profile_home) or display_provider
-        listing_kwargs = dict(
+        listing_kwargs: dict[str, Any] = dict(
             current_provider=display_provider, current_base_url=ctx.current_base_url,
             current_model=ctx.current_model, user_providers=ctx.user_provs,
             custom_providers=ctx.custom_provs, excluded_providers=ctx.excluded_provs,

@@ -9,6 +9,7 @@ the same way.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import threading
 import time
 
@@ -41,13 +42,20 @@ def _update_marker(home):
     return home / "update.marker", b"pid 1"
 
 
+def _attachment(home):
+    from gateway.session_ingress_media import capture_native_media, restore_native_media
+    source = home / "attachment.txt"
+    source.write_bytes(b"original")
+    return Path(restore_native_media(capture_native_media([source]))[0]), b"original"
+
+
 def _artifact(home):
     (home / "release.bin").write_bytes(b"artifact")
     _link_or_copy_artifact(str(home / "release.bin"), str(home / "staged.bin"))
     return home / "staged.bin", b"artifact"
 
 
-@pytest.mark.parametrize("publish", [_salt, _room_secret, _cancel_marker, _update_marker, _artifact])
+@pytest.mark.parametrize("publish", [_salt, _room_secret, _cancel_marker, _update_marker, _artifact, _attachment])
 def test_publish_without_os_link_uses_the_fallback(publish, tmp_path, monkeypatch):
     monkeypatch.delattr(os, "link", raising=False)
 

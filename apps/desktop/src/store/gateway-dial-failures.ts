@@ -3,18 +3,19 @@
 
 import { isGatewayReauthRequired, isRelayGatewayCloseCode, isStableOpen, reconnectBackoffDelayMs } from '@hermes/shared'
 
+import { errorKind } from '@/lib/identity-trace'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { noteCloudRowDialOutcome } from '@/store/cloud-dial-failure'
 import { gatewayState } from '@/store/gateway-registry-state'
 import type { Secondary } from '@/store/gateway-socket-entry'
 
+export const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error ?? ''))
+
 // Electron's getConnectionFor rejects with `No connection with id "…"` when
 // the registry entry is gone. That is a permanent condition for the scoped
 // socket, unlike transient transport errors.
 export function isMissingConnectionError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? '')
-
-  return message.includes('No connection with id')
+  return errorText(error).includes('No connection with id')
 }
 
 // Electron's spawn guard (assertLocalProfileCanStart) rejects with these when
@@ -25,6 +26,16 @@ export function isMissingProfileError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
 
   return message.includes('no longer exists') || message.includes('is being deleted')
+}
+
+/** The close reason when a secondary's dial failed for good, else null. The registry no longer
+ *  knows its connection (removed while it backed off), or Electron's deletion guard reports the
+ *  profile itself gone or mid-delete: retrying can never succeed and hammers the spawn guard every
+ *  backoff tick (#88769). */
+export function permanentDialLoss(entry: Pick<Secondary, 'connectionId'>, error: unknown): null | string {
+  const lost = (entry.connectionId && isMissingConnectionError(error)) || isMissingProfileError(error)
+
+  return lost ? `connection or profile gone: ${errorKind(error)}` : null
 }
 
 // Consecutive STALLED automatic dials (a pool-slot wait or the 20s dial

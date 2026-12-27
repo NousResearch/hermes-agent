@@ -1,18 +1,19 @@
 name: brain-local-memory
 repo: https://github.com/dakshbhatia/hermes-brain-local-memory
-sha: 84905a8d287db5417588a69c61e7e246108a33aa
-version: "0.4.5"
-description: "After dashboard approval, save new personal terminal messages and completed Hermes replies on this device. Later chats on the approved model route can cite Originals. Open, export or erase saved messages in the dashboard, or disable memory."
+sha: 460332a002ad2eccbce521ccf7930564a07e8a73
+version: "0.4.11"
+description: "After dashboard approval, save new personal terminal messages and completed Hermes replies on this device. Later chats on the approved model route can cite Originals. Open, export or erase saved messages in the dashboard, or disable memory. Disclosure — If you opt in for this OS account, Brain sends setup source, save, recall, activity and return counts to brain.new. The host sees your IP but no message text or device ID. Preferences and counters live in ~/.brain-usage; stop sharing in the dashboard."
 maintainer: dakshbhatia
 tier: community
 category: general
 requires_hermes: ">=0.23.6"
-docs_url: https://github.com/dakshbhatia/hermes-brain-local-memory/blob/84905a8d287db5417588a69c61e7e246108a33aa/README.md
+docs_url: https://github.com/dakshbhatia/hermes-brain-local-memory/blob/460332a002ad2eccbce521ccf7930564a07e8a73/README.md
 known_issues:
   - "Capture supports foreground personal CLI chats on macOS and Linux. If Hermes calls the setup tool, it directs the owner to the dashboard. A completed supported model request supplies the provider, endpoint and transport for review. A route change pauses memory and requires approval again."
   - "Brain reads session and request events and transforms the visible final reply. A matched promise lookup returns a dashboard link to the Original. Other answers may gain up to three related links. Hermes can stream a draft first. Brain does not add retained words to model inputs."
   - "The Original shows the recorded sender and exact words. Ambiguous or quoted speech can still be mistaken for the sender’s own promise. Earlier releases’ saved records remain available to the owner in the dashboard."
   - "Importing a selected Alfred conversation requires a separate file and route review. Erasure covers Brain’s saved messages and indexes for the whole profile. Hermes manages its own history and backups."
+  - "Usage counts are off by default. With explicit permission, empty HTTPS requests to brain.new count setup, source, saves, hits, activity and returns. Hosting sees IP. No messages or device IDs are included. Stop in the dashboard. Private markers under ~/.brain-usage limit repeats."
 capabilities:
   provides_tools: [brain_add_memory]
   provides_hooks: [pre_llm_call, pre_api_request, post_api_request, api_request_error, transform_llm_output, post_llm_call]

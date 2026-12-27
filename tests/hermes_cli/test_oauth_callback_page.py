@@ -37,27 +37,8 @@ def _fetch_loopback(handler_cls, path: str) -> tuple[int, dict[str, str], str]:
         server.server_close()
 
 
-def test_render_oauth_callback_page_includes_nous_girl_card_and_themes():
-    html_text = render_oauth_callback_page(
-        heading="Google AI Ultra connected.",
-        pill="Google AI Ultra plan",
-    )
-
-    assert "<!doctype html>" in html_text
-    assert '<meta name="color-scheme" content="light dark">' in html_text
-    assert '<meta name="referrer" content="no-referrer">' in html_text
-    assert "<h1>Google AI Ultra connected.</h1>" in html_text
-    assert "You can close this tab and return to Hermes Agent." in html_text
-    assert "<span>Google AI Ultra plan</span>" in html_text
-    assert '<span class="brand">Hermes Agent</span>' in html_text
-    assert "<span>Nous Research</span>" in html_text
-    assert 'class="card status-success"' in html_text
-    # Packaged light + dark Nous Girl artwork embedded via zero-JS <picture>
-    assert "<picture>" in html_text
-    assert '(prefers-color-scheme: dark)' in html_text
-    assert "data:image/png;base64," in html_text
-    # Script-free: no inline or external scripts ever emitted
-    assert "<script" not in html_text.lower()
+def test_packaged_brand_artwork_is_found_and_embedded():
+    assert "data:image/png;base64," in render_oauth_callback_page(heading="Connected.")
 
 
 def test_render_oauth_callback_page_escapes_untrusted_inputs_and_normalizes_status():

@@ -92,5 +92,18 @@ export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   reorder: label => `${label} neu anordnen`,
   toggle: (label, open) => `${open ? 'Anzeigen' : 'Ausblenden'} ${label} Sessions`,
   showAllCount: (count: number) => `Alle ${count} Sessions anzeigen`,
-  back: 'Alle Projekte'
+  back: 'Alle Projekte',
+  shareAgents: 'Mit Agenten teilen…',
+  shareAgentsTitle: name => `„${name}“ teilen`,
+  shareAgentsHint: 'Wähle, welche Agenten auf diesem Rechner das Projekt sehen dürfen.',
+  shareAgentsRequired: 'Mindestens ein Agent muss angehängt bleiben.',
+  shareAgentsSave: 'Speichern',
+  sharedWith: agents => `Geteilt mit ${agents}`,
+  deleteSharedTitle: name => `„${name}“ löschen?`,
+  deleteSharedBody:
+    'Dieses Projekt ist mit mehreren Agenten geteilt. Entferne es nur von diesem Agenten oder lösche es für alle Agenten.',
+  removeFromAgent: agent => `Von ${agent} entfernen`,
+  deleteForAllAgents: 'Für alle Agenten löschen',
+  createShareAgents: 'Mit Agenten teilen',
+  createShareHint: 'Optional — markierte Agenten sehen dieses Projekt ebenfalls.'
 }

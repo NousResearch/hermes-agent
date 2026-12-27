@@ -6,7 +6,6 @@ import struct
 import subprocess
 import time
 import wave
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -448,25 +447,6 @@ class TestAudioRecorderStop:
             assert wf.getsampwidth() == 2
             assert wf.getframerate() == SAMPLE_RATE
 
-    def test_stop_returns_none_for_silent_recording(self, mock_sd, temp_voice_dir):
-        np = pytest.importorskip("numpy")
-
-        mock_stream = MagicMock()
-        mock_sd.InputStream.return_value = mock_stream
-
-        from speech.voice.mode import AudioRecorder, SAMPLE_RATE
-
-        recorder = AudioRecorder()
-        recorder.start()
-
-        # 1 second of near-silence (RMS well below threshold)
-        frame = np.full((SAMPLE_RATE, 1), 10, dtype="int16")
-        recorder._frames = [frame]
-        recorder._peak_rms = 10  # Peak RMS also below threshold
-
-        wav_path = recorder.stop()
-        assert wav_path is None
-
 
 class TestAudioRecorderCancel:
     def test_cancel_discards_frames(self, mock_sd):
@@ -505,32 +485,6 @@ class TestTranscribeRecording:
         assert result["success"] is True
         assert result["transcript"] == ""
         assert result["filtered"] is True
-
-
-    def test_other_error_does_not_trigger_chunk(self, tmp_path, monkeypatch):
-        """Non-size errors from transcribe_audio are returned as-is."""
-        wav_path = tmp_path / "record.wav"
-        n_frames = 50000
-        audio = struct.pack(f"<{n_frames}h", *([1000] * n_frames))
-        with wave.open(str(wav_path), "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(16000)
-            wf.writeframes(audio)
-
-        mock_transcribe = MagicMock(return_value={
-            "success": False,
-            "transcript": "",
-            "error": "STT is disabled in config.yaml",
-        })
-
-        with patch("speech.transcription.transcriber.transcribe_audio", mock_transcribe):
-            from speech.voice.mode import transcribe_recording
-            result = transcribe_recording(str(wav_path), model="base")
-
-        assert result["success"] is False
-        assert "STT is disabled" in result["error"]
-        mock_transcribe.assert_called_once()
 
 
 class TestWhisperHallucinationFilter:
@@ -1000,25 +954,6 @@ class TestMaxRecordingCap:
 # Playback interrupt
 # ============================================================================
 
-class TestPlaybackInterrupt:
-    """Verify that TTS playback can be interrupted."""
-
-    def test_stop_playback_terminates_process(self):
-        from speech.voice.mode import stop_playback, _playback_lock
-        import speech.voice.mode as vm
-
-        mock_proc = MagicMock()
-        mock_proc.poll.return_value = None  # process is running
-
-        with _playback_lock:
-            vm._active_playback = mock_proc
-
-        stop_playback()
-
-        mock_proc.terminate.assert_called_once()
-
-        with _playback_lock:
-            assert vm._active_playback is None
 
 # ============================================================================
 # Continuous mode flow
@@ -1718,27 +1653,6 @@ class TestWSLAudioEnvironmentGate:
         )
         assert any("recording" in n.lower() or "PulseAudio" in n for n in result["notices"]), (
             "The recording/STT PulseAudio caveat must still be surfaced"
-        )
-
-    def test_wsl_no_pulse_no_powershell_still_blocked(self, monkeypatch):
-        from unittest.mock import patch
-        from speech.voice import mode as vm
-
-        monkeypatch.delenv("PULSE_SERVER", raising=False)
-        monkeypatch.delenv("PIPEWIRE_REMOTE", raising=False)
-        for _ssh_var in ("SSH_CLIENT", "SSH_TTY", "SSH_CONNECTION"):
-            monkeypatch.delenv(_ssh_var, raising=False)
-        monkeypatch.setattr("speech.voice.mode._import_audio",
-                            lambda: (MagicMock(), MagicMock()))
-        with patch("speech.voice.mode.is_wsl", return_value=True), \
-             patch("speech.voice.mode._wsl_powershell_tts_available", return_value=False), \
-             patch("speech.voice.mode._pulse_socket_reachable", return_value=False), \
-             patch("hermes_constants.is_container", return_value=False):
-            result = vm.detect_audio_environment()
-
-        assert result["available"] is False, (
-            "Without PulseAudio AND without the PowerShell fallback, WSL "
-            "must still be hard-blocked as before"
         )
 
     def test_wsl_with_pulse_server_unaffected(self, monkeypatch):

@@ -5,6 +5,7 @@ import atexit
 import base64
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack, contextmanager, suppress
+import errno
 import hashlib
 import json
 import logging
@@ -14,7 +15,12 @@ import shutil
 import time
 import uuid
 
-from pm.environments import dependency_home_root, install_state_dir, runtime_facts_path
+from pm.environments import (
+    INCOMPLETE_GENERATION_MARKER,
+    dependency_home_root,
+    install_state_dir,
+    runtime_facts_path,
+)
 # Private aliases: this module calls them through its globals (tests patch ``_atomic_bytes``
 # here) and updaters shipped before PM import them by these names mid-swap
 # (tests/compat/old_updater_surface.json). New code imports the pm.filesystem names.
@@ -216,18 +222,73 @@ def lease_dirs(generation: Path) -> list[Path]:
     return [old]
 
 
+def _make_lease_dirs(leases: Path) -> tuple[int, int] | None:
+    """Return the install owner when root creates leases on another user's behalf."""
+    if leases.name == ".leases" or getattr(os, "geteuid", lambda: 1)() != 0:
+        leases.mkdir(parents=True, exist_ok=True)
+        return None
+
+    # A root docker exec may reach a generation before the gateway does. Walk
+    # leases/<kind>/<generation> from the install, never chown through a link
+    # or change the ownership of a directory provisioned by another user.
+    state = leases.parents[2]
+    with ExitStack() as stack:
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        # The install directory itself may be an operator's symlink (a bind-mounted
+        # HERMES_HOME layout); only the entries below it are walked without links.
+        parent = os.open(state, flags & ~os.O_NOFOLLOW)
+        stack.callback(os.close, parent)
+        owner = os.fstat(parent)
+        if owner.st_uid == 0:
+            leases.mkdir(parents=True, exist_ok=True)
+            return None
+        for name in leases.relative_to(state).parts:
+            created = True
+            try:
+                os.mkdir(name, dir_fd=parent)
+            except FileExistsError:
+                created = False
+            child = os.open(name, flags, dir_fd=parent)
+            stack.callback(os.close, child)
+            if created:
+                try:
+                    os.fchown(child, owner.st_uid, owner.st_gid)
+                except OSError as exc:
+                    # A container without CAP_CHOWN must not strand a root-only directory.
+                    with suppress(OSError):
+                        os.rmdir(name, dir_fd=parent)
+                    exc.filename = str(leases)
+                    raise
+            elif os.fstat(child).st_uid == 0:
+                # An earlier root run left this root-owned and the service user
+                # locked out of the generation (#168959); hand it back.
+                with suppress(OSError):
+                    os.fchown(child, owner.st_uid, owner.st_gid)
+            parent = child
+        return owner.st_uid, owner.st_gid
+
+
 def lease_directory(generation: Path) -> Callable[[], None]:
     """Pin a lease-managed generation directory for this process's lifetime."""
     if not (generation / ".lease-managed").is_file():
         return lambda: None  # Generations produced before leases stay conservatively retained.
     leases = lease_dirs(generation)[0]
-    leases.mkdir(parents=True, exist_ok=True)
+    owner = _make_lease_dirs(leases)
     _prune_unlocked_leases(leases)
     while True:
         lease = leases / uuid.uuid4().hex
         fd = os.open(lease, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
         try:
             _lock(fd, wait=True)
+            if owner is not None:
+                # The install owner must be able to probe a 0600 lease after a hard exit.
+                try:
+                    os.fchown(fd, *owner)
+                except OSError as exc:
+                    with suppress(OSError):
+                        lease.unlink()
+                    exc.filename = str(lease)
+                    raise
         except BaseException:
             os.close(fd)
             raise
@@ -269,6 +330,7 @@ def collect_generations(
     Generations skipped because a live lease still pins them are appended to
     ``leased_generations`` when given, so a caller like ``pm gc`` can report them
     instead of printing a bare zero that reads as "nothing to reclaim".
+    An interrupted build is eligible immediately once the install lock is free.
 
     A process whose launcher named its state folder collects nothing: no generation of the install is
     its to reclaim, and the journal the collector replays first would come from a folder the process
@@ -297,11 +359,46 @@ def collect_generations(
             if leases_held(generation):
                 if leased_generations is not None:
                     leased_generations.append(generation)
+            elif (generation / INCOMPLETE_GENERATION_MARKER).is_file():
+                try:
+                    _remove_interrupted_build(generation)
+                except OSError as exc:
+                    LOG.warning("interrupted dependency build kept for the next collection: %s", exc)
+                    continue
+                removed.append(generation)
             elif time.time() - marker.stat().st_mtime >= min_age_seconds:
                 shutil.rmtree(long_root(generation))
                 removed.append(generation)
         collect_lease_dirs(root / "leases" / "environments", generations)
     return removed
+
+
+def _remove_interrupted_build(generation: Path) -> None:
+    """Remove a build that never finished, its markers last.
+
+    A build child can outlive its killed parent (uv, a build backend) and keep writing here after
+    the install lock is gone. Removing its output first means a removal that fails part way, or
+    finds output written meanwhile, keeps both markers, so the next collection retries instead of
+    leaving an unmarked tree that no collection visits.
+    """
+    markers = (generation / INCOMPLETE_GENERATION_MARKER, generation / ".lease-managed")
+    for entry in generation.iterdir():
+        if entry in markers:
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(long_root(entry))
+        else:
+            entry.unlink()
+    if any(entry not in markers for entry in generation.iterdir()):
+        raise OSError(errno.ENOTEMPTY, "an interrupted build is still writing", str(generation))
+    for marker in markers:
+        marker.unlink()
+    try:
+        generation.rmdir()
+    except OSError:
+        for marker in markers:  # a write after the scan above: re-mark it so the next run retries
+            marker.touch()
+        raise
 
 
 def leases_held(generation: Path) -> bool:

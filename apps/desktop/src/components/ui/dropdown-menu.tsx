@@ -362,8 +362,9 @@ function useViewportHorizontalClamp(
 
     const update = () => {
       // Before Floating UI positions the popper, Radix parks the wrapper at `translate(0, -200%)`.
-      // Under prefers-reduced-motion (`transition-duration: 0.01ms !important` on `*`), the first
-      // mutation from `-200%` to the real coordinates starts a 0.01ms CSS transition whose initial
+      // When the wrapper carries a transform transition (under prefers-reduced-motion, elements
+      // with a transition utility keep 0.01ms), the first mutation from `-200%` to the real
+      // coordinates starts a CSS transition whose initial
       // getBoundingClientRect() is still at x=0, y=-200%; wait for transitionend / the next frame.
       if (wrapper.style.transform.includes('-200%') || hasRunningTransformTransition(wrapper)) {
         return

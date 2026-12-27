@@ -116,4 +116,72 @@ MOVES: dict[str, str] = {
     "tools.file_operations_lint": "tools.builtin.files.lint",
     "tools.file_tools": "tools.builtin.files.tool",
     "tools.file_tools_write_guards": "tools.builtin.files.guards",
+    # Moved into agent/compaction by the compaction package move; processes that outlived the update
+    # import these lazily from code they had already loaded (required_names.py pins the callers).
+    "agent.compression_automation": "agent.compaction.turn.automation",
+    "agent.conversation_compression_reply_anchor": "agent.compaction.conversation_compression_reply_anchor",
+    "agent.replay_cleanup": "agent.compaction.assembly",
+    "agent.context_compressor_handoff_drive": "agent.compaction.assembly",
+    "agent.relay_compaction": "agent.compaction.compaction_events",
+    "agent.agent_init_compression_notice": "agent.compaction.agent_init_compression_notice",
+    "agent.conversation_compression_feasibility": "agent.compaction._feasibility",
+    "agent.compression_lock_attestation": "agent.compaction.compression_lock_attestation",
+    "agent.compression_marker": "agent.compaction.stubs",
+    "agent.native_compaction": "agent.compaction.native_compaction",
+    # Same move; the pinned tldr catalog plugin imports this one.
+    "agent.compaction_display": "agent.compaction.compaction_display",
+    # Same move; processes that outlived an update import these lazily.
+    "agent.compaction_events": "agent.compaction.compaction_events",
+    "agent.conversation_compression_archive": "agent.compaction.conversation_compression_archive",
+    "agent.conversation_compression_scaffolding": "agent.compaction._scaffolding",
+    "agent.conversation_compression_store": "agent.compaction.conversation_compression_store",
+    "agent.conversation_compression_watermark": "agent.compaction.conversation_compression_watermark",
+    "agent.manual_compression_feedback": "agent.compaction.manual_compression_feedback",
+    # Same move; the pinned talaria-webui catalog plugin imports these five names.
+    "agent.conversation_compression_manual": "agent.compaction.conversation_compression_manual",
+    # Same move; an open process that outlived an update imports these lazily on its next turn.
+    "agent.conversation_compression_checkpoint": "agent.compaction.conversation_compression_checkpoint",
+    "agent.conversation_compression_image_shrink": "agent.compaction.media",
+    # Collapsed into agent.compaction.media; a canary process that outlived an update imports it lazily.
+    "agent.compaction.conversation_compression_image_shrink": "agent.compaction.media",
+    # Collapsed into agent.compaction.assembly; a canary process that outlived an update imports it lazily.
+    "agent.compaction.context_compressor_handoff_drive": "agent.compaction.assembly",
+    # Same collapse; a process on main since the compaction package move imports it lazily (agent/turn_context.py).
+    "agent.compaction.replay_cleanup": "agent.compaction.assembly",
+    # Collapsed into agent.compaction.attempt; a canary process that outlived an update imports them lazily.
+    "agent.compaction.context_compressor_durable": "agent.compaction.attempt",
+    "agent.compaction.context_compressor_refill": "agent.compaction.attempt",
+    # Folded behind agent.compaction.policy / session / attempt / assembly (which re-export them), into new
+    # modules: a process updated in place may already hold the pre-update owners, so callers import these.
+    # A canary imports the feasibility and scaffolding paths lazily (agent/route_binding.py, agent/turn_context.py).
+    "agent.compaction.conversation_compression_context_engine": "agent.compaction._engine_bindings",
+    "agent.compaction.conversation_compression_feasibility": "agent.compaction._feasibility",
+    "agent.compaction.conversation_compression_scaffolding": "agent.compaction._scaffolding",
+    "agent.compaction.in_place_config": "agent.compaction._in_place",
+    "agent.context_compressor_summary": "agent.compaction.summary",
+    "agent.context_compressor_tail": "agent.compaction.attempt",
+    "agent.context_compressor_window": "agent.compaction.attempt",
+    "agent.context_compressor_prune": "agent.compaction.stubs",
+    "agent.prepared_compaction": "agent.compaction.prepared_compaction",
+    "agent.turn_context_compaction": "agent.compaction.turn.context_compaction",
+    "agent.turn_preflight": "agent.compaction.turn.preflight",
+    "agent.turn_preflight_gate": "agent.compaction.turn.preflight_gate",
+    "agent.turn_proactive_prune": "agent.compaction.stubs",
+    # Same move; agent.turn_preload names agent.context_pin in its warm-import table and
+    # processes that outlived an update import these lazily.
+    "agent.anchors": "agent.compaction.anchors",
+    "agent.image_token_cost": "agent.compaction.image_token_cost",
+    "agent.usage_anchor": "agent.compaction.usage_anchor",
+    "agent.context_pin": "agent.compaction.context_pin",
+    "agent.context_breakdown": "agent.compaction.context_breakdown",
+    # Regrouped into agent.compaction.turn; canary processes that outlived an update import some of
+    # these lazily from code they had already loaded (required_names.py pins the callers).
+    "agent.compaction.turn_preflight": "agent.compaction.turn.preflight",
+    "agent.compaction.turn_preflight_gate": "agent.compaction.turn.preflight_gate",
+    "agent.compaction.turn_context_compaction": "agent.compaction.turn.context_compaction",
+    "agent.compaction.turn_compaction_guard": "agent.compaction.turn.compaction_guard",
+    "agent.compaction.runtime_session_compression": "agent.compaction.turn.runtime_session",
+    "agent.compaction.compression_facade": "agent.compaction.turn.facade",
+    "agent.compaction.compression_automation": "agent.compaction.turn.automation",
+    "agent.compaction.session_host": "agent.compaction.turn.session_host",
 }

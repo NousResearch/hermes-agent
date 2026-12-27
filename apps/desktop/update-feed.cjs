@@ -23,11 +23,11 @@ function darwinFeed(channel, light = false) {
 
 // electron-updater names Linux feeds <channel>-linux.yml on x64 and adds the arch elsewhere
 // (Provider.getChannelFilePrefix); electron-builder writes the same names (getArchPrefixForUpdateFile).
-/** @param {string} channel @param {string} arch */
-function linuxFeed(channel, arch) {
+/** @param {string} channel @param {string} arch @param {boolean} light */
+function linuxFeed(channel, arch, light = false) {
   channelName(channel)
   return {
-    directory: `releases/linux/${channel}`,
+    directory: `releases/linux/${light ? 'light/' : ''}${channel}`,
     channel,
     fileName: `${channel}-linux${arch === 'x64' ? '' : `-${arch}`}.yml`,
     allowPrerelease: channel !== 'stable'

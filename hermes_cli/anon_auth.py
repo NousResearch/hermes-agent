@@ -404,17 +404,31 @@ def is_connectors_only(token: Any) -> bool:
     return bool(scopes) and NOUS_INFERENCE_INVOKE_SCOPE not in scopes
 
 
-def held_connectors_token(state: Any, *, skew_seconds: Optional[int] = None) -> Optional[str]:
+def held_connectors_token(
+        state: Any, *, skew_seconds: Optional[int] = None, dead: Callable[[str], bool] = lambda _token: False,
+) -> Optional[str]:
     """The bearer a connectors / managed-tools call sends: the profile's token (for a guest the
     inference one, a superset), else a guest's connectors-only token, preferring one that outlives
-    *skew_seconds*. ``None`` also accepts an expiring token (availability probes)."""
+    *skew_seconds* and that *dead* does not refuse. ``None`` also accepts an expiring token
+    (availability probes)."""
     from hermes_cli.auth import _is_expiring
+    from hermes_cli.auth_constants import _decode_jwt_claims, jwt_expiring
     if not isinstance(state, dict):
         return None
     slots = (state, state.get("connectors_token") if is_guest_state(state) else None)
     held = [(s["access_token"], s.get("expires_at")) for s in slots
             if isinstance(s, dict) and isinstance(s.get("access_token"), str) and s["access_token"]]
-    live = next((token for token, exp in held if not _is_expiring(exp, skew_seconds or 0)), None)
+    skew = skew_seconds or 0
+
+    def _slot_live(token: str, exp: Any) -> bool:
+        if dead(token) or jwt_expiring(token, skew):
+            return False
+        if exp is None:
+            jwt_exp = _decode_jwt_claims(token).get("exp")
+            return isinstance(jwt_exp, (int, float)) and not isinstance(jwt_exp, bool)
+        return not _is_expiring(exp, skew)
+
+    live = next((token for token, exp in held if _slot_live(token, exp)), None)
     return live or (held[0][0] if held and skew_seconds is None else None)
 
 
@@ -732,13 +746,15 @@ def ensure_portal_identity(
     return state
 
 
-def refresh_guest_state(state: dict[str, Any], client: httpx.Client, *, purpose: str) -> str:
+def refresh_guest_state(
+    state: dict[str, Any], client: httpx.Client, *, purpose: str, portal_base_url: str | None = None,
+) -> str:
     """Token-acquisition seam for a guest: re-exchange the ``anon_`` credential in place and return
     the minted token. Every caller names its *purpose*: ``"connectors"`` for connector and managed-tool
     bearers, ``"inference"`` only for a guest that carries the welcome trial.
 
-    The portal URL is the resolver's canonical one (env override, else the validated stored URL,
-    else the default), never a raw stored value on its own.
+    Reuse the resolver's validated Portal URL when supplied: a second override read might
+    route the mint somewhere other than the Portal the caller checked.
     Raises :class:`AnonCredentialDead` when NAS no longer knows the credential; the caller owns
     re-minting (:func:`ensure_portal_identity` after :func:`clear_dead_guest`).
     """
@@ -751,7 +767,7 @@ def refresh_guest_state(state: dict[str, Any], client: httpx.Client, *, purpose:
         raise AnonCredentialDead(ANON_FAILURE_COPY[ANON_CREDENTIAL_DEAD], code=ANON_CREDENTIAL_DEAD)
     from hermes_cli.auth import _nous_portal_base_url
     exchanged = exchange_anon_jwt(
-        client, _nous_portal_base_url(state), anon_token, auth_state=state, purpose=purpose)
+        client, portal_base_url or _nous_portal_base_url(state), anon_token, auth_state=state, purpose=purpose)
     apply_exchange_to_state(state, exchanged)
     return exchanged["access_token"]
 

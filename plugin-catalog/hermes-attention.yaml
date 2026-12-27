@@ -1,19 +1,19 @@
 name: hermes-attention
 title: Hermes Attention
 repo: https://github.com/xraysight/hermes-attention
-sha: 2b9b9a23843f967a5ceccfc835dab6c263becdc9
+sha: 882e9a1820c759f995d5a8412485b8d056feea37
 subdir: ""
 description: "Repeating desktop alerts for pending approvals and questions, with sound signals, custom audio and optional cached speech. Disclosure — Optional speech generation sends the alert phrase you type (never conversation content) to your configured Hermes TTS provider, or to Microsoft Edge TTS when you pick a specific language, and may incur provider charges."
 maintainer: xraysight
 tier: community
 category: desktop
 requires_hermes: ">=1.1.0"
-docs_url: https://github.com/xraysight/hermes-attention/blob/2b9b9a23843f967a5ceccfc835dab6c263becdc9/README.md
+docs_url: https://github.com/xraysight/hermes-attention/blob/882e9a1820c759f995d5a8412485b8d056feea37/README.md
 version: "1.6.0"
-image: https://raw.githubusercontent.com/xraysight/hermes-attention/2b9b9a23843f967a5ceccfc835dab6c263becdc9/docs/assets/hermes-attention-hero.png
+image: https://raw.githubusercontent.com/xraysight/hermes-attention/882e9a1820c759f995d5a8412485b8d056feea37/docs/assets/hermes-attention-hero.png
 screenshots:
-  - https://raw.githubusercontent.com/xraysight/hermes-attention/2b9b9a23843f967a5ceccfc835dab6c263becdc9/docs/assets/hermes-attention-settings.png
-  - https://raw.githubusercontent.com/xraysight/hermes-attention/2b9b9a23843f967a5ceccfc835dab6c263becdc9/docs/assets/hermes-attention-icon.png
+  - https://raw.githubusercontent.com/xraysight/hermes-attention/882e9a1820c759f995d5a8412485b8d056feea37/docs/assets/hermes-attention-settings.png
+  - https://raw.githubusercontent.com/xraysight/hermes-attention/882e9a1820c759f995d5a8412485b8d056feea37/docs/assets/hermes-attention-icon.png
 readme: true
 platforms: []
 known_issues:

@@ -29,7 +29,7 @@ from agent.compaction.stubs import (
     _skill_view_failed,
     elide,
 )
-from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX
+from agent.compaction._scaffolding import HOOK_WAKE_PREFIX
 from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
 from session_rules.turns import _content_text_for_contains
 

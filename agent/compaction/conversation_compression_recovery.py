@@ -16,9 +16,7 @@ import os
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
-from agent.compaction.conversation_compression_context_engine import (
-    context_engine_persistence, context_engine_session_db,
-)
+from agent.compaction._engine_bindings import context_engine_persistence, context_engine_session_db
 from agent.compaction.conversation_compression_lease import _CompressionLease
 from agent.compaction.conversation_compression_store import _read_conversation
 from agent.compaction.conversation_compression_telemetry import _emit_bypassed_attempt_telemetry

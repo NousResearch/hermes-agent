@@ -1303,7 +1303,7 @@ def run_proactive_prune(
 ) -> list[dict[str, Any]]:
     """Run the post-tool prune helper once (same gates, suppression accounting and commit contract);
     the read dedup resets on a commit. Returns the list the loop continues with."""
-    from agent.compaction.turn.preflight import _proactive_tool_result_prune
+    from agent.compaction.turn.preflight_flow import _proactive_tool_result_prune
 
     return _proactive_tool_result_prune(agent, agent.context_compressor, messages, current_tokens,
                                         effective_task_id=effective_task_id)
@@ -1314,7 +1314,7 @@ def prune_for_overflow(agent: Any, messages: list, request_tokens: int, effectiv
     from agent.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
     from agent.model_metadata import estimate_messages_tokens_rough
     from agent.turn_interrupt_exit import is_interrupt_requested
-    from agent.compaction.turn.preflight import _publish_tool_result_prune
+    from agent.compaction.turn.preflight_flow import _publish_tool_result_prune
 
     engine = agent.context_compressor
     if (type(engine) is not ContextCompressor or getattr(agent, "compression_checkpoint_required", False)
@@ -1405,7 +1405,7 @@ def route_change_offload(
         return RouteOffloadVerdict("fallthrough", messages)
     agent._route_offload_checked = seen
     from agent import turn_context as _tc
-    from agent.compaction.turn.preflight import _proactive_tool_result_prune
+    from agent.compaction.turn.preflight_flow import _proactive_tool_result_prune
 
     tokens = _tc._preflight_request_tokens(agent, messages, active_system_prompt or "")
     pruned = _proactive_tool_result_prune(agent, agent.context_compressor, messages, tokens,

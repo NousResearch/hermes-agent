@@ -24,6 +24,10 @@ export interface SessionQueryOptions {
   source?: string | null;
   sources?: string[];
   excludeSources?: string[];
+  /** Only sessions whose cwd starts with this path (project threads). */
+  cwdPrefix?: string;
+  /** Hide empty sessions (0-message rows) before they reach the UI. */
+  minMessages?: number;
 }
 
 export function normalizeSessionQueryOptions(
@@ -49,6 +53,12 @@ export function appendSessionFilters(url: string, options: SessionQueryOptions):
   }
   if (options.excludeSources && options.excludeSources.length > 0) {
     next = appendQueryParam(next, "exclude_sources", options.excludeSources.join(","));
+  }
+  if (options.cwdPrefix) {
+    next = appendQueryParam(next, "cwd_prefix", options.cwdPrefix);
+  }
+  if (options.minMessages && options.minMessages > 0) {
+    next = appendQueryParam(next, "min_messages", String(options.minMessages));
   }
   return appendProfileParam(next, options.profile);
 }

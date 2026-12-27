@@ -1882,6 +1882,14 @@ export interface SessionInfo {
   output_tokens: number;
   preview: string | null;
   parent_session_id?: string | null;
+  /** Host directory the session ran in — the sidebar groups chats by it. */
+  cwd?: string | null;
+  /** Git root when the session ran inside a repo (preferred over `cwd`). */
+  git_repo_root?: string | null;
+  git_branch?: string | null;
+  /** SQLite stores 0/1; the sidebar promotes truthy rows to "pinned". */
+  pinned?: boolean | number | null;
+  archived?: boolean | number | null;
   /** Owning profile stamped by the list/detail endpoints (the store the row
    * was read from). Absent on search-endpoint rows, which carry no stamp. */
   profile?: string;

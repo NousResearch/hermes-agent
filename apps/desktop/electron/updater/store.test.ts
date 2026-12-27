@@ -111,6 +111,15 @@ describe('Microsoft Store update lifecycle', () => {
       calls.push(`progress:${progress.stage}`)
     }
     await new StoreStrategy(deps).apply()
-    expect(calls).toEqual(['progress:fetch', 'download', 'progress:prepare', 'register', 'teardown', 'progress:restart', 'install', 'quit'])
+    expect(calls).toEqual([
+      'progress:fetch',
+      'download',
+      'progress:prepare',
+      'register',
+      'teardown',
+      'progress:restart',
+      'install',
+      'quit'
+    ])
   })
 })

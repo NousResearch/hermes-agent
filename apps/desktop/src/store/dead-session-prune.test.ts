@@ -90,7 +90,9 @@ describe('__runDeadSessionPrunePass', () => {
 
     expect($pinnedSessionIds.get()).toEqual(['refused-pin'])
 
-    getSessionMock.mockRejectedValue(new JsonRpcGatewayError('not_found', { code: 4001, data: { reason: 'not_found' } }))
+    getSessionMock.mockRejectedValue(
+      new JsonRpcGatewayError('not_found', { code: 4001, data: { reason: 'not_found' } })
+    )
     await __runDeadSessionPrunePass()
 
     expect($pinnedSessionIds.get()).toEqual([])

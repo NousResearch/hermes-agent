@@ -6,8 +6,7 @@ export const arMemoryLayers: MemoryLayersTranslations = {
   selectedDesc: current => `غير نشط بعد: تواصل الجلسات استخدام ${current} حتى يُحفظ هذا الاختيار.`,
   builtinMemory: 'الذاكرة المدمجة فقط',
   noProvider: 'لا يوجد — الذاكرة المدمجة فقط',
-  noProviderDesc:
-    'يستخدم Hermes الطبقة المدمجة أدناه فقط. اختر مزوّدًا خارجيًا من الإعدادات › الذاكرة والسياق لإضافة واحد.',
+  noProviderDesc: 'يستخدم Hermes الطبقة المدمجة أدناه فقط. اختر مزوّدًا خارجيًا من الإعدادات › الذاكرة والسياق لإضافة واحد.',
   providerDesc: name => `يضيف ${name} استرجاعه الخاص إلى كل جلسة، فوق الطبقة المدمجة.`,
   providerNotReadyDesc: name =>
     `${name} هو المزوّد المحفوظ لكنه لا يضيف أي استرجاع حتى يصبح جاهزًا. تعمل الطبقة المدمجة في كل الأحوال.`,
@@ -60,9 +59,7 @@ export const arMemoryLayers: MemoryLayersTranslations = {
     approveFailed: 'تعذّرت الموافقة على هذا التغيير.',
     discardFailed: 'تعذّر تجاهل هذا التغيير.',
     partialFailure: count =>
-      count === 1
-        ? 'تعذّر تطبيق تغيير واحد وبقي في القائمة.'
-        : `تعذّر تطبيق ${count} تغييرات وبقيت في القائمة.`,
+      count === 1 ? 'تعذّر تطبيق تغيير واحد وبقي في القائمة.' : `تعذّر تطبيق ${count} تغييرات وبقيت في القائمة.`,
     pendingRowDesc: count => (count === 1 ? 'تغيير واحد ينتظر المراجعة.' : `${count} تغييرات تنتظر المراجعة.`),
     pendingRowAction: 'مراجعة',
     reviewChanges: 'مراجعة التغييرات'

@@ -83,7 +83,12 @@ interface NeedsItem {
 }
 
 /** The review card that belongs to the active chat, when the chat has one. */
-const approvalLabel = (request: { command?: string; description?: string; risk?: string; target?: unknown }): string => {
+const approvalLabel = (request: {
+  command?: string
+  description?: string
+  risk?: string
+  target?: unknown
+}): string => {
   const target = request.target
 
   if (target && typeof target === 'object') {
@@ -155,9 +160,12 @@ function useNeedsItems(runtimeId: null | string, focusedId: null | string): Need
 function reachesAgent(roster: DesktopAgentRoster | null, connectionId: null | string | undefined): boolean {
   const target = connectionId ?? roster?.primaryConnectionId
   // The window's own machine reads its live gateway, not a pooled side socket to it (named profiles).
-  const own = target && machineOrderKey(target) === machineOrderKey($activeConnectionId.get() ?? roster?.primaryConnectionId)
+  const own =
+    target && machineOrderKey(target) === machineOrderKey($activeConnectionId.get() ?? roster?.primaryConnectionId)
 
-  return target ? machineReachable(target, roster, machineRowFactsNow(target), own ? $gatewayState.get() : undefined) : true
+  return target
+    ? machineReachable(target, roster, machineRowFactsNow(target), own ? $gatewayState.get() : undefined)
+    : true
 }
 
 function resolveSessionState(
@@ -197,7 +205,9 @@ function useAgentStatus(
     [$fleetRoster, $connectionSockets, $connectionsRegistry, $cloudDialFailures, $activeConnectionId, $gatewayState],
     () => reachesAgent($fleetRoster.get(), connectionId)
   )
-  const stateNeedsInput = useStoreSelector($sessionStates, states => Boolean(resolveSessionState(states, runtimeId, focusedId)?.needsInput))
+  const stateNeedsInput = useStoreSelector($sessionStates, states =>
+    Boolean(resolveSessionState(states, runtimeId, focusedId)?.needsInput)
+  )
 
   const stateBusy = useStoreSelector($sessionStates, states => {
     const state = resolveSessionState(states, runtimeId, focusedId)
@@ -250,10 +260,9 @@ function focusReviewTarget() {
 
   target.scrollIntoView?.({ block: 'nearest' })
 
-  const focusable =
-    target.matches('a, button, input, select, textarea, [tabindex]')
-      ? target
-      : target.querySelector<HTMLElement>('a, button, input, select, textarea, [tabindex]:not([tabindex="-1"])')
+  const focusable = target.matches('a, button, input, select, textarea, [tabindex]')
+    ? target
+    : target.querySelector<HTMLElement>('a, button, input, select, textarea, [tabindex]:not([tabindex="-1"])')
 
   focusable?.focus()
 }
@@ -523,7 +532,11 @@ function OverviewPaneContent() {
   ]
 
   const itemKinds = [
-    items.artifacts.length > 0 && { count: items.artifacts.length, id: 'artifacts' as const, label: copy.tabs.artifacts },
+    items.artifacts.length > 0 && {
+      count: items.artifacts.length,
+      id: 'artifacts' as const,
+      label: copy.tabs.artifacts
+    },
     items.files.length > 0 && { count: items.files.length, id: 'files' as const, label: copy.tabs.files },
     items.links.length > 0 && { count: items.links.length, id: 'links' as const, label: copy.tabs.web }
   ].filter((entry): entry is { count: number; id: 'artifacts' | 'files' | 'links'; label: string } => Boolean(entry))
@@ -542,12 +555,7 @@ function OverviewPaneContent() {
       <div className="portal-overview-inner">
         <header className="portal-overview-agent" data-section="agent">
           <span className="portal-overview-orb">
-            <AgentOrb
-              className="portal-overview-orb-tile"
-              connectionId={orbConnectionId}
-              profile={profile}
-              size={88}
-            />
+            <AgentOrb className="portal-overview-orb-tile" connectionId={orbConnectionId} profile={profile} size={88} />
           </span>
           <h2 className="portal-overview-name">{name}</h2>
           <p aria-live="polite" className="portal-overview-status">

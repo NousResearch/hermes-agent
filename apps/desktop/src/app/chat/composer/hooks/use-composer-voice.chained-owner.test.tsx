@@ -60,7 +60,9 @@ it("keeps a chained call's warm-up, startup and TTS lease on the agent the call 
   const A = { connectionId: 'conn-a', profile: 'alpha' }
   const B = { connectionId: 'conn-b', profile: 'bot' }
   const chained = { mode: 'chained', selected: 'chained' } as never
-  const api = vi.fn(async (_request: { body?: { active?: boolean }; path: string; profile?: string }) => ({ ok: false }))
+  const api = vi.fn(async (_request: { body?: { active?: boolean }; path: string; profile?: string }) => ({
+    ok: false
+  }))
   window.hermesDesktop = { ...window.hermesDesktop, api } as never
   $apiRequestScope.set({ ...A })
   $voiceLiveStatus.set(chained)
@@ -109,6 +111,8 @@ it("keeps a chained call's warm-up, startup and TTS lease on the agent the call 
   })
   expect(pane.result.current.voiceConversationActive).toBe(false)
   // Not even a warm-up lease (to either agent) for a call that never got going.
-  expect(api.mock.calls.filter(([request]) => request.profile === 'alpha' || request.path.includes('tts-lease'))).toEqual([])
+  expect(
+    api.mock.calls.filter(([request]) => request.profile === 'alpha' || request.path.includes('tts-lease'))
+  ).toEqual([])
   expect(vi.mocked(syncTtsLease).mock.calls.filter(([, active]) => active)).toEqual([])
 })

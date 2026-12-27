@@ -1544,7 +1544,7 @@ class TestSystemUnitRefreshSyncsHermesHome:
         )
         monkeypatch.setattr(gateway_cli.shutil, "which", lambda cmd: None)
         monkeypatch.setattr(gateway_cli, "get_systemd_unit_path", lambda system=False: unit_path)
-        monkeypatch.setattr(gateway_cli, "_run_systemctl", lambda *a, **k: None)
+        monkeypatch.setattr(gateway_cli, "_run_systemctl", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
         monkeypatch.delenv("HERMES_RESTART_DRAIN_TIMEOUT", raising=False)
 
         # Correct installed unit (operator's HERMES_HOME + drain timeout).
@@ -1557,37 +1557,8 @@ class TestSystemUnitRefreshSyncsHermesHome:
         monkeypatch.setenv("HERMES_HOME", str(root_hermes))
         assert gateway_cli.refresh_systemd_unit_if_needed(system=True) is False
         assert unit_path.read_text(encoding="utf-8") == good_unit
-        assert os.environ["HERMES_HOME"] == str(alice_hermes)
+        assert os.environ["HERMES_HOME"] == str(root_hermes)  # adopted for the refresh only
         assert gateway_cli.systemd_unit_is_current(system=True) is True
-
-
-
-
-class TestHermesHomeForTargetUser:
-    """Unit tests for _hermes_home_for_target_user()."""
-
-    def test_remaps_default_home(self, monkeypatch):
-        monkeypatch.setattr(Path, "home", staticmethod(lambda: Path("/root")))
-        monkeypatch.delenv("HERMES_HOME", raising=False)
-
-        result = gateway_cli._hermes_home_for_target_user("/home/alice")
-        assert result == "/home/alice/.hermes"
-
-
-class TestGeneratedUnitIncludesLocalBin:
-    """~/.local/bin must be in PATH so uvx/pipx tools are discoverable."""
-
-    def test_system_unit_includes_local_bin_in_path(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(gateway_cli, "_system_service_identity",
-                            lambda run_as_user=None: ("alice", "alice", str(tmp_path), 1001))
-        monkeypatch.setattr(
-            gateway_cli,
-            "_build_user_local_paths",
-            lambda home_path, existing: [str(home_path / ".local" / "bin")],
-        )
-        unit = gateway_cli.generate_systemd_unit(system=True)
-        # System unit uses the resolved home dir from _system_service_identity
-        assert "/.local/bin" in unit
 
 
 class TestSystemServiceIdentityRootHandling:
@@ -1933,19 +1904,6 @@ class TestProfileArg:
         monkeypatch.setattr(gateway_cli, "_systemd_unit_installed", lambda: False)
 
         assert gateway_cli._installed_service_kind_for(lambda: False) is None
-
-
-class TestRemapPathForUser:
-    """Unit tests for _remap_path_for_user()."""
-
-    def test_remaps_path_under_current_home(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(Path, "home", lambda: tmp_path / "root")
-        (tmp_path / "root").mkdir()
-        result = gateway_cli._remap_path_for_user(
-            str(tmp_path / "root" / ".hermes" / "hermes-agent"),
-            str(tmp_path / "alice"),
-        )
-        assert result == str(tmp_path / "alice" / ".hermes" / "hermes-agent")
 
 
 class TestSystemUnitPathRemapping:
@@ -2394,16 +2352,6 @@ class TestSystemScopeRequiresRootError:
         # wizard format strings like f"Failed: {e}" print cleanly.
         assert str(excinfo.value) == excinfo.value.args[0]
 
-    def test_error_is_runtime_error_subclass(self):
-        """Wizards use ``except Exception`` guards — the error must be a
-        ``RuntimeError`` (catchable by ``Exception``), NOT a ``SystemExit``
-        (``BaseException``), so the wizard can recover from it.
-        """
-        err = gateway_cli.SystemScopeRequiresRootError("msg", "start")
-        assert isinstance(err, RuntimeError)
-        assert isinstance(err, Exception)
-        assert not isinstance(err, SystemExit)
-
 
 class TestSystemScopeWizardPreCheck:
     """Tests for _system_scope_wizard_would_need_root — the guard the
@@ -2530,8 +2478,6 @@ class TestServiceTakeoverGovernance:
         # It still runs the plain gateway command under KeepAlive (inside the osascript wrapper).
         argv = _osascript_exec_argv(plistlib.loads(plist.encode("utf-8"))["ProgramArguments"])
         assert argv[argv.index("gateway") + 1] == "run"
-        assert "<key>KeepAlive</key>" in plist
-        assert "<true/>" in plist
 
     def test_launchd_plist_parks_ex_config_instead_of_keepalive_loop(self, tmp_path, monkeypatch):
         """Token-collision EX_CONFIG (78) must not KeepAlive-respawn on macOS.

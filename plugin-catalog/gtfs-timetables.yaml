@@ -1,0 +1,26 @@
+name: gtfs-timetables
+title: GTFS Timetables
+repo: https://github.com/nftpoetrist/hermes-gtfs-timetables
+sha: 24674d14533e7abd21ca43285bdadcca2b48172b
+description: "Lets the agent read public transport timetables from GTFS feeds, offline and read-only: the .zip feeds transit agencies publish (or their unpacked folders), listed in plugins.entries.gtfs-timetables.settings.feeds. gtfs_list describes each feed and says when it has expired; gtfs_stops finds stops and stations by name or near a place; gtfs_routes lists the routes; gtfs_departures gives a stop or station's scheduled departures in a time window, optionally only trips that go on to another stop, with arrival times; gtfs_trip lists one trip's stops and times. Service days, times past 24:00 measured from noon minus 12 hours (so the days the clocks change are right), frequencies, pickup and drop-off rules and interpolated stops follow the GTFS Schedule reference; departures match gtfs-kit's stop timetables on BART and TriMet. Scheduled times only, no real-time data. Standard library only. Not affiliated with any transit agency. Disclosure — reads only the feeds you configure (folders are listed to find .zip feeds; zips are read in place, nothing is unpacked to disk); a file over 2 GB unpacked or a CSV field over 1 MB is not read and a call stops after 60 s. Writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-gtfs-timetables#readme
+readme: true
+known_issues:
+  - "Scheduled times only: no delays, cancellations or vehicle positions (GTFS Realtime is not read)."
+  - "No journey planning with transfers: `to` finds direct trips. GTFS-Flex on-demand services, fares and pathways are not read."
+  - "Nothing is cached: each call reads the feed again (about 2 s for departures on TriMet's feed of 2.6 million stop times; a small city's feed takes hundredths of a second)."
+capabilities:
+  provides_tools:
+    - gtfs_list
+    - gtfs_stops
+    - gtfs_routes
+    - gtfs_departures
+    - gtfs_trip
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

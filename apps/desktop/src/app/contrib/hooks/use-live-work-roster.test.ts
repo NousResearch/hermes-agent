@@ -1,14 +1,23 @@
+// @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
 import type * as GatewayStore from '@/store/gateway'
-import { $liveWorkRoster } from '@/store/live-work-roster'
+import { $changeEventsAvailable, notifySessionsChanged, resetLiveSync } from '@/store/live-sync'
+import { $liveWorkRoster, $liveWorkRosterRoutes } from '@/store/live-work-roster'
+import { $onBattery, BATTERY_POLL_MULTIPLIER } from '@/store/power'
 import type * as SessionStore from '@/store/session'
+import { $delegatingSessionIds } from '@/store/session-dot-state'
 import type * as RequestRouter from '@/store/session-request-router'
 import type * as SessionStates from '@/store/session-states'
+import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 
-import { useLiveWorkRoster } from './use-live-work-roster'
+import {
+  ROSTER_IDLE_BACKSTOP_MS,
+  ROSTER_SESSIONS_CHANGE_COALESCE_MS,
+  useLiveWorkRoster
+} from './use-live-work-roster'
 
 const h = vi.hoisted(() => ({
   owners: new Map<string, unknown>(),
@@ -52,7 +61,7 @@ vi.mock('@/store/session-request-router', async importOriginal => ({
 }))
 
 const { $gateway } = await import('@/store/gateway')
-const { $gatewayState } = await import('@/store/session')
+const { $gatewayState, $sessions } = await import('@/store/session')
 const { $primaryGatewayRoute } = await import('@/store/gateway-primary-route')
 
 const ownerOf = (call: unknown[]) => JSON.stringify(call[0] ?? 'ambient')
@@ -73,14 +82,27 @@ beforeEach(() => {
   h.request.mockResolvedValue({ sessions: [] })
   $gateway.set({ request: vi.fn() } as unknown as HermesGateway)
   $gatewayState.set('open')
+  $changeEventsAvailable.set(false)
+  $onBattery.set(false)
+  resetLiveSync()
   $liveWorkRoster.set({})
+  $liveWorkRosterRoutes.set({})
+  $sessions.set([])
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
 })
 
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  vi.restoreAllMocks()
+  $changeEventsAvailable.set(false)
+  $onBattery.set(false)
+  resetLiveSync()
   $gateway.set(null)
   $liveWorkRoster.set({})
+  $liveWorkRosterRoutes.set({})
+  $sessions.set([])
 })
 
 function withRows(owners: Record<string, unknown>) {
@@ -107,14 +129,6 @@ describe('useLiveWorkRoster', () => {
     await tick()
 
     expect(callsFor('late')).toBe(1)
-  })
-
-  it('reads owners that only have cron or messaging rows', async () => {
-    withRows({ cronRow: 'bot2' })
-    renderHook(() => useLiveWorkRoster())
-    await tick(0)
-
-    expect(callsFor('bot2')).toBe(1)
   })
 
   it('interval ticks skip a cold idle owner and re-dial a cold busy one once a minute', async () => {
@@ -261,5 +275,147 @@ describe('useLiveWorkRoster', () => {
 
     expect(callsFor('ambient')).toBe(2)
     expect($liveWorkRoster.get()['primary:default']?.sessions['new-host-row']?.subagents).toBe(1)
+  })
+
+  it('never displays source B tasks on source A row when B replies first and A stays pending', async () => {
+    withRows({ shared: 'botA', otherB: 'botB' })
+    h.open.add('::botA')
+    h.open.add('::botB')
+    h.request.mockImplementation((owner: unknown) => {
+      if (owner === 'botA') {
+        return new Promise(() => undefined)
+      }
+
+      if (owner === 'botB') {
+        return Promise.resolve({
+          sessions: [
+            {
+              background: 0,
+              session_id: 'shared',
+              subagents: 1,
+              tasks: [{ goal: 'Bot B colliding task', started_at: 10, status: 'running', subagent_id: 'b1' }]
+            }
+          ]
+        })
+      }
+
+      return Promise.resolve({ sessions: [] })
+    })
+
+    renderHook(() => useLiveWorkRoster())
+    await tick(0)
+
+    expect($sessionSubagentSummaryById.get().shared).toBeUndefined()
+    expect($delegatingSessionIds.get()).not.toContain('shared')
+  })
+
+  it('backs off idle open sources to ROSTER_IDLE_BACKSTOP_MS when change_events is active (6 agents: 12 calls in 5 min)', async () => {
+    $changeEventsAvailable.set(true)
+    const agents = ['default', 'a1', 'a2', 'a3', 'a4', 'a5']
+    withRows(Object.fromEntries(agents.map((name, i) => [`s-${i}`, name])))
+    agents.slice(1).forEach(name => h.open.add(`::${name}`))
+
+    renderHook(() => useLiveWorkRoster())
+    await tick(0)
+    expect(h.request).toHaveBeenCalledTimes(6)
+    h.request.mockClear()
+
+    // 5 idle minutes -> 2 backstop rounds (at 120s and 240s) * 6 agents = 12 (not 180).
+    await tick(5 * 60_000)
+    expect(h.request).toHaveBeenCalledTimes(6 * Math.floor((5 * 60_000) / ROSTER_IDLE_BACKSTOP_MS))
+  })
+
+  it('probes only the affected idle profile on scoped sessions.changed and keeps busy sources at 10s', async () => {
+    $changeEventsAvailable.set(true)
+    $primaryGatewayRoute.set({ connectionId: 'local', mode: 'local' })
+    withRows({ s0: 'default', s1: 'bot1', s2: 'bot2' })
+    h.open.add('::bot1')
+    h.open.add('::bot2')
+    let bot1Busy = false
+    h.request.mockImplementation(async (owner: unknown) =>
+      owner === 'bot1' && bot1Busy ? { sessions: [{ session_id: 's1', subagents: 2 }] } : { sessions: [] }
+    )
+
+    renderHook(() => useLiveWorkRoster())
+    await tick(0)
+    await tick(10_000)
+    h.request.mockClear()
+
+    // A subagent starts on bot1 -> scoped sessions.changed probes ONLY bot1 within coalesce window.
+    bot1Busy = true
+    act(() => {
+      notifySessionsChanged({ profiles: ['bot1'] }, { connectionId: 'other-host' })
+    })
+    await tick(ROSTER_SESSIONS_CHANGE_COALESCE_MS)
+    expect(h.request).toHaveBeenCalledTimes(0)
+
+    act(() => {
+      notifySessionsChanged({ profiles: ['bot1'] }, { connectionId: 'local' })
+    })
+    await tick(ROSTER_SESSIONS_CHANGE_COALESCE_MS)
+    expect(callsFor('bot1')).toBe(1)
+    expect(callsFor('default')).toBe(0)
+    expect(callsFor('bot2')).toBe(0)
+
+    // Over the next 60s, busy bot1 stays on the 10s cadence (skipping the first tick < 10s after probe) while idle siblings stay quiet.
+    h.request.mockClear()
+    await tick(60_000)
+    expect(callsFor('bot1')).toBeGreaterThanOrEqual(5)
+    expect(callsFor('bot1')).toBeLessThanOrEqual(6)
+    expect(callsFor('default')).toBe(0)
+    expect(callsFor('bot2')).toBe(0)
+  })
+
+  it('pauses polling while unfocused, catches up on focus, and stretches idle backstop on battery', async () => {
+    $changeEventsAvailable.set(true)
+    $onBattery.set(true)
+    withRows({ s0: 'default' })
+    renderHook(() => useLiveWorkRoster())
+    await tick(0)
+    h.request.mockClear()
+
+    // On battery, 1x ROSTER_IDLE_BACKSTOP_MS is not yet due (requires BATTERY_POLL_MULTIPLIER).
+    await tick(ROSTER_IDLE_BACKSTOP_MS)
+    expect(h.request).toHaveBeenCalledTimes(0)
+    await tick(ROSTER_IDLE_BACKSTOP_MS * (BATTERY_POLL_MULTIPLIER - 1))
+    expect(h.request).toHaveBeenCalledTimes(1)
+
+    // Blur stops polling even across multiple backstop intervals.
+    h.request.mockClear()
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    act(() => {
+      window.dispatchEvent(new Event('blur'))
+    })
+    await tick(ROSTER_IDLE_BACKSTOP_MS * BATTERY_POLL_MULTIPLIER * 2)
+    expect(h.request).toHaveBeenCalledTimes(0)
+
+    // Focus catches up immediately.
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    await tick(0)
+    expect(h.request).toHaveBeenCalledTimes(1)
+
+    // Power resume refreshes immediately even inside the 5 s focus cooldown.
+    let wake: (() => void) | undefined
+    const prevDesktop = window.hermesDesktop
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { onPowerResume: (cb: () => void) => ((wake = cb), () => (wake = undefined)) }
+    })
+    try {
+      cleanup()
+      h.request.mockClear()
+      renderHook(() => useLiveWorkRoster())
+      await tick(0)
+      h.request.mockClear()
+      await tick(500)
+      act(() => wake?.())
+      await tick(0)
+      expect(h.request).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: prevDesktop })
+    }
   })
 })

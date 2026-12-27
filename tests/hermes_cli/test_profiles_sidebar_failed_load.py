@@ -96,6 +96,24 @@ class TestSidebarFailedLoad:
             _assert_failed_load(payload[key], "worker")
         assert payload["errors"][0]["profile"] == "worker"
 
+    def test_sidebar_keeps_store_diagnostics_out_of_retry_errors(
+        self, client, profiles_on_disk, monkeypatch
+    ):
+        from hermes_cli.web_routers import profiles
+
+        _seed_session(profiles_on_disk["worker"], "worker-chat")
+
+        def fail_open(path, *, read_only):
+            raise sqlite3.OperationalError(f"cannot open {path}")
+
+        monkeypatch.setattr(profiles, "_open_session_db_at_path", fail_open)
+        payload = _sidebar(client, "worker")
+
+        _assert_failed_load(payload["recents"], "worker")
+        assert payload["errors"][0]["error"]
+        assert "cannot open" not in str(payload)
+        assert "state.db" not in str(payload)
+
     def test_stale_schema_is_a_failed_load_and_never_opens_a_writer(
         self, client, profiles_on_disk, monkeypatch
     ):

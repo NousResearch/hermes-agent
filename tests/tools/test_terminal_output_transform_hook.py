@@ -7,7 +7,7 @@ import pytest
 
 import hermes_cli.plugins as plugins_mod
 import tools.terminal_tool as terminal_tool_module
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 
 
 _UNSET = object()
@@ -121,7 +121,7 @@ def test_large_process_output_is_bounded_before_sudo_and_plugin_hooks(
         return []
 
     monkeypatch.setattr(
-        "tools.terminal_tool_sudo._sudo_wrong_password_failure", _sudo_spy
+        "terminal_backends.sudo._sudo_wrong_password_failure", _sudo_spy
     )
     monkeypatch.setattr("hermes_cli.plugins.invoke_hook", _hook_spy)
 

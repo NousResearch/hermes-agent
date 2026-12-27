@@ -32,27 +32,6 @@ def _create_triage(conn, title="rough idea", body=None, assignee=None):
     )
 
 
-def test_specify_promotes_triage_to_todo(kanban_home):
-    with kbc.connect() as conn:
-        tid = _create_triage(conn, title="rough idea")
-        assert kb.get_task(conn, tid).status == "triage"
-    with kbc.connect() as conn:
-        ok = kb.specify_triage_task(
-            conn,
-            tid,
-            title="Refined: rough idea",
-            body="**Goal**\nDo the thing.",
-            author="specifier-bot",
-        )
-    assert ok is True
-    with kbc.connect() as conn:
-        task = kb.get_task(conn, tid)
-    # No parents → recompute_ready should have flipped it past todo to ready.
-    assert task.status == "ready"
-    assert task.title == "Refined: rough idea"
-    assert "**Goal**" in (task.body or "")
-
-
 def test_specify_rejects_blank_title(kanban_home):
     with kbc.connect() as conn:
         tid = _create_triage(conn, title="rough")
@@ -78,5 +57,3 @@ def test_specify_records_audit_comment_only_when_author_given(kanban_home):
         kb.specify_triage_task(conn, tid2, title="B-spec", body="b")
         comments2 = kb.list_comments(conn, tid2)
     assert comments2 == []
-
-

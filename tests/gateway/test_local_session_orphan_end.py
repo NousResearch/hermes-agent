@@ -178,6 +178,29 @@ async def test_boot_restores_only_open_sessions_and_an_ended_one_on_first_touch(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('queued', [False, True])
+async def test_boot_drops_a_stored_close_whose_session_already_ended(tmp_path, monkeypatch, queued):
+    """A close stored for a row something else ended first has nothing left to do. Boot used to
+    restore every such session before anything settled; 27k of them (the state.db sweep ending a
+    backlog of cron rows under their pending closes) tripped the watchdog on every start."""
+    from gateway.session_viewer_close import _PendingClose, _persist_close
+
+    first, _ = await _owner(tmp_path, monkeypatch)
+    sid = _create(first).session_id
+    _persist_close(first, sid, _PendingClose('startup_orphan_reap').record)
+    assert first.persistence.bindings.end_idle(epoch=first.epoch, session_id=sid, target_id=sid,
+                                               reason='startup_orphan_reap')
+    if queued:  # input still waiting on it: its own drain and settle decide
+        first.persistence.admissions.admit(epoch=first.epoch, principal_id=first.sessions[sid].source.user_id,
+                                           session_id=sid, request_id='r1', payload={'text': 'queued'})
+
+    authority, _ = await _owner(tmp_path, monkeypatch)
+    assert (sid in authority.sessions) is queued
+    assert (_stored_close(authority.persistence, sid) is not None) is queued
+    assert session_row(authority.persistence, sid)['end_reason'] == 'startup_orphan_reap'
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('producer', ['delegation', 'process'])
 async def test_work_finishing_after_close_and_restart_is_noted_on_the_ended_session(tmp_path, monkeypatch, producer):
     """Boot leaves ended sessions unrestored, but not one whose background work has not reported yet."""
@@ -436,3 +459,89 @@ async def test_a_watch_match_after_close_and_restart_is_noted_on_the_ended_sessi
         assert session_row(authority.persistence, target)['end_reason'] == 'cli_close'
     finally:
         authority.persistence.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('source, finished, stopped', [('oneshot', False, True), ('oneshot', True, False), ('gui', False, False)])
+async def test_a_killed_oneshot_client_stops_its_running_turn(tmp_path, monkeypatch, source, finished, stopped):
+    """A one-shot client killed without a Stop never reattaches: its running turn is interrupted. A finished
+    one-shot turn and interactive sources (#106742) are left alone."""
+    import gateway.session_finite as finite
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+
+    _capture_timers(monkeypatch)
+    authority, _ = await _owner(tmp_path, monkeypatch)
+    ref = create_local_session(authority, _viewer(authority).actor, {
+        'request_id': source, 'source': source, 'cwd': str(authority.persistence.scope.profile_dir),
+        'model': 'm', 'toolsets': []})
+    sid = ref.session_id
+    viewer, _ = await _attach(authority, sid)
+    started, release, stops = asyncio.Event(), asyncio.Event(), []
+
+    async def execute(authority, ref, row):
+        started.set()
+        await release.wait()
+        return 'done'
+
+    async def interrupt(self, ref, params):
+        stops.append(params['execution_generation'])
+        release.set()
+    monkeypatch.setattr(finite, 'execute_finite_admission', execute)
+    monkeypatch.setattr(AuthorityConnection, 'interrupt', interrupt)
+    authority.persistence.admissions.admit(epoch=authority.epoch, principal_id=authority.sessions[sid].source.user_id,
+                                           session_id=sid, request_id='r1', payload={'text': 'long turn'})
+    authority._schedule(ref)
+    await asyncio.wait_for(started.wait(), 10)
+    generation = authority._handle(ref).execution_generation
+    if finished:
+        release.set()
+        await async_wait_until(lambda: authority._handle(ref).execution_state == 'idle')
+
+    await viewer.close()  # killed client: no Stop, no end_reason
+    assert stops == ([generation] if stopped else [])
+    release.set()
+
+
+@pytest.mark.asyncio
+async def test_a_new_viewer_attaching_during_oneshot_teardown_keeps_the_turn_running(tmp_path, monkeypatch):
+    """If another viewer attaches while the receipt read awaits, the oneshot turn must not be interrupted."""
+    import gateway.session_finite as finite
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+
+    _capture_timers(monkeypatch)
+    authority, _ = await _owner(tmp_path, monkeypatch)
+    ref = create_local_session(authority, _viewer(authority).actor, {
+        'request_id': 'oneshot-race', 'source': 'oneshot', 'cwd': str(authority.persistence.scope.profile_dir),
+        'model': 'm', 'toolsets': []})
+    sid = ref.session_id
+    viewer, _ = await _attach(authority, sid)
+    started, release, stops = asyncio.Event(), asyncio.Event(), []
+
+    async def execute(authority, ref, row):
+        started.set()
+        await release.wait()
+        return 'done'
+
+    async def interrupt(self, ref, params):
+        stops.append(params['execution_generation'])
+        release.set()
+
+    orig_receipt = authority.persistence.bindings.receipt
+    second_viewer = object()
+
+    def receipt_while_second_attaches(session_id):
+        authority.sessions[sid].subscribers[second_viewer] = SimpleNamespace(capabilities=frozenset())
+        return orig_receipt(session_id)
+
+    monkeypatch.setattr(finite, 'execute_finite_admission', execute)
+    monkeypatch.setattr(AuthorityConnection, 'interrupt', interrupt)
+    monkeypatch.setattr(authority.persistence.bindings, 'receipt', receipt_while_second_attaches)
+    authority.persistence.admissions.admit(epoch=authority.epoch, principal_id=authority.sessions[sid].source.user_id,
+                                           session_id=sid, request_id='r1', payload={'text': 'long turn'})
+    authority._schedule(ref)
+    await asyncio.wait_for(started.wait(), 10)
+    await viewer.close()
+    assert stops == []
+    release.set()

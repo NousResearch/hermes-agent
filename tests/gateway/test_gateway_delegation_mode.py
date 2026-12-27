@@ -181,7 +181,7 @@ async def test_interim_off_joins_the_children_and_the_chat_gets_one_completed_an
 
 @pytest.mark.asyncio
 async def test_interim_on_keeps_the_background_path_and_its_schema_byte_identical(monkeypatch, dispatches):
-    import model_tools
+    from tools import schemas as tool_schemas
 
     chat, requests = await _turn(monkeypatch, {})
 
@@ -189,7 +189,7 @@ async def test_interim_on_keeps_the_background_path_and_its_schema_byte_identica
     assert len(dispatches) == 1
     delegate = _delegate_def(requests[0])
     assert END_TURN in delegate["description"]
-    registry_delegate = next(t["function"] for t in model_tools.get_tool_definitions(
+    registry_delegate = next(t["function"] for t in tool_schemas.get_tool_definitions(
         enabled_toolsets=["delegation", "todo"], quiet_mode=True) if t["function"]["name"] == "delegate_task")
     assert delegate == registry_delegate
     assert '"dispatched"' in requests[-1]["messages"][-1]["content"]

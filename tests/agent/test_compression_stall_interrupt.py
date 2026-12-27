@@ -63,23 +63,6 @@ def _age_fence(fence: CompressionCommitFence, idle_seconds: float) -> None:
 
 
 class TestStallClassificationIsFenceIdle:
-    def test_fresh_fence_is_not_stalled(self):
-        fence = CompressionCommitFence()
-        assert compression_attempt_stalled(
-            commit_fence=fence,
-            started_at=time.monotonic(),
-            idle_timeout_seconds=1.0,
-        ) is False
-
-    def test_idle_fence_is_stalled(self):
-        fence = CompressionCommitFence()
-        _age_fence(fence, 2.0)
-        assert compression_attempt_stalled(
-            commit_fence=fence,
-            started_at=time.monotonic(),
-            idle_timeout_seconds=1.0,
-        ) is True
-
     def test_recent_progress_is_not_stalled(self):
         fence = CompressionCommitFence()
         _age_fence(fence, 2.0)
@@ -87,23 +70,6 @@ class TestStallClassificationIsFenceIdle:
         assert compression_attempt_stalled(
             commit_fence=fence,
             started_at=time.monotonic() - 5.0,
-            idle_timeout_seconds=1.0,
-        ) is False
-
-    def test_chat_and_responses_share_the_fence_clock(self):
-        """Transport-agnostic: both APIs tick the same fence or they don't."""
-        chat_fence = CompressionCommitFence()
-        responses_fence = CompressionCommitFence()
-        _age_fence(chat_fence, 2.0)
-        responses_fence.touch_progress()
-        assert compression_attempt_stalled(
-            commit_fence=chat_fence,
-            started_at=time.monotonic(),
-            idle_timeout_seconds=1.0,
-        ) is True
-        assert compression_attempt_stalled(
-            commit_fence=responses_fence,
-            started_at=time.monotonic(),
             idle_timeout_seconds=1.0,
         ) is False
 

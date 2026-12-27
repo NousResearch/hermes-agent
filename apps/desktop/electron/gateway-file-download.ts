@@ -16,6 +16,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 
+import { parseDataUrl } from './data-url'
+
 // Minimal shape of the response objects we consume. Both Node's
 // http.IncomingMessage and Electron net's IncomingMessage satisfy it.
 export interface ReadableLike {
@@ -323,24 +325,11 @@ export function writeBufferToFile(buffer: Buffer, destPath: string, deps: PumpDe
   return pumpStreamToFile(Readable.from([buffer]), destPath, deps)
 }
 
-// Decode a `data:[<mime>][;base64],<payload>` URL into a Buffer. Used by the
-// compatibility fallback that reads through the capped `/api/fs/read-data-url`
-// route when the gateway predates `/api/fs/download`.
+// Decode a data URL into a Buffer. Used by the compatibility fallback that reads
+// through the capped `/api/fs/read-data-url` route when the gateway predates
+// `/api/fs/download`.
 export function parseDataUrlToBuffer(dataUrl: string): Buffer {
-  const match = /^data:([^,]*),([\s\S]*)$/.exec(String(dataUrl || ''))
-
-  if (!match) {
-    throw new Error('Malformed data URL')
-  }
-
-  const meta = match[1] || ''
-  const payload = match[2] || ''
-
-  if (/;base64/i.test(meta)) {
-    return Buffer.from(payload, 'base64')
-  }
-
-  return Buffer.from(decodeURIComponent(payload), 'utf8')
+  return parseDataUrl(dataUrl).buffer
 }
 
 // Extract a filename from a Content-Disposition header, preferring the RFC 5987

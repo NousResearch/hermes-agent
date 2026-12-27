@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
-from tools.terminal_scope import get_terminal_scope
+from terminal_backends.terminal_scope import get_terminal_scope
 
 
 def prepare_profile_runtime_scope(profile_home: Path, load_secrets: Callable, enter_scope: Callable) -> tuple:

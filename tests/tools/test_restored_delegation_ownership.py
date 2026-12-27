@@ -22,7 +22,7 @@ import sqlite3
 import time
 from contextlib import closing
 
-from tools.process_registry import ProcessRegistry
+from terminal_backends.process_registry import ProcessRegistry
 from persistence_assembly import profile_scope, store_location
 
 

@@ -4,6 +4,7 @@ the passed fences a bind keeps, the mutation receipt check, the delete a mutatio
 import json
 
 from persistence.authority.runtime import mutation_receipt_key
+from persistence.core.errors import AuthorityRefusal
 
 from ._runtime import _text, identity_key
 
@@ -67,6 +68,12 @@ def delete_in_transaction(holder, conn, session_id, payload, *, media_root, owne
     from ..conversation._store.messages import _bump_conversation_generation
     from ..conversation._store.retirement import retire_sessions
     targets = delete_targets(conn, session_id, owner)
+    if payload.get('keep_pinned'):
+        # In the writer's transaction, over the writer's own target walk: a pin set after the caller's
+        # preview, or on a segment or delegate child the listing never showed, still refuses.
+        if conn.execute('SELECT 1 FROM sessions WHERE COALESCE(pinned, 0) = 1 AND id IN (SELECT value FROM json_each(?))',
+                        (json.dumps(targets),)).fetchone() is not None:
+            raise AuthorityRefusal('session_pinned', field='session_id', detail='the delete would remove a pinned chat')
     require_idle(holder, conn, targets)
     retire_sessions(conn, targets, media_root=media_root)
     for sid in targets:

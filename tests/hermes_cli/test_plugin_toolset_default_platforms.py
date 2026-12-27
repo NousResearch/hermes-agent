@@ -5,7 +5,7 @@ import pytest
 import hermes_yaml as yaml
 
 from hermes_cli.plugins import discover_plugins, get_plugin_toolset_default_platforms, get_plugin_toolsets
-from hermes_cli.tools_config import _get_platform_tools
+from tools.toolsets import _get_platform_tools
 
 _PLUGIN = '''
 def _schema(name):

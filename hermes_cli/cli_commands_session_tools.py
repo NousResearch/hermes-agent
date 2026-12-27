@@ -149,7 +149,7 @@ class CLICommandsSessionToolsMixin:
         """Handle /agents — show background processes and agent status. On the gateway both run there:
         the session's ``process.list`` and its usage's running-subagent count (no per-delegation rows)."""
         from hermes_cli.gateway_tools import process_registry as _registry, process_view
-        from tools.process_registry import format_uptime_short
+        from terminal_backends.process_registry import format_uptime_short
         process_registry, view = _registry(), process_view()
         if view is not None:
             view.refresh(force=True)
@@ -283,7 +283,7 @@ class CLICommandsSessionToolsMixin:
         _cp(_accent(_t("tools.disabling" if subcommand == "disable" else "tools.enabling",
                        names=", ".join(names))))
         self._run_tools_config(tools_action=subcommand, names=names, platform="cli")
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
         from hermes_cli.config import load_config
         self.enabled_toolsets = sorted(_get_platform_tools(load_config(), "cli"))  # plain data for session.create
         self.new_session()
@@ -380,7 +380,8 @@ def _print_local_delegations() -> None:
                 continue
             tool = child.get("current_tool")
             doing = _t("agents.in_tool", tool=tool) if tool else _t("agents.between_turns")
-            part = "      " + _t("agents.child_line", index=i + 1,
+            index = child["task_index"] + 1 if isinstance(child.get("task_index"), int) else i + 1
+            part = "      " + _t("agents.child_line", index=index,
                                  api_calls=child.get("api_calls", "?"), doing=doing)
             idle = child.get("seconds_since_activity")
             if idle is not None:

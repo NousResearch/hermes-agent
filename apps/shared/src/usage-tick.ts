@@ -1,4 +1,4 @@
-import type { PlanGauge, SessionStats, SessionUsagePayload, Usage } from './gateway-contract.generated.js'
+import type { PlanGauge, PromptCacheMiss, SessionStats, SessionUsagePayload, Usage } from './gateway-contract.generated.js'
 
 /** The owner's `session.usage` tick (`SessionUsagePayload`, canonical counters at the top level or the classic sidecar ticker's nested `usage`) or its `session.stats` reply (`SessionStats`). */
 export type UsageTickPayload = SessionStats | SessionUsagePayload
@@ -9,6 +9,7 @@ export interface TickUsage {
   avg_latency_s?: number
   avg_tps?: number
   cache_hit_pct?: number
+  cache_miss?: PromptCacheMiss
   cache_warm_until?: number
   calls: number
   completion: number
@@ -140,6 +141,10 @@ export function usageFromTick<Nested = Usage>(
     derived.cache_warm_until = warmUntil
   }
 
+  if (payload.prompt_cache_miss) {
+    derived.cache_miss = payload.prompt_cache_miss
+  }
+
   if (Object.keys(derived).length === 0) {
     return undefined
   }
@@ -150,13 +155,28 @@ export function usageFromTick<Nested = Usage>(
 /** Merge a usage payload into the stored one: a partial tick keeps the fields it omits, but the plan gauge and the prompt cache's end follow the latest complete payload. Both builders (`gateway/session_usage.py::tui_usage`, `tui_gateway/server.py::_get_usage`) always send `calls` and send `plan_gauge` only on a window plan and `cache_warm_until` only while the cache window is known, so a complete payload without one means it no longer applies and the old value goes. */
 export function mergeUsage<
   P extends object,
-  N extends { cache_warm_until?: unknown; calls?: number; plan_gauge?: unknown }
+  N extends {
+    cache_miss?: unknown
+    cache_warm_until?: unknown
+    calls?: number
+    compressions?: unknown
+    context_used?: unknown
+    plan_gauge?: unknown
+  }
 >(previous: P, next: N | null | undefined): P & Partial<N> {
   const merged = { ...previous, ...next }
 
   if (next?.calls !== undefined) {
-    for (const key of ['plan_gauge', 'cache_warm_until'] as const) {
+    for (const key of ['plan_gauge', 'cache_warm_until', 'cache_miss'] as const) {
       if (next[key] == null) {
+        delete (merged as Record<string, unknown>)[key]
+      }
+    }
+
+    // Only a compressor snapshot carries both calls and compressions. After a checkpoint it
+    // omits occupancy until the next measurement; a counters-only tick says nothing about it.
+    if (next.compressions != null && next.context_used == null) {
+      for (const key of ['context_used', 'context_max', 'context_percent', 'context_source', 'context_estimated']) {
         delete (merged as Record<string, unknown>)[key]
       }
     }

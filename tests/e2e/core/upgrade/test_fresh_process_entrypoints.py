@@ -20,7 +20,8 @@ interpreter, or the restart phase of a pre-hand-off updater imports new code int
 * **Entrypoints** – ``python -m hermes_cli.main`` and every ``[project.scripts]`` console
   script run as real sandboxed processes (isolated HOME, only a loopback fake provider)
   with shared invariants: bounded termination, documented rc, no traceback, no
-  service-manager calls, no model call unless the command is a turn. ``-z`` must persist
+  service-manager calls (``doctor`` may issue local read-only ``systemctl`` queries only),
+  no model call unless the command is a turn. ``-z`` must persist
   exactly what was sent and rendered; ``serve`` must announce READY on stdout, bind the
   announced port, and stop on SIGTERM leaving no descendant and no host record behind.
 """
@@ -46,6 +47,7 @@ from pathlib import Path
 import pytest
 
 from hermes_agent.compat.paths import current_module
+from hermes_cli.version_info import VersionInfo, get_version_info
 from tests.e2e.core.upgrade._helpers import (
     WORKTREE,
     describe,
@@ -635,11 +637,12 @@ class Entry:
     prints_version: bool = False
     turn: bool = False
     tty: bool = False        # interactive: run on a pseudo-terminal and leave with EOF (Ctrl-D)
+    allows_readonly_service_probes: bool = False
 
 
 _ENTRIES = {
     "module-version": Entry("module", ("--version",), frozenset({0}), prints_version=True),
-    "module-doctor": Entry("module", ("doctor",), frozenset({0, 1})),  # docs: 1 when problems remain
+    "module-doctor": Entry("module", ("doctor",), frozenset({0, 1}), allows_readonly_service_probes=True),
     "module-oneshot": Entry("module", ("-z",), frozenset({0}), turn=True),
     # The #111942 symptom: the interactive CLI died at startup whenever config.yaml existed.
     "module-interactive-cli": Entry("module", (), frozenset({0}), tty=True),
@@ -649,6 +652,62 @@ _ENTRIES = {
     "hermes-acp-help": Entry("hermes-acp", ("--help",), frozenset({0})),
     "hermes-agent-help": Entry("hermes-agent", ("--help",), frozenset({0})),
 }
+
+
+def _matches_version(entry: Entry, stdout: str, info: VersionInfo) -> bool:
+    if not info.commit:
+        return False
+    has_commit = info.commit[:7] in stdout
+    if entry.via == "hermes-acp":
+        # Unlike the CLI banners, ACP prints only the derived version, which omits the SHA at a tag.
+        return stdout == f"{info.derived_version}\n" and (info.distance == 0 or has_commit)
+    return has_commit
+
+
+_SYSTEMCTL_LEADING_FLAGS = frozenset({
+    "--user", "--system", "--no-pager", "--no-legend", "--plain", "--quiet", "-q",
+})
+_SYSTEMCTL_READONLY_VERBS = frozenset({
+    "list-unit-files", "list-units", "show", "show-environment", "is-active", "is-enabled", "is-system-running",
+})
+_SYSTEMCTL_FORBIDDEN_FLAGS = frozenset({"--host", "--machine", "--root", "--now"})
+_SYSTEMCTL_FORBIDDEN_PREFIXES = ("--host=", "--machine=", "--root=")
+
+
+def _is_forbidden_systemctl_arg(arg: str) -> bool:
+    if arg in _SYSTEMCTL_FORBIDDEN_FLAGS or arg.startswith(_SYSTEMCTL_FORBIDDEN_PREFIXES):
+        return True
+    if arg.startswith("-") and not arg.startswith("--"):
+        for ch in arg[1:]:
+            if ch in "HM":
+                return True
+            if ch in "pPtno":
+                return False
+    return False
+
+
+def _is_readonly_service_probe(call: str) -> bool:
+    """True only for local read-only ``systemctl`` queries."""
+    tokens = call.split()
+    if not tokens or tokens[0] != "systemctl":
+        return False
+    idx = 1
+    while idx < len(tokens) and tokens[idx] in _SYSTEMCTL_LEADING_FLAGS:
+        idx += 1
+    if idx >= len(tokens) or tokens[idx] not in _SYSTEMCTL_READONLY_VERBS:
+        return False
+    return not any(_is_forbidden_systemctl_arg(arg) for arg in tokens[idx + 1 :])
+
+
+def _unexpected_service_calls(shim_log: Path, *, allow_readonly_probes: bool) -> list[str]:
+    if not shim_log.exists():
+        return []
+    calls = [line.strip() for line in shim_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if not allow_readonly_probes:
+        return calls
+    return [call for call in calls if not _is_readonly_service_probe(call)]
+
+
 def _run_on_tty(argv: list[str], *, env: dict[str, str], cwd: Path, writable: list[Path],
                 timeout: float) -> subprocess.CompletedProcess:
     """Run ``argv`` on a pty; once it has drawn anything, send EOF every second until it exits.
@@ -729,17 +788,18 @@ def test_entrypoint_in_a_fresh_process(case, tmp_path):
     assert cp.returncode in entry.rcs, describe(cp)
     assert TRACEBACK not in out, describe(cp)
     shim_log = tmp_path / "shims" / "shim-calls.log"
-    assert not shim_log.exists() or not shim_log.read_text(encoding="utf-8").strip(), (
-        f"{case} called a service manager: {shim_log.read_text(encoding='utf-8')}")
+    unexpected_calls = _unexpected_service_calls(
+        shim_log, allow_readonly_probes=entry.allows_readonly_service_probes
+    )
+    assert not unexpected_calls, f"{case} called a service manager:\n" + "\n".join(unexpected_calls)
     if entry.prints_version:
-        from hermes_cli.version_info import get_version_info
-        commit = get_version_info().commit
-        assert commit and commit[:7] in cp.stdout, describe(cp)
+        assert _matches_version(entry, cp.stdout, get_version_info()), describe(cp)
     db = hermes_home / "state.db"
     if db.exists():
         assert _db_rows(db, "PRAGMA integrity_check") == [("ok",)], f"{case} left a corrupt state.db"
     if case == "module-doctor":
         assert cp.stdout.strip(), describe(cp)
+        assert "Web Surface & Sessions" in cp.stdout, describe(cp)
         assert (hermes_home / "config.yaml").read_bytes() == config_before, "doctor without --fix rewrote config.yaml"
     if not entry.turn:
         assert main_requests == [], f"{case} made {len(main_requests)} model call(s)"
@@ -766,7 +826,9 @@ def test_serve_announces_ready_and_stops_cleanly_on_sigterm(tmp_path):
     report_path = tmp_path / "reaper.json"
     stdout_path, stderr_path = tmp_path / "serve.out", tmp_path / "serve.err"
     with FakeLLMServer() as srv, open(stdout_path, "w", encoding="utf-8") as out, open(stderr_path, "w", encoding="utf-8") as err:
-        write_hermes_home(Path(env["HERMES_HOME"]), srv.base_url)
+        # Serve's own shutdown is under test: with dashboard.sessions unset (gateway) serve starts this
+        # home's gateway, which outlives serve by design and would read as a leftover descendant.
+        write_hermes_home(Path(env["HERMES_HOME"]), srv.base_url, extra_config="dashboard:\n  sessions: legacy\n")
         argv = [PY, str(reaper), str(report_path),
                 PY, "-m", "hermes_cli.main", "serve", "--host", "127.0.0.1", "--port", "0"]
         proc = subprocess.Popen(sandbox_argv(argv, writable=[tmp_path]), env=env, cwd=str(WORKTREE),

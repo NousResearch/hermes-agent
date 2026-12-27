@@ -202,7 +202,7 @@ def _archive_as_curator(_u, name: str) -> bool:
     try:
         return _u.archive_skill(name)[0]
     finally:
-        if tok is not None:
+        if tok is not None and callable(reset_ledger_actor):
             with contextlib.suppress(Exception):
                 reset_ledger_actor(tok)
 
@@ -836,8 +836,8 @@ def _render_report_markdown(p: dict[str, Any]) -> str:
     final = (p.get("llm_final") or "").strip()
     if final:
         lines += ["## LLM final summary\n", final, ""]
-    elif not error and (p.get("llm_summary") or ""):
-        lines += ["## LLM summary\n", p.get("llm_summary"), ""]
+    elif not error and isinstance(p.get("llm_summary"), str) and p["llm_summary"]:
+        lines += ["## LLM summary\n", p["llm_summary"], ""]
     lines += ["## Recovery\n", "- Restore an archived skill: `hermes curator restore <name>`",
               "- All archives live under `~/.hermes/skills/.archive/` and are recoverable by `mv`",
               "- See `run.json` in this directory for the full machine-readable record.", ""]
@@ -1118,7 +1118,7 @@ def _run_llm_review(prompt: str) -> dict[str, Any]:
         acp_command = rp.get("command")
         if isinstance(acp_command, str) and acp_command:
             agent_kwargs.update(acp_command=acp_command, acp_args=list(rp.get("args") or []))
-        from agent.conversation_compression_checkpoint import checkpoint_required_from_config
+        from agent.compaction.conversation_compression_checkpoint import checkpoint_required_from_config
         from hermes_cli.config import load_config_readonly
         from hermes_constants import resolve_reasoning_config
 

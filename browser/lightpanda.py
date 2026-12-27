@@ -174,7 +174,7 @@ def _terminate(proc: subprocess.Popen, what: str = "lightpanda") -> None:
 
 def _safe_start_time(pid: int) -> Optional[int]:
     try:
-        from tools.process_registry import ProcessRegistry
+        from terminal_backends.process_registry import ProcessRegistry
         return ProcessRegistry._safe_host_start_time(pid)
     except Exception:
         return None
@@ -182,7 +182,7 @@ def _safe_start_time(pid: int) -> Optional[int]:
 
 def _tree_kill(pid: int, expected_start) -> None:
     """Tree-kill ``pid`` via ProcessRegistry, verifying its start time first."""
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
     ProcessRegistry._terminate_host_pid(pid, expected_start=expected_start)
 
 

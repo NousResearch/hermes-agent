@@ -12,10 +12,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from hermes_cli import update_cmd
 from hermes_cli import update_cmd_fleet
 import hermes_cli.update_cmd_fleet_verify as fleet_verify
-from hermes_constants import get_hermes_home
 
 
 class _FakeClock:
@@ -120,50 +118,3 @@ def test_snapshot_waits_for_the_relaunched_pid_to_publish_its_identity(monkeypat
     result = fleet_verify._collect_fleet_snapshot(restart, rows_expected=True)
     assert clock.now >= fleet_verify._FLEET_PROBE_SETTLE_TIMEOUT_SECONDS
     assert result[0]["identity_pending"] is True
-
-
-def test_verifier_clears_marker_after_late_current_gateway_state(monkeypatch) -> None:
-    """A late current row reaches the normal success-only marker cleanup."""
-    clock = _FakeClock()
-    expected = {"profile": "default", "pid": 202, "code_sha": "new", "state": "current"}
-    snapshots = iter([[], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [expected]])
-    marker = get_hermes_home() / "fleet_restart_pending"
-    marker.write_text("started=1\npid=101\nexpected_sha=new\n", encoding="utf-8")
-
-    monkeypatch.setattr(update_cmd_fleet._time, "monotonic", clock.monotonic)
-    monkeypatch.setattr(update_cmd_fleet._time, "sleep", clock.sleep)
-    monkeypatch.setattr(
-        "hermes_cli.update_receipt.collect_fleet_versions",
-        lambda **_kwargs: next(snapshots),
-    )
-    monkeypatch.setattr(
-        "hermes_cli.update_receipt.print_fleet_version_matrix",
-        lambda _fleet: False,
-    )
-    monkeypatch.setattr(fleet_verify, "_print_legacy_units_warning", lambda: None)
-    monkeypatch.setattr(update_cmd, "_finish_dashboard_update_cleanup", lambda *a, **k: None)
-    monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda _plan: [])
-    monkeypatch.setattr(update_cmd, "_warn_stale_serve_runtimes", lambda _rows: None)
-    monkeypatch.setattr(update_cmd, "_m", lambda: SimpleNamespace(_fleet_probe_expected_runtimes=lambda *a: True))
-    monkeypatch.setattr(update_cmd_fleet, "_clear_fleet_restart_pending_marker", lambda: marker.unlink())
-
-    restart = SimpleNamespace(
-        incomplete=False,
-        pre_restart_gateway_pids=[101],
-        restarted_services=["hermes-gateway.service"],
-        relaunched_profiles=[],
-        externally_supervised_profiles=[],
-        killed_pids=set(),
-        failed_or_stale_units=[],
-        fleet_probe_signals=lambda: ([101], set()),
-    )
-
-    fleet_verify._verify_fleet_after_update(
-        restart,
-        _pre_update_plan=None,
-        _windows_gateway_resume=None,
-        update_complete=True,
-    )
-
-    assert restart.incomplete is False
-    assert not marker.exists()

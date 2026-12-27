@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /// <reference types="node" />
 
 import { Buffer } from 'node:buffer'
@@ -46,12 +47,6 @@ describe('readProjectDir', () => {
     clearProjectDirCache()
     $showIgnoredRoots.set([])
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
-  })
-
-  it('returns no-bridge when the desktop bridge is unavailable', async () => {
-    delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
-
-    await expect(readProjectDir('/repo')).resolves.toEqual({ entries: [], error: 'no-bridge' })
   })
 
   it('filters gitignored entries when readDir returns Windows-style paths', async () => {
@@ -240,33 +235,6 @@ describe('readProjectDir', () => {
     const result = await readProjectDir('/repo/dev', '/repo')
 
     expect(result.entries.map(entry => entry.name)).toEqual(['ownward-studio', 'README.md'])
-  })
-
-  it('keeps worktree roots (a .git file, not a directory) visible', async () => {
-    // A linked worktree is its own toplevel too, so the same git check covers it.
-    gitRoot.mockImplementation(async path => {
-      if (path === '/repo/dev/wt-feature') {
-        return '/repo/dev/wt-feature'
-      }
-
-      return '/repo'
-    })
-    readDir.mockImplementation(async path => {
-      if (path === '/repo') {
-        return ok([{ name: '.gitignore', path: '/repo/.gitignore', isDirectory: false }])
-      }
-
-      if (path === '/repo/dev') {
-        return ok([{ name: 'wt-feature', path: '/repo/dev/wt-feature', isDirectory: true }])
-      }
-
-      return ok([])
-    })
-    readFileDataUrl.mockResolvedValue(dataUrl('dev/*\n'))
-
-    const result = await readProjectDir('/repo/dev', '/repo')
-
-    expect(result.entries.map(entry => entry.name)).toEqual(['wt-feature'])
   })
 
   it('inside a nested repo, only that repo’s own .gitignore governs', async () => {

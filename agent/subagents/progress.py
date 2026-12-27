@@ -243,8 +243,8 @@ def _resolve_workspace_hint(parent_agent) -> Optional[str]:
     Hermes runs).
     """
     from agent.runtime_cwd import scope_terminal_cwd
-    from tools.terminal_scope import terminal_env
-    from tools.terminal_tool_config import coerce_ssh_remote_cwd
+    from terminal_backends.terminal_scope import terminal_env
+    from terminal_backends.config import coerce_ssh_remote_cwd
 
     env_type = terminal_env("TERMINAL_ENV", "local")
     on_ssh = env_type.strip().lower() == "ssh"
@@ -473,3 +473,27 @@ def _build_child_progress_callback(
     )
     relay.parent_scope = parent_agent
     return relay
+
+
+def delegate_spinner_label(function_args: dict) -> str:
+    """The parent's quiet-mode spinner line for a delegate_task call (control action, batch or single goal)."""
+    action = str(function_args.get("action") or "").strip().lower()
+    tasks = function_args.get("tasks")
+    if action in ("list", "steer", "stop"):
+        return f"🔀 subagent {action}"
+    if tasks and isinstance(tasks, list):
+        return f"🔀 delegating {len(tasks)} tasks · (/agents to monitor)"
+    goal_preview = (function_args.get("goal") or "")[:30]
+    return f"🔀 {goal_preview} · (/agents to monitor)" if goal_preview else "🔀 delegating · (/agents to monitor)"
+
+
+def stalled_error_text(event_record: dict[str, Any]) -> str:
+    """Human wording for a force-finalized stall. This string reaches the user (CLI timeline, Desktop
+    async-result card), so it names the task, how long it was silent, and what to do — no issue
+    numbers or worker internals (those stay in the log line and the stall_* metadata)."""
+    goal = " ".join(str(event_record.get("goal") or "").split())
+    label = f'Background task "{goal[:120]}"' if goal else "The background task"
+    quiet = float(event_record.get("_stall_quiet_seconds") or 0)
+    silence = f" after {round(quiet / 60)} min of no progress" if quiet >= 60 else ""
+    return (f"{label} stopped responding{silence} and was cancelled. Nothing else was affected; "
+            "ask me to run it again if you still need it.")

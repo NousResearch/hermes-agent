@@ -2,14 +2,16 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { DesktopConnectionsRegistry, DesktopRegistryConnection } from '@/global'
 import { localBootstrapNeeded } from '@/lib/local-backend-probe'
+import { cloudMachineAsleep } from '@/store/cloud-machine-sleep'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { gatewayRouteState, openGatewayForAgent } from '@/store/gateway'
 import { keepRoute } from '@/store/gateway-kept-routes'
 import { $primaryGatewayRoute, type PrimaryGatewayRoute } from '@/store/gateway-primary-route'
 
 // Every registered gateway stays connected for as long as the window lives: its
-// home socket is dialed at startup, kept against the idle pruner, and redialed
-// when it drops. Picking a gateway or opening one of its sessions then costs no
+// home socket is dialed at startup, kept against the idle pruner, and recovered
+// through the gateway's retry ladder. Picking one of its sessions then costs no
 // dial, and the unified Sessions list (Electron splices every pooled backend's
 // rows) shows every gateway at once instead of only the one in front.
 const HOME_PROFILE = 'default'
@@ -30,7 +32,11 @@ function servedByPrimary(connection: DesktopRegistryConnection, primary: Primary
 
 /** The registry connections that need their own kept socket. */
 function persistentGatewayIds(registry: DesktopConnectionsRegistry | null, primary: PrimaryGatewayRoute): string[] {
-  return (registry?.connections ?? []).filter(connection => !servedByPrimary(connection, primary)).map(c => c.id)
+  // A synced Hermes Cloud machine is kept only once the roster found it awake: a kept socket to a
+  // sleeping one redials it every tick and wakes it. Opening it from the UI still dials it.
+  return (registry?.connections ?? [])
+    .filter(c => !servedByPrimary(c, primary) && !cloudMachineAsleep(c.id))
+    .map(c => c.id)
 }
 
 /** A published route names the gateway the primary socket serves. Until one is
@@ -51,9 +57,8 @@ async function dial(
     return
   }
 
-  // A gateway that is down or needs sign-in fails this dial; the next tick
-  // (every REDIAL_INTERVAL_MS) tries again.
-  await openGatewayForAgent(connectionId, HOME_PROFILE)
+  // The gateway owns backoff and parking; maintenance is not a user retry.
+  await openGatewayForAgent(connectionId, HOME_PROFILE, { automaticReconnect: true })
 }
 
 /** Start keeping every registered gateway connected. Returns the teardown. */
@@ -165,12 +170,14 @@ export function startPersistentGateways(): () => void {
 
   const offRegistry = $connectionsRegistry.subscribe(recheckLocalAndReconcile)
   const offPrimary = $primaryGatewayRoute.listen(onPrimaryRoute)
+  const offRoster = $fleetRoster.listen(reconcile)
   const timer = setInterval(reconcile, REDIAL_INTERVAL_MS)
 
   return () => {
     clearInterval(timer)
     offRegistry()
     offPrimary()
+    offRoster()
 
     for (const release of pins.values()) {
       release()

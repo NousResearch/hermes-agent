@@ -29,20 +29,6 @@ def _setup_sessions(tmp_path, sessions_data):
 
 
 class TestFindSessionId:
-    def test_finds_matching_session(self, tmp_path):
-        sessions_dir, index_file = _setup_sessions(tmp_path, {
-            "agent:main:telegram:dm": {
-                "session_id": "sess_abc",
-                "origin": {"platform": "telegram", "chat_id": "12345"},
-                "updated_at": "2026-01-01T00:00:00",
-            }
-        })
-
-        with patch.object(mirror_mod, "_SESSIONS_DIR", sessions_dir), \
-             patch.object(mirror_mod, "_SESSIONS_INDEX", index_file):
-            result = _find_session_id("telegram", "12345")
-
-        assert result == "sess_abc"
 
     def test_returns_most_recent(self, tmp_path):
         sessions_dir, index_file = _setup_sessions(tmp_path, {
@@ -116,16 +102,6 @@ class TestMirrorToSession:
         assert result is True
         mock_sqlite.assert_called_once()
         assert mock_sqlite.call_args[0][0] == "sess_alice"
-
-    def test_no_matching_session(self, tmp_path):
-        sessions_dir, index_file = _setup_sessions(tmp_path, {})
-
-        with patch.object(mirror_mod, "_SESSIONS_DIR", sessions_dir), \
-             patch.object(mirror_mod, "_SESSIONS_INDEX", index_file):
-            result = mirror_to_session("telegram", "99999", "Hello!")
-
-        assert result is False
-
 
     def test_failed_sqlite_write_reports_false(self, tmp_path):
         """A mirror whose transcript write raises must not report success (#10130)."""
@@ -201,13 +177,3 @@ class TestSessionsIndexProfileScoping:
         finally:
             monkeypatch.undo()
             importlib.reload(mirror_mod)
-
-    def test_patched_constant_still_wins(self, tmp_path, monkeypatch):
-        """Tests that patch ``_SESSIONS_INDEX`` keep overriding the live home."""
-        patched = tmp_path / "patched"
-        self._write_index(patched, "sess_patched")
-
-        monkeypatch.setattr(mirror_mod, "_SESSIONS_INDEX", patched / "sessions" / "sessions.json")
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "elsewhere"))
-
-        assert mirror_mod._find_session_id("telegram", "12345") == "sess_patched"

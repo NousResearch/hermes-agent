@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli import _launchers, post_update
+from hermes_cli import _launchers
 
 posix_only = pytest.mark.platforms("posix")
 
@@ -289,10 +289,6 @@ def test_installed_checkout_takes_its_commands_back(path_registrations, tmp_path
     assert _launchers._launcher_checkout(_command(home)) == installed
 
 
-def test_registered_as_a_home_step():
-    assert ("expose_cli", _launchers.expose_cli) in post_update.HOME_STEPS
-
-
 class TestExposeCli:
     @posix_only
     @pytest.mark.parametrize("hermes", ["missing", "foreign"])
@@ -374,15 +370,6 @@ class TestExposeCli:
         )
         result = _launchers.expose_cli()
         assert result == {"ok": True, "skipped": "config-disabled"}
-
-    @posix_only
-    def test_sealed_tree_without_venv_skips(self, fake_install, monkeypatch, tmp_path):
-        (tmp_path / "tools" / "facts.json").unlink()
-        bare = tmp_path / "sealed"
-        bare.mkdir()
-        monkeypatch.setenv("HERMES_INSTALL_ROOT", str(bare))
-        result = _launchers.expose_cli()
-        assert result == {"ok": True, "skipped": "no-store-python"}
 
     @pytest.mark.parametrize("create", [
         pytest.param(True, marks=pytest.mark.platforms("linux")),

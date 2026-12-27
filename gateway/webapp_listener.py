@@ -18,15 +18,21 @@ replaces the file.
 """
 from __future__ import annotations
 
+import contextlib
+from contextvars import ContextVar
 import ipaddress
+import json
 import logging
 import os
 import re
 import secrets
 import sys
+import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from hermes_platform.host.facts import os_family
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +43,11 @@ TOKEN_PATH = Path("webapp") / "session-token"
 _TOKEN_FORMAT = re.compile(r"[A-Za-z0-9_-]{43}")
 _DECIMAL_PORT = re.compile(r"0*[1-9][0-9]{0,4}", re.ASCII)
 HOST_CHOICES = "127.0.0.1, ::1, localhost, 0.0.0.0, :: or one IP address of this machine"
+_LISTEN_OVERRIDE: ContextVar[tuple[str, int] | None] = ContextVar("_listen_override", default=None)
+
+
+class ListenAddressError(ValueError):
+    """``--listen`` is malformed or uses an unsupported host or port."""
 
 
 @dataclass(frozen=True)
@@ -48,6 +59,7 @@ class WebappSettings:
     public_url: str = ""
     #: Why a ``webapp:`` block that asks for the Webapp keeps it off (it cannot be used), else None.
     reason: str | None = None
+    isolate_listener: bool = False
 
     @property
     def bind(self) -> tuple[str, int]:
@@ -59,23 +71,27 @@ class WebappSettings:
 @dataclass(frozen=True)
 class WebappMount:
     """What the gateway's dashboard mount needs to serve the Webapp: the built bundle, the home
-    whose browser credential it uses and the Webapp's own public URL ("" for none)."""
+    whose browser credential it uses and the Webapp's own public URL ("" for none; None falls back
+    to ``dashboard.public_url`` on runtime ``--listen`` overrides)."""
     dist: Path
     home: Path
-    public_url: str = ""
+    public_url: str | None = ""
+    isolate_listener: bool = False
 
 
 def _config_document(home: Path) -> dict:
     """*home*'s config: the merged one (managed overlay, ``${ENV}`` expansion) for this process's own
-    home, which is always the case in the gateway; otherwise that home's file as written, which only
-    ``hermes webapp`` reads, about the gateway it targets, before asking that gateway itself."""
+    home, which is always the case in the gateway; otherwise that home's file as written under the
+    administrator's managed overlay (machine-wide, so that home's gateway applies it too), which
+    ``hermes webapp`` reads about the gateway it targets, before asking that gateway itself."""
     from hermes_cli.config import load_config_readonly, read_user_config_raw
+    from hermes_cli.managed_scope import apply_managed_overlay
     from hermes_constants import get_hermes_home
     try:
         own = home.resolve() == Path(get_hermes_home()).resolve()
     except OSError:
         own = False
-    return load_config_readonly() if own else read_user_config_raw(home / "config.yaml")
+    return load_config_readonly() if own else apply_managed_overlay(read_user_config_raw(home / "config.yaml"))
 
 
 def webapp_settings(home, *, document: dict | None = None) -> WebappSettings:
@@ -115,7 +131,12 @@ def webapp_settings(home, *, document: dict | None = None) -> WebappSettings:
     if public_url is None:
         return off(f"webapp.public_url must be an http:// or https:// address with no credentials, "
                    f"query or fragment in {path}", configured)
-    return replace(configured, enabled=True)
+    isolated = block.get("isolate_listener", False)
+    if not isinstance(isolated, bool):
+        return off(f"webapp.isolate_listener must be true or false in {path}", configured)
+    if isolated and (os_family() != "linux" or host != DEFAULT_HOST):
+        return off("webapp.isolate_listener requires Linux and 127.0.0.1", configured)
+    return replace(configured, enabled=True, isolate_listener=isolated)
 
 
 def configured_port(value: object) -> int | None:
@@ -249,15 +270,75 @@ def dial_origin(bind_host: str, port: int) -> str:
     return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
 
 
-def listener_plan(home) -> tuple[str, int, WebappMount | None, str | None]:
+def parse_listen_address(raw: str) -> tuple[str, int]:
+    """Parse ``<host>:<port>`` (``[ipv6]:<port>`` for IPv6) into ``(canonical_host, port)``."""
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not text:
+        raise ListenAddressError("listen address must be HOST:PORT (e.g. 127.0.0.1:9119 or [::1]:9119)")
+    if text.startswith("["):
+        close = text.find("]")
+        if close == -1 or close + 1 >= len(text) or text[close + 1] != ":":
+            raise ListenAddressError(f"malformed IPv6 listen address {raw!r}; expected [HOST]:PORT (e.g. [::1]:9119)")
+        host_raw, port_raw = text[: close + 1], text[close + 2 :]
+    else:
+        if text.count(":") != 1:
+            raise ListenAddressError(
+                f"malformed listen address {raw!r}; expected HOST:PORT (wrap IPv6 in brackets, e.g. [::1]:9119)")
+        host_raw, port_raw = text.split(":", 1)
+    if not host_raw or host_raw != host_raw.strip():
+        raise ListenAddressError(f"malformed host in listen address {raw!r}; expected HOST:PORT")
+    port = configured_port(port_raw)
+    if port is None:
+        raise ListenAddressError(f"invalid port in listen address {raw!r}; port must be 1-65535")
+    host, _, _ = _configured_address({"host": host_raw, "port": port})
+    if host is None:
+        raise ListenAddressError(f"unsupported host {host_raw!r} in listen address; host must be {HOST_CHOICES}")
+    return host, port
+
+
+def resolve_listen_override(listen: str | None = None) -> tuple[str, int] | None:
+    """Resolve runtime ``--listen`` override, or None when unset."""
+    if listen is not None:
+        return parse_listen_address(listen)
+    return _LISTEN_OVERRIDE.get()
+
+
+@contextlib.contextmanager
+def scoped_listen_override(listen: str | None):
+    """Apply a CLI ``--listen`` override for the duration of a gateway run without mutating env/config."""
+    if listen is None:
+        yield None
+        return
+    addr = parse_listen_address(listen)
+    token = _LISTEN_OVERRIDE.set(addr)
+    try:
+        yield addr
+    finally:
+        _LISTEN_OVERRIDE.reset(token)
+
+
+def listener_plan(home, *, listen: str | None = None) -> tuple[str, int, WebappMount | None, str | None]:
     """The gateway listener's ``(host, port, webapp, reason)`` for the gateway serving *home*;
     *reason* says why a ``webapp:`` block that asks for the Webapp cannot be used."""
+    override = resolve_listen_override(listen)
     settings = webapp_settings(home)
+    if override is not None:
+        host, port = override
+        from hermes_cli.config import get_project_root
+        from hermes_cli.webapp import webapp_dist_dir
+        mount = WebappMount(
+            dist=webapp_dist_dir(get_project_root()),
+            home=Path(home),
+            public_url=settings.public_url or None,
+            isolate_listener=settings.isolate_listener,
+        )
+        return (host, port, mount, None)
     if not settings.enabled:
         return (*settings.bind, None, settings.reason)
     from hermes_cli.config import get_project_root
     from hermes_cli.webapp import webapp_dist_dir
-    mount = WebappMount(dist=webapp_dist_dir(get_project_root()), home=Path(home), public_url=settings.public_url)
+    mount = WebappMount(dist=webapp_dist_dir(get_project_root()), home=Path(home), public_url=settings.public_url,
+                        isolate_listener=settings.isolate_listener)
     return (*settings.bind, mount, None)
 
 
@@ -398,8 +479,15 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
     if getattr(runner, "webapp_status", None) is None:
         runner.webapp_status = dict(STARTING)
 
-    def serving():
+    def listener_status():
         status = runner.webapp_status
+        acceptor = getattr(getattr(runner, "session_api", None), "acceptor", None)
+        if status["state"] == "serving" and acceptor is not None and acceptor.pid is None:
+            return dict(STARTING)
+        return status
+
+    def serving():
+        status = listener_status()
         if status["state"] == "off":
             raise RuntimeError("The Webapp is off. Set webapp.enabled: true in config.yaml and restart the gateway.")
         if status["state"] == "starting":
@@ -411,19 +499,32 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
             raise RuntimeError(_STILL_STARTING)
         return status, web
 
-    def webapp_status(_params, _peer):
+    def webapp_status(params, _peer):
         # Serving only while the bundle is built; the listener serves one as soon as it appears.
-        status = dict(runner.webapp_status)
-        missing = _bundle_missing(getattr(getattr(getattr(runner, "session_api", None), "app", None), "web", None))
+        status = dict(listener_status())
+        web = getattr(getattr(getattr(runner, "session_api", None), "app", None), "web", None)
+        missing = _bundle_missing(web)
         if status["state"] == "serving" and missing:
             return {"state": "unavailable", "url": None, "reason": missing}
+        if status["state"] == "serving" and params.get("pool") is True:
+            from gateway.run_api import runtime_ready
+            from hermes_cli.pool_claim import available_claim_secret
+            if available_claim_secret() and runtime_ready(runner):
+                status["pool_claim"] = True
+        if status["state"] == "serving" and web is not None and getattr(web.app.state, "auth_required", False):
+            # Web Access warns when the sign-in this gateway serves can admit more than one account.
+            from hermes_cli.dashboard_auth.single_owner import multi_account_providers
+            if multi_account := multi_account_providers():
+                status["multi_account_sign_in"] = multi_account
+        bound = getattr(getattr(getattr(web, "app", None), "state", None), "bound_host", None)
+        if status["state"] == "serving" and isinstance(bound, str):
+            # The host this listener bound, loopback and wildcard included (``address`` names only a
+            # specific one), so hermes webapp can tell 127.0.0.1 from 0.0.0.0 and restart onto its config.
+            status["bind_host"] = bound
         return status
 
     def webapp_launch(params, _peer):
-        from urllib.parse import urlencode
-
-        from hermes_cli.web_routers.webapp import (
-            LAUNCH_TICKET_TTL_SECONDS, mint_launch_ticket, mint_printed_launch_ticket)
+        from hermes_cli.web_routers.webapp import LAUNCH_TICKET_TTL_SECONDS, launch_url
         from hermes_constants import PROFILE_ID_RE
         profile = params.get("profile")
         if profile is not None and not (isinstance(profile, str) and PROFILE_ID_RE.match(profile)):
@@ -441,10 +542,11 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
             # listener's own public URL), else a specific address the listener is bound to, else on the
             # LAN the address Web Access registered Nous sign-in for, else the loopback address (a password
             # provider, or sign-in set up by hand for it). Native clients keep the loopback address.
+            from hermes_cli.dashboard_auth.prefix import resolve_public_url
             from hermes_cli.webapp_access import sign_in_address
             address, note = sign_in_address(home, getattr(web.app.state, "bound_host", ""),
                                             urlsplit(status["url"]).port,
-                                            getattr(web.app.state, "listener_public_url", ""))
+                                            resolve_public_url(web.app.state))
             link = {"url": f"{address or status['url']}/{query}", "private": False, "expires_in_seconds": None,
                     "sign_in": True}
             return link if note is None else {**link, "note": note}
@@ -452,9 +554,7 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
         # to open by hand ("private": printed, never passed to a browser launcher), and its ticket spends
         # without that check. Either way it works once, for 60 seconds, and carries no lasting credential.
         checked = _one_use_links_work() if links_checked is None else links_checked
-        ticket = mint_launch_ticket(web.app.state) if checked else mint_printed_launch_ticket(web.app.state)
-        fragment = urlencode({"ticket": ticket, **({"query": query} if query else {})})
-        return {"url": f"{status['url']}/webapp/launch#{fragment}", "private": not checked,
+        return {"url": launch_url(web.app.state, status["url"], query, checked=checked), "private": not checked,
                 "expires_in_seconds": LAUNCH_TICKET_TTL_SECONDS}
 
     def webapp_sign_out(_params, _peer):
@@ -481,3 +581,61 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
 
     server.private_handlers.update({
         "webapp-status": webapp_status, "webapp-launch": webapp_launch, "webapp-sign-out": webapp_sign_out})
+
+
+_OWNER_MARKER = ".webapp-isolated-owner.json"
+
+
+def _read_owner_marker(path: Path) -> dict | None:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        fd = os.open(path, flags)
+        with os.fdopen(fd, "r", encoding="utf-8-sig") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    return None
+
+
+def mark_isolated_owner(home: Path) -> tuple[Path, int, int]:
+    """Persist this gateway incarnation's isolated mode so offline updates stay fail-closed."""
+    from gateway.status import get_process_start_time
+
+    pid = os.getpid()
+    ct = get_process_start_time(pid)
+    if ct is None:
+        raise RuntimeError("Cannot read process start time for isolated listener marker")
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / _OWNER_MARKER
+    fd, tmp = tempfile.mkstemp(prefix=f"{_OWNER_MARKER}.", suffix=".tmp", dir=home)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"pid": pid, "ct": ct}, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return path, pid, ct
+
+
+def clear_isolated_owner(marker: tuple[Path, int, int] | None) -> None:
+    if marker is None:
+        return
+    path, pid, ct = marker
+    data = _read_owner_marker(path)
+    if data is not None and data.get("pid") == pid and data.get("ct") == ct:
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
+def has_isolated_owner_marker(home: Path, pid: int) -> bool:
+    from gateway.status import get_process_start_time
+
+    data = _read_owner_marker(home / _OWNER_MARKER)
+    if data is None or data.get("pid") != pid:
+        return False
+    ct = data.get("ct")
+    actual = get_process_start_time(pid)
+    return ct is not None and actual is not None and ct == actual

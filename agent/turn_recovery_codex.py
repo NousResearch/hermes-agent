@@ -22,6 +22,16 @@ def _is_codex_token_expired(agent: Any, api_error: Exception) -> bool:
     return isinstance(reason, str) and reason.strip().lower() == "token_expired"
 
 
+def _is_xai_bad_credentials_403(provider: str, status_code: Any, api_error: Any) -> bool:
+    """xAI answers an expired/invalid OAuth access token with HTTP 403 ``unauthenticated:bad-credentials``
+    instead of 401, so the 401-only refresh never fired and a long-lived worker kept its dead bearer
+    (#82052). Scoped to xai-oauth: every other 403 stays a non-retryable authorization failure."""
+    if provider != "xai-oauth" or status_code != 403:
+        return False
+    text = str(api_error).lower()
+    return "bad-credentials" in text or "oauth2 access token could not be validated" in text
+
+
 def reset_codex_reasoning_replay(agent: Any) -> None:
     """The replay verdict belongs to the route that earned it: a route change starts the new route
     with replay on (#61552). Called through ``route_verdicts.reset_route_verdicts``."""

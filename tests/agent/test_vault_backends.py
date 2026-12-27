@@ -171,6 +171,40 @@ def test_lock_during_unlock_wins_and_only_the_owning_session_release_drops_a_tok
         unlock_mod.set_current_session_id(None)
 
 
+@pytest.mark.parametrize("sealed", [True, False])
+def test_npm_installed_bw_uses_hermes_node_in_place(tmp_path, monkeypatch, sealed):
+    """Only the writable Hermes node can successfully run the npm wrapper in this fixture."""
+    store, writable, user, npm = (tmp_path / name for name in ("WindowsApps", "writable", "user", "npm"))
+    for directory, name, script in (
+        (store, "node", "#!/bin/sh\necho 'Access is denied.' >&2\nexit 1\n"),
+        (writable, "node", "#!/bin/sh\nprintf SESSION-TOKEN-123\n"),
+        (user, "node", "#!/bin/sh\nexit 2\n"),
+        (npm, "bw", "#!/usr/bin/env node\n"),
+    ):
+        directory.mkdir()
+        (directory / name).write_text(script, encoding="utf-8")
+        (directory / name).chmod(0o755)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setattr("pm.install._store_path_dirs", lambda: [str(store)])
+    monkeypatch.setattr("pm.user_facing.applies", lambda: sealed)
+    monkeypatch.setattr("pm.user_facing._sealed_dirs", lambda name: [str(store)] if name == "node" else [])
+    monkeypatch.setattr("pm.user_facing._copy_dirs", lambda name: [str(writable)])
+    rest = [str(npm), str(user), "/usr/bin", "/bin"]
+    monkeypatch.setenv("PATH", os.pathsep.join([str(store), *rest]))
+    unlock_mod.lock()
+    backend = BitwardenLoginBackend()
+    try:
+        assert backend._env(None)["PATH"].split(os.pathsep) == [str(writable if sealed else store), *rest]
+        if sealed:
+            backend.unlock("correct horse")
+            assert backend.is_unlocked()
+        else:
+            with pytest.raises(RuntimeError, match="Access is denied"):
+                backend.unlock("correct horse")
+    finally:
+        unlock_mod.lock()
+
+
 def test_bitwarden_multi_uri_item_binds_every_saved_web_origin():
     """A Bitwarden login with several URIs binds all of them (deduped, first stays
     primary); non-web URIs and URIs marked match=Never (5) never widen the fill set."""

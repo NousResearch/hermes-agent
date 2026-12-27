@@ -10,6 +10,7 @@ import sys
 
 import pytest
 import hermes_yaml as yaml
+from hermes_cli.config_defaults import DEFAULT_CONFIG
 
 
 @pytest.fixture()
@@ -46,27 +47,6 @@ def _resolve():
     from speech.voice.client_config import resolve_client_voice_config
 
     return resolve_client_voice_config()
-
-
-def test_groq_stt_resolves_direct_with_config_key(voice_home):
-    voice_home({
-        "stt": {"provider": "groq", "groq": {"api_key": "gsk_test123"}},
-    })
-    # Key in the stt.groq config section is what the gateway's own
-    # _transcribe_groq would use via resolve_provider_secret.
-    result = _resolve()
-    stt = result["stt"]
-    if stt["mode"] == "direct":
-        assert stt["provider"] == "groq"
-        assert stt["wire"] == "openai-multipart"
-        assert stt["api_key"] == "gsk_test123"
-        assert "groq.com" in stt["base_url"]
-        assert stt["model"]  # default model must be pinned for the client
-    else:
-        # resolve_provider_secret may not read stt.<provider>.api_key on
-        # this build — env-var path is covered below; relay is the correct
-        # conservative verdict here.
-        assert stt["mode"] == "relay"
 
 
 def test_groq_stt_resolves_direct_with_env_key(voice_home, monkeypatch):
@@ -139,12 +119,29 @@ def test_edge_tts_relays_openai_goes_direct(voice_home, monkeypatch):
     assert tts["api_key"] == "sk_direct789"
     assert tts["voice"] == "nova"
     assert tts["model"]
-    # Unset tts.openai extras stay off the wire; set ones ride the direct config verbatim.
-    assert tts["extra_body"] == {}
+    # The stock delivery direction rides the direct config like the relay request; unset extras
+    # stay off the wire, set ones ride verbatim, and "" turns the direction off.
+    assert tts["extra_body"] == {"instructions": DEFAULT_CONFIG["tts"]["openai"]["instructions"]}
 
     voice_home({"tts": {"provider": "openai",
-                        "openai": {"voice": "nova", "consent_attestation": "I own this voice"}}})
+                        "openai": {"voice": "nova", "consent_attestation": "I own this voice", "instructions": ""}}})
     assert _resolve()["tts"]["extra_body"] == {"consent_attestation": "I own this voice"}
+
+
+def test_direct_openai_tts_carries_the_voice_and_pcm_rate_its_endpoint_takes(voice_home, monkeypatch):
+    """An unset voice is marin only for gpt-*-tts at OpenAI; tts-1 and a compatible server get
+    alloy. The PCM rate a compatible server streams at reaches the renderer."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_direct789")
+    voice_home({"tts": {"provider": "openai"}})
+    assert _resolve()["tts"]["voice"] == "marin"
+
+    voice_home({"tts": {"provider": "openai", "openai": {"model": "tts-1"}}})
+    assert _resolve()["tts"]["voice"] == "alloy"
+
+    voice_home({"tts": {"provider": "openai",
+                        "openai": {"base_url": "http://localhost:8880/v1", "pcm_sample_rate": 44100}}})
+    tts = _resolve()["tts"]
+    assert (tts["voice"], tts["pcm_sample_rate"]) == ("alloy", 44100)
 
 
 def test_elevenlabs_tts_direct_carries_voice_and_model(voice_home, monkeypatch):
@@ -200,6 +197,28 @@ def test_xai_config_model_reaches_client(voice_home, monkeypatch):
     assert _resolve()["stt"]["model"] == "grok-voice-transcribe-1.0"
 
 
+def test_voice_chat_streams_stt_without_the_dictation_opt_in(voice_home, monkeypatch):
+    """voice.streaming_stt (default auto) gives Voice Chat live STT when the provider has a wire,
+    while dictation keeps following stt.streaming; off and a wire-less provider never stream."""
+    monkeypatch.setenv("XAI_API_KEY", "xai_key1")
+    voice_home({"stt": {"provider": "xai"}})
+    stt = _resolve()["stt"]
+    assert (stt["streaming"], stt["streaming_conversation"]) == (False, True)
+
+    voice_home({"stt": {"provider": "xai"}, "voice": {"streaming_stt": "on"}})
+    stt = _resolve()["stt"]
+    assert (stt["streaming"], stt["streaming_conversation"]) == (True, True)
+
+    # A bare YAML `off` arrives as False.
+    voice_home({"stt": {"provider": "xai", "streaming": True}, "voice": {"streaming_stt": False}})
+    stt = _resolve()["stt"]
+    assert (stt["streaming"], stt["streaming_conversation"]) == (True, False)
+
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    voice_home({"stt": {"provider": "groq"}})
+    assert _resolve()["stt"]["streaming_conversation"] is False
+
+
 def test_direct_stt_carries_the_gateway_transcription_timeout(voice_home, monkeypatch):
     """The Desktop's direct request must honour ``stt.openai.timeout`` (default 60 s) like the gateway."""
     voice_home({"stt": {"provider": "xai"}})
@@ -216,3 +235,31 @@ def test_resolution_never_raises(voice_home, monkeypatch):
     result = _resolve()
     assert result["stt"]["mode"] in {"direct", "relay"}
     assert result["tts"]["mode"] in {"direct", "relay"}
+
+
+def test_direct_stt_carries_the_label_relay_errors_use(voice_home, monkeypatch):
+    """One provider name on both paths: the desktop's direct-path errors read the label the relay's use."""
+    from speech.transcription.settings import stt_provider_label
+
+    voice_home({"stt": {"provider": "groq"}})
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_env456")
+    stt = _resolve()["stt"]
+    assert stt["mode"] == "direct"
+    assert stt["label"] == stt_provider_label("groq") == "Groq"
+
+
+def test_elevenlabs_stt_direct_honors_configured_model_id(voice_home, monkeypatch):
+    # The setup wizard, the config defaults and the relay path all key this
+    # ``model_id``; client-direct must read the same key or a pinned model is
+    # silently replaced by the default.
+    voice_home({
+        "stt": {
+            "provider": "elevenlabs",
+            "elevenlabs": {"model_id": "scribe_v1"},
+        },
+    })
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "el_key")
+    stt = _resolve()["stt"]
+    assert stt["mode"] == "direct"
+    assert stt["wire"] == "elevenlabs-stt"
+    assert stt["model"] == "scribe_v1"

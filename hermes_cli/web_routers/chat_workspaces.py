@@ -52,9 +52,13 @@ def _collect_workspaces(profile: Optional[str], scan: bool) -> dict:
         if exc.status_code != 503:
             raise
         persistence = None
+    from tui_gateway import methods_projects
+
     try:
         with pdb.connect_closing() as conn:
             policy = gateway._repo_discovery_policy()
+            if scan:
+                methods_projects.reconcile_repo_discovery_policy(conn, policy)
             if scan and policy["enabled"]:
                 gateway._scan_discovered_repos_remote(conn, policy)
             projects = [p.to_dict() for p in pdb.list_projects(conn)]

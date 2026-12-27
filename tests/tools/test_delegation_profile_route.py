@@ -241,7 +241,7 @@ def test_profile_child_lease_and_schema_retry_run_inside_the_target_profile(two_
 
 
 @pytest.mark.parametrize("failing", ["agent.secret_scope.set_secret_scope",
-                                     "tools.terminal_scope.install_profile_terminal_scope"])
+                                     "terminal_backends.terminal_scope.install_profile_terminal_scope"])
 def test_profile_scope_that_fails_to_enter_leaves_the_parent_in_its_own_profile(two_profiles, failing):
     """A step of the scope binding that raises unwinds the steps already bound: the parent never stays
     inside the child's profile (home override, secret scope, multiplex flag)."""
@@ -381,16 +381,26 @@ def test_profile_child_uses_the_target_profiles_persistent_container(two_profile
         clear_session_vars(tokens)
 
 
-def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(two_profiles):
+@pytest.fixture
+def room_profiles(two_profiles, monkeypatch):
+    from gateway import run as gateway_run
+
+    launch, _ = two_profiles
+    # The gateway snapshots its launch home on first import, possibly in an earlier pooled test.
+    monkeypatch.setattr(gateway_run, "_hermes_home", launch)
+    return two_profiles
+
+
+def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(room_profiles):
     """A Group Chat member turn (room policy ``smart``) delegating to ``coder`` (``approvals.mode: manual``):
     the child's dangerous command is gated at ``manual`` inside its profile scope, while the member's own
     turn keeps the room's ``smart``."""
     from gateway.hosted_room_execution_policy import (
         RoomExecutionPolicy, bind_room_execution_policy, execution_policy_mapping, reset_room_execution_policy)
-    from tools import approval_context
+    from approval import context as approval_context
     from agent.subagents.child_run import _ChildRun
 
-    launch, coder = two_profiles
+    launch, coder = room_profiles
     _set_config(launch, approvals={"mode": "smart"})
     _set_config(coder, approvals={"mode": "manual"})
     seen = {}
@@ -420,16 +430,16 @@ def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(
         reset_room_execution_policy(token)
 
 
-def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(two_profiles, monkeypatch):
+def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(room_profiles, monkeypatch):
     """A 'session' grant on the member's terminal must not authorize a different profile's terminal."""
     from gateway.hosted_room_execution_policy import (
         RoomExecutionPolicy, bind_room_execution_policy, execution_policy_mapping, reset_room_execution_policy)
-    from tools import approval, approval_context
-    from tools.approval_context import reset_current_session_key, set_current_session_key
-    from tools.approval_detection import detect_dangerous_command
+    from approval import gate as approval, context as approval_context
+    from approval.context import reset_current_session_key, set_current_session_key
+    from approval.detection.patterns import detect_dangerous_command
     from agent.subagents.child_run import _ChildRun
 
-    launch, coder = two_profiles
+    launch, coder = room_profiles
     _set_config(launch, approvals={"mode": "smart"})
     _set_config(coder, approvals={"mode": "manual"})
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
@@ -489,7 +499,7 @@ def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(two
 def test_routed_childs_session_grant_stays_in_its_profile_and_ends_with_the_session(two_profiles, monkeypatch):
     """A 'session' grant given inside a profile-routed child covers that child's profile only, and
     ``clear_session`` (gateway /new, /stop) retires it with the conversation's other grants."""
-    from tools import approval
+    from approval import gate as approval
     from agent.subagents.routes import delegated_profile_scope
 
     _, coder = two_profiles

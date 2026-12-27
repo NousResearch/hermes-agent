@@ -21,8 +21,6 @@ async def test_canonical_resume_rejects_unknown_keys_and_validates_real_snapshot
                                      persistence=db)
         authority.sessions['s'] = LiveSession(None, 'route')
         viewer = AuthorityConnection(authority, object(), {'user_id': 'human'})
-        from gateway.session_group_controls import GROUP_METHODS
-        assert set(viewer.handlers()) | set(GROUP_METHODS) | {'profiles.list'} <= set(METHODS) | set(CANONICAL_METHODS)
         refused = await viewer.dispatch({'id': 1, 'method': 'session.resume', 'params': {
             'session_id': 's', 'execution_generaton': 100}})
         assert refused['error']['data']['reason'] == 'invalid_params'

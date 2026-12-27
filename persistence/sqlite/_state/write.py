@@ -49,6 +49,27 @@ def write_site(fn):
     return caller, getattr(fn, "__code__", None)
 
 
+_READ_WRAPPER_NAMES = frozenset({"_read_ctx", "_read_ctx_gen", "_read_ctx_with_timeout", "__enter__", "_query_one", "_query_all", "_read_sql", "_read_one", "_read_all", "_read_retrying_ioerr"})
+
+
+def read_site():
+    """Where a writer-lock fallback read comes from, as a ``(caller, None)`` code-object tuple
+    (same shape as ``write_site``; no frames retained)."""
+    caller = None
+    frame = None
+    try:
+        frame = sys._getframe(1)
+        while frame is not None and frame.f_code.co_name in _READ_WRAPPER_NAMES:
+            frame = frame.f_back
+        if frame is not None:
+            caller = frame.f_code
+    except ValueError:
+        caller = None
+    finally:
+        frame = None
+    return caller, None
+
+
 def _describe_code(code) -> str:
     module = (getattr(code, "co_filename", "") or "?").rsplit("/", 1)[-1].removesuffix(".py")
     return f"{module}:{getattr(code, 'co_qualname', None) or getattr(code, 'co_name', '?')}"

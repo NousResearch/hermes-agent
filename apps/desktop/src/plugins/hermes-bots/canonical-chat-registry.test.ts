@@ -309,6 +309,33 @@ describe('a failed lookup fails CLOSED — never "no chat exists"', () => {
     expect(hostMock.openSession).not.toHaveBeenCalled()
   })
 
+  // #163616: the gateway's JSON-RPC message is the bare `invalid_params`; the
+  // refusing field rides in `data`. A toast saying only "invalid_params" left
+  // operators unable to tell a stale cwd from any other bad field, so the
+  // diagnosis is part of the error message itself.
+  it('names the field a refused lookup blamed, alongside the gateway reason', async () => {
+    const calls = respondWith(method => {
+      if (method === 'session.list') {
+        throw Object.assign(new Error('invalid_params'), {
+          data: {
+            detail: 'must be an absolute path to an existing directory',
+            field: 'cwd',
+            reason: 'invalid_params'
+          }
+        })
+      }
+
+      throw new Error('must not create: a failed lookup is not "no chat exists"')
+    })
+
+    const { openBotCanonicalChat } = await loadModule()
+
+    await expect(openBotCanonicalChat('ops')).rejects.toThrow(
+      /Bot Chat registry \(invalid_params — cwd: must be an absolute path to an existing directory\)/
+    )
+    expect(calls.some(call => call.method === 'session.create')).toBe(false)
+  })
+
   it('refuses to mint when the adoption lookup inside creation fails', async () => {
     const calls = respondWith(refuseToMint)
     const { createCanonicalChat } = await loadModule()

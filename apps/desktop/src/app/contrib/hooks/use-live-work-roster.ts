@@ -5,19 +5,52 @@ import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { $backgroundRunningSessionIds } from '@/store/composer-status'
 import { $gateway, activeGatewayProfileKey, gatewayRouteState, isActivePrimary } from '@/store/gateway'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { $liveWorkRoster, rosterSourceHasWork, setLiveWorkRosterSource } from '@/store/live-work-roster'
-import { $gatewayState, ownerLookupSessionRows } from '@/store/session'
+import {
+  $sessionsChangeTick,
+  changeEventsAvailableForConnection,
+  sessionsChangeNoticeForTick,
+  sessionsNoticeMatchesOwner
+} from '@/store/live-sync'
+import {
+  $liveWorkRoster,
+  $liveWorkRosterRoutes,
+  rosterSourceHasWork,
+  setLiveWorkRosterRoutes,
+  setLiveWorkRosterSource
+} from '@/store/live-work-roster'
+import { $portalProjectSessions } from '@/store/portal-projects'
+import { $onBattery, batteryPollInterval } from '@/store/power'
+import {
+  $cronSessions,
+  $gatewayState,
+  $messagingSessions,
+  $sessionOwnerHintsVersion,
+  $sessions,
+  $unlistedSessionOwnerRows,
+  ownerLookupSessionRows
+} from '@/store/session'
 import { $delegatingSessionIds } from '@/store/session-dot-state'
 import { ambientRequestFor } from '@/store/session-gone-latch'
 import { isSessionOwnerRoute, requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
-import { knownOwnerForSession } from '@/store/session-states'
+import { $sessionTiles, knownOwnerForSession } from '@/store/session-states'
+import type { SessionInfo } from '@/types/hermes'
 
 const POLL_MS = 10_000
+// When `change_events` is available, `sessions.changed` triggers a per-profile
+// probe when a chat moves; idle open sources with no known live work only need
+// a slow backstop to catch work started without touching state.db (or a missed event).
+export const ROSTER_IDLE_BACKSTOP_MS = 120_000
+export const ROSTER_SESSIONS_CHANGE_COALESCE_MS = 1_000
+export const ROSTER_SESSIONS_CHANGE_MIN_GAP_MS = 5_000
 // A closed socket whose last read showed work is re-dialed this often, not every tick.
 const COLD_BUSY_MS = 60_000
 // Window focus re-reads every source at most this often (alt-tab bursts).
 const FOCUS_MIN_GAP_MS = 5_000
 const MAX_BACKOFF_MS = 5 * 60_000
+// Reserved key that no profile name or registry route key can produce.
+const AMBIENT_SOURCE_KEY = '\0ambient'
+
+const isWindowViewed = () => document.visibilityState === 'visible' && document.hasFocus()
 
 interface RosterResult {
   sessions?: unknown[]
@@ -35,38 +68,100 @@ const routeOf = (owner: SessionOwnerScope) =>
     ? gatewayRouteState(owner.connectionId, owner.profile)
     : gatewayRouteState(null, String(owner ?? ''))
 
-/** Every backend the sidebar shows rows for (recents, cron and messaging rows
- *  alike), keyed by the socket a read would ride, so one backend is asked once
- *  however many spellings its owner has (the launch profile used to be asked
- *  three times a tick). The ambient socket answers for the active profile; a row owned by another profile (or connection) is asked on
- *  the route its own session RPCs take, so each backend only reports
- *  conversations stored in that profile. */
+function rowCoverIds(row: Pick<SessionInfo, '_lineage_ids' | '_lineage_root_id' | 'id'>): string[] {
+  const ids = new Set<string>()
+
+  if (row.id) {
+    ids.add(row.id)
+  }
+
+  if (row._lineage_root_id) {
+    ids.add(row._lineage_root_id)
+  }
+
+  for (const id of row._lineage_ids ?? []) {
+    if (id) {
+      ids.add(id)
+    }
+  }
+
+  return [...ids]
+}
+
+function ownerForSidebarRow(row: SessionInfo): SessionOwnerScope {
+  const connectionId = row.connection_id?.trim()
+  const profile = row.profile?.trim()
+
+  if (connectionId) {
+    return { connectionId, profile: profile || 'default' }
+  }
+
+  if (profile) {
+    return profile
+  }
+
+  return knownOwnerForSession(row.id, [row])
+}
+
+function addSourceCovers(sources: Map<string, RosterSource>, owner: SessionOwnerScope, ids: readonly string[]) {
+  if (!owner || ids.length === 0) {
+    return
+  }
+
+  const route = routeOf(owner)
+  const source = sources.get(route.key)
+
+  if (source) {
+    source.covers.push(...ids)
+  } else {
+    sources.set(route.key, { covers: [...ids], open: route.open, owner })
+  }
+}
+
+/** Every backend the sidebar shows rows for (recents, cron, messaging and
+ *  hydrated project-only rows alike), keyed by the socket a read would ride,
+ *  so one backend is asked once however many spellings its owner has (the
+ *  launch profile used to be asked three times a tick). The ambient socket
+ *  answers for the active profile; a row owned by another profile (or
+ *  connection) is asked on the route its own session RPCs take, so each
+ *  backend only reports conversations stored in that profile. */
 function rosterSources(): Map<string, RosterSource> {
   // The ambient read carries no profile, so it shares a key only when it IS the
   // window primary answering for its own profile.
-  const ambientKey = isActivePrimary() ? gatewayRouteState(null, activeGatewayProfileKey()).key : 'ambient'
+  const ambientKey = isActivePrimary() ? gatewayRouteState(null, activeGatewayProfileKey()).key : AMBIENT_SOURCE_KEY
   const sources = new Map<string, RosterSource>([[ambientKey, { covers: [], open: true, owner: undefined }]])
 
   // One row list per tick, each owner resolved against its own row: resolving
-  // through the whole list per row made a tick O(rows²).
+  // through the whole list per row made a tick O(rows²). Every non-local row
+  // is stamped with `connection_id` at the response boundary, while primary-pool
+  // rows carry only `profile` (`session-owner-stamp.ts`); read those explicit
+  // stamps directly so a retained bare-ID hint or tile for another connection
+  // never hijacks roster coverage.
   for (const row of ownerLookupSessionRows()) {
-    const owner = knownOwnerForSession(row.id, [row])
+    addSourceCovers(sources, ownerForSidebarRow(row), rowCoverIds(row))
+  }
 
-    if (!owner) {
-      continue
-    }
-
-    const route = routeOf(owner)
-    const source = sources.get(route.key)
-
-    if (source) {
-      source.covers.push(row.id)
-    } else {
-      sources.set(route.key, { covers: [row.id], open: route.open, owner })
+  // Hydrated project-only sidebar rows live in `$portalProjectSessions` rather
+  // than `$sessions`. Use only hydrated, owner-stamped rows (cache keys
+  // normalize `local` to null, so unhydrated membership entries cannot
+  // distinguish local from a remote primary).
+  for (const entry of Object.values($portalProjectSessions.get())) {
+    for (const row of entry.sessions ?? []) {
+      addSourceCovers(sources, ownerForSidebarRow(row), rowCoverIds(row))
     }
   }
 
   return sources
+}
+
+function syncRosterRoutes(sources: Map<string, RosterSource>) {
+  const routes: Record<string, readonly string[]> = {}
+
+  for (const [key, source] of sources) {
+    routes[key] = source.covers
+  }
+
+  setLiveWorkRosterRoutes(routes)
 }
 
 /** App-level hydration of `$liveWorkRoster` (sidebar rows not on screen, and
@@ -90,6 +185,7 @@ export function useLiveWorkRoster() {
     // Counts from a dropped socket or a previous primary are unverified; the
     // (re)connect re-reads them.
     $liveWorkRoster.set({})
+    $liveWorkRosterRoutes.set({})
 
     if (gatewayState !== 'open') {
       return
@@ -104,6 +200,20 @@ export function useLiveWorkRoster() {
     // the connect (the session list, a newly shown profile) get their first read.
     const sentAt = new Map<string, number>()
     const backoff = new Map<string, { failures: number; until: number }>()
+    const sessionTimers = new Map<string, number>()
+    const dirty = new Set<string>()
+
+    const ownerIdentity = (owner: SessionOwnerScope): { connectionId: null | string; profile: string } => {
+      if (isSessionOwnerRoute(owner)) {
+        return { connectionId: owner.connectionId, profile: owner.profile }
+      }
+
+      if (owner) {
+        return { connectionId: primaryConnection, profile: String(owner) }
+      }
+
+      return { connectionId: primaryConnection, profile: activeGatewayProfileKey() }
+    }
 
     const readSource = async (
       key: string,
@@ -112,6 +222,7 @@ export function useLiveWorkRoster() {
     ) => {
       const at = Date.now()
       sentAt.set(key, at)
+      dirty.delete(key)
       inFlight.add(key)
 
       try {
@@ -147,6 +258,7 @@ export function useLiveWorkRoster() {
 
       const ambient = ambientRequestFor(gateway)
       const sources = rosterSources()
+      syncRosterRoutes(sources)
       const roster = $liveWorkRoster.get()
       const now = Date.now()
       // Rows lit right now: a closed source covering one is re-read on the busy
@@ -162,19 +274,102 @@ export function useLiveWorkRoster() {
         }
       }
 
+      const onBattery = $onBattery.get()
+      const idleCadenceMs = batteryPollInterval(ROSTER_IDLE_BACKSTOP_MS, onBattery)
+      const coldBusyCadenceMs = batteryPollInterval(COLD_BUSY_MS, onBattery)
+
       for (const [key, source] of sources) {
         const last = sentAt.get(key)
         const due = !inFlight.has(key) && !unsupported.has(key) && now >= (backoff.get(key)?.until ?? 0)
+        const busy = rosterSourceHasWork(roster, key) || source.covers.some(sessionId => lit.has(sessionId))
+        const retrying = backoff.has(key)
+        const changeEvents = changeEventsAvailableForConnection(ownerIdentity(source.owner).connectionId)
+        const openCadenceMs = busy || retrying || dirty.has(key) || !changeEvents ? POLL_MS : idleCadenceMs
 
         const warm =
           hydrate ||
-          source.open ||
           last === undefined ||
-          ((rosterSourceHasWork(roster, key) || source.covers.some(id => lit.has(id))) && now - last >= COLD_BUSY_MS)
+          (source.open ? now - last >= openCadenceMs : busy && now - last >= coldBusyCadenceMs)
 
         if (due && warm) {
           void readSource(key, source, ambient)
         }
+      }
+    }
+
+    const probeSourceOnSessionChange = (tick: number) => {
+      if (cancelled || !isWindowViewed()) {
+        return
+      }
+
+      const notice = sessionsChangeNoticeForTick(tick)
+      const sources = rosterSources()
+      const roster = $liveWorkRoster.get()
+      const lit = new Set([...$backgroundRunningSessionIds.get(), ...$delegatingSessionIds.get()])
+      const now = Date.now()
+      current = new Set(sources.keys())
+
+      for (const [key, source] of sources) {
+        if (!source.open || unsupported.has(key)) {
+          continue
+        }
+
+        const id = ownerIdentity(source.owner)
+
+        if (!changeEventsAvailableForConnection(id.connectionId)) {
+          continue
+        }
+
+        const busy = rosterSourceHasWork(roster, key) || source.covers.some(sessionId => lit.has(sessionId))
+
+        if (busy || now < (backoff.get(key)?.until ?? 0)) {
+          continue
+        }
+
+        if (!sessionsNoticeMatchesOwner(notice, id.connectionId, id.profile)) {
+          continue
+        }
+
+        if (inFlight.has(key)) {
+          dirty.add(key)
+          continue
+        }
+
+        if (sessionTimers.has(key)) {
+          continue
+        }
+
+        const since = now - (sentAt.get(key) ?? -Infinity)
+        const delay = Math.max(ROSTER_SESSIONS_CHANGE_COALESCE_MS, ROSTER_SESSIONS_CHANGE_MIN_GAP_MS - since)
+        const handle = window.setTimeout(() => {
+          sessionTimers.delete(key)
+          const gateway = $gateway.get()
+
+          if (
+            cancelled ||
+            !gateway ||
+            !isWindowViewed() ||
+            unsupported.has(key) ||
+            Date.now() < (backoff.get(key)?.until ?? 0)
+          ) {
+            return
+          }
+
+          if (inFlight.has(key)) {
+            dirty.add(key)
+
+            return
+          }
+
+          const freshSources = rosterSources()
+          current = new Set(freshSources.keys())
+          const fresh = freshSources.get(key)
+
+          if (fresh?.open) {
+            void readSource(key, fresh, ambientRequestFor(gateway))
+          }
+        }, delay)
+        sessionTimers.set(key, handle)
       }
     }
 
@@ -185,20 +380,93 @@ export function useLiveWorkRoster() {
       }
     }
 
+    const syncCurrentRoutes = () => {
+      if (!cancelled) {
+        syncRosterRoutes(rosterSources())
+      }
+    }
+
+    const unsubscribers = [
+      $sessions.listen(syncCurrentRoutes),
+      $cronSessions.listen(syncCurrentRoutes),
+      $messagingSessions.listen(syncCurrentRoutes),
+      $unlistedSessionOwnerRows.listen(syncCurrentRoutes),
+      $portalProjectSessions.listen(syncCurrentRoutes),
+      $sessionOwnerHintsVersion.listen(syncCurrentRoutes),
+      $sessionTiles.listen(syncCurrentRoutes),
+      $sessionsChangeTick.listen(probeSourceOnSessionChange)
+    ]
+
+    let timer: null | number = null
+
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer)
+        timer = null
+      }
+    }
+
+    const startTimer = () => {
+      if (timer === null) {
+        timer = window.setInterval(() => {
+          if (isWindowViewed()) {
+            refresh(false)
+          }
+        }, POLL_MS)
+      }
+    }
+
+    const syncViewed = () => {
+      if (isWindowViewed()) {
+        startTimer()
+        hydrate()
+      } else {
+        stopTimer()
+
+        for (const handle of sessionTimers.values()) {
+          window.clearTimeout(handle)
+        }
+
+        sessionTimers.clear()
+      }
+    }
+
     hydrate()
 
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        refresh(false)
-      }
-    }, POLL_MS)
+    if (isWindowViewed()) {
+      startTimer()
+    }
 
-    window.addEventListener('focus', hydrate)
+    const onPowerResume = () => {
+      if (cancelled) {
+        return
+      }
+
+      lastHydrate = Date.now()
+      backoff.clear()
+      refresh(true)
+    }
+
+    window.addEventListener('focus', syncViewed)
+    window.addEventListener('blur', syncViewed)
+    document.addEventListener('visibilitychange', syncViewed)
+    const unsubscribePower = window.hermesDesktop?.onPowerResume?.(onPowerResume)
 
     return () => {
       cancelled = true
-      window.clearInterval(timer)
-      window.removeEventListener('focus', hydrate)
+      stopTimer()
+
+      for (const handle of sessionTimers.values()) {
+        window.clearTimeout(handle)
+      }
+
+      sessionTimers.clear()
+      window.removeEventListener('focus', syncViewed)
+      window.removeEventListener('blur', syncViewed)
+      document.removeEventListener('visibilitychange', syncViewed)
+      unsubscribePower?.()
+      unsubscribers.forEach(unsubscribe => unsubscribe())
+      $liveWorkRosterRoutes.set({})
     }
   }, [gatewayState, primaryConnection, primaryMode])
 }

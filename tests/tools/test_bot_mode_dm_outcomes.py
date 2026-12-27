@@ -9,7 +9,7 @@ from gateway.session_authority import admission_row
 from gateway.session_bot import _result
 from gateway.session_results import retain_result
 from persistence_assembly import open_persistence, profile_scope
-from tools import bot_mode_dm_outcome
+from bots import dm_outcome as bot_mode_dm_outcome
 from tools.message_agent_tool import message_agent_tool
 from tests.fixtures.storage_seed import seed_session
 

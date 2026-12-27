@@ -3,7 +3,8 @@
 Modules: ``replay`` (which requests replay, with which output cap, through which client), ``economics``
 (a keep-alive's cost against the rewrite it prevents), ``edge`` (the cache-edge gates: compact or offload),
 ``warmer`` (``PromptCacheWarmer``: keep-alives, budget, first-miss stop, ``claim_edge``; the agent-facing
-seams), ``in_flight`` (the window a request still awaiting its reply keeps warm). This facade is the surface; code imports topic modules directly inside the package.
+seams), ``in_flight`` (the window a request still awaiting its reply keeps warm), ``divergence`` (the first request piece
+that stopped extending the previous request, and whether its content changed or only its bytes). This facade is the surface; code imports topic modules directly inside the package.
 
 When a chat's cache is about to expire the controller makes ONE decision, in this order:
 
@@ -29,7 +30,7 @@ When a chat's cache is about to expire the controller makes ONE decision, in thi
 3. EXPIRE + OFFLOAD: otherwise the entry dies, and ``claim_edge`` answers ``"offload"``: the owner
    offloads old tool output right then (the same cold offload as a return after expiry), so the chat is
    already small when the person comes back. A release past the window offloads before it releases.
-4. COLD RETURN lives in ``agent.turn_proactive_prune``: the next request after a proven or declared
+4. COLD RETURN lives in ``agent.compaction.stubs``: the next request after a proven or declared
    expiry, or on a new route, offloads old tool results first.
 
 An unknown or assumed clock means nothing acts. A keep-alive is sent only when its read costs less

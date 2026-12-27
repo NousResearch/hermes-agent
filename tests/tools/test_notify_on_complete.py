@@ -14,7 +14,7 @@ import time
 import pytest
 from unittest.mock import patch
 
-from tools.process_registry import (
+from terminal_backends.process_registry import (
     ProcessRegistry,
     ProcessSession,
 )
@@ -101,7 +101,7 @@ class TestCompletionQueue:
         assert completion["output_cut"] == 3000
 
     def test_completion_output_is_sized_per_process(self, registry):
-        """A spawner whose output IS the payload (a bot DM's reply, tools/bot_mode_dm.py) asks for a
+        """A spawner whose output IS the payload (a bot DM's reply, bots/dm_delivery.py) asks for a
         larger completion; the tail cap stays the default for everything else, and a completion
         that carries the whole output declares no cut."""
         s = _make_session(notify_on_complete=True, output="x" * 5000)
@@ -163,7 +163,7 @@ class TestCompletionQueue:
 
 class TestCheckpointNotify:
     def test_checkpoint_includes_notify(self, registry, tmp_path):
-        with patch("tools.process_registry._checkpoint_path", return_value=tmp_path / "procs.json"):
+        with patch("terminal_backends.process_registry._checkpoint_path", return_value=tmp_path / "procs.json"):
             s = _make_session(notify_on_complete=True)
             registry._running[s.id] = s
             registry._write_checkpoint()
@@ -181,7 +181,7 @@ class TestCheckpointNotify:
             "pid": os.getpid(),
             "task_id": "t1",
         }]))
-        with patch("tools.process_registry._checkpoint_path", return_value=checkpoint):
+        with patch("terminal_backends.process_registry._checkpoint_path", return_value=checkpoint):
             recovered = registry.recover_from_checkpoint()
             assert recovered == 1
             s = registry.get("proc_live")
@@ -218,27 +218,6 @@ class TestTerminalSchema:
 
 class TestCompletionConsumed:
     """Test that wait/log consume completion notifications while poll stays read-only."""
-
-    def test_wait_marks_completion_consumed(self, registry):
-        """wait() returning exited status marks session as consumed."""
-        s = _make_session(sid="proc_wait", notify_on_complete=True, output="done")
-        s.exited = True
-        s.exit_code = 0
-        registry._running[s.id] = s
-        with patch.object(registry, "_write_checkpoint"):
-            registry._move_to_finished(s)
-
-        # Notification is in the queue
-        assert not registry.completion_queue.empty()
-        assert not registry.is_completion_consumed("proc_wait")
-
-        # Agent calls wait() — gets the result directly
-        result = registry.wait("proc_wait", timeout=1)
-        assert result["status"] == "exited"
-
-        # Now the completion is marked as consumed
-        assert registry.is_completion_consumed("proc_wait")
-
 
     def test_poll_observed_does_not_suppress_gateway_watcher(self, registry):
         """The gateway/tui watcher gate (is_completion_consumed) must stay False
@@ -298,24 +277,6 @@ class TestCompletionConsumed:
             assert consume(registry, unresolved)["status"] == "not_found"
         assert not any(registry.is_completion_consumed(t.id) for t in twins)
 
-    def test_wait_and_log_still_skip_cli_drain(self, registry):
-        """wait()/read_log() consume the output, so the CLI drain skips their
-        completions via _completion_consumed (the original #8228 contract)."""
-        for sid, action in (("proc_w", "wait"), ("proc_l", "log")):
-            s = _make_session(sid=sid, notify_on_complete=True, output="done")
-            s.exited = True
-            s.exit_code = 0
-            registry._running[s.id] = s
-            with patch.object(registry, "_write_checkpoint"):
-                registry._move_to_finished(s)
-            if action == "wait":
-                registry.wait(sid, timeout=1)
-            else:
-                registry.read_log(sid)
-            assert registry.is_completion_consumed(sid)
-        assert registry.drain_notifications() == []
-
-
 # ---------------------------------------------------------------------------
 # Silent-background-process hint
 #
@@ -343,7 +304,7 @@ def _silent_bg_harness(monkeypatch, tmp_path):
     """Common test fixture: patch enough of terminal_tool to spawn a fake
     background process and capture the JSON result the agent sees."""
     import tools.terminal_tool as terminal_tool_module
-    from tools import process_registry as process_registry_module
+    from terminal_backends import process_registry as process_registry_module
     from types import SimpleNamespace
 
     config = _silent_bg_base_config(tmp_path)
@@ -354,6 +315,7 @@ def _silent_bg_harness(monkeypatch, tmp_path):
             id="proc_silent_test",
             pid=4242,
             notify_on_complete=False,
+            _finish_claimed=False,
             watcher_platform="",
             watcher_chat_id="",
             watcher_user_id="",

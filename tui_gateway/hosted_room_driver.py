@@ -601,10 +601,12 @@ class HostedRoomRuntime:
         transport: InternalSessionRPC, profile: str, session_id: str, task: Mapping[str, Any]
     ) -> _TerminalReceipt | None:
         """The attempt's own receipt. A transport that keeps receipts apart from the transcript is asked for
-        that one: this runs several times a second while a turn runs, and the member's history only grows."""
+        that one: this runs several times a second while a turn runs, and the member's history only grows. One served
+        by another gateway may run an older version, which ignores the question and leaves old receipts out: it is
+        asked for the history."""
         identity, generation = task["identity"], int(task["execution_generation"])
         results = getattr(transport, "results", None)
-        if results is None:
+        if results is None or getattr(transport, "served_elsewhere", False):
             rows = transport.history(**_session_kw(profile, session_id))
         else:
             rows = [{**receipt, "role": "assistant", "content": receipt["text"]} for receipt in results(

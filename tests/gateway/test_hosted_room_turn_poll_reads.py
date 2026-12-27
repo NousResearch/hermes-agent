@@ -77,3 +77,40 @@ def test_a_receipt_of_another_attempt_is_never_taken(member):
     retried = {**task, 'execution_generation': 2}
     assert HostedRoomRuntime._terminal_from_history(rpc, 'default', sid, retried) is None
     assert HostedRoomRuntime._terminal_from_history(rpc, 'default', sid, task).result['text'] == 'first attempt'
+
+
+def test_a_turn_that_settles_between_the_two_status_reads_is_not_reported_idle(member, monkeypatch):
+    authority, rpc, sid = member
+    delivered = []
+    _submit(rpc, sid, 0, delivered)
+    settled = []
+
+    def settle_after(read):
+        def wrapped(*args, **kwargs):
+            rows = read(*args, **kwargs)
+            if not settled:
+                settled.append(_settle(authority, sid, 'the answer'))
+            return rows
+        return wrapped
+
+    monkeypatch.setattr(rpc, '_rows', settle_after(rpc._rows))
+    monkeypatch.setattr(rpc, '_finished', settle_after(rpc._finished))
+    assert rpc.info(**COORDS, session_id=sid)['active'] or delivered
+    assert not rpc.info(**COORDS, session_id=sid)['active']
+    assert [receipt['text'] for receipt in delivered] == ['the answer']
+
+
+def test_a_member_on_another_gateway_is_read_through_its_history(member):
+    """An older gateway ignores ``attempt`` and answers its newest receipts only."""
+    authority, rpc, sid = member
+    task = _submit(rpc, sid, 0, [])
+    _settle(authority, sid, 'an old answer')
+
+    class Elsewhere:
+        served_elsewhere = True
+        history = staticmethod(rpc.history)
+
+        def results(self, **kwargs):
+            return []
+
+    assert HostedRoomRuntime._terminal_from_history(Elsewhere(), 'default', sid, task).result['text'] == 'an old answer'

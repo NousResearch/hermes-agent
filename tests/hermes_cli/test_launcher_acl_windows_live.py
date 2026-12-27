@@ -102,6 +102,21 @@ def test_publishing_again_replaces_an_identical_command_the_user_cannot_run(publ
     _leave_admin_only(exe)
 
     assert _access(publish()) == ""
+    assert exe.stat().st_ino != usable.st_ino
+
+
+def test_a_later_update_without_elevation_can_replace_the_command(publish, tmp_path):
+    import win32security
+    from tests.e2e.core.windows_update._tokens import standard_user_access
+
+    system, admins, users = map(win32security.ConvertStringSidToSid, ("S-1-5-18", "S-1-5-32-544", "S-1-5-32-545"))
+    inherit = win32security.OBJECT_INHERIT_ACE | win32security.CONTAINER_INHERIT_ACE
+    # Modify, the default on a second drive, has no right to delete another owner's files in the folder.
+    _protected_root(tmp_path / "bin", [(system, inherit, 0x001F01FF), (admins, inherit, 0x001F01FF),
+                                       (users, inherit, 0x001301BF)])
+    exe = publish()
+    delete = 0x00010000
+    assert standard_user_access([exe], delete)[exe] == ""
 
 
 def test_an_unusable_command_is_replaced_without_distlib(publish, monkeypatch):

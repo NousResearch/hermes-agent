@@ -338,6 +338,36 @@ def _mock_ssh_runtime(monkeypatch, tmp_path):
     return hooks
 
 
+class TestRemoteDriveMount:
+    @pytest.mark.parametrize(("returncode", "stdout", "expected"), [
+        (0, "/c/\n", ""), (0, "/cygdrive/c/\n", "/cygdrive"), (0, "Welcome\n/c/\n", ""), (127, "", None)])
+    def test_probe_answer_is_cached(self, monkeypatch, _mock_ssh_runtime, returncode, stdout, expected):
+        env = ssh_env.SSHEnvironment(host="h", user="u", sync_files=False)
+        calls = []
+
+        def run_ssh(cmd, timeout):
+            calls.append(cmd)
+            return subprocess.CompletedProcess([], returncode, stdout=stdout, stderr="")
+
+        monkeypatch.setattr(env, "_run_ssh", run_ssh)
+        assert [env.remote_drive_mount(), env.remote_drive_mount()] == [expected, expected]
+        assert calls == ["cygpath -u C:/"]
+
+    def test_a_failed_connection_is_probed_again(self, monkeypatch, _mock_ssh_runtime):
+        env = ssh_env.SSHEnvironment(host="h", user="u", sync_files=False)
+        answers = iter([subprocess.TimeoutExpired("ssh", 10), subprocess.CompletedProcess([], 255, "", "lost"),
+                        subprocess.CompletedProcess([], 0, "/c/\n", "")])
+
+        def run_ssh(cmd, timeout):
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(env, "_run_ssh", run_ssh)
+        assert [env.remote_drive_mount() for _ in range(3)] == [None, None, ""]
+
+
 class TestSSHProbeOnly:
     def test_probe_only_skips_state_sync_and_session_setup(self, _mock_ssh_runtime):
         env = ssh_env.SSHEnvironment(host="example.com", user="alice", probe_only=True)

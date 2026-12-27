@@ -129,6 +129,9 @@ class SSHEnvironment(BaseEnvironment):
     # cleanup() only closes the ControlMaster sockets: a nohup'd background job keeps running on
     # the host and the next execute() reconnects, so its poller still collects the real exit.
     cleanup_stops_processes = False
+    # ``remote_drive_mount``'s answer, once the target has given one.
+    _drive_mount: str | None = None
+    _drive_mount_probed = False
 
     def __init__(self, host: str, user: str, cwd: str = "~",
                  timeout: int = 60, port: int = 22, key_path: str = "",
@@ -262,6 +265,24 @@ class SSHEnvironment(BaseEnvironment):
         if self.user == "root":
             return "/root"
         return f"/home/{self.user}" if self.user else "~"
+
+    def remote_drive_mount(self) -> str | None:
+        """Where a Windows target's bash mounts drives: ``""`` for Git Bash/MSYS2 (``/c``), ``"/cygdrive"`` for
+        Cygwin, None when the target has no ``cygpath``. Probed on first use; a failed connection is not cached."""
+        if self._drive_mount_probed:
+            return self._drive_mount
+        try:
+            result = self._run_ssh("cygpath -u C:/", timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if result.returncode == 255:  # ssh's own failure, not the remote command's
+            return None
+        # The answer is the last line: the target's startup files may print above it.
+        root = (result.stdout.strip().splitlines() or [""])[-1].rstrip("/")
+        if result.returncode == 0 and root.startswith("/") and root.endswith("/c"):
+            self._drive_mount = root.removesuffix("/c")
+        self._drive_mount_probed = True
+        return self._drive_mount
 
     def _ensure_remote_dirs(self) -> None:
         """Create base ~/.hermes directory tree on remote in one SSH call."""

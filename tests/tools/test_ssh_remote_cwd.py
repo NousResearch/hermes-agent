@@ -62,6 +62,34 @@ def test_ssh_paths_resolve_on_the_remote_and_stay_guarded(monkeypatch):
         assert paths._path_resolution_warning("x.txt", resolved, task_id="sess") is None
 
 
+@pytest.mark.parametrize(("mount", "path", "expected"), [
+    ("", r"D:\work\a b.txt", "/d/work/a b.txt"),
+    ("", "D:/work/x.txt", "/d/work/x.txt"),
+    ("", r"C:\work\..\etc\x.txt", "/c/etc/x.txt"),
+    ("", r"D:\..\etc\x.txt", "/d/etc/x.txt"),
+    ("", "D:/x.txt", "/d/x.txt"),
+    ("/cygdrive", r"D:\work\x.txt", "/cygdrive/d/work/x.txt"),
+    ("", "D:x.txt", "/home/u/proj/D:x.txt"),
+    ("", "x.txt", "/home/u/proj/x.txt"),
+    (None, r"D:\work\x.txt", "/home/u/proj/D:\\work\\x.txt"),
+])
+def test_drive_paths_follow_the_ssh_targets_mounts(monkeypatch, mount, path, expected):
+    """A Windows target's bash mounts drives at /c or /cygdrive/c; joining ``D:\\x`` to its cwd named a file
+    that cannot exist, and reads of it came back empty."""
+    monkeypatch.setattr(paths, "_terminal_env_type_for_task", lambda task_id="default": "ssh")
+    monkeypatch.setattr(terminal_tool, "_session_cwd", {})
+    env = SimpleNamespace(_remote_home="/home/u", _remote_home_detected=True, remote_drive_mount=lambda: mount)
+    key = terminal_tool._resolve_container_task_id("sess")
+    monkeypatch.setattr(terminal_tool, "_active_environments", {key: env})
+    monkeypatch.setenv("TERMINAL_CWD", "~/proj")
+
+    resolved = paths._resolve_path_for_task(path, task_id="sess")
+    assert str(resolved) == expected
+    assert paths._path_resolution_warning(path, resolved, task_id="sess") is None
+    if mount is not None and path[1:3] in (":\\", ":/"):  # delete and rename resolve the entry itself
+        assert str(paths._resolve_entry_for_task(path, task_id="sess")) == expected
+
+
 @pytest.mark.parametrize(("cwd", "env_type", "expected"), [
     (HOST_HOME, "ssh", "~"),
     (f"{HOST_HOME}/proj", "ssh", "~/proj"),

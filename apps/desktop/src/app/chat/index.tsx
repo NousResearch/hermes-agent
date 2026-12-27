@@ -3,7 +3,6 @@ import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
 import type * as React from 'react'
 import { memo, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { useLocation } from 'react-router'
 
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { sessionShouldHaveTranscript } from '@/app/session/hooks/use-session-actions/utils'
@@ -94,6 +93,7 @@ import { advanceSessionTranscriptWindow, type SessionWindowMemo } from './transc
 import { useChatAgentScope, useResumedChatOwner } from './use-chat-agent-scope'
 import { useChatBarState } from './use-chat-bar-state'
 import { chatOwnerRoute } from './use-chat-owner'
+import { useSurfaceLocation } from './use-surface-location'
 import { useTranscriptRetention } from './use-transcript-retention'
 
 interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
@@ -559,13 +559,13 @@ const ChatViewContent = memo(function ChatViewContent({
   resumeError,
   resumePending
 }: ChatViewProps) {
-  const location = useLocation()
   // The view this surface renders: the primary route-driven session (global
   // atoms) or a tile's session slice — same component either way.
   const view = useSessionView()
   const composerScope = useComposerScope()
   const composerSurfaceId = useComposerSurfaceId()
   const isPrimary = view.kind === 'primary'
+  const location = useSurfaceLocation(isPrimary)
   const { classicPrimary, guideStarted, introHoldsThread } = useClassicIntro(isPrimary)
   const activeSessionId = useStore(view.$runtimeId)
   const transcriptStoredSessionId = useStoreSelector($sessionStates, states =>

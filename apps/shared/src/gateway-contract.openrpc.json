@@ -15042,7 +15042,7 @@
       },
       "CompressionSummary": {
         "additionalProperties": true,
-        "description": "``agent.compaction.manual_compression_feedback.summarize_manual_compression``.",
+        "description": "``agent.compaction.ui.manual_feedback.summarize_manual_compression``.",
         "properties": {
           "noop": {
             "default": false,
@@ -43237,7 +43237,7 @@
       },
       "SessionContextBreakdownResult": {
         "additionalProperties": false,
-        "description": "``agent.compaction.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)\nplus the per-file context manifest (empty until the agent exists).",
+        "description": "``agent.compaction.ui.breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)\nplus the per-file context manifest (empty until the agent exists).",
         "properties": {
           "categories": {
             "items": {
@@ -53783,7 +53783,7 @@
       },
       "Usage": {
         "additionalProperties": true,
-        "description": "``tui_gateway/server.py::_get_usage`` + ``agent/compaction/context_breakdown.py::context_usage_fields``.",
+        "description": "``tui_gateway/server.py::_get_usage`` + ``agent/compaction/ui/breakdown.py::context_usage_fields``.",
         "properties": {
           "model": {
             "default": "",

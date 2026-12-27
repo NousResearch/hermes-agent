@@ -8,8 +8,8 @@ import math
 import threading
 from typing import Any, Optional
 
-from agent.compaction import compression_lock_attestation
-from agent.compaction.conversation_compression_fence import CompressionCommitFence
+from agent.compaction.persistence import lock_attestation as compression_lock_attestation
+from agent.compaction.persistence.fence import CompressionCommitFence
 from agent.context_engine import CompactionProgressText
 from agent.context_engine.host import CompactionLifecycle
 from agent.session_activity import ActivityProvenance, normalize_activity_provenance

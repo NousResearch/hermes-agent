@@ -1008,7 +1008,7 @@ class AIAgent(
         _quietly(self._close_codex_session)
         if getattr(self, "_memory_manager", None) is not None:
             _quietly(self._memory_manager.release_soft)
-        from agent.compaction.prepared_compaction import release_for_agent
+        from agent.compaction.modes.prepared import release_for_agent
         _quietly(release_for_agent, self)
         _quietly(self._release_token_memo, getattr(self, "_session_messages", None))
 
@@ -1028,7 +1028,7 @@ class AIAgent(
         _quietly(cancel_prompt_cache_warming, self, "agent_close")
         self._close_task_resources(getattr(self, "session_id", None) or "")
         self._close_active_children(soft=False)
-        from agent.compaction.prepared_compaction import release_for_agent
+        from agent.compaction.modes.prepared import release_for_agent
         _quietly(release_for_agent, self)
         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
         self._close_request_clients("agent_close")

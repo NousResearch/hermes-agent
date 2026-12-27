@@ -17,10 +17,10 @@ from unittest.mock import patch
 import pytest
 
 from agent import auxiliary_client, conversation_compression, local_prompt_progress
-from agent.compaction import conversation_compression_fence
+from agent.compaction.persistence import fence as conversation_compression_fence
 from agent.auxiliary_client import _ChatStreamAccumulator, _current_aux_stream_deadline
 from agent.conversation_compression import CompressionCommitFence, _await_worker_within_budget
-from agent.compaction.conversation_compression_deadline import compression_deadline_scope, effective_ceiling
+from agent.compaction.persistence.deadline import compression_deadline_scope, effective_ceiling
 from agent.local_prompt_progress import PromptReadingClock, prompt_reading_hook
 
 

@@ -15,8 +15,8 @@ from unittest.mock import patch
 import pytest
 
 from agent import relay_runtime
-from agent.compaction import compaction_events
-from agent.compaction.compaction_events import COMPACTION_DATA_SCHEMA, emit_compaction_mark
+from agent.compaction.ui import events as compaction_events
+from agent.compaction.ui.events import COMPACTION_DATA_SCHEMA, emit_compaction_mark
 from agent.relay_runtime import RelayRuntime, RelaySessionCoordinator
 
 

@@ -36,9 +36,9 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule, run_state_machine_as_test
 
 from agent.compaction.assembly import AFTER_SUMMARY_LABEL, BEFORE_SUMMARY_LABEL
-from agent.compaction.conversation_compression_archive import commit_compaction
+from agent.compaction.persistence.archive import commit_compaction
 from agent.compaction.guard import GuardSnapshot, Trigger
-from agent.compaction.prepared_compaction import (
+from agent.compaction.modes.prepared import (
     PREPARE_BAND_RATIO,
     PreparedCompaction,
     forget_for_agent,

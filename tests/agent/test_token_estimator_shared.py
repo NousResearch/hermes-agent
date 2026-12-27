@@ -3,9 +3,9 @@
 categories, the conversation slice and native-compaction retention agree on non-Latin text.
 """
 
-from agent.compaction.context_breakdown import _bytes_to_tokens, _chars_to_tokens
+from agent.compaction.ui.breakdown import _bytes_to_tokens, _chars_to_tokens
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
-from agent.compaction.native_compaction import _approx_tokens
+from agent.compaction.modes.native import _approx_tokens
 
 
 CYRILLIC = "Привет мир, это проверка оценки токенов. " * 40

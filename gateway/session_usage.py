@@ -32,7 +32,7 @@ def _context(agent, compressor) -> dict:
     if compressor is None:
         return {"last_prompt_tokens": 0, "context_tokens": 0, "context_length": None,
                 "config_context_length": None, "context_source": None, "compression_count": 0}
-    from agent.compaction.context_breakdown import context_display_source, display_prompt_tokens
+    from agent.compaction.ui.breakdown import context_display_source, display_prompt_tokens
     last = display_prompt_tokens(compressor)
     tokens = last
     with contextlib.suppress(Exception):
@@ -258,7 +258,7 @@ def tui_usage(stats: dict) -> dict:
              "calls": stats.get("api_calls") or 0}
     used, maximum = stats.get("last_prompt_tokens") or 0, stats.get("context_length") or 0
     if used and maximum:
-        # ``agent/compaction/context_breakdown.py::context_usage_fields``: current occupancy, clamped.
+        # ``agent/compaction/ui/breakdown.py::context_usage_fields``: current occupancy, clamped.
         used = min(used, maximum)
         source = stats.get("context_source") or "provider_usage"
         usage.update(context_used=used, context_max=maximum,
@@ -359,7 +359,7 @@ def publish_compacted_context(runner, session_key, compacted_id, compacting_agen
     evicted, so a snapshot read when the frame lands agrees with it. None without a live session (a
     messaging-only chat); never raises into the compaction."""
     with contextlib.suppress(Exception):
-        from agent.compaction.conversation_compression_manual import estimate_request_tokens
+        from agent.compaction.modes.manual import estimate_request_tokens
         from gateway.session_contract import SessionRef
         from gateway.session_detached import _route_authority
         # The conversation that compacted (its id from before the commit), never the key's current

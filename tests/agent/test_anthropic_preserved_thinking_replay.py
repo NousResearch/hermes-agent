@@ -132,7 +132,7 @@ def _patch_assembly_loop(monkeypatch, selector=None):
 
 def _compact_in_place(store, session_id, retained):
     """The in-place compaction commit: same session id, transcript replaced, the commit's model_config patch."""
-    from agent.compaction.conversation_compression_archive import commit_compaction
+    from agent.compaction.persistence.archive import commit_compaction
     from agent.context_compressor import PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR
 
     commit_compaction(

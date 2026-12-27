@@ -17,9 +17,9 @@ import time
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.compaction._engine_bindings import context_engine_persistence, context_engine_session_db
-from agent.compaction.conversation_compression_lease import _CompressionLease
-from agent.compaction.conversation_compression_store import _read_conversation
-from agent.compaction.conversation_compression_telemetry import _emit_bypassed_attempt_telemetry
+from agent.compaction.persistence.lease import _CompressionLease
+from agent.compaction.persistence.store import _read_conversation
+from agent.compaction.ui.conversation_telemetry import _emit_bypassed_attempt_telemetry
 from storage_user_copy import error_type_name
 
 if TYPE_CHECKING:

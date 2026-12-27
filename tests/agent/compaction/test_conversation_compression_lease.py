@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from hypothesis import given
 from hypothesis import strategies as st
 
-from agent.compaction.conversation_compression_fence import CompressionCommitFence
-from agent.compaction.conversation_compression_lease import (
+from agent.compaction.persistence.fence import CompressionCommitFence
+from agent.compaction.persistence.lease import (
     _CompressionActivityHeartbeat,
     _CompressionLease,
     _CompressionLockLeaseRefresher,

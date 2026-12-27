@@ -20,7 +20,7 @@ async def test_context_breakdown_without_a_resident_agent_estimates_the_stored_f
     """A session not run since the gateway started (or reaped) still gets the agent path's categories,
     from its frozen system prompt and tools[] pin, over its stored transcript."""
     from agent import system_prompt
-    from agent.compaction.context_breakdown import compute_session_context_breakdown
+    from agent.compaction.ui.breakdown import compute_session_context_breakdown
     from gateway.session_tui_reads import _stored_id
 
     sid = (await owner.call('session.create', request_id='idle', source='tui', cwd=str(owner.workdir)))['session_id']
@@ -112,7 +112,7 @@ async def test_context_breakdown_measures_only_the_compression_tips_model_histor
     """The runtime id still names the compressed parent; neither its superseded segment nor the tip's
     session bookkeeping is model context, in the popover or the TUI's /context table."""
     from agent import system_prompt
-    from agent.compaction.context_breakdown import compute_session_context_breakdown, render_context_breakdown_lines
+    from agent.compaction.ui.breakdown import compute_session_context_breakdown, render_context_breakdown_lines
     from gateway.session_tui_reads import _stored_id
 
     sid = (await owner.call('session.create', request_id='lineage', source='tui', cwd=str(owner.workdir)))['session_id']

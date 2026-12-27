@@ -496,7 +496,7 @@ def _archive_watermark_for(
             return None
         if start_watermark is None:
             start_watermark = watermark_of(session_id)
-    from agent.compaction.conversation_compression_watermark import held_archive_watermark
+    from agent.compaction.persistence.watermark import held_archive_watermark
 
     return held_archive_watermark(
         session_db,

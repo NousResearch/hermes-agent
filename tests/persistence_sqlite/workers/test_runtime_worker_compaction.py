@@ -83,7 +83,7 @@ def test_in_place_live_dicts_persist_through_the_worker_like_direct(worker):
     archive_and_compact. The worker facade projects those dicts onto the closed handoff fields; otherwise the
     owner refuses the receipt and the sticky journal refuses every later persist of the session (helix4u #4)."""
     from agent.compaction.summary import stamp_db_persisted_markers
-    from agent.compaction.conversation_compression_archive import commit_compaction
+    from agent.compaction.persistence.archive import commit_compaction
     from session_rules.turns import COMPRESSED_SUMMARY_METADATA_KEY
     persistence, store = worker
     holder = persistence.holder()

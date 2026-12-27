@@ -6,11 +6,12 @@ either wins before mutation starts or waits for an already-started commit to fin
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from typing import Any, Callable, Optional
 
-from agent.compaction.conversation_compression_deadline import CompressionClock
+from agent.compaction.persistence.deadline import CompressionClock
 
 
 class CompressionCommitFence:
@@ -220,3 +221,11 @@ class CompressionCommitFence:
             release = self._cancelled_lock_release
         if release is not None:
             release()
+
+
+# Reuse the pre-update class when an open process loaded the old module path before ``hermes update``
+# so ``isinstance(..., CompressionCommitFence)`` in newly loaded code still accepts its live fences.
+_prior_fence = sys.modules.get("agent.compaction.conversation_compression_fence")
+_prior_fence_cls = _prior_fence.__dict__.get("CompressionCommitFence") if _prior_fence is not None else None
+if isinstance(_prior_fence_cls, type):
+    CompressionCommitFence = _prior_fence_cls  # type: ignore[misc]

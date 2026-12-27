@@ -30,7 +30,7 @@ def test_cold_compress_protects_replayed_summary(monkeypatch):
     monkeypatch.setattr(context_compressor, "call_llm", summarize)
     monkeypatch.setattr(context_compressor, "get_model_context_length", lambda *a, **kw: 100_000)
     config = {"compression": {"protect_first_n": 2, "protect_last_n": 2}}
-    policy = SimpleNamespace(safe_mode=True, config=lambda authority: config)
+    policy = SimpleNamespace(safe_mode=True, ignore_user_config=True, config=lambda authority: config)
     monkeypatch.setattr(session_policy, "restore_policy", lambda receipt: policy)
     monkeypatch.setattr(session_policy, "policy_scope", lambda policy, authority: nullcontext())
     runner = SimpleNamespace(_resolve_session_agent_runtime=lambda **kw: ("test/model", {}))

@@ -221,17 +221,37 @@ def provider_native_payload(*, session_id: str, compression_count: Any = None) -
     )
 
 
-def fire_pre_compression(agent: Any, messages: list) -> None:
-    """The ``pre_compression`` plugin hook, before compression discards context, so plugins can capture or
-    journal the full transcript. Callbacks are isolated by the dispatcher and get a snapshot."""
+def fire_pre_compression(
+    memory_context: str, messages: list, *, session_id: str, platform: str, compression_count: int,
+) -> str:
+    """The ``pre_compression`` hook, before a summary is written: plugins and shell hooks get a snapshot of the
+    transcript and may return ``{"context": str}`` (or a bare string) of material the summary must keep. That text
+    joins ``memory_context`` under its one size cap, so it rides the same redacted, data-not-instructions
+    summarizer block. Callbacks are isolated by the dispatcher; no text returned leaves ``memory_context`` as is."""
+    from agent.context_engine import sanitize_memory_context
     from hermes_cli.lifecycle import has_hook, invoke_hook
 
-    if has_hook("pre_compression"):
-        invoke_hook(
-            "pre_compression", messages=copy.deepcopy(messages), session_id=agent.session_id,
-            platform=getattr(agent, "platform", "") or "",
-            compression_count=getattr(agent.context_compressor, "compression_count", 0),
-        )
+    if not has_hook("pre_compression"):
+        return memory_context
+    results = invoke_hook(
+        "pre_compression", messages=copy.deepcopy(messages), session_id=session_id, platform=platform,
+        compression_count=compression_count,
+    )
+    texts = [r.get("context") if isinstance(r, dict) else r for r in results]
+    texts = [t.strip() for t in texts if isinstance(t, str) and t.strip()]
+    return sanitize_memory_context("\n\n".join([memory_context, *texts])) if texts else memory_context
+
+
+def pre_compression_context(agent: Any, messages: list, memory_context: str) -> str:
+    """:func:`fire_pre_compression` for the agent loop. A persistence-detached fork fires nothing, as for
+    ``post_compaction``."""
+    if not _publishes_for(agent):
+        return memory_context
+    return fire_pre_compression(
+        memory_context, messages, session_id=getattr(agent, "session_id", "") or "",
+        platform=getattr(agent, "platform", "") or "",
+        compression_count=getattr(agent.context_compressor, "compression_count", 0),
+    )
 
 
 def fire_post_compaction(

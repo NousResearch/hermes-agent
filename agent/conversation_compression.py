@@ -1211,13 +1211,12 @@ def _run_summary_phase(
 
     try:
         lease.start_refresher()
-        memory_context = _pre_compress_memory_context(agent, messages, checkpoint_required)
+        memory_context = compaction_events.pre_compression_context(agent, messages, _pre_compress_memory_context(agent, messages, checkpoint_required))
         compress_fn, compress_kwargs = _resolve_compress_call(
             agent, approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, memory_context=memory_context,
             bypass_cooldown=bypass_cooldown, fresh_summary=fresh_summary,
         )
         messages_before_compression = copy.deepcopy(messages)
-        compaction_events.fire_pre_compression(agent, messages)
         _activity_heartbeat = _CompressionActivityHeartbeat(
             agent, commit_fence=commit_fence, emit_client_status=lease.status_emitted,
             persist_activity=compaction_persists_session_activity(agent, attempt.seed.get("trigger_source"))).start()

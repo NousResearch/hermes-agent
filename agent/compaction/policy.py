@@ -184,6 +184,8 @@ _STATED = tuple(re.compile(p) for p in (*_MODEL_LEN, *(
     r">\s*(\d{4,})\s*(?:max|limit|token)",  # "250000 tokens > 200000 maximum"
     r"(\d{4,})\s*(?:max(?:imum)?)\b",  # "200000 maximum"
     r"supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})",
+    # llama.cpp "available context size (N tokens)" / "max context size (N tokens)"
+    r"context\s*(?:length|size|window)\s*\(\s*(\d{4,})\s*tokens?\b",
 )))
 
 # A cap on how MANY messages one request may carry, whatever their size. OpenAI (16,384) and Azure OpenAI

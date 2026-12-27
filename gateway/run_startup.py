@@ -865,8 +865,8 @@ class GatewayStartupMixin:
 
     async def _ensure_hosted_room_worker(self):
         if getattr(self, 'session_authority', None) is not None:
-            from gateway.session_hosted_service import ensure_hosted_service
-            return await ensure_hosted_service(self)
+            from gateway.room_link_listener import ensure_room_runtime
+            return await ensure_room_runtime(self)
         return await asyncio.to_thread(self._start_hosted_room_worker_sync)
 
     async def _hosted_room_worker_watcher(self, interval: float = 1.0) -> None:

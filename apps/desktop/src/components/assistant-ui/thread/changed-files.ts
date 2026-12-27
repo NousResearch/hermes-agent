@@ -4,6 +4,7 @@
 import {
   countDiffLineStats,
   fileEditBasename,
+  fileEditDiskPath,
   fileEditPath,
   inlineDiffFromResult,
   isFileEditTool,
@@ -13,6 +14,8 @@ import { type ToolResultMetadata, toolResultRecord } from '@/lib/tool-result-met
 
 export interface ChangedFile {
   added: number
+  /** Full path on the machine the tool ran on. */
+  diskPath: string
   /** Basename, for the row label. */
   name: string
   /** Path exactly as the tool reported it (absolute or repo-relative). */
@@ -50,7 +53,8 @@ export function deriveChangedFiles(parts: readonly unknown[]): ChangedFile[] {
       continue
     }
 
-    const path = fileEditPath(parseMaybeObject(part.args), result)
+    const args = parseMaybeObject(part.args)
+    const path = fileEditPath(args, result)
 
     if (!path) {
       continue
@@ -63,7 +67,13 @@ export function deriveChangedFiles(parts: readonly unknown[]): ChangedFile[] {
       existing.added += stats.added
       existing.removed += stats.removed
     } else {
-      byPath.set(path, { added: stats.added, name: fileEditBasename(path), path, removed: stats.removed })
+      byPath.set(path, {
+        added: stats.added,
+        diskPath: fileEditDiskPath(args, result),
+        name: fileEditBasename(path),
+        path,
+        removed: stats.removed
+      })
     }
   }
 

@@ -9,6 +9,7 @@ import type {
   ReactNode
 } from 'react'
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from 'streamdown'
 
 import { getApiRequestConnection } from '@/api/client'
@@ -21,8 +22,10 @@ import { FileDiffPanel } from '@/components/chat/diff-lines'
 import { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
 import { chunkTextLines, useFixedRowWindow } from '@/components/chat/fixed-row-window'
 import { LazyShiki as ShikiHighlighter } from '@/components/chat/shiki-highlighter'
+import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
 import { Tip } from '@/components/ui/tooltip'
+import { useLocalFile } from '@/hooks/use-local-file'
 import { translateNow, useI18n } from '@/i18n'
 import {
   desktopFileDiff,
@@ -920,6 +923,32 @@ function useInPlaceRenameReset(
   }, [filePath, reloadKey])
 }
 
+/** "Show in Explorer" for the previewed file, when its chat's agent runs on this computer. */
+export function PreviewShowInFolder({ className, filePath, sessionId }: PreviewFileRef & { className?: string }) {
+  const origin = useMemo(() => ({ sessionId }), [sessionId])
+
+  return <ShowInFolderFrom className={cn('size-5', className)} origin={origin} path={filePath} />
+}
+
+interface PreviewFileRef {
+  filePath: string
+  sessionId?: string
+}
+
+/** A PDF's own toolbar owns its corners, so its folder button sits in a header, drawn only with it. */
+function PdfRevealHeader({ filePath, sessionId }: PreviewFileRef) {
+  const origin = useMemo(() => ({ sessionId }), [sessionId])
+
+  return useLocalFile(filePath, origin) ? (
+    <PreviewModeSwitcher
+      active="rendered"
+      modes={[]}
+      onSelect={() => {}}
+      trailing={<PreviewShowInFolder filePath={filePath} sessionId={sessionId} />}
+    />
+  ) : null
+}
+
 function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, sessionId, text, truncated }: {
   canEdit: boolean
   filePath: string
@@ -934,12 +963,9 @@ function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, s
   // Export works on the whole rendered report, never a truncated read.
   const exportable = isMarkdown && mode === 'rendered' && !truncated
 
-  if (!canEdit && !exportable) {
-    return null
-  }
-
   return (
     <>
+      <PreviewShowInFolder filePath={filePath} sessionId={sessionId} />
       {exportable && <ReportExportMenu filePath={filePath} sessionId={sessionId} text={text} />}
       {canEdit && (
         <Tip label={`${t.preview.edit} (e)`}>
@@ -1011,8 +1037,9 @@ function PreviewNotice({ lossy, truncated }: Pick<LocalPreviewState, 'lossy' | '
 
 // Editing is only offered for whole, readable text within the save cap (8 MB) —
 // never images, binaries, files whose tail was truncated, or files that are not UTF-8.
-function canEditTextPreview(isText: boolean, isImage: boolean, blockedByTarget: boolean | undefined, state: LocalPreviewState) {
+function canEditTextPreview(isText: boolean, isImage: boolean, blockedByTarget: boolean | undefined, state: LocalPreviewState, writing: boolean) {
   return (
+    !writing &&
     isText &&
     !isImage &&
     !blockedByTarget &&
@@ -1088,6 +1115,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   const [dirty, setDirty] = useState(false)
   const [editorKey, setEditorKey] = useState(0)
   const [saving, setSaving] = useState(false)
+  // The file whose write has not answered yet, even when its editor was closed meanwhile. It cannot be
+  // edited again before that: the new edit would start on the text from before the save.
+  const [writingPath, setWritingPath] = useState<null | string>(null)
   const [saveError, setSaveError] = useState<null | string>(null)
   const [conflict, setConflict] = useState(false)
   const [selfReload, setSelfReload] = useState(0)
@@ -1123,8 +1153,6 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       renameAbortErrorRef.current = false
       setSaveError(null)
       setConflict(false)
-      draftRef.current = ''
-      baselineRef.current = ''
     },
     () => {
       setForcedPath(previous => (previous === null ? null : filePath))
@@ -1264,7 +1292,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   }, [isPdf, state.dataUrl])
 
   const sourceLanguage = shikiLanguageForFilename(filePath) || state.language || 'text'
-  const canEdit = canEditTextPreview(isText, isImage, blockedByTarget, state)
+  const canEdit = canEditTextPreview(isText, isImage, blockedByTarget, state, writingPath === filePath)
 
   // Per-keystroke: update the draft ref (no render) and only set `dirty` when it
   // actually changes — React bails on an identical value, so a long typing run
@@ -1335,20 +1363,30 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [canEdit, editing])
 
-  const cancelEdit = () => {
+  // Drops the loaded text together with the editor: it is older than the file now, and an Edit
+  // pressed before the reload starts would open on it.
+  const closeAndReload = () => {
     setEditing(false)
+    setState({ loading: true })
+    setSelfReload(n => n + 1)
+  }
+
+  const cancelEdit = () => {
     setSaveError(null)
     setConflict(false)
-    if (autoReloadKey !== editStartAutoKeyRef.current) {
-      setSelfReload(n => n + 1)
+
+    // The baseline moves when a save lands while the user types on, which leaves the editor open.
+    if (autoReloadKey !== editStartAutoKeyRef.current || baselineRef.current !== state.text) {
+      closeAndReload()
+    } else {
+      setEditing(false)
     }
   }
 
   const discardAndReload = () => {
-    setEditing(false)
     setConflict(false)
     setSaveError(null)
-    setSelfReload(n => n + 1)
+    closeAndReload()
   }
 
   const saveEdit = async (force = false) => {
@@ -1361,6 +1399,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     setSaveError(null)
 
     const savePath = filePath
+    const closedMeanwhile = () => !editingRef.current && filePathRef.current === savePath
+    let closedByThisSave = false
+    setWritingPath(savePath)
 
     try {
       const outcome = await runCoordinatedFileSave({
@@ -1375,6 +1416,12 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         sessionId,
         source: state.source
       })
+
+      if (closedMeanwhile()) {
+        notifyWorkspaceChanged()
+
+        return
+      }
 
       if (outcome.kind === 'conflict') {
         setConflict(true)
@@ -1391,9 +1438,12 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       if (draftRef.current !== outcome.writtenDraft) {
         setDirty(true)
       } else {
-        setDirty(false)
-        setEditing(false)
-        setSelfReload(n => n + 1)
+        // At once: a key pressed before a scheduled close would still reach the editor and go down with it.
+        closedByThisSave = true
+        flushSync(() => {
+          setDirty(false)
+          closeAndReload()
+        })
       }
     } catch (error) {
       if (error instanceof FileRenamedDuringSaveError && filePathRef.current === savePath) {
@@ -1403,6 +1453,12 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       setSaveError(error instanceof Error ? error.message : String(error))
     } finally {
       setSaving(false)
+      setWritingPath(path => (path === savePath ? null : path))
+
+      // Cancel came first: what is on disk now is only known from a new read.
+      if (!closedByThisSave && closedMeanwhile()) {
+        closeAndReload()
+      }
     }
   }
 
@@ -1480,7 +1536,12 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   if (isImage && state.dataUrl) {
     return (
-      <div className="flex h-full w-full items-center justify-center overflow-auto bg-transparent p-4">
+      <div className="relative flex h-full w-full items-center justify-center overflow-auto bg-transparent p-4">
+        <PreviewShowInFolder
+          className="absolute right-3 top-3 z-10 size-7 bg-background/80 backdrop-blur"
+          filePath={filePath}
+          sessionId={sessionId}
+        />
         <img
           alt={target.label}
           className="max-h-full max-w-full rounded-lg object-contain shadow-sm"
@@ -1493,10 +1554,11 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   if (isPdf && state.dataUrl && pdfUrl) {
     return (
-      <div className="h-full w-full overflow-hidden bg-transparent">
+      <div className="flex h-full w-full flex-col overflow-hidden bg-transparent">
+        <PdfRevealHeader filePath={filePath} sessionId={sessionId} />
         <iframe
           aria-label={target.label}
-          className="h-full w-full border-0 bg-white"
+          className="min-h-0 w-full flex-1 border-0 bg-white"
           src={pdfUrl}
           title={target.label}
         />

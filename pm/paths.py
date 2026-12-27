@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import contextvars
 import os
-from collections.abc import Iterator
-from contextlib import contextmanager
+import sys
 from pathlib import Path
-from typing import Optional
 
 
 def repo_root() -> Path:
@@ -42,31 +39,12 @@ def lockfile_path() -> Path:
     return Path(__file__).resolve().parent / "lock.json"
 
 
-# Set inside :func:`one_store_lookup`: the store root that block's reads share, once one of them resolved it.
-_STORE_ROOT: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("store_root", default=None)
-
-
-@contextmanager
-def one_store_lookup() -> Iterator[None]:
-    """Inside this block :func:`store_root` is resolved at most once (each resolution reads the install stamp
-    and the checkout's launcher from disk). For one short computation, never across commands."""
-    token = _STORE_ROOT.set({}) if _STORE_ROOT.get() is None else None
-    try:
-        yield
-    finally:
-        if token is not None:
-            _STORE_ROOT.reset(token)
-
-
 def store_root() -> Path:
     from pm.environments import store_root as resolve
 
-    shared = _STORE_ROOT.get()
-    if shared is None:
-        return resolve(repo_root())
-    if "root" not in shared:
-        shared["root"] = resolve(repo_root())
-    return shared["root"]
+    # Not imported here: launchers ship this file without pm.lookup, and nothing is shared before it loads.
+    shared = getattr(sys.modules.get("pm.lookup"), "shared", None)
+    return resolve(repo_root()) if shared is None else shared("store_root", lambda: resolve(repo_root()))
 
 
 def partials_root() -> Path:

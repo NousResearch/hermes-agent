@@ -28,9 +28,10 @@ COPIED = ("npm", "node", "python")
 def applies() -> bool:
     """True for a sealed payload on Windows, the only layout with the restriction above."""
     from pm.install import sealed
+    from pm.lookup import shared
     from pm.store import current_target
 
-    return current_target().startswith("win32") and sealed()
+    return shared("target", current_target).startswith("win32") and sealed()
 
 
 def writable_copy(name: str, *, realize: bool = True, explicit: bool = False,
@@ -271,7 +272,7 @@ def user_facing_path(path: str) -> str:
     machine without Python still runs a real one.
     """
     from pm.install import _store_path_dirs
-    from pm.paths import one_store_lookup
+    from pm.lookup import one_store_lookup
 
     with one_store_lookup():
         store = _store_path_dirs()

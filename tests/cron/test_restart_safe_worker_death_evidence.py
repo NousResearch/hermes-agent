@@ -1,6 +1,7 @@
 """Post-adoption failure visibility (#128509, #129254), not the unknown crash cause."""
 
 import json
+import os
 import sys
 import subprocess
 import time
@@ -10,7 +11,8 @@ import pytest
 
 @pytest.mark.parametrize("manual", [False, True])
 @pytest.mark.parametrize(
-    "death", ["hard_exit", "payload_exception", "concurrent_recovery",
+    "death", [pytest.param("oom", marks=pytest.mark.platforms("linux")),
+              "hard_exit", "payload_exception", "concurrent_recovery",
               "timeout_hard_exit", "timeout_payload_exception"]
 )
 def test_adopted_worker_failure_is_visible(tmp_path, monkeypatch, manual, death):
@@ -53,7 +55,7 @@ def test_adopted_worker_failure_is_visible(tmp_path, monkeypatch, manual, death)
         monkeypatch.setattr(scheduler, "_wait_for_external_cron_worker_body", timeout_after_recovery)
     delivered = []
     monkeypatch.setattr(
-        scheduler, "_deliver_result", lambda *a, **k: delivered.append(True)
+        scheduler, "_deliver_result", lambda job, text, **k: delivered.append(text)
     )
     worker = tmp_path / "worker.py"
     worker.write_text(
@@ -79,13 +81,40 @@ else:
     time.sleep(2)
     sys.stderr.write("worker-probe-startup-sentinel\\n")
     sys.stderr.flush()
+    if DEATH == "oom":
+        print("HTTP 429 rate limit exceeded", file=sys.stderr, flush=True)
+        os.kill(os.getpid(), 15)
     os._exit(9)
 """.replace("DEATH", repr(death.removeprefix("timeout_"))),
         encoding="utf-8",
     )
 
+    if death == "oom":
+        # Stand in for systemd-run and its surviving journal on hosts without a user bus.
+        wrapper = tmp_path / "systemd-run"
+        wrapper.write_text(
+            '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift\nexec "$@"\n',
+            encoding='utf-8',
+        )
+        wrapper.chmod(0o755)
+        journal = tmp_path / "journalctl"
+        journal.write_text(
+            '#!/bin/sh\nfor arg do case "$arg" in USER_UNIT=*) echo "${arg#USER_UNIT=}"; exit;; esac; done\n',
+            encoding='utf-8',
+        )
+        journal.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+
     def dispatch(command, **kwargs):
         flags = command[command.index("--external-worker-file") :]
+        if death == "oom":
+            from gateway import systemd_scope
+
+            monkeypatch.setattr(systemd_scope, "_worker_memory_max_bytes", lambda: 12582912)
+            argv = systemd_scope._build_systemd_scope_argv(
+                [sys.executable, str(worker), *flags], kwargs["unit_suffix"]
+            )
+            return GatewayChildDispatch("scoped", argv)
         return GatewayChildDispatch("degraded", [sys.executable, str(worker), *flags])
 
     monkeypatch.setattr(
@@ -119,6 +148,12 @@ else:
         assert row["status"] == "unknown"
         if death != "concurrent_recovery" and not death.startswith("timeout_"):
             assert "Scheduler restarted" not in row["error"]
+        if death == "oom":
+            assert "HTTP 429" in result["job_error"]
+            assert not record.get("unreachable_retry")
+            for message in (row["error"], result["job_error"], delivered[0]):
+                assert "OOM" in message and "12 MiB" in message
+                assert "side effects ran is unknown" in message
         assert result["claim_released"], result
         assert "worker-probe-startup-sentinel" in (result["job_error"] or ""), result
         assert len(delivered) == 1, result

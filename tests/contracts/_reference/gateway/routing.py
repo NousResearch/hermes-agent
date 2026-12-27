@@ -550,10 +550,18 @@ class InMemoryRoutingRepository:
         if not ids:
             return NeverActivePrune(sessions_deleted=0, routing_entries_deleted=0, sessions_skipped=0, deleted_ids=(), removed_ids=())
         routed_before = self._routes_naming(ids)
-        outcome = self._backend.sessions.delete_many([SessionId(sid) for sid in sorted(ids)], skip_guarded=True, media_root=media_root)  # type: ignore[attr-defined]
+        table = self._sessions()
+        cutoff = time.time() - float(older_than_days) * 86400.0
+        changed = {sid for sid in ids if (row := table.get(sid)) is not None
+                   and not self._never_active(self._record(row), row, cutoff)}
+        delegates = self._backend.sessions._with_delegates  # type: ignore[attr-defined]
+        kept = {sid for sid in ids if changed and not changed.isdisjoint(delegates(table, [sid]))}
+        outcome = self._backend.sessions.delete_many(  # type: ignore[attr-defined]
+            [SessionId(sid) for sid in sorted(ids - kept)], skip_guarded=True, media_root=media_root,
+        )
         if artifacts is not None:
             artifacts.remove_for(outcome.removed_ids)
-        kept = {str(sid) for sid in outcome.skipped_guarded}
+        kept.update(map(str, outcome.skipped_guarded))
         return NeverActivePrune(
             sessions_deleted=outcome.deleted,
             routing_entries_deleted=sum(1 for _scope, _key, sid in routed_before if sid not in kept),

@@ -275,7 +275,19 @@ class RoutingRepository(Protocol):
         ...
 
     def prune_never_active(self, *, older_than_days: float, artifacts: SessionArtifacts | None = None, media_root: str) -> NeverActivePrune:
-        """Delete the ``never_active_keyed_sessions`` candidates (a sequence of transactions): local reset tips (a candidate whose local conversation holds other segments) are excluded; the routing entries naming the rest are counted; the rows are deleted as ``SessionRepository.delete_many(skip_guarded=True)`` deletes them (delegate cascade, retirement and route drop in one write; a row under a live turn lease or compression lock is kept and counted skipped). The prune ends with that delete: the caller runs the delete's post-commit work, then ``sweep_routing_entries_for_sessions`` over ``deleted_ids`` for the entries a concurrent writer re-added. ``routing_entries_deleted`` counts the entries that named a candidate that was not kept, read before the delete. With ``artifacts`` the transcript files of every removed id are unlinked after the delete commits. ``older_than_days < 0`` raises ``ValueError``. ``media_root`` goes to that delete as ``SessionRepository.delete`` takes it."""
+        """Delete the ``never_active_keyed_sessions`` candidates, excluding local conversations
+        with other segments. Recheck eligibility in the deleting transaction. Keep and count as
+        skipped roots that are no longer eligible, are write-guarded, or whose cascade would
+        remove such a candidate. Delegate cascade, retirement and route drop otherwise follow
+        ``SessionRepository.delete_many(skip_guarded=True)``.
+
+        After the delete, the caller runs post-commit work, then
+        ``sweep_routing_entries_for_sessions`` over ``deleted_ids`` for entries a concurrent
+        writer re-added. ``routing_entries_deleted`` counts entries read before the delete that
+        named a candidate that was not kept. With ``artifacts``, unlink files only for removed
+        ids after commit. ``older_than_days < 0`` raises ``ValueError``. ``media_root`` is passed
+        to the delete as in ``SessionRepository.delete``.
+        """
         ...
 
     def sweep_routing_entries_for_sessions(self, session_ids: Iterable[str]) -> int:

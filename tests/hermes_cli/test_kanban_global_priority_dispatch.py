@@ -1022,6 +1022,12 @@ def test_corrupt_fault_mid_tick_quarantines_board(
         healthy = _ready(conn, "healthy-card", assignee="alice", priority=5)
     with kbc.connect(board="second") as conn:
         _ready(conn, "second-card", assignee="bob", priority=9)
+    # Enforce the test's control (B1): the sweep's periodic WAL checkpoint
+    # merges WAL frames left pending by the seeding writes AFTER the mid-tick
+    # quarantine fingerprint is recorded, so the file WOULD change between
+    # ticks and legitimately lift the quarantine ("database changed; retrying
+    # dispatch"). Disable the checkpoint so the control holds deterministically.
+    monkeypatch.setattr(kgd, "_checkpoint_wals", lambda conns, included: None)
     real_lane = kbd._dispatch_lane_task
 
     def corrupt_lane(conn, row, assignee, result, **kw):

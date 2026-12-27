@@ -39,8 +39,10 @@ Admission and fault policy (hardening):
   faults quarantine the board like the connect path. Corrupt-looking DBs are
   quarantined per fingerprint and retried after
   ``CORRUPT_BOARD_RETRY_AFTER_SECONDS`` or on file change, mirroring the
-  legacy gateway quarantine. An unreadable board's occupancy fails open to 0
-  (legacy ``count_running_tasks_other_boards`` parity), so the host cap is
+  legacy gateway quarantine. A mid-tick fingerprint is recorded after the
+  tick's WAL checkpoint, so the sweep's own checkpoint merge cannot lift it.
+  An unreadable board's occupancy fails open to 0 (legacy
+  ``count_running_tasks_other_boards`` parity), so the host cap is
   NOT unconditionally guaranteed while a board is unreadable — the documented
   conservative behavior.
 * **Lane order and the review reservation (legacy review exception).** The
@@ -287,12 +289,20 @@ CORRUPT_BOARD_RETRY_AFTER_SECONDS = 300.0
 
 _QUARANTINED_BOARDS: dict[str, tuple[tuple[str, Optional[int], Optional[int]], float]] = {}
 
+# Mid-tick corruption faults defer their fingerprint to ``_flush_quarantines``
+# AFTER the tick's WAL checkpoint: the checkpoint merges WAL frames left
+# pending by this sweep's own seeding/reclaim writes, and a fingerprint
+# recorded before it would differ from the next tick's and lift the
+# quarantine immediately ("database changed; retrying dispatch").
+_PENDING_QUARANTINES: set[str] = set()
+
 _CORRUPT_DB_MARKERS = ("file is not a database", "database disk image is malformed")
 
 
 def reset_board_quarantine() -> None:
     """Clear the quarantine registry (test isolation seam)."""
     _QUARANTINED_BOARDS.clear()
+    _PENDING_QUARANTINES.clear()
 
 
 def _board_fingerprint(resolved: str) -> tuple:
@@ -498,6 +508,11 @@ def _run_sweep(
             per_profile_running=per_profile_running, headroom=headroom,
         )
     _checkpoint_wals(conns, locked)
+    # Deferred mid-tick quarantines are recorded only now, after the
+    # checkpoint has merged this sweep's pending WAL frames: a fingerprint
+    # taken before the merge would differ from the next tick's and lift the
+    # quarantine immediately (the sweep's own hygiene write is not a repair).
+    _flush_quarantines()
 
 
 def _pick_review_reservation(
@@ -869,15 +884,25 @@ def _quarantine_if_corrupt(slug: str, exc: Exception) -> None:
     """Quarantine a board on a corruption-shaped mid-tick fault.
 
     The same per-fingerprint policy as the connect-time quarantine: the board
-    is skipped until its file changes or the retry timer expires.
+    is skipped until its file changes or the retry timer expires. The
+    fingerprint is recorded by :func:`_flush_quarantines` AFTER the tick's WAL
+    checkpoint, so the sweep's own checkpoint merge cannot lift it on the next
+    tick.
     """
     if not _is_corrupt_db_error(exc):
         return
-    try:
-        resolved = str(_kb.kanban_db_path(board=slug).expanduser().resolve())
-    except Exception:  # health: allow BLE001 -- an unresolvable path still quarantines by slug
-        resolved = slug
-    _quarantine_board(slug, _board_fingerprint(resolved))
+    _PENDING_QUARANTINES.add(slug)
+
+
+def _flush_quarantines() -> None:
+    """Record the deferred mid-tick quarantines with post-checkpoint fingerprints."""
+    while _PENDING_QUARANTINES:
+        slug = _PENDING_QUARANTINES.pop()
+        try:
+            resolved = str(_kb.kanban_db_path(board=slug).expanduser().resolve())
+        except Exception:  # health: allow BLE001 -- an unresolvable path still quarantines by slug
+            resolved = slug
+        _quarantine_board(slug, _board_fingerprint(resolved))
 
 
 def _checkpoint_wals(conns: dict[str, sqlite3.Connection], included: list[tuple[str, str]]) -> None:

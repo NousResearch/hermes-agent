@@ -170,7 +170,8 @@ def test_a_managed_null_override_does_not_block_a_later_pause(tmp_path, monkeypa
 
 @pytest.mark.parametrize("when", ["pending", "refresh", "decompose", "draining"])
 def test_restart_holds_ready_card_but_keeps_reaping(tmp_path, monkeypatch, caplog, when):
-    """A restart may arrive while the watcher is off the event loop (#176560)."""
+    """A restart may arrive while the watcher is off the event loop (#176560). Time limits stay
+    enforced: a hung card nobody ends would hold up the very restart that waits for it."""
     _home(tmp_path, monkeypatch, "kanban:\n  auto_decompose: true\n")
     monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
     monkeypatch.delenv("HERMES_KANBAN_HOME", raising=False)
@@ -185,7 +186,7 @@ def test_restart_holds_ready_card_but_keeps_reaping(tmp_path, monkeypatch, caplo
     runner._serving_state = lambda: "running"
     runner._scale_to_zero_status = lambda *_: None
     tick = 1
-    reaped, decomposed, spawned = set(), [], []
+    reaped, limits_enforced, decomposed, spawned = set(), set(), [], []
     dispatch = kbd.dispatch_once
 
     def spawn(task, _workspace, **kwargs):
@@ -205,6 +206,7 @@ def test_restart_holds_ready_card_but_keeps_reaping(tmp_path, monkeypatch, caplo
     monkeypatch.setattr(kw, "_KanbanDispatcher", Dispatcher)
     monkeypatch.setattr(kw, "_kanban_dispatch_allowed", lambda: True)
     monkeypatch.setattr(kbd, "reap_worker_zombies", lambda: reaped.add(tick) or [])
+    monkeypatch.setattr(kbd, "enforce_max_runtime", lambda conn: limits_enforced.add(tick) or [])
     monkeypatch.setattr(kbd, "dispatch_once", lambda conn, **kw: dispatch(conn, spawn_fn=spawn, **kw))
     real_sleep = asyncio.sleep
     monkeypatch.setattr(kw.asyncio, "sleep", lambda _: real_sleep(0))
@@ -226,7 +228,7 @@ def test_restart_holds_ready_card_but_keeps_reaping(tmp_path, monkeypatch, caplo
     caplog.set_level(logging.WARNING, logger=kw.logger.name)
     asyncio.run(runner._kanban_dispatcher_watcher())
     resumed = [] if when == "draining" else [kw._HEALTH_WINDOW + 1]
-    assert reaped == set(range(1, kw._HEALTH_WINDOW + 1 + len(resumed)))
+    assert reaped == limits_enforced == set(range(1, kw._HEALTH_WINDOW + 1 + len(resumed)))
     assert decomposed == ([1] if when == "decompose" else []) + resumed
     assert spawned == [(tick, card) for tick in resumed]
     assert "kanban dispatcher stuck" not in caplog.text

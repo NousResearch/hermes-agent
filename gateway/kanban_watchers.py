@@ -280,12 +280,13 @@ class GatewayKanbanWatchersMixin:
         bad_ticks = 0
         last_warn_at = 0
         results: Optional[list] = None
-        dispatcher = _KanbanDispatcher(_kb, settings)
 
         def restarting() -> bool:
-            # Restart-when-idle still accepts completion notices. Starting another
-            # worker can keep feeding that wait indefinitely on a busy board.
+            # The wait still serves turns and notices, so new workers from a busy board can keep
+            # the gateway from ever being idle. Running cards finish; the rest start after it.
             return getattr(self, "_restart_requested", False) or getattr(self, "_draining", False)
+
+        dispatcher = _KanbanDispatcher(_kb, settings, hold_starts=restarting)
 
         logger.info("kanban dispatcher: embedded in gateway (interval=%.1fs)", interval)
         while self._running:
@@ -300,8 +301,11 @@ class GatewayKanbanWatchersMixin:
                 logger.exception("kanban dispatcher: zombie reaper failed")
 
             try:
-                allowed = _kanban_dispatch_allowed() and not restarting()
-                if allowed:
+                # Emergency stop (`hermes pause`): no auto-decompose or
+                # dispatch while paused; running workers finish naturally.
+                if not _kanban_dispatch_allowed():
+                    bad_ticks = 0
+                else:
                     # Re-read the auto-decompose toggle live so disabling it
                     # takes effect on the next tick, not on restart.
                     _ad_enabled, _ad_per_tick = _resolve_auto_decompose_settings(_load_config)
@@ -309,12 +313,9 @@ class GatewayKanbanWatchersMixin:
                     # kanban.max_in_progress must apply without a restart, which
                     # is what strands in-flight workers.
                     await _to_thread_process_service(dispatcher.refresh_caps, _load_config)
-                    # Either off-loop step can outlast a restart request.
+                    # See #49638.
                     if _ad_enabled and not restarting():
                         await _to_thread_process_service(dispatcher.auto_decompose_tick, _ad_per_tick)
-                if not allowed or restarting():
-                    bad_ticks = 0
-                else:
                     results = await _to_thread_process_service(dispatcher.tick_once)
                     any_spawned = _log_spawn_results(results)
                     ready_pending = await _to_thread_process_service(dispatcher.ready_nonempty)

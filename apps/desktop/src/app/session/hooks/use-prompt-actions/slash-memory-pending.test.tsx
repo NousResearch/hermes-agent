@@ -115,8 +115,8 @@ it('falls back to the backend output on an older runtime without the pending end
   vi.mocked(getPendingMemoryWrites).mockRejectedValue(
     Object.assign(new Error('404: {"detail":"Not Found"}'), { statusCode: 404 })
   )
-  const requestGateway = vi.fn(async (method: string) =>
-    (method === 'slash.exec' ? { output: 'No memory writes are pending.' } : {}) as never
+  const requestGateway = vi.fn(
+    async (method: string) => (method === 'slash.exec' ? { output: 'No memory writes are pending.' } : {}) as never
   )
   const handle = await openHarness(requestGateway)
 
@@ -130,8 +130,8 @@ it('falls back to the backend output on an older runtime without the pending end
 })
 
 it('leaves every other /memory subcommand on the backend', async () => {
-  const requestGateway = vi.fn(async (method: string) =>
-    (method === 'slash.exec' ? { output: 'approved' } : {}) as never
+  const requestGateway = vi.fn(
+    async (method: string) => (method === 'slash.exec' ? { output: 'approved' } : {}) as never
   )
   const handle = await openHarness(requestGateway)
 
@@ -148,12 +148,14 @@ it('treats only a missing route as the older-runtime fallback', () => {
   expect(isMissingPendingMemoryEndpoint(new Error('404: {"detail":"Not Found"}'))).toBe(true)
   expect(
     isMissingPendingMemoryEndpoint(
-      new Error("Error invoking remote method 'hermes:api': Error: 404: {\"detail\":\"No such API endpoint: /api/memory/pending\"}")
+      new Error(
+        'Error invoking remote method \'hermes:api\': Error: 404: {"detail":"No such API endpoint: /api/memory/pending"}'
+      )
     )
   ).toBe(true)
   expect(
     isMissingPendingMemoryEndpoint(
-      new Error("Error invoking remote method 'hermes:api': Error: 405: {\"detail\":\"Method Not Allowed\"}")
+      new Error('Error invoking remote method \'hermes:api\': Error: 405: {"detail":"Method Not Allowed"}')
     )
   ).toBe(true)
   expect(

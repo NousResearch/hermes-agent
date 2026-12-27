@@ -63,9 +63,9 @@ const copy: Record<BundledLocale, Copy> = {
     removeFailed: 'No se pudieron eliminar estas herramientas. Puede que un agente aún las esté usando.'
   },
   pt: {
-    title: 'Comandos e uso do computador',
+    title: 'Comandos e Computer use',
     commands: 'Comandos',
-    computerUse: 'Uso do computador',
+    computerUse: 'Computer use',
     offer: (tools, megabytes) =>
       `Faça o download de ${tools} do GitHub (cerca de ${megabytes} MB) para que os agentes que você permitir possam trabalhar neste computador. A instalação não concede acesso ao dispositivo.`,
     downloading: percent => `Fazendo o download… ${percent}%`,

@@ -89,7 +89,7 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
       name: 'Nome da seção',
       create: 'Criar seção',
       helper:
-        'Organize agentes sob um título, como Clientes. Depois de criá-la, use o menu de um agente para movê-lo para cá.'
+        'Organize agentes sob um título, como Clientes. Depois de criar a seção, use o menu de um agente para movê-lo para cá.'
     }
   },
   ja: {

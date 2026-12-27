@@ -442,7 +442,7 @@ const copy = {
     pluginsDescription: 'Recursos extras do Hermes Market',
     pluginsNone: 'Nenhum',
     runsInApp: 'Executam no app',
-    runsInAppHint: 'Mudar ou remover aqui vale para todos os agentes.',
+    runsInAppHint: 'Mudanças ou remoções aqui valem para todos os agentes.',
     websiteLogins: 'Logins de sites',
     websiteLoginsDescription: 'Sites onde ele pode fazer login no navegador integrado',
     chatApps: 'Apps de chat',

@@ -51,8 +51,8 @@ export const ptOnboarding: Translations['onboarding'] = {
     device_code: 'Abre uma página de verificação no seu navegador — o Hermes conecta automaticamente',
     external: 'Faça login uma vez no seu terminal e depois volte para conversar'
   },
-  startingSignIn: provider => `Iniciando login no ${provider}...`,
-  verifyingCode: provider => `Verificando seu código com o ${provider}...`,
+  startingSignIn: provider => `Iniciando login no ${provider}…`,
+  verifyingCode: provider => `Verificando seu código com o ${provider}…`,
   connectedProvider: provider => `${provider} conectado`,
   connectedPicking: provider => `${provider} conectado. Escolhendo um modelo padrão…`,
   signInFailed: 'O login falhou. Tente novamente.',

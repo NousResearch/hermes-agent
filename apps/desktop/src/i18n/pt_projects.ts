@@ -52,7 +52,7 @@ export const ptProjects: Translations['sidebar']['projects'] = {
   newWorktreeTitle: 'Novo worktree',
   newWorktreeDesc: 'Dê um nome à branch deste worktree.',
   branchPlaceholder: 'ex.: minha-feature',
-  branchOff: () => ({ after: '', before: 'ramificar a partir de ' }),
+  branchOff: () => ({ after: '', before: 'criar branch a partir de ' }),
   baseBranchPlaceholder: 'Buscar branches…',
   baseBranchNone: 'Nenhuma branch encontrada',
   startWorkFailed: 'Não foi possível criar o worktree',

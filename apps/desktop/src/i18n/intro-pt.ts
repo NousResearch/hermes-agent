@@ -36,7 +36,7 @@ export const introPt: Translations['intro'] = {
       'Cole código para revisar, um bug para depurar ou um conceito para destrinchar. Eu guio você passo a passo.',
       'Compartilhe o problema. Eu divido em partes, explico cada uma e deixo você pronto para resolver o próximo sozinho.',
       'Vamos ler o código juntos, achar a causa raiz e construir um modelo mental que você reutilize da próxima vez.',
-      'Diga o tema ou cole o trecho. espere por explicações, diagramas em prosa e exercícios práticos.'
+      'Diga o tema ou cole o trecho. Espere por explicações, diagramas em prosa e exercícios práticos.'
     ],
     kawaii: [
       'cola um bug ou um caminho de arquivo e eu conserto com todo cuidado. testes, diffs, PRs - tudo com carinho extra! *sparkle*',
@@ -81,11 +81,11 @@ export const introPt: Translations['intro'] = {
       'Um erro de digitação, um segfault, uma arquitetura inteira podre - me passe as chaves. Eu volto com testes limpos.'
     ],
     uwu: [
-      'cola um awwchivo com bug ou um objetivo~ weio, pawcho e pwuebo, com huwwitas no diff owo',
-      'me teww a tawa, mesmo que pequenininha~ pwometo commits wiwwios e wefactowizações suaves, nyuu~',
-      'suweita aqui sua mensagem de ewwow! enconwwo o cuwpwit, awwego e deixo uma suite de pwuebas feliz owo',
-      'dame um wepo path ou um buggo e eu encawgo uwu. gww aw código mawo, amabwe contigo~',
-      'posso executaw pwuebas, editaw awchivos e abwiw PW de po-favow-míwawo. sowo di wa pawabwa, amiguito uwu'
+      'cola um awquivo com bug ou um objetivo~ weio, pawcho e pwovo, com diquinhas no diff owo',
+      'me conta a tarefa, mesmo que pequenininha~ pwometo commits wiwwios e wefactowizações suaves, nyuu~',
+      'suewta aqui sua mensagem de ewwow! encontrew o cuwpado, awwumo e deixo uma suite de pwovas feliz owo',
+      'me dá um wepo path ou um buggo e eu encawgo uwu. gww aw código máu, amavwe contigo~',
+      'posso executaw pwovas, editaw awquivos e abwiw PW de po-favow-miwau. só diz a pawavra, amiguinho uwu'
     ],
     philosopher: [
       'Que problema está diante de você? Descreva-o e examinaremos sua forma, sua causa e sua solução.',
@@ -96,7 +96,7 @@ export const introPt: Translations['intro'] = {
     ],
     hype: [
       'Cola esse bug, esse repo, essa ideia de feature doida - EU TÔ TRAVADO. Diffs limpos. Testes verdes. AGORA.',
-      'Joga sua tarefa e me vê dar allo. Arquivos lidos, testes rodados, PRs abertos - hoje NÓS NÃO perdemos, meu.',
+      'Joga sua tarefa e me deixa cozinhar. Arquivos lidos, testes rodados, PRs abertos - hoje NÓS NÃO perdemos, meu.',
       'Traz o bug mais retorcido que você tem. Eu leio, aplico patch, testo e commito como se minha vida dependesse disso. BORA.',
       'Descreve a tarefa. Eu atropelo os arquivos, esmago os testes que falham e deixo um commit que ARREBENTA. Vem, vem, vem.',
       'Erro de digitação minúsculo ou refatoração gigante, tanto faz. Hoje eu entrego código limpo. Diz a tarefa e vamos TRABALHAR.'

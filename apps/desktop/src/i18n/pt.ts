@@ -451,11 +451,11 @@ export const ptOverrides = {
     },
     errors: {
       elevenLabsNeedsKey:
-        'A entrada de voz precisa de uma key da ElevenLabs. Adicione uma em Configurações → Keys.',
+        'A entrada de voz precisa de uma chave de API da ElevenLabs. Adicione uma em Configurações → Chaves de API.',
       noSttProvider:
         'Nenhum provedor de transcrição de voz está pronto para este agente. Escolha um em Configurações → Voz.',
       elevenLabsRejectedKey:
-        'A ElevenLabs não aceitou sua API key. Atualize em Configurações → Keys e tente de novo.',
+        'A ElevenLabs não aceitou sua chave de API. Atualize em Configurações → Chaves de API e tente de novo.',
       diskFull: 'Disco cheio — libere espaço e tente de novo.',
       storageFailure:
         'O Hermes não conseguiu salvar na pasta de dados dele. Abra Manutenção para verificar e reparar.',
@@ -470,8 +470,8 @@ export const ptOverrides = {
           ? 'O servidor retornou um erro. Tente de novo.'
           : `O servidor retornou um erro (${status}). Tente de novo.`,
       openaiRejectedApiKey:
-        'A OpenAI não aceitou sua API key. Atualize em Configurações → Keys e tente de novo.',
-      openaiTtsNeedsKey: 'A voz precisa de uma key da OpenAI. Adicione uma em Configurações → Keys.',
+        'A OpenAI não aceitou sua chave de API. Atualize em Configurações → Chaves de API e tente de novo.',
+      openaiTtsNeedsKey: 'A voz precisa de uma chave de API da OpenAI. Adicione uma em Configurações → Chaves de API.',
       codeSkewRestartRequired:
         'O Hermes foi atualizado, mas continua rodando a versão antiga. Reinicie-o para concluir a atualização.',
       rpcOutOfSync: 'O app e o backend estão em versões diferentes. Atualize os dois.',
@@ -488,7 +488,7 @@ export const ptOverrides = {
     },
     actions: {
       restartHermes: 'Reiniciar o Hermes',
-      openKeys: 'Abrir as Keys',
+      openKeys: 'Abrir as chaves de API',
       openGateways: 'Abrir os Gateways',
       openMaintenance: 'Abrir a Manutenção',
       undoArchive: 'Desfazer'
@@ -499,18 +499,18 @@ export const ptOverrides = {
       autoFallback: (engine, vendor, next) =>
         `${engine} não iniciou com sua conta ${vendor}, então o Auto está usando ${next} nesta chamada.`,
       authFallbackQuota: (engine, account, vendor) =>
-        `Seu allowance de voz ${account} acabou, então esta chamada de ${engine} roda na sua API key ${vendor} (cobrada por minuto).`,
+        `Sua cota de voz ${account} acabou, então esta chamada de ${engine} roda na sua chave de API ${vendor} (cobrada por minuto).`,
       authFallbackRefused: (engine, account, vendor) =>
-        `Seu plano ${account} recusou ${engine}, então esta chamada roda na sua API key ${vendor} (cobrada por minuto).`,
+        `Seu plano ${account} recusou ${engine}, então esta chamada roda na sua chave de API ${vendor} (cobrada por minuto).`,
       authFallbackToNous: (engine, account, vendor, fromKey) =>
         fromKey
-          ? `Sua API key ${vendor} não deu conta desta chamada de ${engine}, então ela roda nos seus créditos Nous (cobrados por segundo).`
+          ? `Sua chave de API ${vendor} não deu conta desta chamada de ${engine}, então ela roda nos seus créditos Nous (cobrados por segundo).`
           : `Seu plano ${account} não deu conta desta chamada de ${engine}, então ela roda nos seus créditos Nous (cobrados por segundo).`,
       subscriptionRefused: (engine, account, vendor, hasKey) =>
         hasKey
-          ? `${engine} não iniciou no seu plano ${account}: o allowance de voz acabou ou a voz não está incluída. Troque ${engine} para sua API key ${vendor} e continue falando.`
-          : `${engine} não iniciou no seu plano ${account}: o allowance de voz acabou ou a voz não está incluída. Adicione uma API key ${vendor} e continue falando.`,
-      useApiKey: vendor => `Usar a API key ${vendor}`,
+          ? `${engine} não iniciou no seu plano ${account}: a cota de voz acabou ou a voz não está incluída. Troque ${engine} para sua chave de API ${vendor} e continue falando.`
+          : `${engine} não iniciou no seu plano ${account}: a cota de voz acabou ou a voz não está incluída. Adicione uma chave de API ${vendor} e continue falando.`,
+      useApiKey: vendor => `Usar a chave de API ${vendor}`,
       microphoneAccessDenied: 'Acesso ao microfone negado.',
       microphoneConstraintsUnsupported: 'Este dispositivo não suporta as restrições do microfone.',
       microphoneFailed: 'Falha no microfone',
@@ -594,7 +594,7 @@ export const ptOverrides = {
   sendDiagnostics: {
     title: 'Enviar diagnósticos à Nous',
     privacyNotice:
-      'Isto envia um pacote de debug para o armazenamento interno da Nous (não é um paste público). Inclui informações do sistema (SO, versões, provedor, quais API keys estão configuradas — nunca as keys em si) e os logs completos de agente, gateway e desktop (até 512 KB cada), que provavelmente contêm conteúdo de conversa, saídas de ferramentas e caminhos de arquivos. Segredos são censurados antes do envio. O pacote só pode ser visto pelo pessoal da Nous e por moderadores do Discord na lista de permissões, e é apagado sozinho depois de 14 dias.',
+      'Isto envia um pacote de debug para o armazenamento interno da Nous (não é um paste público). Inclui informações do sistema (SO, versões, provedor, quais chaves de API estão configuradas — nunca as chaves em si) e os logs completos de agente, gateway e desktop (até 512 KB cada), que provavelmente contêm conteúdo de conversa, saídas de ferramentas e caminhos de arquivos. Segredos são censurados antes do envio. O pacote só pode ser visto pelo pessoal da Nous e por moderadores do Discord na lista de permissões, e é apagado sozinho depois de 14 dias.',
     upload: 'Enviar',
     uploading: 'Enviando…',
     cancel: 'Cancelar',
@@ -855,11 +855,11 @@ export const ptOverrides = {
     nav: {
       providers: 'Provedores',
       providerAccounts: 'Contas',
-      providerApiKeys: 'API keys',
+      providerApiKeys: 'Chaves de API',
       providerCustomEndpoints: 'Endpoints customizados',
       providerLocalModels: 'Modelos locais',
       gateway: 'Gateways',
-      apiKeys: 'Ferramentas e keys',
+      apiKeys: 'Ferramentas e chaves',
       keybinds: 'Atalhos de teclado',
       keysTools: 'Ferramentas',
       keysSettings: 'Configurações',
@@ -955,7 +955,7 @@ export const ptOverrides = {
           'O Hermes parou de esperar o resultado da instalação, mas o plugin ainda pode estar instalando. Feche este diálogo e use "Reexaminar" em Plugins antes de tentar instalar de novo.',
         desktopFailed: 'Falha ao instalar o plugin de desktop',
         missingEnv: (name, vars) =>
-          `${name} está instalado, mas precisa de uma key para funcionar: ${vars}. Adicione agora, ou as ferramentas do plugin vão falhar.`
+          `${name} está instalado, mas precisa de uma chave para funcionar: ${vars}. Adicione agora, ou as ferramentas do plugin vão falhar.`
       }
     },
     vault: {
@@ -1061,7 +1061,7 @@ export const ptOverrides = {
       about: 'Sobre o Hermes Desktop',
       config: 'Buscar nas configurações…',
       gateway: 'Conexão do gateway…',
-      keys: 'Buscar nas API keys…',
+      keys: 'Buscar nas chaves de API…',
       mcp: 'Buscar nos servidores MCP…',
       sessions: 'Buscar nas sessões arquivadas…'
     },
@@ -1532,10 +1532,10 @@ export const ptOverrides = {
       },
       voice: {
         clientDirect:
-          "Quando este app está conectado a um Hermes backend remoto, ele chama os provedores de transcrição e síntese de voz por conta própria com as configurações e a key desse backend, em vez de passar o áudio por ele. Desligado, todo o áudio passa pelo backend.",
+          "Quando este app está conectado a um Hermes backend remoto, ele chama os provedores de transcrição e síntese de voz por conta própria com as configurações e a chave desse backend, em vez de passar o áudio por ele. Desligado, todo o áudio passa pelo backend.",
         autoTts: 'Falar as respostas do assistente automaticamente.',
         voiceChatMode:
-          'Automático escolhe a primeira voz ao vivo abaixo que conseguir iniciar (GPT-Live, depois Grok Voice, depois Gemini Live; um login Nous com acesso pago deixa o GPT-Live pronto), senão Encadeado. Encadeado converte sua fala em texto para o Hermes e depois lê a resposta em voz alta com os provedores abaixo. GPT-Live, Grok Voice e Gemini Live conversam com um único modelo de voz ao vivo que passa tarefas reais para o Hermes. O GPT-Live roda com login do ChatGPT, uma API key da OpenAI ($0,05 por minuto para a camada de voz) ou uma conta Nous com acesso pago (seus créditos, cobrados por segundo; usado por último, quando nenhum dos outros estiver configurado ou puder atender a chamada), o Grok Voice com login SuperGrok / X Premium+ ou uma API key da xAI, e o Gemini Live com uma API key do Gemini; as contas abaixo escolhem qual cada um usa. ElevenLabs Realtime só é escolhido quando você o seleciona: usa sua API key e seus créditos de plano da ElevenLabs ($0,08 por minuto mais os tokens do modelo).',
+          'Automático escolhe a primeira voz ao vivo abaixo que conseguir iniciar (GPT-Live, depois Grok Voice, depois Gemini Live; um login Nous com acesso pago deixa o GPT-Live pronto), senão Encadeado. Encadeado converte sua fala em texto para o Hermes e depois lê a resposta em voz alta com os provedores abaixo. GPT-Live, Grok Voice e Gemini Live conversam com um único modelo de voz ao vivo que passa tarefas reais para o Hermes. O GPT-Live roda com login do ChatGPT, uma chave de API da OpenAI ($0,05 por minuto para a camada de voz) ou uma conta Nous com acesso pago (seus créditos, cobrados por segundo; usado por último, quando nenhum dos outros estiver configurado ou puder atender a chamada), o Grok Voice com login SuperGrok / X Premium+ ou uma chave de API da xAI, e o Gemini Live com uma chave de API do Gemini; as contas abaixo escolhem qual cada um usa. ElevenLabs Realtime só é escolhido quando você o seleciona: usa sua chave de API e seus créditos de plano da ElevenLabs ($0,08 por minuto mais os tokens do modelo).',
         greeting: 'A voz ao vivo diz um oi rápido ("Oi, o que posso fazer?") assim que a chamada conecta.',
         instructions:
           'Como o Hermes deve falar com você em toda conversa de voz, nas suas palavras (idioma, detalhe, pronúncia). Enviado com cada turno falado e adicionado à personalidade de cada voz ao vivo; mensagens digitadas nunca os veem.',
@@ -1543,7 +1543,7 @@ export const ptOverrides = {
           'Peça algumas frases curtas e faláveis (sem tabelas nem blocos de código) quando a resposta for lida em voz alta. Desligado, a dictated é tratada como texto digitado.',
         gptLive: {
           model:
-            'Modelo de voz ao vivo da OpenAI. Deixe vazio para usar gpt-live-1.2 nos créditos Nous e gpt-live-1.1 numa API key da OpenAI; um login do ChatGPT sempre usa o modelo dele. gpt-live-1 está obsoleto.',
+            'Modelo de voz ao vivo da OpenAI. Deixe vazio para usar gpt-live-1.2 nos créditos Nous e gpt-live-1.1 numa chave de API da OpenAI; um login do ChatGPT sempre usa o modelo dele. gpt-live-1 está obsoleto.',
           voice: 'Voz do modo GPT-Live. IDs de voz customizados são aceitos.',
           instructions:
             'Frases extras para a personalidade da voz ao vivo (tom, ritmo, idioma). O Hermes mantém o próprio system prompt.'
@@ -1608,7 +1608,7 @@ export const ptOverrides = {
     personalities: ptPersonalities,
     customEndpoints: {
       active: 'Ativo',
-      apiKeySet: 'API key definida',
+      apiKeySet: 'Chave de API definida',
       use: 'Usar',
       editTitle: 'Editar o endpoint',
       addTitle: 'Adicionar endpoint',
@@ -1618,8 +1618,8 @@ export const ptOverrides = {
         endpointUrl: 'URL do endpoint',
         defaultModel: 'Modelo padrão',
         context: 'Contexto',
-        apiKey: 'API key',
-        apiKeyNewPlaceholder: 'Deixe em branco para manter a key atual',
+        apiKey: 'Chave de API',
+        apiKeyNewPlaceholder: 'Deixe em branco para manter a chave atual',
         apiKeyPlaceholder: 'Opcional',
         useNewChats: 'Usar em chats novos',
         discoverModels: 'Descobrir modelos'
@@ -1787,18 +1787,18 @@ export const ptOverrides = {
       windowReattach: 'A imagem da janela não foi enviada. Anexe a janela de novo para incluí-la.'
     },
     credentials: {
-      pasteKey: 'Colar a key',
-      pasteLabelKey: label => `Colar a key ${label}`,
+      pasteKey: 'Colar a chave',
+      pasteLabelKey: label => `Colar a chave ${label}`,
       optional: 'Opcional',
       enterValueFirst: 'Digite um valor primeiro.',
       couldNotSave: 'Não foi possível salvar a credencial.',
       remove: 'Remover',
-      getKey: 'Pegar uma key',
+      getKey: 'Pegar uma chave',
       saving: 'Salvando'
     },
     envActions: {
       actions: 'Ações',
-      manageInKeys: 'Gerenciar nas API keys',
+      manageInKeys: 'Gerenciar nas chaves de API',
       docs: 'Docs',
       hideValue: 'Ocultar o valor',
       revealValue: 'Mostrar o valor',
@@ -2008,13 +2008,13 @@ export const ptOverrides = {
       sshHermesPathPlaceholder: 'detecção automática',
       sshTestConnection: 'Testar o SSH',
       sshConnect: 'Conectar',
-      sshButtonsHint: 'Salvar vale no próximo lançamento. Conectar reconecta agora.',
+      sshButtonsHint: 'Salvar vale na próxima inicialização. Conectar reconecta agora.',
       sshReachable: (host, platform) => `Acessível: ${host} (${platform}) — Hermes encontrado`,
       sshIncompleteHost: 'Informe um host SSH antes de conectar.',
       sshErrUnreachable:
         'Não foi possível alcançar esse host por SSH. Verifique o host, a porta e sua rede.',
       sshErrAuth:
-        'Falha na autenticação SSH. Carregue sua key no ssh-agent (ssh-add) ou defina um IdentityFile no ~/.ssh/config — o Hermes roda ssh sem interação.',
+        'Falha na autenticação SSH. Carregue sua chave no ssh-agent (ssh-add) ou defina um IdentityFile no ~/.ssh/config — o Hermes roda ssh sem interação.',
       sshErrHostKey:
         'A chave do host MUDOU desde a última conexão. Confirme que isso é esperado e então rode ssh-keygen -R <host> e reconecte.',
       sshErrNotInstalled:
@@ -2030,13 +2030,13 @@ export const ptOverrides = {
       sshErrUnknown: 'Falha na conexão SSH.'
     },
     keys: {
-      loading: 'Carregando as API keys e credenciais…',
-      failedLoad: 'Falha ao carregar as API keys',
+      loading: 'Carregando as chaves de API e credenciais…',
+      failedLoad: 'Falha ao carregar as chaves de API',
       empty: 'Nada configurado nesta categoria ainda.',
-      customTitle: 'Keys customizadas',
+      customTitle: 'Chaves personalizadas',
       customHint:
         'Variáveis de ambiente no .env que o Hermes não define sozinho. Use para skills, scripts, servidores MCP ou suas próprias ferramentas.',
-      addCustomKey: 'Adicionar uma key customizada',
+      addCustomKey: 'Adicionar uma chave personalizada',
       customKeyName: 'Nome da variável',
       customKeyNamePlaceholder: 'ex. MINHA_KEY_DE_SERVICO',
       customKeyExists: 'Já existe uma variável com este nome.',
@@ -2073,7 +2073,7 @@ export const ptOverrides = {
       remove: 'Remover',
       test: 'Testar a conexão',
       capabilitySummary: (tools, prompts, resources) =>
-        `${[`${tools} ${tools === 1 ? 'ferramenta' : 'ferramentas'}`, ...(prompts ? [`${prompts} ${prompts === 1 ? 'prompt' : 'prompts'}`] : []), ...(resources ? [`${resources} ${resources === 1 ? 'recurso' : 'recursos'}`] : [])].join(', ')} habilitadas`,
+        `${[`${tools} ${tools === 1 ? 'ferramenta habilitada' : 'ferramentas habilitadas'}`, ...(prompts ? [`${prompts} ${prompts === 1 ? 'prompt habilitado' : 'prompts habilitados'}`] : []), ...(resources ? [`${resources} ${resources === 1 ? 'recurso habilitado' : 'recursos habilitados'}`] : [])].join(', ')}`,
       costTokens: tokens => `~${tokens} tok/chamada`,
       usage30d: uses => `${uses} usos/30d`,
       statusConnecting: 'Conectando…',
@@ -2147,7 +2147,7 @@ export const ptOverrides = {
         failedTitle: 'Falha na cobrança',
         unconfirmedTitle: 'Resultado da cobrança não confirmado',
         unconfirmedBody: message =>
-          `${message} O resultado da sua última cobrança não foi confirmado - confira seu saldo/histórico antes de tentar de novo.`,
+          `${message} O resultado da sua última cobrança não foi confirmado — confira seu saldo/histórico antes de tentar de novo.`,
         checkTitle: 'Não foi possível verificar a cobrança',
         checkBody: 'Não foi possível verificar a cobrança.',
         untrackedTitle: 'Não foi possível rastrear a cobrança',
@@ -2312,9 +2312,9 @@ export const ptOverrides = {
             barLabel: title => `${title} — uso incluído usado`,
             captionPaused: 'Pausado: o pagamento da assinatura falhou',
             captionPausedOther: 'Pausado: veja a Cobrança no Portal',
-            captionTopTierUsedUp: 'Allowance mensal esgotado, os créditos cobrem o resto',
+            captionTopTierUsedUp: 'Cota mensal esgotada, os créditos cobrem o resto',
             captionTopTierUsedUpKeepGoingOff:
-              'Allowance mensal esgotado, os outros modelos incluídos ainda funcionam',
+              'Cota mensal esgotada, os outros modelos incluídos ainda funcionam',
             captionResetsIn: duration => `Reinicia em ${duration}`,
             captionIncluded: 'Uso incluído',
             valueUsed: percent => `${percent} usado`
@@ -2349,7 +2349,7 @@ export const ptOverrides = {
           messageBySelf: 'Você parou os gastos remotos deste terminal.'
         },
         remoteSpendingReconnect: who =>
-          `${who} Reconecte em Configurações -> Gateway para reautorizar este dispositivo.`,
+          `${who} Reconecte em Configurações → Gateway para reautorizar este dispositivo.`,
         sessionRevoked: {
           title: 'Sessão desconectada',
           message: 'Sua sessão foi desconectada. Entre de novo em Configurações → Gateway.'
@@ -2385,11 +2385,11 @@ export const ptOverrides = {
           messageHeadroom: remaining => `🔴 Teto mensal de gastos atingido — restam $${remaining}.`
         },
         rateLimited: {
-          title: 'Cobranças demais agora',
+          title: 'Excesso de cobranças agora',
           message: mins =>
             mins > 0
-              ? `🟡 Cobranças demais agora (tente de novo em ~${mins} min). Isso não é uma falha de pagamento.`
-              : '🟡 Cobranças demais agora. Isso não é uma falha de pagamento.'
+              ? `🟡 Excesso de cobranças agora (tente de novo em ~${mins} min). Isso não é uma falha de pagamento.`
+              : '🟡 Excesso de cobranças agora. Isso não é uma falha de pagamento.'
         },
         stripeUnavailable: {
           title: 'O Stripe está com dificuldade',
@@ -2421,9 +2421,9 @@ export const ptOverrides = {
     },
     providers: {
       connectAccount: 'Conectar uma conta',
-      haveApiKey: 'Tem uma API key em vez disso?',
+      haveApiKey: 'Tem uma chave de API em vez disso?',
       intro:
-        'Entre com uma assinatura — sem API key para copiar. O Hermes roda o login pelo navegador para você, aqui mesmo no app.',
+        'Entre com uma assinatura — sem chave de API para copiar. O Hermes roda o login pelo navegador para você, aqui mesmo no app.',
       connected: 'Conectado',
       collapse: 'Recolher',
       connectAnother: 'Conectar outro provedor',
@@ -2432,7 +2432,7 @@ export const ptOverrides = {
       disconnectInTerminal: 'Desconectar (roda o comando de remoção no terminal)',
       removeConfirm: provider => `Remover ${provider}?`,
       removeExternalGeneric: provider => `${provider} é gerenciado pela própria CLI dele — remova lá.`,
-      removeKeyManaged: provider => `${provider} é configurado por uma API key. Remova em API Keys.`,
+      removeKeyManaged: provider => `${provider} é configurado por uma chave de API. Remova em Chaves de API.`,
       removeTerminalConfirm: (provider, command) =>
         `Desconectar ${provider}? Isso roda "${command}" no terminal para limpar a credencial.`,
       removeTerminalRunning: provider => `Rodando o disconnect de ${provider} no terminal…`,
@@ -2450,7 +2450,7 @@ export const ptOverrides = {
       disconnectConfirm:
         "Isto revoga o acesso do Hermes junto ao provedor e remove as credenciais neste dispositivo.",
       failedRemove: provider => `Não foi possível remover ${provider}`,
-      noProviderKeys: 'Nenhuma API key de provedor disponível.',
+      noProviderKeys: 'Nenhuma chave de API de provedor disponível.',
       searchKeys: 'Buscar provedores…',
       noKeysMatch: 'Nenhum provedor corresponde à sua busca.',
       localEndpoint: {
@@ -2515,7 +2515,7 @@ export const ptOverrides = {
       noProviders: 'Nenhum provedor disponível para este toolset agora.',
       ready: 'Pronto',
       needsSignIn: 'Precisa de login',
-      needsSetup: 'Precisa de setup',
+      needsSetup: 'Precisa de configuração',
       activeBackend: 'Ativo',
       activeBackendHint: 'Este é o seu backend ativo',
       useBackend: 'Usar este backend',
@@ -2523,7 +2523,7 @@ export const ptOverrides = {
         'Incluído com uma assinatura Nous — entre com sua conta Nous para ativar.',
       nousAuthNeededTitle: 'Entre com sua conta Nous',
       nousAuthNeededMessage: provider =>
-        `${provider} está salva, mas só vai funcionar depois que você entrar com sua conta Nous.`,
+        `A credencial do ${provider} está salva, mas só vai funcionar depois que você entrar com sua conta Nous.`,
       nousAuthSignIn: 'Entrar',
       nousAuthDoneTitle: 'Conta Nous conectada',
       nousAuthDoneMessage: 'Seus backends de assinatura estão ativos agora.',
@@ -2533,7 +2533,7 @@ export const ptOverrides = {
       oauthAuthDoneTitle: provider => `${provider} conectado`,
       oauthAuthDoneMessage: 'Login concluído. Este backend está pronto para usar.',
       oauthAuthFailed: provider => `O login de ${provider} não terminou`,
-      noApiKeyRequired: 'Nenhuma API key necessária.',
+      noApiKeyRequired: 'Nenhuma chave de API necessária.',
       postSetupHint: step =>
         `Este backend precisa de uma instalação única (${step}). Roda nesta máquina — pode levar alguns minutos.`,
       postSetupInstalledHint: 'Instalado. Rode o setup de novo só se algo estiver quebrado.',
@@ -2574,7 +2574,7 @@ export const ptOverrides = {
         loading: 'Verificando os backends de execução…',
         failedLoad: 'Não foi possível carregar os backends de terminal',
         ready: 'Pronto',
-        needsSetup: 'Precisa de setup',
+        needsSetup: 'Precisa de configuração',
         unavailable: 'Indisponível',
         inUse: 'Em uso',
         selectedTitle: 'Backend selecionado',
@@ -2686,15 +2686,15 @@ export const ptOverrides = {
     visionModelHint:
       'A visão usa sua configuração de modelo auxiliar — o modelo com suporte a imagem é escolhido lá, não aqui por provedor.',
     visionModelLink: 'Escolher modelo de visão em Configurações → Modelos',
-    toolsetsEnabled: (enabled, total) => `${enabled}/${total} conjuntos de ferramentas ativados`,
+    toolsetsEnabled: (enabled, total) => `${enabled}/${total} toolsets ativados`,
     configureToolset: label => `Configurar ${label}`,
-    toggleToolset: (label, enabled) => `${enabled ? 'Ligar' : 'Desligar'} o conjunto de ferramentas ${label}`,
+    toggleToolset: (label, enabled) => `${enabled ? 'Ligar' : 'Desligar'} o toolset ${label}`,
     skillsLoadFailed: 'Falha ao carregar as skills',
-    toolsetsRefreshFailed: 'Falha ao atualizar os conjuntos de ferramentas',
+    toolsetsRefreshFailed: 'Falha ao atualizar os toolsets',
     skillEnabled: 'Skill ativada',
     skillDisabled: 'Skill desativada',
-    toolsetEnabled: 'Conjunto de ferramentas ativado',
-    toolsetDisabled: 'Conjunto de ferramentas desativado',
+    toolsetEnabled: 'Toolset ativado',
+    toolsetDisabled: 'Toolset desativado',
     appliesToNewSessions: name => `${name} se aplica a novas sessões.`,
     failedToUpdate: name => `Falha ao atualizar ${name}`,
     sortMostUsed: 'Mais usados',
@@ -2861,10 +2861,10 @@ export const ptOverrides = {
       policyAllow: 'Instalação permitida',
       policyAsk: 'Revise antes de instalar',
       policyBlock: 'Instalação bloqueada pela política',
-      findings: count => `${count} ${count === 1 ? 'constatação' : 'constatações'}`,
-      noFindings: 'Nenhuma constatação de segurança.',
-      installStarted: name => `Instalando ${name}...`,
-      uninstallStarted: name => `Desinstalando ${name}...`,
+      findings: count => `${count} ${count === 1 ? 'achado' : 'achados'}`,
+      noFindings: 'Nenhum achado de segurança.',
+      installStarted: name => `Instalando ${name}…`,
+      uninstallStarted: name => `Desinstalando ${name}…`,
       updateStarted: 'Atualizando as skills instaladas…',
       actionFailed: 'Falha na ação da skill',
       installBlockedTitle: name => `Não foi possível instalar ${name}`,
@@ -4089,7 +4089,7 @@ export const ptOverrides = {
     voiceEngine: 'Motor de conversa por voz',
     voiceEngineChained: 'Speech-to-text + voz do Hermes',
     voiceEngineLive: 'GPT-Live (full-duplex, delega ao Hermes)',
-    voiceEngineLiveNeedsKey: 'GPT-Live: faça login no Nous ou ChatGPT, ou adicione uma chave de API da OpenAI',
+    voiceEngineLiveNeedsKey: 'GPT-Live: entre no Nous ou ChatGPT, ou adicione uma chave de API da OpenAI',
     voiceEngineGeminiLive: 'Gemini Live (full-duplex, delega ao Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: adicione uma chave de API do Gemini',
     voiceEngineNotInNous: 'O GPT-Live roda na sua conta Nous (acesso pago), no seu login do ChatGPT ou numa chave da OpenAI; as outras vozes ao vivo rodam na sua própria conta xAI, Google ou ElevenLabs. Speech-to-text + voz do Hermes funciona com o Nous.',
@@ -4126,13 +4126,13 @@ export const ptOverrides = {
     voiceEngineAuto: 'Auto (melhor voz ao vivo com uma chave)',
     voiceEngineAutoPicked: name => `Auto — ${name}`,
     voiceEngineGrokLive: 'Grok Voice (full-duplex, delega ao Hermes)',
-    voiceEngineGrokLiveNeedsKey: 'Grok Voice: faça login ou adicione uma chave de API da xAI',
+    voiceEngineGrokLiveNeedsKey: 'Grok Voice: entre ou adicione uma chave de API da xAI',
     voiceEngineElevenLabsLive: 'ElevenLabs Realtime (full-duplex, delega ao Hermes)',
     voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime: adicione uma chave de API da ElevenLabs',
     voiceEngineElevenLabsLiveShort: 'ElevenLabs',
     voiceEngineGrokLiveShort: 'Grok Voice',
-    voiceEngineSignIn: account => `Fazer login com ${account}`,
-    voiceDictation: 'Dictado por voz',
+    voiceEngineSignIn: account => `Entrar com ${account}`,
+    voiceDictation: 'Ditado por voz',
     speakReplies: 'Ler respostas em voz alta',
     stopSpeakingReplies: 'Parar de ler respostas em voz alta',
     wakeWord: phrase => `Palavra de ativação "${phrase}"`,
@@ -4359,7 +4359,7 @@ export const ptOverrides = {
         text: 'Por favor, faça um plano de implementação conciso antes de mudar o código.'
       },
       explainThis: {
-        label: 'Explica isto',
+        label: 'Explicar isto',
         description: 'Percorre como o código selecionado funciona e linka os arquivos principais.',
         text: 'Por favor, explique como isto funciona e me aponte os arquivos principais.'
       }
@@ -4663,7 +4663,7 @@ export const ptOverrides = {
     releaseNotes: 'Notas de versão',
     onLatest: 'Você está na versão mais recente.',
     installing: 'Uma atualização está sendo instalada.',
-    cantReach: 'Não conseguimos alcançar o servidor de atualizações.',
+    cantReach: 'O Hermes não conseguiu alcançar o servidor de atualizações.',
     tapCheck: 'Toque em "Verificar agora" para procurar atualizações.',
     updateReady: count => `Uma nova atualização está pronta (${count} alteração${count === 1 ? '' : 'ões'} incluída${count === 1 ? '' : 's'}).`,
     updateReadyUnknown: 'Uma nova atualização está pronta.',
@@ -4714,7 +4714,7 @@ export const ptOverrides = {
     },
     oneTimeTitle: 'O Hermes precisa de uma instalação única',
     unsupportedDesc: platform =>
-      `A instalação automática no primeiro uso ainda não está disponível em ${platform}. Abra o Terminal e rode o comando abaixo e depois abra o app de novo. Os próximos launches pulam esta etapa.`,
+      `A instalação automática no primeiro uso ainda não está disponível em ${platform}. Abra o Terminal e rode o comando abaixo e depois abra o app de novo. Os próximos inícios do app pulam esta etapa.`,
     installCommand: 'Comando de instalação',
     copyCommand: 'Copiar comando',
     viewDocs: 'Ver docs de instalação',
@@ -4771,7 +4771,7 @@ export const ptOverrides = {
     failedDesc:
       'Uma das etapas de configuração não terminou. Isso acontece quando outra cópia do Hermes está rodando, a conexão com a internet caiu ou o antivírus bloqueou o instalador. Feche as outras janelas do Hermes e escolha Recarregar e tentar de novo. Se falhar outra vez, abra os logs e envie para o suporte.',
     activeDesc:
-      'Esta é uma configuração única. O instalador do Hermes está baixando dependências e configurando sua máquina. Os próximos launches pulam esta etapa.',
+      'Esta é uma configuração única. O instalador do Hermes está baixando dependências e configurando sua máquina. Os próximos inícios do app pulam esta etapa.',
     progress: (completed, total) => `${completed} de ${total} etapas concluídas`,
     currentStage: stage => ` -- agora: ${stage}`,
     fetchingManifest: 'Buscando o manifesto do instalador…',
@@ -4837,7 +4837,7 @@ export const ptOverrides = {
     alreadySignedInBody: 'Este Hermes já está conectado a uma conta Nous.',
     offer: {
       heading: 'Continue com o Hermes',
-      body: "Você está no allowance gratuito. Se continuar usando o Hermes, vai começar a esbarrar em limites. Entre com uma conta Nous gratuita para um allowance maior.",
+      body: "Você está na cota gratuita. Se continuar usando o Hermes, vai começar a esbarrar em limites. Entre com uma conta Nous gratuita para uma cota maior.",
       signIn: 'Entrar',
       notNow: 'Agora não'
     },
@@ -4917,7 +4917,7 @@ export const ptOverrides = {
     addCustomModel: 'Adicionar modelo customizado',
     removeCustomModel: 'Remover modelo customizado',
     resetToDefaults: 'Voltar ao padrão',
-    resetConfirm: 'Voltar a visibilidade dos modelos ao padrão?',
+    resetConfirm: 'Redefinir a visibilidade dos modelos para o padrão?',
     resetDescription:
       'Suas escolhas de modelos visíveis e ocultos são limpas e a lista padrão de cada provedor volta. Os modelos customizados que você adicionou são mantidos e exibidos.',
     resetAction: 'Restaurar'
@@ -5085,11 +5085,11 @@ export const ptOverrides = {
       contextUsagePanel: {
         allowance: {
           failed: when => `O uso não pôde ser atualizado (próxima tentativa ${when})`,
-          freshChat: 'Todo chat deste plano compartilha o allowance. Um chat novo libera contexto, não allowance.',
+          freshChat: 'Todo chat deste plano compartilha a cota. Um chat novo libera contexto, não cota.',
           lastRead: ago => `Última leitura ${ago}, não ao vivo.`,
           resetsIn: when => `reinicia em ${when}`,
           throttled: when => `As leituras de uso têm limite de taxa (próxima tentativa ${when})`,
-          title: 'Allowance do plano',
+          title: 'Cota do plano',
           unavailable: 'O uso não está disponível agora',
           used: percent => `${percent} usado`
         },
@@ -5119,7 +5119,7 @@ export const ptOverrides = {
         tokenSummary: (used, max) => `${used} / ${max} tokens`
       },
       focusedSince: 'Focado há',
-      focusedSinceTitle: 'Tempo desde que este chat foi focado — não há quanto tempo o turno está rodando',
+      focusedSinceTitle: 'Tempo desde que este chat foi focado — e não por quanto tempo o turno está em execução',
       yoloOn: 'YOLO ligado — aprovando comandos perigosos automaticamente. Shift+click alterna globalmente.',
       yoloOff: 'YOLO desligado. Shift+click alterna globalmente.',
       modelNone: 'nenhum',
@@ -5209,7 +5209,7 @@ export const ptOverrides = {
     missingTarget: 'Esse caminho não existe neste computador',
     missingTitle: 'O arquivo não existe mais',
     missingBody: label =>
-      `${label} foi apagado, movido ou o local temporário foi limpo. Esta aba não será restaurada no próximo launch.`,
+      `${label} foi apagado, movido ou o local temporário foi limpo. Esta aba não será restaurada no próximo início.`,
     opening: 'Abrindo…',
     hide: 'Ocultar',
     openPreview: 'Abrir a prévia',
@@ -5303,7 +5303,7 @@ export const ptOverrides = {
     restore: 'Restaurar',
     closeRunningTitle: 'Fechar a aba em execução?',
     closeRunningBody:
-      'Este chat ainda está trabalhando (ou esperando sua entrada). Fechar a aba esconde — a sessão guarda o progresso e pode ser reaberta pela barra lateral.',
+      'Este chat ainda está trabalhando (ou esperando sua entrada). Fechar a aba oculta o chat — a sessão guarda o progresso e pode ser reaberta pela barra lateral.',
     closeRunningConfirm: 'Fechar aba',
     reload: 'Recarregar',
     closeOthers: 'Fechar as outras',
@@ -5388,7 +5388,7 @@ export const ptOverrides = {
           : `Vai retomar quando ${count} tarefas em segundo plano terminarem`,
       thinking: 'Pensando',
       thought: 'Pensou',
-      thoughtBriefly: 'Pensou briefly',
+      thoughtBriefly: 'Pensou brevemente',
       thoughtFor: duration => `Pensou por ${duration}`,
       worked: 'Trabalhou',
       workedFor: duration => `Trabalhou por ${duration}`,
@@ -5440,8 +5440,8 @@ export const ptOverrides = {
       errorCodes: ptErrorCodes,
       errorAuthKinds: {
         api_key: {
-          title: provider => `${provider} rejeitou sua API key`,
-          body: () => 'A key salva é inválida ou foi revogada. Atualize-a e envie sua mensagem de novo.'
+          title: provider => `${provider} rejeitou sua chave de API`,
+          body: () => 'A chave salva é inválida ou foi revogada. Atualize-a e envie sua mensagem de novo.'
         },
         oauth: {
           title: provider => `Entre com ${provider} de novo`
@@ -5483,7 +5483,7 @@ export const ptOverrides = {
       errorCompressFailed: 'Não foi possível comprimir a conversa',
       errorOpenHermesFolder: 'Abrir a pasta do Hermes',
       errorOpenHermesFolderFailed: 'Não foi possível abrir a pasta do Hermes',
-      errorUpdateApiKey: 'Atualizar a API key',
+      errorUpdateApiKey: 'Atualizar a chave de API',
       errorSignInAgain: provider => `Entre com ${provider} de novo`,
       errorSignInFreeTier: 'Entre ou cadastre-se no Nous Portal',
       errorConnectProvider: 'Usar outro provedor',
@@ -5725,7 +5725,7 @@ export const ptOverrides = {
     vaultSaveSendFailed: 'Não foi possível salvar o login',
     vaultSaveTitle: site => `Salvar seu login do ${site}?`,
     vaultSaveDesc: origin =>
-      `O Hermes chegou a uma página de login em ${origin} e não tem login para ela. Digite uma vez aqui; fica criptografado nesta máquina e é preenchido na página sem o modelo nunca ver a senha.`,
+      `O Hermes chegou a uma página de login em ${origin} e não tem login para ela. Digite-o uma vez aqui; ele fica criptografado nesta máquina e é preenchido na página sem o modelo nunca ver a senha.`,
     vaultSaveIdentifierLabel: 'E-mail ou usuário',
     vaultSaveIdentifierPlaceholder: 'voce@exemplo.com',
     vaultSavePasswordPlaceholder: 'Senha',
@@ -5824,7 +5824,7 @@ export const ptOverrides = {
     modelSwitchFailed: 'Falha ao trocar de modelo',
     modelSwitchKeepLabel: 'Manter o modelo atual',
     modelSwitchStaleNotice: 'A seleção mudou — a troca de modelo não foi aplicada.',
-    hydrationSyncing: (profile: string) => `Sincronizando ${profile}...`,
+    hydrationSyncing: (profile: string) => `Sincronizando ${profile}…`,
     sessionExported: 'Sessão exportada',
     sessionExportFailed: 'Não foi possível exportar a sessão',
     imageSaved: 'Imagem salva',

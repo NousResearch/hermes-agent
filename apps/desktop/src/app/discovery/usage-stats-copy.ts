@@ -146,7 +146,7 @@ const pt: UsageStatsCopy = {
     title: 'Compartilhar estatísticas de uso?',
     body: 'Ajude a melhorar sua experiência compartilhando o uso do Hermes.',
     details: 'Detalhes',
-    share: 'Compartilar com Nous',
+    share: 'Compartilhar com Nous',
     decline: 'Não, obrigado',
     later: 'Mover para as notificações'
   },
@@ -157,7 +157,7 @@ const pt: UsageStatsCopy = {
     sending:
       'Inclui o layout do Desktop, o estilo da barra lateral e o espaçamento, mesmo nos padrões. Enviadas uma vez por dia com um ID aleatório. Desative quando quiser nas configurações. Uma instalação nova que compartilha pode receber alguns recursos novos mais tarde que as outras, para que possamos comparar.',
     seeShared: 'Ver o que é compartilhado',
-    share: 'Compartilar estatísticas',
+    share: 'Compartilhar estatísticas',
     notNow: 'Agora não'
   },
   tray: {

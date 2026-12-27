@@ -617,7 +617,7 @@ const general = {
     deleteTitle: 'Excluir agente',
     deleteDescription: 'Remove permanentemente este agente e as configurações dele.',
     color: 'Cor',
-    colorDescription: 'Colore este agente na lista.',
+    colorDescription: 'Define a cor deste agente na lista.',
     colorSwatch: 'Cor',
     envKeys: 'Chaves de ambiente',
     envKeysDescription: 'Variáveis e chaves de API no arquivo .env deste agente.',

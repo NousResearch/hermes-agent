@@ -1,6 +1,6 @@
 name: hermes-newswire
 repo: https://github.com/tony-simons-aiowa/hermes-newswire
-sha: bbc28b468df238a1ec65241b5727f08011f3b33c
+sha: adcbb718f7eca09a865adc1309acac325364b400
 description: 'Breaking-news ticker for Hermes Desktop: a scrolling RSS/Atom/JSON-Feed strip above the
   statusbar with per-source favicons, feed search + discovery, grouping modes, offline cache, and
   in-app reading. Zero API keys, zero model tokens.'

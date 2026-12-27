@@ -415,8 +415,9 @@ def collect_paths(args: list[str]) -> list[Path]:
         p = Path(arg)
         if p.is_dir():
             # Runtime and docs load only *.yaml; collect *.yml and other letter cases (Windows loads
-            # x.YAML) so validate_file fails the gate instead of a stray entry passing CI unread.
-            paths.extend(sorted(f for f in p.iterdir() if f.suffix.lower() in (".yaml", ".yml")))
+            # x.YAML) so validate_file fails the gate instead of a stray entry passing CI unread. Matched
+            # by name: a file called just ``.yaml`` has no suffix, and the runtime loads it.
+            paths.extend(sorted(f for f in p.iterdir() if f.name.lower().endswith((".yaml", ".yml"))))
         else:
             paths.append(p)
     return paths

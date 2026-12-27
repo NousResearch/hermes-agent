@@ -1,0 +1,17 @@
+name: filecoin
+repo: https://github.com/filecoin-project/agents
+sha: a24ef449aa690a8ead262022af9d42d4373d257c
+subdir: plugins/filecoin
+title: Filecoin
+description: "Store files and folders on Filecoin with the filecoin CLI, share and verify them, and read Filecoin storage data through a read-only hosted MCP server (Streamable HTTP at https://mcp.filecoin.io, no sign-in). Portable Agent Plugins v1 package (mcp.json + skills/), no Python or executables. Disclosure — the bundled skill runs the filecoin CLI in the shell, or the latest `npx -y filecoin` from npm when it is not on the PATH (Node.js 24+); storing data is paid from the user's own Filecoin account, and the skill reports the cost with a dry run first; uploads are public unless you ask for encryption; the wallet owner approves a scoped session key for the agent through a login link, the CLI stores that session key locally, and the agent never holds the wallet key; the read-only MCP tool set is served by the remote server at https://mcp.filecoin.io at runtime and is not covered by the pinned sha."
+maintainer: filecoin-project
+category: tools
+docs_url: https://github.com/filecoin-project/agents/tree/main/plugins/filecoin#readme
+version: "0.6.0"
+requires_hermes: ">=0.21.6"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

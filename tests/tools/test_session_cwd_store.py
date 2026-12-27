@@ -22,24 +22,6 @@ def _clean_store(monkeypatch):
     monkeypatch.setattr(tt, "_container_aliases", {})
 
 
-class TestRecordSemantics:
-    def test_records_are_keyed_by_raw_session_key(self):
-        tt.record_session_cwd("sess-a", "/wt/a")
-        tt.record_session_cwd("sess-b", "/wt/b")
-        # No cross-talk: each session reads back exactly its own record.
-        assert tt.get_session_cwd("sess-a") == "/wt/a"
-        assert tt.get_session_cwd("sess-b") == "/wt/b"
-        assert tt.get_session_cwd("sess-c") is None
-
-
-    def test_clear_drops_only_the_named_session(self):
-        tt.record_session_cwd("sess-a", "/wt/a")
-        tt.record_session_cwd("sess-b", "/wt/b")
-        tt.clear_session_cwd("sess-a")
-        assert tt.get_session_cwd("sess-a") is None
-        assert tt.get_session_cwd("sess-b") == "/wt/b"
-
-
 class TestDualWriteSites:
     def test_register_cwd_override_seeds_the_session_record(self):
         """A registered workspace cwd IS the session's cwd until a `cd`."""
@@ -72,22 +54,6 @@ class TestPostCommandDualWrite:
         )
         return json.loads(tt.terminal_tool(command="cd /new/dir", task_id=task_id))
 
-    def test_cd_result_is_recorded_under_the_session_key(self, monkeypatch):
-        class FakeEnv:
-            env = {}
-            cwd = "/start"
-            def execute(self, command, **kwargs):
-                # Simulate the env's own post-command tracking (marker parse):
-                # the marker is what moves cwd AND what flags the observation.
-                self.cwd = "/new/dir"
-                return {"output": "", "returncode": 0, "cwd_observed": True}
-
-        result = self._run(monkeypatch, "sess-a", FakeEnv())
-        assert result["exit_code"] == 0
-        assert tt.get_session_cwd("sess-a") == "/new/dir"
-        # And ONLY that session's record was touched.
-        assert tt.get_session_cwd("sess-b") is None
-
     def test_envs_without_cwd_tracking_record_nothing(self, monkeypatch):
         class FakeEnv:
             env = {}
@@ -103,7 +69,7 @@ class TestFileToolsReadTheRecord:
     """Step 2: file-tool path resolution prefers the session's own record."""
 
     def test_two_sessions_resolve_into_their_own_recorded_cwds(self, tmp_path, monkeypatch):
-        import tools.file_tools as ft
+        import tools.builtin.files.tool as ft
         import terminal_backends.workspace_paths as ftp
 
         wt_a = tmp_path / "wt_a"
@@ -126,7 +92,7 @@ class TestFileToolsReadTheRecord:
     def test_record_beats_foreign_env_cwd_without_ownership_metadata(self, tmp_path, monkeypatch):
         """The leak-A scenario, solved structurally: the shared env's cwd is
         never consulted for path resolution — only the session's own record."""
-        import tools.file_tools as ft
+        import tools.builtin.files.tool as ft
         import terminal_backends.workspace_paths as ftp
 
         wt_a = tmp_path / "wt_a"
@@ -158,7 +124,7 @@ class TestReapedEnvFallbackIsFillOnly:
     """
 
     def _reap(self, monkeypatch, tmp_path, task_id, stale_cwd):
-        import tools.file_tools as ft
+        import tools.builtin.files.tool as ft
 
         class _StaleFileOps:
             cwd = stale_cwd

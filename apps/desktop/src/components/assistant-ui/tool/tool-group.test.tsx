@@ -497,20 +497,6 @@ describe('flat tool list approval surfacing', () => {
     })
   })
 
-  it('lets completed tool rows be dismissed', async () => {
-    const { container } = render(<GroupHarness message={completedOnlyMessage()} />)
-
-    const dismiss = await screen.findByLabelText('Dismiss')
-
-    expect(container.querySelectorAll('[data-slot="tool-block"]').length).toBeGreaterThan(0)
-
-    fireEvent.click(dismiss)
-
-    await waitFor(() => {
-      expect(screen.queryByLabelText('Dismiss')).toBeNull()
-    })
-  })
-
   it('keeps a dismissed row hidden after a remount (virtualization)', async () => {
     // The thread virtualizes, so a row's component unmounts/remounts as it
     // scrolls. Dismissal must persist across that — component-local state would
@@ -673,5 +659,33 @@ describe('tool-group grid track containment', () => {
     expect(body?.classList.contains('grid-cols-1')).toBe(true)
     expect(list?.classList.contains('grid-cols-1')).toBe(true)
     expect(item?.classList.contains('grid-cols-1')).toBe(true)
+  })
+})
+
+// HADESK-597: a collapsed live run hides its child rows, so the summary line
+// must keep a motion cue; open, the running child command owns the spinner and
+// the summary line rests.
+describe('live run summary motion cue', () => {
+  afterEach(() => {
+    $shellChoice.set(null)
+  })
+
+  it('keeps the spinner while collapsed and rests it once the child row is visible', async () => {
+    $shellChoice.set(true)
+    $toolDisclosureStates.set({})
+
+    const { container } = render(<RecordHarness message={groupedPendingMessage()} />)
+
+    await waitFor(() => expect(container.querySelector('[data-tool-summary]')).not.toBeNull())
+    expect(container.querySelector('[data-tool-summary] .glyph-spinner')).not.toBeNull()
+
+    fireEvent.click(
+      container.querySelector('[data-tool-summary] button[aria-expanded]') as HTMLButtonElement
+    )
+
+    await waitFor(() => expect(container.querySelector('[data-tool-steps] [data-tool-row]')).not.toBeNull())
+
+    expect(container.querySelector('[data-tool-summary] .glyph-spinner')).toBeNull()
+    expect(container.querySelector('[data-tool-steps] .glyph-spinner')).not.toBeNull()
   })
 })

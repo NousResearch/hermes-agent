@@ -22,7 +22,10 @@ import threading
 import types
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins import LoadedPlugin
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +74,13 @@ class GatewayPluginRewireMixin:
 
         def _on_reloaded(_keys) -> None:
             _schedule_rewire()
+            if loop is None or loop.is_closed():
+                return
+            # A reloaded platform plugin whose code changed (an update) gets its adapter rebuilt from the
+            # new module; the build print carries the plugin's code revision, so untouched ones stay up.
+            if callable(reconcile := getattr(self, "_schedule_platform_reconcile", None)):
+                loop.call_soon_threadsafe(reconcile, profile_name, "plugin-reloaded",
+                                          context=contextvars.Context())
 
         unsub_loaded = manager.on_plugin_loaded(_on_loaded)
         on_reloaded = getattr(manager, "on_plugins_reloaded", None)
@@ -115,9 +125,11 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
     """Control-socket ``reload-plugins``: force re-discovery under the requested home's scope so a plugin
     installed/enabled by another process (CLI, Desktop, ``plugins.manage``) loads now; the loaded event
     then re-wires that profile's adapters. Only the gateway home and served profile homes are accepted.
-    Answer: ``{"reloaded", "home", "plugins", "activations", "adapters_rewired"}``. Runs on the socket executor thread
-    (discovery is blocking); the count is read on the loop AFTER the re-wire callback (FIFO), so a
-    truthful "active now" reaches the caller."""
+    A platform plugin whose code changed on disk (an update) has its adapter rebuilt from the reloaded
+    module before the answer goes out (:func:`_settle_platforms`).
+    Answer: ``{"reloaded", "home", "plugins", "activations", "adapters_rewired", "platforms_restarted",
+    "platforms_pending"}``. Runs on the socket executor thread (discovery is blocking); the count is read
+    on the loop AFTER the re-wire callback (FIFO), so a truthful "active now" reaches the caller."""
 
     def _handler(params: Optional[dict] = None) -> dict:
         from hermes_constants import get_hermes_home, hermes_home_key
@@ -138,6 +150,7 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
                 profile_name = None
         scope = (_profile_runtime_scope(requested, hydrate_secrets=False) if profile_name
                  else contextlib.nullcontext())
+        before = _on_loop(loop, _live_adapters(runner, profile_name), 5.0) or {}
         with scope:
             discover_plugins(force=True)
             manager = get_plugin_manager()
@@ -146,12 +159,8 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
             names = sorted(manager._plugins)
             activations = activation_summaries(manager) + dependency_blocked_summaries(manager)
         _reconcile_plugin_mcp_servers(runner, requested)
-        try:
-            rewired = asyncio.run_coroutine_threadsafe(_count_adapters(runner, profile_name), loop).result(timeout=5.0)
-        except Exception:
-            rewired = None
         return {"reloaded": True, "home": str(requested), "plugins": names, "activations": activations,
-                "adapters_rewired": rewired}
+                **_settle_platforms(runner, loop, profile_name, before)}
 
     return _handler
 
@@ -163,6 +172,7 @@ _NATIVE_TABLE_SPECS: tuple[tuple[str, Optional[str]], ...] = (
     ("event_middlewares", None),          # mautrix Client: dict[EventType, list[EventMiddleware]]
 )
 _NATIVE_LIST_ATTRS: tuple[str, ...] = (
+    "error_handlers",         # PTB Application: dict[callback, block]
     "_async_listeners",       # slack_bolt AsyncApp: list[AsyncListener]
     "global_event_handlers",  # mautrix Client: dict[EventHandler, props] (EventType.ALL)
 )
@@ -251,46 +261,76 @@ def _retire_native_handlers(cleanup: Optional[Callable[[], None]], adapter: Any,
 
 
 def snapshot_platform_factories(manager: Any, platform: str) -> list[tuple]:
-    """``(factory, plugin_name, owner_module)`` read under the discovery lock, so a sweep finishing
-    between the registry read and the owner lookup cannot pair an old factory with the new module."""
+    """``(factory, plugin_name, owner)`` read under the discovery lock, so a sweep finishing between
+    the registry read and the owner lookup cannot pair an old factory with the new activation."""
     with getattr(manager, "_discovery_lock", None) or contextlib.nullcontext():
-        return [(factory, name, factory_owner_module(factory, manager, name))
+        return [(factory, name, factory_owner(factory, manager, name))
                 for factory, name in manager.get_platform_handler_factories(platform)]
 
 
+def _undo_factory(adapter: Any, before: dict[str, Any], replaced: dict[str, Any],
+                  retire_native: Optional[Callable[[], None]]) -> None:
+    """Restore the adapter methods a factory *replaced* (``adapter.send = wrapper``) unless something else has
+    replaced them since, then retire its native handlers."""
+    for name, value in replaced.items():
+        if vars(adapter).get(name) is not value:
+            continue
+        if name in before:
+            setattr(adapter, name, before[name])
+        else:
+            delattr(adapter, name)
+    if retire_native is not None:
+        retire_native()
+
+
+# aiohttp refusing a route: a new path, a sub-application, and the path added last, which it already serves.
+_ROUTE_REFUSALS = ("frozen router", "sub application to frozen application", "Added route will never be executed")
+
+
+def _refused_by_frozen_router(native: Any, exc: Exception) -> bool:
+    """Whether *exc* is aiohttp refusing a route because the server already runs."""
+    return (isinstance(exc, RuntimeError) and getattr(getattr(native, "router", None), "frozen", False) is True
+            and any(text in str(exc) for text in _ROUTE_REFUSALS))
+
+
 def wire_platform_handlers(adapter: Any, native: Any, factories: list[tuple]) -> None:
-    """Wire *factories* onto *native* for *adapter*, retiring any previous generation's native
-    handlers before re-wiring a reloaded directory plugin or dropping a removed factory (#166360)."""
+    """Wire *factories* onto *native* for *adapter*, first retiring what a reloaded plugin's previous
+    generation or a removed factory left there (#166360). All of it goes, newest first, before anything is
+    wired: methods several plugins wrapped unwind, and handlers return in registration order."""
     wired = adapter._plugin_handlers_wired
-    active_keys = {
-        (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
-        for factory, plugin_name, _mod in factories
-    }
-    for stale_key in [k for k in wired if k not in active_keys]:
-        _prev_mod, prev_cleanup = wired.pop(stale_key)
-        _retire_native_handlers(prev_cleanup, adapter, stale_key[0])
-    for factory, plugin_name, mod in factories:
+    owners = {(plugin_name, getattr(factory, "__qualname__", None) or repr(factory)): owner
+              for factory, plugin_name, owner in factories}
+    stale = [key for key, (prev_owner, _cleanup) in wired.items()
+             if key not in owners or (owners[key] is not None and (prev_owner is None or prev_owner() is not owners[key]))]
+    for key in reversed(stale):
+        _retire_native_handlers(wired.pop(key)[1], adapter, key[0])
+    for factory, plugin_name, owner in factories:
         key = (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
         if key in wired:
-            prev_mod, prev_cleanup = wired[key]
-            if mod is None or (prev_mod is not None and prev_mod() is mod):
-                continue
-            _retire_native_handlers(prev_cleanup, adapter, plugin_name)
-        before = _snapshot_native_handlers(native)
+            continue
+        before, methods = _snapshot_native_handlers(native), dict(vars(adapter))
         try:
             factory(native, adapter)
             logger.info("[%s] Wired native handlers from plugin '%s'", adapter.name, plugin_name)
         except Exception as exc:
-            logger.error("[%s] Plugin '%s' handler factory raised: %s", adapter.name, plugin_name,
-                         exc, exc_info=True)
-        cleanup = _build_native_handler_cleanup(native, before)
-        wired[key] = (weakref.ref(mod) if mod is not None else None, cleanup)
+            if _refused_by_frozen_router(native, exc):
+                logger.info("[%s] Native API routes from plugin '%s' take effect after a restart: %s",
+                            adapter.name, plugin_name, exc)
+            else:
+                logger.error("[%s] Plugin '%s' handler factory raised: %s", adapter.name, plugin_name,
+                             exc, exc_info=True)
+        replaced = {name: value for name, value in vars(adapter).items()
+                    if callable(value) and value is not methods.get(name)}
+        previous = {name: methods[name] for name in replaced if name in methods}
+        cleanup = functools.partial(_undo_factory, adapter, previous, replaced,
+                                    _build_native_handler_cleanup(native, before))
+        wired[key] = (weakref.ref(owner) if owner is not None else None, cleanup)
 
 
-def factory_owner_module(factory: Any, manager: Any, plugin_name: str) -> Optional[types.ModuleType]:
-    """Return the owning module for *factory* so a re-imported directory plugin's fresh module
-    instance re-wires against the live native client while repeated re-wires of the same module stay
-    idempotent (#166360)."""
+def factory_owner(factory: Any, manager: Any, plugin_name: str) -> Optional[LoadedPlugin | types.ModuleType]:
+    """Return the activation that registered *factory*: its plugin's ``LoadedPlugin`` record, new on every
+    load even when the module is reused or lives in the plugin host, so a reload re-wires the live native
+    client while repeated re-wires stay idempotent (#166360). Without a record, the defining module."""
     plugins = getattr(manager, "_plugins", None)
     if isinstance(plugins, dict):
         loaded = plugins.get(plugin_name)
@@ -300,9 +340,8 @@ def factory_owner_module(factory: Any, manager: Any, plugin_name: str) -> Option
                  if getattr(getattr(p, "manifest", None), "name", None) == plugin_name),
                 None,
             )
-        mod = getattr(loaded, "module", None)
-        if isinstance(mod, types.ModuleType):
-            return mod
+        if loaded is not None:
+            return loaded
     target = factory
     seen: set[int] = set()
     while isinstance(target, functools.partial) or (
@@ -353,8 +392,44 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
     thread.join(timeout=_MCP_CONNECT_WAIT_S)
 
 
-async def _count_adapters(runner: Any, profile_name: Optional[str]) -> int:
-    """Live adapters for the profile; scheduled after the loaded-event callback, so they are re-wired."""
+# The reload answer waits this long for an updated platform's adapter to be rebuilt; a longer drain (the
+# retiring adapter's turns finishing) keeps running and the answer says ``platforms_pending``.
+_PLATFORM_SETTLE_WAIT_S = 10.0
+
+
+def _on_loop(loop: asyncio.AbstractEventLoop, coro: Any, timeout: float) -> Any:
+    """``coro``'s result from the gateway loop, None when it raised or did not finish in ``timeout``
+    (it is left running: a reconcile is never cancelled halfway)."""
+    try:
+        return asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=timeout)
+    except Exception:
+        logger.debug("reload-plugins: the gateway loop did not answer within %.0fs", timeout, exc_info=True)
+        return None
+
+
+def _settle_platforms(runner: Any, loop: asyncio.AbstractEventLoop, profile_name: Optional[str],
+                      before: dict) -> dict:
+    """After the forced re-discovery: reconcile the profile's platforms so an updated platform
+    plugin's adapter is drained and rebuilt from its new code now, and report it. ``adapters_rewired``:
+    live adapters (read after the re-wire callback); ``platforms_restarted``: platforms whose adapter
+    object was replaced since ``before``, whichever reconcile (this one or the reloaded-event's) did
+    it; ``platforms_pending``: the reconcile did not finish within the wait and is still applying."""
+    reconcile = getattr(runner, "reconcile_profile_platforms", None)
+    pending = False
+    if callable(reconcile):
+        receipt = _on_loop(loop, reconcile(profile_name, reason="reload-plugins"), _PLATFORM_SETTLE_WAIT_S)
+        pending = receipt is None or bool(receipt.get("pending"))
+    after = _on_loop(loop, _live_adapters(runner, profile_name), 5.0)
+    if after is None:
+        return {"adapters_rewired": None, "platforms_restarted": [], "platforms_pending": pending}
+    restarted = sorted(str(getattr(platform, "value", platform)) for platform, adapter in after.items()
+                       if platform in before and before[platform] is not adapter)
+    return {"adapters_rewired": len(after), "platforms_restarted": restarted, "platforms_pending": pending}
+
+
+async def _live_adapters(runner: Any, profile_name: Optional[str]) -> dict:
+    """The profile's live adapters by platform, read on the loop: scheduled after the loaded-event
+    callback, so they are re-wired."""
     if profile_name is None:
-        return len(getattr(runner, "adapters", None) or {})
-    return len((getattr(runner, "_profile_adapters", None) or {}).get(profile_name) or {})
+        return dict(getattr(runner, "adapters", None) or {})
+    return dict((getattr(runner, "_profile_adapters", None) or {}).get(profile_name) or {})

@@ -68,6 +68,7 @@ import { CatalogBrowser } from '../catalog/catalog-browser'
 import { type CatalogEntry, parseCatalog } from '../catalog/catalog-data'
 import { CatalogSwitch } from '../catalog/catalog-switch'
 
+import { DesktopHalfMismatchNotice, DesktopHalfRefusalNotice } from './desktop-half-mismatch'
 import { useDesktopPluginToggle } from './desktop-toggle'
 import { PluginFolderAccess } from './plugin-folder-access'
 import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
@@ -607,6 +608,15 @@ function PackageRow({
           )}
         </HalfCell>
 
+        <DesktopHalfMismatchNotice
+          agent={agent}
+          agentLabel={scopeLabel}
+          desktop={desktop}
+          profile={scope}
+        />
+
+        <DesktopHalfRefusalNotice agent={agent} desktop={desktop} />
+
         {restartNotice}
 
         {/* Uninstall lives here, not on the card: the card only installs (+)
@@ -1042,6 +1052,13 @@ export const PluginsTab = memo(function PluginsTab({
   // re-filtering and re-sorting the entire catalog on every keystroke, click, or busy-state tick.
   const isInstalled = useCallback((entry: CatalogEntry) => packageById.has(entry.id), [packageById])
 
+  // Filter after matching the feed against this profile. Removing a default makes it
+  // discoverable again; the installed page always keeps its controls and updates.
+  const isPreinstalled = useCallback(
+    (entry: CatalogEntry) => packageById.get(entry.id)?.agent?.catalog_default === true,
+    [packageById]
+  )
+
   const handleAgentRemove = useCallback(
     (row: AgentPluginRow, desktop: null | PluginRecord) =>
       void runAgentPluginUninstall(requestGateway, row, desktop, { owner, scope, scopeLabel: label }, p),
@@ -1408,6 +1425,7 @@ export const PluginsTab = memo(function PluginsTab({
       installedOnly={installedOnly}
       installedPending={status !== 'ready' || !ownsList}
       isInstalled={isInstalled}
+      isSuperseded={installedOnly ? undefined : isPreinstalled}
       kind="plugins"
       matchInstalled={matchInstalled}
       notice={notice}

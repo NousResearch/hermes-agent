@@ -24,11 +24,12 @@ def home(tmp_path):
     ad._reset_for_tests()
 
 
-def _delegation(delegation_id, *, status, result, ui="ui-1", parent="agent-1", completed_at=None, **task):
+def _delegation(delegation_id, *, status, result, ui="ui-1", parent="agent-1", completed_at=None,
+                delivery="pending", **task):
     ad._persist_dispatch({"delegation_id": delegation_id, "session_key": "", "origin_ui_session_id": ui,
                           "parent_session_id": parent, "dispatched_at": time.time() - 60, **task})
     ad._persist_completion({"delegation_id": delegation_id, "status": status,
-                            "completed_at": completed_at or time.time()}, result)
+                            "completed_at": completed_at or time.time()}, result, delivery=delivery)
 
 
 def test_a_failed_single_delegation_is_listed_for_its_session():
@@ -51,6 +52,17 @@ def test_a_batch_that_completed_still_surfaces_its_failed_task():
 
     [row] = ad.failed_delegations_for_session("ui-1")
     assert (row["task_index"], row["goal"], row["status"], row["error"]) == (4, "scan web", "timeout", "no progress")
+
+
+def test_a_task_stopped_before_it_started_is_listed_as_failed_work():
+    """A task cancelled before it started did not run: it is a failure the session must see."""
+    _delegation("d-ff", status="completed", is_batch=True, goals=["build", "test"],
+                result={"results": [{"task_index": 0, "status": "failed", "error": "build broke"},
+                                    {"task_index": 1, "status": "cancelled", "not_started": True,
+                                     "error": "Stopped before it started."}]})
+
+    assert [(r["task_index"], r["status"]) for r in ad.failed_delegations_for_session("ui-1")] == [
+        (0, "failed"), (1, "cancelled")]
 
 
 def test_a_split_unit_labels_its_failed_task_with_that_tasks_goal():
@@ -79,7 +91,9 @@ def test_a_split_unit_that_failed_before_any_task_reported_lists_its_own_tasks(s
 
     assert [(r["task_index"], r["goal"]) for r in ad.failed_delegations_for_session("ui-1")] == [
         (1, "B goal"), (2, "C goal")]
-    assert [r["delegation_id"] for r in ad.failed_delegations_for_session("ui-2")] == ["d-whole"]
+    # A whole batch names no task_indexes: every one of its tasks failed with it, not task 0 alone.
+    assert [(r["delegation_id"], r["task_index"]) for r in ad.failed_delegations_for_session("ui-2")] == [
+        ("d-whole", 0), ("d-whole", 1)]
 
 
 def test_a_split_unit_that_stalls_after_one_task_finished_lists_only_the_stalled_task(monkeypatch):
@@ -107,8 +121,11 @@ def test_a_split_unit_that_stalls_after_one_task_finished_lists_only_the_stalled
         assert [(r["task_index"], r["goal"], r["status"]) for r in failed] == [(2, "C goal", "stalled")]
     finally:
         gate.set()
-        while not process_registry.completion_queue.empty():
-            process_registry.completion_queue.get_nowait()
+        # The monitor can publish the durable stall before either the runner or queue delivery
+        # has finished. Neither producer may outlive this test and finalize the next test's ID.
+        if ad._executor is not None:
+            ad._executor.shutdown(wait=True)
+    assert process_registry.completion_queue.get(timeout=10)["status"] == "stalled"
 
 
 @pytest.mark.parametrize("task_indexes, unfinished", [([1, 2], [2]), (None, [0, 2])], ids=["split-unit", "whole-batch"])
@@ -156,9 +173,110 @@ def test_the_durable_parent_id_claims_rows_after_a_reload_remints_the_ui_session
     assert [r["delegation_id"] for r in ad.failed_delegations_for_session("ui-reminted", "agent-1")] == ["d-fail"]
 
 
+def _finished_call(did: str, dispatched: float, completed: float, n_tasks: int, indexes=None) -> None:
+    ad._persist_dispatch({"delegation_id": did, "session_key": "", "origin_ui_session_id": "ui-1",
+                          "dispatched_at": dispatched, "is_batch": True, "goals": [f"g{i}" for i in range(n_tasks)],
+                          **({"task_indexes": indexes} if indexes is not None else {})})
+    ad._persist_completion({"delegation_id": did, "status": "completed", "completed_at": completed},
+                           {"results": [{"task_index": i, "status": "completed"} for i in indexes or range(n_tasks)]})
+
+
+def test_outcomes_never_return_part_of_a_call(monkeypatch):
+    """A full row read returns only calls whose read units cover all their tasks: a split call whose first unit
+    finished early (past the read) stays out even though its other unit was dispatched after the read's edge."""
+    monkeypatch.setattr(ad, "_OUTCOME_ROW_LIMIT", 3)
+    t = time.time() - 1000
+    _finished_call("deleg_split-1", t + 100, t + 101, 2, [0])  # oldest completion: past the 3-row read
+    _finished_call("deleg_early", t + 50, t + 103, 1)  # whole in the read, though dispatched before its edge
+    _finished_call("deleg_mid", t + 103.5, t + 500, 1)
+    _finished_call("deleg_split-2", t + 104, t + 600, 2, [1])
+
+    failed, outcomes = ad.delegation_outcomes_for_session("ui-1")
+    assert failed == []
+    assert outcomes == [{"delegation_id": "deleg_early", "task_index": 0, "status": "completed"},
+                        {"delegation_id": "deleg_mid", "task_index": 0, "status": "completed"}]
+
+
+def _unit(did: str, indexes, *, n_tasks=2, ui="ui-1", completed=None, finish=True, call_indexes=None,
+          delivery="pending") -> None:
+    ad._persist_dispatch({"delegation_id": did, "session_key": "", "origin_ui_session_id": ui,
+                          "dispatched_at": time.time() - 60, "is_batch": True, "goals": [f"g{i}" for i in range(n_tasks)],
+                          "task_indexes": list(indexes),
+                          **({"call_task_indexes": call_indexes} if call_indexes is not None else {})})
+    if finish:
+        ad._persist_completion({"delegation_id": did, "status": "completed", "completed_at": completed or time.time()},
+                               {"results": [{"task_index": i, "status": "completed"} for i in indexes]},
+                               delivery=delivery)
+
+
+@pytest.mark.parametrize("lost_by", ["terminal_cap", "read_window"])
+def test_a_call_whose_finished_unit_left_the_ledger_is_not_reported_as_its_survivor(lost_by):
+    """Unit 1 of a two-task call finished, then leaves the read: the ledger's 50-row terminal cap prunes it
+    after 50 unrelated delivered completions, or it finished before the 24 h window. Unit 2 alone must not read as the call."""
+    if lost_by == "terminal_cap":
+        # Delivered: a pending report is never counted or pruned, so only delivered rows fill and leave by the cap.
+        _unit("deleg_split-1", [0], delivery="delivered")
+        for n in range(50):  # with split-1, one past the cap, which the next dispatch's prune trims
+            _delegation(f"d-other-{n}", status="completed", goal="x", ui="ui-2", result={"status": "completed"},
+                        delivery="delivered")
+        _unit("deleg_split-2", [1])
+        _delegation("d-next", status="completed", goal="y", ui="ui-2", result={"status": "completed"},
+                    delivery="delivered")  # its dispatch prunes
+        assert ad.get_durable_delegation("deleg_split-1") is None
+    else:
+        _unit("deleg_split-1", [0], completed=time.time() - 25 * 3600)
+        _unit("deleg_split-2", [1])
+
+    assert ad.delegation_outcomes_for_session("ui-1")[1] == []
+
+
+def test_an_ongoing_call_and_one_with_refused_or_inline_tasks_keep_their_finished_tasks():
+    """Still running: task 0's outcome is useful now. Refused task 2 never had a unit, and task 1 ran inline
+    (its async dispatch failed): neither may hide the finished sibling. The inline row is never offered."""
+    _unit("deleg_live-1", [0])
+    _unit("deleg_live-2", [1], finish=False)
+    _unit("deleg_cut-1", [0], n_tasks=3, call_indexes=[0, 1])
+    ad.persist_inline_unit(
+        delegation_id="deleg_cut-2", goals=["g0", "g1", "g2"], task_indexes=[1], call_task_indexes=[0, 1],
+        results=[{"task_index": 1, "status": "error", "error": "boom"}], session_key="", origin_ui_session_id="ui-1",
+        origin_session_id="", parent_session_id=None, dispatched_at=time.time())
+
+    failed, outcomes = ad.delegation_outcomes_for_session("ui-1")
+    assert sorted((o["delegation_id"], o["task_index"], o["status"]) for o in outcomes) == [
+        ("deleg_cut-1", 0, "completed"), ("deleg_cut-2", 1, "error"), ("deleg_live-1", 0, "completed")]
+    assert failed == []  # the inline failure was returned in the tool result
+    assert ad.get_durable_delegation("deleg_cut-2")["delivery_state"] == "delivered"
+
+
+def test_outcomes_list_oldest_call_first_so_a_recency_bound_keeps_the_newest():
+    """40 calls x 20 tasks: the client keeps its newest calls by list position, so the oldest call comes first."""
+    t = time.time() - 1000
+    for n in range(40):
+        _finished_call(f"deleg_c{n:02d}", t + n, t + n + 0.5, 20)
+
+    _failed, outcomes = ad.delegation_outcomes_for_session("ui-1")
+    calls = list(dict.fromkeys(o["delegation_id"] for o in outcomes))
+    assert calls == [f"deleg_c{n:02d}" for n in range(40)]
+    assert len(outcomes) == 800
+
+
 def test_other_sessions_and_old_failures_stay_out():
     _delegation("d-other", status="error", goal="x", ui="ui-2", parent="agent-2", result={"status": "error"})
     _delegation("d-old", status="error", goal="y", completed_at=time.time() - 3 * 86400, result={"status": "error"})
 
     assert ad.failed_delegations_for_session("ui-1", "agent-1") == []
     assert ad.failed_delegations_for_session() == []
+
+
+@pytest.mark.parametrize("lost", [{}, {"task_index": True}, {"task_index": "1"}], ids=["missing", "bool", "text"])
+def test_a_batch_entry_without_a_valid_index_is_never_reported_as_task_zero(lost):
+    """A corrupt or foreign durable row: task 1's entry lost its ``task_index``. Task 0 keeps its own outcome,
+    task 1 is ``unknown`` (listed failed with its own goal), and nothing of task 1 is attributed to task 0."""
+    _delegation("d-corrupt", status="completed", is_batch=True, goals=["scan auth", "scan db", "scan api"],
+                result={"results": [{"task_index": 0, "status": "completed", "summary": "ok"},
+                                    {**lost, "status": "failed", "error": "boom"},
+                                    {"task_index": 2, "status": "completed", "summary": "ok"}]})
+
+    failed, outcomes = ad.delegation_outcomes_for_session("ui-1")
+    assert [(o["task_index"], o["status"]) for o in outcomes] == [(0, "completed"), (1, "unknown"), (2, "completed")]
+    assert [(f["task_index"], f["status"], f["goal"]) for f in failed] == [(1, "unknown", "scan db")]

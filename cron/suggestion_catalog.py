@@ -134,9 +134,9 @@ def seed_catalog_suggestions(
     for entry in CATALOG:
         if wanted is not None and entry.key not in wanted:
             continue
-        rec = add_fn(
+        rec = add_fn(  # only ``/suggestions catalog`` seeds: the user asked, so cron.proactive does not apply
             title=entry.title, description=entry.description, source="catalog",
-            job_spec=dict(entry.job_spec), dedup_key=entry.key,
+            job_spec=dict(entry.job_spec), dedup_key=entry.key, requested=True,
         )
         if rec is not None:
             created.append(rec)

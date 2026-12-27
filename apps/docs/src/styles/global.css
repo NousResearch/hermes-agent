@@ -1,7 +1,6 @@
 @import 'tailwindcss';
 @import 'fumadocs-ui/css/neutral.css';
 @import 'fumadocs-ui/css/preset.css';
-@import '@docsearch/css/dist/style.css';
 
 @source '../';
 
@@ -53,10 +52,3 @@ a:hover { transition: none; }
 .docs-mermaid svg { max-width: 100%; height: auto; margin-inline: auto; }
 .docs-terminal-figure { display: block; width: 100%; max-width: 900px; margin: 1.25rem auto .5rem; border-radius: .75rem; }
 .docs-figure-caption { margin-top: .35rem; text-align: center; font-size: .875rem; color: var(--color-fd-muted-foreground); }
-.DocSearch-Container { z-index: 1000; }
-.DocSearch {
-  --docsearch-primary-color: var(--color-fd-primary);
-  --docsearch-highlight-color: var(--color-fd-primary);
-  --docsearch-soft-primary-color: color-mix(in srgb, var(--color-fd-primary) 10%, transparent);
-  --docsearch-hit-highlight-color: color-mix(in srgb, var(--color-fd-primary) 10%, transparent);
-}

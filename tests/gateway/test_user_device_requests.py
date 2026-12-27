@@ -173,7 +173,7 @@ async def test_a_file_past_the_apps_output_cap_arrives_whole(device_chat, tmp_pa
     import os as _os
     from gateway import user_device_bridge
     from gateway.session_authorities import owner_scope
-    from tools.file_tools import _get_file_ops
+    from tools.builtin.files.tool import _get_file_ops
     from tools.user_device.binding import device_env_key
     client = _DesktopDevice(asyncio.get_running_loop(), scope="session")
     client.output_cap = 1_048_576

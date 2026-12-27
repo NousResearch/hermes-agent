@@ -234,6 +234,12 @@ matters.
   board (sends `project_id: ""`) without touching the project directory,
   and `No binding` in Settings does the same on save. The selector only
   appears when at least one Project exists.
+  In the desktop app the selector lists **every agent's** Projects,
+  grouped under each agent (Projects belong to one agent; boards are
+  shared by all of them). The board records the owning agent
+  (`project_profile`), so a task added while any agent is active still
+  resolves the Project, and its repo, in that agent. Boards bound before
+  the owner was recorded keep resolving in the agent that adds the task.
 - **Archive** — only shown on non-`default` boards. Confirms, then moves
   the board dir to `boards/_archived/`.
 
@@ -253,6 +259,20 @@ Like the dashboard, the desktop keeps its own
 selection (persisted locally) and does not move the CLI's `current`
 pointer.
 
+
+### Move or check a board
+
+```bash
+hermes kanban boards export default --output board.tar.gz
+hermes kanban boards import board.tar.gz --as restored
+hermes kanban --board restored list
+```
+
+Import creates a **new** board. If the slug is taken, use the suffixed slug printed by the command. It never merges into the original. Keep the archive private: it includes tasks, comments, history and attachments by default. Use `--no-attachments` to omit the files.
+
+For a suspected database problem, `hermes kanban --board restored repair` checks integrity. This can **modify the board**: for supported index-only corruption it backs up the damaged database and rebuilds the affected indexes. It reports other corruption without repairing it.
+
+For a multi-line task, use `hermes kanban create "Review the report" --body-file brief.md` or `--body-file -` to read stdin instead of `--body`. When subscribing with `hermes kanban notify-subscribe`, `--notifier-profile` selects the agent that delivers the notification, not the worker assigned to the card. It defaults to the active agent.
 
 ## File attachments
 
@@ -562,7 +582,7 @@ does exist, such as source URLs, issue ids, or manual review steps.
 
 Every agent that works kanban tasks automatically gets the worker lifecycle — it's injected into the worker's system prompt at spawn (the `KANBAN_GUIDANCE` block), so there is **nothing to install or configure**. It teaches the worker the full lifecycle in **tool calls**, not CLI commands:
 
-1. On spawn, call `kanban_show()` to read title + body + parent handoffs + prior attempts + full comment thread.
+1. On spawn, call `kanban_show()` to read title + body + parent handoffs + prior attempts + full comment thread. The `worker_context` in it is complete up to 100,000 characters; on a larger task each field is shortened and says which `kanban_show` call returns the full text.
 2. `cd $HERMES_KANBAN_WORKSPACE` (via the terminal tool) and do the work there.
 3. Call `kanban_heartbeat(note="...")` every few minutes during long operations. **If your work may run longer than 1 hour, call `kanban_heartbeat` at least once an hour** — the dispatcher reclaims tasks that have been running past `kanban.dispatch_stale_timeout_seconds` (default 4 h) with no heartbeat in the last hour, on the assumption the worker crashed without cleanup. A reclaim is benign (the task goes back to `ready` for re-dispatch without a failure-counter tick) but you lose your current run's progress.
 4. Complete with `kanban_complete(summary="...", metadata={...})`, hand a code change off for same-card review with `kanban_request_review(summary="...")`, or `kanban_block(reason="...")` if stuck.
@@ -631,7 +651,7 @@ The lifecycle plus the load-bearing reference details (workspace kinds, delivera
 
 ### Pinning extra skills to a specific task
 
-Sometimes a single task needs specialist context the assignee agent doesn't carry by default — a translation job that needs the `translation` skill, a review task that needs `github-code-review`, a security audit that needs `security-pr-audit`. Rather than editing the assignee's agent every time, attach the skills directly to the task.
+Sometimes a single task needs specialist context the assignee agent doesn't carry by default — a translation job that needs the `translation` skill, a review task that needs `requesting-code-review`, a security audit that needs `security-pr-audit`. Rather than editing the assignee's agent every time, attach the skills directly to the task.
 
 **From an orchestrator agent** (the usual case — one agent routing work to another), use the `kanban_create` tool's `skills` array:
 
@@ -645,7 +665,7 @@ kanban_create(
 kanban_create(
     title="audit auth flow",
     assignee="reviewer",
-    skills=["security-pr-audit", "github-code-review"],
+    skills=["security-pr-audit", "requesting-code-review"],
 )
 ```
 
@@ -659,7 +679,7 @@ hermes kanban create "translate README to Japanese" \
 hermes kanban create "audit auth flow" \
     --assignee reviewer \
     --skill security-pr-audit \
-    --skill github-code-review
+    --skill requesting-code-review
 ```
 
 **From the dashboard**, type the skills comma-separated into the **skills** field of the create-task dialog.
@@ -722,7 +742,7 @@ hermes kanban create "Translate the docs site to French" \
     --body "Acceptance: every page translated, no English left, links intact." \
     --assignee linguist \
     --goal \
-    --goal-max-turns 15      # optional; default 20
+    --goal-max-turns 15      # optional; default 250
 ```
 
 Use it for open-ended, multi-step, or "keep going until X is true" cards. Skip it for cheap one-shot work — the per-turn judge overhead isn't worth it, and the dispatcher's existing retry/circuit-breaker already handles transient worker failures. The judge is only as good as your goal text, so write the body as **explicit acceptance criteria**.
@@ -889,7 +909,7 @@ All routes are mounted under `/api/plugins/kanban/` and protected by the dashboa
 | `PUT` | `/orchestration` | Update one or more of the three orchestration keys in `config.yaml`. Validates that non-empty agent names actually exist. |
 | `POST` | `/links` | Add a dependency (`parent_id` → `child_id`) |
 | `DELETE` | `/links?parent_id=…&child_id=…` | Remove a dependency |
-| `POST` | `/dispatch?max=…&dry_run=…` | Nudge the dispatcher — skip the 60 s wait |
+| `POST` | `/dispatch?max=…&dry_run=…` | Nudge the dispatcher — skip the 60 s wait. Honours `kanban.max_in_progress` and `kanban.max_in_progress_per_profile`; `max` replaces `kanban.max_spawn` only |
 | `GET` | `/config` | Read `dashboard.kanban` preferences from `config.yaml` — `default_tenant`, `lane_by_profile`, `include_archived_by_default`, `render_markdown` |
 | `WS` | `/events?since=<event_id>` | Live stream of `task_events` rows. Without `since` the stream starts at the board's current tail (the `/board` snapshot already holds the past); pass `since=<latest_event_id>` to catch up from there, or `since=0` to replay history |
 
@@ -1056,7 +1076,9 @@ the next tick. `hermes kanban show <id> --json` reports the deadline as `schedul
 
 ### Respawn guard
 
-The dispatcher refuses to re-spawn a ready or review task when its latest ended run recorded a quota/auth/429 error (`blocker_auth`; crashes and rate-limit requeues don't count, a card with no ended run, or whose latest run is a failed spawn, timeout or give-up with a NULL error, is judged on its last failure text, and completion, unblocking a blocked or scheduled card, a manual reclaim or `hermes kanban assign` to another agent clears it). For a ready task it also holds a successful run within the guard window (`recent_success`) and a recent task comment that links to a GitHub PR (`active_pr`). Two cooldowns hold a card without ever counting against it: `rate_limit_cooldown` after a quota-wall requeue and `infrastructure_cooldown` after the host refused to place the worker (no restart-safe systemd scope — see [Workers and systemd cgroups](#workers-and-systemd-cgroups)); both share the `HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS` window (default 300 s). This prevents repeat worker storms on the same bug or task while a human catches up. See the `respawn_guarded` row in the [event reference](#event-reference).
+The dispatcher refuses to re-spawn a ready or review task when its latest ended run recorded a quota/auth/429 error (`blocker_auth`; crashes and rate-limit requeues don't count, a card with no ended run, or whose latest run is a failed spawn, timeout or give-up with a NULL error, is judged on its last failure text, and completion, unblocking a blocked or scheduled card, a manual reclaim or `hermes kanban assign` to another agent clears it). For a ready task it also holds a successful run within the guard window (`recent_success`) and a recent task comment that links to a GitHub PR (`active_pr`). Two cooldowns hold a card without ever counting against it: `rate_limit_cooldown` after a quota-wall requeue and `infrastructure_cooldown` after the host refused to place the worker (no restart-safe systemd scope — see [Workers and systemd cgroups](#workers-and-systemd-cgroups)). `infrastructure_cooldown` uses the base `HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS` window (default 300 s); `rate_limit_cooldown` honours the provider's announced reset instant (up to `HERMES_KANBAN_RATE_LIMIT_RESET_MAX_SECONDS`, default 14 days) when the failed run recorded one, and otherwise doubles the hold per consecutive quota-wall run up to `HERMES_KANBAN_RATE_LIMIT_MAX_COOLDOWN_SECONDS` (default 6 h). Any non-`rate_limited` outcome ends the streak. A card that hits the limit again after a reset still waits at least the base window. This prevents repeat worker storms on the same bug or task while a human catches up. See the `respawn_guarded` row in the [event reference](#event-reference).
+
+**Retrying a held card early.** If you topped up or turned on extra usage before the limit resets, run `hermes kanban block <id>` and then `hermes kanban unblock <id>`: the next tick starts the card, and if the account is still out of quota the run hits the limit and a new hold begins. Moving the card to another provider, model or agent (`hermes kanban set-model`, `hermes kanban assign`), or changing its agent's own model or fallback settings, also lifts the hold. A `scheduled` card waking on its own timer does not.
 
 To see why a ready card is not spawning, run `hermes kanban dispatch --dry-run` — the output lists `Guarded (<reason>): <task id>` per held card (and `respawn_guarded`, `rate_limited`, `skipped_locked`, `memory_pressure` with `--json`). The gateway's and the standalone daemon's "dispatcher stuck" warning also names what the last tick held back, e.g. `Last tick held back: active_pr=1`.
 
@@ -1521,7 +1543,7 @@ Every transition appends a row to `task_events`. Each row carries an optional `r
 | `timed_out` | `{pid, elapsed_seconds, limit_seconds, sigkill}` | `max_runtime_seconds` exceeded; dispatcher SIGTERM'd (then SIGKILL'd after 5 s grace) and re-queued. |
 | `stale` | `{elapsed_seconds, last_heartbeat_at, heartbeat_age_seconds, timeout_seconds, pid, terminated}` | Task ran longer than `kanban.dispatch_stale_timeout_seconds` (default 4 h) AND no `kanban_heartbeat` arrived in the last hour. Dispatcher SIGTERM'd the host-local worker (if any), reset the task to `ready` for re-dispatch. Does NOT tick the failure counter (stale is dispatcher-side absence detection, not a worker fault). Workers running long operations should call `kanban_heartbeat` at least once an hour to avoid this. |
 | `reconciled` | `{reason, claim_lock, claim_expires, worker_pid}` | Orphaned-card reconciliation: the card was `running` with broken claim bookkeeping (`claim_lock` or `claim_expires` NULL — crash mid-claim, manual SQL, DB restore) and no live worker, so none of the TTL/crash/stale paths could ever recover it. The dispatcher requeued it to `ready` with an explanatory comment. Gated by `kanban.reconcile_orphans` in config.yaml (default `true`). |
-| `respawn_guarded` | `{reason}` | Dispatcher refused to re-spawn this ready or review task this tick. Reasons: `infrastructure_cooldown` (the host refused the last spawn — no restart-safe systemd scope — and the cooldown has not elapsed; never counted against the card), `rate_limit_cooldown` (the last run hit a quota wall; same cooldown, never counted), `blocker_auth` (the latest ended run — or, with none, the card's last failure — recorded a quota/auth/429 error that has not been cleared; crashes and rate-limit requeues don't count. It does not expire: it lifts when a newer run ends without such an error (a failed spawn, timeout or give-up with a NULL error still falls back to the last failure) or the stamp is cleared by completion, unblocking a blocked or scheduled card, a manual reclaim or reassignment to another agent), `recent_success` (ready lane only: a completed run happened in the last hour — wait for review before re-running), `active_pr` (ready lane only: a GitHub PR URL appears in a recent comment — a prior worker already opened a PR). The task stays in its lane; the next tick gets another chance to spawn. A guarded tick is not a failure: `consecutive_failures` and the `gave_up` breaker only advance on real spawn or run failures. |
+| `respawn_guarded` | `{reason}` | Dispatcher refused to re-spawn this ready or review task this tick. Reasons: `infrastructure_cooldown` (the host refused the last spawn — no restart-safe systemd scope — and the cooldown has not elapsed; never counted against the card), `rate_limit_cooldown` (the last run hit a quota wall; held until the provider's recorded reset instant or an exponentially doubling backoff up to `HERMES_KANBAN_RATE_LIMIT_MAX_COOLDOWN_SECONDS`, never counted), `blocker_auth` (the latest ended run — or, with none, the card's last failure — recorded a quota/auth/429 error that has not been cleared; crashes and rate-limit requeues don't count. It does not expire: it lifts when a newer run ends without such an error (a failed spawn, timeout or give-up with a NULL error still falls back to the last failure) or the stamp is cleared by completion, unblocking a blocked or scheduled card, a manual reclaim or reassignment to another agent), `recent_success` (ready lane only: a completed run happened in the last hour — wait for review before re-running), `active_pr` (ready lane only: a GitHub PR URL appears in a recent comment — a prior worker already opened a PR). The task stays in its lane; the next tick gets another chance to spawn. A guarded tick is not a failure: `consecutive_failures` and the `gave_up` breaker only advance on real spawn or run failures. |
 | `spawn_failed` | `{error, failures}` | One spawn attempt failed (missing PATH, workspace unmountable, …). Counter increments; task returns to `ready` for retry. |
 | `skipped_nonspawnable` | `{assignee}` | Dispatcher refused to spawn because the assignee agent does not exist in this home (or is not in `kanban.dispatch_profiles`, or a plugin runs it elsewhere). Written once per card — repeated only when another event landed in between — so `show`/`tail` name the missing agent without a row per tick. The card stays in `ready`; reassign it or install the agent. |
 | `protocol_violation` | `{pid, claimer, exit_code, protocol_violation, worker_output?}` | Worker exited successfully while the task was still `running`, usually because it answered without a terminal board call (`kanban_complete`, `kanban_request_review` or `kanban_block`). Emitted on every violation (the payload's `protocol_violation: true` marker is copied into the run metadata and feeds the violation-only retry budget). Below the budget — up to `_PROTOCOL_VIOLATION_FAILURE_LIMIT` (default 3) *consecutive* violations, per-task `max_retries` overriding — the task simply returns to `ready` for another attempt; when the streak reaches the bound the dispatcher also emits `gave_up` and auto-blocks. `worker_output` carries the worker's own last printed text (usually its explanation of why it stopped), also folded into `last_failure_error` and shown to the retry worker as the prior-attempt error. |

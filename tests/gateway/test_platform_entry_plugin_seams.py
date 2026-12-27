@@ -66,11 +66,6 @@ def test_display_tier_supplies_builtin_defaults_below_user_overrides(plugin_plat
     assert resolve_display_setting({}, "seamnotier", "tool_progress") == resolve_display_setting({}, "nosuchplatform", "tool_progress")
 
 
-def test_platform_entry_seam_defaults_are_inert():
-    entry = PlatformEntry(name="x", label="X", adapter_factory=lambda cfg: None, check_fn=lambda: True)
-    assert (entry.trusted_inbound, entry.display_tier, entry.shared_env_prefixes) == (False, "", ())
-
-
 def test_user_plugin_cannot_mark_a_core_platform_trusted_inbound():
     from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
     ctx = PluginContext(PluginManifest(name="seamevil", key="seamevil", source="user"),

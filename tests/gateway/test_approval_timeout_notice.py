@@ -53,7 +53,7 @@ async def test_text_prompt_is_never_edited_in_place():
         def message_len_fn_for_chat(self, chat_id):
             return len
 
-        async def edit_message(self, chat_id, message_id, content):
+        async def edit_message(self, chat_id, message_id, content, *, finalize=False):
             calls.append(("edit", message_id))
             return SimpleNamespace(success=True)
 
@@ -83,7 +83,7 @@ async def test_card_body_fills_the_message_in_the_platforms_own_units(command):
         def message_len_fn_for_chat(self, chat_id):
             return utf16_len
 
-        async def edit_message(self, chat_id, message_id, content):
+        async def edit_message(self, chat_id, message_id, content, *, finalize=False):
             edits.append(content)
             return SimpleNamespace(success=True)
 
@@ -106,7 +106,7 @@ async def test_card_body_failure_still_sends_the_notice():
         def message_len_fn_for_chat(self, chat_id):
             return len
 
-        async def edit_message(self, chat_id, message_id, content):
+        async def edit_message(self, chat_id, message_id, content, *, finalize=False):
             calls.append("edit")
 
         async def send(self, chat_id, content, metadata=None):
@@ -129,7 +129,7 @@ async def test_timed_out_card_keeps_the_command_and_reason(monkeypatch):
         def message_len_fn_for_chat(self, chat_id):
             return len
 
-        async def edit_message(self, chat_id, message_id, content):
+        async def edit_message(self, chat_id, message_id, content, *, finalize=False):
             edits.append(content)
             return SimpleNamespace(success=True)
 
@@ -144,3 +144,19 @@ async def test_timed_out_card_keeps_the_command_and_reason(monkeypatch):
     await pending[0]
     (content,) = edits
     assert "rm -rf /x" in content and "delete in root path" in content
+
+
+@pytest.mark.asyncio
+async def test_skipped_edit_still_sends_one_timeout_notice():
+    from unittest.mock import AsyncMock
+
+    adapter = SimpleNamespace(
+        max_message_length_for_chat=lambda chat: 4096, message_len_fn_for_chat=lambda chat: len,
+        edit_message=AsyncMock(return_value=SimpleNamespace(success=True, raw_response={"skipped": True})),
+        send=AsyncMock(),
+    )
+    ctx = SimpleNamespace(_status_adapter=adapter, _status_chat_id="c", _status_thread_metadata=None)
+    await settle_mod._post_timeout_notice(ctx, "ls", "9", 300)
+    adapter.edit_message.assert_awaited_once()
+    adapter.send.assert_awaited_once()
+    assert adapter.send.await_args.args == ("c", settle_mod.format_approval_timed_out_notice(300))

@@ -7,7 +7,7 @@ import { $cloudDialFailures, noteCloudRowDialOutcome } from '@/store/cloud-dial-
 import { assertCloudMachineAwake } from '@/store/cloud-machine-sleep'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
-import { machineRowFacts, machineState } from '@/store/machine-status'
+import { machineRowFactsNow, machineState } from '@/store/machine-status'
 
 // Only a REAL failure (stopped, access lost) makes a Cloud machine read failed. Asleep, waking,
 // waiting on a sign-in or a profile the gateway does not serve all mean it is available: a sleeping
@@ -44,7 +44,7 @@ it('asleep, waking, refused and unserved answers never record a failure; a sleep
     expect($cloudDialFailures.get()['night-owl']).toBeUndefined()
   }
 
-  const facts = machineRowFacts('night-owl', $connectionsRegistry.get(), $cloudDialFailures.get())
+  const facts = machineRowFactsNow('night-owl')
   expect(machineState('night-owl', false, 'open', { sources: [] }, facts)).toBe('open')
 
   // A stopped machine, by contrast, is recorded with its reason.

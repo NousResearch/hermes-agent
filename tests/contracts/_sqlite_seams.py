@@ -1,6 +1,6 @@
 """Test seams for the SQLite backend: the fixture hooks the contract suites call on the in-memory reference, given their SQLite meaning.
 
-``ContractSQLiteBackend`` serves any profile the suites name, each at its place under the suites' fake root mirrored under the test's HERMES_HOME, and attaches to every store handle it opens the seeding seams of the reference repositories: ``search.seed_session``, ``search.seed_message``, ``search.seed_deferred_rebuild``, ``usage.seed_session``, ``usage.set_session_archived``, ``sessions.seed_ledger_admission``, ``runtime.seed_local_receipt`` and ``runtime.seed_retirement``. Each seeds the rows main stores, through the contract verbs where one exists and otherwise through direct SQL on the store's holder. Every handle also carries the reference handle's ``owner_profile``, the profile the backend stamps as the store's owner. The seams that need the conversation family's store modules import them on first use. ``session_db(scope)`` is one profile's store holder (the suites' SQL reads), ``scope_store(scope)["sessions"][id]`` writes raw cells of one stored session row, the reference's row-dict seam, ``begin_epoch(scope, instance_id)`` begins an authority epoch with main's runtime epoch write, ``replace_store(scope)`` puts a copy of the store file at its path, and ``close_store_under(scope)`` force-closes the store under its handles as a profile delete's sweep does. ``root`` is the folder every served profile sits under, so a child process re-assembles the same backend with ``ContractSQLiteBackend({}, root=root)``. These are test plumbing; nothing here is product code.
+``ContractSQLiteBackend`` serves any profile the suites name, each at its place under the suites' fake root mirrored under the test's HERMES_HOME, and attaches to every store handle it opens the seeding seams of the reference repositories: ``search.seed_session``, ``search.seed_message``, ``search.seed_deferred_rebuild``, ``usage.seed_session``, ``usage.set_session_archived``, ``sessions.seed_ledger_admission``, ``runtime.seed_local_receipt``, ``runtime.seed_retirement`` and ``runtime.seed_state_feature``. Each seeds the rows main stores (``seed_state_feature`` the marker a future feature writes), through the contract verbs where one exists and otherwise through direct SQL on the store's holder. Every handle also carries the reference handle's ``owner_profile``, the profile the backend stamps as the store's owner. The seams that need the conversation family's store modules import them on first use. ``session_db(scope)`` is one profile's store holder (the suites' SQL reads), ``scope_store(scope)["sessions"][id]`` writes raw cells of one stored session row, the reference's row-dict seam, ``begin_epoch(scope, instance_id)`` begins an authority epoch with main's runtime epoch write, ``replace_store(scope)`` puts a copy of the store file at its path, and ``close_store_under(scope)`` force-closes the store under its handles as a profile delete's sweep does. ``root`` is the folder every served profile sits under, so a child process re-assembles the same backend with ``ContractSQLiteBackend({}, root=root)``. These are test plumbing; nothing here is product code.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from persistence.conversation.sessions import NewSession
 from persistence.sqlite import SQLiteBackend
 from persistence.sqlite._backend import SQLiteStore
 from persistence.sqlite._holder import StoreHolder
+from session_rules.state_compat import FEATURE_MARKER_PREFIX
 from tests.contracts._scopes import CONTRACT_ROOT
 
 
@@ -119,6 +120,11 @@ def _seed_retirement(store: SQLiteStore, session_id: str, *, expires: bool = Fal
     store.holder()._execute_write(lambda conn: retirement._mark_retired(conn, retirement.RETIRED_PREFIX + session_id, expires=expires, own=True))
 
 
+def _seed_state_feature(store: SQLiteStore, name: str) -> None:
+    """The saved-state marker a newer build declaring feature ``name`` leaves."""
+    _write(store, "INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, '{}')", (FEATURE_MARKER_PREFIX + name,))
+
+
 # ── raw session cells (the reference's row-dict seam) ───────────────────────
 
 
@@ -169,7 +175,7 @@ class _SessionRows:
 
 
 def _begin_epoch(conn: Any, instance_id: str) -> int:
-    """The write ``main``'s ``begin_runtime_epoch`` makes: the singleton epoch row advanced and stamped with ``instance_id``."""
+    """The epoch write ``main``'s ``begin_runtime_epoch`` makes, without the saved-state check and writer stamp it runs first: the singleton epoch row advanced and stamped with ``instance_id``."""
     conn.execute('''INSERT INTO runtime_epoch(singleton,epoch,instance_id) VALUES(1,1,?)
             ON CONFLICT(singleton) DO UPDATE SET epoch=runtime_epoch.epoch+1, instance_id=excluded.instance_id''', (instance_id,))
     return int(conn.execute("SELECT epoch FROM runtime_epoch WHERE singleton=1").fetchone()[0])
@@ -199,6 +205,7 @@ def _attach_seams(store: SQLiteStore) -> SQLiteStore:
         ("sessions", "seed_ledger_admission", _seed_ledger_admission),
         ("runtime", "seed_local_receipt", _seed_local_receipt),
         ("runtime", "seed_retirement", _seed_retirement),
+        ("runtime", "seed_state_feature", _seed_state_feature),
     ):
         setattr(getattr(store, attribute), name, partial(seam, store))
     return store

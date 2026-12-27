@@ -88,22 +88,6 @@ class CleanupCaptureAdapter(BasePlatformAdapter):
         return {"id": chat_id}
 
 
-class NoDeleteAdapter(CleanupCaptureAdapter):
-    """Adapter that inherits the base no-op delete_message (used to prove
-    the cleanup path skips adapters without deletion support)."""
-
-    async def delete_message(self, chat_id, message_id) -> bool:  # type: ignore[override]
-        # Pretend to be an adapter whose platform doesn't support deletion:
-        # match the base class behavior exactly. gateway/run.py checks
-        # ``type(adapter).delete_message is BasePlatformAdapter.delete_message``
-        # to detect this, so we re-assign at class body level below.
-        raise AssertionError("should not be called — cleanup must skip this adapter")
-
-
-# Re-bind so the class's delete_message identity equals the base's.
-NoDeleteAdapter.delete_message = BasePlatformAdapter.delete_message
-
-
 class ProgressAgent:
     """Emits two tool-progress events and returns a normal final response."""
 

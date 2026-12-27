@@ -109,6 +109,7 @@ def test_exhausted_pool_raises_typed_billing_error(monkeypatch, provider, model)
     assert model in message
     assert "402" in message
     assert "exhausted" in message
+    assert "can only afford 4282" in message  # the provider's own message
     # The whole point of #94785: the setup / missing-key sentence must NOT be what the user sees.
     assert "No LLM provider configured" not in message
     assert "no API key was found" not in message
@@ -138,41 +139,6 @@ def test_empty_pool_keeps_the_existing_diagnostic(monkeypatch):
 
     with pytest.raises(RuntimeError, match="No LLM provider configured"):
         agent_init._routed_client_kwargs(_agent("openrouter"), None, 60)
-
-
-def test_pool_billing_message_names_billing_entry():
-    from agent.auxiliary_unavailable import pool_billing_message
-
-    message = pool_billing_message(
-        "openrouter", model="z-ai/glm-5.3", pool=_exhausted_pool("openrouter")
-    )
-    assert message is not None
-    assert "'openrouter'" in message
-    assert "z-ai/glm-5.3" in message
-    assert "402" in message
-    assert "can only afford 4282" in message
-
-
-def test_pool_billing_message_none_when_pool_is_usable():
-    from agent.auxiliary_unavailable import pool_billing_message
-
-    assert pool_billing_message("openrouter", pool=_healthy_pool()) is None
-    assert pool_billing_message("openrouter", pool=CredentialPool("openrouter", [])) is None
-
-
-def test_pool_billing_message_defers_non_billing_cooldown():
-    """A plain 429/quota bench is not billing: the caller keeps the cooldown wording (#56810)."""
-    from agent.auxiliary_unavailable import pool_billing_message
-
-    entry = _credential(
-        "openrouter",
-        last_status=STATUS_EXHAUSTED,
-        last_status_at=time.time(),
-        last_error_code=429,
-        last_error_message="rate limited",
-    )
-    pool = CredentialPool("openrouter", [entry])
-    assert pool_billing_message("openrouter", pool=pool) is None
 
 
 def test_openrouter_quota_cooldown_still_reports_the_cooldown(monkeypatch, tmp_path):

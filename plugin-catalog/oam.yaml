@@ -1,0 +1,23 @@
+name: oam
+title: Open Agent Memory
+repo: https://github.com/rocke2020/open-agent-memory
+sha: fa3df2ab7f85052e28dbf282f9a5b8ae66ff56d4
+subdir: integrations/hermes
+version: "0.1.0"
+description: "Recall cited evidence from earlier personal terminal chats, automatically or with oam_recall. Requires a separate Open Agent Memory server. Disclosure — needs a separate Open Agent Memory server that you run or choose. In personal CLI and TUI sessions it sends each question, and both sides of each completed turn, to that server automatically; the server stores them and may pass them to external models, which can cost money. Remote servers must use HTTPS. The optional user key is kept as a Hermes secret and sent only to that server. Messaging platforms, cron and background jobs are excluded. Stored memories stay on the server after you disable the plugin."
+maintainer: rocke2020
+tier: community
+category: memory
+requires_hermes: ">=1.0.8"
+docs_url: https://github.com/rocke2020/open-agent-memory/blob/fa3df2ab7f85052e28dbf282f9a5b8ae66ff56d4/integrations/hermes/README.md
+known_issues:
+  - Supports personal CLI and TUI sessions only. Messaging platforms and scheduled jobs are excluded.
+  - A prolonged outage or interrupted process can lose a turn. There is no persistent offline queue.
+capabilities:
+  provides_tools:
+    - oam_recall
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - OAM_HERMES_URL
+    - OAM_HERMES_USER_ID

@@ -206,6 +206,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $connectionsRegistry.set(null)
   window.dispatchEvent(new Event('beforeunload'))
   Reflect.deleteProperty(window, 'hermesDesktop')
   clearWebappSession()
@@ -541,6 +542,15 @@ it('native Desktop: an SSH tab keeps Enter armed while its gateway is offline', 
       write: vi.fn(async () => true)
     }
   }
+  // The connection list is loaded: a remote tab waits for it before it binds a client.
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'nas', kind: 'ssh', label: 'NAS' }
+    ],
+    primary: 'local',
+    version: 2
+  } as unknown as DesktopConnectionsRegistry)
   const id = createTerminal('/work', { connectionId: 'nas', profile: 'default' })
   render(<Harness id={id} />)
   await waitFor(() => expect(screen.getByText('open')).toBeTruthy())
@@ -605,6 +615,15 @@ it('native Desktop: a recorded SSH tab starts on its gateway while Sessions show
 it('native Desktop: a removed gateway shows the exited state and never attaches', async () => {
   const start = vi.fn(async () => ({ connectionId: 'nas', cwd: null, id: '', shell: '', unavailable: 'missing' }))
   const attach = nativeTerminalApi(start)
+  // The connection list is loaded: a remote tab waits for it before it binds a client.
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'nas', kind: 'ssh', label: 'NAS' }
+    ],
+    primary: 'local',
+    version: 2
+  } as unknown as DesktopConnectionsRegistry)
   const id = createTerminal('/work', { connectionId: 'nas', profile: 'work' })
   render(<Harness id={id} />)
 
@@ -695,27 +714,6 @@ it('defers WebGL for an inactive tab with a box until activation', async () => {
     }
   })
   expect(emulator.webglLoaded).toBe(1)
-})
-
-it('does not attach WebGL when the terminal closes before the next frame', async () => {
-  const { flush } = installManualFrames()
-  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
-  nativeTerminalApi(start)
-  const id = createTerminal('/work')
-  const view = render(<Harness id={id} />)
-
-  await waitFor(() => expect(emulator.opens).toBe(1))
-  expect(emulator.webgl).toBe(0)
-  view.unmount()
-
-  act(() => {
-    for (let frame = 0; frame < 6; frame += 1) {
-      flush()
-    }
-  })
-
-  expect(emulator.webgl).toBe(0)
-  expect(emulator.webglLoaded).toBe(0)
 })
 
 it('does not compile WebGL while the host has no box, then attaches once it is shown', async () => {

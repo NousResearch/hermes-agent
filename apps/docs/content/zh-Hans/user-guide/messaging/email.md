@@ -195,3 +195,7 @@ platforms:
 | `EMAIL_AUTHSERV_ID` | 是（除非关闭发件人认证） | — | 接收服务器最上层 `Authentication-Results` 头中的精确 authserv-id；未设置时所有需要已认证 `From:` 的邮件都会被丢弃 |
 | `EMAIL_HOME_ADDRESS` | 否 | — | cron 任务的默认投递目标 |
 | `EMAIL_ALLOW_ALL_USERS` | 否 | `false` | 允许所有发件人（不推荐） |
+| `EMAIL_IMAP_SECURITY` | 否 | `tls` | IMAP 连接安全方式：`tls`、`starttls` 或 `plain` |
+| `EMAIL_SMTP_SECURITY` | 否 | 端口 465 为 `tls`，否则为 `starttls` | SMTP 连接安全方式：`tls`、`starttls` 或 `plain` |
+| `EMAIL_IMAP_TLS_VERIFY` | 否 | `true` | 校验 IMAP 服务器证书；仅对本机回环桥接关闭 |
+| `EMAIL_SMTP_TLS_VERIFY` | 否 | `true` | 校验 SMTP 服务器证书；仅对本机回环桥接关闭 |

@@ -430,6 +430,7 @@ def test_mixed_full_refresh_and_scoped_delta_keeps_scoped_profile_targeted(multi
 
 
 def test_read_session_fingerprints_handles_untrackable_connection_error(tmp_path, monkeypatch):
+    import persistence_assembly
     from hermes_cli.sqlite_safe_read import UntrackableConnectionError
     from tui_gateway import change_notice_log
 
@@ -439,8 +440,53 @@ def test_read_session_fingerprints_handles_untrackable_connection_error(tmp_path
     def raise_untrackable(*_args, **_kwargs):
         raise UntrackableConnectionError("refusing untracked path")
 
-    monkeypatch.setattr(change_notice_log, "connect_tracked", raise_untrackable)
+    monkeypatch.setattr(persistence_assembly, "open_persistence_reader", raise_untrackable)
     assert change_notice_log.read_session_fingerprints(db) is None
+
+
+def test_read_session_fingerprints_handles_a_refused_store_open(tmp_path, monkeypatch):
+    import persistence_assembly
+    from persistence.core.errors import StoreUnavailable
+    from tui_gateway import change_notice_log
+
+    db = tmp_path / "state.db"
+    _init_minimal_sessions_db(db, [("s1", "Initial", 1, "/repo", None)])
+
+    def refuse(*_args, **_kwargs):
+        raise StoreUnavailable("unable to open database file")
+
+    monkeypatch.setattr(persistence_assembly, "open_persistence_reader", refuse)
+    assert change_notice_log.read_session_fingerprints(db) is None
+
+
+def test_a_failed_fingerprint_read_keeps_the_process_store_diagnostic(tmp_path):
+    from persistence_assembly import open_persistence, profile_scope
+    from storage_user_copy import get_last_init_error, set_last_init_error
+    from tui_gateway.change_notice_log import read_session_fingerprints
+
+    with open_persistence(profile_scope(home=tmp_path), eager=True):
+        pass
+    db = tmp_path / "state.db"
+    with closing(sqlite3.connect(db)) as lock:
+        lock.execute("PRAGMA locking_mode = EXCLUSIVE")
+        lock.execute("BEGIN EXCLUSIVE")
+        set_last_init_error("DatabaseError: file is not a database")
+        try:
+            assert read_session_fingerprints(db) is None
+            assert get_last_init_error() == "DatabaseError: file is not a database"
+        finally:
+            set_last_init_error(None)
+
+
+def test_an_unavailable_config_backend_reads_as_unknown(tmp_path, monkeypatch):
+    """The reader loads the profile's config; a backend that cannot serve it raises a SystemExit,
+    which must read as unknown (a full refresh) rather than end the shared watcher thread."""
+    from tui_gateway.change_notice_log import read_session_fingerprints
+
+    with open_persistence(profile_scope(home=tmp_path), eager=True):
+        pass
+    monkeypatch.setenv("HERMES_CONFIG_BACKEND", "unavailable")
+    assert read_session_fingerprints(tmp_path / "state.db") is None
 
 
 def test_read_session_fingerprints_percent_encodes_hash_in_db_path(tmp_path):
@@ -454,3 +500,44 @@ def test_read_session_fingerprints_percent_encodes_hash_in_db_path(tmp_path):
     assert fingerprints is not None
     assert list(fingerprints.keys()) == ["s1"]
 
+
+def test_small_profile_diff_unchanged_with_overflow_probe(tmp_path):
+    from tui_gateway.change_notice_log import (
+        ChangeNoticeLog,
+        ProfileSessionSig,
+        diff_profile_sessions,
+        read_session_fingerprints,
+    )
+
+    db = tmp_path / "small_state.db"
+    _init_minimal_sessions_db(
+        db,
+        [
+            ("s1", "Chat 1", 1, "/repo", None),
+            ("s2", "Chat 2", 1, "/repo", None),
+            ("s3", "Chat 3", 1, "/repo", None),
+        ],
+    )
+    before = ProfileSessionSig(
+        db_path=db,
+        db_identity=(1, 1),
+        sig=("revision", (1, 1), (1, 1)),
+        fingerprints=read_session_fingerprints(db),
+    )
+    assert before.fingerprints is not None and len(before.fingerprints) == 3
+
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("UPDATE sessions SET title = 'Chat 2 renamed' WHERE id = 's2'")
+        conn.commit()
+
+    after = ProfileSessionSig(db_path=db, db_identity=(1, 1), sig=("revision", (1, 1), (2, 1)))
+    payload = diff_profile_sessions("default", before, after, ChangeNoticeLog())
+
+    assert payload == {
+        "profile": "default",
+        "seq": 1,
+        "full_refresh": False,
+        "tree_changed": False,
+        "session_ids": ["s2"],
+    }
+    assert after.fingerprints is not None and len(after.fingerprints) == 3

@@ -5,17 +5,31 @@ MagicMock(...)})`` window so the module binds a fixed home. The server's import 
 ``agent.process_bootstrap`` → ``hermes_bootstrap``, which is process boot: PM dependency activation reads
 the real install root through ``hermes_constants`` and exits the process when that is a MagicMock.
 Importing it once here, before any window opens, keeps boot out of the mocked import.
+
+The SQLite backend is loaded whole here for the same window: ``patch.dict`` restores ``sys.modules`` on exit,
+dropping every module first imported inside it. When the store's repository modules (``register_repository`` at
+import) and the registry in ``persistence.sqlite._backend`` land in different generations, the next import of a
+dropped repository module (``hosted_rooms`` imports ``hosted_room_attachments`` lazily) registers into a registry
+that still holds it: ``sqlite repository 'hosted_room_attachments' already registered`` in a later file of the
+same pooled worker.
 """
 
 import hermes_bootstrap
+import persistence.sqlite
 
 import sys
 import threading
+import uuid
 import time
+
+from types import SimpleNamespace
 
 import pytest
 
 from tests.waiting import DEFAULT_TIMEOUT
+
+# The package's first public-name read imports every repository module.
+_SQLITE_BACKEND = persistence.sqlite.SQLiteBackend
 
 
 _TURN_WORKER_PREFIXES = ("prompt-submit-", "prompt-turn-")
@@ -58,3 +72,32 @@ def _join_leaked_turn_workers(monkeypatch):
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
         if time.monotonic() >= deadline and (still := own_workers()):
             pytest.fail(f"turn workers still running at teardown: {[t.name for t in still]}")
+
+
+@pytest.fixture
+def reload_session(monkeypatch):
+    """A TUI session whose agent started before the fake MCP server was configured (``reload_mcp_fixtures``)."""
+    from run_agent import AIAgent
+    from tests.tools.mcp.fixtures.fake_mcp_server import RunningFakeHttpMcpServer
+    from tests.tools.mcp.fixtures.runtime import reset_mcp_state
+    from tests.tui_gateway.reload_mcp_fixtures import RecordingWorker, write_config
+    from hermes_constants import get_hermes_home
+    from tui_gateway import server
+
+    # The gateway binds its launch home at import; this test's isolated home is the launch home here.
+    monkeypatch.setattr(server, "_hermes_home", get_hermes_home())
+    with reset_mcp_state(), RunningFakeHttpMcpServer() as srv:
+        write_config(servers={})
+        sid = f"sid-{uuid.uuid4().hex[:8]}"
+        agent = AIAgent(
+            model="test-model", api_key="test-key", base_url="https://example.invalid/v1", quiet_mode=True,
+            skip_context_files=True, skip_memory=True, skip_background_review=True, save_trajectories=False,
+            platform="tui", session_id=sid,
+        )
+        worker = RecordingWorker()
+        monkeypatch.setitem(server._sessions, sid, {
+            "agent": agent, "session_key": sid, "history": [], "history_lock": threading.Lock(),
+            "running": False, "slash_worker": worker})
+        yield SimpleNamespace(sid=sid, agent=agent, worker=worker, srv=srv,
+                              servers={"fake": {"url": srv.url, "trust": "full"}})
+        agent.close()

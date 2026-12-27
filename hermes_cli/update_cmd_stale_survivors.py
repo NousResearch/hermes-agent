@@ -27,11 +27,13 @@ logger = logging.getLogger(__name__)
 
 
 def _expected_exec_start(unit_path) -> list[str]:
-    from hermes_cli.gateway import _read_systemd_user_from_unit, generate_systemd_unit
+    from hermes_cli.gateway import generate_systemd_unit
+    from hermes_cli.gateway_systemd_unit_text import installed_unit_account
     from hermes_cli.update_fleet_scope import systemd_exec_start_argv
 
-    return systemd_exec_start_argv(
-        generate_systemd_unit(system=True, run_as_user=_read_systemd_user_from_unit(unit_path)))
+    if (account := installed_unit_account(unit_path)) is None:
+        raise ValueError(f"{unit_path}: its [Service] User= could not be read")
+    return systemd_exec_start_argv(generate_systemd_unit(system=True, run_as_user=account))
 
 
 def stale_system_unit_home(svc_name: str, scope: str) -> str | None:
@@ -118,10 +120,11 @@ def signal_stale_fleet_survivors(fleet: list, restart, drain_budget: float) -> l
     Never raises: verification must still finalize the receipt (with an owed restart).
     """
     from hermes_cli.update_cmd_fleet import _drain_or_signal_gateway_for_update, _restart_left_pending, _signalled_identity
+    from hermes_cli.update_cmd_posix_pause import is_isolated_kept_live
 
     left_running = restart.left_running_units
     pids = [pid for pid in stale_fleet_survivor_pids(fleet, set(restart.killed_pids))
-            if not _in_left_running_unit(pid, left_running)]
+            if not _in_left_running_unit(pid, left_running) and not is_isolated_kept_live(pid)]
     if not pids:
         return []
     try:

@@ -26,24 +26,6 @@ def _source() -> SessionSource:
     )
 
 
-def _image_event(text: str = "look") -> MessageEvent:
-    return MessageEvent(
-        text=text,
-        message_type=MessageType.PHOTO,
-        source=_source(),
-        media_urls=["/tmp/cashback.png"],
-        media_types=["image/png"],
-    )
-
-
-def _auto_config() -> dict:
-    return {
-        "agent": {"image_input_mode": "auto"},
-        "auxiliary": {"vision": {"provider": "auto", "model": "", "base_url": ""}},
-        "model": {"provider": "xiaomi", "default": "mimo-v2.5-pro"},
-    }
-
-
 def test_pre_turn_named_custom_provider_identity_selects_vision_override(monkeypatch):
     """Gateway preprocessing must use the name retained by runtime resolution."""
     runner = _make_runner()

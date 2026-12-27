@@ -2,6 +2,8 @@ import { useStore } from '@nanostores/react'
 import { computed, type ReadableAtom } from 'nanostores'
 import { type ComponentType, type ReactNode, useEffect } from 'react'
 
+import { subscribePaneLayoutFrame } from '@/components/pane-shell/geometry'
+import { layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { existingUserVerdict, type ExistingUserVerdict } from '@/lib/existing-user'
 import { $cronJobs } from '@/store/cron'
 import { $firstTimeSplash, closeFirstTimeSplash, considerFirstTimeSplash } from '@/store/first-time-splash'
@@ -144,6 +146,57 @@ interface SplashCoveredRoutesProps {
   pages: ReactNode
 }
 
+// Keep the splash scrollport above the fixed toast stack and keep its scrolled artwork aligned to
+// window coordinates across sidebar collapse/resize, split panes, UI zoom, and inset titlebars.
+export function attachSplashLayer(layer: HTMLDivElement | null) {
+  if (!layer) {
+    return
+  }
+
+  const syncOrigin = () => {
+    const rect = layoutRect(layer)
+
+    // A hidden layer has no origin: leave the stylesheet's fallback instead of 0px.
+    if (rect.width === 0 && rect.height === 0) {
+      layer.style.removeProperty('--artwork-origin-x')
+      layer.style.removeProperty('--artwork-origin-y')
+
+      return
+    }
+
+    layer.style.setProperty('--artwork-origin-x', `${Math.round(rect.left)}px`)
+    layer.style.setProperty('--artwork-origin-y', `${Math.round(rect.top)}px`)
+  }
+
+  const region = document.querySelector<HTMLElement>('.hermes-toast-region')
+  const observer = new ResizeObserver(() => {
+    syncOrigin()
+
+    if (region) {
+      layer.style.paddingBlockEnd = region.offsetHeight ? `calc(${region.offsetHeight}px + 0.75rem)` : ''
+    }
+  })
+
+  syncOrigin()
+  // A pane flip, hide or keyboard resize can move the layer without resizing it.
+  const paneLayout = subscribePaneLayoutFrame(syncOrigin)
+  const stopZoom = onBrowserZoomSettled(syncOrigin)
+  observer.observe(layer)
+
+  if (region) {
+    observer.observe(region)
+  }
+
+  window.addEventListener('resize', syncOrigin)
+
+  return () => {
+    paneLayout.dispose()
+    stopZoom()
+    observer.disconnect()
+    window.removeEventListener('resize', syncOrigin)
+  }
+}
+
 /**
  * The redesigned workspace pane's routes with the splash over them: the splash fills the chat area
  * while the nav around it stays live, and whatever it covers (the kept chat, a page) is inert under
@@ -162,7 +215,7 @@ export function SplashCoveredRoutes({ chat, pages }: SplashCoveredRoutesProps) {
         chat={chat}
         cover={
           shown && (
-            <div className="discovery-splash-layer" data-slot="discovery-splash-layer">
+            <div className="discovery-splash-layer" data-slot="discovery-splash-layer" ref={attachSplashLayer}>
               <shown.definition.Splash reopened={shown.reason === 'reopened'} />
             </div>
           )

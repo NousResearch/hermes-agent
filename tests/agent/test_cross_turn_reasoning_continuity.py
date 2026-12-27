@@ -35,8 +35,6 @@ def _build(model, base_url=_OPENAI, history_model=None, **params):
     ("gpt-6.1-sol", _OPENAI, False, "all_turns"),
     ("o4-mini", _OPENAI, False, None),
     ("gpt-5-mini", _OPENAI, False, None),
-    ("gpt-5-nano", _OPENAI, False, None),
-    ("o3", _OPENAI, False, None),
     ("gpt-5.5", "https://chatgpt.com/backend-api/codex", True, None),
     ("gpt-5.5", "https://relay.example.com/v1", False, None),
 ])

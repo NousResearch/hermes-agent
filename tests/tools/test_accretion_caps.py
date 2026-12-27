@@ -21,7 +21,7 @@ These tests pin the new caps + prune hooks.
 
 class TestReadTrackerCaps:
     def setup_method(self):
-        from tools import file_tools_read_tracking as rt
+        from tools.builtin.files import tracking as rt
 
         # Clean slate per test.
         with rt._read_tracker_lock:
@@ -31,12 +31,14 @@ class TestReadTrackerCaps:
 
     def test_live_cap_applied_after_read_add(self, tmp_path, monkeypatch):
         """Live read_file path enforces caps."""
-        from tools import file_tools as ft
-        from tools import file_tools_read_tracking as rt
+        from tools.builtin.files import state as file_state
+        from tools.builtin.files import tool as ft
+        from tools.builtin.files import tracking as rt
 
         monkeypatch.setattr(rt, "_READ_HISTORY_CAP", 3)
         monkeypatch.setattr(rt, "_DEDUP_CAP", 3)
-        monkeypatch.setattr(rt, "_READ_TIMESTAMPS_CAP", 3)
+        monkeypatch.setattr(rt, "_READ_COVERAGE_CAP", 3)
+        monkeypatch.setattr(file_state, "_MAX_PATHS_PER_AGENT", 3)
 
         # Create 10 distinct files and read each once.
         for i in range(10):
@@ -48,11 +50,8 @@ class TestReadTrackerCaps:
             td = rt._read_tracker["long-session"]
             assert len(td["read_history"]) <= 3
             assert len(td["dedup"]) <= 3
-            # read_timestamps is populated lazily (via setdefault) only
-            # when os.path.getmtime() succeeds. On some CI filesystems
-            # that stat can race with file creation — skip rather than
-            # hard-error if the dict hasn't been created yet.
-            assert len(td.get("read_timestamps", {})) <= 3
+            assert len(td.get("read_coverage", {})) <= 3
+        assert len(file_state.known_reads("long-session")) <= 3
 
 
 class TestCompletionConsumedPrune:

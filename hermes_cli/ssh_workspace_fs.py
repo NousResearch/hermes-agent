@@ -293,6 +293,33 @@ printf '__HERMES_FS_TARGET__:%s\\n' "$(printf '%s' "$target" | base64 | tr -d '\
                 process.terminate()
             process.wait()
 
+    def resolve_write_target(self, path: str) -> str:
+        """*path* with its parent directory resolved on the SSH machine and the leaf name kept: the
+        file ``write_text`` replaces, since ``mv`` follows a linked parent but swaps a leaf link."""
+        parent, name = posixpath.split(self.normalize(path))
+        command = f"""
+p={shlex.quote(parent)}
+[ -d "$p" ] || {{ printf '__HERMES_FS_ERROR__:ENOENT\\n'; exit 44; }}
+# POSIX cd/pwd, no realpath needed; the trailing x keeps a newline that ends the directory name.
+real=$(cd -P -- "$p" 2>/dev/null && pwd -P && printf x) || {{ printf '__HERMES_FS_ERROR__:EACCES\\n'; exit 46; }}
+real=${{real%?x}}
+printf '__HERMES_FS_TARGET__:%s\\n' "$(printf '%s' "$real" | base64 | tr -d '\\r\\n')"
+"""
+        result = self._execute(command)
+        output = result.get("output", "")
+        if result.get("returncode") != 0:
+            raise SshWorkspaceFsError(self._error_code(output))
+        line = next((line for line in output.splitlines() if line.startswith("__HERMES_FS_TARGET__:")), "")
+        try:
+            real = base64.b64decode(line.split(":", 1)[1], validate=True).decode("utf-8", errors="strict")
+        except (IndexError, UnicodeError, binascii.Error) as exc:
+            raise SshWorkspaceFsError("EIO", "SSH filesystem did not return the parent directory") from exc
+        resolved = posixpath.join(real, name)
+        # As for _probe_file: the caller vets this path and write_text normalizes it again.
+        if not real.startswith("/") or self.normalize(resolved) != resolved:
+            raise SshWorkspaceFsError("EINVAL", "Invalid path")
+        return resolved
+
     def write_text(self, path: str, content: str, *, max_bytes: int) -> tuple[str, int]:
         target = self.normalize(path)
         encoded_size = len(content.encode("utf-8"))
@@ -573,6 +600,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
     from hermes_cli.home_data_layout import (
         HERMES_PROTECTED_SUBPATHS,
         HOME_ENV_FILES,
+        PROXY_TOKEN_FILE,
         SECRET_CACHE_STORES,
     )
     from hermes_cli.web_routers.files import (
@@ -600,6 +628,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
         "auth/google_oauth.json",
         *GOOGLE_WORKSPACE_CREDENTIAL_FILES,
         *SECRET_CACHE_STORES,
+        PROXY_TOKEN_FILE,
     ]
     return json.dumps(
         {

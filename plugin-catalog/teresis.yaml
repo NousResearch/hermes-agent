@@ -1,0 +1,17 @@
+name: teresis
+repo: https://github.com/raitoxlol/teresis
+sha: 0e50d288dc2469d898861be6781897ace2e2243e
+subdir: src/teresis
+description: "Local SQLite memory provider for Hermes with scoped recall, versioned facts and history. The database and WAL live outside the plugin directory, at $HERMES_HOME/teresis/memory.db by default. Backups resolve paths from the active Hermes profile. Profiles can use a common database via db_path and then share its global scope. Access to the legacy user scope requires share_user_scope or an explicit extra_scopes entry. Only share_user_scope routes native USER writes to that scope. A profile's own preference takes precedence over a shared preference with the same key during prefetch. Lexical recall and the read-only digest run locally without an account, model calls or telemetry. The provider mirrors writes from Hermes's built-in memory tool. Turn capture and extraction default off. The separate Teresis CLI's first activation can enable capture and import existing MEMORY.md and USER.md, with opt-out flags for each. Optional profile embeddings send stored text and queries to the configured endpoint and use an in-process indexing thread. The optional TERESIS_EMBED_KEY comes from the Hermes profile's secret API and is never stored. Optional fastembed reranking can download model artifacts. Disclosure — stores memories in a local SQLite database outside the plugin directory, at $HERMES_HOME/teresis/memory.db by default, and sharing it with other profiles or MCP agents is opt-in through db_path and share_user_scope; mirrors writes from Hermes's built-in memory tool; optional embeddings send stored text and search queries to the endpoint you configure, with TERESIS_EMBED_KEY read from Hermes's secret store; optional fastembed reranking downloads model files; the separate Teresis CLI's first activation can turn on conversation capture and import your existing MEMORY.md and USER.md, with opt-out flags for each."
+maintainer: raitoxlol
+tier: community
+category: memory
+requires_hermes: ">=0.23.3"
+docs_url: https://github.com/raitoxlol/teresis/blob/0e50d288dc2469d898861be6781897ace2e2243e/src/teresis/README.md
+version: "0.6.1"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

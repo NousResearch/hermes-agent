@@ -30,13 +30,18 @@ import { openExternalLink } from '@/lib/external-link'
 import { Plus } from '@/lib/icons'
 import { localPreviewTarget } from '@/lib/local-preview'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 import { $clarifyRequests } from '@/store/clarify'
+import { $cloudDialFailures } from '@/store/cloud-dial-failure'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $connectionSockets } from '@/store/connection-sockets'
+import { $activeConnectionId } from '@/store/connections'
 import { getCronJobsSnapshotScope } from '@/store/cron'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
+import { machineReachable, machineRowFactsNow } from '@/store/machine-status'
 import { notifyError } from '@/store/notifications'
 import { $activeOverviewContribution } from '@/store/overview-contributions'
 import { machineOrderKey } from '@/store/portal-agent-order'
@@ -149,9 +154,10 @@ function useNeedsItems(runtimeId: null | string, focusedId: null | string): Need
 
 function reachesAgent(roster: DesktopAgentRoster | null, connectionId: null | string | undefined): boolean {
   const target = connectionId ?? roster?.primaryConnectionId
-  const source = target ? roster?.sources.find(candidate => candidate.connectionId === target) : undefined
+  // The window's own machine reads its live gateway, not a pooled side socket to it (named profiles).
+  const own = target && machineOrderKey(target) === machineOrderKey($activeConnectionId.get() ?? roster?.primaryConnectionId)
 
-  return source ? source.reachable : true
+  return target ? machineReachable(target, roster, machineRowFactsNow(target), own ? $gatewayState.get() : undefined) : true
 }
 
 function resolveSessionState(
@@ -187,7 +193,10 @@ function useAgentStatus(
   needsInput: boolean
 ) {
   const gatewayOpen = useStoreSelector($gatewayState, state => state === 'open')
-  const reachable = useStoreSelector($fleetRoster, roster => reachesAgent(roster, connectionId))
+  const reachable = useStoresSelector(
+    [$fleetRoster, $connectionSockets, $connectionsRegistry, $cloudDialFailures, $activeConnectionId, $gatewayState],
+    () => reachesAgent($fleetRoster.get(), connectionId)
+  )
   const stateNeedsInput = useStoreSelector($sessionStates, states => Boolean(resolveSessionState(states, runtimeId, focusedId)?.needsInput))
 
   const stateBusy = useStoreSelector($sessionStates, states => {

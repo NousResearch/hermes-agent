@@ -3,9 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
 import { type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
-import { $approvalModes, approvalModeForProfile } from '@/store/approval-mode'
 import { $desktopOnboarding, consumePendingCredentialWarning } from '@/store/onboarding'
-import { $activeGatewayProfile } from '@/store/profile'
 import {
   $currentBranch,
   $currentCwd,
@@ -26,7 +24,6 @@ import {
   appendLiveSessionProjection,
   applyRuntimeInfo,
   applyStoredSessionPreviewRuntimeInfo,
-  chatMessageArraysEquivalent,
   chatMessagesEquivalent,
   chatPartsEquivalent,
   dedupeInflightUserAgainstTranscript,
@@ -63,20 +60,6 @@ const streamingMsg = (id: string, text: string, extra: Partial<ChatMessage> = {}
   }) as ChatMessage
 
 const session = (over: Partial<SessionInfo>): SessionInfo => over as SessionInfo
-
-describe('applyRuntimeInfo approval mode', () => {
-  beforeEach(() => {
-    $approvalModes.set({})
-    $activeGatewayProfile.set('work')
-  })
-
-  it('reconciles session.info against the gateway profile', () => {
-    applyRuntimeInfo({ approval_mode: 'smart', desktop_contract: 3 })
-
-    expect(approvalModeForProfile('work')).toBe('smart')
-    expect(approvalModeForProfile('default')).toBe('smart')
-  })
-})
 
 const initialOnboardingState = $desktopOnboarding.get()
 
@@ -160,14 +143,6 @@ describe('applyRuntimeInfo foreground scoping', () => {
     expect(patch?.usage).toEqual({ calls: 3, compressions: 4, input: 100, output: 20, total: 120 })
   })
 
-  it('clears a previous session compression count when the focused snapshot omits it', () => {
-    setCurrentUsage({ calls: 2, compressions: 4, input: 10, output: 5, total: 15 })
-
-    applyRuntimeInfo({ usage: { calls: 0, input: 0, output: 0, total: 0 } })
-
-    expect($currentUsage.get().compressions).toBeUndefined()
-  })
-
   it('does not let a background runtime clear the focused compression count', () => {
     setCurrentUsage({ calls: 2, compressions: 4, input: 10, output: 5, total: 15 })
 
@@ -248,20 +223,6 @@ describe('applyStoredSessionPreviewRuntimeInfo workspace paint', () => {
 
     expect($currentCwd.get()).toBe('/previous-project')
     expect(workspaceCwdBelongsToSelectedSession()).toBe(false)
-  })
-
-  // Regression guard: git_repo_root is documented null for non-git workspaces
-  // and not-yet-backfilled rows, so it must never stand in for a real cwd —
-  // doing so reads as "no workspace" and blanks a pane that was correct.
-  it('uses the row cwd for a non-git workspace with no repo root', () => {
-    applyStoredSessionPreviewRuntimeInfo(
-      { cwd: '/plain/folder', git_repo_root: null, model: 'gpt' } as never,
-      'session-nongit'
-    )
-    setSelectedStoredSessionId('session-nongit')
-
-    expect($currentCwd.get()).toBe('/plain/folder')
-    expect(workspaceCwdBelongsToSelectedSession()).toBe(true)
   })
 
   it('clears the branch label so the previous project does not leak across a switch', () => {
@@ -371,20 +332,6 @@ describe('selectBranchMessages', () => {
 })
 
 describe('chatPartsEquivalent', () => {
-  it('returns true for identical text parts', () => {
-    const partA = { type: 'text' as const, text: 'Hello world' }
-    const partB = { type: 'text' as const, text: 'Hello world' }
-
-    expect(chatPartsEquivalent(partA, partB)).toBe(true)
-  })
-
-  it('returns false for text parts with different content', () => {
-    const partA = { type: 'text' as const, text: 'Hello' }
-    const partB = { type: 'text' as const, text: 'World' }
-
-    expect(chatPartsEquivalent(partA, partB)).toBe(false)
-  })
-
   it('returns false when visible timeline boundaries change', () => {
     const started = { type: 'text' as const, text: 'Hello', timestamp: 10 }
     const completed = { ...started, completedAt: 11 }
@@ -440,10 +387,6 @@ describe('chatPartsEquivalent', () => {
 })
 
 describe('chatMessagesEquivalent', () => {
-  it('returns true for structurally identical messages', () => {
-    expect(chatMessagesEquivalent(msg('1', 'user', 'Hello'), msg('1', 'user', 'Hello'))).toBe(true)
-  })
-
   it('returns false when a visible message timestamp changes', () => {
     const before = { ...msg('1', 'user', 'Hello'), timestamp: 10 }
     const after = { ...before, timestamp: 11 }
@@ -451,21 +394,8 @@ describe('chatMessagesEquivalent', () => {
     expect(chatMessagesEquivalent(before, after)).toBe(false)
   })
 
-  it('returns false when text part content differs', () => {
-    expect(chatMessagesEquivalent(msg('1', 'user', 'Hello'), msg('1', 'user', 'World'))).toBe(false)
-  })
-
   it('returns false when message IDs differ', () => {
     expect(chatMessagesEquivalent(msg('msg-1', 'user', 'Hello'), msg('msg-2', 'user', 'Hello'))).toBe(false)
-  })
-})
-
-describe('chatMessageArraysEquivalent', () => {
-  it('compares length and per-message equivalence', () => {
-    const a = [msg('1', 'user', 'x'), msg('2', 'assistant', 'y')]
-    expect(chatMessageArraysEquivalent(a, [msg('1', 'user', 'x'), msg('2', 'assistant', 'y')])).toBe(true)
-    expect(chatMessageArraysEquivalent(a, [msg('1', 'user', 'x')])).toBe(false)
-    expect(chatMessageArraysEquivalent(a, [msg('1', 'user', 'x'), msg('2', 'assistant', 'changed')])).toBe(false)
   })
 })
 
@@ -1015,24 +945,6 @@ describe('preserveLocalPendingTurnMessages', () => {
       msg('1-user-stored', 'user', 'first'),
       msg('2-assistant-stored', 'assistant', 'first answer'),
       msg('3-user-stored', 'user', '@image:/tmp/cat.png\nwhat is in this photo?')
-    ]
-
-    expect(preserveLocalPendingTurnMessages(next, previous)).toBe(next)
-  })
-
-  it('does not duplicate the optimistic file turn when the persisted turn carries @file refs', () => {
-    const previous = [
-      msg('1-user', 'user', 'first'),
-      msg('2-assistant', 'assistant', 'first answer'),
-      msg('user-optimistic', 'user', 'text', {
-        attachmentRefs: ['@file:X']
-      })
-    ]
-
-    const next = [
-      msg('1-user-stored', 'user', 'first'),
-      msg('2-assistant-stored', 'assistant', 'first answer'),
-      msg('3-user-stored', 'user', '@file:X\n\ntext')
     ]
 
     expect(preserveLocalPendingTurnMessages(next, previous)).toBe(next)

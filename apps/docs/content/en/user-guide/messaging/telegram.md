@@ -778,21 +778,20 @@ Group conversation text and media captions keep every mention when the message n
 
 Set `exclusive_bot_mentions: false` only for legacy groups where explicit mentions should not override reply and wake-word triggers.
 
-To operate several agents, run the gateway command once per agent. For example:
+To operate several agents, give each agent its own bot token and run one gateway from the default agent — it serves every agent on the host. Per-agent lifecycle commands act on that agent only:
 
 ```bash
-# default profile
+# the host gateway (all agents)
 hermes gateway start
 hermes gateway status
-hermes gateway stop
 
-# named profiles
-hermes -p research gateway start
+# one named agent on the host
+hermes -p research gateway stop      # take research offline; the others keep running
+hermes -p research gateway start     # bring it back
 hermes -p research gateway status
-hermes -p research gateway stop
 ```
 
-For a small fixed fleet, use a shell loop or script that calls `hermes gateway <action>` for the default agent and `hermes -p <profile> gateway <action>` for each named agent. This is more reliable than assuming a single process-level command controls every named agent on every service manager.
+See [Running many gateways at once](../multi-profile-gateways.md#stopping-one-profile-without-stopping-the-host) for details.
 
 ### Troubleshooting: works in DMs but not groups
 
@@ -1401,7 +1400,7 @@ gateway:
 
 - A user listed in `allow_admin_from` for a scope (DM or group) can run **every** registered slash command — built-in commands AND plugin-registered ones — through the live registry.
 - A user in `allow_from` but **not** in `allow_admin_from` can only run commands listed in `user_allowed_commands`, plus the always-allowed floor: `/help` and `/whoami`.
-- Forms folded into another command keep their own key, so allowing the parent alone does not allow them: `goal-add` (`/goal add`, `/goal remove`, `/goal subgoals`), `model-runtime` (`/model --runtime`), `status-egress` (the egress block of `/status`) and `help-pages` (`/help <page>`). A list that still names the old command (`subgoal`, `codex-runtime`, `egress`, `commands`) grants its new key, and `topup` grants `billing`.
+- Forms folded into another command keep their own key, so allowing the parent alone does not allow them: `goal-add` (`/goal add`, `/goal remove`, `/goal subgoals`), `model-runtime` (`/model --runtime`), `status-egress` (the egress block of `/status`) and `help-pages` (`/help <page>`). A list that still names the old command (`subgoal`, `codex-runtime`, `egress`, `commands`) grants its new key, and `topup` grants `billing`. `reload-mcp` and `reload-skills` still admit `/reload mcp` and `/reload skills` (one each); `reload` admits both.
 - Plain chat (non-slash messages) is unaffected. Non-admin users can still talk to the agent normally, they just can't trigger arbitrary commands.
 - **Backward compat:** if `allow_admin_from` is not set for a scope, slash command gating is disabled for that scope. Existing installs keep working with no changes.
 - DM admin status does not imply group admin status. Each scope has its own admin list.
@@ -1676,3 +1675,8 @@ Always set `TELEGRAM_ALLOWED_USERS` to restrict who can interact with your bot. 
 Never share your bot token publicly. If compromised, revoke it immediately via BotFather's `/revoke` command.
 
 For more details, see the [Security documentation](../security.md). You can also use [DM pairing](./index.md#dm-pairing-alternative-to-allowlists) for a more dynamic approach to user authorization.
+
+
+## Group mention and topic variables
+
+For deployments using environment variables, `TELEGRAM_REQUIRE_MENTION` and `TELEGRAM_MENTION_PATTERNS` control the mention requirement and wake patterns. `TELEGRAM_BOTS_REQUIRE_MENTION` applies to messages from bots. `TELEGRAM_EXCLUSIVE_BOT_MENTIONS` avoids replies addressed to another bot; `TELEGRAM_OBSERVE_UNMENTIONED_GROUP_MESSAGES` controls whether to keep unaddressed messages as context. `TELEGRAM_ALLOWED_TOPICS` limits eligible topics; `TELEGRAM_FREE_RESPONSE_TOPICS` exempts matching topics from the mention requirement, not from access checks.

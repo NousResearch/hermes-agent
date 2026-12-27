@@ -252,7 +252,7 @@ def _messaging_dispatch(command: str, *, multiplex: bool) -> str:
     runner.config = SimpleNamespace(
         multiplex_profiles=multiplex, quick_commands={"probe": {"type": "exec", "command": command}})
     runner._draining = False
-    runner._check_slash_access = lambda source, name: None
+    runner._check_slash_access = lambda source, name, *_alternatives: None
     handled, reply, _ = asyncio.run(runner._hm_dispatch_quick_and_plugin_commands(None, None, "probe"))
     assert handled is True
     return reply

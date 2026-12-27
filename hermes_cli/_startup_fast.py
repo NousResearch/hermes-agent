@@ -16,8 +16,8 @@ noticed. One implementation, imported by both the fast path and the module
 constants, makes that drift structurally impossible; the parity guard test
 would have caught eb4040242 the day it landed.
 
-``hermes_cli/config.py``'s ``get_container_exec_info()`` reads the same
-``.container-mode`` file; keep the file-format assumptions here and there in
+``hermes_cli/main_container.py`` parses the same ``.container-mode`` file (and the module's root-owned
+copy at :data:`ROOT_CONTAINER_MODE`); keep the file-format assumptions here and there in
 sync (this module deliberately only PROBES existence/typos cheaply and errs
 toward the slow path, which then does the authoritative parse).
 """
@@ -29,12 +29,14 @@ import sys
 import zipimport
 
 __all__ = [
+    "ROOT_CONTAINER_MODE",
     "active_profile_may_override_home",
     "container_mode_may_be_active",
     "ensure_project_root_on_path",
     "is_container_startup_environment",
     "is_desktop_ssh_backend_argv",
     "is_global_fast_version_argv",
+    "live_profile_home",
     "normalize_hermes_home_env",
     "print_fast_version_info",
     "project_root_str",
@@ -83,6 +85,34 @@ def normalize_hermes_home_env() -> None:
     expanded = os.path.expanduser(os.path.expandvars(raw.strip()))
     if expanded != raw:
         os.environ["HERMES_HOME"] = expanded
+
+
+# ``hermes_cli.profiles._RESERVED_NAMES``, minus ``default`` (test_live_profile_home keeps them equal).
+_RESERVED_PROFILE_NAMES = frozenset({"hermes", "test", "tmp", "root", "sudo"})
+
+
+def live_profile_home(profile_name: str) -> str | None:
+    """``hermes_cli.profiles.resolve_profile_env`` for ``default`` or a live profile, else None.
+
+    Every ``-p``/``--profile``/sticky-profile start asks this first, so the usual answer does not
+    import the profile manager. None (a missing, invalid or reserved name, an unreadable path) means
+    ask the full resolver, which owns every error and its wording.
+    """
+    from pathlib import Path
+
+    from hermes_constants import PROFILE_ID_RE, get_default_hermes_root, named_profile_is_live, profile_layout_root
+
+    canon = profile_name.strip().lower()
+    if canon in _RESERVED_PROFILE_NAMES or not PROFILE_ID_RE.match(canon):
+        return None
+    env_home = os.environ.get("HERMES_HOME", "").strip()
+    try:
+        # The exported spelling is kept: it may be a symlink or junction alias of the root (#82581).
+        root = profile_layout_root(Path(env_home)) if env_home else get_default_hermes_root()
+        home = root if canon == "default" else root / "profiles" / canon
+        return str(home) if canon == "default" or named_profile_is_live(home) else None
+    except (OSError, ValueError):
+        return None
 
 
 def _realpath_or_self(path: str) -> str:
@@ -145,6 +175,12 @@ def _resolved_home() -> str:
     return os.environ.get("HERMES_HOME", "").strip() or _default_home()
 
 
+# The NixOS module's root-owned copy of the routing file (``environment.etc``), outside every container
+# mount. For the module's home (its ``hermes_home=`` line) and that home's profiles it alone decides container
+# routing; other homes still read their own ``.container-mode``. Here its presence only means "may route".
+ROOT_CONTAINER_MODE = "/etc/hermes/container-mode"
+
+
 def container_mode_may_be_active() -> bool:
     """Conservative probe for NixOS container-mode routing.
 
@@ -154,6 +190,8 @@ def container_mode_may_be_active() -> bool:
     """
     if os.environ.get("HERMES_DEV") == "1" or is_container_startup_environment():
         return False
+    if os.path.lexists(ROOT_CONTAINER_MODE):
+        return True
     hermes_home = os.environ.get("HERMES_HOME", "").strip()
     if hermes_home:
         if os.path.exists(os.path.join(hermes_home, ".container-mode")):

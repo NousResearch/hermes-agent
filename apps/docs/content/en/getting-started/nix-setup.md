@@ -163,6 +163,10 @@ services.hermes-agent.environmentFiles = [ "/var/lib/hermes/env" ];
 Setting `addToSystemPackages = true` does two things: puts the `hermes` CLI on your system PATH **and** sets `HERMES_HOME` system-wide so the interactive CLI shares state (sessions, skills, cron) with the gateway service. Without it, running `hermes` in your shell creates a separate `~/.hermes/` directory.
 :::
 
+:::warning[Upgrading a shared NixOS configuration]
+If `config.yaml` is readable only by a member of the service group other than the service user, the next rebuild can fail. The service account now merges `settings` on activation and needs read access. Before switching, stop writers and confirm that `$HERMES_HOME/config.yaml` is a regular file, not a link, and belongs to the intended service group. If it is owner-only and you use `addToSystemPackages = true`, have the file owner run `chmod g+rw "$HERMES_HOME/config.yaml"` on that file only.
+:::
+
 ### Container-aware CLI
 
 :::info
@@ -173,6 +177,8 @@ When `container.enable = true` and `addToSystemPackages = true`, **every** `herm
 - If the container isn't running, the CLI retries briefly (5s with a spinner for interactive use, 10s silently for scripts) then fails with a clear error — no silent fallback
 - For developers working on the hermes codebase, set `HERMES_DEV=1` in the shell that runs `hermes` (a `HERMES_DEV` line in `$HERMES_HOME/.env` is ignored for routing) to bypass container routing and run the local checkout directly
 - The host CLI only routes through `docker` or `podman`, found on the `PATH` it was started with; a `.container-mode` file naming anything else stops the command with an error
+
+The module also writes a root-owned copy of the routing file to `/etc/hermes/container-mode`, a regular `root:root` `0644` file outside anything the container mounts. Its `hermes_home=` line names the service's Hermes home (`<stateDir>/.hermes`). The copy in `$HERMES_HOME/.container-mode` sits in the state directory, which the container can write. For a command whose Hermes home is that home, a profile under its `profiles/`, or a link to it (such as the `container.hostUsers` `~/.hermes`), the host CLI reads only the `/etc` copy: a home copy that is missing or edited does not change where commands go, and neither do `HOME` or `HERMES_DATA_DIR_SUFFIX` lines in that home's `.env`, also when a launch `HERMES_HOME` is spelled with `~` or `$HOME`. A link left at `<stateDir>/.hermes` itself does not bring the home it points to, or that home's profiles, into the `/etc` copy's scope. On the `/etc` route, the CLI forwards an explicit selection as `--profile <id>`. For a named profile selected through `HERMES_HOME` or the active profile setting, it passes `-e HERMES_HOME=/data/.hermes/profiles/<id>` to the container runtime. Profile IDs are validated against `PROFILE_ID_RE`; no host path is forwarded. Any other Hermes home is routed by its own `.container-mode` as before. `HERMES_DEV=1` at launch still bypasses routing. If the `/etc` copy is a link, is not owned by root, is writable by anyone but root, or has no absolute `hermes_home=`, the CLI stops with an error and does not fall back to the home copy or run natively. Don't bind-mount `/etc/hermes` into the container through `container.extraVolumes`.
 
 Set `container.hostUsers` to create a `~/.hermes` symlink to the service state directory, so the host CLI and the container share sessions, config, and memories:
 
@@ -303,8 +309,8 @@ Run `nix build .#configKeys && cat result` to see every leaf config key extracte
       compression = {
         enabled = true;
         threshold = 0.85;
-        summary_model = "google/gemini-3-flash-preview";
       };
+      auxiliary.compression.model = "google/gemini-3-flash-preview";
       memory = { memory_enabled = true; user_profile_enabled = true; };
       display = { compact = false; personality = "kawaii"; };
       agent = { max_turns = 60; verbose = false; };
@@ -449,6 +455,8 @@ The file is only copied if `auth.json` doesn't already exist (unless `authFileFo
 
 Hermes reads files from two directories. Thus there are two options. Use the option for the directory that the file must go into.
 
+On NixOS, set `stateDir` and `workingDirectory` to absolute paths without `.` or `..` segments. Repeated and trailing slashes are allowed. For example, use `/var/lib/hermes/workspace` rather than `/var/lib/./hermes/workspace`.
+
 `documents` installs into the **working directory** of the agent, which is `workingDirectory`. The agent reads its project context from that workspace:
 
 ```nix
@@ -486,6 +494,16 @@ the default is a correct selection, and it satisfies the rule.
 Each value is a string or a path. A key in either option can contain subdirectories, and the module makes the parent directories. Each activation installs the files again.
 
 `hermesHomeFiles` needs no `workingDirectory`, because the module owns the `HERMES_HOME` directory. Most users want `hermesHomeFiles`.
+
+:::warning[NixOS upgrades with nested paths]
+Older versions may have created directories such as `notes/` for `documents."notes/oncall.md"` as root.
+Before switching, check nested paths under both `workingDirectory` and `HERMES_HOME`.
+If the service user cannot write to a parent directory, activation can fail and leave the old file in place.
+
+Stop writers and back up the affected directories. As the configured service user, move each affected
+real directory aside, recreate it and copy its contents back without preserving root ownership.
+Rebuild and verify the updated documents before removing the backups.
+:::
 
 ---
 
@@ -540,7 +558,7 @@ Set `auth = "oauth"` for servers using OAuth 2.1. Hermes implements the full PKC
 }
 ```
 
-Tokens are stored in `$HERMES_HOME/mcp-tokens/<server-name>.json` and persist across restarts and rebuilds.
+OAuth state persists across restarts and Nix rebuilds as long as the Hermes home directory is preserved. OAuth JSON state is stored in the active profile's `$HERMES_HOME/mcp-tokens/` directory (`~/.hermes/mcp-tokens/` for the default profile): `<server>.json` stores tokens, `<server>.client.json` stores client registration, and `<server>.meta.json` stores discovered authorization-server metadata, including the token endpoint. Here `<server>` is the sanitized server name used for filenames. Files are created as needed; internal lock, marker, or backup files may also be present.
 
 <details>
 <summary><strong>Initial OAuth authorization on headless servers</strong></summary>
@@ -553,20 +571,29 @@ The first OAuth authorization requires a browser-based consent flow. In a headle
 # Container mode
 docker exec -it hermes-agent \
   hermes mcp add my-oauth-server --url https://mcp.example.com/mcp --auth oauth
+docker exec -it hermes-agent hermes mcp login my-oauth-server
 
 # Native mode
 sudo -u hermes HERMES_HOME=/var/lib/hermes/.hermes \
   hermes mcp add my-oauth-server --url https://mcp.example.com/mcp --auth oauth
+sudo -u hermes HERMES_HOME=/var/lib/hermes/.hermes \
+  hermes mcp login my-oauth-server
 ```
 
 The container uses `--network=host`, so the OAuth callback listener on `127.0.0.1` is reachable from the host browser.
 
-**Option B: Pre-seed tokens** — complete the flow on a workstation, then copy tokens:
+**Option B: Pre-seed OAuth state.** Complete authorization on a workstation, then stop Hermes processes using that server before copying the existing JSON state files. The Bash example uses the workstation's `HERMES_HOME`, or the default profile when it is unset; the destination directory must already exist and be writable by your SSH account:
 
 ```bash
 hermes mcp add my-oauth-server --url https://mcp.example.com/mcp --auth oauth
-scp ~/.hermes/mcp-tokens/my-oauth-server{,.client}.json \
-    server:/var/lib/hermes/.hermes/mcp-tokens/
+hermes mcp login my-oauth-server
+state_files=()
+for file in "${HERMES_HOME:-$HOME/.hermes}/mcp-tokens"/my-oauth-server{,.client,.meta,.client-binding}.json; do
+  if [ -f "$file" ]; then
+    state_files+=("$file")
+  fi
+done
+scp "${state_files[@]}" server:/var/lib/hermes/.hermes/mcp-tokens/
 # Ensure: chown hermes:hermes, chmod 0600
 ```
 
@@ -669,16 +696,20 @@ users.users.your-username.linger = true;
 ```
 
 ```bash
-# anywhere else
-sudo loginctl enable-linger your-username
+# anywhere else (non-Nix installs using `hermes gateway install` try non-root `loginctl enable-linger` automatically first; Home Manager requires enabling it yourself — use `sudo` if non-root is denied)
+loginctl enable-linger your-username   # or: sudo loginctl enable-linger your-username
 ```
 
 macOS has no equivalent option. A `launchd` agent with `RunAtLoad` starts at login and continues to run.
 :::
 
-### Running the Desktop / Dashboard Backend
+### Running the Desktop / Dashboard Backend *(legacy)* [#running-the-desktop--dashboard-backend]
 
-`gateway.enable` runs the messaging gateway for Telegram, Discord, Slack and the other platforms. A Hermes Desktop **remote** connection and the web dashboard connect to a *different* process, which is `hermes serve` or `hermes dashboard`. (A Desktop running on the same host attaches to the gateway itself via `hermes gateway ensure`.) `backend.mode` runs that process with the gateway:
+:::note[Prefer the gateway Webapp]
+New deployments should enable the gateway's built-in **Webapp** on port `9120` ([Running the Webapp](#running-the-webapp) below) instead of `backend.mode`. Standalone `backend.mode` (`serve` / `dashboard` on port `9119`) is legacy and kept here for existing Nix configs migrating via [Moving the Backend to the Gateway](#moving-the-backend-to-the-gateway).
+:::
+
+`gateway.enable` runs the messaging gateway for Telegram, Discord, Slack and the other platforms. The legacy `backend.mode` option runs a separate standalone process alongside the gateway:
 
 ```nix
 {
@@ -719,7 +750,7 @@ Open it with `hermes webapp`. A non-loopback `host` or a `public_url` needs one 
 
 ### Moving the Backend to the Gateway [#moving-the-backend-to-the-gateway]
 
-The `hermes-backend` unit (or launchd agent) that `backend.mode` runs is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve the backend's address instead, so every chat runs in the gateway. `hermes gateway migrate --backends --apply` does not do this on Nix: the unit is generated by Nix and the configuration is declarative (`hermes config set` is [blocked](#managed-mode)), so it exits 6 (also with `--detach`, which starts nothing) and changes nothing; an exit 3 means something blocks the move, and it prints no steps until you fix what it names. Make the change in your Nix configuration instead. Turn the backend off and give its address to the Webapp:
+The `hermes-backend` unit (or launchd agent) that `backend.mode` runs is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve the backend's address instead, so every chat runs in the gateway. `hermes gateway migrate --backends --apply` does not do this on Nix: the unit is generated by Nix and the configuration is declarative (`hermes config set` is [blocked](#managed-mode)), so it exits 6 and changes nothing; an exit 3 means something blocks the move, and it prints no steps until you fix what it names. Make the change in your Nix configuration instead. Turn the backend off and give its address to the Webapp:
 
 ```nix
 {
@@ -752,7 +783,7 @@ home-manager switch
 launchctl kickstart -k gui/$(id -u)/org.nix-community.home.hermes-agent
 ```
 
-Check it with `hermes webapp --status` (a gateway that has just restarted takes a few seconds to serve the address: if it prints "The gateway is not running", wait 5 seconds and run it again) and `hermes gateway migrate --backends --dry-run` (no backend left), then open the old address in a browser (the public `https://` one when there is one) and sign in.
+Check it with `hermes webapp --status` (a gateway that has just restarted takes a few seconds to serve the address: if it prints "The gateway is not running", wait 5 seconds and run it again) and `hermes gateway migrate --backends` (no backend left), then open the old address in a browser (the public `https://` one when there is one) and sign in.
 
 - **A public address.** A backend reached through a proxy or tunnel at its own `https://` hostname has that address in `HERMES_DASHBOARD_PUBLIC_URL` or `settings.dashboard.public_url`. The Webapp reads neither: it builds its sign-in callback on `webapp.public_url`. When `settings.webapp.public_url` is unset, set it to the address the backend actually used, the first of these that is an `http://` or `https://` URL (a blank or malformed value is skipped): `HERMES_DASHBOARD_PUBLIC_URL` (from `environment` or `environmentFiles`, which the module writes into the Hermes home's `.env`), then `settings.dashboard.public_url`. `settings.dashboard.trusted_proxies` already applies to the Webapp.
 

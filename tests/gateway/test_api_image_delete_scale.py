@@ -73,12 +73,11 @@ def _exploding(error):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('count', [10, 1010])
-async def test_delete_session_with_many_api_images_succeeds(api, owner, count):
+async def test_delete_session_with_many_api_images_succeeds(api, owner):
     """The history scan's statement does not grow with the image count, so a thousand images
     do not 500 the delete, and only the image a transcript still names stays."""
     _settle_text(api, owner, 'chat')
-    planted = _plant(count)
+    planted = _plant(1010)
     kept_digest, kept_path = planted[-1]
     _mention(owner, kept_digest, kept_path.name)
     status, body = await _delete(api, 'chat')

@@ -2,6 +2,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { compareBundleVersions } from '../mac-applications-guard'
+import { type PresenceWindow, sendToEveryWindow } from '../presence'
 
 import type { PrestageState, UpdaterStatusWire, UpdaterStrategy } from './index'
 
@@ -265,7 +266,7 @@ export interface PrestageIpcHost {
 }
 
 export interface PrestageWindowHost {
-  getAllWindows(): ReadonlyArray<{ webContents: { send(channel: string, payload: unknown): void } }>
+  getAllWindows(): ReadonlyArray<Pick<PresenceWindow, 'isDestroyed' | 'webContents'>>
 }
 
 export function createDesktopPrestageController(
@@ -276,9 +277,7 @@ export function createDesktopPrestageController(
   return new PrestageController({
     configPath,
     emitStatusPatch: patch => {
-      for (const window of windows.getAllWindows()) {
-        window.webContents.send('hermes:updates:status', patch)
-      }
+      sendToEveryWindow(windows.getAllWindows(), 'hermes:updates:status', patch)
     },
     log
   })

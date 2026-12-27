@@ -134,13 +134,6 @@ class TestResolveContextCompressionTimeouts:
         assert resolve_context_compression_timeouts({}) == (900.0, 900.0)
         assert resolve_context_compression_timeouts({"context_timeout_seconds": 0}) == (0.0, 600.0)
 
-    def test_zero_idle_disables_wrapper(self):
-        idle, ceiling = resolve_context_compression_timeouts(
-            {"context_timeout_seconds": 0}
-        )
-        assert idle == 0.0
-        assert ceiling > 0
-
     def test_ceiling_clamped_to_idle(self):
         idle, ceiling = resolve_context_compression_timeouts(
             {

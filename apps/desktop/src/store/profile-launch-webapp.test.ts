@@ -2,7 +2,7 @@
 import { afterAll, expect, it, vi } from 'vitest'
 
 import { getApiRequestProfile } from '@/hermes'
-import { syncApprovalModeForProfile } from '@/store/approval-mode'
+import { syncApprovalModeForOwner } from '@/store/approval-mode'
 import { activeGatewayProfileKey, requestGatewayForProfile, setPrimaryGateway } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 
@@ -31,9 +31,9 @@ it('a Webapp tab starts on the profile its gateway runs as, so a boot request na
   // The status bar's approval-mode read, as it runs on the tab's socket once it opens.
   const request = vi.fn(async () => ({ value: 'manual' }))
   setPrimaryGateway({ connectionState: 'open', request } as never, $activeGatewayProfile.get())
-  await syncApprovalModeForProfile(
+  await syncApprovalModeForOwner(
     (method, params) => requestGatewayForProfile($activeGatewayProfile.get(), method, params),
-    $activeGatewayProfile.get()
+    { profile: $activeGatewayProfile.get() }
   )
 
   expect(request).toHaveBeenCalledWith('config.get', { key: 'approvals.mode', profile: 'solo' })

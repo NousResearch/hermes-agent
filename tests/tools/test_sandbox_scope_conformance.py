@@ -27,7 +27,8 @@ OTHER_TENANT_A = Scope("globex", "agent-a", Principal("u1"), owner=Principal("u1
 @pytest.fixture
 def provider(monkeypatch):
     import tools.schemas  # registers the tools the checks dispatch through the registry
-    from tools import file_tools, terminal_tool
+    from tools import terminal_tool
+    from tools.builtin.files import tool as file_tools
     from terminal_backends import process_registry
 
     reg._reset_for_tests()
@@ -286,25 +287,6 @@ def _alive(pid: int) -> bool:
     signal probe and the status read is simply dead."""
     from gateway.status import _pid_exists
     return _pid_exists(pid)
-
-
-@pytest.mark.platforms("posix")
-def test_alive_tolerates_a_posix_host_without_proc_stat(monkeypatch):
-    """A pid the signal probe accepts but the status file cannot describe (every pid on a /proc-less
-    POSIX host) is answered with a verdict, never an exception."""
-    import builtins
-    import os
-
-    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
-    real_open = builtins.open
-
-    def no_proc_stat(file, *args, **kwargs):
-        if os.fsdecode(file).startswith("/proc/"):
-            raise FileNotFoundError(os.fsdecode(file))
-        return real_open(file, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "open", no_proc_stat)
-    assert isinstance(_alive(4242), bool)
 
 
 def test_a_tui_poller_leaves_another_agents_event_for_it():

@@ -1,6 +1,15 @@
 import { applyDocumentLocale, isRecord } from '@hermes/shared/i18n'
-import { useStore } from '@nanostores/react'
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  createContext,
+  type ReactNode,
+  startTransition,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 
 import { getHermesConfigRecord, type HermesConfigRecord, retainConfigReadOrigin, saveHermesConfig } from '@/hermes'
 import { usePortalPresentation } from '@/store/shell-presentation'
@@ -69,8 +78,6 @@ function toError(error: unknown): Error {
 }
 
 export interface I18nContextValue {
-  configLoadError: Error | null
-  isLoadingConfig: boolean
   isSavingLocale: boolean
   locale: Locale
   saveError: Error | null
@@ -78,9 +85,15 @@ export interface I18nContextValue {
   t: Translations
 }
 
+/** The language read of the window's config owner, re-run on every agent
+ *  switch. A context of its own: in the translated value it re-rendered every
+ *  `useI18n` consumer (the whole window) twice per switch for no visible change. */
+export interface I18nConfigStatus {
+  configLoadError: Error | null
+  isLoadingConfig: boolean
+}
+
 const I18nContext = createContext<I18nContextValue>({
-  configLoadError: null,
-  isLoadingConfig: false,
   isSavingLocale: false,
   locale: DEFAULT_LOCALE,
   saveError: null,
@@ -88,12 +101,32 @@ const I18nContext = createContext<I18nContextValue>({
   t: TRANSLATIONS[DEFAULT_LOCALE]
 })
 
+const I18nConfigStatusContext = createContext<I18nConfigStatus>({ configLoadError: null, isLoadingConfig: false })
+
 export interface I18nProviderProps {
   children: ReactNode
   configClient?: I18nConfigClient | null
   initialLocale?: unknown
   /** Reconcile when the window's config owner changes, without remounting its children. */
   scopeKey?: string
+}
+
+/**
+ * `$appLocaleVersion`, applied as a transition. Every bump hands each `useI18n`
+ * consumer (the whole window) a new value, and an agent switch bumps twice — its
+ * backend packs drop, then re-register — so urgent work such as the opened
+ * chat's transcript paints first instead of queueing behind both re-renders.
+ */
+function useLocaleRegistryVersion(): number {
+  const [version, setVersion] = useState(() => $appLocaleVersion.get())
+
+  useEffect(() => {
+    setVersion($appLocaleVersion.get())
+
+    return $appLocaleVersion.listen(next => startTransition(() => setVersion(next)))
+  }, [])
+
+  return version
 }
 
 export function I18nProvider({
@@ -113,7 +146,7 @@ export function I18nProvider({
   const scopeGenerationRef = useRef(0)
   // Registered languages (plugin packs, backend `.desktop.yaml`) change the
   // catalog without a locale change; the version keys re-resolution.
-  const registryVersion = useStore($appLocaleVersion)
+  const registryVersion = useLocaleRegistryVersion()
   // The shell picks the wording (classic vs the redesign overlay); a toggle flip re-resolves `t`.
   const shell = shellWordingFor(usePortalPresentation())
   // The language THIS scope's config asked for (what $requestedLocale was last
@@ -285,8 +318,6 @@ export function I18nProvider({
 
   const value = useMemo<I18nContextValue>(
     () => ({
-      configLoadError,
-      isLoadingConfig,
       isSavingLocale,
       locale,
       saveError,
@@ -296,12 +327,36 @@ export function I18nProvider({
     // `registryVersion` is the registry's change token: a pack landing after
     // first paint re-resolves `t` without a locale change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [configLoadError, isLoadingConfig, isSavingLocale, locale, registryVersion, saveError, setLocale, shell]
+    [isSavingLocale, locale, registryVersion, saveError, setLocale, shell]
   )
 
-  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
+  const status = useMemo<I18nConfigStatus>(
+    () => ({ configLoadError, isLoadingConfig }),
+    [configLoadError, isLoadingConfig]
+  )
+
+  return (
+    <I18nConfigStatusContext.Provider value={status}>
+      <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
+    </I18nConfigStatusContext.Provider>
+  )
 }
 
 export function useI18n(): I18nContextValue {
   return useContext(I18nContext)
+}
+
+export function useI18nConfigStatus(): I18nConfigStatus {
+  return useContext(I18nConfigStatusContext)
+}
+
+/** The plugin SDK's `useI18n` shape: strings plus config status, as before the
+ *  two contexts split. App code keeps the cheaper `useI18n`. */
+export type I18nContextWithConfigStatus = I18nConfigStatus & I18nContextValue
+
+export function useI18nWithConfigStatus(): I18nContextWithConfigStatus {
+  const value = useI18n()
+  const status = useI18nConfigStatus()
+
+  return useMemo(() => ({ ...value, ...status }), [value, status])
 }

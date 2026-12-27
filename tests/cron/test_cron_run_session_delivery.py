@@ -12,6 +12,7 @@ import pytest
 from cron import executions, jobs, scheduler, scheduler_authority
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import SendResult
+from gateway.session_context import get_session_env, scoped_current_session_id
 from hermes_cli import gateway_client
 
 
@@ -58,8 +59,12 @@ class _Adapter:
         self.sent = []
 
     async def send(self, chat_id, content, metadata=None, **_kw):
-        self.sent.append(dict(metadata or {}))
+        self.sent.append((get_session_env('HERMES_SESSION_ID'), (metadata or {}).get('session_id')))
         return SendResult(success=True, message_id='m1')
+
+    async def send_document(self, **kwargs):
+        self.media_session = get_session_env('HERMES_SESSION_ID')
+        return SendResult(success=True, message_id='m2')
 
 
 @pytest.mark.parametrize('job_extra, for_failure, expected', [
@@ -67,20 +72,23 @@ class _Adapter:
     ({'_run_session_id': 'local-run'}, True, None),  # a failure notice is not the run's own text
     ({}, False, None),  # no_agent jobs have no run session: the channel keeps its own transcript
 ])
-def test_live_delivery_names_the_run_session(job_extra, for_failure, expected):
+def test_live_delivery_names_the_run_session(job_extra, for_failure, expected, tmp_path):
+    report = tmp_path / 'report.pdf'
+    report.touch()
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
     adapter = _Adapter()
     config = GatewayConfig(platforms={Platform.DISCORD: PlatformConfig(enabled=True)})
     try:
-        with patch('gateway.config.load_gateway_config', return_value=config):
+        with scoped_current_session_id('asking'), patch('gateway.config.load_gateway_config', return_value=config):
             error = scheduler._deliver_result(
-                {'id': 'j1', 'name': 'Report', 'deliver': 'discord:123', **job_extra}, 'the report',
+                {'id': 'j1', 'name': 'Report', 'deliver': 'discord:123', **job_extra}, f'the report\nMEDIA:{report}',
                 adapters={Platform.DISCORD: adapter}, loop=loop, for_failure=for_failure)
     finally:
         loop.call_soon_threadsafe(loop.stop)
         thread.join(5)
         loop.close()
     assert error is None
-    assert [m.get('session_id') for m in adapter.sent] == [expected]
+    assert adapter.sent == [('', expected)]
+    assert adapter.media_session == ''

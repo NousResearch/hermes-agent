@@ -138,8 +138,12 @@ def _resolve_attachment_path(raw_path: str) -> Path | None:
 
 
 def _file_drop_result(path: Path, remainder: str) -> dict:
+    """``{path, is_image, media_kind, remainder}``; ``media_kind`` is ``audio``/``video`` for a clip."""
+    from agent.media_input import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, media_kind
     from cli import _IMAGE_EXTENSIONS
-    return {"path": path, "is_image": path.suffix.lower() in _IMAGE_EXTENSIONS, "remainder": remainder}
+    suffix = path.suffix.lower()
+    kind = media_kind(path) if suffix in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS else None
+    return {"path": path, "is_image": suffix in _IMAGE_EXTENSIONS, "media_kind": kind, "remainder": remainder}
 
 
 def _detect_file_drop(user_input: str) -> dict | None:
@@ -587,9 +591,10 @@ def _collect_query_images(query: str | None, image_arg: str | None = None) -> tu
 
     if isinstance(message, str):
         dropped = _detect_file_drop(message)
-        if dropped and dropped.get("is_image"):
-            images.append(dropped["path"])
-            message = dropped["remainder"] or f"[User attached image: {dropped['path'].name}]"
+        if dropped and (dropped.get("is_image") or dropped.get("media_kind")):
+            images.append(dropped["path"])  # audio/video ride along; the turn splits them by kind
+            label = dropped.get("media_kind") or "image"
+            message = dropped["remainder"] or f"[User attached {label}: {dropped['path'].name}]"
 
     if image_arg:
         explicit_path = _resolve_attachment_path(image_arg)

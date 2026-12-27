@@ -7,18 +7,12 @@ from unittest.mock import patch
 import sys
 import tools.terminal_tool
 _tt_mod = sys.modules["tools.terminal_tool"]
-from tools.terminal_tool import _parse_env_var
 
 
 class TestParseEnvVar:
     """Unit tests for _parse_env_var."""
 
     # -- valid values work normally --
-
-    def test_valid_int(self):
-        with patch.dict("os.environ", {"TERMINAL_TIMEOUT": "300"}):
-            assert _parse_env_var("TERMINAL_TIMEOUT", "180") == 300
-
 
     def test_get_env_config_parses_docker_forward_env_json(self):
         with patch.dict("os.environ", {

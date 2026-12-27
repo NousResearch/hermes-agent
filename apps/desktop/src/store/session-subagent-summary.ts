@@ -11,8 +11,14 @@ import {
 } from './live-work-roster'
 import { $portalProjectSessions } from './portal-projects'
 import { $sessions, lineageAliases } from './session'
-import { $sessionStates } from './session-states'
-import { $subagentsBySession, activeSubagentCount, type SubagentProgress, type SubagentStatus } from './subagents'
+import { $storedIdByRuntime } from './stored-id-by-runtime'
+import {
+  $subagentsBySession,
+  activeSubagentCount,
+  subagentListHeardAt,
+  type SubagentProgress,
+  type SubagentStatus
+} from './subagents'
 
 export interface SubagentPopoverTask {
   goal: string
@@ -31,6 +37,13 @@ export const EMPTY_SUBAGENT_SUMMARY: SessionSubagentSummary = Object.freeze({
   tasks: []
 })
 
+// One popover order for both sources: work that has started comes before work still waiting.
+// A queued child's startedAt is when it was queued, so start time alone lists it ahead of
+// siblings that began running after it.
+function queuedLast(a: { status: SubagentStatus }, b: { status: SubagentStatus }): number {
+  return Number(a.status === 'queued') - Number(b.status === 'queued')
+}
+
 function selectPopoverTasks(items: readonly SubagentProgress[]): SubagentProgress[] {
   const activeDelegations = new Set<string>()
 
@@ -45,7 +58,9 @@ function selectPopoverTasks(items: readonly SubagentProgress[]): SubagentProgres
       ? items.filter(item => !item.delegationId || activeDelegations.has(item.delegationId))
       : [...items]
 
-  return scoped.sort((a, b) => a.startedAt - b.startedAt || a.taskIndex - b.taskIndex || a.id.localeCompare(b.id))
+  return scoped.sort(
+    (a, b) => queuedLast(a, b) || a.startedAt - b.startedAt || a.taskIndex - b.taskIndex || a.id.localeCompare(b.id)
+  )
 }
 
 function sameTasks(a: readonly SubagentPopoverTask[], b: readonly SubagentPopoverTask[]): boolean {
@@ -84,7 +99,9 @@ function claimAliases(
 }
 
 function sortPopoverTasks(tasks: readonly SubagentPopoverTask[]): readonly SubagentPopoverTask[] {
-  return tasks.length > 1 ? [...tasks].sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id)) : tasks
+  return tasks.length > 1
+    ? [...tasks].sort((a, b) => queuedLast(a, b) || a.startedAt - b.startedAt || a.id.localeCompare(b.id))
+    : tasks
 }
 
 function stabilizeSummaries(
@@ -141,19 +158,21 @@ function mergeRosterSummary(
 let cachedSummaries: Readonly<Record<string, SessionSubagentSummary>> = {}
 
 export const $sessionSubagentSummaryById = computed(
-  [$subagentsBySession, $sessionStates, $sessions, $portalProjectSessions, $liveWorkRoster, $liveWorkRosterRoutes],
-  (bySession, states, sessions, projectSessions, roster, routes) => {
+  [$subagentsBySession, $storedIdByRuntime, $sessions, $portalProjectSessions, $liveWorkRoster, $liveWorkRosterRoutes],
+  (bySession, bindings, sessions, projectSessions, roster, routes) => {
     const next: Record<string, SessionSubagentSummary> = {}
     const eventFedAt = new Map<string, number>()
     const eventFedAliases = new Set<string>()
     const lineageRows = sessionsWithHydratedProjects(sessions, projectSessions)
 
     for (const [runtimeId, items] of Object.entries(bySession)) {
-      if (items.length === 0) {
+      const heardAt = subagentListHeardAt(items)
+
+      if (items.length === 0 && heardAt <= 0) {
         continue
       }
 
-      const aliases = lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, lineageRows)
+      const aliases = lineageAliases(bindings[runtimeId] ?? runtimeId, lineageRows)
 
       // Withhold ID-only summaries whenever current routes claim the same ID for
       // multiple owners, so an idle twin never displays the other row's tasks.
@@ -161,7 +180,6 @@ export const $sessionSubagentSummaryById = computed(
         continue
       }
 
-      const heardAt = Math.max(...items.map(item => item.updatedAt || 0))
       noteEventFed(eventFedAt, aliases, heardAt)
 
       const count = activeSubagentCount(items)

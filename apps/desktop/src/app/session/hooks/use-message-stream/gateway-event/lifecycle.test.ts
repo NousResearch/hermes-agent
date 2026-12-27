@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useStatusSnapshot } from '@/app/shell/hooks/use-status-snapshot'
 import { getStatus } from '@/hermes'
+import { modelOptionsQueryKey } from '@/lib/model-options'
 import { $setupReadyTick } from '@/store/live-sync'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $selectedStoredSessionId, forgetSessionOwnerHintsForSession, setSessionOwnerHint } from '@/store/session'
 import {
   $backendCustomCSS,
   $backendProfileSkins,
@@ -171,6 +174,31 @@ describe('handleLifecycleEvent multiplexed profile skins (HADESK-628)', () => {
     expect($pendingSkinApply.get()).toBeNull()
     // Default's built-in customCSS must not clobber the active secondary profile's CSS store.
     expect($backendCustomCSS.get().ares).toBeUndefined()
+  })
+
+  it('keeps live skin changes and built-in CSS with the focused chat, not the socket home', () => {
+    const chat = 'saved-theme-chat'
+    const home = { profile: synthwave.profile, name: 'slate', customCSS: '.home {}' }
+    const other = { profile: 'default', name: 'slate', customCSS: '.other {}' }
+    const source = { eventProfile: home.profile }
+    setSessionOwnerHint(chat, { connectionId: 'local', profile: other.profile, targetProfile: 'default' })
+
+    try {
+      $selectedStoredSessionId.set(chat)
+      handleLifecycleEvent(skinEventCtx('skin.changed', home, source))
+      expect($pendingSkinApply.get()).toBeNull()
+      handleLifecycleEvent(skinEventCtx('skin.changed', other, source))
+      expect($pendingSkinApply.get()).toBe('slate')
+      expect($backendCustomCSS.get().slate).toBe(other.customCSS)
+
+      $selectedStoredSessionId.set(null)
+      expect($backendCustomCSS.get().slate).toBe(home.customCSS)
+      $selectedStoredSessionId.set(chat)
+      expect($backendCustomCSS.get().slate).toBe(other.customCSS)
+    } finally {
+      $selectedStoredSessionId.set(null)
+      forgetSessionOwnerHintsForSession(chat)
+    }
   })
 
   it('applies skin.changed for the active secondary profile on the shared primary socket', () => {
@@ -394,5 +422,39 @@ describe('handleLifecycleEvent multiplexed profile skins (HADESK-628)', () => {
       )
     )
     expect($pendingSkinApply.get()).toBe('mono')
+  })
+})
+
+describe('handleLifecycleEvent model_catalog.changed', () => {
+  function catalogChangedContext(queryClient: QueryClient, fromActiveSource: boolean): GatewayEventContext {
+    return {
+      ...setupReadyContext(fromActiveSource),
+      deps: { queryClient } as unknown as GatewayEventContext['deps'],
+      event: { payload: {}, type: 'model_catalog.changed' },
+      payload: {} as GatewayEventContext['payload']
+    }
+  }
+
+  it('re-reads a mounted model-options query when the active source reports a new catalog', async () => {
+    const queryClient = new QueryClient()
+    const queryKey = modelOptionsQueryKey('default', 'sid')
+    const opening = Promise.withResolvers<string>()
+    const queryFn = vi.fn(async () => 'updated').mockReturnValueOnce(opening.promise)
+    const observer = new QueryObserver(queryClient, { queryFn, queryKey })
+    const unsubscribe = observer.subscribe(() => undefined)
+
+    await act(async () => {
+      handleLifecycleEvent(catalogChangedContext(queryClient, false))
+    })
+    expect(queryFn).toHaveBeenCalledTimes(1)
+
+    handleLifecycleEvent(catalogChangedContext(queryClient, true))
+    opening.resolve('old')
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe('updated'))
+
+    queryFn.mockResolvedValueOnce('latest')
+    handleLifecycleEvent(catalogChangedContext(queryClient, true))
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe('latest'))
+    unsubscribe()
   })
 })

@@ -629,6 +629,15 @@ def test_prepare_tools_installs_independent_misses_concurrently_in_dependency_or
             lock.set_pin(package.name, "1.0", {target: pin})
     lock.save()
 
+    from pm.build_operations import _install_waves
+    from pm.registry import walk
+
+    scheduled = [
+        [pkg.name for pkg in wave]
+        for wave in _install_waves(walk(["wave-gamma", "wave-beta", "wave-shared"]), lock, target)
+    ]
+    assert scheduled == [["wave-alpha", "wave-beta"], ["wave-gamma", "wave-shared"]]
+
     pm.prepare_tools(["wave-gamma", "wave-beta", "wave-shared"], out=out, target=target, cache=tmp_path / "cache")
 
     facts = Facts(out / "facts.json", strict=True)
@@ -638,6 +647,63 @@ def test_prepare_tools_installs_independent_misses_concurrently_in_dependency_or
         entry = out / fact["entry"]
         assert entry.is_dir(), name
         assert fact["digest"] == tree_digest(entry)
+
+
+def test_stage_tools_recomputes_digest_after_repair_staged_verification(
+    tmp_path, client, monkeypatch, served
+):
+    import importlib.util
+    import pm
+    from pm.lock import Facts, Lockfile
+    from pm.registry import _packages
+    from pm.store import current_target, tree_digest
+    from tests.pm._fixtures import make_tar
+
+    target = current_target()
+    source = tmp_path / "canonical"
+    lock = Lockfile(tmp_path / "lock.json")
+    definition = tmp_path / "repair_digest_fixture.py"
+    definition.write_text(
+        "from pm.package import Package\n"
+        "class RepairingTool(Package):\n"
+        "    name = 'repairing-tool'\n"
+        "    def env(self, entry, target): return {'REPAIR_TOOL': str(entry)}\n"
+        "    def verify(self, entry, target):\n"
+        "        if 'canonical' in entry.parts:\n"
+        "            return ''\n"
+        "        return '' if (entry / 'repaired.marker').is_file() else 'missing repaired.marker'\n"
+        "    def repair_staged_verification(self, staged, target, reason):\n"
+        "        (staged / 'repaired.marker').write_text('fixed', encoding='utf-8')\n"
+        "        return '', ''\n",
+        encoding="utf-8",
+    )
+    spec = importlib.util.spec_from_file_location("repair_digest_fixture", definition)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "repair_digest_fixture", module)
+    spec.loader.exec_module(module)
+    package = module.RepairingTool()
+    monkeypatch.setitem(_packages, package.name, package)
+    directory, base = served
+    archive, sha = make_tar(directory, "repairing-tool.tgz", {"payload.txt": "original"})
+    lock.set_pin(package.name, "1.0", {target: {"url": base + "/" + archive, "sha256": sha}})
+    lock.save()
+
+    pm.prepare_tools(["repairing-tool"], out=source, target=target, cache=tmp_path / "cache")
+    source_fact = Facts(source / "facts.json", strict=True).get("repairing-tool")
+    assert source_fact is not None
+    pre_repair_digest = source_fact["digest"]
+
+    destination = tmp_path / "staged"
+    pm.stage_tools(["repairing-tool"], source_store=source, out=destination, target=target)
+
+    staged_facts = Facts(destination / "facts.json", strict=True)
+    fact = staged_facts.get("repairing-tool")
+    assert fact is not None
+    staged_entry = destination / fact["entry"]
+    assert (staged_entry / "repaired.marker").is_file()
+    assert fact["digest"] != pre_repair_digest
+    assert fact["digest"] == tree_digest(staged_entry)
 
 
 def test_prepare_tools_accepts_real_pin_only_termux_docker_lock_row(tmp_path, client):

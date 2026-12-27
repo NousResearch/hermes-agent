@@ -310,6 +310,7 @@ jobs:
         if: ${{ !cancelled() && inputs.event_name == 'pull_request' && inputs.scan }}
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.base_ref }}
           _HERMES_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           _HERMES_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 scripts/ci/scan_supply_chain.py patterns
@@ -331,6 +332,7 @@ jobs:
         id: bounds
         if: ${{ !cancelled() && inputs.event_name == 'pull_request' && inputs.deps }}
         env:
+          BASE_REF: ${{ github.base_ref }}
           _HERMES_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           _HERMES_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 scripts/ci/scan_supply_chain.py dependency-bounds
@@ -379,14 +381,7 @@ jobs:
 
       - name: Lint shell scripts (shellcheck)
         if: ${{ !cancelled() && inputs.docker_meta }}
-        uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38 # v2.0.0
-        env:
-          # Severity = error: SC1091 (can't follow sourced script) is info-
-          # level and would otherwise fail when the venv activate script
-          # doesn't exist at lint time.
-          SHELLCHECK_OPTS: --severity=error
-        with:
-          scandir: ./docker
+        run: scripts/ci/lint_docker.sh shellcheck
 
       # ── Always: icon assets freshness (needs a Hermes runtime interpreter) ────────────────
 
@@ -401,6 +396,10 @@ jobs:
           extras: '[]'
           cache-python: true
           prune-python-cache: true
+
+      - name: Check public Python SDK imports and new bundled plugins
+        if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' && inputs.event_name == 'pull_request' && inputs.python }}
+        run: python3 -m scripts.check_plugin_sdk_usage --base HEAD^1
 
       # ── Pull requests, python lane: pinned catalog plugins this change breaks (warning) ──
 

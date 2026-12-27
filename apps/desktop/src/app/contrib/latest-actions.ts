@@ -50,6 +50,7 @@ export function latestChatActions(actions: ChatActions): ChatActions {
     onRestoreToMessage: latestOptional(() => actions.onRestoreToMessage),
     onRetryResume: (...args) => actions.onRetryResume(...args),
     onSteer: (...args) => actions.onSteer(...args),
+    onStartVoiceChat: latestOptional(() => actions.onStartVoiceChat),
     onSteerHidden: latestOptional(() => actions.onSteerHidden),
     onSubmit: (...args) => actions.onSubmit(...args),
     onThreadMessagesChange: (...args) => actions.onThreadMessagesChange(...args),

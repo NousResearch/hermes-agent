@@ -7,8 +7,7 @@ Applies on top of the root `AGENTS.md`. Read it before adding or changing any te
 **ALWAYS use `scripts/run_tests.sh`**, never bare `pytest`. It enforces CI parity: credential
 vars unset, `TZ=UTC`, `LANG=C.UTF-8`, `HERMES_HOME` → temp dir, and per-file subprocess
 isolation via `scripts/run_tests_parallel.py` (no xdist; workers scale with CPU count) so
-module-level dicts/ContextVars cannot leak between files. Direct `pytest` on a big machine
-with API keys set has caused repeated "works locally, fails in CI" incidents (and the reverse).
+module-level dicts/ContextVars cannot leak between files.
 
 Prepare a test interpreter with the checkout's bootstrapped Python:
 
@@ -51,7 +50,7 @@ just test tests/agent/test_foo.py -k test_x             # same runner; refuses t
   asserting about `package.json`, `pnpm-lock.yaml`, `tsconfig.json`, or `.ts/.tsx/.js/
   .mjs/.cjs` sources will not run on a JS-only PR (green on PR, red on `main` where the
   classifier fails open). Such tests belong in the vitest suite, not `tests/*.py`.
-- **Tests must not write to `~/.hermes/`.** The autouse `_isolate_hermes_home` fixture in
+- **Tests must not write to `~/.hermes/`.** The autouse `_hermetic_environment` fixture in
   `tests/conftest.py` redirects `HERMES_HOME`; never hardcode `~/.hermes/` in tests. Profile
   tests also mock `Path.home()` so `_get_profiles_root()` / `_get_default_hermes_home()` stay
   in the temp dir (pattern: `tests/hermes_cli/test_profiles.py`):
@@ -71,6 +70,32 @@ just test tests/agent/test_foo.py -k test_x             # same runner; refuses t
   model catalog), or `public_dns` for SSRF-guard lookups. Only secrets-gated canaries
   (`@pytest.mark.live`) and PM toolchain/wheel downloads (`@pytest.mark.allow_network`) open it.
   Child processes a test spawns are outside the fence: give them a seeded home.
+
+## Property-based and stateful tests (Hypothesis)
+
+`hypothesis` is installed in the `dev` dependency group (`pyproject.toml`). `tests/conftest.py`
+registers and loads the `hermes` profile (`database=None`, `deadline=None`) and redirects
+Hypothesis storage into `basetemp / "hypothesis"` (honoring `HYPOTHESIS_STORAGE_DIRECTORY`), so
+tests never create `.hypothesis/` in the checkout. Reference guides:
+`https://hypothesis.readthedocs.io/en/latest/how-to/index.html`.
+
+- **Where Hypothesis earns its keep:** round-trips (parse/format, encode/decode, patch
+  generate/apply), differential oracles (fast path vs simple reference), invariants (idempotency,
+  bounds, normalization), and `RuleBasedStateMachine` for stateful protocols (ledgers, caches,
+  locks, guards). Keep single concrete cases and `@pytest.mark.platforms(...)` OS wiring as plain
+  pytest tests.
+- **Isolate filesystem state per example:** create a fresh `tempfile.TemporaryDirectory()` inside
+  `@given`, or create/clean directories in `RuleBasedStateMachine.__init__` / `teardown()`. Never
+  share mutable `tmp_path` state across generated draws. Suppress only the specific `HealthCheck`
+  you understand (e.g., `HealthCheck.function_scoped_fixture` for a read-only fixture); never
+  suppress `list(HealthCheck)`.
+- **Construct valid inputs structurally:** prefer `@st.composite`, `st.builds`, `st.sampled_from`,
+  and `@precondition` over discarding draws with `assume()` (avoids `HealthCheck.filter_too_much`).
+  Type strategy factories as `-> SearchStrategy[T]` and `@st.composite` functions as `-> T`.
+- **Pin regressions and verify fresh draws:** replace temporary `@reproduce_failure` blobs with
+  permanent `@example(...)` decorators before committing. Before shipping a new property or state
+  machine, exercise it with fresh randomness (`scripts/run_tests.sh <file> --hypothesis-seed=<N>
+  --hypothesis-show-statistics`) so oracle bugs are not masked by fixed seeds.
 
 ## Don't fake the host OS
 
@@ -99,8 +124,6 @@ Other single-marker forms (each is a complete marker on its own):
 on arm64), `platforms("posix")` (Linux or macOS).
 
 Specs: `linux`, `macos`, `windows`, `posix`, `any`, and `not <spec>`.
-The historic `linux_only` / `macos_only` / `windows_only` markers have been
-fully replaced — `platforms` is the only host-gating marker in the tree.
 
 **Live Windows process-topology E2E: the `wine2e` lane.** For claims about
 real Windows process behavior that mocks cannot reproduce (venv-holder
@@ -108,8 +131,8 @@ scans, process-tree parentage, launcher/worker chains, detach semantics),
 there is an on-demand workflow `windows-venv-e2e.yml` that runs
 `tests/hermes_cli/test_venv_holder_windows_live.py` on a real
 `windows-latest` runner — spawning actual processes and driving the real
-detection code, no mocked psutil. It fires ONLY on pushes to `wine2e/**`
-branches (inert on PRs and main; costs nothing on normal work). The proven
+detection code, no mocked psutil. It fires on pushes to `wine2e/**`
+branches and in the stable-release run, never on PRs or main. The proven
 workflow: write probes that pin CORRECT behavior, push to a `wine2e/`
 branch to reproduce the bugs live on unfixed code, build the fix, iterate
 until the lane is green, then open the PR — the live receipt on the exact

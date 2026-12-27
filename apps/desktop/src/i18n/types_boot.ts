@@ -52,6 +52,7 @@ export interface BootTranslations {
     diskFull: string
     portInUse: string
     installMissing: string
+    savedState: string
   }
   failure: {
     title: string
@@ -70,6 +71,8 @@ export interface BootTranslations {
     repairHint: string
     bundledReinstallHint: string
     reinstallApp: string
+    savedStateGuide: string
+    savedStateHint: string
     remoteSignInHint: (signInLabel: string) => string
     signOutAndSignIn: string
     remoteFailureHint: string
@@ -110,5 +113,16 @@ export interface BootTranslations {
     confirmKeepWaiting: string
     confirmStart: string
     startAnywayRefused: string
+  }
+  /** One-time notice after Hermes recovered from a renderer death or an abnormal last exit. */
+  crashNotice: {
+    rendererTitle: string
+    rendererMessage: (reason: string) => string
+    killedHint: string
+    uncleanTitle: string
+    uncleanMessage: string
+    nextSteps: string
+    openLogs: string
+    getHelp: string
   }
 }

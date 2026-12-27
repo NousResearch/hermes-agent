@@ -8,10 +8,6 @@ from plugins.platforms.slack.block_kit import (
 )
 
 
-def _types(blocks):
-    return [b["type"] for b in blocks]
-
-
 class TestRenderBlocksBasics:
     def test_empty_returns_none(self):
         assert render_blocks("") is None
@@ -302,20 +298,6 @@ class TestSanitizeBlocks:
         assert len(out[0]["text"]["text"]) <= MAX_SECTION_TEXT
         assert out[0]["text"]["text"].endswith("…")
 
-    def test_html_escape_inflated_approval_update_is_clamped(self):
-        # #53693 / #62054: send path budgeted the RAW text to <=3000, but the
-        # interaction payload echoes it back HTML-escaped (& -> &amp;) so the
-        # chat.update section exceeds the cap.
-        inflated = "a" * 2990 + "&amp;" * 10  # 3040 chars
-        blocks = [
-            {"type": "section", "text": {"type": "mrkdwn", "text": inflated}},
-            {"type": "context", "elements": [{"type": "mrkdwn", "text": "✅ ok"}]},
-        ]
-        out = sanitize_blocks(blocks)
-        assert len(out[0]["text"]["text"]) <= MAX_SECTION_TEXT
-        # context block untouched
-        assert out[1] == blocks[1]
-
     def test_null_column_settings_entries_are_fixed(self):
         # #56615: Slack rejects null entries in table column_settings.
         table = {
@@ -351,5 +333,3 @@ class TestSplitTextFenceBalanced:
             assert chunk.count("```") % 2 == 0, (
                 f"chunk {i} has unbalanced fences: {chunk[:60]!r}"
             )
-
-

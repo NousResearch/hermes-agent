@@ -164,6 +164,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 await self._sync_hooks_on_consent_change()
                 # Every gateway: the launch profile's own platforms follow its config/.env too.
                 await self._reconcile_primary_platforms_if_changed()
+                await self._reconcile_cron_scheduler()
                 # A standalone gateway never runs a profile reconcile from the watcher, unless it is the
                 # single-profile boot that starts multiplexing in place for a newly created profile.
                 if self._multiplex_on() or await self._multiplex_for_added_profile():
@@ -172,6 +173,15 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 raise
             except (Exception, ConfigBackendUnavailable):  # a config outage is a SystemExit by design
                 logger.warning("Served-profile reconcile failed; retrying next cycle", exc_info=True)
+
+    async def _reconcile_cron_scheduler(self) -> None:
+        """A second profile on the host moves an external cron provider to the built-in ticker even
+        when this gateway does not multiplex; see ``fall_back_to_builtin_cron``. Best-effort: a
+        failed listing is retried on the next rescan and never blocks the profile reconcile."""
+        from gateway.run_bootstrap import fall_back_to_builtin_cron
+        with _log_suppressed(logging.WARNING, "cron scheduler fallback check failed; retrying next rescan",
+                             exc_info=True):
+            await fall_back_to_builtin_cron(self)
 
     async def _sync_hooks_on_consent_change(self) -> None:
         """Re-sync the shell hooks of each home (launch + served) whose consent allowlist or config
@@ -219,6 +229,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         Returns ``{"added", "removed", "rescanned", "parked", "served_profiles"}``."""
         from gateway.run import MultiplexConfigError
         result: dict[str, Any] = {"added": [], "removed": [], "rescanned": [], "parked": [], "reason": reason}
+        await self._reconcile_cron_scheduler()
         if not self._multiplex_on() and not await self._multiplex_for_added_profile():
             return {**result, "multiplex": False, "served_profiles": self.served_profile_names()}
         if not self._running or self._served_profile_homes is None:
@@ -491,9 +502,13 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             return f"home owned by another gateway: {exc}"
         if getattr(self, "session_authorities", None) is None:
             return None
+        from gateway.run_mcp_startup import queue_mcp_discovery
+        from hermes_cli.mcp_startup import drop_boot_mcp_discovery
+        queued = queue_mcp_discovery([(name, home)])
         try:
             await serve_profile_runtime(self, name, home)
         except (Exception, ConfigBackendUnavailable) as exc:  # unservable now: parked, retried by rescan
+            drop_boot_mcp_discovery(queued)
             if self.session_authorities.for_home(home) is not None:
                 # Retirement of the failed attempt missed its deadline: its writer may still use
                 # this home, so the reservation and authority stay; the profile is parked (no
@@ -521,19 +536,11 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
 
     async def _after_profiles_added(self, profile_homes) -> None:
         """Per-profile startup side effects for hot-added profiles: log routing + scoped MCP discovery."""
-        from gateway.run import _enable_multiplex_log_routing, _profile_runtime_scope
-        from contextvars import copy_context
+        from gateway.run import _enable_multiplex_log_routing
+        from gateway.run_mcp_startup import start_mcp_discovery
         with _log_suppressed(logging.DEBUG, "log routing refresh failed", exc_info=True):
             _enable_multiplex_log_routing(self.config)
-        from tools.mcp.auth import suppress_interactive_oauth
-        loop = asyncio.get_running_loop()
-        for profile_name, profile_home in profile_homes:
-            try:
-                from tools.mcp.manager import discover_mcp_tools
-                with _profile_runtime_scope(Path(profile_home)), suppress_interactive_oauth():
-                    await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
-            except Exception:
-                logger.warning("MCP tool discovery failed for profile '%s'", profile_name, exc_info=True)
+        start_mcp_discovery(self, profile_homes)
 
     async def _unserve_profile(self, name: str, home: Path) -> None:
         """Stop and unroute one profile: cancel its reconnects, tear down its adapters, drop its
@@ -633,7 +640,9 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 # ``_profile_runtime_scope`` home/secret override stays visible in the worker.
                 with _log_suppressed(logging.DEBUG, "scoped MCP shutdown failed", exc_info=True):
                     from hermes_constants import hermes_home_key
+                    from hermes_cli.mcp_startup import stop_boot_mcp_discovery
                     from tools.mcp.runtime import shutdown_mcp_servers
+                    await asyncio.to_thread(stop_boot_mcp_discovery, hermes_home_key(home))
                     await asyncio.to_thread(shutdown_mcp_servers, scope=hermes_home_key(home))
                 with _log_suppressed(logging.DEBUG, "profile log handler release failed", exc_info=True):
                     from hermes_logging import release_profile_log_handlers

@@ -8,7 +8,6 @@ Real launch path (subprocess) for the authority; in-process TestClient for the f
 
 import json
 import os
-import socket
 import subprocess
 import sys
 import time
@@ -18,6 +17,7 @@ import psutil
 import pytest
 
 from hermes_cli import isolated_scope
+from tests.loopback_ports import listen_port as _free_port
 
 
 @pytest.fixture(autouse=True)
@@ -192,12 +192,6 @@ def test_isolated_root_home_stays_unscoped(homes, monkeypatch):
     # `serve --isolated` from the root home is the default profile's dedicated server; it owns
     # the profiles/ tree, so there is no sibling to hide from it.
     assert _launch_in(monkeypatch, homes["default"]) is None
-
-
-def _free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def _get_profiles(port, token, proc, log, timeout=60):

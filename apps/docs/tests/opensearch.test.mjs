@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { openSearchXml, writeOpenSearch } from '../scripts/opensearch.mjs';
+import { openSearchXml } from '../src/lib/opensearch.ts';
 
 test('the English descriptor points at the English search page and itself', () => {
   const xml = openSearchXml('en');
@@ -36,21 +33,4 @@ test('the Chinese descriptor localizes search while sharing the canonical icon',
     '<Image width="16" height="16" type="image/x-icon">https://hermesagent.com/docs/img/favicon.ico</Image>',
   ));
   assert.ok(xml.includes('<moz:SearchForm>https://hermesagent.com/docs/zh-Hans</moz:SearchForm>'));
-});
-
-test('writeOpenSearch publishes both descriptors and reports the files it wrote', (t) => {
-  const outputDir = mkdtempSync(join(tmpdir(), 'opensearch-test-'));
-  t.after(() => rmSync(outputDir, { recursive: true, force: true }));
-  const written = writeOpenSearch(outputDir);
-  assert.equal(written.length, 2);
-  const root = written.find((file) => file.endsWith(join('opensearch.xml')) && !file.includes('zh-Hans'));
-  assert.ok(root, `expected a root descriptor among ${written}`);
-  assert.equal(readFileSync(root, 'utf8'), openSearchXml('en'));
-  const zh = written.find((file) => file.includes(`zh-Hans${join('')}`) || file.endsWith(join('zh-Hans', 'opensearch.xml')));
-  assert.ok(zh, `expected a zh-Hans descriptor among ${written}`);
-  assert.equal(readFileSync(zh, 'utf8'), openSearchXml('zh-Hans'));
-  assert.equal(
-    readFileSync(join(outputDir, 'zh-Hans', 'opensearch.xml'), 'utf8'),
-    openSearchXml('zh-Hans'),
-  );
 });

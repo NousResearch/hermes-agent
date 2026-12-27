@@ -45,6 +45,9 @@ _LITERAL_REQUEST = re.compile(r"\b(?:{})\(\s*\"([a-z_][a-z0-9_.]*)\"".format("|"
 # The user-device requests go to the one declaring connection through its route (tools/user_device).
 _DEVICE_REQUEST = re.compile(r"\broute\.request\(\s*\"(device\.[a-z_]+)\"")
 _DEVICE_REQUEST_SENDERS = ("tools/user_device/dispatch.py", "terminal_backends/device.py")
+# Session-authority senders (gateway/) ask the chat's viewers, all or one:
+# ask_viewer_result / ask_viewer / ask_transport(stream, key, "<method>", …).
+_VIEWER_REQUEST = re.compile(r"\bask_(?:viewer_result|viewer|transport)\(\s*[^,()]+,\s*[^,()]+,\s*\"([a-z_][a-z0-9_.]*)\"")
 _LITERAL_FRAME = re.compile(r"\"method\":\s*\"event\".{0,120}?\"type\":\s*\"([a-z_][a-z0-9_.]*)\"", re.DOTALL)
 _SIDE_AGENT = re.compile(r"_spawn_side_agent\((?:[^()]|\([^()]*\))*?\"([a-z_][a-z0-9_.]*\.complete)\"", re.DOTALL)
 _SUBAGENT_RELAY = re.compile(r"\"(subagent\.[a-z_]+)\"")
@@ -53,7 +56,8 @@ _SETUP_READY = re.compile(r"^SETUP_READY_EVENT = \"([a-z_.]+)\"", re.MULTILINE)
 _FREE_TIER_CHALLENGE = re.compile(r"^CHALLENGE_EVENT = \"([a-z_.]+)\"", re.MULTILINE)
 # Session-authority local-viewer turn projections (gateway/local_viewer_events.py).
 _LOCAL_VIEWER_PUBLISH = re.compile(r"\b(?:publish|_publish_execution)\(\s*\"([a-z_][a-z0-9_.]*)\"")
-# A note row's live event (gateway/session_completion_notes.py: plugin.card).
+# A note row's live event (gateway/session_completion_notes.py: plugin.card) and the next-prompt
+# suggestion (gateway/session_prompt_suggestion.py).
 _NOTE_PUBLISH = re.compile(r"event_type=\s*['\"]([a-z_][a-z0-9_.]*)['\"]")
 
 
@@ -83,7 +87,8 @@ def emitted_event_names() -> set[str]:
     names.update(_SETUP_READY.findall(_read(REPO / current_path("hermes_cli/free_tier_bootstrap.py"))))
     names.update(_FREE_TIER_CHALLENGE.findall(_read(REPO / current_path("hermes_cli/anon_challenge.py"))))
     names.update(_LOCAL_VIEWER_PUBLISH.findall(_read(REPO / current_path("gateway/local_viewer_events.py"))))
-    names.update(_NOTE_PUBLISH.findall(_read(REPO / current_path("gateway/session_completion_notes.py"))))
+    for sender in ("gateway/session_completion_notes.py", "gateway/session_prompt_suggestion.py"):
+        names.update(_NOTE_PUBLISH.findall(_read(REPO / current_path(sender))))
     return names
 
 
@@ -93,6 +98,8 @@ def sent_server_requests() -> set[str]:
         names.update(_LITERAL_REQUEST.findall(_read(src)))
     for sender in _DEVICE_REQUEST_SENDERS:
         names.update(_DEVICE_REQUEST.findall(_read(REPO / current_path(sender))))
+    for src in (REPO / "gateway").glob("*.py"):
+        names.update(_VIEWER_REQUEST.findall(_read(src)))
     return names
 
 

@@ -99,6 +99,7 @@ import { luminance } from '@/themes/color'
 import { type ThemeMode, useTheme } from '@/themes/context'
 import { isUserTheme, resolveTheme } from '@/themes/user-themes'
 
+import { drawableProjectIcon } from '../chat/sidebar/projects/project-appearance'
 import type { SidebarProjectTree } from '../chat/sidebar/projects/workspace-groups'
 import { buildSessionByAnyId, resolvePinnedSessions } from '../chat/sidebar/session-index'
 import { openSessionFromPicker, openSessionIntentFromModifiers } from '../open-session'
@@ -121,6 +122,7 @@ import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings/settings-search'
 import { useSettingsSearchCatalog } from '../settings/use-settings-search'
 
+import { AfterOpeningFrame } from './after-opening-frame'
 import { useAgentSettingsItems } from './agent-settings-items'
 import { type PaletteContributionRow, usePaletteContributions } from './contrib'
 import { HighlightWatcher } from './highlight-watcher'
@@ -345,8 +347,6 @@ const rankGroups = (groups: PaletteGroup[], search: string): PaletteGroup[] => {
 // field and a session can share a title). The id suffix disambiguates.
 const paletteValue = (item: PaletteItem): string => `${item.label}\u0001${item.id}`
 
-const EMPTY_GROUPS: PaletteGroup[] = []
-
 // Backstop only. The palette normally retires on the content's real
 // `animationend`, so the CSS owns the close duration; this just guarantees the
 // body can't stay mounted forever somewhere animations never run (jsdom,
@@ -354,22 +354,7 @@ const EMPTY_GROUPS: PaletteGroup[] = []
 // races the real signal and truncates the fade.
 const EXIT_FALLBACK_MS = 1000
 
-/**
- * The palette's row list, split out so an OPENING palette paints before it
- * renders rows. This component mounts with the portal, so `useDeferredValue`'s
- * initial value applies per open: the first commit is the frame + input
- * (instant), and the several-hundred-row list arrives in an interruptible
- * follow-up render. Opening ⌘K must never wait on building the list.
- */
-const PaletteGroups = memo(function PaletteGroups({
-  bindings,
-  groups,
-  modHeld,
-  noResultsLabel,
-  onSelectItem,
-  onSelectMods,
-  search
-}: {
+interface PaletteGroupsProps {
   bindings: Record<string, string[]>
   groups: PaletteGroup[]
   modHeld: boolean
@@ -377,10 +362,30 @@ const PaletteGroups = memo(function PaletteGroups({
   onSelectItem: (item: PaletteItem) => void
   onSelectMods: (event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => void
   search: string
-}) {
-  const deferred = useDeferredValue(groups, EMPTY_GROUPS)
+}
+
+/** The palette's row list, mounted one frame after the palette itself. */
+function PaletteGroups(props: PaletteGroupsProps) {
+  return (
+    <AfterOpeningFrame>
+      <PaletteGroupList {...props} />
+    </AfterOpeningFrame>
+  )
+}
+
+/** Changes to the rows are deferred, so typing stays ahead of them. */
+const PaletteGroupList = memo(function PaletteGroupList({
+  bindings,
+  groups,
+  modHeld,
+  noResultsLabel,
+  onSelectItem,
+  onSelectMods,
+  search
+}: PaletteGroupsProps) {
+  const deferred = useDeferredValue(groups)
   // While the rows are still catching up, an empty list means "not rendered
-  // yet", not "nothing matched" — don't flash the empty state on open.
+  // yet", not "nothing matched" — don't flash the empty state.
   const pending = deferred !== groups
 
   return (
@@ -614,6 +619,18 @@ export function CommandPalette() {
   const open = useStore($commandPaletteOpen)
   const [mounted, setMounted] = useState(open)
   const [openCount, setOpenCount] = useState(0)
+  const [wasOpen, setWasOpen] = useState(open)
+
+  // During render, not in an effect: the body mounts in the same pass that opens the palette, so its
+  // box has focus before the shortcut's key event ends (see openForTyping).
+  if (open !== wasOpen) {
+    setWasOpen(open)
+
+    if (open) {
+      setOpenCount(count => count + 1)
+      setMounted(true)
+    }
+  }
 
   const retire = useCallback(() => {
     // Only retire the body if the palette is still closed — a reopen mid-fade
@@ -625,9 +642,6 @@ export function CommandPalette() {
 
   useEffect(() => {
     if (open) {
-      setOpenCount(count => count + 1)
-      setMounted(true)
-
       return
     }
 
@@ -698,12 +712,11 @@ export function useEnsurePaletteProjects(): void {
 }
 
 /** The palette's live inputs that outlast a selecting row: the mode row reads the mode, and a
- *  reopened page reads the stashed page/seed. */
+ *  reopened page reads the stashed page. */
 function usePaletteInputs() {
   return {
     interfaceMode: useStore($interfaceMode),
-    pendingPage: useStore($commandPalettePage),
-    pendingSeed: useStore($commandPaletteSeed)
+    pendingPage: useStore($commandPalettePage)
   }
 }
 
@@ -712,7 +725,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const { t, locale } = useI18n()
   const portal = usePortalShell()
   const connections = useConnectionsPaletteTerms(portal)
-  const { interfaceMode, pendingPage, pendingSeed } = usePaletteInputs()
+  const { interfaceMode, pendingPage } = usePaletteInputs()
   const bindings = useStore($bindings)
   const worktrees = useStore($repoWorktrees)
   const projectTree = useStore($projectTree)
@@ -732,8 +745,10 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     [systemDark]
   )
 
-  const [search, setSearch] = useState('')
-  const [page, setPage] = useState<string | null>(null)
+  // The first render already has the page and the seed (the key typed on Settings that opened the
+  // palette): the next letters can arrive before an effect's update would.
+  const [search, setSearch] = useState(() => $commandPaletteSeed.get() ?? '')
+  const [page, setPage] = useState(pendingPage)
   const inputRef = useRef<HTMLInputElement>(null)
 
   const updateVersionLabel = useUpdateRowLabel()
@@ -824,7 +839,11 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     return liveRows.filter(session => !pinned.has(session.id)).map(toSessionEntry)
   }, [liveRows, pinnedSessions])
 
-  const archivedSessions = useMemo(() => (archivedQuery.data?.sessions ?? []).map(toSessionEntry), [archivedQuery.data])
+  // Archived-only pages also backfill active pins; those belong in Pinned, not Archived chats.
+  const archivedSessions = useMemo(
+    () => (archivedQuery.data?.sessions ?? []).filter(session => session.archived).map(toSessionEntry),
+    [archivedQuery.data]
+  )
 
   // Search/sub-page are local to a mount, and this component remounts per open
   // (keyed by open count), so each open starts clean without a reset effect.
@@ -846,14 +865,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     inputRef.current?.focus()
   }, [page])
 
-  // Type-to-search hand-off: the keystroke that opened the palette (typing on
-  // the Settings page) prefills the filter so the first character isn't lost.
-  useEffect(() => {
-    if (pendingSeed !== null) {
-      setSearch(pendingSeed)
-      $commandPaletteSeed.set(null)
-    }
-  }, [pendingSeed])
+  useEffect(() => $commandPaletteSeed.set(null), [])
 
   const go = useCallback((path: string) => () => navigateToWorkspacePage(navigate, path), [navigate])
 
@@ -937,7 +949,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
         },
         ...filterVisibleProjects(projectTree, dismissedAutoProjects).map(project => ({
           comboHint: 'mod+enter',
-          icon: codiconIcon(project.icon || (project.isNoProject ? 'home' : 'folder-library')),
+          icon: codiconIcon(drawableProjectIcon(project.icon) ?? (project.isNoProject ? 'home' : 'folder-library')),
           id: `project-${project.id}`,
           keywords: ['project', 'workspace', 'go to', project.label, ...(project.path ? [project.path] : [])],
           label: project.label,
@@ -1766,6 +1778,12 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           if (event.target === event.currentTarget && event.currentTarget.dataset.state === 'closed') {
             onExited()
           }
+        }}
+        // Radix would select the box's text, and the next letter would replace a seed.
+        onOpenAutoFocus={event => {
+          event.preventDefault()
+          inputRef.current?.focus({ preventScroll: true })
+          inputRef.current?.setSelectionRange(search.length, search.length)
         }}
       >
         <DialogPrimitive.Title className="sr-only">{t.commandCenter.paletteTitle}</DialogPrimitive.Title>

@@ -63,6 +63,19 @@ export class TransferRestoreError extends Error {
   }
 }
 
+export const cloudDashboardKey = (url?: string | null) => (url ?? '').trim().replace(/\/+$/, '').toLowerCase()
+
+export class TransferTargetChanged extends Error {}
+
+export class ImportReplyLost extends Error {}
+
+function acceptedImport(error: unknown) {
+  if (error instanceof ImportReplyLost) {
+    return { name: 'import' }
+  }
+  throw error
+}
+
 /** A Hermes Cloud agent hosts one profile. */
 export const cloudEndpoint = (connectionId: string): TransferEndpoint => ({ connectionId, profile: 'default' })
 
@@ -102,7 +115,7 @@ async function retry<T>(work: () => Promise<T>, timing: TransferTiming, signal?:
     try {
       return await work()
     } catch (error) {
-      if (isFinal(error)) {
+      if (error instanceof TransferTargetChanged || isFinal(error)) {
         throw error
       }
 
@@ -114,12 +127,44 @@ async function retry<T>(work: () => Promise<T>, timing: TransferTiming, signal?:
   throw lastError
 }
 
+export class RestoreUnknown extends Error {
+  constructor(
+    readonly action: string,
+    readonly paused: number,
+    readonly archive: null | string,
+    cause: unknown,
+    /** The import is an accepted Undo, not a transfer's restore. */
+    readonly undo = false
+  ) {
+    super('Restore status unavailable', { cause })
+  }
+}
+
+class StatusUnavailable extends Error {}
+
 export interface WaitOptions {
+  polling?: AbortSignal
   /** Called once, by the first status poll that carries an undo point. */
   onUndoArchive?: (archive: string) => void
   signal?: AbortSignal
   timing?: TransferTiming
   tolerateFailures?: number
+}
+
+async function pollDelay(timing: TransferTiming, polling?: AbortSignal) {
+  if (polling && timing === realTiming && !polling.aborted) {
+    await new Promise<void>(resolve => {
+      const finish = () => {
+        clearTimeout(timer)
+        polling.removeEventListener('abort', finish)
+        resolve()
+      }
+      const timer = setTimeout(finish, POLL_MS)
+      polling.addEventListener('abort', finish)
+    })
+  } else if (!polling?.aborted) {
+    await timing.sleep(POLL_MS)
+  }
 }
 
 /** Poll an action until it stops and return its last status; a non-zero exit is an error carrying
@@ -129,13 +174,16 @@ export async function waitForAction(
   owner: TransferEndpoint,
   name: string,
   onLine: (line: string) => void,
-  { onUndoArchive, signal, timing = realTiming, tolerateFailures = 0 }: WaitOptions = {}
+  { onUndoArchive, polling, signal, timing = realTiming, tolerateFailures = 0 }: WaitOptions = {}
 ): Promise<ActionStatus> {
   let failures = 0
   let undoReported = false
 
   for (;;) {
-    await timing.sleep(POLL_MS)
+    await pollDelay(timing, polling)
+    if (polling?.aborted) {
+      throw new StatusUnavailable()
+    }
     signal?.throwIfAborted()
 
     let status: ActionStatus
@@ -148,7 +196,10 @@ export async function waitForAction(
     } catch (error) {
       failures += 1
 
-      if (failures > tolerateFailures) {
+      if (error instanceof TransferTargetChanged || failures > tolerateFailures) {
+        if (polling) {
+          throw new StatusUnavailable('Status unavailable', { cause: error })
+        }
         throw error
       }
 
@@ -166,28 +217,57 @@ export async function waitForAction(
       onLine(last)
     }
 
-    if (!status.running) {
-      if (status.exit_code !== 0) {
-        throw new Error(failureText(status.lines) || `${name} failed.`)
-      }
-
+    if (actionSettled(status, name, polling)) {
       return status
     }
   }
 }
 
-/** What went wrong, from an action's log: the import's own warning list when it printed one (the
- *  files it could not restore), else the last lines. */
+/** Whether a read status is the action's end. A stopped action with no exit code has no record
+ *  here (the status route's answer for an import it never saw), which is not a result: while
+ *  polling an accepted import, its outcome stays unknown. */
+function actionSettled(status: ActionStatus, name: string, polling?: AbortSignal) {
+  if (status.running) {
+    return false
+  }
+  if (polling && status.exit_code == null) {
+    throw new StatusUnavailable()
+  }
+  if (status.exit_code !== 0) {
+    throw new Error(failureText(status.lines) || `${name} failed.`)
+  }
+  return true
+}
+
+/** The import's closing line when the only files it left out may come with its second run. */
+const RERUN_ONLY = 'Run the same import again; it may restore them.'
+
+/** What went wrong, from an action's log: the import's own warning list (the files it could not
+ *  restore, up to the blank line that ends it) when it printed one, else the last lines; plus that a
+ *  retry may finish an import whose only missing files may come with its second run, which the
+ *  import says in its closing line (the log's last non-empty line) and nowhere else. */
 export function failureText(lines: string[]): string {
   const start = lines.findIndex(line => /^\s*Warnings \(\d+ files? skipped\):/.test(line))
+  const end = lines.findIndex((line, index) => index > start && !line.trim())
 
-  if (start >= 0) {
-    const listed = lines.slice(start + 1).filter(line => /^\s+\S/.test(line) && !/^\s+Target:/.test(line))
+  const text =
+    start >= 0
+      ? [
+          lines[start].trim(),
+          ...lines
+            .slice(start + 1, end < 0 ? undefined : end)
+            .filter(line => /^\s+\S/.test(line))
+            .slice(0, 5)
+            .map(line => line.trim())
+        ]
+      : lines.slice(-3)
 
-    return [lines[start].trim(), ...listed.slice(0, 5).map(line => line.trim())].join('\n')
+  if (lines.findLast(line => line.trim())?.trim() === RERUN_ONLY) {
+    // Neutral: undoTransfer reads its log through here too, and the transfer is what it reverses.
+    text.push('Try again: this run installed memory provider plugins, and the next run may restore these files.')
   }
 
-  return lines.slice(-3).join('\n')
+  return text.join('\n')
 }
 
 interface BackupOptions {
@@ -367,7 +447,8 @@ export async function undoTransfer(
   target: TransferEndpoint,
   undoArchive: string,
   onLine: (line: string) => void = () => undefined,
-  timing: TransferTiming = realTiming
+  timing: TransferTiming = realTiming,
+  polling?: AbortSignal
 ): Promise<void> {
   if (!undoArchive) {
     throw new Error('The cloud agent did not keep a backup to undo with.')
@@ -377,12 +458,34 @@ export async function undoTransfer(
     body: { archive: undoArchive, force: true, keep_host: true },
     method: 'POST',
     path: '/api/ops/import'
-  })
+  }).catch(acceptedImport)
 
-  await waitForAction(request, target, started.name || 'import', onLine, { timing, tolerateFailures: POLL_FAILURES })
+  await pollUndo(request, target, started.name || 'import', onLine, polling, timing)
+}
+
+/** Status only: an accepted Undo whose status is lost stays unknown and is never imported again.
+ *  Without a polling signal a lost status is an ordinary failure. */
+export async function pollUndo(
+  request: TransferRequestFn,
+  target: TransferEndpoint,
+  action: string,
+  onLine: (line: string) => void = () => undefined,
+  polling?: AbortSignal,
+  timing: TransferTiming = realTiming
+): Promise<void> {
+  try {
+    await waitForAction(request, target, action, onLine, { polling, timing, tolerateFailures: POLL_FAILURES })
+  } catch (error) {
+    if (error instanceof StatusUnavailable) {
+      throw new RestoreUnknown(action, 0, null, error.cause, true)
+    }
+    throw error
+  }
 }
 
 export interface TransferOptions {
+  onRestoreAccepted?: () => void
+  polling?: AbortSignal
   /** The cloud agent's undo point, the moment its restore reports it (also when it later fails). */
   onUndoArchive?: (archive: string) => void
   /** Honoured until the restore is requested: a restore cannot be canceled. */
@@ -397,7 +500,7 @@ export async function transferAgent(
   source: TransferEndpoint,
   target: TransferEndpoint,
   onProgress: (progress: TransferProgress) => void,
-  { onUndoArchive, signal, timing = realTiming }: TransferOptions = {}
+  { onRestoreAccepted, onUndoArchive, polling, signal, timing = realTiming }: TransferOptions = {}
 ): Promise<TransferResult> {
   signal?.throwIfAborted()
   const status = await request<null | { config_file_tooling?: boolean; import_keep_host?: number }>(target, {
@@ -440,27 +543,50 @@ export async function transferAgent(
     method: 'POST',
     path: '/api/ops/transfer/restore',
     timeoutMs: 300_000
-  })
+  }).catch(acceptedImport)
+  onRestoreAccepted?.()
 
-  let undoArchive: null | string = null
+  return pollRestore(
+    request,
+    target,
+    started.name || 'import',
+    routinesPausedIn(backedUp.lines),
+    line => onProgress({ line, phase: 'restore' }),
+    { onUndoArchive, polling, timing },
+    null,
+    POLL_FAILURES
+  )
+}
+
+export async function pollRestore(
+  request: TransferRequestFn,
+  target: TransferEndpoint,
+  action: string,
+  paused: number,
+  onLine: (line: string) => void,
+  { onUndoArchive, polling, timing }: TransferOptions,
+  undoArchive: null | string,
+  tolerateFailures = 0
+): Promise<TransferResult> {
   let finished: ActionStatus
 
   try {
-    finished = await waitForAction(
-      request,
-      target,
-      started.name || 'import',
-      line => onProgress({ line, phase: 'restore' }),
-      {
-        onUndoArchive: archivePath => {
-          undoArchive = archivePath
-          onUndoArchive?.(archivePath)
-        },
-        timing,
-        tolerateFailures: POLL_FAILURES
-      }
-    )
+    finished = await waitForAction(request, target, action, onLine, {
+      onUndoArchive: archivePath => {
+        undoArchive = archivePath
+        onUndoArchive?.(archivePath)
+      },
+      polling,
+      timing,
+      tolerateFailures
+    })
   } catch (error) {
+    if (error instanceof TransferTargetChanged) {
+      throw error
+    }
+    if (error instanceof StatusUnavailable) {
+      throw new RestoreUnknown(action, paused, undoArchive, error.cause)
+    }
     throw new TransferRestoreError(errorText(error), undoArchive)
   }
 
@@ -472,7 +598,7 @@ export async function transferAgent(
     gatewayDown: Boolean(finished.gateway_down),
     messagingOff: finished.messaging_off ?? [],
     // The jobs arrive paused from the archive, so a current agent's own restore finds none to pause.
-    routinesPaused: Math.max(finished.routines_paused ?? 0, routinesPausedIn(backedUp.lines)),
+    routinesPaused: Math.max(finished.routines_paused ?? 0, paused),
     undoArchive
   }
 }

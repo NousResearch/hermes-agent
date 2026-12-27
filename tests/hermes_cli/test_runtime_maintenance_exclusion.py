@@ -105,6 +105,7 @@ def test_import_and_startup_exclude_each_other_before_publication(tmp_path, monk
     import zipfile
     from gateway.runtime_ownership import ProfileOwnership
     from hermes_cli import backup
+    from hermes_cli.backup_restore import external_restore_roots
 
     home = tmp_path / 'state'
     home.mkdir(mode=0o700)
@@ -128,7 +129,7 @@ def test_import_and_startup_exclude_each_other_before_publication(tmp_path, monk
 
     def restore():
         with zipfile.ZipFile(archive) as zf:
-            results.append(backup._import_members(zf, zf.namelist(), '', home, 2))
+            results.append(backup._import_members(zf, zf.namelist(), '', home, 2, external=external_restore_roots(False).plan(zf.namelist(), '_external/')))
 
     thread = threading.Thread(target=restore)
     thread.start()

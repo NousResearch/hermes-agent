@@ -351,12 +351,10 @@ export function ToolDrawerBody({ children, focusRef, open }: ToolDrawerBodyProps
 export function DrawerSummary({
   className,
   instant,
-  live,
   text
 }: {
   className?: string
   instant: boolean
-  live: boolean
   text: string
 }) {
   const [shown, setShown] = useState(text)
@@ -393,7 +391,7 @@ export function DrawerSummary({
         transition: instant ? 'none' : `opacity ${TOOL_DRAWER_SUMMARY_CROSSFADE_MS / 2}ms ease-out`
       }}
     >
-      {live ? <span className="shimmer">{shown}</span> : shown}
+      {shown}
     </span>
   )
 }

@@ -30,14 +30,14 @@ _LOADED_MODULES: dict[tuple[Path, str], ModuleType] = {}
 class RepoIndex:
     """Thread-safe lazy cache of tracked paths, file text, and parsed ASTs for one checkout."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, cache_asts: bool = True) -> None:
         self.root = root.resolve()
         self._lock = threading.Lock()
         self._tracked: tuple[str, ...] | None = None
         self._tracked_py: list[str] | None = None
         self._texts: dict[Path, str | Exception] = {}
         self._lossy_texts: dict[Path, str | None] = {}
-        self._asts: dict[Path, ast.Module | Exception] = {}
+        self._asts: dict[Path, ast.Module | Exception] | None = {} if cache_asts else None
 
     def tracked_files(self) -> tuple[str, ...]:
         with self._lock:
@@ -119,7 +119,7 @@ class RepoIndex:
     def _load_ast(self, path: Path) -> ast.Module | Exception:
         key = path.resolve()
         with self._lock:
-            if key in self._asts:
+            if self._asts is not None and key in self._asts:
                 return self._asts[key]
         text_or_err = self._load_text(key)
         if isinstance(text_or_err, Exception):
@@ -132,7 +132,8 @@ class RepoIndex:
             except (SyntaxError, ValueError) as exc:
                 result = exc
         with self._lock:
-            self._asts[key] = result
+            if self._asts is not None:
+                self._asts[key] = result
             return result
 
     def parse_ast(self, path: Path) -> ast.Module | None:
@@ -228,9 +229,8 @@ def _run_desktop_design_tokens(root: Path, index: RepoIndex) -> tuple[int, str]:
 
 
 def _run_shims(root: Path, index: RepoIndex) -> tuple[int, str]:
-    del index
     mod = _load_script(root, "_hermes_guard_shims", "scripts/move/generate_shims.py")
-    return mod.run_check()
+    return mod.run_check(tracked=index.tracked_py(), read_text=index.file_text_lossy, parse_ast=index.parse_ast)
 
 
 IN_PROCESS_GUARDS: dict[str, Callable[[Path, RepoIndex], tuple[int, str]]] = {
@@ -338,13 +338,16 @@ def run_guards(
     """Run ``names`` (all in ``IN_PROCESS_GUARDS``) with a shared index, across CPUs when safe."""
     root = root.resolve()
     ordered = sorted(names, key=lambda n: _COST_RANK.get(n, len(_COST_ORDER)))
-    index = RepoIndex(root)
+    # Forked workers share preloaded text, but each would retain its own private
+    # tree for every parsed file until the worker exits.
+    parallel = _can_fork_parallel(len(ordered))
+    index = RepoIndex(root, cache_asts=not parallel)
     # Cached ASTs have no reference cycles; pausing cyclic GC avoids rescanning tens of
     # thousands of retained AST nodes across every strict guard (inherited by forked workers).
     gc_was_enabled = gc.isenabled()
     gc.disable()
     try:
-        if _can_fork_parallel(len(ordered)):
+        if parallel:
             # Warm tracked file list and non-test .py texts once before fork (shared via COW).
             # Preload is strictly an optimization: if git or filesystem reads fail (e.g. an unreadable
             # git index), reset to an empty index so independent guards still run and git-dependent
@@ -352,7 +355,7 @@ def run_guards(
             try:
                 index.preload_non_test_py()
             except (OSError, subprocess.SubprocessError, RuntimeError):
-                index = RepoIndex(root)
+                index = RepoIndex(root, cache_asts=False)
             global _FORK_ROOT, _FORK_INDEX
             _FORK_ROOT, _FORK_INDEX = root, index
             workers = min(len(ordered), _available_cpus())
@@ -387,6 +390,7 @@ SCOPED_PY_GUARD_SCRIPTS: dict[str, str] = {
     "packaged-imports": "scripts/check_packaged_imports.py",
     "backend-imports": "scripts/ci/check_backend_imports.py",
     "lazy-deps": "scripts/ci/check_lazy_deps_imports.py",
+    "shims": "scripts/move/generate_shims.py",
 }
 
 
@@ -457,6 +461,13 @@ def _run_scoped_lazy_deps(root: Path, index: RepoIndex, files: list[str]) -> tup
     return mod.run_check(root, paths=files, read_text=index.file_text_strict, parse_ast=index.parse_ast_strict)
 
 
+def _run_scoped_shims(root: Path, index: RepoIndex, files: list[str]) -> tuple[int, str]:
+    # The generated files, strays and startup list are still judged whole; only the old-name
+    # import scan (most of the cost) is limited to the changed files.
+    mod = _load_script(root, "_hermes_guard_shims", SCOPED_PY_GUARD_SCRIPTS["shims"])
+    return mod.run_check(tracked=files, read_text=index.file_text_lossy, parse_ast=index.parse_ast)
+
+
 _SCOPED_PY_GUARDS: dict[str, Callable[[Path, RepoIndex, list[str]], tuple[int, str]]] = {
     "config-writers": _run_scoped_config_writers,
     "config-readers": _run_scoped_config_readers,
@@ -465,6 +476,7 @@ _SCOPED_PY_GUARDS: dict[str, Callable[[Path, RepoIndex, list[str]], tuple[int, s
     "packaged-imports": _run_scoped_packaged_imports,
     "backend-imports": _run_scoped_backend_imports,
     "lazy-deps": _run_scoped_lazy_deps,
+    "shims": _run_scoped_shims,
 }
 
 
@@ -476,13 +488,15 @@ def run_scoped_py_guards(
     """Run path-scoped Python guards on ``files`` with one shared ``RepoIndex``."""
     root = root.resolve()
     existing = sorted({f.replace("\\", "/") for f in files if (root / f).is_file()})
-    if not existing or not names:
-        return {name: (0, "") for name in names}
     index = RepoIndex(root)
     results: dict[str, tuple[int, str]] = {}
     for name in names:
         fn = _SCOPED_PY_GUARDS.get(name)
         script_rel = SCOPED_PY_GUARD_SCRIPTS.get(name)
+        # shims judges its generated files and strays whatever changed (a deletion, an asset).
+        if not existing and name != "shims":
+            results[name] = (0, "")
+            continue
         if fn is None or script_rel is None or not (root / script_rel).is_file():
             results[name] = (0, "")
             continue

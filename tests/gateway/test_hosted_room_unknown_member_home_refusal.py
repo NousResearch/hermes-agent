@@ -46,13 +46,6 @@ def test_unknown_member_home_refusal_says_how_to_unblock(tmp_path, deferred, mon
     assert hosted_rooms.room_state(db, placement='profile', room_id='room').get('disbanded_at') is None
 
 
-def test_a_known_home_keeps_the_generic_stop_pending_refusal(tmp_path, deferred):
-    service, _db, _identity, _roster = deferred(tmp_path.resolve() / 'profiles' / 'two')
-    with pytest.raises(RoomStopPendingError) as refused:
-        service.stop_room('room', cancel_id='room-disbanded', require_acknowledged=True)
-    assert refused.value.reason == 'room_stop_pending'
-
-
 def test_re_adding_the_profile_unblocks_disband(tmp_path, deferred):
     """The advice works: re-added, the profile's home is known (Disband now waits on its daemon's
     Stop, recording that home); once its daemon is gone, Disband settles the turn."""

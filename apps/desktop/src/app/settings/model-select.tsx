@@ -101,6 +101,7 @@ export function ModelSelect({
         aria-label={ariaLabel}
         className={cn(CONTROL_TEXT, 'font-mono')}
         containerClassName={className}
+        data-custom-model-input=""
         onBlur={remember}
         onChange={event => onValueChange(event.target.value)}
         onKeyDown={event => {

@@ -142,7 +142,16 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
 
   return (
     <Dialog onOpenChange={open => !open && !busy && onClose()} open>
-      <DialogContent className="max-w-lg" data-slot="delegation-route-dialog">
+      <DialogContent
+        className="max-w-lg"
+        data-slot="delegation-route-dialog"
+        onEscapeKeyDown={event => {
+          // Escape in a "Custom model…" input only leaves that input; the dialog and its draft stay.
+          if (event.target instanceof Element && event.target.closest('[data-custom-model-input]')) {
+            event.preventDefault()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{route ? r.dialogEdit : r.dialogNew}</DialogTitle>
           <DialogDescription>{r.dialogDesc}</DialogDescription>

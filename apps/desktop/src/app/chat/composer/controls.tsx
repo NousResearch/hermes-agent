@@ -26,6 +26,7 @@ import { ACTIVE_ICON_BTN, GHOST_ICON_BTN, PRIMARY_ICON_BTN } from './control-cla
 import type { ConversationStatus } from './hooks/use-voice-conversation'
 import { ModelPill } from './model-pill'
 import { sendButtonDisabled } from './paused-reply'
+import type { GeminiScreenShareControls } from './portal/types'
 import { ReasoningPill } from './reasoning-pill'
 import { StartVoiceButton } from './start-voice-button'
 import { useTouchSendTap } from './touch-send-tap'
@@ -57,6 +58,7 @@ interface ConversationProps {
   onStart: () => void
   onStopTurn: () => void
   onToggleMute: () => void
+  screenShare?: GeminiScreenShareControls
 }
 
 export function ComposerControls({
@@ -457,6 +459,7 @@ function ConversationPill({
   onEnd,
   onStopTurn,
   onToggleMute,
+  screenShare,
   status
 }: ConversationProps & { disabled: boolean }) {
   const { t } = useI18n()
@@ -483,6 +486,35 @@ function ConversationPill({
       {/* Keep the ear visible during voice chat — shown paused, since the
           conversation holds the mic (the one time wake must not listen). */}
       <VoiceSpeechFailureNotice className="max-w-64" />
+      {screenShare?.active ? (
+        <span className="flex items-center gap-1.5" data-slot="gemini-screen-share-status" role="status" title={c.geminiScreenDisclosure}>
+          <span className="text-xs text-muted-foreground">{c.sharingScreenWithGemini}</span>
+          <Button
+            aria-label={c.stopSharing}
+            className="h-(--composer-control-size) shrink-0 gap-1.5 rounded-full px-2.5 text-xs"
+            onClick={screenShare.onStop}
+            type="button"
+            variant="secondary"
+          >
+            <Codicon name="circle-slash" size="0.875rem" />
+            <span>{c.stopSharing}</span>
+          </Button>
+        </span>
+      ) : screenShare ? (
+        <Tip label={c.screenShareHint} placement="control">
+          <Button
+            aria-label={c.shareScreenWithGemini}
+            className="h-(--composer-control-size) shrink-0 gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+            disabled={disabled || !screenShare.available}
+            onClick={screenShare.onStart}
+            type="button"
+            variant="ghost"
+          >
+            <Codicon name="device-desktop" size="0.875rem" />
+            <span>{c.shareScreenWithGemini}</span>
+          </Button>
+        </Tip>
+      ) : null}
       <WakeWordButton disabled={disabled} pausedForVoice />
       <Tip label={muted ? c.unmuteMic : c.muteMic} placement="control">
         <Button

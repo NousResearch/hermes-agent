@@ -174,6 +174,23 @@ export function liveEndedMessage(
 
 
 /** A stop phrase with nothing after it (or nothing at all). */
+function useLiveMeters() {
+  // Level is a coarse speaking/quiet signal here, but it shares the composer's
+  // level-store contract so the meter never lands in ChatBar's render path.
+  // Lazily initialized inside the ref: useRef(atom(0)) would allocate and
+  // discard an atom on every render of the composer.
+  const levelStoreRef = useRef<WritableAtom<number> | null>(null)
+  levelStoreRef.current ??= atom(0)
+
+  const levelStore = levelStoreRef.current
+  // The call's live mic words + loudness, display only (the call strip's live line and waveform).
+  const micFeedRef = useRef<LiveMicFeed | null>(null)
+  micFeedRef.current ??= createLiveMicFeed()
+  const micFeed = micFeedRef.current
+
+  return { levelStore, micFeed }
+}
+
 const isBareStop = (prompt: string) => !prompt || isVoiceStopCommand(prompt)
 
 /**
@@ -216,19 +233,9 @@ export function useVoiceLiveConversation({
   const { t } = useI18n()
   const voiceCopy = t.notifications.voice
   const [status, setStatus] = useState<ConversationStatus>('idle')
+  const [geminiConnected, setGeminiConnected] = useState(false)
   const [muted, setMuted] = useState(false)
-  // Level is a coarse speaking/quiet signal here, but it shares the composer's
-  // level-store contract so the meter never lands in ChatBar's render path.
-  // Lazily initialized inside the ref: useRef(atom(0)) would allocate and
-  // discard an atom on every render of the composer.
-  const levelStoreRef = useRef<WritableAtom<number> | null>(null)
-  levelStoreRef.current ??= atom(0)
-
-  const levelStore = levelStoreRef.current
-  // The call's live mic words + loudness, display only (the call strip's live line and waveform).
-  const micFeedRef = useRef<LiveMicFeed | null>(null)
-  micFeedRef.current ??= createLiveMicFeed()
-  const micFeed = micFeedRef.current
+  const { levelStore, micFeed } = useLiveMeters()
   // Mirrors delegationRef for the reply-drive effect: a new delegation must
   // restart the feed loop, and a ref write alone does not re-render.
   const [activeDelegation, setActiveDelegation] = useState<null | string>(null)
@@ -651,6 +658,7 @@ export function useVoiceLiveConversation({
     finishedNote.cancel()
     const session = sessionRef.current
     sessionRef.current = null
+    setGeminiConnected(false)
     queuedRef.current = []
     setDelegation(null)
     ledger.clear()
@@ -970,6 +978,7 @@ export function useVoiceLiveConversation({
         }
 
         sessionRef.current = null
+        setGeminiConnected(false)
         spokenLines.flush()
         micFeed.reset()
         queuedRef.current = []
@@ -1284,6 +1293,7 @@ export function useVoiceLiveConversation({
         return
       }
 
+      setGeminiConnected(sessionMode === 'gemini-live')
       refreshStatus()
     } catch (error) {
       if (sessionRef.current === session) {
@@ -1669,6 +1679,7 @@ export function useVoiceLiveConversation({
   return {
     cancelPending,
     end,
+    geminiConnected,
     levelStore,
     micLevelStore: micFeed.level,
     muted,

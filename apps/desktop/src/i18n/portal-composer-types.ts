@@ -38,5 +38,13 @@ export interface PortalComposerCopy {
   attachTipAdvanced: string
   moreOptions: string
   changeModel: string
+
   queuedForRun: string
+  shareScreenWithGemini: string
+  screenShareHint: string
+  sharingScreenWithGemini: string
+  geminiScreenDisclosure: string
+  stopSharing: string
+  screenShareUnavailable: string
+  screenShareFailed: string
 }

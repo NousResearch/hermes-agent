@@ -1575,6 +1575,38 @@
 }
 
 /* ── Talk to Hermes (yuna-proto-4-talk) ───────────────────────────────────── */
+/* Gemini Live screen sharing: the disclosure and Stop take their own row while sharing. */
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-strip[data-screen-sharing] {
+  flex-wrap: wrap;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-screen-share {
+  display: flex;
+  flex: 1 0 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-screen-share-status {
+  font-weight: var(--portal-weight-medium);
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-screen-share-disclosure {
+  flex: 1;
+  min-width: 0;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-screen-share-start,
+:root[data-shell='portal'] [data-portal-composer] .portal-screen-share-stop {
+  gap: 6px;
+  white-space: nowrap;
+}
+
 :root[data-shell='portal'] [data-portal-composer] .portal-voice-strip {
   position: relative;
   z-index: 1;

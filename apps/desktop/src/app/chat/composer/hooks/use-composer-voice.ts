@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { $apiRequestScope, type OwnerScope } from '@/api/client'
 import { useSessionView } from '@/app/chat/session-view'
 import type { GatewayRequester } from '@/app/contrib/types'
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { useI18n } from '@/i18n'
 import { chatMessageText } from '@/lib/chat-messages'
 import { triggerHaptic } from '@/lib/haptics'
@@ -65,6 +66,7 @@ import type { ChatBarProps } from '../types'
 
 import { type LiveAdmission, useLiveVoiceAdmissions, voiceReplyReaders } from './live-voice-admissions'
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
+import { useGeminiScreenShare } from './use-gemini-screen-share'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 import { chatLiveHistory } from './use-voice-live-prewarm'
@@ -164,6 +166,7 @@ export function useComposerVoice({
   )
 
   useStore($pendingVoiceReplyId)
+  const paneVisible = usePaneVisible()
   const [voiceConversationActive, setVoiceConversationActive] = useState(false)
   useEffect(() => (voiceConversationActive ? retainVoiceStreamPaint() : undefined), [voiceConversationActive])
   // Engine selection is latched at conversation START (a Settings change
@@ -657,6 +660,12 @@ export function useComposerVoice({
     micLevelStore: chainedConversation.levelStore,
     wordsStore: chainedConversation.liveTranscript
   }
+  const geminiConnected = liveEngineActive && activeLiveMode === 'gemini-live' && liveConversation.geminiConnected
+  const geminiScreenShare = useGeminiScreenShare({
+    contextKey: sessionKey,
+    enabled: geminiConnected,
+    visible: paneVisible
+  })
   const conversation = liveEngineActive ? liveConversation : chainedView
 
   useEffect(() => {
@@ -974,6 +983,7 @@ export function useComposerVoice({
     cancelVoicePending: liveConversation.cancelPending,
     conversation,
     dictate,
+    geminiScreenShare: geminiConnected ? geminiScreenShare : undefined,
     endConversation,
     handleToggleAutoSpeak,
     startConversation,

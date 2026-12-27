@@ -80,6 +80,19 @@ function mountLive(mode: LiveEngineMode, onStartFailed: (error: unknown, mode: L
 }
 
 describe('useVoiceLiveConversation — Auto falls back when an engine refuses', () => {
+  it('offers screen sharing only after Gemini connects and withdraws it on hangup', async () => {
+    const { hook } = mountLive('gemini-live', () => false)
+    expect(hook.result.current.geminiConnected).toBe(false)
+    await act(async () => { await hook.result.current.start() })
+    expect(hook.result.current.geminiConnected).toBe(true)
+    await act(async () => { await hook.result.current.end() })
+    expect(hook.result.current.geminiConnected).toBe(false)
+
+    const other = mountLive('grok-live', () => false)
+    await act(async () => { await other.hook.result.current.start() })
+    expect(other.hook.result.current.geminiConnected).toBe(false)
+  })
+
   it('moves the call to the next engine with a credential and reports no start failure', async () => {
     engines.refused.add('grok-live')
     const refused: LiveEngineMode[] = []

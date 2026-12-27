@@ -186,6 +186,7 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
     <div
       className="portal-composer-strip portal-voice-strip"
       data-muted={conversation.muted ? '' : undefined}
+      data-screen-sharing={conversation.screenShare?.active ? '' : undefined}
       data-slot="portal-voice-strip"
       data-speaking={speaking ? '' : undefined}
     >
@@ -196,6 +197,22 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
         {label}
       </span>
       <VoiceSpeechFailureNotice />
+      {conversation.screenShare && !conversation.screenShare.active && (
+        <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.screenShareHint} placement="control">
+          <Button
+            aria-label={c.shareScreenWithGemini}
+            className="portal-screen-share-start"
+            disabled={disabled || !conversation.screenShare.available}
+            onClick={conversation.screenShare.onStart}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
+            <Codicon name="device-desktop" size="0.875rem" />
+            <span>{c.shareScreenWithGemini}</span>
+          </Button>
+        </Tip>
+      )}
       <PortalMicWaveform levelStore={conversation.micLevelStore} muted={conversation.muted} />
       <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={conversation.muted ? c.unmuteMic : c.muteMic} placement="control">
         <Button
@@ -211,6 +228,24 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
           <Codicon name={conversation.muted ? 'mic-off' : 'mic'} size="1rem" />
         </Button>
       </Tip>
+      {conversation.screenShare?.active && (
+        <div className="portal-screen-share" data-slot="gemini-screen-share-status" role="status">
+          <Codicon name="device-desktop" size="0.875rem" />
+          <span className="portal-screen-share-status">{c.sharingScreenWithGemini}</span>
+          <span className="portal-screen-share-disclosure">{c.geminiScreenDisclosure}</span>
+          <Button
+            aria-label={c.stopSharing}
+            className="portal-screen-share-stop"
+            onClick={conversation.screenShare.onStop}
+            size="sm"
+            type="button"
+            variant="secondary"
+          >
+            <Codicon name="circle-slash" size="0.875rem" />
+            <span>{c.stopSharing}</span>
+          </Button>
+        </div>
+      )}
       <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.endConversation} placement="control">
         <Button
           aria-label={c.endConversation}

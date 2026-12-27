@@ -1,6 +1,7 @@
 import type { OwnerScope } from '@/api/client'
 
 import { GeminiCaptionFilter } from './gemini-live-captions'
+import { bindGeminiScreenCall } from './gemini-screen-share'
 import { base64FromBytes, bytesFromBase64, float32ToPcm16, resampleLinear } from './live-pcm'
 import {
   chunkForCommentary,
@@ -198,6 +199,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   private quotaStep = 0
   private receivedModelAudio = false
   private reconnecting = false
+  private screenCall: null | ReturnType<typeof bindGeminiScreenCall> = null
   private delegationCounter = 0
   private firstGrant: null | Promise<GeminiSessionResponse> = null
   /** `voice.greeting` is said once, on the first connect (never on a reconnect). */
@@ -312,6 +314,15 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       }
 
       this.phase = 'live'
+      this.screenCall = bindGeminiScreenCall({
+        connected: () => this.connected,
+        sendScreenFrame: data => {
+          if (this.connected) {
+            this.send({ realtimeInput: { video: { data, mimeType: 'image/jpeg' } } })
+          }
+        },
+        updateScreenContext: text => this.queueNotice(`[Screen status] ${text}`, false, true)
+      })
     } catch (error) {
       this.dropLateConnection()
 
@@ -1215,6 +1226,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
     this.reconnecting = true
     this.phase = 'reconnecting'
+    this.screenCall?.stop()
     this.turnOpen = false
     this.setUserSpeaking(false)
     this.clearGoAway()
@@ -1244,6 +1256,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
     this.reconnecting = true
     this.phase = 'reconnecting'
+    this.screenCall?.stop()
     this.clearGoAway()
     this.turnOpen = false
     this.setUserSpeaking(false)
@@ -1462,6 +1475,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   }
 
   private cleanupMediaAndTimers(): void {
+    this.screenCall?.unbind()
+    this.screenCall = null
     this.clearGoAway()
 
     if (this.noticeTimer !== null) {

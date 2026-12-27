@@ -153,7 +153,7 @@ import { closeStopFailureMessage, finishWindowsCloseStop, type RuntimeLock } fro
 import { isCloudLoginRequired, needsNewSignIn, withCloudSignInSentinel } from './cloud-auth-errors'
 import { shouldAttemptCloudBootCascade } from './cloud-boot-cascade'
 import { routeCloudSignInToMainWindow } from './cloud-signin-window'
-import { installCommandScreenshot } from './command-screenshot'
+import { installScreenCapture } from './command-screenshot'
 import { composerImageTimestamp } from './composer-image-name'
 import { writeComposerPaste } from './composer-paste'
 import { applyConnectionChange, cancelSshStateForward, teardownSshState } from './connection-apply'
@@ -16744,7 +16744,7 @@ app.whenReady().then(async () => {
   applyQuickEntrySettings(readQuickEntrySettings())
   const bootRenderer = DEV_SERVER ? null : resolveRendererIndexWithMissing()
   const bootRendererUrl = DEV_SERVER || pathToFileURL(bootRenderer!.index).toString()
-  installCommandScreenshot({ rendererUrl: bootRendererUrl })
+  installScreenCapture(bootRendererUrl, () => mainWindow)
   installHudModifierTap({
     rendererUrl: bootRendererUrl,
     summon: () => {

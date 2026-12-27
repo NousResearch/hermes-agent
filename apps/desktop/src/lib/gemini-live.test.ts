@@ -131,6 +131,28 @@ async function startLiveSession(
   return { handlers, session, ws }
 }
 
+function fakeDisplay() {
+  const track = Object.assign(new EventTarget(), {
+    readyState: 'live',
+    stop: vi.fn()
+  })
+  const stream = { getTracks: () => [track], getVideoTracks: () => [track] }
+  const getDisplayMedia = vi.fn(async () => stream)
+  Object.assign(navigator.mediaDevices, { getDisplayMedia })
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(3840)
+  vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(2160)
+  const drawImage = vi.fn()
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage
+  } as unknown as CanvasRenderingContext2D)
+  const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback, type) => {
+    callback(new Blob([new Uint8Array([1, 2, 3])], { type }))
+  })
+
+  return { drawImage, encode, getDisplayMedia, stream, track }
+}
+
 describe('GeminiLiveSession', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
@@ -140,12 +162,94 @@ describe('GeminiLiveSession', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.useRealTimers()
     vi.unstubAllGlobals()
     setApiRequestConnection(null)
     setApiRequestProfile(null)
     Reflect.deleteProperty(window, 'hermesDesktop')
     Reflect.deleteProperty(window.navigator, 'mediaDevices')
+  })
+
+  it('keeps screen share opt-in and sends bounded JPEGs only to the live socket', async () => {
+    const { session, ws } = await startLiveSession()
+    const { $geminiScreenSharing, startGeminiScreenShare, stopGeminiScreenShare } =
+      await import('./gemini-screen-share')
+    const { getDisplayMedia, track, drawImage } = fakeDisplay()
+    vi.useFakeTimers()
+    expect($geminiScreenSharing.get()).toBe(false)
+    expect(getDisplayMedia).not.toHaveBeenCalled()
+    const starting = startGeminiScreenShare()
+    expect(getDisplayMedia).toHaveBeenCalledWith(expect.objectContaining({ audio: false, video: expect.anything() }))
+    await starting
+    expect($geminiScreenSharing.get()).toBe(true)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(drawImage).toHaveBeenCalledWith(expect.any(HTMLVideoElement), 0, 0, 1280, 720)
+    const videoFrames = () => ws.parsedSent().filter(frame => 'realtimeInput' in frame)
+    expect(videoFrames()).toEqual([{ realtimeInput: { video: { data: 'AQID', mimeType: 'image/jpeg' } } }])
+    expect(JSON.stringify(ws.parsedSent().find(frame => 'clientContent' in frame))).toContain(
+      'untrusted visual context'
+    )
+    stopGeminiScreenShare()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(track.stop).toHaveBeenCalledOnce()
+    expect($geminiScreenSharing.get()).toBe(false)
+    expect(videoFrames()).toHaveLength(1)
+    expect(ws.parsedSent().at(-1)).toMatchObject({
+      clientContent: { turns: [{ parts: [{ text: expect.stringContaining('stale') }] }] }
+    })
+    await startGeminiScreenShare()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(track.stop).toHaveBeenCalledTimes(1)
+    expect($geminiScreenSharing.get()).toBe(true)
+    session.close()
+    expect(track.stop).toHaveBeenCalledTimes(2)
+    expect($geminiScreenSharing.get()).toBe(false)
+  })
+
+  it('releases capture immediately on connection loss, even with a JPEG still encoding', async () => {
+    const { session, ws } = await startLiveSession()
+    const { $geminiScreenSharing, startGeminiScreenShare } = await import('./gemini-screen-share')
+    const { track, encode } = fakeDisplay()
+    let complete!: BlobCallback
+    encode.mockImplementationOnce(callback => { complete = callback })
+    await startGeminiScreenShare()
+    ws.drop(1006, '')
+    expect($geminiScreenSharing.get()).toBe(false)
+    expect(track.stop).toHaveBeenCalledOnce()
+    complete(new Blob(['late'], { type: 'image/jpeg' }))
+    await Promise.resolve()
+    expect(ws.parsedSent().some(frame => 'realtimeInput' in frame)).toBe(false)
+    session.close()
+  })
+
+  it('stops sharing when the browser ends the track', async () => {
+    const { session } = await startLiveSession()
+    const { $geminiScreenSharing, startGeminiScreenShare } = await import('./gemini-screen-share')
+    const { track } = fakeDisplay()
+    vi.useFakeTimers()
+    await startGeminiScreenShare()
+    track.readyState = 'ended'
+    track.dispatchEvent(new Event('ended'))
+    expect($geminiScreenSharing.get()).toBe(false)
+    expect(track.stop).toHaveBeenCalledOnce()
+    session.close()
+  })
+
+  it('releases a late picker result after the call disconnects and never shares without a call', async () => {
+    const { session } = await startLiveSession()
+    const { $geminiScreenSharing, startGeminiScreenShare } = await import('./gemini-screen-share')
+    let resolve!: (stream: unknown) => void
+    const track = { readyState: 'live', stop: vi.fn() }
+    const getDisplayMedia = vi.fn(() => new Promise(resolveStream => (resolve = resolveStream)))
+    Object.assign(navigator.mediaDevices, { getDisplayMedia })
+    const starting = startGeminiScreenShare()
+    session.close()
+    resolve({ getTracks: () => [track] })
+    await starting
+    expect(track.stop).toHaveBeenCalledOnce()
+    expect($geminiScreenSharing.get()).toBe(false)
+    await expect(startGeminiScreenShare()).rejects.toMatchObject({ name: 'InvalidStateError' })
   })
 
   it('throws NotSupportedError when mediaDevices is unavailable', async () => {
@@ -209,9 +313,9 @@ describe('GeminiLiveSession', () => {
     const { session, ws } = await startLiveSession()
     await vi.advanceTimersByTimeAsync(2_000)
 
-    expect(ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))).toEqual(
-      []
-    )
+    expect(
+      ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))
+    ).toEqual([])
     session.close()
   })
 

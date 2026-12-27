@@ -1,0 +1,26 @@
+name: project-suggest
+repo: https://github.com/tony-simons-aiowa/hermes-project-suggest
+sha: 385ce642c5b6376bcec2cf65f5325aec569959b3
+title: Project Suggest
+description: 'Offers to save a repeatedly used local chat folder as a Hermes Project: when a later chat reuses a folder you already chatted in, a banner above the Desktop composer offers Save as Project or Not now. Desktop-only, opt-in, macOS paths; desktop/plugin.js inside the plugin SDK surface; no agent tools, hooks, middleware or env vars.'
+maintainer: tony-simons-aiowa
+tier: community
+category: desktop
+version: "0.2.0"
+requires_hermes: ">=1.1.1"
+docs_url: https://github.com/tony-simons-aiowa/hermes-project-suggest#readme
+image: https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/385ce642c5b6376bcec2cf65f5325aec569959b3/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/385ce642c5b6376bcec2cf65f5325aec569959b3/docs/live-offer.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-project-suggest/385ce642c5b6376bcec2cf65f5325aec569959b3/docs/live-saved.png
+platforms: [macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "Only an earlier chat that is live in the running Desktop (opened or restored since it started) counts; older chats that exist only in storage are not counted until opened once."
+  - "Not now is remembered per chat, not per folder, so a new chat in the same folder asks again."
+  - "Archived Projects are not returned by the SDK lookup, so a folder whose Project was archived can be offered again."
+  - "A folder whose own name is a generic container (work, code, projects, library, ...) is never offered."

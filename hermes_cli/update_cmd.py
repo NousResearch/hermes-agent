@@ -21,7 +21,7 @@ from typing import NoReturn
 from hermes_cli._subprocess_compat import no_prompt_git_kwargs as _no_prompt_git_kwargs
 from hermes_cli.config import get_hermes_home
 from hermes_cli import update_handoff as _update_handoff
-from hermes_cli.update_cmd_common import _best_effort, _record_stop
+from hermes_cli.update_cmd_common import _best_effort, _record_stop, strip_url_credentials
 # Captured BEFORE a checkout swap: parent transport/lifecycle never imports new code.
 from hermes_cli.update_completion import run_completion
 from hermes_cli.update_channel import adopt_retired_channel
@@ -106,7 +106,7 @@ from hermes_cli.update_cmd_git import (
     _portable_git_candidates, _print_fetch_failure, _print_parked_branch_kept_notice, _print_parked_branch_skip_warning,
     _prune_orphan_rescue_refs, _push_synced_fork, _refuse_incompatible_in_place_merge, _refuse_incompatible_no_move_head,
     _run_branch_switch_attempts, _should_skip_upstream_prompt, _sync_fork_with_upstream, _sync_with_upstream_if_needed,
-    UpstreamTargetBroken, strip_url_credentials)
+    UpstreamTargetBroken)
 from hermes_cli.update_cmd_maint import (
     _PRE_UPDATE_SNAPSHOT_KEEP, _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
     _checkout_version, _ensure_acp_launcher, _ensure_fhs_path_guard, _finish_dashboard_update_cleanup,

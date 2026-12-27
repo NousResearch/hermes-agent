@@ -16,8 +16,7 @@ from pathlib import Path
 from typing import NoReturn, Optional
 
 from hermes_cli._subprocess_compat import NO_LAZY_FETCH_ENV, noninteractive_git_env, windows_hide_flags
-from hermes_cli.update_cmd_common import _record_stop
-from utils.urls import strip_url_credentials
+from hermes_cli.update_cmd_common import _record_stop, strip_url_credentials
 
 logger = logging.getLogger("hermes_cli.update_cmd")  # log-record parity with the origin module
 

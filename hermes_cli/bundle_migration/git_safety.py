@@ -17,7 +17,7 @@ from zipfile import BadZipFile, ZipFile
 
 from hermes_cli.bundle_migration._paths import _norm_path_key, _profile_homes
 from hermes_cli.bundle_migration.models import DowngradeRisk, SourceGitState
-from utils.urls import strip_url_credentials
+from hermes_cli.update_cmd_common import strip_url_credentials
 
 _OFFICIAL_ORIGIN_SLUGS = frozenset({"nousresearch/hermes-agent"})
 _SEMVER_RE = re.compile(

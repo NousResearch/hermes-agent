@@ -17,8 +17,8 @@ from typing import NoReturn
 from hermes_cli.cli_output import line_input
 from hermes_cli.process_identity import is_desktop_owned_backend as _is_desktop_owned_backend
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.update_cmd_common import strip_url_credentials
 from hermes_cli.web_server_boundary import DashboardAuthRefusal
-from utils.urls import strip_url_credentials
 
 _PRE_BUILD_HINT = "  Pre-build first:  pnpm install --frozen-lockfile --filter web... && pnpm --dir web run build"
 

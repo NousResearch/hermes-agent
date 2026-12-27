@@ -12,7 +12,7 @@ from hermes_cli.main_dashboard import _UpdateOutputStream
 TOKEN = "ghp_" + "FAKE" * 9
 
 
-@pytest.mark.parametrize("userinfo", [f"me:{TOKEN}", TOKEN])
+@pytest.mark.parametrize("userinfo", [f"me:{TOKEN}", TOKEN, f"me:it's{TOKEN}"])
 def test_remote_url_token_is_never_printed(tmp_path, monkeypatch, capsys, userinfo):
     url = f"https://{userinfo}@github.com/me/hermes-agent.git"
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)

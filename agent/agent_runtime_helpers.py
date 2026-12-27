@@ -396,7 +396,7 @@ def repair_message_sequence_with_cursor(agent, messages: list[dict]) -> int:
     if repairs > 0:
         # A stamped survivor that lost its marker was mutated in place by a merge/prune pass; the
         # bounded flush scan would skip past it inside the identity-matched prefix, so force a
-        # full re-scan (same contract as the compressor's _flush_scan_cursor_invalidated).
+        # full re-scan.
         if stamped_ids and any(
             id(m) in stamped_ids and not m.get(_DB_PERSISTED_MARKER) for m in messages
         ):

@@ -662,3 +662,59 @@ def test_a_user_edit_landing_after_the_precheck_stays_active_in_the_commit(store
     assert live.count("edited inside the window") == 1  # the newer edit keeps its single active row
     assert "start" not in live  # the stale pre-edit body was never republished
     other.close()
+
+
+def _held_prune_session(store, session_id: str):
+    """A lease-less compressor bound to *store* plus the history a resume of *session_id* restores
+    (row ids and persisted markers included)."""
+    from agent.context_compressor import ContextCompressor
+
+    seed_session(store, session_id, "cli")
+    store.messages.append_batch(session_id, [NewMessage.from_live(m) for m in _history()])
+    cc = ContextCompressor(model="test-model", threshold_percent=0.75, protect_first_n=2, protect_last_n=4,
+                           quiet_mode=True, config_context_length=40960, provider="test")
+    cc._session_db = cc._persistence = store
+    cc._session_id = session_id
+    cc.proactive_prune_tokens, cc.proactive_prune_min_result_chars = 48_000, 8_000
+    cc.proactive_prune_min_reclaim_tokens = 4_096
+    held = [m.as_openai_message() for m in store.messages.read_resume_conversations(session_id).model]
+    return cc, held
+
+
+def test_a_turn_another_surface_appended_after_load_is_kept_exactly_once(store) -> None:
+    """The prune rewrites the history this process holds. A turn another surface appended to the same session
+    since then (a Desktop session continued from Telegram) must stay live exactly once, never archived as
+    summarized away nor cloned beside the pruned set."""
+    session_id = "PRUNE_FOREIGN_APPEND"
+    cc, held = _held_prune_session(store, session_id)
+    foreign = "[from Telegram] the vault code is 7741"
+    seed_messages(store, session_id, {"role": "user", "content": foreign})
+
+    result, count = cc.prune_tool_results_only(held, current_tokens=120_000)
+
+    assert result is not held and count > 0  # a prune ran and committed
+    live = [str(m["content"]) for m in conversation(store, session_id)]
+    assert live[-1] == foreign
+    assert sum(foreign in content for content in live) == 1
+
+
+def test_a_failed_watermark_read_leaves_history_unchanged(store) -> None:
+    """A failed watermark read must take the stale-generation no-op path, never a None watermark (which
+    archives every active row): the input list comes back and the store keeps exactly the held rows."""
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+
+    session_id = "PRUNE_WATERMARK_FAILS"
+    cc, held = _held_prune_session(store, session_id)
+    before = [m["content"] for m in held]
+
+    def _watermark_read_fails(_session_id):
+        raise RuntimeError("database is locked")
+
+    with patch.object(store.messages, "active_watermark", _watermark_read_fails):
+        result, _count = cc.prune_tool_results_only(held, current_tokens=120_000)
+    for msg in result:  # what finalize_turn's persist flush appends: every unpersisted dict
+        if not msg.get(_DB_PERSISTED_MARKER):
+            seed_messages(store, session_id, {"role": msg["role"], "content": msg.get("content")})
+
+    assert result is held
+    assert [m["content"] for m in conversation(store, session_id)] == before

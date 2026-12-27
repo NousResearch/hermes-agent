@@ -299,29 +299,6 @@ def test_codex_native_compaction_observed_by_hermes_is_an_unofficial_provider_co
     assert payload["trigger_class"] == "provider" and payload["compression_count"] == 1
 
 
-@pytest.mark.parametrize(
-    ("outcome", "name", "expected"),
-    [
-        ("absorbed", "compaction", ("committed", "llm_summary", "none")),
-        ("defrag", "compaction", ("committed", "llm_summary", "none")),
-        ("stale_generation", "compaction.attempt", ("skipped", "none", "stale_generation")),
-        ("summarize_failed", "compaction.attempt", ("failed", "none", "summarize_failed")),
-    ],
-)
-def test_micro_compaction_pass_publishes_one_record(published, outcome, name, expected):
-    compressor = _compressor()
-    compressor._session_id = "micro-session"
-    compressor._emit_micro_compaction_telemetry(
-        outcome=outcome, messages_before=12, messages_after=10, tokens_before=900, tokens_after=600, duration_ms=5,
-    )
-
-    [(session_id, mark, payload)] = published
-    assert (session_id, mark) == ("micro-session", name)
-    assert (payload["outcome"], payload["method"], payload["failure_class"]) == expected
-    assert (payload["kind"], payload["official"], payload["trigger"]) == ("micro_summarize", False, "between_turns")
-    assert payload["tokens_reclaimed"] == 300
-
-
 def _prune_after_tool_results(persist_disabled):
     """Drive the post-tool caller with the attempt budget spent, so it takes the proactive prune branch."""
     from agent.compaction.turn_preflight import compress_after_tool_results

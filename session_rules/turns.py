@@ -331,11 +331,9 @@ LEGACY_SUMMARY_PREFIX = "[CONTEXT SUMMARY]:"
 # reject unknown keys, so a bare key would poison every request in the session.
 COMPRESSED_SUMMARY_METADATA_KEY = "_compressed_summary"
 COMPRESSED_SUMMARY_HAS_USER_TURN_KEY = "_compressed_summary_has_user_turn"
-# Only micro markers may be superseded/defragged/rehydrated: a batch marker's
-# content is NOT in the rolling micro summary, so rewriting one destroys history.
-MICRO_COMPACT_MARKER_KEY = "_micro_compact_marker"
-# ``display_metadata`` flag on a row the model reads but nobody typed as one message (micro-compaction's
-# merge of adjacent user turns). Its source rows stay in display history, so display projections skip it.
+# ``display_metadata`` flag on a row the model reads but nobody typed as one message (a merge of adjacent
+# user turns; older sessions still carry these rows). Its source rows stay in display history, so display
+# projections skip it.
 MODEL_ONLY_DISPLAY_METADATA_KEY = "model_only"
 # ``display_metadata`` flag on a user row that is something the user said to a voice chat while a
 # task ran (agent/voice_turn_route.py ``VOICE_ASIDE_NOTE``): the mid-turn steer row, or the turn its
@@ -819,8 +817,6 @@ def split_user_originated_turn(message: Any) -> tuple[Optional[dict[str, Any]], 
         }
         if COMPRESSED_SUMMARY_HAS_USER_TURN_KEY in message:
             handoff[COMPRESSED_SUMMARY_HAS_USER_TURN_KEY] = bool(message.get(COMPRESSED_SUMMARY_HAS_USER_TURN_KEY))
-        if message.get(MICRO_COMPACT_MARKER_KEY):
-            handoff[MICRO_COMPACT_MARKER_KEY] = True
         if message.get("timestamp") is not None:
             handoff["timestamp"] = message["timestamp"]
         drop_stale_api_content(handoff)
@@ -836,7 +832,7 @@ def split_user_originated_turn(message: Any) -> tuple[Optional[dict[str, Any]], 
         candidate = message.copy()  # includes a typed /steer row: full user authority
 
     for key in (
-        COMPRESSED_SUMMARY_METADATA_KEY, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY, MICRO_COMPACT_MARKER_KEY,
+        COMPRESSED_SUMMARY_METADATA_KEY, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
         _DB_PERSISTED_MARKER, *(("_row_id",) if is_summary else ()), "display_kind", "display_metadata",
     ):
         candidate.pop(key, None)

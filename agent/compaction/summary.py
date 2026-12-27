@@ -9,8 +9,8 @@ One owner for everything between "these turns must be folded" and "here is the s
 4. LLM dispatch: ``SummaryDispatchMixin`` (route pinning, cancellation rollback) and
    ``SummaryGenerationMixin`` (prompt assembly, the aux call, static fallback, failure handling).
 
-Row-ordering marks (``is_before_summary`` and friends) live in ``context_compressor_handoff`` and
-``_last_index_with_role`` in ``context_compressor_budget``: both modules sit below this one, so
+Row-ordering marks (``is_before_summary`` and friends) live in ``assembly`` and
+``_last_index_with_role`` in ``agent.compaction.attempt``: both modules sit below this one, so
 importing them here keeps the dependency graph acyclic.
 """
 
@@ -33,18 +33,12 @@ from agent.auxiliary_client import (
     extract_content_or_reasoning,
 )
 from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
-from agent.compaction.context_compressor_budget import (
-    _bullets,
-    _collect_path_mentions,
-    _collect_paths_from_jsonish,
-    _compact_fallback_turn,
-    _extract_tool_call_name_and_args,
-    _last_index_with_role,
-    _memory_provider_section,
-    _redact_compaction_text,
-    _tc_get,
+from agent.compaction.attempt import (
+    _bullets, _collect_path_mentions, _collect_paths_from_jsonish, _compact_fallback_turn,
+    _extract_tool_call_name_and_args, _last_index_with_role, _memory_provider_section, _redact_compaction_text,
+    _tc_get, demote_stale_tail_tools, elide_keeping_skill_safety_rule,
 )
-from agent.compaction.context_compressor_handoff import (
+from agent.compaction.assembly import (
     AFTER_SUMMARY_LABEL,
     BEFORE_SUMMARY_LABEL,
     OLD_QUOTE_LABEL,
@@ -63,7 +57,6 @@ from agent.compaction.skills import (
     _collect_ghosted_skill_names,
     _reinject_pruned_skill_markers,
 )
-from agent.compaction.context_compressor_tail import demote_stale_tail_tools, elide_keeping_skill_safety_rule
 from agent.compaction.stubs import (
     _MAX_PRUNED_SKILL_MARKERS,
     _PRUNE_MIN_CHARS,
@@ -76,7 +69,7 @@ from agent.compaction.stubs import (
 from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding
 from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
-from agent.message_metadata import data_use_requirement
+from agent.message_metadata import data_use_requirement, typed_ask_text
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.redact import redact_sensitive_text
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
@@ -164,6 +157,9 @@ def carried_task(previous_summary: Optional[str]) -> str:
 _SUMMARY_FAILURE_COOLDOWN_SECONDS = 600
 _FALLBACK_SUMMARY_MAX_CHARS = 8_000
 _FALLBACK_PREVIOUS_SUMMARY_MAX_CHARS = 3_000
+
+# Enough of the user's latest message to name its language.
+_LANGUAGE_REFERENCE_CHARS = 400
 
 _SECTION_INSTRUCTIONS: dict[bool, dict[str, str]] = {
     True: {
@@ -847,7 +843,6 @@ class SummaryGenerationMixin:
         _summary_call_llm: Any
         _summary_monotonic: Any
         _summary_failure_cooldown_until: Any
-        _summary_language_anchor: Any
         _take_pinned_summary_call_kwargs: Any
         _transcript_has_real_user_turn: Any
         _validate_summary_user_provenance: Any
@@ -1131,15 +1126,34 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # every subsequent iterative update prompt, compounding the loss across compactions. Treat it as a
         # failure so it routes through the same main-model fallback + abort machinery as other degraded
         # responses instead of becoming a checkpoint.
-        # A length stop means the merged rolling summary is partial — persisting it would silently drop the
-        # tail of the merge and feed the cut-off text into every later micro-compact pass. Leave the
-        # exchange unabsorbed instead; a later pass retries it.
         if _response_finish_reason(response) == "length":
             raise RuntimeError(
                 f"Context compression summary was truncated ({_TRUNCATED_SUMMARY_MARKER}): generation hit the output "
                 f"token cap and the summary is incomplete {where}"
             )
         return content
+
+    def _user_language_reference(self, messages: list[dict[str, Any]]) -> str:
+        """The newest real user message (protected tail included: a language switch counts) as the user
+        typed it, redacted and capped; "" when none. A ``/skill`` turn's English activation note and
+        skill body are not the user's words, so they never fill the sample (``_typed_user_text``)."""
+        for message in reversed(messages):
+            # The summary input's own test: notices, background results, nudges and snapshots are not the user.
+            if not (self._is_real_user_turn(message) and not is_user_role_scaffolding(message)):
+                continue
+            typed = typed_ask_text(message) or _typed_user_text(_turns._content_text_for_contains(message.get("content")))
+            if typed.strip():
+                return _redact_compaction_text(typed.strip())[:_LANGUAGE_REFERENCE_CHARS]
+        return ""
+
+    def _summary_language_anchor(self, turns: list[dict[str, Any]]) -> str:
+        """The language rule again, with the user's latest typed message as its reference, for the
+        END of a batch summary request; "" when *turns* hold no user message. The opening rule alone
+        loses to what the model reads last: an English previous summary, English tool output and the
+        English section template (#135470)."""
+        reference = self._user_language_reference(turns)
+        return (f"\n\n{_SECTION_INSTRUCTIONS[True]['language']}The user's latest message, for its "
+                f"language only:\n{reference}") if reference else ""
 
     def _generate_summary(
         self, turns_to_summarize: list[dict[str, Any]], focus_topic: Optional[str] = None,

@@ -64,7 +64,7 @@ def _warn_checkpoint_required_without_capable_provider(agent: Any) -> None:
     """Startup warning when fail-closed compress will block (init itself must not refuse).
 
     Capability-probe exceptions are suppressed so a broken provider cannot crash
-    agent construction — same fail-open style as the micro-compact warning.
+    agent construction.
     Probe failures log at DEBUG so a flaky probe can be diagnosed without
     refusing init or emitting the incapable-provider WARNING.
     """

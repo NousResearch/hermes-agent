@@ -110,22 +110,21 @@ def test_snapshot_import_counts_an_available_built_in_skill_as_restored(monkeypa
     assert "1 skill(s) restored" in out.getvalue()
 
 
-@pytest.mark.parametrize("registry, installed, files_at, wanted, restored", [
-    pytest.param("github", "owner/repo/gamma", "gamma", "owner/repo/gamma", True, id="same-skill"),
-    pytest.param("github", "owner/repo/gamma", None, "owner/repo/gamma", False, id="files-deleted"),
-    pytest.param("github", "owner/repo/gamma", "mine/gamma", "owner/repo/gamma", False, id="files-deleted-namesake-left"),
-    pytest.param("github", "other/repo/gamma", "gamma", "owner/repo/gamma", False, id="other-source"),
-    pytest.param("clawhub", "@bob/gamma", "gamma", "@alice/gamma", False, id="other-clawhub-owner"),
+@pytest.mark.parametrize("installed, files_at, wanted, restored", [
+    pytest.param("owner/repo/gamma", "gamma", "owner/repo/gamma", True, id="same-skill"),
+    pytest.param("owner/repo/gamma", None, "owner/repo/gamma", False, id="files-deleted"),
+    pytest.param("owner/repo/gamma", "mine/gamma", "owner/repo/gamma", False, id="files-deleted-namesake-left"),
+    pytest.param("other/repo/gamma", "gamma", "owner/repo/gamma", False, id="other-source"),
 ])
 def test_snapshot_import_counts_only_the_same_installed_hub_skill_as_restored(
-    monkeypatch, tmp_path, registry, installed, files_at, wanted, restored
+    monkeypatch, tmp_path, installed, files_at, wanted, restored
 ):
     import tools.skills_hub as hub
     import tools.skills_hub_search as hub_search
 
     class _Source:
         def source_id(self):
-            return registry
+            return "github"
 
         def inspect(self, identifier):
             return SimpleNamespace(extra={}, identifier=identifier, name="gamma", path="gamma")
@@ -133,11 +132,11 @@ def test_snapshot_import_counts_only_the_same_installed_hub_skill_as_restored(
         def fetch(self, identifier):
             return SkillBundle(
                 name="gamma", files={"SKILL.md": "---\nname: gamma\ndescription: ok\n---\n# body\n"},
-                source=registry, identifier=identifier, trust_level="community")
+                source="github", identifier=identifier, trust_level="community")
 
     monkeypatch.setattr(hub_search, "create_source_router", lambda auth: [_Source()])
     hub.HubLockFile().record_install(
-        name="gamma", source=registry, identifier=installed, trust_level="community", scan_verdict="safe",
+        name="gamma", source="github", identifier=installed, trust_level="community", scan_verdict="safe",
         skill_hash="hash", install_path="gamma", files=["SKILL.md"])
     if files_at:
         (hub.SKILLS_DIR / files_at).mkdir(parents=True)

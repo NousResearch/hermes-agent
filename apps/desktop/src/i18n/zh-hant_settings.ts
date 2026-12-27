@@ -386,6 +386,8 @@ export const zhHantSettings = {
       chatFontSample: '敏捷的棕色狐狸跳過懶狗。0123456789',
       chatFontReset: '使用主題字型',
       translucencyTitle: '視窗透明',
+      reducedEffectsTitle: '減少特效',
+      reducedEffectsDesc: '使用靜態指示取代閃光、脈衝和文字動畫。僅適用於此裝置上的 Hermes。',
       translucencyDesc: '讓整個視窗（包括文字）透出桌面。',
       translucencyGlassDesc: '霧面玻璃：桌面以柔和模糊透出，文字保持清晰。',
       translucencyModeClear: '透明',

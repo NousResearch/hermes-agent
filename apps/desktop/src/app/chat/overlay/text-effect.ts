@@ -2,6 +2,7 @@ import './text-effect.css'
 
 import { browserUiScale } from '@/lib/browser-zoom'
 import type { ChatTextEffect } from '@/lib/chat-overlay'
+import { reducesEffects } from '@/store/reduced-effects'
 
 import { release, sharedHighlight } from './highlights'
 import { scatter } from './scatter'
@@ -237,6 +238,10 @@ export function playTextEffect(surface: HTMLElement, options: ChatTextEffect, fl
   const doc = surface.ownerDocument
   const view = doc.defaultView
 
+  if (reducesEffects(doc)) {
+    return noop
+  }
+
   if (!view || !surface.isConnected || !highlightsSupported() || !Number.isFinite(options.x + options.y)) {
     return noop
   }
@@ -330,6 +335,10 @@ export function playTextEffect(surface: HTMLElement, options: ChatTextEffect, fl
 
   const tick = (now: number) => {
     if (done) {
+      return
+    }
+    if (reducesEffects(doc)) {
+      cleanup()
       return
     }
 

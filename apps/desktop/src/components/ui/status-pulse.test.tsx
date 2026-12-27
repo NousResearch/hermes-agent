@@ -1,6 +1,8 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setReducedEffects } from '@/store/reduced-effects'
+
 import { installWindowStateBridge, type WindowStateBridge } from '../../test/window-state'
 
 import { StatusPulse } from './status-pulse'
@@ -53,6 +55,7 @@ describe('StatusPulse', () => {
 
   afterEach(() => {
     cleanup()
+    setReducedEffects(false)
     played.length = 0
     Reflect.deleteProperty(HTMLElement.prototype, 'animate')
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
@@ -105,5 +108,20 @@ describe('StatusPulse', () => {
 
     expect(played).toHaveLength(0)
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('stops existing pulses and restarts only when the app preference is disabled', () => {
+    render(<StatusPulse kind="opacity" aria-label="Working" />)
+    expect(played).toHaveLength(1)
+
+    act(() => setReducedEffects(true))
+    expect(played[0]?.cancel).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(document.querySelector('[aria-label="Working"]')).not.toBeNull()
+    act(() => vi.advanceTimersByTime(10_000))
+    expect(played).toHaveLength(1)
+
+    act(() => setReducedEffects(false))
+    expect(played).toHaveLength(2)
   })
 })

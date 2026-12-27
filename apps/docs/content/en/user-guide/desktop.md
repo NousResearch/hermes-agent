@@ -403,6 +403,10 @@ Existing layouts are retained on upgrade. Advanced continues using the original 
 
 Simple shadows your display preferences instead of overwriting them. Every keybind still works in Simple — **Ctrl+`**, **Cmd/Ctrl+J** and **Cmd/Ctrl+G** open the terminal, file browser and review for the current session, and the next launch is quiet again. With more than one agent the agent rail stays, since it is then the only way to switch. First-run onboarding sets the mode from the layout you pick: *Basic* starts in Simple, *Elite* in Advanced; skipping leaves it on Advanced.
 
+#### Reduce effects
+
+Search Settings for **Reduce Effects** to keep status indicators and image placeholders visible without the continuous shimmer, pulses, or decorative text animations. The preference is off by default and applies only to Hermes on this device. It doesn't disable hardware acceleration or change the operating system's accessibility settings.
+
 #### Minimize to tray
 
 Enable **Settings → Appearance → Window layout → Minimize to tray** to hide minimized windows from the taskbar or Dock while their sessions keep running. The setting is off by default and applies only to this device.

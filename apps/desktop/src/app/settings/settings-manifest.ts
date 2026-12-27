@@ -249,6 +249,11 @@ export const SETTINGS_MANIFEST = {
       ...appearanceSetting('window-layout', ['opacity', 'transparent', 'glass', 'blur'], 'translucency'),
       available: () => TRANSLUCENCY_SUPPORTED
     },
+    reducedEffects: appearanceSetting(
+      'window-layout',
+      ['motion', 'animation', 'shimmer', 'gpu', 'performance'],
+      'reducedEffects'
+    ),
     backdrop: appearanceSetting('window-layout', ['background', 'blur'], 'backdrop'),
     fileBrowser: appearanceSetting(
       'window-layout',

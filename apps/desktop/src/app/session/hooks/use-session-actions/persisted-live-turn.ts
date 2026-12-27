@@ -3,6 +3,7 @@ import {
   assistantTextPart,
   type ChatMessage,
   chatMessageText,
+  isNoticeRow,
   keepWaitingToolCallsRunning,
   textPart
 } from '@/lib/chat-messages'
@@ -16,6 +17,19 @@ import { reconcileDurableHistory } from './utils'
 const rowId = (row: SessionMessage) => row.row_id ?? row.id
 const userText = (text: string) => textWithoutReferenceLines(text).trim()
 const hasTools = (row: SessionMessage) => Array.isArray(row.tool_calls) && row.tool_calls.length > 0
+const isCorrectionContinuation = (
+  rows: SessionMessage[],
+  index: number,
+  corrections: string[]
+): boolean => {
+  const next = rows[index + 1]
+  if (next?.role !== 'user' || !corrections.length) {
+    return false
+  }
+  const nextText = userText(String(next.content ?? ''))
+
+  return corrections.some(correction => userText(correction) === nextText)
+}
 
 const renderedText = (raw: string) => {
   const part = assistantTextPart(raw)
@@ -30,6 +44,84 @@ interface PersistedTurn {
   messages: ChatMessage[]
 }
 
+function assistantRowContent(
+  row: SessionMessage,
+  rows: SessionMessage[],
+  index: number,
+  corrections: string[]
+): null | string | undefined {
+  if (typeof row.content !== 'string' || row.display_kind === 'hidden') {
+    return undefined
+  }
+  const tool = hasTools(row)
+  if (!tool && !isCorrectionContinuation(rows, index, corrections)) {
+    return undefined
+  }
+  if (!row.content.trim()) {
+    return tool ? null : row.content
+  }
+
+  return row.content
+}
+
+function assistantRowIsDisplayed(
+  row: SessionMessage,
+  turnMessages: ChatMessage[],
+  rendered: string
+): boolean {
+  const id = rowId(row)
+
+  return (
+    id !== undefined &&
+    turnMessages.some(message =>
+      message.parts.some(part => part.type === 'text' && part.sourceRowId === id && part.text.trim() === rendered)
+    )
+  )
+}
+
+function findLocalTurnStart(previous: ChatMessage[], turn: PersistedTurn): number {
+  let localStart = previous.findIndex(
+    message => message.role === turn.prompt.role && message.rowId === turn.prompt.rowId
+  )
+  if (localStart >= 0) {
+    return localStart
+  }
+
+  const tools = new Set(
+    turn.messages.flatMap(message =>
+      message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
+    )
+  )
+  const followingTool = (index: number) =>
+    previous
+      .slice(index + 1)
+      .some(row => row.parts.some(part => part.type === 'tool-call' && tools.has(part.toolCallId)))
+  const samePromptText = (message: ChatMessage) =>
+    message.role === turn.prompt.role &&
+    userText(chatMessageText(message)) === userText(chatMessageText(turn.prompt))
+
+  if (turn.prompt.role === 'system') {
+    // A live notice carries its turn uid instead of a stored row id.
+    localStart = previous.findLastIndex(
+      message =>
+        message.role === 'system' &&
+        Boolean(turn.prompt.messageUid) &&
+        message.messageUid === turn.prompt.messageUid
+    )
+    if (localStart < 0) {
+      localStart = previous.findLastIndex(
+        (message, index) => samePromptText(message) && (tools.size === 0 || followingTool(index))
+      )
+    }
+
+    return localStart
+  }
+
+  // Optimistic prompt rows have no durable id yet. Shared tool identity after
+  // the matching prompt can anchor the turn, never the prompt text alone.
+  return previous.findLastIndex((message, index) => samePromptText(message) && followingTool(index))
+}
+
 /** Validate the current turn's source rows against the occurrences actually painted. */
 function candidateTurn(
   rows: SessionMessage[],
@@ -37,8 +129,12 @@ function candidateTurn(
   start: number,
   corrections: string[]
 ): PersistedTurn | null {
-  const promptId = rowId(rows[start])
-  const displayStart = messages.findIndex(message => message.role === 'user' && message.rowId === promptId)
+  const promptRow = rows[start]
+  const promptId = rowId(promptRow)
+  const promptRole = isNoticeRow(promptRow) ? 'system' : 'user'
+  const displayStart = messages.findIndex(
+    message => message.role === promptRole && message.rowId === promptId
+  )
 
   if (promptId === undefined || displayStart < 0) {
     return null
@@ -47,7 +143,8 @@ function candidateTurn(
   const turnMessages = messages.slice(displayStart + 1)
   const intervals: string[][] = [[]]
 
-  for (const row of rows.slice(start + 1)) {
+  for (let index = start + 1; index < rows.length; index++) {
+    const row = rows[index]
     if (row.role === 'user') {
       const id = rowId(row)
       // REST keeps the provider envelope in content. Compare the actual
@@ -61,29 +158,19 @@ function candidateTurn(
 
       intervals.push([])
     } else if (row.role === 'assistant') {
-      if (!hasTools(row) || typeof row.content !== 'string' || row.display_kind === 'hidden') {
+      const raw = assistantRowContent(row, rows, index, corrections)
+      if (raw === undefined) {
         return null
       }
-
-      const raw = row.content
-
-      if (!raw.trim()) {
+      if (raw === null) {
         continue
       }
-
-      const id = rowId(row)
-
-      // MEDIA rendering and folding change lengths. Only source-row provenance,
-      // not equal prose elsewhere in the transcript, proves display coverage.
-      const rendered = renderedText(raw).trim()
-
-      if (
-        id === undefined ||
-        !turnMessages.some(message =>
-          message.parts.some(part => part.type === 'text' && part.sourceRowId === id && part.text.trim() === rendered)
-        )
-      ) {
-        return null
+      if (raw.trim()) {
+        // MEDIA rendering and folding change lengths. Only source-row provenance,
+        // not equal prose elsewhere in the transcript, proves display coverage.
+        if (!assistantRowIsDisplayed(row, turnMessages, renderedText(raw).trim())) {
+          return null
+        }
       }
 
       intervals.at(-1)!.push(raw)
@@ -111,7 +198,15 @@ function locateTurn(
     const row = rows[index]
 
     // A final reply is an actual boundary; durable tool commentary is not.
-    if (row.role === 'assistant' && !hasTools(row) && typeof row.content === 'string' && row.content.trim()) {
+    // The text stored when a typed correction cut narration off is not final:
+    // its following row is the correction that opened the next interval.
+    if (
+      row.role === 'assistant' &&
+      !hasTools(row) &&
+      typeof row.content === 'string' &&
+      row.content.trim() &&
+      !isCorrectionContinuation(rows, index, inflight.corrections ?? [])
+    ) {
       break
     }
 
@@ -233,26 +328,7 @@ export function reconcilePersistedLiveTurn(
     return null
   }
 
-  let localStart = previous.findIndex(message => message.role === 'user' && message.rowId === turn.prompt.rowId)
-
-  if (localStart < 0) {
-    const tools = new Set(
-      turn.messages.flatMap(message =>
-        message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
-      )
-    )
-
-    // Optimistic prompt rows have no durable id yet. Shared tool identity after
-    // the matching prompt can anchor the turn, never the prompt text alone.
-    localStart = previous.findLastIndex(
-      (message, index) =>
-        message.role === 'user' &&
-        userText(chatMessageText(message)) === userText(chatMessageText(turn.prompt)) &&
-        previous
-          .slice(index + 1)
-          .some(row => row.parts.some(part => part.type === 'tool-call' && tools.has(part.toolCallId)))
-    )
-  }
+  const localStart = findLocalTurnStart(previous, turn)
 
   const stored = splitAtUsers(turn.messages)
   const cached = splitAtUsers(localStart >= 0 ? previous.slice(localStart + 1) : [])

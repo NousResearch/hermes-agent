@@ -19,6 +19,7 @@ import { useI18n } from '@/i18n'
 import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { displayPath } from '@/lib/display-path'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
+import { isTestPath } from '@/lib/review-test-signals'
 import { cn } from '@/lib/utils'
 import {
   $renamingPath,
@@ -44,10 +45,12 @@ import {
   stageReviewFile,
   unstageReviewFile
 } from '@/store/review'
+import { $reviewTestsOnly } from '@/store/review-tests'
 import { $currentCwd } from '@/store/session'
 
 import { pickRevealLabel } from '../file-actions'
 
+import { ReviewTestFlag } from './test-changes'
 import {
   buildReviewFlatList,
   buildReviewTree,
@@ -109,7 +112,9 @@ const ROW_HEIGHT = 24
 const OVERSCAN_ROWS = 12
 
 export function ReviewFileTree() {
-  const files = useStore($reviewFiles)
+  const allFiles = useStore($reviewFiles)
+  const testsOnly = useStore($reviewTestsOnly)
+  const files = useMemo(() => (testsOnly ? allFiles.filter(file => isTestPath(file.path)) : allFiles), [allFiles, testsOnly])
   const open = useStore($reviewOpen)
   const loading = useStore($reviewLoading)
   const mode = useStore($reviewTreeMode)
@@ -420,6 +425,8 @@ function ReviewFileRow({ node, depth }: { node: ReviewTreeNode; depth: number })
             </span>
           )}
         </span>
+
+        <ReviewTestFlag path={file.path} />
 
         <span className="hidden shrink-0 items-center gap-0.5 group-hover/review-row:flex">
           <Tip label={file.staged ? c.unstage : c.stage}>

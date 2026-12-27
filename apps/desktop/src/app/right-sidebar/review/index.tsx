@@ -46,6 +46,7 @@ import { PaneEmptyState, RightSidebarSectionHeader } from '../index'
 import { ReviewFileTree } from './file-tree'
 import { ReviewScopeRow } from './scope-row'
 import { ReviewShipBar } from './ship-bar'
+import { ReviewSelectedTestSignals, ReviewTestsSummary, ReviewTestsToggle } from './test-changes'
 
 // Compact header/diff action buttons — micro hit targets packed tight, matching
 // the rest of the app's icon-action rows.
@@ -116,6 +117,7 @@ export function ReviewPane() {
               <Codicon name={treeMode === 'tree' ? 'list-flat' : 'list-tree'} size="0.8125rem" />
             </Button>
           </Tip>
+          <ReviewTestsToggle className={ACTION_BTN} />
           <Tip label={c.stageAll}>
             <Button
               aria-label={c.stageAll}
@@ -161,6 +163,7 @@ export function ReviewPane() {
         <>
           <ReviewPinnedChat />
           <ReviewScopeRow />
+          <ReviewTestsSummary />
         </>
       )}
 
@@ -220,6 +223,7 @@ export function ReviewPane() {
               <Codicon name="close" size="0.8rem" />
             </Button>
           </div>
+          <ReviewSelectedTestSignals path={selectedFile.path} />
           <div className="min-h-0 flex-1 overflow-auto px-1 pb-1">
             {diffLoading ? (
               showDiffSkeleton ? (

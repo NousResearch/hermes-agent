@@ -192,7 +192,7 @@ function reviewCtx(): { cwd: string; review: ReviewBridge } | null {
 // The scope + base ref for the current read. 'lastTurn' diffing is baseRef-
 // driven (Electron recomputes the merge-base itself for 'branch'), so only the
 // last-turn baseline — looked up for the pane's own repo cwd — is passed.
-function reviewReadParams(): { scope: HermesReviewScope; baseRef: null | string } {
+export function reviewReadParams(): { scope: HermesReviewScope; baseRef: null | string } {
   const scope = $reviewScope.get()
 
   if (scope !== 'lastTurn') {

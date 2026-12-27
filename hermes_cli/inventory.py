@@ -698,8 +698,12 @@ def _reasoning_catalog_reader(slug: str):
 # and normalizing the provider config for each one took the model list past the client's timeout.
 def _effort_entries_reader(config: dict | None):
     """``read(slug, base_url)`` -> the config entries that declare effort levels on that route; the
-    provider config is normalized once for all rows. An unreadable config declares nothing."""
-    from agent.reasoning_effort import effort_declaring_entries
+    provider config is normalized once for all rows. An unreadable config declares nothing. None: each
+    model looks its route up itself, as a process still holding the module from before an update must."""
+    try:
+        from agent.reasoning_effort import effort_declaring_entries
+    except ImportError:
+        return lambda slug, base_url: None
     from hermes_cli.config import get_compatible_custom_providers
 
     log = logging.getLogger(__name__)
@@ -709,7 +713,7 @@ def _effort_entries_reader(config: dict | None):
         log.debug("provider config lookup failed", exc_info=True)
         compatible = []
 
-    def read(slug: str, base_url: str | None) -> list[dict]:
+    def read(slug: str, base_url: str | None) -> list[dict] | None:
         try:
             return effort_declaring_entries(slug, base_url, config, compatible)
         except Exception:
@@ -742,9 +746,10 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
 
     effort_entries_for = _effort_entries_reader(metadata_config)
 
-    def _explicit_efforts(slug: str, model: str, base_url: str | None, entries: list[dict]) -> tuple[str, ...]:
+    def _explicit_efforts(slug: str, model: str, base_url: str | None, entries: list[dict] | None) -> tuple[str, ...]:
+        known = {} if entries is None else {"entries": entries}
         try:
-            return explicit_route_efforts(slug, model, base_url, metadata_config, entries)
+            return explicit_route_efforts(slug, model, base_url, metadata_config, **known)
         except Exception:  # the picker must never break on a catalog read
             logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
             return ()
@@ -770,12 +775,13 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
         read_reasoning_catalog = _reasoning_catalog_reader(slug.lower())
         effort_entries = effort_entries_for(slug, row.get("api_url"))
         facts = _picker_provider_facts(slug, metadata_config)
+        known_facts = {} if facts is None else {"facts": facts}
         codex_row = normalize_provider(slug) == "openai-codex"  # the only route with the two switches below
         for model in row.get("models") or []:
             reasoning = True
             if get_model_capabilities is not None and slug:
                 try:
-                    meta = get_model_capabilities(slug, model, config=metadata_config, facts=facts)
+                    meta = get_model_capabilities(slug, model, config=metadata_config, **known_facts)
                     if meta is not None and meta.supports_reasoning is not None:
                         reasoning = meta.supports_reasoning
                 except Exception:

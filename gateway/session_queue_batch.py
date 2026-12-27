@@ -248,8 +248,9 @@ async def claim_ready(authority, store, ref, live, prepared, batch):
             try:
                 authority._require_admission_open()
             except AuthorityRefusal:
-                await authority._return_claim(store, claimed)
-                raise
+                from gateway.session_claim_return import return_unstamped
+                if await return_unstamped(authority, ref, live, claimed):
+                    raise
             if session_queue_hold.is_held(live, claimed.request_id) or any(
                     session_queue_hold.is_held(live, r['request_id']) for r in batch):
                 await authority._return_claim(store, claimed)

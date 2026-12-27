@@ -8,6 +8,7 @@ authority over the same state DB.
 """
 import asyncio
 import random
+import threading
 import uuid
 
 import pytest
@@ -18,6 +19,7 @@ from gateway.session_contract import SessionRef
 from persistence.core.errors import STORE_FAILURES
 from tests.gateway.test_wake_admitted_before_drain_authority import authority_route
 from tests.waiting import async_wait_until
+
 
 class Chat:
     """One Discord chat a person also types into from an app (``viewer``)."""
@@ -97,17 +99,78 @@ async def returned(chat, text="A"):
 
 
 @pytest.mark.asyncio
-async def test_a_typed_message_claimed_just_before_a_stop_runs_once_after_the_restart(monkeypatch):
+@pytest.mark.parametrize("sender", ["a person", "another agent"])
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
+async def test_a_typed_message_claimed_just_before_a_stop_runs_once_after_the_restart(monkeypatch, sender):
+    """Another agent's message gets the notice instead: its sender sends again, and would be answered twice."""
+    from gateway import run
+    monkeypatch.setattr(run, "_load_gateway_config",
+                        lambda: {"model": {"default": "fixture"}, "platform_toolsets": {"cli": []}})
+    monkeypatch.setattr(run, "_resolve_gateway_model", lambda config: "fixture")
     executed = []
     runner, _adapter, _authority, chat = await open_chat(monkeypatch, "owner", executed)
     stop_in_the_gap(monkeypatch, runner, "A")
-    await chat.type("A")
-    await returned(chat)
+    if sender == "a person":
+        await chat.type("A")
+        await returned(chat)
+    else:
+        sent = await chat.viewer.dispatch({"id": 1, "method": "a2a.forward", "params": {
+            "agent": "dev", "tenant": "team", "peer": "alice", "context_id": "c", "input_id": "1", "text": "A"}})
+        assert "error" not in sent, sent
+        chat.ref = SessionRef("default", sent["result"]["session_id"])
+        await async_wait_until(lambda: chat.state("A") == ("terminal", "completed"), what="the notice")
     await settle_gateway_runtime(runner)
     assert executed == []
     after = await restart(monkeypatch, executed)
+    after.ref = chat.ref
     await async_wait_until(lambda: after.state("A") == ("terminal", "completed"), what="the message to run")
-    assert executed == [("successor", "A")]
+    assert executed == ([("successor", "A")] if sender == "a person" else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold_queue", [True, False])
+@pytest.mark.parametrize("moment", ["before the turn exists", "while it goes back"])
+async def test_a_stop_right_after_the_claim_committed_is_kept(monkeypatch, moment, hold_queue):
+    """Viewers see the committed claim as running before the owner's loop does. A gateway stop beginning there
+    returned the claim, and dropped a person's Stop that had just been accepted for it."""
+    executed, stops, landed = [], [], threading.Event()
+    runner, _adapter, authority, chat = await open_chat(monkeypatch, "owner", executed)
+    admissions, loop = authority.persistence.admissions, asyncio.get_running_loop()
+    claim, give_back, interrupt = admissions.claim, authority._return_claim, authority.interrupt
+
+    def stop_lands(*args, **kwargs):
+        loop.call_soon(landed.set)  # after the step that latches it
+        return interrupt(*args, **kwargs)
+
+    def stop():
+        stops.append(asyncio.ensure_future(chat.call(
+            "session.interrupt", execution_generation=chat.rows()["A"].generation, hold_queue=hold_queue)))
+
+    def committed(**kwargs):
+        claimed = claim(**kwargs)
+        if claimed is not None and not runner._draining:
+            if moment == "before the turn exists":
+                loop.call_soon_threadsafe(stop)
+                assert landed.wait(60)
+            runner._draining = True
+        return claimed
+
+    async def going_back(store, claimed):
+        if moment == "while it goes back":
+            stop()
+            await async_wait_until(landed.is_set, what="the Stop to land")
+        await give_back(store, claimed)
+    monkeypatch.setattr(authority, "interrupt", stop_lands)
+    monkeypatch.setattr(admissions, "claim", committed)
+    monkeypatch.setattr(authority, "_return_claim", going_back)
+    await chat.type("A")
+    await async_wait_until(lambda: stops, what="the person's Stop")
+    assert "error" not in await stops[0]
+    await settle_gateway_runtime(runner)
+
+    after = await restart(monkeypatch, executed)
+    await idle(after)
+    assert executed == [] and after.state("A")[0] == "terminal"
 
 
 @pytest.mark.asyncio
@@ -305,31 +368,29 @@ async def test_a_stop_at_any_moment_keeps_every_message_once_and_every_choice_of
 
 
 @pytest.mark.asyncio
-async def test_a_message_claimed_again_after_the_stop_was_called_off_takes_a_stop(monkeypatch, tmp_path):
+async def test_a_message_claimed_again_after_the_stop_was_called_off_takes_a_stop(monkeypatch):
     """A restart whose helper fails to launch leaves this gateway serving, and the row comes back to it."""
-    from gateway.session_authority import admission_row
-    from gateway.session_claim_return import ClaimReturned, give_back_claim, release_returned
-    from gateway.session_queue_batch import claim_ready
-    from tests.gateway.test_prompt_queued_controls import interactive
-    from tests.gateway.test_session_authority_cancel_settlement import ACTOR, REF, _authority, _submit
-    db, authority = _authority(tmp_path, monkeypatch)
-    interactive(db)
-    live, authority._schedule = authority.sessions["s"], lambda ref: None
-    authority.runner._cached_agent_for = lambda *_a, **_kw: None
-    receipt = await _submit(authority, "m1")
+    executed = []
+    runner, _adapter, authority, chat = await open_chat(monkeypatch, "owner", executed)
+    handle = runner._handle_message
+    stop_in_the_gap(monkeypatch, runner, "A")
+    await chat.type("A")
+    await returned(chat)
 
-    async def claim():
-        return await claim_ready(authority, db, REF, live, admission_row(
-            db.admissions.get(admission_id=receipt.admission_id)), [])
-    event = MessageEvent(text="m1")
-    event._drain_claim = (authority, REF, await claim())
-    authority.runner._draining = True
-    with pytest.raises(ClaimReturned):
-        await give_back_claim(event)
-    authority.executing.clear()
-    release_returned(authority, REF, live)
-    authority.runner._draining = False
+    at_the_gate, go_on = asyncio.Event(), asyncio.Event()
 
-    again = await claim()
-    await authority.interrupt(ACTOR, REF, again["generation"])
-    assert authority.pending_stops.get("s") == again["generation"]
+    async def turn(event):
+        at_the_gate.set()
+        await go_on.wait()
+        return await handle(event)
+    monkeypatch.setattr(runner, "_handle_message", turn)
+    runner._draining = False
+    authority._schedule(chat.ref)
+    await at_the_gate.wait()
+    generation = chat.rows()["A"].generation
+    try:
+        await asyncio.wait_for(chat.call("session.interrupt", execution_generation=generation), 30)
+        assert authority.pending_stops.get(chat.ref.session_id) == generation
+    finally:
+        go_on.set()
+    await idle(chat)

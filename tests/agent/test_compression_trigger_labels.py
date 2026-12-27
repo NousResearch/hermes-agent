@@ -9,16 +9,16 @@ preconditions that reach the compression call.
 
 from __future__ import annotations
 
-from agent.compaction.turn.compaction_guard import TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from agent.compaction.turn.context_compaction import (
+from agent.compaction.turn.preflight_flow import (
     CompactionOutcome, _engine_preflight_maintenance, _idle_compaction, _run_preflight_passes,
 )
-from agent.compaction.turn.preflight import (
+from agent.compaction.turn.preflight_flow import (
     PreflightGateVerdict, compress_after_tool_results, run_preflight_compression,
 )
 
@@ -129,13 +129,13 @@ def test_automatic_caller_passes_its_trigger_label(drive, expected_label):
 def test_preflight_reads_the_cooldown_after_a_moved_route_clears_it(monkeypatch):
     """Preflight checks the compression route before it reads the failure cooldown: a route move clears
     the previous summariser's cooldown, so the same pass compresses with the replacement."""
-    import agent.compaction.turn.preflight as tp
+    import agent.compaction._feasibility as feasibility
     labels: list = []
     agent = _agent(labels)
     cooldown = {"active": True}
     agent.context_compressor.get_active_compression_failure_cooldown = (
         lambda: {"remaining_seconds": 290.0} if cooldown["active"] else None)
-    monkeypatch.setattr(tp, "ensure_compression_feasibility_checked",
+    monkeypatch.setattr(feasibility, "ensure_compression_feasibility_checked",
                         lambda _agent, _tokens: cooldown.update(active=False))
     with pytest.raises(_CompressionReached):
         _drive_pre_api(agent)

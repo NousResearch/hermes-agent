@@ -12,7 +12,9 @@ type Note = Record<string, unknown>
 type NotesDoc = { machines?: Record<string, Note>; version?: number }
 
 const describe = (value: unknown): string =>
-  typeof value === 'string' ? Array.from(value.replace(/\s+/g, ' ').trim()).slice(0, DESCRIPTION_MAX).join('').trim() : ''
+  typeof value === 'string'
+    ? Array.from(value.replace(/\s+/g, ' ').trim()).slice(0, DESCRIPTION_MAX).join('').trim()
+    : ''
 
 export function createMachineNotes(root: string) {
   const file = path.join(root, NOTES_FILE)

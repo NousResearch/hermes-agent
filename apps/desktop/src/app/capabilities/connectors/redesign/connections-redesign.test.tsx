@@ -797,9 +797,9 @@ describe('ConnectionSheet', () => {
     )
     const rows = () =>
       [
-        ...(screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement).querySelectorAll(
-          '.conn-account-row'
-        )
+        ...(
+          screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement
+        ).querySelectorAll('.conn-account-row')
       ].map(row => row.querySelector('p')?.textContent)
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
 
@@ -1046,7 +1046,7 @@ describe('ConnectionSheet sign-in that could not start', () => {
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
-  it('shows a failed Reconnect alongside the app\'s other working account', () => {
+  it("shows a failed Reconnect alongside the app's other working account", () => {
     const work = shopifyAccount({})
     const stale = shopifyAccount({ active: false, alias: 'Old shop', connection_id: 'ca_shop_old', status: 'expired' })
     const operation = shopifyOperation('failed', { detail: 'The shop revoked access' })

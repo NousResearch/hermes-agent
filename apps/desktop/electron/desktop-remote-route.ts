@@ -6,7 +6,12 @@ import {
   profileRemoteOverride,
   profileSshOverride
 } from './connection-config'
-import { backendScopeKey, type ConnectionKind, type ConnectionRegistry, LOCAL_CONNECTION_ID } from './connection-registry'
+import {
+  backendScopeKey,
+  type ConnectionKind,
+  type ConnectionRegistry,
+  LOCAL_CONNECTION_ID
+} from './connection-registry'
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
 import { assertLocalBackendAllowed, isLightVariant } from './install-stamp'
 
@@ -261,7 +266,9 @@ export function resolveDesktopRemoteRoute({
       headers: config.remote?.headers,
       kind,
       org: kind === 'cloud' ? String(config.remote?.org || '').trim() || undefined : undefined,
-      ...(String(config.remote?.remoteProfile || '').trim() ? { remoteProfile: String(config.remote?.remoteProfile || '').trim() } : {}),
+      ...(String(config.remote?.remoteProfile || '').trim()
+        ? { remoteProfile: String(config.remote?.remoteProfile || '').trim() }
+        : {}),
       source: 'settings' as const,
       token: config.remote?.token,
       url: String(config.remote?.url || '')

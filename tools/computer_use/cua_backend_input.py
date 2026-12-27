@@ -124,8 +124,11 @@ class _InputMixin:
         wanted: dict[str, Any] = {"button": button_norm} if tool == "click" or button_norm != "left" else {}
         if modifiers:
             wanted["modifier"] = [_KEY_ALIASES.get(m, m) for m in modifiers]
+        supports = self._session.supports_input_property
+        # Windows' double_click lists `modifier` alone, for parity, and drops it. One that lists `button` too is believed.
+        ignored = {"modifier"} if tool == "double_click" and not supports(tool, "button") else set()
         for name, value in wanted.items():
-            if tool != "click" and not self._session.supports_input_property(tool, name):
+            if tool != "click" and (name in ignored or not supports(tool, name)):
                 return _refuse(tool, f"This driver's {tool} cannot use {name} {value!r}. No input was sent.")
         args.update(wanted)
         return None

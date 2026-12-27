@@ -786,6 +786,7 @@ def _remember_capture(backend, cap: CaptureResult, windows: Optional[list[dict]]
         return
     book.elements = [_program_element(e, cap.width, cap.height) for e in cap.elements[:_NOTEBOOK_ROWS]]
     book.target = dict(target)
+    book.page = getattr(backend, "capture_page", None)
     listed = getattr(backend, "capture_listing", None)
     if windows is None and isinstance(listed, list) and listed:
         windows = observation.inventory(backend, target, listed)
@@ -969,6 +970,7 @@ def _run_bound_press(backend, args, target, step, fence, session_id):
     fence()
     if not _still_bound(backend, target):
         return {**result, "error": "Bound window changed before press."}
+    page = backend.notebook.page  # the fresh read below must not vouch for a page the model has not seen
     try:
         cap = backend.capture_for_press(app=anchor["app"], label=label, **target)
     except Exception as exc:  # health: allow BLE001 -- no input was sent; do not leak screen data
@@ -989,7 +991,7 @@ def _run_bound_press(backend, args, target, step, fence, session_id):
     if index is None:
         return {**result, "matches": matches, "error": "Need one exact control with a fresh AX token."}
     batch = {**click, "steps": [{"action": "click", "element": index}]}
-    receipt = _do_run_steps(backend, batch, fence, session_id, expected_target=target, anchor=anchor)
+    receipt = _do_run_steps(backend, batch, fence, session_id, expected_target=target, anchor=anchor, page=page)
     return {**json.loads(receipt), "binding": "live_ax", "resolved_index": index}
 
 
@@ -1247,11 +1249,12 @@ def _retitled(backend, target, anchor, hidden, first_only: bool) -> tuple[bool, 
     return current != (anchor or hidden), current
 
 
-def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor=None, first_only=False):
+def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor=None, first_only=False, page=None):
     """Run the batch's steps in order through the single-action dispatch; stop at the first step that does not
     land. ``fence`` runs before EVERY step, so a Bot Desktop takeover between inputs raises ``HumanHasControl``
     (handled by the caller) and no later step is sent. Only the last step may take the batch's ``capture_after``.
-    ``first_only`` compares the title before the first input alone: a batch may switch tabs or save on purpose."""
+    ``first_only`` compares the title before the first input alone: a batch may switch tabs or save on purpose.
+    ``page``, by default the capture's, is compared before the first input of every sequence for the same reason."""
     # health: allow PLC0415 -- same lazy lease import as handle_computer_use (keeps computer_use import light)
     from bots.desktop.lease import HumanHasControl as _HumanHasControl
     steps, done = _batch_steps(args), []
@@ -1261,6 +1264,7 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
         return json.dumps({"ok": False, "action": "run_steps", "completed": i, "of": len(steps), "failed_step": i + 1,
                            "steps": done, **fields})
     hidden = getattr(getattr(backend, "notebook", None), "hidden", None)  # the first input clears it
+    page = page or getattr(getattr(backend, "notebook", None), "page", None)
     compare = bool(expected_target and (anchor or hidden))
     for i, step in enumerate(steps):
         last = i == len(steps) - 1
@@ -1284,6 +1288,11 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
                 fence()
                 if stop:
                     return stopped_at(i, error="Window focus changed or uncertain; inspect before sending new input.")
+            if page and step["action"] != "wait":  # last, so little time is left for another change
+                same, page = backend.still_shows(expected_target, page), None
+                fence()
+                if not same:
+                    return stopped_at(i, error="The page changed since the capture. No input was sent. Capture again.")
             res = _send_step(backend, step, fence, session_id, last and bool(args.get("capture_after")))
         except _HumanHasControl:
             raise

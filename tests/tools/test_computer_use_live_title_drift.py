@@ -31,6 +31,7 @@ class Window(CuaDriverBackend):
     def __init__(self):
         super().__init__()
         self.row = {"pid": 41, "window_id": 12, "app_name": "Records", "title": "Records"}
+        self.page = None  # most apps cannot tell
         self.on, self.clicks, self.prompts, self.captures, self.waits = {}, 0, 0, 0, 0
 
     def fire(self, event):
@@ -48,6 +49,12 @@ class Window(CuaDriverBackend):
     def list_all_windows(self):
         return [dict(self.row)] if self.row else []
 
+    def page_shown(self, target):
+        return self.page and (("bus", "frame", (self.page,)),)
+
+    def still_shows(self, target, page):
+        return page == self.page_shown(target)
+
     def focused_dialog(self, target):
         return None
 
@@ -58,6 +65,7 @@ class Window(CuaDriverBackend):
         self.captures += 1
         self.capture_listing = [] if pid else self.list_windows()  # as the real capture: only a lookup lists, and first
         self.fire(f"capture {self.captures}")
+        self.capture_page = self.page_shown(None)
         self._set_active_target({"pid": 41, "window_id": 12})
         self._last_app = "Records"
         rows = [UIElement(1, "text", f"value {self.clicks}", (0, 0, 9, 9)), UIElement(2, "button", "Ready", (0, 9, 9, 9))]
@@ -320,3 +328,39 @@ def test_window_the_list_does_not_show(window, monkeypatch, listing, drift, then
     stops = drift and (listing in ("past the cap", "unlisted at capture")
                        or listing == "never listed" and then["action"] == "run_steps")  # a batch also reads hidden windows
     assert (result["ok"], window.clicks) == ((False, 0) if stops else (True, 1))
+
+
+@pytest.mark.parametrize("then", [*NEXT.values(), {"action": "program", "code": "live(function*(){click(1,1); yield refresh();})"}],
+                         ids=[*NEXT, "live"])
+@pytest.mark.parametrize("listing", ["works", "raises"])
+@pytest.mark.parametrize("change, passes", [(None, True), ("before", False), ("approval", False), ("own click", True)])
+def test_another_page_under_the_same_title(window, monkeypatch, change, passes, listing, then):
+    """The page decides where it is known, even when the window list cannot be read. A sequence may load one itself."""
+    def load():
+        window.page = "page 2"
+
+    def broken():
+        raise RuntimeError("listing failed")
+
+    window.page = "page 1"
+    if listing == "raises":
+        if then["code"].startswith("live") if "code" in then else False:
+            pytest.skip("live refreshes need the window list")
+        monkeypatch.setattr(window, "list_windows", broken)
+    assert "error" not in single(SINGLE["exact capture"])
+    if change == "before":
+        load()
+    if change == "approval":
+        window.on[f"prompt {window.prompts + 1}"] = load
+    if change == "own click":
+        window.on["click 1"] = load
+    assert (single({**then, "capture_after": False})["ok"], window.clicks) == ((True, 1) if passes else (False, 0))
+
+
+def test_a_sequence_goes_on_across_the_page_it_loaded(window):
+    window.page = "page 1"
+    window.on["click 1"] = lambda: setattr(window, "page", "page 2")
+    assert "error" not in single(SINGLE["exact capture"])
+    assert single({"action": "run_steps", "steps": [{"action": "click", "coordinate": [1, 1]}] * 2})["ok"]
+    assert "error" not in single(SINGLE["exact capture"])
+    assert single({"action": "program", "code": "click(1,1);click(1,1)"})["ok"] and window.clicks == 4

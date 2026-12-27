@@ -20,6 +20,7 @@ from tools.computer_use.cua_backend_parse import (
     _is_real_app_window, _parse_elements_from_structured, _parse_elements_from_tree, _parse_xprop_net_active_window,
     _positive_int, _split_tree_text, _windows_from_tool_result, _z_index_uninformative,
 )
+from tools.computer_use.atspi_page import UNSETTLED, Page
 from tools.computer_use.native_ax import AXRead, parse_read
 
 logger = logging.getLogger("tools.computer_use.cua_backend")
@@ -165,6 +166,14 @@ class _CaptureMixin:
 
     # What the last capture() read before its frame; empty for an exact target, which it never looks up.
     capture_listing: list[dict[str, Any]] = []
+    # The page its frame shows. Read before and after the frame, to notice a page that loads meanwhile.
+    capture_page: Optional[Page] = None
+
+    def page_shown(self, target: dict[str, int]) -> Optional[Page]:
+        return None  # Only a backend with a local accessibility bus can tell pages apart.
+
+    def still_shows(self, target: dict[str, int], page: Page) -> bool:
+        return False
 
     def _capture_active_window(self) -> Optional[int]:
         return None  # Only a backend with a verified local display can break a tie.
@@ -419,7 +428,9 @@ class _CaptureMixin:
         if not all(self._session.supports_input_property("get_window_state", k)
                    for k in ("include_screenshot", "query", "since") if k in args):
             raise ValueError("Unsupported native AX read")
+        self.capture_listing, page = [], self.page_shown(target)
         out = self._call_capture_tool("get_window_state", args)
+        self.capture_page = page if self._same_page(target, page) else UNSETTLED
         result = parse_read(out.get("structuredContent") or {}, args)
         if result.capture and result.capture.elements:
             self._set_active_target(target)
@@ -428,6 +439,9 @@ class _CaptureMixin:
             self._snapshot_elements = {e.index: e for e in result.capture.elements}
             self._snapshot_read = args, (out.get("structuredContent") or {}).get("window_bounds")
         return result
+
+    def _same_page(self, target: dict[str, int], page: Optional[Page]) -> bool:
+        return self.still_shows(target, page) if page else self.page_shown(target) is None
 
     def _capture_vision(self) -> tuple[Optional[str], Optional[str], list[UIElement], str]:
         """Pixels only, ``elements`` always empty: ``(png_b64, mime, [], window_title)``. Drivers advertising the
@@ -485,7 +499,7 @@ class _CaptureMixin:
         """Capture the frontmost on-screen window or an exact known target: `list_windows` +
         `get_window_state` (ax/som) or `screenshot` (vision). Only the structured
         ``structuredContent.windows`` shape is supported."""
-        self.capture_listing = []
+        self.capture_listing, self.capture_page = [], None
         # Schema-filler ids (models zero-fill optional properties) must not read as a targeting request.
         pid, window_id = [None if _is_placeholder_id(v) else v for v in (pid, window_id)]
         exact_target = pid is not None or window_id is not None
@@ -504,8 +518,13 @@ class _CaptureMixin:
         # to the frontmost window.
         if app or not self._last_app:
             self._last_app = app_name or app or ""
-        png_b64, image_mime_type, elements, window_title = (
-            self._capture_vision() if mode == "vision" else self._capture_window_state())
+        take = self._capture_vision if mode == "vision" else self._capture_window_state
+        page, frame = self.page_shown(target), take()
+        if not self._same_page(target, page):  # it loaded meanwhile, or the first read of its tree made it known
+            page, frame = self.page_shown(target), take()
+            page = page if self._same_page(target, page) else UNSETTLED
+        self.capture_page = page
+        png_b64, image_mime_type, elements, window_title = frame
         png_bytes_len, width, height = _png_metrics(png_b64, 0, 0) if png_b64 else (0, 0, 0)
         return CaptureResult(mode=mode, width=width, height=height, png_b64=png_b64, elements=elements, app=app_name,
                              window_title=window_title, png_bytes_len=png_bytes_len, image_mime_type=image_mime_type,

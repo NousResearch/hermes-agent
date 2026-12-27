@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from tools.computer_use import program
+from tools.computer_use.atspi_page import Page
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,7 @@ class Notebook:
     elements: list[dict[str, Any]] = field(default_factory=list)
     windows: list[dict[str, Any]] = field(default_factory=list)
     hidden: dict[str, Any] | None = None  # the bound window's row when ``windows`` lacks it (minimized, say)
+    page: Page | None = None  # what the captured browser window showed, where that can be told
     dialog: Dialog | None = None
     _runtime: program.Runtime | None = None
 
@@ -44,6 +46,7 @@ class Notebook:
         self.elements = []
         self.windows = []
         self.hidden = None
+        self.page = None
 
     def close(self) -> None:
         self.reset_worker()

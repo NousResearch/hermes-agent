@@ -154,6 +154,38 @@ async def test_busy_session_keeps_the_completion_durably_until_its_turn(tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('watching', [True, False])
+@pytest.mark.parametrize('second_read', [True, False])
+async def test_results_the_agent_already_read_do_not_come_back(tmp_path, monkeypatch, watching, second_read):
+    from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+    registry = ProcessRegistry()
+    monkeypatch.setattr('terminal_backends.process_registry.process_registry', registry)
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    try:
+        if watching:
+            authority.sessions[ref.session_id].subscribers['watching'] = actor
+        target = _target(runner, authority, ref)
+        for name in ('proc_first', 'proc_second'):
+            evt = _process_event(authority, ref, target, name)
+            assert await runner._deliver_completion_notification(f'[finished] RESULT_{name}', evt) is True
+            registry._finished[name] = ProcessSession(id=name, command='make', exited=True, exit_code=0)
+        _human(authority, ref, 'next', 'NEXT')
+        # The running turn reads the results after the watcher queued them. A plain poll is not a read.
+        registry.poll('proc_first', acknowledge=True)
+        registry.poll('proc_second', acknowledge=second_read)
+        seen = _turns(runner, authority, target)
+        await authority._drain(ref)
+        said = '\n'.join([text for text, _ in seen] + [str(m['content']) for m in _texts(authority, target, 'RESULT_')])
+        assert 'NEXT' in said
+        assert ('RESULT_proc_second' in said) is not second_read
+        if second_read:
+            assert [text for text, _ in seen] == ['NEXT']
+        assert not [r for r in authority.persistence.admissions.list(session_id=ref.session_id) if r.status == 'queued']
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
 async def test_input_admitted_after_the_completion_sees_its_note(tmp_path, monkeypatch):
     """The idle decision is the FIFO's: a human input committed after the completion runs after its note."""
     runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
@@ -401,12 +433,12 @@ def _compress(runner, authority, ref, parent, child):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('reason', _CLOSES)
 @pytest.mark.parametrize('producer', ['delegation', 'process'])
-async def test_compressed_then_closed_completion_is_noted_on_the_closed_tip(tmp_path, monkeypatch, producer, reason):
+async def test_compressed_then_closed_completion_is_noted_on_the_closed_tip(tmp_path, monkeypatch, producer):
     """Work started before compression stays pinned to the ancestor; the user then closed the compressed
     continuation (exit, /new). The result is a note on that closed tip, not the ancestor, not the replacement."""
     from gateway.session_local import create_local_session
+    reason = 'new_session'
     runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
     try:
         ancestor = _target(runner, authority, ref)

@@ -184,12 +184,30 @@ def _set_session(resp, request: Request, session: Session) -> None:
     webapp_sign_in.bind(resp, request)
 
 
-def _bearer_payload(session: Session) -> dict[str, Any]:
-    """JSON body for the native token/refresh endpoints (tokens in body, no cookie)."""
-    return {
+def _reads_login_from_body(request: Request, redirect_uri: str = "") -> bool:
+    """Whether a v1.1.0 client, which looks for its login id only in the body, sent *request*. Its
+    Desktop has no session token for these two routes and sends that null as the header's text; its
+    gateway connections sign in through *redirect_uri*'s path and use httpx's default User-Agent, which
+    a proxy may replace, so the login remembers the answer. This picks a response format and
+    authenticates nothing. Frozen: never add a client (they read the header; the released mobile apps
+    refuse the body copy), and drop it once v1.1.0 is unsupported."""
+    return (request.headers.get("x-hermes-session-token") == "null"
+            or request.headers.get("user-agent", "").startswith("python-httpx/")
+            or urlsplit(redirect_uri).path == "/webapp/gateway-connections/oauth/callback")
+
+
+def _native_tokens(session: Session, login: str | None, in_body: bool) -> JSONResponse:
+    """The native token/refresh answer: tokens in the body (no cookie), the login they belong to in a
+    header, because the released mobile apps refuse a body with a key they do not know (#174565)."""
+    body = {
         "access_token": session.access_token, "refresh_token": session.refresh_token,
         "token_type": "Bearer", "expires_at": session.expires_at,
         "provider": session.provider, "user_id": session.user_id}
+    if not login:
+        return JSONResponse(body)
+    if in_body:
+        body["login_id"] = login
+    return JSONResponse(body, headers={"X-Hermes-Login-Id": login})
 
 
 def _finish_native_login(
@@ -723,14 +741,35 @@ async def auth_native_token(request: Request, body: _NativeTokenBody):
     on every path (no verifier oracle, no replay); any failure is a generic 400. Tokens go in
     the JSON body; no cookie is set."""
     try:
-        session = native_flow.redeem_code(code=body.code, code_verifier=body.code_verifier)
+        issued = native_flow.redeem_code(code=body.code, code_verifier=body.code_verifier)
     except native_flow.CodeInvalid:
         _audit(request, AuditEvent.NATIVE_TOKEN_FAILURE, reason="invalid_code_or_pkce")
         raise _http(400, "Invalid or expired authorization code.")
-    webapp_sign_in.gave_native_app(request, session)
+    session = issued.session
+    login, in_body = webapp_sign_in.gave_native_app(
+        request, session, reads_body=_reads_login_from_body(request, issued.redirect_uri))
     _audit(request, AuditEvent.NATIVE_TOKEN_SUCCESS, provider=session.provider,
            user_id=session.user_id)
-    return _bearer_payload(session)
+    return _native_tokens(session, login, in_body)
+
+
+class _NativeLogoutBody(BaseModel):
+    login_id: str = ""
+    token: str
+    access_token: str = ""
+
+
+@router.post("/auth/native/logout", name="auth_native_logout")
+async def auth_native_logout(request: Request, body: _NativeLogoutBody):
+    from hermes_cli import web_session_sockets as sockets
+
+    # A running pre-update listener cannot account for its open native sockets.
+    if not webapp_sign_in.applies(request) or not hasattr(sockets, "_admission_current"):
+        return {"revoked": False}
+    login, saved = webapp_sign_in.revoke_native(request, body.login_id, body.token, body.access_token)
+    if login:
+        sockets.close_all(login)
+    return {"revoked": saved}
 
 
 class _NativeRefreshBody(BaseModel):
@@ -767,10 +806,11 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
         raise _http(503, f"Auth provider {str(e)!r} unreachable")
     if refreshed is not None:
         session = refreshed[0]
-        webapp_sign_in.gave_native_app(request, session)
+        login, in_body = webapp_sign_in.gave_native_app(
+            request, session, renewal=body.refresh_token, reads_body=_reads_login_from_body(request))
         _audit(request, AuditEvent.REFRESH_SUCCESS, provider=session.provider,
                user_id=session.user_id)
-        return _bearer_payload(session)
+        return _native_tokens(session, login, in_body)
     _audit(request, AuditEvent.REFRESH_FAILURE, reason="all_providers_rejected_rt")
     return JSONResponse(
         {"error": "session_expired",

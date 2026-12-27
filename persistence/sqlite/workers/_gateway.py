@@ -25,6 +25,7 @@ from session_rules.legacy_local import same_owner
 
 from ..authority._runtime import _admission, _epoch, _execution_rows, _secret_digest, _session
 from ..authority.coordination import _claim_pending_delivery, reserve_report_slot
+from ..conversation._store.turn_clock import sync_turn_clock
 from ._receipt import apply_worker_receipt
 from ._runtime_workers import (
     compact_terminal_receipts, declare_detached_worker, descendant_range, hold_unverified_loss,
@@ -114,13 +115,15 @@ def lose_admission_worker(holder, row, scope):
                               (scope['execution_id'],)).fetchone()
         if worker is None or worker['generation'] != scope['generation'] or worker['owner_epoch'] != scope['epoch']:
             raise AuthorityRefusal('stale_generation')
-        if not hold_unverified_loss(conn, scope['execution_id'], require_exit=scope['require_exit']):
+        if not hold_unverified_loss(conn, scope['execution_id'], require_exit=scope['require_exit'],
+                                    stop_generation=scope['stop_generation']):
             conn.execute("UPDATE worker_executions SET status='terminal' WHERE execution_id=?", (scope['execution_id'],))
             compact_terminal_receipts(conn, scope['execution_id'])
         # The worker ran every member of its execution: none may stay started behind the loss.
         for member in _execution_rows(conn, current):
             conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=? AND status='started'",
                          (member['admission_id'],))
+        sync_turn_clock(conn, current['target_session_id'])
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (current['target_session_id'],))
     holder._execute_write(write)
 

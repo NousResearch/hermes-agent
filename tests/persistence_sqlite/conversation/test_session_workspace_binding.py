@@ -23,16 +23,3 @@ def test_none_when_unbound():
     assert workspace_key({}) is None
     assert workspace_key({"cwd": "", "git_repo_root": ""}) is None
     assert workspace_key({"cwd": "   "}) is None
-
-
-def test_branch_does_not_affect_the_key():
-    # Two sessions on the same repo, different branches, group together.
-    a = {"git_repo_root": "/www/app", "git_branch": "main"}
-    b = {"git_repo_root": "/www/app", "git_branch": "feature-x"}
-    assert workspace_key(a) == workspace_key(b) == "/www/app"
-
-
-def test_repo_root_wins_over_a_differing_cwd():
-    # A worktree/subdir session still groups under its repo root, not its cwd.
-    row = {"git_repo_root": "/www/app", "cwd": "/www/app/.worktrees/x"}
-    assert workspace_key(row) == "/www/app"

@@ -79,6 +79,15 @@ describe('session tile optimistic owner metadata', () => {
   })
 })
 
+it('hands a tab the same submit across renders, so a hidden chat does not redraw on a switch', () => {
+  const { rerender, result } = renderTileActions()
+  const first = result.current.submitText
+
+  rerender()
+
+  expect(result.current.submitText).toBe(first)
+})
+
 // A tile's cancelRun/steerPrompt/reloadFromMessage each build their own
 // requestGateway call directly instead of going through the shared
 // submitPromptText pipeline (which already wraps its call in
@@ -215,6 +224,21 @@ describe('useSessionTileActions sleep/wake session recovery', () => {
     expect(calls.map(c => c.method)).toEqual(['session.redirect', 'session.resume', 'session.redirect'])
     expect(calls[2]?.params).toEqual({ session_id: RECOVERED_SESSION_ID, text: 'actually use Postgres' })
     expect($sessionTiles.get()[0]?.runtimeId).toBe(RECOVERED_SESSION_ID)
+  })
+
+  it('sends hidden widget text to the tile as a prompt even when it resembles a command', async () => {
+    requestGatewayMock.mockResolvedValue({ status: 'started' })
+    const { result } = renderTileActions()
+
+    await act(async () => {
+      await result.current.submitText('/status', { displayKind: 'hidden' })
+    })
+
+    expect(requestGatewayMock).toHaveBeenCalledWith(
+      'prompt.submit',
+      expect.objectContaining({ session_id: RUNTIME_SESSION_ID, display_kind: 'hidden', text: '/status' }),
+      expect.anything()
+    )
   })
 
   it('rebinds prompt.submit recovery to the tile without changing the foreground session', async () => {

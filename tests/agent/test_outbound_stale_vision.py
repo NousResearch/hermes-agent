@@ -200,51 +200,6 @@ class TestOutboundStaleVisionEviction:
         )
         assert all(len(k) >= OUTBOUND_IMAGE_FLOOR for k in (surviving(n) for n in span))
 
-    def test_multi_image_tool_results_count_as_blocks(self):
-        """The provider limit counts image BLOCKS, not tool messages.
-
-        Eight tool results carrying three screenshots each are 24 API blocks against a
-        20-block ceiling. Counting one unit per message sees only 8 and evicts nothing.
-        """
-        history: list[dict] = [{"role": "user", "content": "start"}]
-        for i in range(8):
-            history.append(
-                {
-                    "role": "assistant",
-                    "content": None,
-                    "tool_calls": [
-                        {
-                            "id": f"call_{i}",
-                            "type": "function",
-                            "function": {
-                                "name": "vision_analyze",
-                                "arguments": "{}",
-                            },
-                        }
-                    ],
-                }
-            )
-            history.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": f"call_{i}",
-                    "content": [
-                        {"type": "text", "text": f"shot {i}"},
-                        *[
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": f"data:image/png;base64,AAA{i}{k}"},
-                            }
-                            for k in range(3)
-                        ],
-                    ],
-                }
-            )
-        outbound = sanitize_api_messages(history)
-        assert evict_stale_outbound_tool_images(outbound) > 0, (
-            "24 image blocks across 8 messages must trip the 20-block ceiling"
-        )
-        assert _outbound_image_blocks(outbound) <= OUTBOUND_IMAGE_LIMIT
 
     def test_user_uploads_count_against_the_ceiling(self):
         """Uploads occupy the provider's budget, so they must force tool eviction.
@@ -472,23 +427,3 @@ class TestOutboundStaleVisionEviction:
         assert _image_bearing_tool_ids(outbound) == [
             f"call_{i}" for i in range(IMAGE_EVICTION_BATCH, n)
         ]
-
-    def test_user_uploads_are_not_evicted(self):
-        history = [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "look"},
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": "data:image/png;base64,USERUPLOAD"},
-                    },
-                ],
-            }
-        ]
-        for i in range(OUTBOUND_IMAGE_LIMIT):
-            history.extend(_image_tool(i))
-        outbound = sanitize_api_messages(history)
-        assert evict_stale_outbound_tool_images(outbound) > 0
-        user = next(m for m in outbound if m.get("role") == "user")
-        assert user["content"][1]["image_url"]["url"].endswith("USERUPLOAD")

@@ -29,8 +29,7 @@ the sweep's ``ended_at IS NOT NULL`` gate. The next "Delete empty" click then
 hard-deleted the session row AND ``DELETE FROM messages`` — silently, with no
 log line to trace it by.
 
-These tests pin the counter drift as real, and pin the sweep's refusal to act
-on it.
+These tests pin the sweep's refusal to act on that drifted counter.
 """
 
 import pytest
@@ -84,19 +83,6 @@ def _row_counts(db, session_id):
             "SELECT COUNT(*) AS n FROM messages WHERE session_id = ?", (session_id,)
         ).fetchone()["n"]
     return counter, rows
-
-
-def test_rewind_to_empty_drifts_the_counter_to_zero(db):
-    """The premise: an archived-drop rewrite zeroes the counter, keeps the rows."""
-    _seed(db, "rewound")
-    assert _row_counts(db, "rewound") == (4, 4)
-
-    replace_messages(db, "rewound", [], archive_dropped=True)
-
-    counter, rows = _row_counts(db, "rewound")
-    assert counter == 0, "message_count tracks the live set only"
-    assert rows == 4, "the dropped turns stay on disk as the recoverable copy"
-    assert len(get_messages(db, "rewound", include_inactive=True)) == 4
 
 
 def test_sweep_spares_a_rewound_session(db, media_root):

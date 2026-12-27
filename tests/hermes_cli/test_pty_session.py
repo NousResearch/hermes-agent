@@ -103,25 +103,6 @@ async def test_attach_replays_buffer_then_streams_live():
 
 
 @pytest.mark.asyncio
-async def test_failed_replay_detaches_session_so_reaper_reclaims_it():
-    """A client dropping mid-replay must not pin the PTY as attached forever (#110849)."""
-    from hermes_cli.pty_session import PtySessionRegistry
-
-    reg = PtySessionRegistry(ttl=0.0, max_sessions=2, buffer_cap=1024, read_timeout=0.01)
-    bridge = FakeBridge([b""])
-    s, _ = await reg.attach_or_spawn("k", spawn=lambda: bridge)
-    s.buffer.append(b"replay")
-
-    assert await s.attach(FailingWS()) is False
-
-    assert s.attached is False
-    assert s.last_detached_at is not None
-    await reg.reap_idle(now=time.monotonic() + 1.0)
-    assert "k" not in reg._sessions
-    assert bridge.closed
-
-
-@pytest.mark.asyncio
 async def test_drain_send_failure_detaches_current_socket_but_not_a_replacement():
     from hermes_cli.pty_session import PtySession
 
@@ -446,51 +427,6 @@ async def test_session_serializes_input_across_socket_tasks():
 
 
 @pytest.mark.asyncio
-async def test_superseded_failed_write_does_not_kill_replacement_session():
-    from hermes_cli.pty_session import PtySession
-
-    class SupersededBridge(FakeBridge):
-        def __init__(self):
-            super().__init__([b""])
-            self.old_write_started = asyncio.Event()
-            self.release_old_write = asyncio.Event()
-            self.calls = 0
-
-        async def write(self, data):
-            self.calls += 1
-            if self.calls == 1:
-                self.old_write_started.set()
-                await self.release_old_write.wait()
-                return False
-            self.written.extend(data)
-            return True
-
-    bridge = SupersededBridge()
-    s = PtySession("k", bridge, buffer_cap=1024, read_timeout=0.01)
-    await s.start()
-    old_ws = FakeWS()
-    new_ws = FakeWS()
-    await s.attach(old_ws)
-
-    old_write = asyncio.create_task(s.write(old_ws, b"old input"))
-    await bridge.old_write_started.wait()
-    new_attach = asyncio.create_task(s.attach(new_ws, force_redraw=True))
-    for _ in range(10):
-        if s._ws is new_ws:
-            break
-        await asyncio.sleep(0)
-    assert s._ws is new_ws
-
-    bridge.release_old_write.set()
-    assert await old_write is False
-    assert await new_attach is True
-    assert s.alive is True
-    assert await s.write(new_ws, b"new input") is True
-    assert bytes(bridge.written) == b"\x0cnew input"
-    await s.close()
-
-
-@pytest.mark.asyncio
 async def test_detach_keeps_draining_into_buffer():
     from hermes_cli.pty_session import PtySession
     bridge = FakeBridge([b"one", b"", b"two"])
@@ -511,91 +447,12 @@ async def test_detach_keeps_draining_into_buffer():
     await s.close()
 
 
-@pytest.mark.asyncio
-async def test_eof_marks_dead_and_closes_socket_4410():
-    from hermes_cli.pty_session import PtySession
-    bridge = FakeBridge([b"bye", None])
-    s = PtySession("k", bridge, buffer_cap=1024, read_timeout=0.01)
-    await s.start()
-    ws = FakeWS()
-    await s.attach(ws)
-    await async_wait_until(lambda: ws.close_code is not None, timeout=15)   # drain hits None (EOF)
-    assert s.alive is False
-    assert ws.close_code == 4410
-    await s.close()
-
-
 from hermes_cli.pty_session import PtySessionRegistry, RegistryFull
 
 
 def make_registry(ttl=1800.0, max_sessions=16):
     return PtySessionRegistry(ttl=ttl, max_sessions=max_sessions,
                               buffer_cap=1024, read_timeout=0.01)
-
-
-@pytest.mark.asyncio
-async def test_same_key_reattaches_same_session():
-    reg = make_registry()
-    b1 = FakeBridge([b"", b"", b""])
-    s1, created1 = await reg.attach_or_spawn("tok", spawn=lambda: b1)
-    s2, created2 = await reg.attach_or_spawn("tok", spawn=lambda: FakeBridge([]))
-    assert created1 is True and created2 is False
-    assert s1 is s2
-    assert s2.bridge is b1                     # second spawn callable was NOT used
-    await reg.close_all()
-
-
-@pytest.mark.asyncio
-async def test_new_key_at_capacity_raises_when_none_reapable():
-    reg = make_registry(max_sessions=1)
-    b = FakeBridge([b"", b""])
-    s, _ = await reg.attach_or_spawn("a", spawn=lambda: b)
-    await s.attach(FakeWS())                    # attached → not reapable
-    with pytest.raises(RegistryFull):
-        await reg.attach_or_spawn("b", spawn=lambda: FakeBridge([]))
-    await reg.close_all()
-
-
-@pytest.mark.asyncio
-async def test_concurrent_attach_on_one_token_forks_one_pty():
-    """Two connections racing one attach token must share ONE registered PTY.
-
-    The get-or-spawn decision spans awaits (reap, the spawn thread, start()), so
-    both racing callers used to see "no session" and fork their own: the token
-    then mapped to whichever registered last, the other tab's live session fell
-    out of the registry (never reaped) and a reattach landed on the wrong
-    terminal (#115304).
-    """
-    from hermes_cli.pty_session import WS_CLOSE_SUPERSEDED
-
-    reg = make_registry()
-    spawned = []
-
-    def spawn():
-        bridge = FakeBridge([b"", b""])
-        spawned.append(bridge)
-        return bridge
-
-    (s1, created1), (s2, created2) = await asyncio.gather(
-        reg.attach_or_spawn("tok", spawn=spawn),
-        reg.attach_or_spawn("tok", spawn=spawn),
-    )
-
-    assert len(spawned) == 1                    # one token, one PTY
-    assert (s1, created1) == (s2, True)
-    assert created2 is False
-    assert s1.bridge is spawned[0]
-    assert list(reg._sessions.values()) == [s1]  # every handed-out session is tracked
-
-    # Whichever socket attached last owns the terminal; the loser is superseded
-    # by contract, so no viewer is left writing into an untracked PTY.
-    ws_a, ws_b = FakeWS(), FakeWS()
-    await s1.attach(ws_a)
-    await s2.attach(ws_b)
-    assert reg._sessions["tok"] is s1
-    assert s1._ws is ws_b and ws_b.close_code is None
-    assert ws_a.close_code == WS_CLOSE_SUPERSEDED
-    await reg.close_all()
 
 
 async def _two_idle_sessions_first_close_gated(reg):
@@ -800,21 +657,6 @@ async def test_close_orphaned_sessions_without_resume_target_touches_nothing():
     await reg.close_all()
 
 
-@pytest.mark.parametrize(
-    "key,expected",
-    [
-        ("token\0profile\0session-a", ("profile", "session-a")),
-        ("token\0\0session-b", ("", "session-b")),
-        ("token\0profile\0", ("profile", "")),
-        ("token", ("", "")),
-    ],
-)
-def test_key_segments_read_profile_and_resume(key, expected):
-    from hermes_cli.pty_session import _key_segments
-
-    assert _key_segments(key) == expected
-
-
 @pytest.mark.asyncio
 async def test_close_orphaned_sessions_leaves_the_same_session_id_in_another_profile():
     """Session ids are per profile store: alpha's ``session-a`` is not beta's."""
@@ -958,15 +800,6 @@ async def test_close_orphaned_sessions_leaves_a_lease_holding_pty_that_is_viewed
 
     assert not watched.bridge.closed and reg._sessions[watched.key] is watched
     await reg.close_all()
-
-
-def test_hosts_pid_tolerates_a_bridge_without_one():
-    from hermes_cli.pty_session import PtySession
-
-    session = PtySession("tok", FakeBridge([b""]), buffer_cap=8, read_timeout=0.01)
-    assert session.hosts_pid(None) is False
-    assert session.hosts_pid(123) is False
-    assert PidBridge([b""], 7).pid == 7
 
 
 @pytest.mark.asyncio

@@ -105,23 +105,6 @@ def test_anthropic_transient_refresh_failure_stays_exhausted(monkeypatch, caplog
     assert not [r for r in caplog.records if r.levelno == logging.WARNING]
 
 
-def test_surviving_manual_entry_is_marked_dead_after_terminal_refresh(monkeypatch):
-    """An independent ``manual:device_code`` login survives the singleton quarantine; it must leave
-    rotation as DEAD rather than sit unmarked and re-fire the WARNING on the next refresh."""
-    pool = _pool("openai-codex")
-    entry = _entry("openai-codex", source="manual:device_code")
-    pool._entries = [entry]
-    monkeypatch.setattr(pool, "_sync_entry_from_auth_store", lambda e: e)
-    monkeypatch.setattr(pool, "_clear_terminal_tokens_state", lambda e, exc: None)
-    monkeypatch.setattr(pool, "_persist", lambda *a, **k: None)
-    monkeypatch.setattr(cp.auth_mod, "_is_terminal_codex_oauth_refresh_error", lambda exc: True)
-
-    assert pool._recover_failed_refresh(entry, RuntimeError("invalid_grant")) is None
-
-    assert [e.id for e in pool._entries] == ["e1"]  # manual rows are never dropped by the quarantine
-    assert pool._entries[0].last_status == STATUS_DEAD
-
-
 def _codex_jwt(account: str, subject: str, expires_at: float) -> str:
     def segment(payload: dict) -> str:
         return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")

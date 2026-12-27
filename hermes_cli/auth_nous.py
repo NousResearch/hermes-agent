@@ -90,9 +90,9 @@ _NOUS_STALE_PORTAL_HOSTS: frozenset[str] = frozenset({"api.nousresearch.com"})
 #: response (its refresh-session horizon, which slides on rotation) replaces this estimate.
 NOUS_DEVICE_CODE_GRANT_LIFETIME_DAYS = 30
 
-#: How far ahead of the deadline ``hermes auth status nous`` flags the grant, so an operator
-#: sees the expiry while a re-login is still possible unattended.
-_NOUS_GRANT_EXPIRY_WARN_SECONDS = 3 * 24 * 3600
+#: How far ahead of the deadline the grant is flagged: a week, the Portal's warning window before
+#: its one-year cap on a refreshing sign-in (``refresh_token_expires_in`` is then the time left).
+_NOUS_GRANT_EXPIRY_WARN_SECONDS = 7 * 24 * 3600
 
 
 def _apply_nous_grant_expiry(status: dict[str, Any], state: dict[str, Any]) -> None:

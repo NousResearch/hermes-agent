@@ -985,6 +985,29 @@ def test_a_result_the_gateway_marked_untrusted_is_wrapped_as_that_connector_call
 
 
 @pytest.mark.parametrize("executor_mode", ["sequential", "concurrent"])
+def test_a_connector_call_that_may_have_run_is_saved_with_an_unknown_effect(executor_mode):
+    from session_rules.tool_outcomes import is_unfinished_tool_result
+    from tools.connectors.dispatch_facts import record_effect_unknown
+
+    agent = _make_agent()
+    messages = [{"role": "user", "content": "update the page"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "edit-call", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]}]
+
+    def _dispatch(name, args, task_id, **kwargs):
+        record_effect_unknown("connectors__notion__UPDATE_PAGE")
+        return '{"error": {"code": "OUTCOME_UNKNOWN", "message": "STOPPED: this call was sent"}}'
+
+    with (patch("tools.calls.handle_function_call", side_effect=_dispatch),
+          patch("agent.tool_executor.maybe_persist_tool_result", side_effect=lambda **kw: kw["content"])):
+        getattr(agent, f"_execute_tool_calls_{executor_mode}")(
+            SimpleNamespace(content="", tool_calls=[_mock_tool_call(call_id="edit-call")]), messages, "task-1")
+
+    assert messages[-1]["effect_disposition"] == "unknown"
+    assert is_unfinished_tool_result(messages[-1])
+
+
+@pytest.mark.parametrize("executor_mode", ["sequential", "concurrent"])
 def test_failed_tool_result_persist_blocks_completion_projection(executor_mode):
     agent = _make_agent()
     tool_call = _mock_tool_call(call_id="failed-persist")
@@ -1424,7 +1447,8 @@ def test_flush_archived_same_session_row_id_fills_active_clone(tmp_path):
 
 
 @pytest.mark.parametrize("committed", [False, True])
-@pytest.mark.parametrize("batch", ["result", "projected", "pending_user", "pre_exec"])
+@pytest.mark.parametrize("batch", ["result", "projected", "pending_user", "pre_exec", "deferred", "staged",
+                                   "reply", "reply_turn"])
 def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeypatch, committed, batch):
     agent = _make_agent()
     sid = "result-retry"
@@ -1450,20 +1474,36 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
         # The request is written before its tool runs; the result follows in a later flush.
         user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
         messages = [user, request]
+    if batch == "deferred":
+        messages = [{"role": "user", "content": "read", "_persist_after_admission_interrupt": True}]
+    if batch == "staged":
+        user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+        messages = [user]
+    if batch in ("reply", "reply_turn"):
+        # A tool-free answer: written after its acknowledged input ("reply"), or together with it.
+        user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+        if batch == "reply":
+            assert agent._flush_messages_to_session_db([user])
+        messages = [user, {"role": "assistant", "content": "done"}]
+    history = messages if batch == "deferred" else None
     if batch == "pending_user":
         user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
         with monkeypatch.context() as scoped:
             scoped.setattr(type(db.messages), "append_batch", MagicMock(side_effect=sqlite3.OperationalError("busy")))
             assert agent._flush_messages_to_session_db([user]) is False
         messages.insert(0, user)
+    acked = 1 if batch == "reply" else 0
     with monkeypatch.context() as scoped:
         scoped.setattr(type(db.messages), "append_batch", lose_ack)
-        assert agent._flush_messages_to_session_db(messages) is False
-    assert len(transcript_rows(db, sid)) == (len(messages) if committed else 0)
+        assert agent._flush_messages_to_session_db(messages, history) is False
+    assert len(transcript_rows(db, sid)) == (len(messages) if committed else acked)
     if batch == "pre_exec":
         messages.append(result())
-    assert agent._flush_messages_to_session_db(messages)
+    assert agent._flush_messages_to_session_db(messages, history)
     assert [row["role"] for row in transcript_rows(db, sid)] == [msg["role"] for msg in messages]
+    if batch in ("deferred", "staged", "reply", "reply_turn"):
+        assert [row["message_uid"] for row in transcript_rows(db, sid)] == [msg.get("message_uid") for msg in messages]
+        return
     if batch != "result":
         saved = _durable_messages(tmp_path / "state.db", sid)
         saved_request = next(msg for msg in saved if msg.get("tool_calls"))
@@ -1474,6 +1514,34 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
     rows = [row for row in transcript_rows(db, sid) if row["role"] == "tool"]
     assert [row["content"] for row in rows] == ["same bytes", "same bytes"]
     assert rows[0]["message_uid"] != rows[1]["message_uid"]
+
+
+def test_lost_ack_on_a_supplied_turn_uid_still_owns_the_prompt(tmp_path, monkeypatch):
+    """A turn-start flush that adopts the wire turn id (``persist_user_message_uid``) still owns its
+    prompt row: a lost acknowledgement must not insert the prompt a second time on the retry."""
+    from agent.turn_context import _stage_turn_user_message
+
+    agent = _make_agent()
+    sid = "supplied-uid-retry"
+    db = _attach_real_session_db(agent, tmp_path / "state.db", sid)
+    append = type(db.messages).append_batch
+
+    def lose_ack(repo, *args, **kwargs):
+        append(repo, *args, **kwargs)
+        raise sqlite3.OperationalError("database is locked")
+
+    user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None, "wire-turn-1")
+    assert user["message_uid"] == "wire-turn-1"
+    assert agent._issued_turn_user_uid == (sid, "wire-turn-1")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(type(db.messages), "append_batch", lose_ack)
+        assert agent._flush_messages_to_session_db([user]) is False
+    # The retry reuses the reserved id instead of inserting a second prompt row.
+    assert agent._flush_messages_to_session_db([user])
+    rows = transcript_rows(db, sid)
+    assert [row["role"] for row in rows] == ["user"]
+    assert rows[0]["message_uid"] == "wire-turn-1"
 
 
 @pytest.mark.parametrize("extend_retry", [False, True])
@@ -1506,7 +1574,8 @@ def test_lost_ack_keeps_a_late_result_paired_with_its_request(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("answer_on_retry", [False, True])
-def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeypatch, answer_on_retry):
+@pytest.mark.parametrize("first, last", [("A", "B"), ("A", " "), (" ", "B")])
+def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeypatch, answer_on_retry, first, last):
     # The commit prunes the request's checkpoint A once answer B lands; the retry still carries A.
     from agent.turn_context import _stage_turn_user_message
 
@@ -1526,9 +1595,9 @@ def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeyp
     user, _ = _stage_turn_user_message(agent, "go", None, None, None, None, None)
     call = {"id": "c1", "type": "function", "function": {"name": "nope", "arguments": "{}"}}
     messages = [user, {"role": "assistant", "content": None, "tool_calls": [call],
-                       "codex_reasoning_items": [reasoning, checkpoint("A")]},
+                       "codex_reasoning_items": [reasoning, checkpoint(first)]},
                 make_tool_result_message("nope", "Unknown tool", "c1")]
-    answer = {"role": "assistant", "content": "done", "codex_reasoning_items": [checkpoint("B")]}
+    answer = {"role": "assistant", "content": "done", "codex_reasoning_items": [checkpoint(last)]}
     if not answer_on_retry:
         messages.append(answer)
     with monkeypatch.context() as scoped:
@@ -1540,11 +1609,80 @@ def test_lost_ack_retry_keeps_the_newest_compaction_checkpoint(tmp_path, monkeyp
     assert [row["role"] for row in transcript_rows(db, sid)] == ["user", "assistant", "tool", "assistant"]
     saved = _durable_messages(tmp_path / "state.db", sid)
     assert [msg.get("codex_reasoning_items") for msg in saved if msg["role"] == "assistant"] == [
-        [reasoning], [checkpoint("B")]]
+        [reasoning] if last.strip() else [reasoning, checkpoint(first)], [checkpoint(last)]]
 
 
 def _checkpoint(tag):
     return {"type": "compaction", "id": f"cmp_{tag}", "encrypted_content": tag}
+
+
+@pytest.mark.parametrize("answer_on_retry", [False, True])
+def test_lost_ack_retry_of_a_tool_free_continuation_keeps_one_copy_and_the_newest_checkpoint(
+        tmp_path, monkeypatch, answer_on_retry):
+    # A continued tool-free reply: interim A and final B land in one batch, the commit prunes A's checkpoint
+    # and the acknowledgement is lost, so the live interim still carries it on the retry.
+    from agent.turn_context import _stage_turn_user_message
+
+    agent = _make_agent()
+    sid = "tool-free-checkpoint-retry"
+    db = _attach_real_session_db(agent, tmp_path / "state.db", sid)
+    append = type(db.messages).append_batch
+
+    def lose_ack(repo, *args, **kwargs):
+        append(repo, *args, **kwargs)
+        raise sqlite3.OperationalError("database is locked")
+
+    user, _ = _stage_turn_user_message(agent, "go", None, None, None, None, None)
+    messages = [user, {"role": "assistant", "content": "interim", "codex_reasoning_items": [_checkpoint("A")]}]
+    final = {"role": "assistant", "content": "done", "codex_reasoning_items": [_checkpoint("B")]}
+    if not answer_on_retry:
+        messages.append(final)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(type(db.messages), "append_batch", lose_ack)
+        assert agent._flush_messages_to_session_db(messages) is False
+    if answer_on_retry:
+        messages.append(final)
+    assert agent._flush_messages_to_session_db(messages)
+    assert [(row["role"], row["content"]) for row in transcript_rows(db, sid)] == [
+        ("user", "go"), ("assistant", "interim"), ("assistant", "done")]
+    assert _saved_checkpoints(tmp_path / "state.db", sid) == ["B"]
+
+
+def test_lost_ack_after_compression_tip_adoption_keeps_one_copy_and_later_repeats(tmp_path, monkeypatch):
+    # The first write meets a compression-closed session and adopts its live tip; the write there commits but
+    # loses its acknowledgement. The reserved ids must still be the turn's own in the tip.
+    from agent.turn_context import _stage_turn_user_message
+
+    agent = _make_agent()
+    db = _attach_real_session_db(agent, tmp_path / "state.db", "closed")
+    user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+    db.sessions.end("closed", "compression")
+    seed_session(db, "tip", "tui", parent_session_id="closed")
+    append = type(db.messages).append_batch
+    tip_writes = []
+
+    def lose_tip_ack(repo, session_id, *args, **kwargs):
+        result = append(repo, session_id, *args, **kwargs)  # the closed session refuses for real
+        tip_writes.append(session_id)
+        if len(tip_writes) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return result
+
+    messages = [user, {"role": "assistant", "content": "done"}]
+    with monkeypatch.context() as scoped:
+        scoped.setattr(type(db.messages), "append_batch", lose_tip_ack)
+        assert agent._flush_messages_to_session_db(messages) is False
+    assert agent.session_id == "tip" and tip_writes == ["tip"]
+    assert len(transcript_rows(db, "tip")) == 2
+    assert agent._flush_messages_to_session_db(messages)
+    assert [row["message_uid"] for row in transcript_rows(db, "tip")] == [msg["message_uid"] for msg in messages]
+    # The same words in a later turn are new messages, not a retry.
+    again, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+    messages += [again, {"role": "assistant", "content": "done"}]
+    assert agent._flush_messages_to_session_db(messages)
+    assert [(row["role"], row["content"]) for row in transcript_rows(db, "tip")] == [
+        ("user", "read"), ("assistant", "done")] * 2
+    assert transcript_rows(db, "closed") == []
 
 
 def _saved_checkpoints(db_path: Path, session_id: str) -> list[str]:

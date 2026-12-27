@@ -176,6 +176,13 @@ def test_crash_mid_turn_then_platform_message_gets_one_pause_notice_and_reset_un
             assert model.blocked.wait(20), diagnostic()
             proc.kill()
             assert proc.wait(timeout=10) == -9
+        # Rule 3a: a lost chat message no longer pauses its chat (#164405); a lost Desktop/TUI/API
+        # turn on the same conversation still does. Seed that genuine pause: the lost turn becomes
+        # a non-native (API) turn before the next owner boots.
+        with closing(sqlite3.connect(home / 'state.db')) as db:
+            db.execute("UPDATE session_admissions SET payload_json=json_remove(payload_json, '$.native_text_v1') "
+                       "WHERE json_extract(payload_json, '$.text')='BLOCK_STARTED'")
+            db.commit()
         model.release.set()
         with daemon(root, home, env, barrier=False) as (proc, _desc):
             wait_for(lambda: rows()['BLOCK_STARTED']['status'] == 'unknown', diagnostic)

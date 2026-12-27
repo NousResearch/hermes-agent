@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { flushSync } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
 
 import { closeActiveTab } from '@/app/chat/close-tab'
@@ -18,13 +19,12 @@ import {
   $hiddenTreePanes,
   $layoutTree,
   $narrowViewport,
-  activateTreeTabSlot,
-  cycleTreeTabInFocusedZone,
   isPaneVisible,
   restoreTreePane,
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
+import { activateTreeTabSlot, cycleTreeTabInFocusedZone } from '@/components/pane-shell/tree/tab-zone-target'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { onReleaseTypingFocus } from '@/components/ui/keyboard-first'
 import { translateNow } from '@/i18n/runtime'
@@ -49,10 +49,16 @@ import {
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
 import { cachedDeclaredEffortLevels } from '@/lib/model-options'
+import { openForTyping } from '@/lib/open-for-typing'
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
 import { $archiveUndoPending } from '@/store/archive-undo'
 import { openWorktreeDialog } from '@/store/coding-status'
-import { $commandPaletteOpen, openCommandPalettePage, toggleCommandPalette } from '@/store/command-palette'
+import {
+  $commandPaletteOpen,
+  closeCommandPalette,
+  openCommandPalettePage,
+  toggleCommandPalette
+} from '@/store/command-palette'
 import { $activeConnectionId } from '@/store/connections'
 import { recordAction, recordDislike } from '@/store/desktop-metrics'
 import {
@@ -102,7 +108,7 @@ import {
   setCurrentReasoningEffort,
   setModelPickerOpen
 } from '@/store/session'
-import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import { reopenLastClosedTile } from '@/store/session-states'
 import {
   $switcherOpen,
@@ -146,6 +152,8 @@ import {
   sessionRoute,
   SETTINGS_ROUTE
 } from '../routes'
+
+import { stepTileReasoning } from './step-tile-reasoning'
 
 function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolean {
   if ($findInPage.get().active && findBarClaimsCombo(combo)) {
@@ -196,6 +204,9 @@ export interface KeybindRuntimeDeps {
 type HandlerMap = Record<string, () => unknown>
 
 const SWITCHER_MODIFIER_KEYS = new Set(['Alt', 'Control', 'Meta', 'Shift'])
+/** Actions that open a search box outside the palette. */
+const SEARCH_ACTIONS: ReadonlySet<string> = new Set(['session.focusSearch', 'view.findInPage'])
+
 // A dialog that is open, not one animating closed (Radix flips data-state before its exit).
 const OPEN_DIALOG = '[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"]'
 
@@ -289,11 +300,15 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     goToSession(openOrAdvanceSwitcher(direction))
   }
 
-  // ⌃Tab cycles the focused session/main tab strip; only a non-tabbed focus
-  // falls through to the recent-session switcher. Landing on the workspace
-  // under a full page routes back to the chat (same as view.tabSlot.1).
+  // ⌃Tab cycles the hovered / focused zone's tab strip (chat, page, right side
+  // panel, bottom tools); only a non-tabbed or sidebar-chrome target falls
+  // through to the recent-session switcher. Landing on the workspace under a
+  // full page routes back to the chat (same as view.tabSlot.1). Once a session
+  // switch is pending (Ctrl still held, HUD not yet up), later taps keep
+  // stepping sessions: the pointer drifting over a panel mid-hold must not
+  // re-target the chord to that panel's strip.
   const cycleTab = (direction: 1 | -1) => {
-    const pane = cycleTreeTabInFocusedZone(direction)
+    const pane = switcherActive() ? null : cycleTreeTabInFocusedZone(direction)
 
     if (pane) {
       leavePageForWorkspaceChat(pane)
@@ -347,6 +362,12 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   const reasoningRequestSeqRef = useRef(0)
 
   const stepSessionReasoning = (direction: 1 | -1) => {
+    if ($focusedSessionIsTile.get()) {
+      stepTileReasoning(direction, deps.requestGateway)
+
+      return
+    }
+
     const sessionId = $activeSessionId.get()
 
     // No live session: the draft's pick still steps (it ships on the next
@@ -398,9 +419,11 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // Toggle the composer pill's live model dropdown (pane under the pointer,
     // else active composer); no chat surface on screen → the full dialog.
     'composer.modelPicker': () => {
-      if (!requestModelMenuToggle()) {
-        setModelPickerOpen(true)
-      }
+      openForTyping(() => {
+        if (!requestModelMenuToggle({ now: true })) {
+          setModelPickerOpen(true)
+        }
+      })
     },
     'composer.voice': requestVoiceToggle,
     'composer.dictate': requestComposerDictation,
@@ -426,7 +449,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'nav.artifacts': () => navigateToWorkspacePage(navigate, ARTIFACTS_ROUTE),
     'nav.cron': () => navigate(CRON_ROUTE),
     'nav.agents': () => navigate(AGENTS_ROUTE),
-    'nav.back': () => goBack(navigate),
+    'nav.back': () => goBack(navigate, location),
     'nav.forward': historyForward,
 
     'session.new': () => {
@@ -434,7 +457,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       // the chat being viewed. Its claim answers whether it opened one, so a row that is unmounted, a
       // picker-only mount, or a row still loading its roster falls through to the plain fresh draft
       // below — the chord is never swallowed by a sidebar that cannot service it.
-      if (requestSimplifiedNewSession()) { return }
+      if (requestSimplifiedNewSession()) {
+        return
+      }
       // Match the sidebar New Session button. A plain keyboard new chat should
       // target the current live profile, not a stale per-profile quick-create
       // selection from a prior action.
@@ -491,9 +516,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     },
     'view.toggleReview': toggleFocusedReview,
     'view.toggleStatusbar': () =>
-      $portalShell.get()
-        ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen()
-        : toggleStatusbarVisible(),
+      $portalShell.get() ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen() : toggleStatusbarVisible(),
     'view.toggleProfileRail': toggleProfileRailVisible,
     'view.toggleSimpleMode': toggleSimpleMode,
     'view.toggleTabStrip': () => void toggleTargetZoneTabStrip(),
@@ -538,7 +561,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
       // Other overlays have their own search surfaces; chats keep the find bar.
       if (!isOverlayView(view)) {
-        openFindBar()
+        openForTyping(openFindBar)
       }
     },
     // ⌘G / ⌘⇧G are handled by the find bar's own capture-phase listener while
@@ -570,6 +593,12 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
         if (!handler) {
           return false
+        }
+
+        // Run from a palette row, a search box could not keep focus: the row runs before the
+        // palette closes, and its focus trap takes focus back. Close it first.
+        if (SEARCH_ACTIONS.has(actionId) && $commandPaletteOpen.get()) {
+          flushSync(closeCommandPalette)
         }
 
         handler()
@@ -842,7 +871,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         }
 
         event.preventDefault()
-        markKeybindHandled(event)
+        markKeybindHandled(event, actionId)
         recordAction(actionId, 'shortcut')
 
         return

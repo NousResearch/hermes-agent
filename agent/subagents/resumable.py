@@ -97,9 +97,9 @@ def _db_path_for(parent_agent: Any = None) -> Any:
     return profile_scope()
 
 
-def _write(target: Any, fn) -> Any:
+def _write(target: Any, fn, *, on_error: Any = None) -> Any:
     """``fn(ledger)`` on the subagent records of *target*'s profile store (a ``state.db`` path or a profile scope);
-    None when there is no store to write or the write failed."""
+    None when there is no store to write, ``on_error`` when the write failed."""
     if target is None:
         return None
     from persistence import ProfileScope
@@ -113,7 +113,7 @@ def _write(target: Any, fn) -> Any:
         return None
     except Exception:
         logger.warning("resumable subagent record write failed (%s)", target, exc_info=True)
-        return None
+        return on_error
 
 
 def _as_record(got: Any) -> Optional[dict[str, Any]]:
@@ -265,7 +265,8 @@ def _spec(child: Any) -> Optional[dict[str, Any]]:
     route = build.get("route")
     return {"goal": build.get("goal"), "context": build.get("context"), "toolsets": build.get("toolsets"),
             "endpoint": list(build.get("endpoint") or ()), "model": getattr(child, "model", None),
-            "session_id": session_id, "route_request": getattr(route, "request", None)}
+            "session_id": session_id, "route_request": getattr(route, "request", None),
+            "output_schema": build.get("output_schema")}
 
 
 def record_start(run: Any) -> None:
@@ -313,8 +314,8 @@ def record_start(run: Any) -> None:
                       # The async unit whose ledger row reports this run (``<call>-k`` with independent completions).
                       "unit_id": getattr(child, "_delegation_unit_id", None),
                       "task_index": getattr(run, "task_index", None),
-                      "start_cwd": start_cwd, "cwd": durable["cwd"], "worktree": prev.get("worktree")
-                      or run.worktree_info, "outcome": "running", "resume_mode": None,
+                      "start_cwd": start_cwd, "cwd": durable["cwd"], "worktree": run.worktree_info
+                      or prev.get("worktree"), "outcome": "running", "resume_mode": None,
                       # Kept across continues: a tree the child made in an earlier run is still its own.
                       "worktrees_at_start": prev.get("worktrees_at_start") or start_trees,
                       # A promise belongs to one stop: this run's own stop (or boot recovery) makes it afresh.
@@ -334,6 +335,10 @@ def record_start(run: Any) -> None:
                     return started.cancelled
                 if started.written:
                     return True
+            elif origin == "continue" and isinstance(cancel := prev.get("auto_cancel"), dict):
+                # A stop recorded on the claim while the child was built: the parent's later decision wins over
+                # its own continue. The claim stays on the child, so its hand-back applies that decision.
+                return f"Not continued: {cancel.get('note') or 'its parent stopped it'}"
             elif _upsert(ledger, sid, record, **columns, expected=stored):
                 return True
         return None
@@ -341,15 +346,34 @@ def record_start(run: Any) -> None:
     outcome = _write(path, _do)
     if isinstance(outcome, str):  # cancelled by the parent before it ran: no run record, the child does not start
         child._delegate_auto_cancelled = outcome
-        child._delegate_claim = None  # the row is the parent's now: cleanup must not hand any claim back
+        if origin == "auto":
+            child._delegate_claim = None  # the row is the parent's now: cleanup must not hand any claim back
         return
     if origin == "auto" and not outcome:
         # Fail closed: without its run record the parent's last word could not be checked, and a later retry would
         # check it while the child already runs. It does not start; cleanup hands the claim back to ``resumable``.
         child._delegate_auto_cancelled = "Not continued: its run record could not be written"
         return
+    if origin == "continue" and not outcome:  # same for the parent's own continue: ``refused_start`` reports it
+        return
     durable["pending"] = None if outcome else _do
     child._delegate_durable = durable
+
+
+_UNRECORDED_CONTINUE = ("Not continued: its run record could not be written, so a stop sent meanwhile could not be "
+                        "checked. Nothing ran; continue it again.")
+
+
+def refused_start(child: Any) -> Optional[tuple[str, str]]:
+    """``(status, reason)`` when a seeded run must not start: the parent's stop won (``interrupted``), or a continue
+    has no written run record (``error``): ``record_start`` failed or never ran, so a stop recorded on its claim may
+    be unseen. None = the run was validated and may dispatch."""
+    if isinstance(cancelled := getattr(child, "_delegate_auto_cancelled", None), str):
+        return "interrupted", cancelled
+    if getattr(child, "_delegate_run_origin", None) == "continue" and not isinstance(
+            getattr(child, "_delegate_durable", None), dict):
+        return "error", _UNRECORDED_CONTINUE
+    return None
 
 
 def _flush(durable: dict[str, Any]) -> bool:
@@ -662,9 +686,9 @@ def release_unstarted(child: Any, *, admission_failed: bool = False) -> bool:
     if not isinstance(claim, tuple) or (isinstance(durable, dict) and durable.get("pending") is None):
         return True
     path, sid, state, promised = claim
-    # A stop that reached this registered child before it ran (an automatic run failing closed) is the parent's
+    # A stop that reached this registered child before its run was admitted is the parent's
     # decision: the row ends ``stopped``, never handed back for the scheduler to resume.
-    stopped = (getattr(child, "_delegate_run_origin", None) == "auto"
+    stopped = (getattr(child, "_delegate_run_origin", None) in ("auto", "continue")
                and getattr(child, "_delegate_stop_requested", False) is True)
     # A missing start write alone does not prove the manual continue never ran.
     restore = promised if admission_failed and getattr(child, "_delegate_run_origin", None) == "continue" else None
@@ -708,13 +732,23 @@ def retry_hand_backs() -> None:
 
 
 def last_workspace(parent_agent: Any, sid: str) -> Optional[dict[str, Any]]:
-    """``{cwd, worktree}`` the child stopped in, for a continue to start there instead of the parent's cwd."""
+    """``{cwd, worktree}`` the child stopped in, for a continue to start there instead of the parent's cwd. An
+    isolated child gets its own worktree back or ``WorktreeUnavailable`` is raised."""
     record = _write(_db_path_for(parent_agent), lambda ledger: _row(ledger, sid)) or {}
     cwd = record.get("cwd")
+    worktree = record.get("worktree") if isinstance(record.get("worktree"), dict) else None
+    if worktree and worktree.get("path"):
+        from agent.subagents.worktree import reattach_subagent_worktree
+        kept = os.path.isdir(worktree["path"]) and not worktree.get("pruned")
+        info = reattach_subagent_worktree(worktree)
+        root = os.path.realpath(info["path"])
+        # A tree that was removed took the child's directory along: then only one inside it is a place to resume.
+        stay = isinstance(cwd, str) and os.path.isdir(cwd) and (
+            kept or os.path.realpath(cwd).startswith(root + os.sep))
+        return {"cwd": cwd if stay else info["path"], "worktree": info}
     if not (isinstance(cwd, str) and os.path.isdir(cwd)):
         return None
-    worktree = record.get("worktree") if isinstance(record.get("worktree"), dict) else None
-    return {"cwd": cwd, "worktree": worktree if worktree and os.path.isdir(worktree.get("path") or "") else None}
+    return {"cwd": cwd, "worktree": None}
 
 
 # ── worktree sweep pin ─────────────────────────────────────────────────────

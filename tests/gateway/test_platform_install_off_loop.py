@@ -18,6 +18,7 @@ from gateway.platform_registry import PlatformEntry, platform_registry
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.run import GatewayRunner
 from tests.waiting import async_wait_until
+from hermes_constants import get_hermes_home
 
 
 @pytest.mark.asyncio
@@ -238,3 +239,161 @@ async def test_resumed_boot_install_platform_refuses_a_bot_another_profile_serve
     assert slow not in runner.adapters, "a second consumer was connected for a bot another profile serves"
     runner._profile_adapters.pop("other")
     await runner.stop()
+
+
+def _secondary_profile(runner, tmp_path, monkeypatch, slow, name="profile-b"):
+    """Serve ``name`` (multiplexed) with ``slow`` enabled, as boot would; returns its home."""
+    runner.config.multiplex_profiles = True
+    home = tmp_path / name
+    home.mkdir()
+    runner._served_profile_signatures, runner._served_profile_homes = {}, {name: home}
+    cfg = GatewayConfig(multiplex_profiles=True, platforms={slow: PlatformConfig(enabled=True, token="t")})
+    monkeypatch.setattr(runner, "_load_secondary_profile_config", AsyncMock(return_value=cfg))
+    monkeypatch.setattr("gateway.config.load_gateway_config", lambda: cfg)
+    monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda _name: home)
+    monkeypatch.setattr("hermes_cli.env_loader.hydrate_profile_secret_sources", lambda _home: None)
+    return home
+
+
+def _secondaries_batch(runner, tmp_path, home):
+    return runner._start_secondary_profiles_parallel(
+        "default", [("default", tmp_path), ("profile-b", home)], {}, set(), lambda h: ("sig",), RuntimeError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["plain", "listener_without_route", "disabled_mid_install", "pause_cancelled_mid_boot"])
+async def test_secondary_profile_install_does_not_hold_the_boot_batch(tmp_path, monkeypatch, case):
+    """#147606 for a multiplexed profile: boot's secondary batch no longer waits for one platform's install.
+    Once it lands, the platform's first connect is boot's (a cold connect with ``--replace``, in its profile)
+    and reuses the install's verdict (the installer runs once even when its passive check stays False). A
+    port binder with no listener of its own and no default one is refused as boot refuses it, and a rescan
+    that disables the platform while it installs retires it: it never connects on the config boot read. An
+    update pause requested during boot and then cancelled (the production verbs) never strands it: it still
+    connects once the gateway runs, as boot would have: the one install's verdict and a cold connect with
+    boot's ``--replace`` (asserted after publication)."""
+    listener_without_route = case == "listener_without_route"
+    runner, release, installed, installs, slow, _healthy = _boot_with_slow_install(tmp_path, monkeypatch)
+    home = _secondary_profile(runner, tmp_path, monkeypatch, slow)
+    entry = platform_registry._entries["slowdeps"]
+    entry.check_fn = lambda: False
+    if listener_without_route:
+        entry.binds_port_fn = lambda _cfg: True
+    connects = []
+    connect = _Adapter.connect
+
+    async def observed(self, *, is_reconnect=False):
+        connects.append((get_hermes_home().name, is_reconnect, self._platform_lock_takeover_allowed))
+        return await connect(self, is_reconnect=is_reconnect)
+
+    monkeypatch.setattr(_Adapter, "connect", observed)
+    runner._platform_lock_takeover_on_start = True  # `gateway run --replace`
+    try:
+        await asyncio.wait_for(_secondaries_batch(runner, tmp_path, home), timeout=10)
+        assert not installed.is_set(), "the secondary batch waited for the dependency install"
+        runner._platform_lock_takeover_on_start = False  # boot over: only the deferred first connect keeps it
+        if case == "pause_cancelled_mid_boot":  # the control socket takes a pause before boot finishes
+            from gateway.restart_when_idle import cancel_update_pause, request_service_restart
+            monkeypatch.setattr(runner, "_awaitable_work_count", lambda: 1, raising=False)  # waits for idle
+            monkeypatch.setattr(runner, "stop", AsyncMock(), raising=False)
+            assert request_service_restart(runner) is True
+            release.set()
+            assert await asyncio.to_thread(installed.wait, 10)
+            [deferred] = list(runner._deferred_install_tasks)
+            checks: list = []
+            abort = runner._startup_should_abort
+            monkeypatch.setattr(runner, "_startup_should_abort", lambda: checks.append(1) or abort())
+            await async_wait_until(lambda: len(checks) >= 3 or deferred.done(), timeout=10,
+                                   what="several readiness checks with the restart pending")
+            assert not deferred.done(), "a merely pending restart ended the deferred owner"
+            assert cancel_update_pause(runner)["cancelled"] is True
+        runner._running = True
+        if case == "disabled_mid_install":  # the user disables it in a NEW config read while it installs
+            disabled = GatewayConfig(multiplex_profiles=True, platforms={slow: PlatformConfig(enabled=False, token="t")})
+            monkeypatch.setattr(runner, "_load_secondary_profile_config", AsyncMock(return_value=disabled))
+            monkeypatch.setattr("gateway.config.load_gateway_config", lambda: disabled)
+            await asyncio.wait_for(runner._start_one_profile_adapters("profile-b", home, {}), timeout=10)
+    finally:
+        release.set()
+    await asyncio.wait_for(asyncio.gather(*runner._deferred_install_tasks, return_exceptions=True), timeout=30)
+    assert installs == [True], "the install ran again"
+    if case == "disabled_mid_install":
+        assert slow not in runner._profile_adapters.get("profile-b", {}) and connects == []
+        assert runner._secondary_platform_states("profile-b").get("slowdeps") != "connected"
+    elif listener_without_route:
+        assert slow not in runner._profile_adapters.get("profile-b", {}) and connects == []
+    else:
+        assert slow in runner._profile_adapters["profile-b"]
+        assert connects == [("profile-b", False, True)]
+        await runner._profile_adapters["profile-b"][slow].disconnect()
+    runner._running = False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["primary_starts_the_same_bot", "profile_unserved_mid_install"])
+async def test_deferred_secondary_install_stays_serialized_and_exclusive(tmp_path, monkeypatch, case):
+    """A deferred secondary install and the launch profile's deferred start of the same bot: exactly one
+    consumer is published, whichever connects first. An unserve during the install keeps the install's turn
+    until the installer really returns, so the next queued install never runs beside it."""
+    second_ran_beside = []
+    running = threading.Event()
+
+    def second_install():
+        second_ran_beside.append(running.is_set())
+        return False
+
+    runner, release, installed, installs, slow, _healthy = _boot_with_slow_install(
+        tmp_path, monkeypatch, extra=(("anotherdeps", lambda: False, second_install),))
+    home = _secondary_profile(runner, tmp_path, monkeypatch, slow)
+    entered = threading.Event()
+
+    def install():
+        running.set()
+        entered.set()
+        installs.append(True)
+        release.wait(timeout=10)
+        running.clear()
+        installed.set()
+        return True
+
+    platform_registry._entries["slowdeps"].ensure_deps_fn = install
+    gate, primary_connecting = asyncio.Event(), asyncio.Event()
+    connect = _Adapter.connect
+
+    async def held_primary(self, *, is_reconnect=False):
+        if not getattr(self, "_hermes_profile_name", None):  # the launch profile's connect waits mid-flight
+            primary_connecting.set()
+            await gate.wait()
+        return await connect(self, is_reconnect=is_reconnect)
+
+    monkeypatch.setattr(_Adapter, "connect", held_primary)
+    try:
+        if case == "primary_starts_the_same_bot":
+            pcfg = runner.config.platforms[slow]
+            await runner._prepare_primary_adapter(slow, pcfg, runner._primary_build_print(slow, pcfg),
+                                                  defer_install=True)
+        await asyncio.wait_for(_secondaries_batch(runner, tmp_path, home), timeout=10)
+        assert await asyncio.to_thread(entered.wait, 10)
+        runner._running = True
+        if case == "profile_unserved_mid_install":
+            await runner._defer_secondary_install("other", tmp_path, Platform("anotherdeps"),
+                                                  PlatformConfig(enabled=True, token="t2"), None)
+            await runner._unserve_profile("profile-b", home)
+        release.set()
+        if case == "primary_starts_the_same_bot":  # hold the launch profile mid-connect while the secondary
+            # reaches its own start, or let it go once the secondary already won the bot
+            await async_wait_until(lambda: slow in runner._profile_adapters.get("profile-b", {}) or (
+                primary_connecting.is_set() and slow not in runner._profile_failed_platforms.get("profile-b", {})),
+                timeout=20, what="the secondary's start finishing, beside or before the launch profile's")
+            await asyncio.sleep(0)
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(*runner._deferred_install_tasks, return_exceptions=True), timeout=30)
+        if case == "primary_starts_the_same_bot":
+            consumers = [a for a in (runner.adapters.get(slow), runner._profile_adapters.get("profile-b", {}).get(slow))
+                         if a is not None]
+            assert len(consumers) == 1, "one bot got two consumers"
+        else:
+            assert second_ran_beside == [False], "the next install ran beside one still installing"
+    finally:
+        release.set()
+        gate.set()
+        runner._running = False

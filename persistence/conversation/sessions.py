@@ -16,6 +16,7 @@ from typing import Any, Mapping, Optional, Protocol, Sequence, TypeAlias, runtim
 from ..authority.vocabulary import OwnerRule
 from ..core.errors import Conflict, TransientStoreError
 from ..core.identity import JsonValue, SessionId
+from .search import SenderScope
 
 __all__ = [
     "ACTIVITY_DESCRIPTION_MAX",
@@ -48,6 +49,7 @@ __all__ = [
     "SKILL_SCAFFOLD_PREFIX",
     "YOLO_KEY",
     "ArchiveChange",
+    "BotChatHead",
     "CanonicalTitleLocked",
     "CronRunEntry",
     "CronRunIdentity",
@@ -163,7 +165,7 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "reasoning_tokens", "cwd", "git_branch", "git_repo_root", "git_metadata_generation", "billing_provider",
     "billing_base_url", "billing_mode", "estimated_cost_usd", "actual_cost_usd", "cost_status", "cost_source",
     "pricing_version", "title", "title_source", "last_activity_at", "last_activity_description",
-    "last_activity_provenance", "api_call_count", "handoff_state", "handoff_platform", "handoff_error",
+    "last_activity_provenance", "turn_started_at", "api_call_count", "handoff_state", "handoff_platform", "handoff_error",
     "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
     "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name",
     "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at",
@@ -480,6 +482,8 @@ class SessionRecord:
     project_id: Optional[str] = None
     #: Durable message row id of the last inherited message copied when this branch was created (0 if empty).
     fork_after_row_id: Optional[int] = None
+    #: Epoch seconds the running turn started; ``None`` while idle, on an ended row, and on a store without the column.
+    turn_started_at: Optional[float] = None
 
     def as_session_row(self) -> dict[str, JsonValue]:
         return {**self._row_cells(), **self._marker_cells()}
@@ -609,13 +613,15 @@ class SessionListEntry:
 
 @dataclass(frozen=True, slots=True)
 class SessionListRow:
-    """The picker columns of one row."""
+    """The picker and identity columns of one row, read without waiting for queued usage (no token column)."""
 
     session_id: SessionId
     source: str
     title: Optional[str]
     started_at: float
     ended_at: Optional[float]
+    end_reason: Optional[str]
+    parent_session_id: Optional[SessionId]
     message_count: int
     model: Optional[str]
     hidden: bool
@@ -693,8 +699,34 @@ class SessionEdge:
 
 
 @dataclass(frozen=True, slots=True)
+class BotChatHead:
+    """The FIFO that owns the turn and the physical transcript producers pin.
+
+    The title selects a member, not necessarily the owner. Only the receipt
+    proves membership. Readers inside a transaction supply its own lookups.
+    """
+
+    owner: SessionId
+    tip: SessionId
+
+    @classmethod
+    def resolve(cls, session_id, lineage_owner, current_segments) -> BotChatHead:
+        owner = lineage_owner(session_id)
+        return cls(owner, current_segments([owner]).get(owner, session_id))
+
+    def matches(self, other: BotChatHead) -> bool:
+        # Unbound legacy compression segments only share the tip.
+        return self.owner == other.owner or self.tip == other.tip
+
+    @staticmethod
+    def display_title(root_title, end_reason, tip_title) -> str:
+        # Legacy compression summaries expose the continuation's title.
+        return (tip_title if end_reason == END_REASON_COMPRESSION else root_title) or ""
+
+
+@dataclass(frozen=True, slots=True)
 class RosterSession:
-    """A roster conversation: the row, its compression tip (``resolved_id``), the tip's title, the root's title, the tip's latest dialogue line (80 characters then ``...``), and the tip's stamps and message count."""
+    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), and the tip's stamps and message count."""
 
     id: SessionId
     resolved_id: SessionId
@@ -753,6 +785,8 @@ class RecentBrowseQuery:
     timeout_seconds: float = 3.0
     candidate_limit: Optional[int] = None
     lineage_limit: Optional[int] = None
+    #: Only sessions this :class:`~persistence.conversation.search.SenderScope` admits; ``None`` = no limit.
+    sender_scope: Optional[SenderScope] = None
 
     def __post_init__(self) -> None:
         limit = max(1, int(self.limit))
@@ -851,6 +885,8 @@ class PendingAdmissionRef:
     admission_id: str
     seq: int
     status: str
+    #: When the claim that started it committed; ``None`` while queued.
+    started_at: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1114,10 +1150,6 @@ class SessionRepository(Protocol):
         """Stamp an owner on rows whose owner is unset or blank; returns how many. ``stamp`` is the owner to write (stripped; blank stamps nothing); ``None`` stamps the store's own profile, so a store with no owner stamps nothing."""
         ...
 
-    def backfill_acp_session_cwds(self) -> int:
-        """Copy ``model_config.cwd`` into the cwd of ``acp`` rows that lack one; returns how many."""
-        ...
-
     def retag_worker_sessions(self, workspaces_root: str) -> int:
         """Retag ``cli`` rows at or under the root as ``kanban`` once per root (state-meta gate); returns how many."""
         ...
@@ -1129,12 +1161,13 @@ class SessionRepository(Protocol):
         *,
         description: Optional[str] = None,
         provenance: Optional[str] = None,
+        turn_started_at: Optional[float] = None,
     ) -> None:
-        """Stamp ``last_activity_at`` (default now) with its labels when it is newer than the stored stamp. Waits at most the activity patience (``StoreContention``)."""
+        """Stamp ``last_activity_at`` (default now) with its labels when it is newer than the stored stamp. ``turn_started_at`` is the start of the turn that sends the stamp: it lands as the row's turn clock unless a started admission of the conversation times the turn already; ``None`` (a stamp outside a turn) and an ended row leave no new clock. Waits at most the activity patience (``StoreContention``)."""
         ...
 
     def clear_activity_labels(self, session_id: SessionId) -> None:
-        """Clear the activity labels and keep the stamp; skips the write when already clear."""
+        """Clear the activity labels and the turn clock and keep the stamp; the clock of a still-started admission stays. Skips the write when already clear."""
         ...
 
     # ── reads ──
@@ -1257,11 +1290,21 @@ class SessionRepository(Protocol):
         ...
 
     def list_row(self, session_id: SessionId) -> Optional[SessionListRow]:
-        """The picker columns of one row."""
+        """The picker and identity columns of one row; never waits on the usage writer, so a turn reads it on its critical path."""
         ...
 
     def summary(self, session_id: SessionId, *, compact_rows: bool = False) -> Optional[SessionListEntry]:
         """One row with the listing facets, unprojected."""
+        ...
+
+    def summaries_by_ids(
+        self,
+        session_ids: Sequence[SessionId],
+        *,
+        compact_rows: bool = False,
+        include_preview: bool = True,
+    ) -> dict[SessionId, SessionListEntry]:
+        """Batch form of ``summary`` keyed by id; missing ids are omitted. ``include_preview=False`` skips message preview extraction and branch-first-message hydration."""
         ...
 
     def records_created_surface(self) -> bool:

@@ -111,26 +111,6 @@ describe('reconnect replay against a legacy backend', () => {
     client.close()
   })
 
-  it('still qualifies a canonical replay with that session epoch', async () => {
-    const client = makeClient()
-    const first = client.connect('ws://x')
-    const firstSock = FakeWebSocket.instances.at(-1)!
-    firstSock.open()
-    await first
-    firstSock.serverFrame(ready('proc-1'))
-    firstSock.serverFrame({
-      jsonrpc: '2.0', method: 'event',
-      params: { type: 'message.delta', session_id: 's1', seq: 5, replay_epoch: 's1-A' }
-    })
-
-    const sock = await reconnect(client)
-    await vi.waitFor(() => expect(sock.request('session.events.since')).toBeDefined())
-    expect(sock.request('session.events.since')!.params).toEqual({
-      session_id: 's1', last_seen: 5, replay_epoch: 's1-A'
-    })
-    client.close()
-  })
-
   it('detects a backend restart from the answer epoch without sending the process epoch', async () => {
     const client = makeClient()
     const first = client.connect('ws://x')

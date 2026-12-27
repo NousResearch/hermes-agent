@@ -33,23 +33,23 @@ def owner_requests_tool_dispatch(frame: dict) -> bool:
     return isinstance(asked, dict) and asked.get('before_handler') is True
 
 
-def _stopped(agent: Any) -> dict[str, str] | None:
+def _stopped(agent: Any) -> dict[str, Any] | None:
     # A sequential deadline abandons the call through this thread's interrupt bit and the call's claim; the
     # claim alone outlives the worker, which clears the bit on exit while middleware may still run the callback.
     if getattr(agent, "_interrupt_requested", False) or is_interrupted() or _worker_abandoned():
-        return {"error": DISPATCH_INTERRUPTED, "message": f"Tool was not executed. {interrupt_skip_wording(agent)}"}
+        return {"error": DISPATCH_INTERRUPTED, "message": f"Tool was not executed. {interrupt_skip_wording(agent)}", "executed": False}
     return None
 
 
-def refuse_unrecorded_dispatch(agent: Any, ref: Any) -> dict[str, str] | None:
+def refuse_unrecorded_dispatch(agent: Any, ref: Any) -> dict[str, Any] | None:
     """``None`` when the handler of ``ref`` may run now; else the blocked body (the JSON the model sees).
 
     Only a store that records dispatches (``records_tool_dispatch is True``) is asked. A Stop or abandonment
     seen before the write or after it returns, a missing call id, or a write that is not committed (storage
     unavailable, stale epoch or generation, permission refused) blocks the call. A committed record whose call
     is then blocked is the safe direction: the record means "may have run", and the blocked result row that
-    follows, when the store can still save it, settles it as not run, except after the executor abandoned the
-    call, where its timeout or cancel row stands and the outcome stays unknown.
+    follows, when the store can still save it, settles it as not run, including when abandonment wins the dispatch race.
+    After dispatch, a timeout or cancel row leaves the outcome unknown.
     """
     store = getattr(agent, "_session_db", None)
     if store is None or getattr(store, "records_tool_dispatch", False) is not True:
@@ -57,11 +57,11 @@ def refuse_unrecorded_dispatch(agent: Any, ref: Any) -> dict[str, str] | None:
     if (stopped := _stopped(agent)) is not None:
         return stopped
     if not ref.call_id:
-        return {"error": DISPATCH_UNRECORDED, "message": _UNRECORDED_MESSAGE}
+        return {"error": DISPATCH_UNRECORDED, "message": _UNRECORDED_MESSAGE, "executed": False}
     from agent.runtime_session_store import call_off_event_loop
     try:
         call_off_event_loop(store.record_tool_dispatch, agent.session_id, ref.call_id, ref.name)
     except Exception as exc:  # health: allow BLE001 -- any uncommitted record blocks the handler; the store keeps the failure
         logger.warning("tool %s (%s) not dispatched: its dispatch record was not committed: %s", ref.name, ref.call_id, exc)
-        return {"error": DISPATCH_UNRECORDED, "message": _UNRECORDED_MESSAGE}
+        return {"error": DISPATCH_UNRECORDED, "message": _UNRECORDED_MESSAGE, "executed": False}
     return _stopped(agent)

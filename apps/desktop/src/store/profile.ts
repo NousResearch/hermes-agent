@@ -38,6 +38,7 @@ import {
   openGatewayForAgent,
   openGatewayForProfile
 } from '@/store/gateway'
+import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 import { notifyError } from '@/store/notifications'
 import { notifyRemoteOverrideAuthFailure } from '@/store/profile-remote-override'
 import { dismissProfileSwitchFailure, invalidateProfileSwitch, trackProfileSwitch } from '@/store/profile-switch-state'
@@ -148,9 +149,13 @@ export function setActiveProfile(name: string): void {
 // every in-flight fetch: the response still resolves for its caller, but it
 // no longer writes the shared cache ("guard against the past").
 let profileListEpoch = 0
+let lastProfilesFetchedAt = -Infinity
+let lastProfilesFetchedEpoch = -1
 
 export function invalidateProfileListFetches(): void {
   profileListEpoch += 1
+  lastProfilesFetchedAt = -Infinity
+  lastProfilesFetchedEpoch = -1
   // Detach the single-flight slot too: a caller arriving AFTER a backend
   // switch must start a fresh fetch against the new backend, not ride the
   // previous backend's in-flight retry chain.
@@ -163,9 +168,69 @@ export function invalidateProfileListFetches(): void {
 // share one retry chain instead of stampeding /api/profiles (#70679).
 let refreshInFlight: Promise<ProfileInfo[]> | null = null
 
-export function refreshProfiles(): Promise<ProfileInfo[]> {
+// A poll that returns the same list must not repaint the rail. `$profiles` feeds
+// PortalSidebar (1,700+ fibers), SplashTriggers, ChatIdentityChip, ChatHeader and
+// PortalComposer: publishing a fresh array for identical rows froze the app for
+// 82–140ms on a no-change /api/profiles response. Compare every field the UI reads
+// and keep the previous array identity when nothing moved.
+function sameProfileList(prev: ProfileInfo[], next: ProfileInfo[]): boolean {
+  return (
+    prev.length === next.length &&
+    prev.every((profile, index) => {
+      const incoming = next[index]
+
+      return (
+        incoming !== undefined &&
+        profile.bot_title === incoming.bot_title &&
+        profile.display_name === incoming.display_name &&
+        profile.display_name_from_machine === incoming.display_name_from_machine &&
+        profile.has_env === incoming.has_env &&
+        profile.is_default === incoming.is_default &&
+        profile.model === incoming.model &&
+        profile.name === incoming.name &&
+        profile.path === incoming.path &&
+        profile.provider === incoming.provider &&
+        profile.skill_count === incoming.skill_count
+      )
+    })
+  )
+}
+
+function sameUnfinishedDeletes(prev: UnfinishedProfileDelete[], next: UnfinishedProfileDelete[]): boolean {
+  return (
+    prev.length === next.length &&
+    prev.every((entry, index) => {
+      const incoming = next[index]
+
+      return (
+        incoming !== undefined &&
+        entry.message === incoming.message &&
+        entry.name === incoming.name &&
+        entry.path === incoming.path
+      )
+    })
+  )
+}
+
+export interface RefreshProfilesOptions {
+  /** Reuse the cached `$profiles` list when it was fetched in the current epoch
+   *  within this many milliseconds. Omit (or pass `0`) for an authoritative read. */
+  maxAgeMs?: number
+}
+
+export function refreshProfiles(options?: RefreshProfilesOptions): Promise<ProfileInfo[]> {
   if (refreshInFlight) {
     return refreshInFlight
+  }
+
+  const maxAgeMs = options?.maxAgeMs ?? 0
+
+  if (
+    maxAgeMs > 0 &&
+    lastProfilesFetchedEpoch === profileListEpoch &&
+    Date.now() - lastProfilesFetchedAt < maxAgeMs
+  ) {
+    return Promise.resolve($profiles.get())
   }
 
   const flight = (async () => {
@@ -180,14 +245,30 @@ export function refreshProfiles(): Promise<ProfileInfo[]> {
         const unfinished = response?.unfinished_deletes?.length ? response.unfinished_deletes : NO_UNFINISHED_DELETES
 
         if (epoch === profileListEpoch && Array.isArray(response?.profiles)) {
+          lastProfilesFetchedAt = Date.now()
+          lastProfilesFetchedEpoch = epoch
           batch(() => {
             if (source !== null) {
-              $profilesByConnection.set(new Map($profilesByConnection.get()).set(source, profiles))
-              $unfinishedDeletesByConnection.set(new Map($unfinishedDeletesByConnection.get()).set(source, unfinished))
+              const byConnection = $profilesByConnection.get()
+
+              if (!sameProfileList(byConnection.get(source) ?? NO_PROFILES, profiles)) {
+                $profilesByConnection.set(new Map(byConnection).set(source, profiles))
+              }
+
+              const deletesByConnection = $unfinishedDeletesByConnection.get()
+
+              if (!sameUnfinishedDeletes(deletesByConnection.get(source) ?? NO_UNFINISHED_DELETES, unfinished)) {
+                $unfinishedDeletesByConnection.set(new Map(deletesByConnection).set(source, unfinished))
+              }
             }
 
-            $profiles.set(profiles)
-            $unfinishedProfileDeletes.set(unfinished)
+            if (!sameProfileList($profiles.get(), profiles)) {
+              $profiles.set(profiles)
+            }
+
+            if (!sameUnfinishedDeletes($unfinishedProfileDeletes.get(), unfinished)) {
+              $unfinishedProfileDeletes.set(unfinished)
+            }
           })
         }
 
@@ -990,6 +1071,33 @@ function releaseWhenAborted(promise: Promise<void>, signal?: AbortSignal): Promi
   })
 }
 
+/** The gateway activation that put the published agent in front. Every activation moves the epoch
+ *  on as it starts and it never goes back, so any other one (a Retry still dialing, a removed
+ *  connection's fallback) leaves this behind and the next selection takes the full path, which
+ *  supersedes it. */
+let frontActivationEpoch: null | number = null
+
+/** Whether the open foreground socket, the profile pointer and the published descriptor all name
+ *  this agent. Any one of them alone can lag the others (see `ensureGatewayProfile`). */
+function agentIsInFront(connectionId: string, target: string): boolean {
+  const descriptor = $connection.get()
+
+  if (
+    !descriptor ||
+    $gateway.get()?.connectionState !== 'open' ||
+    activeGatewayConnectionId() !== connectionId ||
+    (descriptor.connectionId || (descriptor.mode === 'local' ? 'local' : '')) !== connectionId ||
+    normalizeProfileKey($activeGatewayProfile.get()) !== target
+  ) {
+    return false
+  }
+
+  return (
+    normalizeProfileKey(activeGatewayProfileKey()) === target ||
+    (descriptor.sharedPrimary === true && normalizeProfileKey(descriptor.profile) === target)
+  )
+}
+
 export async function ensureGatewayAgent(
   connectionId: null | string,
   profile: string,
@@ -1007,6 +1115,24 @@ export async function ensureGatewayAgent(
   }
 
   profileSelectionRevision += 1
+
+  // Another chat of the agent already in front: nothing to activate. Re-running the switch asked
+  // main for the same descriptor and republished $connection, which redrew every mounted chat.
+  // A caller with a commit hook still gets its serialized section.
+  if (
+    !gatewaySwitch &&
+    !beforeActivate &&
+    $gatewayActivationEpoch.get() === frontActivationEpoch &&
+    agentIsInFront(connection, target)
+  ) {
+    if (!preserveFailureRetry) {
+      dismissProfileSwitchFailure()
+    }
+
+    setComposerSelectionOwner(connection, target)
+
+    return
+  }
 
   // Serialize against any in-flight profile/agent switch (shared mutex). A
   // loop, not a single await: several waiters wake from the same settled
@@ -1050,6 +1176,9 @@ export async function ensureGatewayAgent(
       ? ensureGatewayForAgent(connection, target, { signal })
       : ensureGatewayForAgent(connection, target)
 
+    // Both of its routes move the epoch before their first await, so this is this activation's own.
+    const activationEpoch = $gatewayActivationEpoch.get()
+
     const [descriptor, activated] = await Promise.all([resolveConnectionForAgent(connection, target), activation])
 
     if (signal?.aborted) {
@@ -1081,6 +1210,7 @@ export async function ensureGatewayAgent(
       // atom wakes forced model reseeds or a picker can persist a selection.
       setComposerSelectionOwner(connection, target)
       $activeGatewayProfile.set(target)
+      frontActivationEpoch = activationEpoch
     })
   })()
 

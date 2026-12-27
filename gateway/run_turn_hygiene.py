@@ -11,17 +11,22 @@ import os
 import queue
 import threading
 import time
+from agent.compaction.compression_lock_attestation import deferred_session, is_in_place_fenced
 from agent.i18n import t
-from agent.prepared_compaction import hand_over, release_for_agent
+from agent.compaction.prepared_compaction import hand_over, release_for_agent
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.config import Platform
+from gateway.run_compression_hold import (
+    DetachedHygiene, compression_active_for_decision, confirmed_holder, detached_marker,
+    hold_for_inflight_compression, note_turn_hold_observed, read_lock_bounded, register_detached_hygiene,
+)
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent
 from gateway.session import (
-    SessionSource, _session_key_namespace, build_channel_continuity_note,
+    AsyncSessionStore, SessionSource, _session_key_namespace, build_channel_continuity_note,
     build_session_context,
 )
 from gateway.session_transcript import TranscriptReadError
@@ -40,7 +45,39 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 
 
+def _route(hs) -> tuple[str | None, str | None, str | None]:
+    return hs.model, hs.provider, hs.base_url
+
+
+def _fits_snapshot(hs, plan, history, event, reserve: int = 0) -> bool:
+    """Provisional only: no row clipping, explicit policy, media or pressure near overflow."""
+    from agent.model_metadata import estimate_messages_tokens_rough
+    cfg = hs.data.get("compression", {}) if isinstance(hs.data, dict) else None
+    if (not isinstance(cfg, dict) or "hygiene_max_turn_hold_seconds" in cfg
+            or not hs.compression_enabled or len(history) > hs.hard_msg_limit
+            or getattr(event, "media_urls", None) or not isinstance(event.text, str)):
+        return False
+    fresh = estimate_messages_tokens_rough(history)
+    return 0 < max(fresh, plan.approx_tokens) + len(event.text.encode()) + reserve < plan.warn_token_threshold
+
+
 class GatewayTurnHygieneMixin:
+    async_session_store: AsyncSessionStore
+
+    @dataclasses.dataclass
+    class _HygieneAttempt:
+        """One detached hygiene compression attempt. ``cleanup_deferred`` is shared mutable state: wait
+        handlers set it on raise paths; the owning ``finally`` reads it to decide on cleanup now."""
+        agent: Any
+        meta: Any
+        commit_fence: Any = None
+        future: Any = None
+        wait_started: float = 0.0
+        cleanup_deferred: bool = False
+        history: Any = None
+        early_key: Optional[str] = None
+        detached_holder: Optional[str] = None
+
     @dataclasses.dataclass
     class _HygienePlan:
         """Hygiene pre-check outcome for one turn."""
@@ -168,10 +205,24 @@ class GatewayTurnHygieneMixin:
             pass
         return hs
 
+    def _hygiene_local_tokens(self, hs, history, session_id) -> tuple[int, str]:
+        """``(tokens, source)`` without a provider reading at hand: the anchor persisted on the session row
+        (real count + delta of what was appended since, survives gateway restarts), else the rough estimate
+        (runs 30-50% high, which only fires hygiene early — safe). Do NOT compensate with a threshold multiplier."""
+        from agent.compaction.context_accounting import image_cost_context, learned_image_token_cost, persisted_anchor_tokens
+        from agent.model_metadata import estimate_messages_tokens_rough
+        store = getattr(self, "persistence", None)
+        # Images in any local delta/estimate are priced at the cost learned from this model's usage.
+        with image_cost_context(learned_image_token_cost(hs.model, hs.base_url)):
+            anchored = persisted_anchor_tokens(store, session_id, history, persistence=store)
+            if anchored is not None:
+                return anchored, "anchored"
+            return estimate_messages_tokens_rough(history), "estimated"
+
     async def _hmwa_hygiene_plan(self, hs, history, session_entry, session_key):
         """Decide whether hygiene compression fires this turn (token/message thresholds, DB-backed
         failure cooldown, in-flight compression)."""
-        from agent.model_metadata import estimate_messages_tokens_rough, get_model_context_length_async
+        from agent.model_metadata import get_model_context_length_async
         _hyg_context_length = await get_model_context_length_async(
             hs.model, base_url=hs.base_url or "", api_key=hs.api_key or "",
             config_context_length=hs.config_context_length, provider=hs.provider or "",
@@ -180,24 +231,12 @@ class GatewayTurnHygieneMixin:
         _warn_token_threshold = int(_hyg_context_length * 0.95)
         _msg_count = len(history)
 
-        # Real usage decides: the API-reported prompt count, else the anchor persisted on the session
-        # row (real count + delta of what was appended since, survives gateway restarts), else the
-        # rough estimate (runs 30-50% high, which only fires hygiene early — safe). Do NOT compensate
-        # with a threshold multiplier.
-        from agent.image_token_cost import image_cost_context, learned_image_token_cost
-        _anchored = None
-        # Images in any local delta/estimate are priced at the cost learned from this model's usage.
-        with image_cost_context(learned_image_token_cost(hs.model, hs.base_url)):
-            if session_entry.last_prompt_tokens <= 0:
-                from agent.usage_anchor import persisted_anchor_tokens
-                _store = getattr(self, "persistence", None)
-                _anchored = persisted_anchor_tokens(_store, session_entry.session_id, history, persistence=_store)
-            if session_entry.last_prompt_tokens > 0:
-                _approx_tokens, _token_source = session_entry.last_prompt_tokens, "actual"
-            elif _anchored is not None:
-                _approx_tokens, _token_source = _anchored, "anchored"
-            else:
-                _approx_tokens, _token_source = estimate_messages_tokens_rough(history), "estimated"
+        # Real usage decides: the API-reported prompt count, else a local figure for the whole history.
+        if session_entry.last_prompt_tokens > 0:
+            _approx_tokens, _token_source = session_entry.last_prompt_tokens, "actual"
+        else:  # a store read, then hashing or counting every message: off the loop
+            _approx_tokens, _token_source = await asyncio.to_thread(
+                self._hygiene_local_tokens, hs, history, session_entry.session_id)
 
         # Hard safety valve: force compression at an extreme message count regardless of tokens,
         # breaking the disconnect → no token data → no compression spiral. 5000 clears 1M+ sessions.
@@ -221,14 +260,13 @@ class GatewayTurnHygieneMixin:
                     )
                     _needs_compress = False
 
-        if _needs_compress and await self._session_has_compression_in_flight(session_key):
-            # A prior compression still holds the durable lock (e.g. a shielded worker left by /stop):
-            # another attempt would wait up to 600s behind a commit the fence will refuse.
-            logger.info(
-                "Session hygiene: skipping compression for %s; "
-                "another compression is already in flight", session_entry.session_id,
-            )
-            _needs_compress = False
+        if _needs_compress:
+            # Only a clear lock permits another attempt: a prior worker can outlive /stop.
+            active = await compression_active_for_decision(self, session_key)
+            if active is not False:
+                reason = "another compression is already in flight" if active else "compression check timed out"
+                logger.info("Session hygiene: skipping compression for %s; %s", session_entry.session_id, reason)
+                _needs_compress = False
 
         if _needs_compress:
             logger.info(
@@ -244,7 +282,7 @@ class GatewayTurnHygieneMixin:
         transcript; raises ``HygieneTurnHoldExceeded`` (turn-hold budget) or
         ``asyncio.TimeoutError`` (idle/ceiling/fence cancel) for the caller's handlers. Idle timeout
         (fence ticks per streamed token) + hard ceiling (moved back by prompt reading) + turn-hold cap."""
-        from agent.conversation_compression_deadline import effective_ceiling
+        from agent.compaction.conversation_compression_deadline import effective_ceiling
         from gateway.run import HygieneTurnHoldExceeded, hygiene_wait_should_extend
         fence = attempt.commit_fence
         while True:
@@ -284,6 +322,14 @@ class GatewayTurnHygieneMixin:
                         f"turn-hold budget {hs.max_turn_hold_seconds:.1f}s "
                         f"elapsed after {_hyg_waited:.1f}s"
                     )
+                key = getattr(attempt, "early_key", None)
+                holder = getattr(attempt.agent, "_active_compression_lock_holder", None) if key else None
+                if key and holder and fence.commit_watermark_fenced and not attempt.future.done():
+                    attempt.early_key = None  # one durable probe; a failed check keeps the normal deadline
+                    if await confirmed_holder(self, key, holder, hs.max_turn_hold_seconds - _hyg_waited):
+                        if not fence.is_cancelled and not attempt.future.done():
+                            attempt.detached_holder = holder
+                            raise HygieneTurnHoldExceeded("eligible background compression")
                 if hygiene_wait_should_extend(
                     idle=_idle, timeout=hs.timeout_seconds, waited=_hyg_waited,
                     ceiling=_ceiling, fence_cancelled=fence.is_cancelled,
@@ -349,7 +395,8 @@ class GatewayTurnHygieneMixin:
         )
         _record_hygiene_cooldown(self, session_id, _hyg_cooldown, reason)
 
-    async def _hmwa_hygiene_on_turn_hold(self, attempt, hs, session_entry, session_key, source, exc):
+    async def _hmwa_hygiene_on_turn_hold(self, attempt, hs, session_entry, session_key, source, exc,
+                                         reserve: int | None = None):
         """``except HygieneTurnHoldExceeded`` body: keep or cancel the worker's commit admission,
         notify the user, and re-raise; returns the compressed transcript only when the worker
         was already committing.
@@ -367,6 +414,13 @@ class GatewayTurnHygieneMixin:
         _hyg_keep_admission = bool(getattr(fence, "commit_watermark_fenced", False)) and not fence.is_cancelled
         if _hyg_keep_admission:
             self._hmwa_hygiene_defer_cleanup(attempt, "session hygiene turn-hold")
+            # Charge the attempt only for the time this turn waited while it held the lock (from its
+            # acquisition, not from the worker launch), so the next fresh turn waits just the rest.
+            _hyg_holder = getattr(attempt.agent, "_active_compression_lock_holder", None)
+            _hyg_since = getattr(attempt.agent, "_active_compression_lock_acquired_at", None)
+            if isinstance(_hyg_since, (int, float)) and not isinstance(_hyg_since, bool):
+                _hyg_since = max(_hyg_since, attempt.wait_started)
+            note_turn_hold_observed(self, session_key, _hyg_holder, _hyg_since, time.monotonic())
             # NO retry-after here (it would also block the agent-side preflight compressor); spacing
             # comes from the durable compression lock. The done-callback records the flat retry-after
             # ONLY if the worker ends without committing anything.
@@ -402,6 +456,13 @@ class GatewayTurnHygieneMixin:
                     )
 
             attempt.future.add_done_callback(_hyg_adopt_or_space_retry)
+            if attempt.detached_holder and reserve is not None:
+                job = DetachedHygiene(
+                    detached_marker(_sid, attempt.detached_holder, attempt.future, fence), _route(hs), reserve,
+                )
+                deferred_session.set(job.marker)
+                register_detached_hygiene(self, session_key, job, attempt.future)
+                raise exc
             _log_suffix = (
                 " — the watermark-fenced worker keeps its commit admission and the summary "
                 "will be adopted when it finishes"
@@ -511,17 +572,18 @@ class GatewayTurnHygieneMixin:
     async def _hmwa_hygiene_adopt_transcript(
         self, attempt, _compressed, history, plan, *, session_entry, source, _quick_key, run_generation,
     ):
-        """Adopt a finished compression (rotation / in-place / refused); publishes the transcript to
+        """Adopt a finished compression (in-place / adopted continuation / refused); publishes the transcript to
         continue with on ``attempt.history``. Returns ``(rotated, in_place, new_count, new_tokens)``.
 
-        Rewrite only on rotation (NEW session id): in-place compaction already soft-archived the
+        Compaction itself never changes the session id; a NEW id means the agent adopted a live continuation an
+        older build or mixed-version worker published, which is persisted and repointed here. In-place compaction already soft-archived the
         old rows and rewrite_transcript() would DELETE them; neither rotation nor in-place signals
         FAILURE and an unconditional rewrite would leave only the summary. Write-before-repoint:
         a repoint-then-failed-rewrite would point the live entry at an empty session."""
         from gateway.run_turn import hygiene_no_commit_reason
         from agent.model_metadata import estimate_messages_tokens_rough
         _hyg_agent = attempt.agent
-        # _compress_context rotates to a NEW session_id so the old transcript stays intact/searchable.
+        # A NEW session_id: _compress_context adopted a continuation an older build already published.
         _hyg_new_sid = _hyg_agent.session_id
         _hyg_rotated = _hyg_new_sid != session_entry.session_id
         _hyg_in_place = bool(getattr(_hyg_agent, "_last_compaction_in_place", False))
@@ -668,6 +730,7 @@ class GatewayTurnHygieneMixin:
             self, session_key, session_entry.session_id, auto_mode=_hyg_codex_auto, history=history,
             approx_tokens=plan.approx_tokens, timeout_seconds=hs.total_ceiling_seconds,
             failure_cooldown_seconds=hs.failure_cooldown_seconds,
+            hard_limit_reached=plan.msg_count >= hs.hard_msg_limit,
         )
         logger.info(
             "Session hygiene (codex app-server): %s (session=%s, mode=%s, ~%s tokens)",
@@ -723,9 +786,6 @@ class GatewayTurnHygieneMixin:
         _hyg_agent, _hyg_session_db = await self._hmwa_hygiene_build_agent(_hyg_model, _hyg_runtime, session_entry)
         attempt.agent = _hyg_agent
         try:
-            # Hygiene owns the session binding, so prefer in-place compaction over minting a
-            # continuation child. Without a SessionDB this stays False.
-            _hyg_agent.compression_in_place = True
             _hyg_engine = getattr(_hyg_agent, "context_compressor", None)
             _bind_hyg_state = getattr(_hyg_engine, "bind_session_state", None)
             if callable(_bind_hyg_state):
@@ -746,6 +806,10 @@ class GatewayTurnHygieneMixin:
             _hyg_commit_fence = CompressionCommitFence(total_ceiling_seconds=hs.total_ceiling_seconds)
             # Default executor (NOT self._get_executor): a hung summary must never occupy an
             # agent-work slot. MUST run in the caller's contextvars (multiplex secret scope).
+            reserve = getattr(_hyg_engine, "max_tokens", None) or getattr(_hyg_agent, "max_tokens", None)
+            fit_reserve = reserve if type(reserve) is int and reserve > 0 else None
+            if fit_reserve is None or plan.approx_tokens + fit_reserve >= plan.warn_token_threshold:
+                attempt.early_key = None
             attempt.commit_fence = _hyg_commit_fence
             attempt.future = loop.run_in_executor(
                 None,
@@ -769,7 +833,9 @@ class GatewayTurnHygieneMixin:
             try:
                 _compressed = await self._hmwa_hygiene_wait_for_summary(attempt, hs, session_entry)
             except HygieneTurnHoldExceeded as exc:
-                _compressed = await self._hmwa_hygiene_on_turn_hold(attempt, hs, session_entry, session_key, source, exc)
+                _compressed = await self._hmwa_hygiene_on_turn_hold(
+                    attempt, hs, session_entry, session_key, source, exc, fit_reserve,
+                )
             except TimeoutError as exc:
                 _compressed = await self._hmwa_hygiene_on_timeout(attempt, hs, session_entry, session_key, source, exc)
             except BaseException:
@@ -796,6 +862,31 @@ class GatewayTurnHygieneMixin:
         histories don't cause repeated truncation/context failures. Token source: the API's
         prompt_tokens from the last turn, else a char/4 estimate."""
         from gateway.run import HygieneTurnHoldExceeded
+        pending = vars(event).pop("_pending_hygiene_holder", None)
+        if isinstance(pending, DetachedHygiene):
+            marker = pending.marker
+            hs = await self._hmwa_hygiene_settings(source, session_key)
+            # Only the route the admission fit was computed for has a known output reservation.
+            same_route = marker.session_id == session_entry.session_id and pending.route == _route(hs)
+            if same_route and history and len(history) >= 4 and session_key == _quick_key:
+                plan = await self._hmwa_hygiene_plan(hs, history, session_entry, session_key)
+                if _fits_snapshot(hs, plan, history, event, pending.reserve) and marker.active() and (
+                        await confirmed_holder(self, session_key, marker.holder, hs.max_turn_hold_seconds)
+                ) and marker.active():
+                    deferred_session.set(marker)
+                    return history
+            from gateway.run_turn_setup_guard import PreagentSetupStopped
+            from gateway.turn_setup_io import run_store_setup
+            if not await hold_for_inflight_compression(self, _quick_key, run_generation):
+                raise PreagentSetupStopped
+            history = await run_store_setup(self, self.async_session_store.load_transcript, session_entry.session_id)
+            lock = await read_lock_bounded(self, session_key, hs.max_turn_hold_seconds)
+            if lock is None or lock.active:
+                if len(history) > hs.hard_msg_limit:
+                    return None  # Compression may still shrink this history: never clip the turn.
+                if same_route and lock is not None and lock.holder == marker.holder and marker.active():
+                    deferred_session.set(marker)
+            # A clear lock leaves no compression to defer to: the normal hygiene below owns the turn.
         if not history or len(history) < 4:
             return history
 
@@ -822,6 +913,8 @@ class GatewayTurnHygieneMixin:
                 # to user/assistant starved the compressor (tool results are the bulk of context).
                 _hyg_msgs = [m for m in history if m.get("role") in {"user", "assistant", "tool"}]
                 if len(_hyg_msgs) >= 4:
+                    if _hyg_model == hs.model and _fits_snapshot(hs, plan, history, event):
+                        attempt.early_key = session_key
                     await self._hmwa_hygiene_detached_attempt(
                         attempt, hs, plan, history, _hyg_msgs, _hyg_model, _hyg_runtime,
                         source, session_entry, session_key, _quick_key, run_generation,

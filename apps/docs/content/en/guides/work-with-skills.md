@@ -135,7 +135,7 @@ skill_view("superpowers:writing-plans")
 skill_view("writing-plans")
 ```
 
-Plugin skills are **not** listed in the system prompt and don't appear in `skills_list`. They're opt-in — load them explicitly when you know a plugin provides one. When loaded, the agent sees a banner listing sibling skills from the same plugin.
+While the plugin is enabled, its skills appear in `skills_list` and in the system prompt under their `plugin:skill` name, unless their `platforms`, `environments` or `requires_apps` fields don't match this machine and setup. Conditions under `metadata.hermes`, such as `requires_tools`, hide a skill from the system prompt only. When loaded, the agent sees a banner listing sibling skills from the same plugin.
 
 For how to ship skills in your own plugin, see [Build a Hermes Plugin → Bundle skills](../developer-guide/plugins/index.md#bundle-skills).
 

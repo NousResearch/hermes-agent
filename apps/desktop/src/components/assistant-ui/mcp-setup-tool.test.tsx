@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { McpSetupPending, McpSetupTool } from '@/components/assistant-ui/mcp-setup-tool'
-import { I18nProvider } from '@/i18n'
+import { I18nProvider, resolveTranslations } from '@/i18n'
 import {
   $connectionRequests,
   type ConnectionRequest,
@@ -15,6 +15,7 @@ import {
 import { $gateway, setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { setSessionOwnerHint } from '@/store/session'
 
+const en = resolveTranslations('en')
 const SESSION_ID = 'session-1'
 
 const LINEAR: ConnectionTarget = {
@@ -140,6 +141,48 @@ describe('the MCP setup card', () => {
     })
   })
 
+  it('offers Not now while nothing has resolved', async () => {
+    const rpc = vi.fn().mockResolvedValue({ settled: false, status: 'ok' })
+
+    setSessionOwnerHint(SESSION_ID, { connectionId: 'local', profile: 'default' })
+    // SAFETY: the card calls only `request`; the rest of the client is never touched in this test.
+    setPrimaryGateway({ request: rpc } as never)
+    setPrimaryGatewayConnectionId('local')
+    setConnectionRequest({ ...REQUEST, targets: [LINEAR, { ...LINEAR, name: 'postgres' }] })
+
+    renderTool()
+    fireEvent.click(screen.getByRole('button', { name: en.connectors.skip }))
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    expect(rpc).toHaveBeenLastCalledWith('connection.respond', {
+      op_id: 'operation-1',
+      owner: { session_id: SESSION_ID, type: 'session' },
+      result: { targets: [{ name: 'linear', status: 'skipped' }, { name: 'postgres', status: 'skipped' }] }
+    })
+  })
+
+  it('offers Skip remaining once a row resolved, and keeps the confirmed row', async () => {
+    const rpc = vi.fn().mockResolvedValue({ settled: false, status: 'ok' })
+
+    setSessionOwnerHint(SESSION_ID, { connectionId: 'local', profile: 'default' })
+    // SAFETY: the card calls only `request`; the rest of the client is never touched in this test.
+    setPrimaryGateway({ request: rpc } as never)
+    setPrimaryGatewayConnectionId('local')
+    const connected = { ...LINEAR, state: 'connected' as const }
+    const pending = { ...LINEAR, name: 'notion' }
+
+    setConnectionRequest({ ...REQUEST, targets: [connected, pending] })
+    renderTool()
+
+    fireEvent.click(screen.getByRole('button', { name: en.connectors.skipRemaining }))
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    expect(rpc).toHaveBeenLastCalledWith('connection.respond', {
+      op_id: 'operation-1',
+      owner: { session_id: SESSION_ID, type: 'session' },
+      result: { targets: [{ name: 'notion', status: 'skipped' }] }
+    })
+    expect(screen.getByText(en.connectors.connected)).toBeTruthy()
+  })
+
   it('names what approving runs as plain text, and drops the line once the row resolves', () => {
     const markup = 'npx <img src=x onerror=alert(1)> **bold** --api-key=***'
     const pending = { ...LINEAR, launch: { kind: 'stdio' as const, target: markup } }
@@ -190,7 +233,7 @@ describe('the MCP setup card', () => {
   })
 
   it('lists every target once settled, in the same three words as the connector card', () => {
-    renderTool({
+    const { container } = renderTool({
       settled_by: 'continue',
       status: 'settled',
       targets: [
@@ -201,10 +244,16 @@ describe('the MCP setup card', () => {
       ]
     })
 
-    expect(screen.getByText('Installed Linear · 2 tools')).toBeTruthy()
-    expect(screen.getByText('Installed Github · 2 tools')).toBeTruthy()
-    expect(screen.getByText('Updated Sentry · 1 tool')).toBeTruthy()
+    expect(container.querySelectorAll('[data-slot="connector-card"]')).toHaveLength(4)
+    expect(screen.getAllByText('Linear').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Github').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Sentry').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Postgres').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Connected')).toHaveLength(3)
     expect(screen.getByText('Not connected')).toBeTruthy()
+    expect(screen.getAllByText('2 tools')).toHaveLength(2)
+    expect(screen.getByText('1 tool')).toBeTruthy()
+
     expect(screen.queryByText(/catalog write failed/)).toBeNull()
     expect(screen.queryAllByRole('button').filter(button => !button.hasAttribute('disabled'))).toHaveLength(0)
   })
@@ -246,6 +295,36 @@ describe('the MCP setup card', () => {
     expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy()
   })
 
+  it('opens the masked fields of an authorize that replaces saved credentials; an OAuth one waits', () => {
+    const authorizeArgs = { action: 'authorize', connectors: [{ mcp: true, name: 'linear' }] }
+
+    const renderAuthorize = () =>
+      render(
+        <I18nProvider configClient={null} initialLocale="en">
+          <SessionViewProvider value={view(SESSION_ID)}>
+            <McpSetupPending {...props()} args={authorizeArgs} argsText={JSON.stringify(authorizeArgs)} />
+          </SessionViewProvider>
+        </I18nProvider>
+      )
+
+    const rotation = {
+      ...LINEAR,
+      action: 'authorize' as const,
+      requiredEnv: [{ default: '', name: 'LINEAR_API_KEY', prompt: 'Enter LINEAR_API_KEY', required: true, secret: true }]
+    }
+
+    setConnectionRequest({ ...REQUEST, targets: [rotation] })
+    renderAuthorize()
+    fireEvent.click(screen.getByRole('button', { name: 'Authorize' }))
+    expect(screen.getByText('Set up Linear')).toBeTruthy()
+    expect(screen.getByLabelText('Enter LINEAR_API_KEY')).toBeTruthy()
+
+    cleanup()
+    setConnectionRequest({ ...REQUEST, seq: 1, targets: [{ ...rotation, requiredEnv: [] }] })
+    renderAuthorize()
+    expect(screen.queryByRole('button', { name: 'Authorize' })).toBeNull()
+  })
+
   it('closes the setup dialog on connected without raw tools and keeps it open on discoveryError', () => {
     const target = {
       ...LINEAR,
@@ -282,5 +361,35 @@ describe('the MCP setup card', () => {
       })
     )
     expect(screen.getByText('Set up Linear')).toBeTruthy()
+  })
+
+  it('keeps the waiting mark on initiated MCP rows, keeps launch details inside the row, and announces discoveryError on confirmed rows', () => {
+    setConnectionRequest({
+      ...REQUEST,
+      targets: [
+        {
+          ...LINEAR,
+          connectUrl: 'https://linear.app/oauth',
+          launch: { cwd: null, env: [], kind: 'remote', target: 'https://mcp.linear.app/sse' },
+          state: 'initiated'
+        },
+        {
+          ...LINEAR,
+          discoveryError: 'tools/list timed out',
+          name: 'github',
+          state: 'connected'
+        }
+      ]
+    })
+    const { container } = renderTool()
+
+    const linearRow = container.querySelector('[data-connector-row="linear"]')!
+    expect(linearRow.querySelector('[data-slot="mcp-launch-target"]')).toBeTruthy()
+    expect(linearRow.querySelector('svg.animate-spin')).toBeTruthy()
+    expect(linearRow.querySelector('[role="status"]')?.textContent).toBe('Waiting for your browser…')
+
+    const githubRow = container.querySelector('[data-connector-row="github"]')!
+    expect(githubRow.querySelector('[role="status"]')?.textContent).toContain('Connected')
+    expect(githubRow.querySelector('[role="status"]')?.textContent).toContain('Authorized. Tools unavailable.')
   })
 })

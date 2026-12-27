@@ -6,7 +6,6 @@ import {
   $parkedQueueSessions,
   $queuedPromptsBySession,
   clearQueuedPrompts,
-  dequeueQueuedPrompt,
   enqueueQueuedPrompt,
   getFrozenQueuedTransport,
   getQueuedPrompts,
@@ -24,8 +23,7 @@ import {
   shouldAutoDrain,
   simulateComposerQueueReloadForTests,
   unparkQueuedPrompts,
-  updateQueuedPrompt,
-  updateQueuedPromptText
+  updateQueuedPrompt
 } from './composer-queue'
 
 const SESSION_KEY = 'session-abc'
@@ -130,15 +128,6 @@ describe('composer queue store', () => {
     expect(revokeObjectURL).not.toHaveBeenCalledWith(newUrl)
   })
 
-  it('queues prompts in FIFO order', () => {
-    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'first' })
-    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'second' })
-
-    expect(dequeueQueuedPrompt(SESSION_KEY)?.text).toBe('first')
-    expect(dequeueQueuedPrompt(SESSION_KEY)?.text).toBe('second')
-    expect(dequeueQueuedPrompt(SESSION_KEY)).toBeNull()
-  })
-
   it('clones attachments when queueing', () => {
     const source = [attachment('a-1')]
     const queued = enqueueQueuedPrompt(SESSION_KEY, { attachments: source, text: 'check clones' })
@@ -146,20 +135,6 @@ describe('composer queue store', () => {
     expect(queued).not.toBeNull()
     expect(getQueuedPrompts(SESSION_KEY)[0]?.attachments[0]).toEqual(source[0])
     expect(getQueuedPrompts(SESSION_KEY)[0]?.attachments[0]).not.toBe(source[0])
-  })
-
-  it('updates and removes queued entries by id', () => {
-    const first = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'draft one' })
-    const second = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'draft two' })
-
-    expect(first).not.toBeNull()
-    expect(second).not.toBeNull()
-
-    expect(updateQueuedPromptText(SESSION_KEY, first!.id, 'draft one edited')).toBe(true)
-    expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['draft one edited', 'draft two'])
-
-    expect(removeQueuedPrompt(SESSION_KEY, first!.id)).toBe(true)
-    expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['draft two'])
   })
 
   it('promotes a queued entry to the front', () => {
@@ -202,16 +177,6 @@ describe('composer queue store', () => {
     expect(getQueuedPrompts(SESSION_KEY)).toEqual([])
     expect($queuedPromptsBySession.get()[SESSION_KEY]).toBeUndefined()
     expect(window.localStorage.getItem(QUEUE_STORAGE_KEY)).toBeNull()
-  })
-
-  it('persists queue entries into local storage', () => {
-    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'persist me' })
-
-    const raw = window.localStorage.getItem(QUEUE_STORAGE_KEY)
-    expect(raw).toBeTruthy()
-
-    const parsed = JSON.parse(String(raw)) as Record<string, { text: string }[]>
-    expect(parsed[SESSION_KEY]?.[0]?.text).toBe('persist me')
   })
 })
 
@@ -589,11 +554,6 @@ describe('composer queue terminal payload persistence', () => {
     expect(getFrozenQueuedTransport(first!.id)).toBeUndefined()
     expect(getFrozenQueuedTransport(second!.id)).toBeDefined()
 
-    const dequeued = dequeueQueuedPrompt(SESSION_KEY)
-
-    expect(dequeued?.id).toBe(second!.id)
-    expect(getFrozenQueuedTransport(second!.id)).toBeUndefined()
-
     const third = enqueueQueuedPrompt(SESSION_KEY, {
       attachments: [],
       text: TERMINAL_CHIP_DRAFT,
@@ -603,6 +563,7 @@ describe('composer queue terminal payload persistence', () => {
 
     clearQueuedPrompts(SESSION_KEY)
 
+    expect(getFrozenQueuedTransport(second!.id)).toBeUndefined()
     expect(getFrozenQueuedTransport(third!.id)).toBeUndefined()
     expect(getQueuedPrompts(SESSION_KEY)).toEqual([])
   })

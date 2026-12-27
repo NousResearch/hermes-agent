@@ -8,15 +8,16 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol, Sequence
-from session_rules.activity import ActivityProvenance, bound_activity_description, normalize_activity_provenance
+from session_rules.activity import ActivityProvenance
 from persistence.sqlite._state.errors import SessionActiveWriteGuardError
 from persistence.sqlite._state.common import _shape_preview
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
 )
+from persistence.conversation.search import SenderScope
 from persistence.sqlite.conversation._store.sql_common import (
-    _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
+    sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
     _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
@@ -25,8 +26,10 @@ from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
 )
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, _delete_unreferenced_system_prompts, _session_row_dict
+from persistence.sqlite.conversation._store.prompt_refs import point_session_at_stored_text
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
+from persistence.sqlite.conversation._store.turn_clock import clear_activity, restore_turn_clock, stamp_activity
 from persistence.sqlite.conversation._store.write_guards import _guarded_ids
 
 
@@ -535,6 +538,7 @@ def reopen_session(holder: StoreHolder, session_id: str) -> None:
         conn.execute(
             "UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (session_id,),
         )
+        restore_turn_clock(conn, session_id)
         # Resuming re-activates the chat: drop the idle sweep's archive (never a manual one).
         _unarchive_auto_archived_lineage(conn, session_id)
     holder._execute_write(_do)
@@ -632,7 +636,7 @@ def backfill_repo_roots(holder: StoreHolder, cwd_to_root: dict[str, str]) -> Non
 
 def touch_session_activity(
     holder: StoreHolder, session_id: str, ts: Optional[float] = None, *, description: Optional[str] = None,
-    provenance: Optional[ActivityProvenance | str] = None,
+    provenance: Optional[ActivityProvenance | str] = None, turn_started_at: Optional[float] = None,
 ) -> None:
     """Stamp durable mid-turn activity (observation-only; rate-limited by the caller) so surfaces see
     activity before any message row lands. Never moves ``last_activity_at`` backwards.
@@ -644,21 +648,14 @@ def touch_session_activity(
     if not session_id:
         return
     when = float(ts if ts is not None else time.time())
-    holder._write_sql(
-        "UPDATE sessions SET last_activity_at = ?, "
-        "last_activity_description = ?, last_activity_provenance = ? "
-        "WHERE id = ? AND (last_activity_at IS NULL OR last_activity_at < ?)",
-        (
-            when, bound_activity_description(description),
-            normalize_activity_provenance(provenance).value, session_id, when,
-        ),
-        patience_s=holder._ACTIVITY_WRITE_PATIENCE_S,
-    )
+    holder._execute_write(
+        lambda conn: stamp_activity(conn, session_id, when, description, provenance, turn_started_at),
+        patience_s=holder._ACTIVITY_WRITE_PATIENCE_S)
 
 
 def clear_session_activity_labels(holder: StoreHolder, session_id: str) -> None:
-    """Clear activity labels after a turn (``last_activity_at`` is kept so idle / watchdog clocks stay
-    continuous). A no-op clear skips the write transaction.
+    """Clear activity labels and the turn clock after a turn (``last_activity_at`` is kept so idle / watchdog
+    clocks stay continuous). A no-op clear skips the write transaction.
 
     Description and provenance are observation labels for *what was happening at* that timestamp during
     an active turn; once the turn is idle they must not keep advertising "compressing" / "executing
@@ -671,17 +668,15 @@ def clear_session_activity_labels(holder: StoreHolder, session_id: str) -> None:
         return
     try:
         row = holder._read_one(
-            "SELECT last_activity_description, last_activity_provenance FROM sessions WHERE id = ?",
+            "SELECT last_activity_description, last_activity_provenance, turn_started_at FROM sessions WHERE id = ?",
             (session_id,),
         )
     except sqlite3.Error:
         row = None
-    if row is not None and not row[0] and (not row[1] or row[1] == ActivityProvenance.UNKNOWN.value):
+    if (row is not None and not row[0] and (not row[1] or row[1] == ActivityProvenance.UNKNOWN.value)
+            and row[2] is None):
         return
-    holder._write_sql(
-        "UPDATE sessions SET last_activity_description = ?, last_activity_provenance = ? WHERE id = ?",
-        ("", ActivityProvenance.UNKNOWN.value, session_id), patience_s=holder._ACTIVITY_WRITE_PATIENCE_S,
-    )
+    holder._execute_write(lambda conn: clear_activity(conn, session_id), patience_s=holder._ACTIVITY_WRITE_PATIENCE_S)
 
 
 def update_session_meta(
@@ -697,13 +692,13 @@ def update_session_meta(
 
 def update_system_prompt(holder: StoreHolder, session_id: str, system_prompt: Optional[str]) -> None:
     """Store the full assembled system prompt snapshot."""
-    def _do(conn):
-        conn.execute(
-            "UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL WHERE id = ?",
-            (holder._store_system_prompt(conn, system_prompt), session_id),
-        )
-        _delete_unreferenced_system_prompts(conn)
-    holder._execute_write(_do)
+    holder._execute_write(lambda conn: _update_system_prompt_on_conn(holder, conn, session_id, system_prompt))
+
+
+def _update_system_prompt_on_conn(
+    holder: StoreHolder, conn: sqlite3.Connection, session_id: str, system_prompt: Optional[str],
+) -> None:
+    point_session_at_stored_text(conn, session_id, "system_prompt_hash", holder._store_system_prompt(conn, system_prompt))
 
 
 def update_session_tool_names(holder: StoreHolder, session_id: str, pin: Any) -> None:
@@ -713,9 +708,7 @@ def update_session_tool_names(holder: StoreHolder, session_id: str, pin: Any) ->
     (legacy rows: an inline JSON name list); ``get_session`` resolves either."""
     payload = json.dumps(pin) if pin is not None else None
     def _do(conn):
-        conn.execute("UPDATE sessions SET tool_names = ? WHERE id = ?",
-                     (holder._store_system_prompt(conn, payload), session_id))
-        _delete_unreferenced_system_prompts(conn)
+        point_session_at_stored_text(conn, session_id, "tool_names", holder._store_system_prompt(conn, payload))
     holder._execute_write(_do)
 
 
@@ -848,10 +841,10 @@ def get_session(holder: ReadHolder, session_id: str) -> Optional[dict[str, Any]]
 
 
 def get_session_list_row(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]]:
-    """Picker columns only: the live listing skips ``get_session``'s prompt/tool JOIN and flush."""
+    """Picker/identity columns only: skips ``get_session``'s prompt/tool JOIN and usage flush (turn-path reads)."""
     row = holder._read_one(
-        "SELECT id, source, title, started_at, ended_at, message_count, model, hidden, archived "
-        "FROM sessions WHERE id = ?",
+        "SELECT id, source, title, started_at, ended_at, end_reason, parent_session_id, message_count, model, "
+        "hidden, archived FROM sessions WHERE id = ?",
         (session_id,),
     )
     return dict(row) if row else None
@@ -909,26 +902,6 @@ def backfill_null_session_profiles(holder: StoreHolder, profile_name: str) -> in
                SET profile_name = ?
              WHERE profile_name IS NULL OR TRIM(profile_name) = ''""",
         (stamp,),
-    ) or 0)
-
-
-def backfill_acp_session_cwd(holder: StoreHolder) -> int:
-    """Promote ``model_config.cwd`` into the cwd column for ACP rows lacking one.
-
-    ACP sessions minted before the adapter populated the column still carry
-    their workspace inside ``model_config``, written by the same adapter that
-    knew the real directory — so this is a record being promoted, not a guess.
-    Only fills NULL/empty; an explicit column value always wins. Returns the
-    number of rows changed.
-    """
-    return int(holder._write_rowcount(
-        """UPDATE sessions
-                  SET cwd = json_extract(model_config, '$.cwd')
-                WHERE source = 'acp'
-                  AND COALESCE(cwd, '') = ''
-                  AND json_valid(model_config)
-                  AND COALESCE(json_extract(model_config, '$.cwd'), '') != ''""",
-        (),
     ) or 0)
 
 
@@ -1051,9 +1024,10 @@ def unarchive_recoverable_session(holder: StoreHolder, session_id: str) -> bool:
         return False
     # Clear the accidental end stamp, or a LATER deliberate archive (which never
     # writes end_reason) would auto-resurrect on the next lookup.
-    holder._write_sql(
-        "UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (tip["id"],),
-    )
+    def _do(conn):
+        conn.execute("UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (tip["id"],))
+        restore_turn_clock(conn, tip["id"])
+    holder._execute_write(_do)
     return True
 
 
@@ -1142,7 +1116,7 @@ def list_recent_sessions_bounded(
     exclude_sources: list[str] | None = None,
     timeout_seconds: float = 3.0,
     candidate_limit: int | None = None,
-    lineage_limit: int | None = None,
+    lineage_limit: int | None = None, sender_scope: Optional[SenderScope] = None,
 ) -> list[dict[str, Any]]:
     """Latency-bounded recent-conversation browse (``session_search()``): preselect a small candidate set
     from the indexed durable activity timestamp (fallback ``started_at``), resolve only those across
@@ -1171,6 +1145,10 @@ def list_recent_sessions_bounded(
         placeholders = ",".join("?" for _ in exclude_sources)
         candidate_clauses.append(f"s.source NOT IN ({placeholders})")
         candidate_params.extend(exclude_sources)
+    # A sender scope holds on each candidate and the shown tip; an out-of-scope root lends neither title nor start.
+    (scope_sql, scope_params), (tip_scope_sql, tip_scope_params) = (sender_scope_sql(sender_scope, a) for a in ("s", "tip"))
+    candidate_clauses.append(scope_sql)
+    candidate_params.extend(scope_params)
     candidate_where = " AND ".join(candidate_clauses)
 
     # A compression continuation is an implementation edge, unlike /new
@@ -1252,8 +1230,8 @@ def list_recent_sessions_bounded(
                 tip.id,
                 tip.source,
                 tip.model,
-                COALESCE(tip.title, s.title) AS title,
-                s.started_at AS started_at,
+                CASE WHEN {scope_sql} THEN COALESCE(tip.title, s.title) ELSE tip.title END AS title,
+                CASE WHEN {scope_sql} THEN s.started_at ELSE tip.started_at END AS started_at,
                 tip.ended_at,
                 tip.end_reason,
                 tip.message_count,
@@ -1269,14 +1247,14 @@ def list_recent_sessions_bounded(
               AND s.archived = 0
               AND s.hidden = 0
               AND {_LISTABLE_CHILD_SQL}
-              AND {_delegate_from_json('s.model_config')} IS NULL
+              AND {_delegate_from_json('s.model_config')} IS NULL AND {tip_scope_sql}
             ORDER BY rt.activity DESC, s.started_at DESC, tip.id DESC
             LIMIT ?
         """
     params = candidate_params + [
         candidate_limit,
         lineage_limit,
-        lineage_limit,
+        lineage_limit, *scope_params, *scope_params, *tip_scope_params,
         limit,
     ]
     deadline = time.monotonic() + timeout_seconds
@@ -1353,7 +1331,7 @@ def list_sessions_rich(
     # Shared projection head of the three list queries (whitespace is part of the SQL text).
     preview_expr = _sql_preview_raw() if include_preview else "NULL AS _preview_raw"
     select_head = (
-        f"SELECT {_compact_session_cols(holder.db_path.parent) if compact_rows else 's.*'}"
+        f"SELECT {_compact_session_cols(holder) if compact_rows else 's.*'}"
         + ("" if compact_rows else ", COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved")
         + f",\n                    {preview_expr},\n                    "
     )

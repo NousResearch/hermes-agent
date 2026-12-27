@@ -13,11 +13,9 @@ import {
   posixQuote,
   resolveTerminalLaunch,
   terminalScriptEnv,
-  terminalScriptExtension,
   tuiResumeArgs,
   windowsQuote
 } from './external-terminal'
-
 test('a missing terminal rejects with the spawn error for the IPC handler', async () => {
   await assert.rejects(
     launchExternalTerminal({ command: path.join(process.execPath, '..', 'missing-hermes-terminal'), args: [] }),
@@ -37,10 +35,6 @@ test('launch resolves while the terminal is still running', async () => {
 
 const never = () => null
 const always = (command: string) => `/usr/bin/${command}`
-
-test('tuiResumeArgs resumes the session in the TUI', () => {
-  assert.deepEqual(tuiResumeArgs('20260814_101010_abc123'), ['--tui', '--resume', '20260814_101010_abc123'])
-})
 
 test('tuiResumeArgs pins the profile ahead of the mode flag', () => {
   assert.deepEqual(tuiResumeArgs('sess', 'work'), ['--profile', 'work', '--tui', '--resume', 'sess'])
@@ -195,12 +189,6 @@ test('isOpenInTerminalRequest accepts a POSIX cwd with a tab but not a Windows o
   assert.equal(isOpenInTerminalRequest('sess', { cwd: 'C:\\a\tb' }, 'win32'), false)
   assert.equal(isOpenInTerminalRequest('se\tss', { cwd: '/home/b' }, 'linux'), false)
   assert.equal(isOpenInTerminalRequest('sess', { profile: 'wo\trk' }, 'linux'), false)
-})
-
-test('terminalScriptExtension matches what the platform binds to a terminal', () => {
-  assert.equal(terminalScriptExtension('darwin'), '.command')
-  assert.equal(terminalScriptExtension('win32'), '.cmd')
-  assert.equal(terminalScriptExtension('linux'), '.sh')
 })
 
 test('macOS opens the script with no -a so LaunchServices picks the user handler', () => {

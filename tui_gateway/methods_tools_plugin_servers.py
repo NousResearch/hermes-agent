@@ -31,7 +31,7 @@ def _plugin_server_rows(
     # (one live-catalog resolution per listing): a per-plugin ``get_live_catalog_entry`` would
     # re-resolve the whole catalog once per installed plugin.
     display_name = str(package.manifest.get("name") or "") or None
-    sidecar = _tools_mod("hermes_cli.plugins_cmd_catalog").catalog_install_record(plugin_dir)
+    sidecar = _tools_mod("hermes_cli.plugins_cmd_catalog").catalog_install_record(plugin_dir, linked=True)
     if sidecar:
         title = (catalog_titles or {}).get(str(sidecar.get("catalog_name") or ""))
         if title:

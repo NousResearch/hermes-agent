@@ -78,6 +78,7 @@ async def test_resume_bypasses_inprocess_and_note_routes(reserved, automation, m
     monkeypatch.setattr(detached, 'kill_recorded', lambda candidate: events.append(('kill', candidate)))
     monkeypatch.setattr('gateway.session_managed_worker._settle_lost', lose)
     monkeypatch.setattr('gateway.session_unattended_unknown.settle_unattended_unknown', AsyncMock(return_value=False))
+    monkeypatch.setattr('gateway.session_unattended_unknown.unknown_admission_current', AsyncMock(return_value=True))
     monkeypatch.setattr(owner, '_pause', lambda *args: None)
     monkeypatch.setattr('gateway.session_settlement_recovery.settle_and_deliver', AsyncMock(return_value=False))
     detached.start_reserved_resume_slots(owner)

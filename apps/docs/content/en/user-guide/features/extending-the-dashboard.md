@@ -733,6 +733,49 @@ The bundle still calls `register()` with a placeholder component (good practice 
 
 ### Backend API routes
 
+For request-scoped session summaries, export `dashboard_backend` instead of `router`.
+Its `build_router(services)` method returns a FastAPI `APIRouter` in either isolation mode.
+Call `recent_sessions` inside a request handler so the selected profile supplies the rows.
+The result includes session IDs, titles, sources and message counts, not message text.
+
+```python
+from fastapi import APIRouter
+from hermes_cli.plugin_events import DashboardServices
+
+class Panel:
+    def build_router(self, services: DashboardServices) -> APIRouter:
+        routes = APIRouter()
+
+        @routes.get("/recent")
+        def recent():
+            return services.recent_sessions(10)
+
+        return routes
+
+dashboard_backend = Panel()
+```
+
+`services.services` is the plugin's own [`Services`](../../developer-guide/plugins/sdk-guide.md), the object
+its tools and hooks receive, for the profile the request acts for. Read it inside a handler. The result
+keeps that profile, so you can hand it to work that outlives the response:
+
+```python
+@routes.post("/setup")
+def setup(tasks: BackgroundTasks):
+    own = services.services
+    tasks.add_task(install, own)  # still this request's profile
+    return {"mode": own.settings.get("mode")}
+```
+
+- It raises `RuntimeError` when the plugin is not active in that profile. A captured object raises it too
+  once the plugin is reloaded or disabled there.
+- A portable `plugin.json` package has no `requires_env`. Its `config_schema` entries with `type: secret`
+  declare the variables it may read and save. An entry with `required: true` counts as `requires_env`, so no
+  other plugin may change that variable. Any other entry counts as `optional_env` and claims nothing.
+- `services.reconcile_platforms()` has the running gateway start, restart or stop the plugin's own
+  platforms after a settings change, and no other platform. It does nothing when no gateway serves the
+  profile. In an `async def` handler it returns at once and applies the change in the background.
+
 Plugins can register FastAPI routes by setting `api` in the manifest. Create the file and export a `router`:
 
 ```python

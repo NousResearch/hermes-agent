@@ -84,6 +84,16 @@ def test_single_file_scan_refuses_credentials_secrets_and_empty_files(tmp_path, 
     assert caught.value.code == code
 
 
+def test_codex_home_files_are_not_uploaded(tmp_path, monkeypatch):
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, str(tmp_path))
+    _write(tmp_path, {".codex/auth.json": "{}", "project/auth.json": "{}"})
+    assert scan_outbound_file(tmp_path / "project/auth.json").files
+    with pytest.raises(OutboundFileError) as caught:
+        scan_outbound_file(tmp_path / ".codex/auth.json")
+    assert caught.value.code == "FILE_NOT_ALLOWED"
+
+
 def test_open_yields_the_scanned_bytes_and_refuses_a_replaced_file(tmp_path):
     data = b"%PDF-1.7\n" + b"x" * 100
     _write(tmp_path, {"report.pdf": data})

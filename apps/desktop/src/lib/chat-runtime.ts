@@ -48,6 +48,7 @@ export function createClientSessionState(
     streamId: null,
     sawAssistantPayload: false,
     adoptedRunningTurn: false,
+    deferredBatchPrompt: false,
     pendingBranchGroup: null,
     interrupted: false,
     interimBoundaryPending: false,
@@ -536,6 +537,7 @@ function userRuntimeMessage(
         ...reactionMeta,
         ...timelineMeta,
         ...submissionMeta(message),
+        ...(message.legacyProcessNotice ? { legacyProcessNotice: true } : {}),
         ...(message.replyTo ? { replyTo: message.replyTo } : {})
       }
     }
@@ -559,6 +561,7 @@ function systemRuntimeMessage(
         ...timelineMeta,
         ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
         ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+        ...(message.scheduledReport ? { scheduledReport: message.scheduledReport } : {}),
         ...pluginCardMeta(message),
         ...contentRefusedMeta(message),
         ...failedTurnRetryMeta(message)
@@ -709,7 +712,16 @@ export function coalesceToolOnlyAssistants(messages: ChatMessage[], cache: ToolM
   for (const message of messages) {
     const prev = out.at(-1)
 
-    if (prev && prev.role === 'assistant' && !prev.pending && !prev.hidden && isToolOnlyAssistant(message)) {
+    // A bubble that starts another turn (afterHiddenPrompt) keeps its own row: merged, its calls
+    // read as the earlier reply's and folded under that reply's "Worked for" line.
+    if (
+      prev &&
+      prev.role === 'assistant' &&
+      !prev.pending &&
+      !prev.hidden &&
+      !message.afterHiddenPrompt &&
+      isToolOnlyAssistant(message)
+    ) {
       const cached = cache.get(message)
 
       const merged =

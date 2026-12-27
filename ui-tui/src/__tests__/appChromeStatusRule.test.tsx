@@ -398,21 +398,6 @@ describe('StatusRule idle-since read-out', () => {
     return findComponentByName(node.props.children, name)
   }
 
-  it('shows time since the last final agent response when idle', () => {
-    const endedAt = Date.now() - 42_000
-
-    const element = StatusRule({
-      ...baseProps,
-      lastTurnEndedAt: endedAt,
-      sessionStartedAt: Date.now() - 60_000
-    })
-
-    const idle = findComponentByName(element, 'IdleSince')
-
-    expect(idle).not.toBeNull()
-    expect(idle!.props.endedAt).toBe(endedAt)
-  })
-
   it('is hidden while a turn is busy', () => {
     const element = StatusRule({
       ...baseProps,

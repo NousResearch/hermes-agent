@@ -51,11 +51,21 @@ The helpers:
 | `wait_for_load()` | Wait for the page to finish loading. |
 | `page_info()` | Summarize the current page state. |
 | `js(expr)` | Evaluate JavaScript and return the value (wrap function bodies as `js('(() => {...})()')`). |
-| `fill_input(selector, text)` | Type into an input. |
+| `page_list(find='')` | The page's visible text and its buttons, links and fields in order, each control with a ref such as `kfdqw12`. |
+| `click_ref(ref)` | Click a ref with the mouse. Returns what changed: controls, notices, the URL, new tabs, an open dialog. |
+| `fill_ref(ref, text)` | Replace a field's text or pick a select's option by label (added to the others where several are allowed). Returns what changed. |
+| `fill_input(selector, text)` | Type into an input by CSS selector. |
 | `click_at_xy(x, y)` | Click viewport coordinates. |
 | `capture_screenshot()` | Save a screenshot and print its path. |
-| `cdp('Domain.method', **kwargs)` | Raw CDP — e.g. `cdp('Accessibility.getFullAXTree')` for the accessibility tree, `cdp('DOM.getBoxModel', backendNodeId=n)` for click coordinates. |
+| `cdp('Domain.method', **kwargs)` | Raw CDP, for what the helpers do not cover. |
 | `ensure_real_tab()` | Recover from a stale or internal tab. |
+
+A ref names one control and stays valid across calls until the page navigates or redraws that control;
+after that it is refused, never used on something else. `click_ref` and `fill_ref` also refuse a control that
+is hidden, disabled or covered. A click never presses another listed control inside the one named, and waits
+for a moving control to stop. A fill refuses a value the field would shorten, round or drop, and says so if the
+page changes the value afterwards. Password, card and one-time-code fields show only as `filled`. Frames from
+another site are named but not listed.
 
 The model batches a whole sub-procedure (navigate, wait, extract, act) into one
 call instead of spending a call per action:
@@ -310,10 +320,13 @@ browser:
   use_real_profile: true
 ```
 
-When enabled, Hermes copies your default browser's **active** profile — the one
-you actually browse (`Local State → profile.last_used`), with its cookies, saved
-logins, and preferences — into a managed snapshot under
-`~/.hermes/browser-profile/<browser>/`, then launches your **real browser
+In Hermes Desktop, the same switch is in **Settings → Browser**, with a list of the
+installed browsers and their profiles to choose from.
+
+When enabled, Hermes copies one browser profile (unless you [choose
+another](#choose-the-browser-and-profile), your default browser's last-used one),
+with its cookies, saved logins, and preferences, into a managed snapshot under
+`~/.hermes/browser-profile/`, then launches your **real browser
 binary** on that snapshot and attaches its browsing engine to it. Launching the
 real binary (instead of a bundled Chromium with mock-keychain switches) is what
 keeps OS-encrypted cookies decryptable — on macOS, Chrome cookies are encrypted
@@ -324,8 +337,8 @@ snapshot is a separate directory, so it doesn't fight your running browser for
 the profile lock and it sidesteps Chrome 136+'s block on remote-debugging the
 default profile directory. The auth files (cookies/logins/preferences) are
 re-synced from your real profile whenever a fresh session is launched, so logins
-you do in your own browser show up in the agent's session. Only the active
-profile is copied — other Chrome profiles are never snapshotted.
+you do in your own browser show up in the agent's session. Only that one
+profile is copied — your other profiles are never snapshotted.
 
 The snapshot browser runs **headless** — it drives your profile in the
 background with no visible window and never steals focus, so you can keep
@@ -336,20 +349,37 @@ same [headed-mode](#headed-mode-visible-browser-window) toggle applies —
 `browser.headed: true` opens a visible window for real-profile browsing too. On a display-less host (servers, CI) it always runs
 headless regardless.
 
-If your browser has several profiles (say a work profile and a personal one)
-and you don't want "whichever profile you touched last" deciding the agent's
-identity, pin the snapshot source explicitly:
+### Choose the browser and profile
+
+By default the agent uses whichever profile you touched last in your default
+browser. To fix its identity (say, your work profile, or Chrome when your default
+is Firefox), pick a browser and profile in **Settings → Browser**, or set them in
+`config.yaml`:
 
 ```yaml
 # ~/.hermes/config.yaml
 browser:
   use_real_profile: true
-  real_profile_pin: "Profile 2"   # directory name under the browser's user-data dir
+  real_profile_browser: chrome    # chrome, chromium, brave, brave-origin or edge; empty = system default
+  real_profile_pin: "Profile 2"   # directory name under the browser's user-data dir; empty = last used
 ```
+
+`hermes browser profiles` lists what is installed, with each profile's directory
+and display name. Each Hermes profile has its own choice.
+
+A new choice applies the next time the agent opens a browser session: Hermes
+closes its own copy of the old profile, so a task still using it loses that
+browser, and deletes the copied logins once nothing uses them. Pinning the profile
+already in use, or clearing that pin, keeps the copy.
 
 A pin naming a profile directory that doesn't exist never silently falls back to
 the last-used profile: the agent gets a fresh browser without your logins and a
-message naming the bad pin.
+message naming the bad pin. The same happens when Hermes can't read your settings
+or can't tell which profile you last used: it says so instead of guessing.
+
+That fresh browser never uses `browser.user_data_dir`, which may be signed in. When
+a cloud browser is configured and the agent asked for your local one, Hermes runs
+nothing instead if the only other local browser keeps its own sign-ins.
 
 When you turn the toggle back off, Hermes deletes the snapshot store
 (`~/.hermes/browser-profile/`) on the next browser use, so the copied

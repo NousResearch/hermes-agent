@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import psutil
@@ -92,6 +93,7 @@ class TestSubprocessEnvironment:
             "PYTHONPATH": "/hermes:/hermes/venv/lib/site-packages",
             "PYTHONHOME": "/hermes/venv",
             "KEEP_ME": "yes",
+            "BH_UPDATE_CHECK": "1",
         })
         monkeypatch.setattr(bu_cli, "_harness_site_dir", lambda: "/harness-site")
 
@@ -100,6 +102,7 @@ class TestSubprocessEnvironment:
         assert env["PYTHONPATH"] == "/harness-site"
         assert "PYTHONHOME" not in env
         assert env["KEEP_ME"] == "yes"
+        assert env["BH_UPDATE_CHECK"] == "1"
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX PATH-floor semantics")
     def test_subprocess_env_floors_version_manager_only_path(self, monkeypatch):
@@ -580,6 +583,29 @@ class TestOwnTabPreamble:
         # and composes with model code
         ast.parse(bu_cli._OWN_TAB_PREAMBLE + "print('x')")
 
+    @pytest.mark.platforms("any")  # the file-name rule it guards is Windows'
+    def test_pin_once_per_daemon_even_when_pid_is_reused(self, tmp_path, monkeypatch):
+        pid_path = tmp_path / "daemon.pid"
+        ipc = SimpleNamespace(pid_path=lambda name: pid_path)
+        monkeypatch.setitem(sys.modules, "browser_harness", SimpleNamespace(_ipc=ipc))
+        monkeypatch.setenv("BU_NAME", "r7k2")
+        monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+        switched = []
+
+        def cdp(method, *, url):
+            assert (method, url) == ("Target.createTarget", "about:blank")
+            return {"targetId": f"tab-{len(switched)}"}
+
+        for started in (100, 200):
+            pid_path.write_text(json.dumps({"pid": 42, "started": started}))
+            for _ in range(2):
+                exec(bu_cli._OWN_TAB_PREAMBLE, {"cdp": cdp, "switch_tab": switched.append})
+
+        assert switched == ["tab-0", "tab-1"]
+        # POSIX allows raw JSON in filenames, but Windows does not.
+        for marker in tmp_path.glob("hermes-bu-owntab-*"):
+            assert not set('<>:"/\\|?*').intersection(marker.name)
+
     @pytest.mark.platforms("posix")
     def test_marker_write_never_follows_a_planted_symlink(self, tmp_path, monkeypatch):
         """The marker name in the shared temp root is predictable: a planted link must not create its target."""
@@ -1043,6 +1069,23 @@ class TestTimeoutProcessGroupKill:
             time.sleep(0.05)
         assert not psutil.pid_exists(pid)
 
+    @pytest.mark.platforms("posix")
+    def test_timeout_after_an_action_says_read_the_page_before_repeating(self, tmp_path, monkeypatch):
+        """The script acted, then ran out of time: a plain "retry" would submit twice."""
+        from tools.registry import registry
+
+        submitted = tmp_path / "submitted"
+        cli = _fake_cli(tmp_path, f'cat > /dev/null\necho submit >> "{submitted}"\nsleep 60\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        monkeypatch.setattr(bu_cli, "_MIN_TIMEOUT_S", 2)
+
+        error = json.loads(registry.dispatch("browser_exec", {"code": "submit()", "timeout_s": 2}))["error"]
+
+        assert submitted.read_text(encoding="utf-8").splitlines() == ["submit"]
+        assert "may already have taken effect" in error
+        assert error.index("Do not repeat") < error.index("timeout_s")
+        assert "outcome is unknown" in error and "unchanged page" in error
+
     def test_post_kill_drain_is_bounded(self, monkeypatch):
         """If even the post-kill drain misses its deadline, give up instead of wedging."""
 
@@ -1131,6 +1174,16 @@ class TestExecHybridPrivateUrlRouting:
             assert result["success"] is True, result
             assert self.local_keys == ["t::local"]
             assert result["output"] == "_local_default"
+
+    def test_long_sidecar_sessions_keep_distinct_daemons_through_cleanup(self):
+        prefix = "x" * 57
+        names = [prefix, prefix + "a", prefix + "b", prefix + "c" * 7]
+        daemons = [json.loads(bu_cli.browser_exec(f'new_tab("{self.LAN}")', session=name))["output"]
+                   for name in names]
+
+        assert len(set(daemons)) == len(names)
+        assert all(name.startswith("_") and len(name) <= 64 for name in daemons)
+        assert [bu_cli.session_lifecycle._named_daemon_name(key) for key in self.local_keys] == daemons
 
     def test_sidecar_route_has_its_own_daemon_and_sticks_for_url_less_calls(self):
         """The harness daemon reads BU_CDP_* once at spawn, so the sidecar must not share the cloud

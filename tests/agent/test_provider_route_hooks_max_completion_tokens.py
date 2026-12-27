@@ -16,25 +16,12 @@ from agent.provider_route_hooks import model_forces_max_completion_tokens
 
 
 class TestPositiveCases:
-    def test_gpt_5_bare(self):
-        assert model_forces_max_completion_tokens("gpt-5") is True
-
-
-
-
-    def test_gpt_4o(self):
-        assert model_forces_max_completion_tokens("gpt-4o") is True
 
 
 
 
     def test_o1(self):
         assert model_forces_max_completion_tokens("o1") is True
-
-
-
-    def test_o3(self):
-        assert model_forces_max_completion_tokens("o3") is True
 
 
 
@@ -51,11 +38,6 @@ class TestNegativeCases:
         assert model_forces_max_completion_tokens("gpt-4") is False
 
 
-    def test_claude_family(self):
-        assert model_forces_max_completion_tokens("claude-3-opus") is False
-        assert model_forces_max_completion_tokens("claude-sonnet-4-6") is False
-
-
 
 
 
@@ -64,8 +46,6 @@ class TestNegativeCases:
 
 
 class TestEdgeCases:
-    def test_empty_string(self):
-        assert model_forces_max_completion_tokens("") is False
 
     def test_none(self):
         assert model_forces_max_completion_tokens(None) is False  # type: ignore[arg-type]

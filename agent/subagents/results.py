@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit, urlunsplit
 from tools.results import spill_session_text
 from agent.subagents import config as delegate_tool_config
+from agent.subagents.receipts import mark_shared_workspace
 from agent.subagents.redaction import (
     parent_copy, redact_child_result, redact_child_text, redact_child_value, redact_summary,
 )
@@ -379,26 +380,72 @@ def _notify_memory_manager(results, task_list, child_by_index, parent_agent) -> 
         except Exception:
             pass
 
-def _fire_subagent_stop_hooks(results, child_by_index, parent_agent) -> float:
+class _CostLedger:
+    """What one child has already been charged to its parent's session cost, and which session that is."""
+
+    __slots__ = ("charged", "epoch", "parent")
+
+    def __init__(self, parent: Any, epoch: Optional[int]) -> None:
+        self.parent, self.charged, self.epoch = parent, 0.0, epoch
+
+
+def session_reset_epoch(agent: Any) -> Optional[int]:
+    """The agent's session generation (``_session_reset_epoch``; a reset bumps it), or None when it has none."""
+    try:
+        epoch = vars(agent).get("_session_reset_epoch", 0)
+    except TypeError:
+        return None
+    return epoch if isinstance(epoch, int) and not isinstance(epoch, bool) else None
+
+
+_COST_LEDGER_LOCK = threading.Lock()
+
+
+def settle_child_cost(child: Any, parent_agent: Any = None, floor: Any = 0.0) -> None:
+    """Charge the parent whatever this child has spent beyond what it was already charged.
+
+    The join binds the parent (``floor`` = the entry's cost snapshot). The worker's real exit settles again, so spend
+    an abandoned worker makes after the join (parent interrupt, timeout) still reaches the parent, exactly once. An
+    exit before the join is a no-op: the join then reads the full spend."""
+    if child is None:
+        if parent_agent is not None and isinstance(floor, (int, float)):
+            _rollup_children_cost(parent_agent, float(floor))
+        return
+    with _COST_LEDGER_LOCK:
+        ledger = getattr(child, "_delegate_cost_ledger", None)
+        if not isinstance(ledger, _CostLedger):
+            if parent_agent is None:
+                return
+            # The session the child was dispatched for, not whichever one the parent represents at this join.
+            dispatched = getattr(child, "_delegate_parent_epoch", None)
+            epoch = dispatched if isinstance(dispatched, int) and not isinstance(dispatched, bool) else None
+            ledger = _CostLedger(parent_agent, epoch)
+            try:
+                child._delegate_cost_ledger = ledger
+            except Exception:
+                logger.debug("Could not bind a subagent cost ledger", exc_info=True)
+        accrued = getattr(child, "session_estimated_cost_usd", None)
+        total = max(float(floor) if isinstance(floor, (int, float)) else 0.0,
+                    float(accrued) if isinstance(accrued, (int, float)) else 0.0)
+        delta, ledger.charged = total - ledger.charged, max(total, ledger.charged)
+    if delta > 0.0:
+        _rollup_children_cost(ledger.parent, delta, epoch=ledger.epoch)
+
+
+def _fire_subagent_stop_hooks(results, child_by_index, parent_agent) -> None:
     """Pop the model-hidden ``_child_role`` / ``_child_cost_usd`` fields from every
-    entry, fire ``subagent_stop`` per child, and return the summed child cost."""
+    entry, charge each child's spend to the parent, and fire ``subagent_stop`` per child."""
     try:
         from hermes_cli.plugins import invoke_hook
     except Exception:
         invoke_hook = None
-    children_cost_total = 0.0
     for entry in results:
         child_role = entry.pop("_child_role", None)
-        child_cost = entry.pop("_child_cost_usd", 0.0)
-        try:
-            if child_cost:
-                children_cost_total += float(child_cost)
-        except (TypeError, ValueError):
-            pass
+        child = child_by_index.get(entry.get("task_index", -1))
+        settle_child_cost(child, parent_agent, entry.pop("_child_cost_usd", 0.0))
         if invoke_hook is None:
             continue
         try:
-            child = child_by_index.get(entry.get("task_index", -1))
             invoke_hook(
                 "subagent_stop", parent_session_id=getattr(parent_agent, "session_id", None),
                 parent_turn_id=getattr(parent_agent, "_current_turn_id", "") or "",
@@ -410,23 +457,25 @@ def _fire_subagent_stop_hooks(results, child_by_index, parent_agent) -> float:
             )
         except Exception:
             logger.debug("subagent_stop hook invocation failed", exc_info=True)
-    return children_cost_total
 
-def _rollup_children_cost(parent_agent, children_cost_total: float) -> None:
+def _rollup_children_cost(parent_agent, children_cost_total: float, *, epoch: Optional[int] = None) -> None:
     """Fold the children's spend into the parent's session cost (source/status
-    only set when the parent had none of its own)."""
+    only set when the parent had none of its own). *epoch*: the parent session the spend belongs to; once the
+    parent has reset to another session nothing is charged (the reset already closed that session's totals)."""
     if children_cost_total <= 0.0:
         return
     try:
         from agent.prompt_cache_lifecycle import session_totals_lock
 
-        with session_totals_lock(parent_agent):  # a keep-alive's reply adds to the same total under it
+        with session_totals_lock(parent_agent):  # a keep-alive's reply (and a reset) changes the totals under it
+            if epoch is not None and session_reset_epoch(parent_agent) not in (None, epoch):
+                return
             current = float(getattr(parent_agent, "session_estimated_cost_usd", 0.0) or 0.0)
             parent_agent.session_estimated_cost_usd = current + children_cost_total
-        if getattr(parent_agent, "session_cost_source", "none") in {None, "", "none"}:
-            parent_agent.session_cost_source = "subagent"
-        if getattr(parent_agent, "session_cost_status", "unknown") in {None, "", "unknown"}:
-            parent_agent.session_cost_status = "estimated"
+            if getattr(parent_agent, "session_cost_source", "none") in {None, "", "none"}:
+                parent_agent.session_cost_source = "subagent"
+            if getattr(parent_agent, "session_cost_status", "unknown") in {None, "", "unknown"}:
+                parent_agent.session_cost_status = "estimated"
     except Exception:
         logger.debug("Subagent cost rollup failed", exc_info=True)
 
@@ -436,6 +485,7 @@ def _finalize_child_results(
 ) -> None:
     """Apply host-owned summary, memory, hook, and cost contracts once."""
     with _parent_finalization_lock(parent_agent):
+        mark_shared_workspace(results)
         child_by_index = {index: child for index, _task, child in children}
         for entry in results:
             schema = getattr(child_by_index.get(entry.get("task_index")), "_delegate_output_schema", None)
@@ -449,7 +499,7 @@ def _finalize_child_results(
                 entry["summary"] = parent_copy(entry["summary"], forced)
         _apply_summary_budget(results, parent_agent)
         _notify_memory_manager(results, task_list, child_by_index, parent_agent)
-        _rollup_children_cost(parent_agent, _fire_subagent_stop_hooks(results, child_by_index, parent_agent))
+        _fire_subagent_stop_hooks(results, child_by_index, parent_agent)
 
 def _run_child_lifecycle(task_index: int, goal: str, child=None, parent_agent=None) -> dict[str, Any]:
     """Run one child and apply the same host lifecycle used by delegate_task."""

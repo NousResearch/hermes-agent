@@ -1,6 +1,7 @@
 import {
   capabilityScoped,
   hermesApiAs,
+  hermesApiFresh,
   type OwnerScope,
   type ProfileScope,
   profileScoped,
@@ -17,7 +18,7 @@ import { openTalkOverTap, TalkOverHold, type TalkOverTap } from '@/lib/voice-tal
  * GPT-Live voice chat: the full-duplex voice frontend that DELEGATES to Hermes.
  *
  * `voice.voice_chat_mode: gpt-live` swaps the chained mic → STT → turn → TTS
- * loop for one OpenAI voice model (`gpt-live-1.1`) that listens and speaks at
+ * loop for one OpenAI voice model (GPT-Live) that listens and speaks at
  * the same time over WebRTC and has no tools of its own. Whenever the user
  * asks for real work it emits `session.delegation.created`; the desktop turns
  * that into an ordinary Hermes turn on the open session and streams the reply
@@ -151,6 +152,8 @@ export interface VoiceLiveStatus {
   voice: string
   /** `voice.greeting`: the voice greets on connect. */
   greeting: boolean
+  /** Available engines in Auto order. Older gateways omit this list. */
+  autoCandidates?: LiveEngineMode[]
   /** Every engine the backend knows, under the talked-to profile's keys. */
   engines: Partial<Record<LiveEngineMode, LiveEngineStatus>>
 }
@@ -208,7 +211,9 @@ export interface VoiceLiveTransport {
   activeDelegationId: null | string
   start(history: LiveHistoryMessage[]): Promise<void>
   think(delegationId: null | string, content: string): void
-  speak(delegationId: null | string, content: string): void
+  /** Returns the hand-off's id when the transport reports its readings (`onSpeechHeard` /
+   *  `onSpeechUnheard`); without one the hand-off counts as heard. */
+  speak(delegationId: null | string, content: string): number | void
   /** Say one short "still working" line now, from the latest status note (null: none yet). */
   progress(delegationId: null | string, note: null | string): void
   /** The start of a long answer was spoken: close it in a sentence or two and point to the chat. */
@@ -216,8 +221,10 @@ export interface VoiceLiveTransport {
   instruct(content: string): void
   setMuted(muted: boolean): void
   close(): void
-  /** The request was replaced: drop whatever of its reply is still waiting to be said. */
-  dropQueuedSpeech?(): void
+  /** The request was replaced: drop whatever of its reply is still waiting to be said. With `ids`
+   *  (a stopped reply's own hand-offs, as `speak` returned them) only those go: another reply's
+   *  queued speech is kept. */
+  dropQueuedSpeech?(ids?: readonly number[]): void
   /** The recent transcript window, newest last (re-read after a bare stop phrase settles). */
   contextWindow(): LiveTranscriptFragment[]
   /** Every word the user said is already in `contextWindow()` when a delegation arrives: the
@@ -252,6 +259,10 @@ export interface VoiceLiveHandlers {
   onUserSpeaking?: (speaking: boolean) => void
   /** Auto moved this call off the subscription (plan refused or allowance spent) onto the API key. */
   onAuthFallback?: (fallback: LiveAuthFallback) => void
+  /** A commentary reading timed out unheard after COMMENTARY_START_MS without producing audio or transcript. */
+  onSpeechUnheard?: (ids: number[], delegationId: null | string, content: string) => void
+  /** The voice started reading the hand-offs `ids` (what `speak` returned for them). */
+  onSpeechHeard?: (ids: number[]) => void
 }
 
 const CLOSE_TIMEOUT_MS = 15_000
@@ -322,6 +333,9 @@ export function parseVoiceLiveStatus(response: Record<string, unknown>): VoiceLi
 
   return {
     ...top,
+    autoCandidates: Array.isArray(response.auto_candidates)
+      ? response.auto_candidates.filter(isLiveEngineMode)
+      : undefined,
     engines,
     greeting: response.greeting === true,
     mode,
@@ -330,9 +344,12 @@ export function parseVoiceLiveStatus(response: Record<string, unknown>): VoiceLi
 }
 
 /** The talked-to profile's status, or `scope`'s (a Settings page editing another agent). */
-export async function fetchVoiceLiveStatus(scope?: ProfileScope): Promise<null | VoiceLiveStatus> {
+export async function fetchVoiceLiveStatus(
+  scope?: ProfileScope,
+  { fresh = false }: { fresh?: boolean } = {}
+): Promise<null | VoiceLiveStatus> {
   try {
-    const response = await hermesApi<{ ok: boolean } & Record<string, unknown>>({
+    const response = await (fresh ? hermesApiFresh : hermesApi)<{ ok: boolean } & Record<string, unknown>>({
       ...(scope === undefined ? profileScoped() : capabilityScoped(scope)),
       path: '/api/audio/voice-live/status'
     })
@@ -454,7 +471,11 @@ export function chunkForCommentary(text: string, limit = APPEND_CHAR_LIMIT): str
   return chunks
 }
 
-/** Seed history for a new Live session from the chat transcript (text turns only). */
+/** Seed history for a new Live session from the chat transcript (text turns only):
+ *  the newest turns that fit the budget. A turn too long for what is left is
+ *  skipped, not the end of the seed, so older turns still fill the rest. */
+export const HISTORY_GAP_NOTE = '[a longer turn after this one is left out]'
+
 export function toLiveHistory(
   turns: Array<{ role: 'assistant' | 'user'; text: string }>,
   maxMessages = 24,
@@ -462,18 +483,29 @@ export function toLiveHistory(
 ): LiveHistoryMessage[] {
   const out: LiveHistoryMessage[] = []
   let budget = maxChars
+  // A turn too long for the remaining budget is skipped so older turns still fit; the
+  // older turn kept next says so, so the voice never reads the two as consecutive.
+  let skipped = false
 
   for (const turn of [...turns].reverse()) {
-    const text = turn.text.replace(/\s+/g, ' ').trim().slice(0, 1_200)
+    const clipped = turn.text.replace(/\s+/g, ' ').trim().slice(0, 1_200)
 
-    if (!text) {
-      continue
-    }
-
-    if (out.length >= maxMessages || budget - text.length < 0) {
+    if (out.length >= maxMessages) {
       break
     }
 
+    if (!clipped) {
+      continue
+    }
+
+    const text = skipped ? `${clipped} ${HISTORY_GAP_NOTE}` : clipped
+
+    if (text.length > budget) {
+      skipped = out.length > 0
+      continue
+    }
+
+    skipped = false
     budget -= text.length
     out.unshift({
       content: [{ text, type: turn.role === 'assistant' ? 'output_text' : 'input_text' }],
@@ -572,7 +604,13 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       this.relayFromMs = this.callClockNow()
       this.appendCommentary(delegationId, content)
     },
-    () => this.utterances.pending
+    () => this.utterances.pending,
+    (ids, delegationId, content) => {
+      this.handlers.onSpeechUnheard?.(ids, delegationId, content)
+    },
+    ids => {
+      this.handlers.onSpeechHeard?.(ids)
+    }
   )
   sessionId: null | string = null
   /** A call on Nous credits: the gateway session the backend ends at hang-up (`release_id` in the
@@ -968,11 +1006,17 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
   /** A result the voice should say aloud (GPT-Live is trained to paraphrase it; the persona's
    *  result policy asks for it as given): what it says next is that result. */
-  speak(delegationId: null | string, content: string): void {
-    this.commentary.say(delegationId, content)
+  speak(delegationId: null | string, content: string): number {
+    return this.commentary.say(delegationId, content)
   }
 
-  dropQueuedSpeech(): void {
+  dropQueuedSpeech(ids?: readonly number[]): void {
+    if (ids) {
+      this.commentary.drop(ids)
+
+      return
+    }
+
     this.utterances.releaseAsides()
     this.commentary.clear()
   }

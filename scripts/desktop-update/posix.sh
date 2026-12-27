@@ -381,7 +381,12 @@ publish_stage() { # a long wait the orchestrator is already gating on. No poll
 
 publish() { # terminal event -- the page must render it before teardown
   write_status "$1" "$2"
-  [ -n "$UI_SERVER_PID" ] && sleep 1  # one poll beat to render the state
+  # Relaunch has already happened. Let the panel render success before teardown.
+  if [ -n "$UI_SERVER_PID" ] && [ "$1" = done ]; then
+    sleep 1.5  # 400ms progress poll plus the 900ms exit
+  elif [ -n "$UI_SERVER_PID" ] || { [ -n "$UI_PANEL_PID" ] && [ "$1" = done ]; }; then
+    sleep 1
+  fi
   [ -z "$UI_SERVER_PID" ] && notify_fallback "$1" "$2"
 }
 
@@ -433,10 +438,9 @@ start_status_panel() { # the macOS no-browser shim: osascript (JXA) panel.
   # (syntax, headless session) just means no UI, exactly as before. The panel
   # polls $STATUS itself and self-exits after a terminal state, so this pid
   # only needs killing on OUR early teardown paths.
-  local py="$1" panel="$SCRIPT_DIR/update-panel.js"
-  [ -n "$py" ] || py="/usr/bin/python3"  # unused by osascript; keeps the wrapper shape
-  "$py" -c 'import os, signal, sys; os.setsid(); signal.signal(signal.SIGTERM, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])' \
-    /usr/bin/osascript -l JavaScript "$panel" "$STATUS" >>"$LOG" 2>&1 &
+  local panel="$SCRIPT_DIR/update-panel.js"
+  /usr/bin/perl -MPOSIX=setsid -e 'setsid() or exit 70; $SIG{TERM} = "IGNORE"; exec { $ARGV[0] } @ARGV or exit 127' \
+    /usr/bin/osascript -l JavaScript "$panel" "$STATUS" "$SCRIPT_DIR/ui.html" >>"$LOG" 2>&1 &
   UI_PANEL_PID=$!
   sleep 1
   kill -0 "$UI_PANEL_PID" 2>/dev/null || { UI_PANEL_PID=""; return; }
@@ -457,7 +461,7 @@ start_ui() {
     # No Chromium renderer may host ui.html (Safari/Firefox default, or no
     # Chrome): draw the same progress as a native panel instead. Reads the
     # same $STATUS JSON — no server, no browser, no other-app scripting.
-    start_status_panel "$py"
+    start_status_panel
     [ -n "$UI_PANEL_PID" ] && return
     log "shim: status panel did not start; continuing without UI"
   fi
@@ -1027,20 +1031,19 @@ if [ "$HANDOFF_DAEMONIZED" -ne 1 ]; then
   # re-trapped by bash, so every child (hermes update, gateways it starts, the
   # relaunched app) inherited it. The daemon has no terminal after setsid:
   # restore the default before exec.
-  /usr/bin/nohup /usr/bin/python3 -c '
-import os, signal, sys
-env = os.environ.copy()
-if sys.platform == "darwin":
-    # The /usr/bin/python3 shim can set SDKROOT even when Desktop removed it.
-    env.pop("SDKROOT", None)
-os.setsid()
-signal.signal(signal.SIGHUP, signal.SIG_DFL)
-os.execve("/bin/bash", ["/bin/bash", sys.argv[1], *sys.argv[2:]], env)
-' "$SCRIPT_DIR/posix.sh" --daemonized "${ORIGINAL_ARGS[@]}" >/dev/null 2>&1 &
+  # macOS detaches with perl, which marker.sh already needs there: its
+  # /usr/bin/python3 is an Xcode shim that exits 69 until the license is accepted.
+  if [ "$(uname)" = "Darwin" ]; then
+    unset SDKROOT
+    DETACH=(/usr/bin/perl -MPOSIX=setsid -e 'setsid() or exit 70; $SIG{HUP} = "DEFAULT"; exec { $ARGV[0] } @ARGV or exit 127')
+  else
+    DETACH=(/usr/bin/python3 -c 'import os, signal, sys; os.setsid(); signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])')
+  fi
+  /usr/bin/nohup "${DETACH[@]}" /bin/bash "$SCRIPT_DIR/posix.sh" --daemonized "${ORIGINAL_ARGS[@]}" >/dev/null 2>&1 &
   DAEMON_PID=$!
   # Contract C2: the hand-off has started only once the daemon has claimed
-  # the marker. Report a daemon that never got that far (no /usr/bin/python3,
-  # a refused claim) as a failed launch so the Desktop stays up.
+  # the marker. Report a daemon that never got that far (no interpreter to
+  # detach with, a refused claim) as a failed launch so the Desktop stays up.
   for _ in $(seq 1 100); do
     marker_names_handoff "$DAEMON_PID" && exit 0
     if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
@@ -1229,6 +1232,17 @@ if [ "$NO_GATEWAY" -eq 1 ]; then
   log "update requested without --gateway (remote-served Desktop)"
 fi
 
+# Ask git itself: `xcodebuild -checkFirstLaunchStatus` also fails on an Xcode whose tools run.
+# Set for the update child only, so the relaunched app keeps the user's own selection.
+UPDATE_DEVELOPER_DIR=""
+CLT_DIR="/Library/Developer/CommandLineTools"
+if [ "$(uname)" = "Darwin" ] && [ -x "$CLT_DIR/usr/bin/git" ] \
+    && ! run_bounded 60 /usr/bin/git --version >/dev/null \
+    && run_bounded 60 /usr/bin/env DEVELOPER_DIR="$CLT_DIR" /usr/bin/git --version >/dev/null; then
+  UPDATE_DEVELOPER_DIR="$CLT_DIR"
+  log "Apple's developer tools refuse to run (is the Xcode license accepted?); updating with $CLT_DIR"
+fi
+
 run_update() { # streams straight into the log (a killed run keeps its output);
   # OUT = this run's slice of the log. TERM goes back to default for the child
   # so neither it nor anything it starts (gateways) inherits our SIG_IGN.
@@ -1246,6 +1260,7 @@ run_update() { # streams straight into the log (a killed run keeps its output);
   rm -f "$go" 2>/dev/null
   ( trap - TERM
     while [ ! -e "$go" ]; do kill -0 $$ 2>/dev/null || exit 70; sleep 0.05; done
+    [ -z "$UPDATE_DEVELOPER_DIR" ] || export DEVELOPER_DIR="$UPDATE_DEVELOPER_DIR"
     exec "${UPDATE_INVOKE[@]}" update --yes $GATEWAY_FLAG $KEEP_STASH "${TARGET_ARGS[@]}" ) >> "$LOG" 2>&1 <&0 &
   pid=$!
   if marker_add_delegate "$pid"; then

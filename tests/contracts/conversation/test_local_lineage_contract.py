@@ -113,6 +113,32 @@ def test_a_successor_nobody_wrote_in_yields_to_the_last_segment_somebody_did(bac
     assert _listed(store) == {"bg-2": ("bg-1", (owner, "bg-1", "bg-2"))}
 
 
+def test_a_declared_presentation_decides_who_wrote_a_message(backend, scope_a):
+    # CONTRACT: an explicit presentation outranks the row's kind, as in ``row_provenance_tag``: a plugin's prompt declared as the user's is a person's, an untyped row declared a notice is not.
+    store = backend.open(scope_a)
+    epoch = begin(store)
+    owner, binding = _local(store, epoch, "req-p")
+    _say(store, owner, "the question")
+    _reset(store, epoch, owner, "p-1", binding)
+    _say(store, "p-1", "a job finished", display_metadata={"presentation": "notice"})
+    assert _listed(store) == {owner: (None, (owner, "p-1"))}
+    _say(store, "p-1", "asked from a plugin", display_kind="internal_notification", display_metadata={"presentation": "user"})
+    assert _listed(store) == {"p-1": (None, (owner, "p-1"))}
+
+
+def test_messages_in_a_continuation_the_receipt_does_not_name_count_for_its_segment(backend, scope_a):
+    # CONTRACT: a compression child the receipt has not adopted belongs to the last segment, so a chat continued there is listed at its tip.
+    store = backend.open(scope_a)
+    epoch = begin(store)
+    owner, binding = _local(store, epoch, "req-u")
+    _say(store, owner, "the question")
+    _reset(store, epoch, owner, "u-1", binding)
+    _step(store, owner, "u-1", "u-2", binding)
+    _step(store, owner, "u-2", "u-3", binding)
+    _say(store, "u-3", "a new question")
+    assert _listed(store) == {"u-3": ("u-1", (owner, "u-1", "u-2", "u-3"))}
+
+
 def test_a_listing_with_children_lists_every_segment_without_lineage_ids(backend, scope_a):
     # CONTRACT: only a listing without children reads the local lineages.
     store = backend.open(scope_a)

@@ -620,15 +620,13 @@ def _generate_gemini_tts(text: str, output_path: str, tts_config: dict[str, Any]
     if not is_38 and _gemini_audio_tags_enabled(gemini_config, model):
         tts_script = _rewrite_gemini_tts_audio_tags(text, persona_prompt=persona_prompt)
     if is_38:
-        # Legacy templates cannot be placed into style: their transcript placeholder
-        # contaminates direction. Prompt for migration rather than silently dropping it.
         configured_style = str(gemini_config.get("style") or "").strip()
         call_style = instructions.strip() if isinstance(instructions, str) else ""
-        if not call_style and not configured_style and re.search(
-                r"\{\{?\s*transcript\s*\}?\}", persona_prompt, flags=re.IGNORECASE):
-            raise ValueError("Gemini 3.8 persona_prompt_file contains a {transcript} template; "
-                             "migrate it to style-only text or set tts.gemini.style.")
-        style = call_style or configured_style or persona_prompt
+        # A persona file written for 2.5/3.1 may place the text itself with ``{transcript}`` (and a heading
+        # above it). 3.8 takes the text separately, so only the direction around the placeholder is style.
+        style = call_style or configured_style or re.sub(
+            r"(?:^[#*\s]*transcript[*:\s]*\n)?[ \t]*\{\{?\s*transcript\s*\}?\}", "", persona_prompt,
+            flags=re.IGNORECASE | re.MULTILINE).strip()
         audio_tags = gemini_config.get("audio_tags")
         if isinstance(audio_tags, dict):
             audio_tags = audio_tags.get("enabled")

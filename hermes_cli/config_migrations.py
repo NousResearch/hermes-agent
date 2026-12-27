@@ -1125,16 +1125,9 @@ LEGACY_GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
 def _migrate_to_62(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 61 → 62: Google shuts down gemini-2.5-flash-preview-tts on 2027-01-30 (Gemini deprecations
     # page; replacement gemini-3.8-flash-tts). The seeded copy of that old default is dropped so the
-    # file follows the new default. A persona_prompt_file means the user tuned this voice and 3.8
-    # reads that file as style, not as a prompt template, so that config only gets a warning.
+    # file follows the new default.
     gemini = _dict_at(_dict_at(config, "tts"), "gemini")
     if gemini.get("model") != LEGACY_GEMINI_TTS_MODEL:
-        return
-    if str(gemini.get("persona_prompt_file") or "").strip():
-        results["warnings"].append(
-            f"tts.gemini.model {LEGACY_GEMINI_TTS_MODEL} shuts down on 2027-01-30. Your "
-            "persona_prompt_file is kept on it; switch to gemini-3.8-flash-tts after making the "
-            "file style-only (no {transcript} template).")
         return
     del gemini["model"]
     _record(results, quiet, f"tts.gemini.model unset (was {LEGACY_GEMINI_TTS_MODEL}, retired 2027-01-30)",

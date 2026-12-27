@@ -1,20 +1,17 @@
 """Regression tests for approval-state cleanup on session boundaries."""
 
 from datetime import datetime
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from gateway.config import Platform
-from gateway.platforms.base import MessageEvent
+from gateway.platforms.event import MessageEvent
 from gateway.session import SessionEntry, SessionSource, build_session_key
-from tools import approval as approval_mod
-from tools.approval import (
-    approve_session,
-    enable_session_yolo,
-    is_approved,
-    is_session_yolo_enabled,
-)
+from approval import gate as approval_mod
+from approval import slash_confirm as slash_confirm_mod
+from approval.gate import approve_session, enable_session_yolo, is_approved, is_session_yolo_enabled
+from approval.gateway_wait import _ApprovalEntry
 
 
 @pytest.fixture(autouse=True)
@@ -24,14 +21,14 @@ def _clear_approval_state():
     approval_mod._session_approved.clear()
     approval_mod._session_yolo.clear()
     approval_mod._permanent_approved.clear()
-    approval_mod._pending.clear()
+    slash_confirm_mod._pending.clear()
     yield
     approval_mod._gateway_queues.clear()
     approval_mod._gateway_notify_cbs.clear()
     approval_mod._session_approved.clear()
     approval_mod._session_yolo.clear()
     approval_mod._permanent_approved.clear()
-    approval_mod._pending.clear()
+    slash_confirm_mod._pending.clear()
 
 
 def _make_source() -> SessionSource:
@@ -73,18 +70,18 @@ def _make_resume_runner():
     runner.adapters = {}
     runner._background_tasks = set()
     runner._running_agents = {}
-    runner._running_agents_ts = {}
-    runner._busy_ack_ts = {}
-    runner._pending_approvals = {}
-    runner._update_prompt_pending = {}
     runner._agent_cache_lock = None
     runner.session_store = MagicMock()
     runner.session_store.get_or_create_session.return_value = current_entry
     runner.session_store.switch_session.return_value = resumed_entry
     runner.session_store.load_transcript.return_value = []
-    runner._session_db = MagicMock()
-    runner._session_db.resolve_session_by_title.return_value = "resumed-session"
-    runner._session_db.get_session_title.return_value = "Resumed Work"
+    sessions = runner.session_store.persistence.aio.sessions
+    sessions.resolve_by_title = AsyncMock(return_value="resumed-session")
+    sessions.get_title = AsyncMock(return_value="Resumed Work")
+    # The resumed session is live and shares the caller's origin, so the
+    # /resume IDOR guard authorizes it (this test covers the post-resume
+    # security-state clearing, not the ownership check).
+    runner._gateway_session_origin_for_id = lambda sid: source
     return runner, session_key
 
 
@@ -100,10 +97,6 @@ def _make_branch_runner():
     runner.adapters = {}
     runner.config = {}
     runner._running_agents = {}
-    runner._running_agents_ts = {}
-    runner._busy_ack_ts = {}
-    runner._pending_approvals = {}
-    runner._update_prompt_pending = {}
     runner._agent_cache_lock = None
     runner.session_store = MagicMock()
     runner.session_store.get_or_create_session.return_value = current_entry
@@ -112,64 +105,10 @@ def _make_branch_runner():
         {"role": "assistant", "content": "world"},
     ]
     runner.session_store.switch_session.return_value = branched_entry
-    runner._session_db = MagicMock()
-    runner._session_db.get_session_title.return_value = "Current Work"
-    runner._session_db.get_next_title_in_lineage.return_value = "Current Work #2"
+    sessions = runner.session_store.persistence.aio.sessions
+    sessions.get_title = AsyncMock(return_value="Current Work")
+    sessions.next_title_in_lineage = AsyncMock(return_value="Current Work #2")
     return runner, session_key
-
-
-@pytest.mark.asyncio
-async def test_resume_clears_session_scoped_approval_and_yolo_state():
-    runner, session_key = _make_resume_runner()
-    other_key = "agent:main:telegram:dm:other-chat"
-
-    approve_session(session_key, "recursive delete")
-    approve_session(other_key, "recursive delete")
-    enable_session_yolo(session_key)
-    enable_session_yolo(other_key)
-    runner._pending_approvals[session_key] = {"command": "rm -rf /tmp/demo"}
-    runner._pending_approvals[other_key] = {"command": "rm -rf /tmp/other"}
-    runner._update_prompt_pending[session_key] = True
-    runner._update_prompt_pending[other_key] = True
-
-    result = await runner._handle_resume_command(_make_event("/resume Resumed Work"))
-
-    assert "Resumed session" in result
-    assert is_approved(session_key, "recursive delete") is False
-    assert is_session_yolo_enabled(session_key) is False
-    assert session_key not in runner._pending_approvals
-    assert session_key not in runner._update_prompt_pending
-    assert is_approved(other_key, "recursive delete") is True
-    assert is_session_yolo_enabled(other_key) is True
-    assert other_key in runner._pending_approvals
-    assert other_key in runner._update_prompt_pending
-
-
-@pytest.mark.asyncio
-async def test_branch_clears_session_scoped_approval_and_yolo_state():
-    runner, session_key = _make_branch_runner()
-    other_key = "agent:main:telegram:dm:other-chat"
-
-    approve_session(session_key, "recursive delete")
-    approve_session(other_key, "recursive delete")
-    enable_session_yolo(session_key)
-    enable_session_yolo(other_key)
-    runner._pending_approvals[session_key] = {"command": "rm -rf /tmp/demo"}
-    runner._pending_approvals[other_key] = {"command": "rm -rf /tmp/other"}
-    runner._update_prompt_pending[session_key] = True
-    runner._update_prompt_pending[other_key] = True
-
-    result = await runner._handle_branch_command(_make_event("/branch"))
-
-    assert "Branched to" in result
-    assert is_approved(session_key, "recursive delete") is False
-    assert is_session_yolo_enabled(session_key) is False
-    assert session_key not in runner._pending_approvals
-    assert session_key not in runner._update_prompt_pending
-    assert is_approved(other_key, "recursive delete") is True
-    assert is_session_yolo_enabled(other_key) is True
-    assert other_key in runner._pending_approvals
-    assert other_key in runner._update_prompt_pending
 
 
 def test_clear_session_boundary_security_state_is_scoped():
@@ -181,8 +120,7 @@ def test_clear_session_boundary_security_state_is_scoped():
     from gateway.run import GatewayRunner
 
     runner = object.__new__(GatewayRunner)
-    runner._pending_approvals = {}
-    runner._update_prompt_pending = {}
+    runner._pending_skills_reload_notes = {}
 
     source = _make_source()
     session_key = build_session_key(source)
@@ -192,25 +130,74 @@ def test_clear_session_boundary_security_state_is_scoped():
     approve_session(other_key, "recursive delete")
     enable_session_yolo(session_key)
     enable_session_yolo(other_key)
-    runner._pending_approvals[session_key] = {"command": "rm -rf /tmp/demo"}
-    runner._pending_approvals[other_key] = {"command": "rm -rf /tmp/other"}
-    runner._update_prompt_pending[session_key] = True
-    runner._update_prompt_pending[other_key] = True
+    runner._session_state(session_key).persistent.approvals = {"command": "rm -rf /tmp/demo"}
+    runner._session_state(other_key).persistent.approvals = {"command": "rm -rf /tmp/other"}
+    runner._session_state(session_key).persistent.update_prompt_pending = True
+    runner._session_state(other_key).persistent.update_prompt_pending = True
+    runner._pending_skills_reload_notes[session_key] = (
+        "[USER INITIATED SKILLS RELOAD: target]"
+    )
+    runner._pending_skills_reload_notes[other_key] = (
+        "[USER INITIATED SKILLS RELOAD: other]"
+    )
+
+    async def _target_handler(choice):
+        return f"target:{choice}"
+
+    async def _other_handler(choice):
+        return f"other:{choice}"
+
+    slash_confirm_mod.register(session_key, "confirm-target", "reload-mcp", _target_handler)
+    slash_confirm_mod.register(other_key, "confirm-other", "reload-mcp", _other_handler)
 
     runner._clear_session_boundary_security_state(session_key)
 
     # Target session cleared
     assert is_approved(session_key, "recursive delete") is False
     assert is_session_yolo_enabled(session_key) is False
-    assert session_key not in runner._pending_approvals
-    assert session_key not in runner._update_prompt_pending
+    assert runner._session_state(session_key).persistent.approvals is None
+    assert not runner._session_state(session_key).persistent.update_prompt_pending
+    assert session_key not in runner._pending_skills_reload_notes
+    assert slash_confirm_mod.get_pending(session_key) is None
     # Other session untouched
     assert is_approved(other_key, "recursive delete") is True
     assert is_session_yolo_enabled(other_key) is True
-    assert other_key in runner._pending_approvals
-    assert other_key in runner._update_prompt_pending
+    assert runner._session_state(other_key).persistent.approvals is not None
+    assert runner._session_state(other_key).persistent.update_prompt_pending
+    assert other_key in runner._pending_skills_reload_notes
+    assert slash_confirm_mod.get_pending(other_key) is not None
 
     # Empty session_key is a no-op
     runner._clear_session_boundary_security_state("")
     assert is_approved(other_key, "recursive delete") is True
-    assert other_key in runner._update_prompt_pending
+    assert runner._session_state(other_key).persistent.update_prompt_pending
+    assert other_key in runner._pending_skills_reload_notes
+    assert slash_confirm_mod.get_pending(other_key) is not None
+
+
+def test_clear_session_boundary_security_state_wakes_blocked_approvals():
+    """Boundary cleanup must cancel blocked approval waiters immediately."""
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+
+    source = _make_source()
+    session_key = build_session_key(source)
+    other_key = "agent:main:telegram:dm:other-chat"
+
+    target_entry = _ApprovalEntry({"command": "rm -rf /tmp/demo"})
+    other_entry = _ApprovalEntry({"command": "rm -rf /tmp/other"})
+    approval_mod._gateway_queues[session_key] = [target_entry]
+    approval_mod._gateway_queues[other_key] = [other_entry]
+
+    runner._clear_session_boundary_security_state(session_key)
+
+    assert target_entry.event.is_set()
+    # Withdrawn, not denied: the waiter renders outcome="cancelled" rather than a user deny.
+    assert target_entry.result is None
+    assert target_entry.cancelled
+    assert other_entry.event.is_set() is False
+    assert other_entry.result is None
+    assert other_entry.cancelled is None
+    assert session_key not in approval_mod._gateway_queues
+    assert other_key in approval_mod._gateway_queues

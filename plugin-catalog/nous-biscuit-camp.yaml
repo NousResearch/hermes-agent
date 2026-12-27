@@ -1,0 +1,26 @@
+name: nous-biscuit-camp
+title: Nous Biscuit Camp
+repo: https://github.com/klvnblst/nous-biscuit-camp
+sha: decac5c7ed19ba0f9dd1009879cbcc866ee56315
+description: "Photorealistic handcrafted polymer-clay (biscuit) miniature campsite diorama for Hermes Desktop with animated Nous Girl & Hermes Robot figurines (idle reading, 3/4 desk working & task-completion celebration), seamless WebGL flowing river, swaying hanging stars & moon, interactive grounded tripod campfire with kettle steam (2s delay, 1h timer), closed glowing night tents, steaming coffee mug controls, 4 real seasons, Day/Sunset/Night lighting, and 8 languages. Disclosure — offline Desktop-only theme; while it is active its stylesheet restyles the app's shell, sidebar and navigation backgrounds, and it draws its own animated canvases and control panel over the window; it listens for key presses and pointer events in the window only to animate the figurines and records no text; it reads the open chat's activity, tool names, token counts and approval status through the Desktop SDK, not message contents; it stores its own preferences; no network calls, shell commands, credentials or telemetry."
+maintainer: klvnblst
+tier: community
+category: desktop
+version: "1.0.0"
+platforms: [linux, macos, windows]
+docs_url: https://github.com/klvnblst/nous-biscuit-camp/tree/decac5c7ed19ba0f9dd1009879cbcc866ee56315#readme
+image: https://raw.githubusercontent.com/klvnblst/nous-biscuit-camp/decac5c7ed19ba0f9dd1009879cbcc866ee56315/screenshots/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/klvnblst/nous-biscuit-camp/decac5c7ed19ba0f9dd1009879cbcc866ee56315/screenshots/01-summer-day-campfire.png
+  - https://raw.githubusercontent.com/klvnblst/nous-biscuit-camp/decac5c7ed19ba0f9dd1009879cbcc866ee56315/screenshots/02-spring-sakura-idle.png
+  - https://raw.githubusercontent.com/klvnblst/nous-biscuit-camp/decac5c7ed19ba0f9dd1009879cbcc866ee56315/screenshots/03-autumn-sunset-working.png
+  - https://raw.githubusercontent.com/klvnblst/nous-biscuit-camp/decac5c7ed19ba0f9dd1009879cbcc866ee56315/screenshots/04-winter-night-closed-tent.png
+  - https://raw.githubusercontent.com/klvnblst/nous-biscuit-camp/decac5c7ed19ba0f9dd1009879cbcc866ee56315/screenshots/05-celebration-on-bar.png
+  - https://raw.githubusercontent.com/klvnblst/nous-biscuit-camp/decac5c7ed19ba0f9dd1009879cbcc866ee56315/screenshots/06-controls-popover.png
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+requires_hermes: ">=0.22.2"

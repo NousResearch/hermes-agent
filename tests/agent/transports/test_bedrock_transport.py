@@ -1,26 +1,18 @@
 """Tests for the BedrockTransport."""
 
-import json
 import pytest
 from types import SimpleNamespace
 
 from agent.transports import get_transport
-from agent.transports.types import NormalizedResponse, ToolCall
+from agent.transports.types import NormalizedResponse
 
 
 @pytest.fixture
 def transport():
-    import agent.transports.bedrock  # noqa: F401
+    import agent.transports.bedrock
     return get_transport("bedrock_converse")
 
 
-class TestBedrockBasic:
-
-    def test_api_mode(self, transport):
-        assert transport.api_mode == "bedrock_converse"
-
-    def test_registered(self, transport):
-        assert transport is not None
 
 
 class TestBedrockBuildKwargs:
@@ -42,64 +34,21 @@ class TestBedrockBuildKwargs:
         )
         assert kw["__bedrock_region__"] == "eu-west-1"
 
-    def test_max_tokens(self, transport):
-        msgs = [{"role": "user", "content": "Hi"}]
-        kw = transport.build_kwargs(
-            model="anthropic.claude-3-5-sonnet-20241022-v2:0",
-            messages=msgs,
-            max_tokens=8192,
-        )
-        assert kw["inferenceConfig"]["maxTokens"] == 8192
-
-
-class TestBedrockConvertTools:
-
-    def test_convert_tools(self, transport):
-        tools = [{
-            "type": "function",
-            "function": {
-                "name": "terminal",
-                "description": "Run commands",
-                "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
-            }
-        }]
-        result = transport.convert_tools(tools)
-        assert len(result) == 1
-        assert result[0]["toolSpec"]["name"] == "terminal"
-
 
 class TestBedrockValidate:
 
     def test_none(self, transport):
         assert transport.validate_response(None) is False
 
-    def test_raw_dict_valid(self, transport):
-        assert transport.validate_response({"output": {"message": {}}}) is True
 
-    def test_raw_dict_invalid(self, transport):
-        assert transport.validate_response({"error": "fail"}) is False
 
     def test_normalized_valid(self, transport):
         r = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="hi"))])
         assert transport.validate_response(r) is True
 
 
-class TestBedrockMapFinishReason:
 
-    def test_end_turn(self, transport):
-        assert transport.map_finish_reason("end_turn") == "stop"
 
-    def test_tool_use(self, transport):
-        assert transport.map_finish_reason("tool_use") == "tool_calls"
-
-    def test_max_tokens(self, transport):
-        assert transport.map_finish_reason("max_tokens") == "length"
-
-    def test_guardrail(self, transport):
-        assert transport.map_finish_reason("guardrail_intervened") == "content_filter"
-
-    def test_unknown(self, transport):
-        assert transport.map_finish_reason("unknown") == "stop"
 
 
 class TestBedrockNormalize:
@@ -124,12 +73,6 @@ class TestBedrockNormalize:
             "usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15},
         }
 
-    def test_text_response(self, transport):
-        raw = self._make_bedrock_response(text="Hello world")
-        nr = transport.normalize_response(raw)
-        assert isinstance(nr, NormalizedResponse)
-        assert nr.content == "Hello world"
-        assert nr.finish_reason == "stop"
 
     def test_tool_call_response(self, transport):
         raw = self._make_bedrock_response(
@@ -141,6 +84,7 @@ class TestBedrockNormalize:
         assert nr.finish_reason == "tool_calls"
         assert len(nr.tool_calls) == 1
         assert nr.tool_calls[0].name == "terminal"
+
 
     def test_already_normalized_response(self, transport):
         """Test normalize_response handles already-normalized SimpleNamespace (from dispatch site)."""

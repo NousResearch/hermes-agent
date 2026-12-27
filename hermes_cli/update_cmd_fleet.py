@@ -916,12 +916,13 @@ def _restart_launchd_gateway_after_update(
 
     if not supervision_verify:
         return [current_label], []
-    ancestor_pids = [p for p in (old_pid, running_pid) if isinstance(p, int) and p > 0]
-    if any(_is_pid_ancestor_of_current_process(p) for p in ancestor_pids):
+    if old_pid is not None and _is_pid_ancestor_of_current_process(old_pid):
         # Ancestor gateway drains itself after this updater exits (#100179/#119597); record both
-        # the launchd wrapper PID and the Python gateway PID that collect_fleet_versions reads.
+        # the launchd wrapper PID and the Python gateway PID that collect_fleet_versions reads. An
+        # ancestor launchd does not supervise has no respawn coming: it goes on to the check below.
         if self_restart_pending is not None:
-            self_restart_pending.update(ancestor_pids)
+            self_restart_pending.update(
+                p for p in (old_pid, running_pid) if p is not None and _is_pid_ancestor_of_current_process(p))
         return [current_label], []
 
     # launchd_restart() returning only means "restart REQUESTED" (async). A helper dying

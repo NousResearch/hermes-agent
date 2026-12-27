@@ -479,3 +479,32 @@ def test_launchd_ancestor_self_restart_records_gateway_pid_not_only_wrapper_pid(
     assert failed == []
     assert 78093 in pending
     assert 78084 in pending
+
+
+@pytest.mark.parametrize("job_pid, inside, restarted, expected_pending", [
+    # The updater runs inside a gateway launchd does not supervise (job booted out, plist present).
+    (None, {78093}, ([], ["ai.hermes.gateway"]), set()),
+    # The recorded gateway is not this process's ancestor: launchd_restart already drained it.
+    (78084, {78084}, (["ai.hermes.gateway"], []), {78084}),
+], ids=["job-booted-out", "gateway-outside-tree"])
+def test_only_the_launchd_job_this_updater_runs_inside_is_restart_pending(
+        monkeypatch, tmp_path, job_pid, inside, restarted, expected_pending):
+    """Recording the gateway PID beside the wrapper's must not skip the supervision check: a self-restart
+    of an unsupervised gateway has nothing to bring it back, and that has to stay loud (#74973)."""
+    import gateway.status as gw_status
+    from hermes_cli import gateway as gw, update_cmd_fleet as fleet, update_fleet_scope
+
+    plist = tmp_path / "ai.hermes.gateway.plist"
+    plist.write_text("<plist/>", encoding="utf-8")
+    monkeypatch.setattr(gw, "get_launchd_label", lambda: "ai.hermes.gateway")
+    monkeypatch.setattr(gw, "get_launchd_plist_path", lambda: plist)
+    monkeypatch.setattr(update_fleet_scope, "launchd_label_skip_notice", lambda label: None)
+    monkeypatch.setattr(gw, "_launchctl_supervised_pid", lambda label: job_pid)
+    monkeypatch.setattr(gw_status, "get_running_pid", lambda: 78093)
+    monkeypatch.setattr(gw, "launchd_restart", lambda: None)
+    monkeypatch.setattr(gw, "_is_pid_ancestor_of_current_process", lambda pid: pid in inside)
+    monkeypatch.setattr(gw, "wait_for_launchd_gateway_supervision", lambda **kw: False)
+
+    pending: set[int] = set()
+    assert fleet._restart_launchd_gateway_after_update(self_restart_pending=pending) == restarted
+    assert pending == expected_pending

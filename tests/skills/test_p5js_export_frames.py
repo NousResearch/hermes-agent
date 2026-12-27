@@ -117,3 +117,60 @@ def test_local_wasm_is_served_with_the_streaming_mime(tmp_path):
         " respond: (r) => { out.status = r.status; out.contentType = r.contentType; }}); return out; })()"
     )
     assert out == {"status": 200, "contentType": "application/wasm"}
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("mode", ["missing", "encode", "frames"])
+def test_render_publishes_only_complete_exports(tmp_path, mode):
+    """A disappearing canvas or failed encoder must not replace the previous video (#145425)."""
+    # Isolate Node's module resolution from any real Puppeteer installation.
+    render = shutil.copy(SCRIPT.with_name("render.sh"), tmp_path)
+    shutil.copy(SCRIPT, tmp_path)
+    modules = tmp_path / "node_modules"
+    modules.mkdir()
+    (modules / "puppeteer.js").write_text(
+        """
+        const fs = require('node:fs');
+        let frame = 0;
+        exports.launch = async () => ({
+          close() { fs.writeFileSync('closed', 'yes'); },
+          newPage() { return {
+            setRequestInterception() {}, on() {}, setViewport() {}, goto() {},
+            waitForSelector() {}, waitForFunction() {}, evaluate() {},
+            $() {
+              if (++frame === 2 && process.env.CASE === 'missing') return null;
+              return { screenshot({path}) { fs.writeFileSync(path, 'frame'); } };
+            }
+          }; }
+        });
+        """
+    )
+    encoder = tmp_path / "ffmpeg"
+    encoder.write_text(
+        '#!/bin/sh\nfor output do :; done\ntouch encoded\nprintf partial > "$output"\nexit 17\n'
+    )
+    encoder.chmod(0o755)
+    scratch = tmp_path / "frame storage"
+    scratch.mkdir()
+    output = tmp_path / "previous output.mp4"
+    output.write_bytes(b"original")
+    sketch = tmp_path / "sketch.html"
+    sketch.touch()
+    env = dict(os.environ, CASE=mode, TMPDIR=str(scratch), PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    args = ["bash", render, sketch, output, "--fps", "3", "--duration", "1"]
+    if mode == "frames":
+        args.append("--frames-only")
+    result = subprocess.run(args, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30, check=False)
+
+    assert (tmp_path / "closed").exists(), result.stderr
+    assert (tmp_path / "encoded").exists() == (mode == "encode")
+    assert output.read_bytes() == b"original"
+    if mode == "frames":
+        assert result.returncode == 0, result.stderr
+        assert len(list(scratch.rglob("frame-*.png"))) == 3
+    else:
+        assert result.returncode == (17 if mode == "encode" else 1), result.stderr
+        assert "Done" not in result.stdout
+        assert not list(scratch.iterdir())
+        if mode == "missing":
+            assert "Canvas element not found" in result.stderr

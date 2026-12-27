@@ -42,6 +42,9 @@
 
 const path = require('path');
 const fs = require('fs');
+const { once } = require('node:events');
+const { constants } = require('node:os');
+const { setTimeout: delay } = require('node:timers/promises');
 
 // The sketch is served from this synthetic origin through request interception instead of file://,
 // so Chrome keeps web security on and no --allow-file-access-from-files is needed: the page (and any
@@ -201,11 +204,37 @@ async function main() {
   console.log(`Output: ${opts.output}/`);
 
   const puppeteer = require('puppeteer');
-  const browser = await puppeteer.launch({
-    headless: 'new',
-    args: chromeArgs(),
-  });
+  // Own shutdown so an interrupt follows the same browser.close() path as a capture error.
+  const stop = new AbortController();
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  const interrupt = name => {
+    process.exitCode = 128 + constants.signals[name];
+    stop.abort();
+  };
+  for (const name of signals) process.on(name, interrupt);
 
+  let browser;
+  try {
+    browser = await puppeteer.launch({
+      headless: 'new',
+      args: chromeArgs(),
+      handleSIGINT: false,
+      handleSIGTERM: false,
+      handleSIGHUP: false,
+    });
+    if (stop.signal.aborted) return;
+    await Promise.race([
+      captureFrames(browser, opts, inputPath, stop.signal),
+      once(stop.signal, 'abort'),
+    ]);
+  } finally {
+    await browser?.close();
+    for (const name of signals) process.off(name, interrupt);
+  }
+  if (!stop.signal.aborted) console.log('\n  Capture complete.');
+}
+
+async function captureFrames(browser, opts, inputPath, signal) {
   const page = await browser.newPage();
 
   const sketchDir = path.dirname(inputPath);
@@ -232,9 +261,10 @@ async function main() {
     deterministic = true;
     console.log(`Mode: deterministic (noLoop + redraw)`);
   } catch {
+    if (signal.aborted) return;
     console.log(`Mode: timed fallback (sketch does not set window._p5Ready)`);
     console.log(`  For frame-perfect capture, add noLoop() and window._p5Ready=true to setup()`);
-    await new Promise(r => setTimeout(r, opts.wait));
+    await delay(opts.wait, undefined, { signal });
   }
 
   const startTime = Date.now();
@@ -244,7 +274,7 @@ async function main() {
       // Advance exactly one frame
       await page.evaluate(() => { redraw(); });
       // Brief settle time for render to complete
-      await new Promise(r => setTimeout(r, 20));
+      await delay(20, undefined, { signal });
     }
 
     const frameName = `frame-${String(i).padStart(4, '0')}.png`;
@@ -253,8 +283,7 @@ async function main() {
     // Capture the canvas element
     const canvas = await page.$(opts.selector);
     if (!canvas) {
-      console.error('Canvas element not found');
-      break;
+      throw new Error(`Canvas element not found at frame ${i + 1}/${opts.frames}`);
     }
 
     await canvas.screenshot({ path: framePath, type: 'png' });
@@ -268,12 +297,9 @@ async function main() {
 
     // In timed mode, wait between frames
     if (!deterministic && i < opts.frames - 1) {
-      await new Promise(r => setTimeout(r, 1000 / opts.fps));
+      await delay(1000 / opts.fps, undefined, { signal });
     }
   }
-
-  console.log('\n  Done.');
-  await browser.close();
 }
 
 module.exports = { chromeArgs, resolveLocalFile, sketchRequestHandler, SKETCH_ORIGIN };
@@ -281,6 +307,6 @@ module.exports = { chromeArgs, resolveLocalFile, sketchRequestHandler, SKETCH_OR
 if (require.main === module) {
   main().catch(err => {
     console.error('Error:', err.message);
-    process.exit(1);
+    process.exitCode ||= 1;
   });
 }

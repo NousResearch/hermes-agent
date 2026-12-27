@@ -289,6 +289,14 @@ async function captureFrames(htmlPath, outputDir, options) {
   // Chrome's sandbox and web security stay on; chromeArgs() adds --no-sandbox only on hosts that
   // cannot run it (root, containers, AppArmor userns restriction).
   const browser = await puppeteer.launch({ headless: true, args: chromeArgs() });
+  try {
+    await captureSketch(browser, htmlPath, outputDir, options);
+  } finally {
+    await browser.close();
+  }
+}
+
+async function captureSketch(browser, htmlPath, outputDir, options) {
   const page = await browser.newPage();
 
   // Serve the sketch's own folder from SKETCH_ORIGIN instead of file://; other origins keep
@@ -312,6 +320,7 @@ async function captureFrames(htmlPath, outputDir, options) {
 
   for (let i = 0; i < options.frames; i++) {
     const canvas = await page.$('canvas');
+    if (!canvas) throw new Error(`Canvas element not found at frame ${i + 1}/${options.frames}`);
     await canvas.screenshot({
       path: path.join(outputDir, `frame-${String(i).padStart(4, '0')}.png`)
     });
@@ -320,22 +329,14 @@ async function captureFrames(htmlPath, outputDir, options) {
     await page.evaluate(() => { redraw(); });
     await new Promise(r => setTimeout(r, 1000 / options.fps));
   }
-
-  await browser.close();
 }
 ```
 
 ### render.sh (Full Pipeline)
 
-See `scripts/render.sh` for the complete render script. Pipeline:
+`scripts/render.sh` captures the frames in a temporary directory. If capture fails, it skips encoding. It copies the H.264 MP4 to the requested path only after ffmpeg succeeds, so a failed encode leaves any previous video in place.
 
-```
-1. Launch Puppeteer → open sketch HTML
-2. Capture N frames as PNG sequence
-3. Pipe to ffmpeg → encode H.264 MP4
-4. Optional: add audio track
-5. Clean up temp frames
-```
+With `--frames-only`, a successful run reports the directory to keep. On failure or interruption, the script removes its temporary frames. When running `export-frames.js` directly, check its exit status before using the files in your own output directory.
 
 ## SVG Export
 

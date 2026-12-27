@@ -676,10 +676,11 @@ async def _dashboard_health_middleware(request: Request, call_next):
         from storage_user_copy import error_type_name
         DASHBOARD_HEALTH.record_error(error_type_name(exc), request.url.path)
         raise
-    # /api/peer answers carry the gateway api_server's status (asleep, restarting, its own errors),
-    # which the gateway component reports; they say nothing about this process.
-    from hermes_cli.dashboard_auth.peer_pass import is_peer_path
-    if response.status_code >= 500 and not is_peer_path(request.url.path):
+    # /api/peer and /api/room-link answers carry the gateway's status (asleep, restarting, its own
+    # errors), which the gateway component reports; they say nothing about this process.
+    from gateway.hosted_room_peer import ROOM_LINK_PREFIX
+    from hermes_cli.dashboard_auth.peer_pass import PEER_PREFIX
+    if response.status_code >= 500 and not request.url.path.startswith((PEER_PREFIX, ROOM_LINK_PREFIX)):
         DASHBOARD_HEALTH.record_error(f"http_{response.status_code}", request.url.path)
     return response
 
@@ -935,6 +936,7 @@ from hermes_cli.web_routers import (
     gateway_connections_reach as _gateway_connections_reach_routes,
     webapp_relay_proxy as _webapp_relay_proxy_routes,
     peer as _peer_routes,
+    room_link as _room_link_routes,
 )
 
 import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
@@ -985,6 +987,7 @@ app.include_router(_webapp_routes.router)
 # The saved-connections proxy checks its surface per request (WebSocket routes take no Request).
 app.include_router(_webapp_relay_proxy_routes.router)
 app.include_router(_peer_routes.router)
+app.include_router(_room_link_routes.router)
 app.include_router(_shared_metrics_routes.router)
 app.include_router(_delegation_routes.router)
 app.include_router(_webapp_access_routes.router, dependencies=[_Depends(_route_on("web_access"))])

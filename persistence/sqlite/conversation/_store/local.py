@@ -9,18 +9,13 @@ from persistence.sqlite._schema_ddl import (
     LOCAL_LINEAGE_LEN_EXPR, LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr,
 )
 from persistence.sqlite._state.packed_rows import fetch_rows
+from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 
 
 API_BINDING_PREFIX = 'gateway.api.binding.v1.'
 
 
 API_DECLARED_PREFIX = 'gateway.api.conversation.v1.'
-
-
-# User rows stamped with these display_kinds are machinery, not a genuine turn (an internal
-# notification or a background producer's completion notice). Mirrors
-# gateway.response_filters.MACHINERY_DISPLAY_KINDS; persistence/ cannot import gateway/.
-_MACHINERY_DISPLAY_KINDS = frozenset({'internal_notification', 'process_complete', 'async_delegation_complete'})
 
 
 def _policy_target(raw):
@@ -175,20 +170,27 @@ def local_conversation_ids(conn, session_id):
     return list(dict.fromkeys([owner, *(sid for sid in lineage if isinstance(sid, str))]))
 
 
+# ``spoken``: 2 when a person wrote in the session, 1 when it only has other shown messages, 0 when it has none.
+# Message rows count, not ``sessions.message_count``, which drifts; undone rows do not. Each probe stops at its first match.
+_SHOWN = 'SELECT 1 FROM messages m WHERE m.session_id = sessions.id AND (m.active = 1 OR m.compacted = 1)'
+_MACHINERY = ','.join(f"'{kind}'" for kind in sorted(MACHINERY_DISPLAY_KINDS))
+_SEGMENTS_SQL = (
+    f"SELECT id,end_reason,CASE WHEN EXISTS ({_SHOWN} AND m.role = 'user' "
+    f"AND (m.display_kind IS NULL OR m.display_kind NOT IN ({_MACHINERY}))) THEN 2 ELSE EXISTS ({_SHOWN}) END "
+    'FROM sessions WHERE id IN (SELECT value FROM json_each(?))')
+
+
 def local_lineage_index(conn):
     """``(superseded, heads)`` for listing a local conversation as one row, as
     ``acp_adapter.catalog`` does: a canonical reset keeps the creation id as the owner and moves the
     transcript to a child, so every segment is one conversation. ``superseded`` holds the listable
-    roots of earlier reset segments (filtered in SQL, before paging); ``heads`` maps the segment
-    that represents the conversation to ``(owner, lineage)`` for the row that represents the
-    conversation. A delete of that row removes the whole lineage
-    (``hermes_state_mutation_guards.delete_targets``).
+    roots of earlier reset segments (filtered in SQL, before paging); ``heads`` maps the reset
+    segment that represents the conversation to ``(owner, lineage)``. A delete of that row removes
+    the whole lineage (``hermes_state_mutation_guards.delete_targets``).
 
-    The representative is the latest reset segment that holds a genuine user turn, then the latest
-    that holds any rows, then the latest: a compression-exhaustion auto-reset mints an empty
-    successor (the growth-loop guard skips its transcript and no follow-up lands), a background
-    successor holds only machinery rows, and either head passes no listing's message floor, hiding
-    a conversation whose transcript is intact."""
+    That is the latest segment (its compression continuations included) a person wrote in, else the
+    latest with any shown message, else the latest: an automatic reset can leave a successor nobody
+    ever wrote to, and listing that one hides the conversation."""
     superseded, heads = set(), {}
     # Same rows as ``key GLOB POLICY_PREFIX* AND json_valid AND json_array_length(lineage) > 1``,
     # phrased as the indexed expression (idx_state_meta_local_lineage) so it is an index seek.
@@ -200,45 +202,22 @@ def local_lineage_index(conn):
             receipts.append((owner, lineage))
     if not receipts:
         return superseded, heads
-    segments = json.dumps([sid for _owner, lineage in receipts for sid in lineage])
-    ended = dict(map(tuple, fetch_rows(
-        conn, 'SELECT id,end_reason FROM sessions WHERE id IN (SELECT value FROM json_each(?))', (segments,))))
+    stored = {sid: (end_reason, spoken) for sid, end_reason, spoken in fetch_rows(
+        conn, _SEGMENTS_SQL, (json.dumps([sid for _owner, lineage in receipts for sid in lineage]),))}
     for owner, lineage in receipts:
-        starts = [sid for i, sid in enumerate(lineage) if i == 0 or ended.get(lineage[i - 1]) == 'session_reset']
-        head = _lineage_head(conn, starts, lineage, ','.join('?' * len(lineage)))
-        superseded.update(sid for sid in starts if sid != head)
+        segments: list[tuple[str, int]] = []  # each reset segment: its start, and the most any of its rows holds
+        after_reset = True
+        for sid in lineage:
+            end_reason, spoken = stored.get(sid, (None, 0))
+            if after_reset:
+                segments.append((sid, spoken))
+            else:
+                segments[-1] = (segments[-1][0], max(segments[-1][1], spoken))
+            after_reset = end_reason == 'session_reset'
+        head = max(reversed(segments), key=lambda segment: segment[1])[0]  # the latest of equals
+        superseded.update(start for start, _spoken in segments if start != head)
         heads[head] = (owner, lineage)
     return superseded, heads
-
-
-def _lineage_head(conn, starts, lineage, marks):
-    """The reset segment that represents the conversation: the latest holding a genuine user turn,
-    else the latest holding any rows, else the latest. Message rows, not ``sessions.message_count``:
-    the counter drifts (compaction folds), a folded segment still holds a transcript, an auto-reset
-    successor holds none, and a background successor holds only machinery rows (a process_complete
-    ack, no turn a user spoke). The any-rows tier keeps an empty successor from representing a
-    conversation whose only content is machinery."""
-    # A legacy database can predate the messages table; with no transcript rows to compare, the
-    # latest segment represents the conversation.
-    if conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages' LIMIT 1").fetchone() is None:
-        return starts[-1]
-    machinery = ','.join('?' * len(_MACHINERY_DISPLAY_KINDS))
-    genuine = dict(conn.execute(
-        f"SELECT session_id, COUNT(*) FROM messages WHERE session_id IN ({marks}) AND role='user' "
-        f"AND (display_kind IS NULL OR display_kind NOT IN ({machinery})) GROUP BY session_id",
-        [*lineage, *_MACHINERY_DISPLAY_KINDS]).fetchall())
-    for candidate in reversed(starts):
-        if genuine.get(candidate, 0) > 0:
-            return candidate
-    # No genuine user turn anywhere: the latest segment holding any rows still represents the
-    # conversation; an empty successor must not take it from a machinery-only owner.
-    populated = {row[0] for row in conn.execute(
-        f"SELECT DISTINCT session_id FROM messages WHERE session_id IN ({marks})", lineage).fetchall()}
-    for candidate in reversed(starts):
-        if candidate in populated:
-            return candidate
-    return starts[-1]
 
 
 def _lineage_version(conn):

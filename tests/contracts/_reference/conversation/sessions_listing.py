@@ -51,6 +51,7 @@ from persistence.conversation.sessions import (
     SkillScaffoldedSession,
     TitleSource,
 )
+from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 from session_rules.legacy_local import same_owner
 from session_rules.typed_ask import JOB_PROMPT
 
@@ -65,10 +66,6 @@ _CRON_REQUEST_PREFIX = "cron:"
 _LEGACY_CRON_RUN_ID = re.compile(r"^cron_(.+)_\d{8}_\d{6}$")
 _LEGACY_CRON_STAMP = re.compile(r"[0-9]{8}_[0-9]{6}")
 _RECEIPT_PREFIX = "binding:"
-# User rows stamped with these display_kinds are machinery, not a genuine turn (an internal
-# notification or a background producer's completion notice). Mirrors
-# gateway.response_filters.MACHINERY_DISPLAY_KINDS; the reference stays independent of gateway/.
-_MACHINERY_DISPLAY_KINDS = frozenset({"internal_notification", "process_complete", "async_delegation_complete"})
 
 
 def recency_key(last_active: Optional[float]) -> tuple[bool, float]:
@@ -248,34 +245,27 @@ class SessionListingMixin:
             if (not isinstance(receipt.get("session_id"), str) or not isinstance(lineage, list) or len(lineage) < 2
                     or not all(isinstance(sid, str) for sid in lineage)):
                 continue
-            starts = [sid for i, sid in enumerate(lineage) if i == 0 or (table.get(lineage[i - 1]) or {}).get("end_reason") == "session_reset"]
-            head = self._lineage_head(scope, starts)
-            superseded.update(sid for sid in starts if sid != head)
+            segments: list[list[str]] = []
+            for i, sid in enumerate(lineage):
+                if i == 0 or (table.get(lineage[i - 1]) or {}).get("end_reason") == "session_reset":
+                    segments.append([])
+                segments[-1].append(sid)
+            head = self._lineage_head(scope, segments)
+            superseded.update(segment[0] for segment in segments if segment[0] != head)
             heads[head] = lineage
         return superseded, heads
 
-    def _lineage_head(self, scope: ProfileScope, starts: list[str]) -> str:
-        """The reset segment that represents the conversation: the latest holding a genuine user
-        turn, else the latest holding any rows, else the latest. Stored rows, not the counter: a
-        folded segment still holds a transcript, an auto-reset successor holds none, and a
-        background successor holds only machinery rows (a process_complete ack, no turn a user
-        spoke). The any-rows tier keeps an empty successor from representing a conversation whose
-        only content is machinery."""
+    def _lineage_head(self, scope: ProfileScope, segments: list[list[str]]) -> str:
+        """Start of the latest reset segment (compression continuations included) a person wrote in, else of the latest with any shown row, else of the latest."""
         transcripts = self._transcripts(scope)
-        for candidate in reversed(starts):
-            transcript = transcripts.get(candidate)
-            if transcript is None:
-                continue
-            if any(row.message.role == "user" and row.message.display_kind not in _MACHINERY_DISPLAY_KINDS
-                   for row in transcript.rows):
-                return candidate
-        # No genuine user turn anywhere: the latest segment holding any rows still represents the
-        # conversation; an empty successor must not take it from a machinery-only owner.
-        for candidate in reversed(starts):
-            transcript = transcripts.get(candidate)
-            if transcript is not None and transcript.rows:
-                return candidate
-        return starts[-1]
+        shown = [[row.message for sid in segment if (transcript := transcripts.get(sid)) is not None for row in transcript.rows
+                  if row.visibility in (RowVisibility.ACTIVE, RowVisibility.COMPACTION_ARCHIVED)] for segment in segments]
+        written = [any(m.role == "user" and m.display_kind not in MACHINERY_DISPLAY_KINDS for m in rows) for rows in shown]
+        for hits in (written, shown):
+            for segment, hit in zip(reversed(segments), reversed(hits)):
+                if hit:
+                    return segment[0]
+        return segments[-1][0]
 
     def _forward_chain(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], session_id: str) -> list[str]:
         """The compression chain from ``session_id`` forward to its live tip."""

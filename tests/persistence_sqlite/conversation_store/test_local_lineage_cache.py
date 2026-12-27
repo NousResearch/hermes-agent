@@ -55,7 +55,9 @@ def test_read_only_legacy_database_needs_no_schema_change(tmp_path):
     path = tmp_path / 'legacy.db'
     conn = sqlite3.connect(path)
     conn.executescript('CREATE TABLE sessions(id TEXT PRIMARY KEY,end_reason TEXT);'
-                       'CREATE TABLE state_meta(key TEXT PRIMARY KEY,value TEXT);')
+                       'CREATE TABLE state_meta(key TEXT PRIMARY KEY,value TEXT);'
+                       'CREATE TABLE messages(id INTEGER PRIMARY KEY,session_id TEXT,role TEXT,display_kind TEXT,'
+                       'active INTEGER,compacted INTEGER);')
     conn.executemany('INSERT INTO sessions VALUES(?,?)', [('old', 'session_reset'), ('new', None)])
     conn.execute('INSERT INTO state_meta VALUES(?,?)', (
         POLICY_PREFIX + 'old', json.dumps({'session_id': 'old', 'lineage': ['old', 'new']})))

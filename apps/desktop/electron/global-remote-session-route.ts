@@ -111,10 +111,8 @@ export async function probeRemoteAuthMode(rawUrl: string, fetchPublicJson: Fetch
   // Determine how a remote gateway expects callers to authenticate, WITHOUT
   // sending any credentials. ``/api/status`` is public on every Hermes
   // gateway (it backs the portal liveness probe) and reports:
-  //   auth_required: true  → dashboard gate engaged: 'oauth' when the status
-  //     advertises an interactive sign-in flow (native_pkce), else a
-  //     provisioned token-only gate whose only usable credential is a
-  //     session token (#167625 — connection-config.authModeFromStatus)
+  //   auth_required: true  → sign-in gate engaged: 'oauth', or 'token' when a
+  //     session token is the only way in (authModeFromStatus, #167625)
   //   auth_required: false → loopback/--insecure: legacy session-token auth
   // ``/api/auth/providers`` (also public, only meaningful when gated) gives
   // the human-facing provider name(s) for the login button label.

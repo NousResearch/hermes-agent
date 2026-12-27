@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from agent.aux_accounting import reset_accounting_context, set_accounting_context
 from agent.child_identity import ChildIdentity
 from agent.i18n import t
+from agent.inline_tool_executors import is_memory_provider_tool
 from agent.memory_delta import dropped_changes_note
 from agent.prompt_cache_scope import conversation_id, resolve_prompt_cache_scope_safe
 from agent.review_evidence import user_lines
@@ -1226,6 +1227,90 @@ def _review_tool_whitelist(
     return whitelist | configured_extra_tools, configured_extra_tools
 
 
+def _fork_advertised_tool_names(review_agent: Any) -> set[str]:
+    """Tool names advertised on ``review_agent`` (from ``tools[]`` or ``valid_tool_names``)."""
+    tools = getattr(review_agent, "tools", None)
+    if isinstance(tools, list):
+        names: set[str] = set()
+        for tool in tools:
+            if isinstance(tool, dict):
+                fn = tool.get("function")
+                name = fn.get("name") if isinstance(fn, dict) else None
+                if isinstance(name, str) and name:
+                    names.add(name)
+        return names
+    valid = getattr(review_agent, "valid_tool_names", None)
+    return {name for name in valid if isinstance(name, str)} if isinstance(valid, (set, frozenset)) else set()
+
+
+def _make_borrowed_memory_provider_handler(
+    memory_manager: Any, tool_name: str, caller_gsk: str,
+) -> Callable[[dict[str, Any]], Any]:
+    """Narrow call-only wrapper over the parent's memory manager for one whitelisted review tool."""
+    def _call(args: dict[str, Any]) -> Any:
+        if getattr(memory_manager, "_shutting_down", False) is True:
+            return json.dumps({"error": f"Memory tool '{tool_name}' unavailable: memory provider is shutting down"})
+        return memory_manager.handle_tool_call(tool_name, args, caller_gsk=caller_gsk)
+    return _call
+
+
+def _bind_review_memory_provider_tools(
+    review_agent: Any,
+    parent_agent: Any,
+    review_whitelist: set[str],
+    configured_extra_tools: set[str],
+    *,
+    review_memory: bool,
+    routed: bool,
+) -> None:
+    """Borrow call-only handlers from ``parent_agent._memory_manager`` for configured ``extra_tools``
+    that belong to the parent's external memory provider (#177172).
+
+    The fork stays ``skip_memory=True`` (``_memory_manager = None``), so automatic recall, turn sync,
+    compaction checkpoints, and teardown hooks never run on the review harness prompt. Only a
+    same-model memory review whose inherited tool surface already advertises a configured provider
+    tool borrows its handler; otherwise (skills-only review, routed different-model fork, or
+    unadvertised tool) the provider tool is excluded from the fork's whitelist and prompt so the
+    model is neither invited to call an unavailable tool nor left hitting ``Unknown tool``.
+    """
+    if not configured_extra_tools or not getattr(parent_agent, "_memory_manager", None):
+        return
+    provider_extras = {name for name in configured_extra_tools if is_memory_provider_tool(parent_agent, name)}
+    if not provider_extras:
+        return
+
+    advertised = _fork_advertised_tool_names(review_agent) if (review_memory and not routed) else set()
+    parent_mm = parent_agent._memory_manager
+    raw_gsk = getattr(parent_agent, "_gateway_session_key", "")
+    parent_gsk = raw_gsk if isinstance(raw_gsk, str) else ""
+    borrowed: dict[str, Callable[[dict[str, Any]], Any]] = {}
+    excluded: set[str] = set()
+    for name in sorted(provider_extras):
+        if name in advertised:
+            borrowed[name] = _make_borrowed_memory_provider_handler(parent_mm, name, parent_gsk)
+        else:
+            excluded.add(name)
+
+    if excluded:
+        review_whitelist -= excluded
+        configured_extra_tools -= excluded
+        if review_memory and routed:
+            logger.info(
+                "Background review routed to a different model; excluding parent memory-provider "
+                "extra_tools %s because routed forks build their own tool surface without external "
+                "memory providers.",
+                sorted(excluded),
+            )
+    if borrowed:
+        review_agent._borrowed_memory_provider_tools = borrowed
+
+
+def _clear_borrowed_memory_provider_tools(review_agent: Any) -> None:
+    """Release any borrowed parent memory-provider handlers once the review fork finishes."""
+    if review_agent is not None and hasattr(review_agent, "_borrowed_memory_provider_tools"):
+        review_agent._borrowed_memory_provider_tools = None
+
+
 @dataclass
 class _ReviewForkState:
     """Mutable hand-off between the fork phase and the outer worker's error/cleanup paths."""
@@ -1239,6 +1324,7 @@ class _ReviewForkState:
 def _release_fork_clients(review_agent: Any) -> None:
     """The fork shares the foreground session ID: close() / shutdown_memory_provider() are
     session-bound (close() kills that session's terminal processes), so release only clients."""
+    _clear_borrowed_memory_provider_tools(review_agent)
     with suppress(Exception):
         review_agent.release_clients()
 
@@ -1452,6 +1538,10 @@ def _run_review_fork(
     if skip_skills:  # dispatch-side only: the advertised tools[] (and prompt cache) are unchanged
         review_whitelist.discard("skill_manage")
         configured_extra_tools.discard("skill_manage")
+    _bind_review_memory_provider_tools(
+        st.review_agent, agent, review_whitelist, configured_extra_tools,
+        review_memory=review_memory, routed=_routed,
+    )
     extra_list = ", ".join(sorted(configured_extra_tools))
     # The dispatcher formats {tool_name} later. Configured names must remain literal
     # or a stray brace can raise during denial and the caller will fail open.
@@ -1495,6 +1585,7 @@ def _run_review_fork(
                 review_run.examined = True
     finally:
         clear_thread_tool_whitelist()
+        _clear_borrowed_memory_provider_tools(st.review_agent)
         # Attribute usage to the PARENT session. Snapshot BEFORE unregister/close so counters
         # survive teardown, and in this finally so a fork that consumed tokens then raised is
         # still attributed. The recorder never raises.

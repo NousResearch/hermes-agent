@@ -15,6 +15,7 @@ from gateway.session_private_reply import asked_privately, result_asker
 from gateway.session_viewer_close import watched
 from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import automation_descriptor
+from session_rules.mixed_batches import NOTIFICATION_LABEL, USER_LABEL
 
 
 def _viewer_key(row):
@@ -142,8 +143,8 @@ def _join(rows, *, api=False):
         payload = row['payload']
         text = payload.get('cli_turn_v1', {}).get('api_text', payload['text']) if api else payload['text']
         if mixed:
-            label = 'Internal notification, not user input' if automation_descriptor(payload) else 'User message'
-            text = f'[{label}]\n{text}'
+            label = NOTIFICATION_LABEL if automation_descriptor(payload) else USER_LABEL
+            text = f'{label}\n{text}'
         parts.append(f'{text}\n{notes[i]}' if i in notes else text)
     return '\n\n'.join(parts)
 

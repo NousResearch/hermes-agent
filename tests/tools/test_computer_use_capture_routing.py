@@ -357,3 +357,160 @@ class TestRouteDecision:
 
     def test_profile_veto_routes_a_vision_model_to_aux(self):
         assert _route("xiaomi", "mimo-v2.5", {}, catalog=True, provider_takes_media=False, veto=True) is True
+
+
+# ---------------------------------------------------------------------------
+# _capture_vision: opt-in lossless PNG for standalone screenshot drivers
+# ---------------------------------------------------------------------------
+
+def _make_vision_backend(*, has_screenshot: bool = True, discovered: bool = True,
+                         supports_png: bool = True):
+    from tools.computer_use.cua_backend import CuaDriverBackend
+
+    backend = CuaDriverBackend()
+    backend._active_pid = 42
+    backend._active_window_id = 7
+    backend._session_id = "sess-1"
+    backend._session = MagicMock()
+    backend._session._has_tool.return_value = has_screenshot
+    backend._session.capabilities_discovered = discovered
+    backend._session.supports_input_value.return_value = supports_png
+    return backend
+
+
+class TestCaptureVisionLosslessPng:
+    """Opt-in ``vision.lossless_passthrough`` for legacy/custom standalone ``screenshot`` tools."""
+
+    def test_default_config_is_false_and_requests_jpeg_q85(self):
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+        assert DEFAULT_CONFIG["vision"]["lossless_passthrough"] is False
+        backend = _make_vision_backend(supports_png=True)
+        backend._session.call_tool.return_value = {
+            "data": "", "images": [_JPEG_B64], "image_mime_types": ["image/jpeg"],
+            "structuredContent": None, "isError": False,
+        }
+        with patch("hermes_cli.config.load_config", return_value={}):
+            b64, mime, elements, _ = backend._capture_vision()
+
+        assert (b64, mime, elements) == (_JPEG_B64, "image/jpeg", [])
+        backend._session.call_tool.assert_called_once_with(
+            "screenshot",
+            {"window_id": 7, "format": "jpeg", "quality": 85, "session": "sess-1"},
+        )
+
+    def test_requests_png_without_quality_when_enabled_and_supported(self):
+        backend = _make_vision_backend(supports_png=True)
+        backend._session.call_tool.return_value = {
+            "data": "", "images": [_PNG_B64], "image_mime_types": ["image/png"],
+            "structuredContent": None, "isError": False,
+        }
+        with patch("hermes_cli.config.load_config", return_value={"vision": {"lossless_passthrough": True}}):
+            b64, mime, elements, _ = backend._capture_vision()
+
+        assert (b64, mime, elements) == (_PNG_B64, "image/png", [])
+        backend._session.supports_input_value.assert_any_call("screenshot", "format", "png")
+        call_name, call_args = backend._session.call_tool.call_args.args
+        assert call_name == "screenshot"
+        assert call_args == {"window_id": 7, "format": "png", "session": "sess-1"}
+        assert "quality" not in call_args
+
+    @pytest.mark.parametrize("bad_value", [False, "true", "false", 1, None])
+    def test_false_or_non_boolean_values_keep_jpeg_q85(self, bad_value):
+        backend = _make_vision_backend(supports_png=True)
+        backend._session.call_tool.return_value = {
+            "data": "", "images": [_JPEG_B64], "image_mime_types": ["image/jpeg"],
+            "structuredContent": None, "isError": False,
+        }
+        with patch("hermes_cli.config.load_config", return_value={"vision": {"lossless_passthrough": bad_value}}):
+            backend._capture_vision()
+
+        backend._session.call_tool.assert_called_once_with(
+            "screenshot",
+            {"window_id": 7, "format": "jpeg", "quality": 85, "session": "sess-1"},
+        )
+
+    @pytest.mark.parametrize("discovered, supports_png", [(True, False), (False, True), (False, False)])
+    def test_falls_back_to_jpeg_when_png_capability_unavailable_or_undiscovered(
+        self, discovered, supports_png,
+    ):
+        backend = _make_vision_backend(discovered=discovered, supports_png=supports_png)
+        backend._session.call_tool.return_value = {
+            "data": "", "images": [_JPEG_B64], "image_mime_types": ["image/jpeg"],
+            "structuredContent": None, "isError": False,
+        }
+        with patch("hermes_cli.config.load_config", return_value={"vision": {"lossless_passthrough": True}}):
+            backend._capture_vision()
+
+        backend._session.call_tool.assert_called_once_with(
+            "screenshot",
+            {"window_id": 7, "format": "jpeg", "quality": 85, "session": "sess-1"},
+        )
+
+    def test_empty_screenshot_still_falls_back_to_get_window_state(self):
+        backend = _make_vision_backend(supports_png=True)
+        backend._session.call_tool.side_effect = [
+            {"data": "", "images": [], "image_mime_types": [], "structuredContent": None, "isError": False},
+            {"data": "", "images": [_PNG_B64], "image_mime_types": ["image/png"],
+             "structuredContent": {"window_title": "Editor"}, "isError": False},
+        ]
+        with patch("hermes_cli.config.load_config", return_value={"vision": {"lossless_passthrough": True}}):
+            b64, mime, elements, _ = backend._capture_vision()
+
+        assert (b64, mime, elements) == (_PNG_B64, "image/png", [])
+        calls = backend._session.call_tool.call_args_list
+        assert [c.args[0] for c in calls] == ["screenshot", "get_window_state"]
+        assert calls[0].args[1] == {"window_id": 7, "format": "png", "session": "sess-1"}
+
+    @pytest.mark.parametrize(
+        "loaded_config, expect_png",
+        [
+            ({}, False),
+            ({"vision": "bad"}, False),
+            ({"vision": 123}, False),
+            ({"vision": []}, False),
+            ({"computer_use": {"lossless_png": True}}, False),
+            ({"vision": {"lossless_passthrough": True}}, True),
+            ({"vision": {"lossless_passthrough": False}}, False),
+        ],
+    )
+    def test_load_config_handles_missing_and_non_dict_vision_config(self, loaded_config, expect_png):
+        backend = _make_vision_backend(supports_png=True)
+        mime = "image/png" if expect_png else "image/jpeg"
+        payload = _PNG_B64 if expect_png else _JPEG_B64
+        backend._session.call_tool.return_value = {
+            "data": "", "images": [payload], "image_mime_types": [mime],
+            "structuredContent": None, "isError": False,
+        }
+        with patch("hermes_cli.config.load_config", return_value=loaded_config):
+            b64, got_mime, elements, _ = backend._capture_vision()
+
+        assert (b64, got_mime, elements) == (payload, mime, [])
+        expected_args = (
+            {"window_id": 7, "format": "png", "session": "sess-1"}
+            if expect_png
+            else {"window_id": 7, "format": "jpeg", "quality": 85, "session": "sess-1"}
+        )
+        backend._session.call_tool.assert_called_once_with("screenshot", expected_args)
+
+    @pytest.mark.parametrize("max_dim, expect_set_config", [(1024, True), (0, False)])
+    def test_lossless_png_keeps_max_image_dimension_independent(self, max_dim, expect_set_config):
+        from tools.computer_use.cua_backend import CuaDriverBackend
+
+        backend = CuaDriverBackend()
+        backend._session_id = "sess-1"
+        backend._session = MagicMock()
+        backend._session._started = True
+        backend._session.call_tool.return_value = {"data": "", "images": [], "isError": False}
+        cfg = {
+            "vision": {"lossless_passthrough": True},
+            "computer_use": {"max_image_dimension": max_dim},
+        }
+        with patch("hermes_cli.config.load_config", return_value=cfg), \
+             patch.object(backend, "set_config") as mock_set_config:
+            backend._declare_session()
+
+        if expect_set_config:
+            mock_set_config.assert_called_once_with(max_image_dimension=max_dim)
+        else:
+            mock_set_config.assert_not_called()

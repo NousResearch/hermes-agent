@@ -935,6 +935,22 @@ compression:
 #   # Byte budget for one embedded image (clamped 64 KiB..4 MiB). Raise it for
 #   # dense phone screenshots of tables that read as "unreadable" at 256 KB.
 #   embed_target_bytes: 262144
+#   # Opt-in lossless PNG passthrough for native vision_analyze embeds (and
+#   # region crops of PNG sources) and standalone computer_use screenshot MCP
+#   # requests. Non-PNG sources never qualify even when normalized or cropped
+#   # to PNG. When true, valid PNGs within lossless_max_bytes and 4096 px per
+#   # side bypass the 1568 px downscale and force_jpeg re-encode (images >2000 px
+#   # still trip the 20-image outbound eviction ceiling). For computer_use, a
+#   # discovered screenshot tool advertising format: "png" is requested as PNG
+#   # without quality; computer_use.max_image_dimension remains independent.
+#   lossless_passthrough: false
+#   # Raw PNG file byte cap for lossless PNG passthrough (prepared.size_bytes;
+#   # clamped 64 KiB..16 MiB; default 16 MiB). Independent of embed_target_bytes;
+#   # _MAX_BASE64_BYTES (20 MiB) and pre-send provider limits (confirmed Anthropic
+#   # aliases 5 MB, Nebius 10 MiB, Codex 30k patches, conservative 4 MiB safety
+#   # policy for generic Bedrock/Vertex, Nous, and unknown providers) still
+#   # trigger the normal resize/JPEG fallback with an INFO log when exceeded.
+#   lossless_max_bytes: 16777216
 #   # How often vision_analyze may embed the SAME image (region crops included)
 #   # per session. Unset = 3 inside delegated subagents, unlimited for the main
 #   # agent; a number applies everywhere; 0 = unlimited.

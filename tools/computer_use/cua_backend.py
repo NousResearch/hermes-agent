@@ -59,7 +59,9 @@ def _computer_use_cfg() -> dict[str, Any]:
     """The ``computer_use`` config block, or ``{}`` when config is unreadable."""
     with contextlib.suppress(Exception):
         from hermes_cli.config import load_config
-        return (load_config() or {}).get("computer_use") or {}
+        loaded = load_config()
+        val = loaded.get("computer_use") if isinstance(loaded, dict) else None
+        return val if isinstance(val, dict) else {}
     return {}
 
 def _cua_no_overlay() -> bool:
@@ -141,6 +143,12 @@ def _computer_use_max_image_dimension() -> Optional[int]:
     except (TypeError, ValueError):
         dim = 1456
     return dim if dim > 0 else None
+
+
+def _cua_lossless_png() -> bool:
+    """True only when ``vision.lossless_passthrough`` is strictly boolean ``True``."""
+    from tools.vision_tools_history_budget import resolve_lossless_passthrough  # health: allow PLC0415 -- lazy import avoids pulling context_compressor at cua_backend import time
+    return resolve_lossless_passthrough() is True
 
 def desktop_identity(env: Optional[dict[str, str]] = None) -> str:
     """The screen a backend spawned from ``env`` acts on: its DISPLAY (``''`` when none). Recorded next to the

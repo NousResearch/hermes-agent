@@ -464,8 +464,14 @@ class _CaptureMixin:
         args.pop("tree_format", None)
         args.pop("timeout_ms", None)
         if self._session._has_tool("screenshot") or not self._session.capabilities_discovered:
-            png_b64, image_mime_type = _image_from_tool_result(self._call_capture_tool("screenshot", {
-                "window_id": self._active_window_id, "format": "jpeg", "quality": 85, "session": self._session_id}))
+            from tools.computer_use import cua_backend as _cb  # health: allow PLC0415 -- cua_backend imports this mixin before defining _cua_lossless_png
+            if (self._session.capabilities_discovered and _cb._cua_lossless_png()
+                    and self._session.supports_input_value("screenshot", "format", "png")):
+                shot_args = {"window_id": self._active_window_id, "format": "png", "session": self._session_id}
+            else:
+                shot_args = {"window_id": self._active_window_id, "format": "jpeg", "quality": 85,
+                             "session": self._session_id}
+            png_b64, image_mime_type = _image_from_tool_result(self._call_capture_tool("screenshot", shot_args))
         if not png_b64:
             # "Unknown tool: screenshot" or an empty image part -> get_window_state. The title is cheap
             # and useful; `elements` stays empty by contract. Keep the compact default on both transports.

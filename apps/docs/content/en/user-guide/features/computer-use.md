@@ -628,6 +628,28 @@ computer_use:
 
 Restart a running gateway after changing this setting.
 
+### Lossless PNG screenshots (opt-in)
+
+`vision.lossless_passthrough` defaults to `false` (strict boolean; non-boolean
+values stay off). For legacy or custom drivers that expose the standalone
+`screenshot` MCP tool, when `vision.lossless_passthrough` is `true` and the
+driver's live schema advertises `format: "png"`, Hermes requests PNG without a
+`quality` parameter; otherwise it keeps the existing JPEG (`quality: 85`)
+request. Modern `cua-driver` versions (`0.5.x` and later) generally return PNG
+through `get_window_state` / `get_desktop_state` already.
+
+Enabling `vision.lossless_passthrough` alone does not remove the screenshot
+resolution cap. For full-resolution screenshots, also configure
+`computer_use.max_image_dimension` (default `1456`; set to `0` to disable
+Hermes's override):
+
+```yaml
+vision:
+  lossless_passthrough: true  # default: false (JPEG quality 85 for standalone screenshot tool)
+computer_use:
+  max_image_dimension: 0      # default: 1456 (0 disables Hermes's longest-edge override)
+```
+
 Override the driver binary path (tests / CI / local builds):
 
 ```

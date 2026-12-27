@@ -1166,12 +1166,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "voice": VOICE_DEFAULTS,
     # Native images (vision_analyze, browser screenshots, replayed user images) are re-sent on every later call.
     "vision": {
-        # Byte budget for one embedded image (clamped 64 KiB..4 MiB). Raise it for dense phone
-        # screenshots of tables the model calls "unreadable" at 256 KB.
-        "embed_target_bytes": 256 * 1024,
-        # How often vision_analyze may embed the SAME image (region crops included) per session.
-        # null = 3 inside delegated subagents (they run unattended), unlimited for the main agent;
-        # an explicit number applies everywhere; 0 = unlimited.
+        "embed_target_bytes": 256 * 1024,  # per-embed byte budget (64 KiB..4 MiB); raise for dense tables
+        # Opt-in lossless PNG passthrough for native vision_analyze (incl. PNG-source region crops only; <=4096 px).
+        "lossless_passthrough": False,
+        "lossless_max_bytes": 16 * 1024 * 1024,  # raw PNG byte cap (prepared.size_bytes; 64 KiB..16 MiB)
+        # Per-session vision_analyze embed cap (crops incl.): null = 3 in delegated subagents, unlimited in main; 0 = off.
         "max_calls_per_image": None,
         "replay_recent_images": 3,  # newest user images re-sent on turns rebuilt from state.db; 0 = off
     },

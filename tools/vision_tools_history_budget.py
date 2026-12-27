@@ -9,6 +9,7 @@ may be embedded per session). See #112095: a delegated subagent re-loaded five s
 from __future__ import annotations
 
 import contextlib
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -26,6 +27,55 @@ from tools.registry import tool_error
 _DEFAULT_EMBED_TARGET_BYTES = 256 * 1024
 _MIN_EMBED_TARGET_BYTES = 64 * 1024
 _MAX_EMBED_TARGET_BYTES = 4 * 1024 * 1024
+
+# Opt-in lossless PNG passthrough defaults off so history-reuse cost stays unchanged unless chosen.
+# Decoupled from _MAX_EMBED_TARGET_BYTES: lossless_max_bytes measures raw PNG bytes (prepared.size_bytes),
+# while provider hard limits and _MAX_BASE64_BYTES enforce wire/payload safety separately before send.
+_DEFAULT_LOSSLESS_PASSTHROUGH = False
+_MIN_LOSSLESS_MAX_BYTES = _MIN_EMBED_TARGET_BYTES
+_MAX_LOSSLESS_MAX_BYTES = 16 * 1024 * 1024
+_DEFAULT_LOSSLESS_MAX_BYTES = _MAX_LOSSLESS_MAX_BYTES
+_CONSERVATIVE_DATA_URL_BYTES = 4 * 1024 * 1024  # matches reactive 4 MiB shrink headroom under 5 MB APIs
+
+
+@dataclass(frozen=True)
+class ProviderImageLimits:
+    """Provider-specific or conservative pre-send safety limits for lossless PNG passthrough."""
+
+    label: str
+    max_data_url_bytes: int
+    max_dimension: int
+    max_patches: Optional[int] = None
+
+
+# Grounded strictly in limits documented in this repository:
+# - Confirmed Anthropic aliases (`anthropic`, `claude`, `anthropic-direct`): 5 MB / 8000 px
+#   (agent/error_classifier.py:256,269; tools/vision_tools.py:378,453,750). Checking data-URL bytes
+#   <= 5_000_000 stays safe under both 5 MB & 5 MiB.
+# - Generic Vertex / Bedrock routes (`vertex`, `google-vertex`, `anthropic-vertex`, `bedrock`) are
+#   intentionally NOT grouped under Anthropic because they can serve different model families (e.g.
+#   Gemini or non-Claude models); they use the conservative safety policy below.
+# - Nebius Token Factory: 10 MiB single-image cap (agent/error_classifier.py:1518); no pixel cap documented.
+# - OpenAI Codex Responses: 30,000 tile-patch cap (agent/turn_recovery.py:92-101); no byte cap documented ->
+#   conservative 4 MiB safety policy.
+# - Nous Portal: 10 MB HTTP request-body cap (agent/native_video.py:37), not a per-image raw cap, and can proxy
+#   Claude -> conservative 4 MiB safety policy leaves headroom for history, tools, and upstream limits.
+# - Conservative limits (4 MiB data-URL cap / 4096 px) are safety policies, not necessarily provider-documented
+#   hard limits, and also apply to unknown, unverified, and aggregator routes (incl. OpenRouter, MiniMax).
+_ANTHROPIC_IMAGE_LIMITS = ProviderImageLimits("anthropic", 5_000_000, 8000)
+_CONSERVATIVE_IMAGE_LIMITS = ProviderImageLimits("conservative", _CONSERVATIVE_DATA_URL_BYTES, 4096)
+_PROVIDER_IMAGE_LIMITS: dict[str, ProviderImageLimits] = {
+    **dict.fromkeys(("anthropic", "claude", "anthropic-direct"), _ANTHROPIC_IMAGE_LIMITS),
+    "nebius": ProviderImageLimits("nebius", 10 * 1024 * 1024, 4096),
+    "openai-codex": ProviderImageLimits("openai-codex", _CONSERVATIVE_DATA_URL_BYTES, 8000, max_patches=30_000),
+    "nous": ProviderImageLimits("nous", _CONSERVATIVE_DATA_URL_BYTES, 4096),
+}
+
+
+def resolve_provider_image_limits(provider: str) -> ProviderImageLimits:
+    """Resolve pre-send image safety limits, using conservative caps for unverified providers."""
+    key = provider.strip().lower() if isinstance(provider, str) else ""
+    return _PROVIDER_IMAGE_LIMITS.get(key, _CONSERVATIVE_IMAGE_LIMITS)
 
 # Delegated subagents run unattended and cannot be steered mid-loop from the CLI, so they get a
 # cap by default; the main agent stays unlimited unless the user sets ``vision.max_calls_per_image``.
@@ -45,16 +95,33 @@ def _cfg_vision(key: str, default=None):
         return default
 
 
-def resolve_embed_target_bytes() -> int:
-    """``vision.embed_target_bytes`` clamped to 64 KiB..4 MiB; the 256 KB default on a bad value."""
-    raw = _cfg_vision("embed_target_bytes", default=_DEFAULT_EMBED_TARGET_BYTES)
+def _resolve_clamped_bytes(key: str, default: int, minimum: int, maximum: int) -> int:
+    raw = _cfg_vision(key, default=default)
+    if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+        return default
     try:
-        if isinstance(raw, bool):
-            raise ValueError("boolean is not a byte budget")
         target = int(raw)
     except (TypeError, ValueError, OverflowError):
-        return _DEFAULT_EMBED_TARGET_BYTES
-    return min(max(target, _MIN_EMBED_TARGET_BYTES), _MAX_EMBED_TARGET_BYTES)
+        return default
+    return min(max(target, minimum), maximum)
+
+
+def resolve_embed_target_bytes() -> int:
+    """``vision.embed_target_bytes`` clamped to 64 KiB..4 MiB; the 256 KB default on a bad value."""
+    return _resolve_clamped_bytes(
+        "embed_target_bytes", _DEFAULT_EMBED_TARGET_BYTES, _MIN_EMBED_TARGET_BYTES, _MAX_EMBED_TARGET_BYTES)
+
+
+def resolve_lossless_passthrough() -> bool:
+    """``vision.lossless_passthrough`` as a strict boolean; ``False`` when unset or invalid."""
+    raw = _cfg_vision("lossless_passthrough", default=_DEFAULT_LOSSLESS_PASSTHROUGH)
+    return raw if isinstance(raw, bool) else _DEFAULT_LOSSLESS_PASSTHROUGH
+
+
+def resolve_lossless_max_bytes() -> int:
+    """``vision.lossless_max_bytes`` (raw PNG bytes) clamped to 64 KiB..16 MiB; 16 MiB on bad values."""
+    return _resolve_clamped_bytes(
+        "lossless_max_bytes", _DEFAULT_LOSSLESS_MAX_BYTES, _MIN_LOSSLESS_MAX_BYTES, _MAX_LOSSLESS_MAX_BYTES)
 
 
 def resolve_repeat_cap() -> int:

@@ -45,6 +45,9 @@ from tools.vision_tools_history_budget import (
     repeat_refusal as _repeat_refusal,
     resolve_repeat_cap as _resolve_repeat_cap,
     resolve_embed_target_bytes as _resolve_embed_target_bytes,
+    resolve_lossless_max_bytes as _resolve_lossless_max_bytes,
+    resolve_lossless_passthrough as _resolve_lossless_passthrough,
+    resolve_provider_image_limits as _resolve_provider_image_limits,
 )
 from tools.vision_tools_image_prep import (
     _VISION_MAX_VALIDATED_AGGREGATE_PIXELS,
@@ -53,6 +56,7 @@ from tools.vision_tools_image_prep import (
     _determine_mime_type,
     _image_exceeds_dimension,
     _normalize_to_supported_image,
+    _png_dimensions,
     _validate_raster_image_decodable)
 from tools.vision_tools_video_prep import (
     analyze_video_via_hosted_read,
@@ -371,6 +375,11 @@ _MAX_BASE64_BYTES = 20 * 1024 * 1024
 # byte-budget ladder), well under every provider's per-image limit.
 _EMBED_MAX_DIMENSION = 1568
 
+# Ceiling for opt-in lossless PNG passthrough: allows 2560x1440 and 4K (3840x2160) while staying
+# under Anthropic's 8000 px hard cap and Codex's 30k-patch cap. Requests containing any image
+# >2000 px still automatically switch to the strict 20-image outbound eviction ceiling.
+_LOSSLESS_MAX_DIMENSION = 4096
+
 # Target when auto-resizing after a provider size rejection (retry once).
 _RESIZE_TARGET_BYTES = 5 * 1024 * 1024
 
@@ -644,6 +653,7 @@ class _PreparedImage(NamedTuple):
     mime: Optional[str]
     size_bytes: int
     crop_offset: dict
+    source_mime: Optional[str] = None
 
 
 async def _prepare_image(
@@ -665,7 +675,8 @@ async def _prepare_image(
     temp_dir = _secure_cache_dir("cache/vision", "temp_vision_images")
     path = temp_dir / f"temp_image_{uuid.uuid4()}.img"
     await asyncio.to_thread(_write_private_bytes, path, resolved.data)
-    mime, size_bytes, crop_offset = resolved.mime, len(resolved.data), {}
+    source_mime = resolved.mime
+    mime, size_bytes, crop_offset = source_mime, len(resolved.data), {}
     try:
         normalized_path, mime, norm_err = await asyncio.to_thread(_normalize_to_supported_image, path, mime)
         if norm_err or normalized_path is None:
@@ -690,7 +701,7 @@ async def _prepare_image(
     except BaseException:
         _unlink_quietly(path)
         raise
-    return _PreparedImage(path, mime, size_bytes, crop_offset)
+    return _PreparedImage(path, mime, size_bytes, crop_offset, source_mime)
 
 
 def _too_large_message(image_data_url: str) -> str:
@@ -705,6 +716,43 @@ async def _resize_prepared(prepared: _PreparedImage, scale_info: dict, **kwargs)
     return await _run_encode_on_cpu_executor(
         _resize_image_for_vision, prepared.path, mime_type=prepared.mime, scale_out=scale_info, **kwargs,
     )
+
+
+def _active_vision_provider() -> str:
+    """Active main provider name, or ``""`` on failure (resolves to conservative limits)."""
+    try:
+        from agent.auxiliary_client import _read_main_provider  # health: allow PLC0415 -- matches _should_use_native_vision_fast_path; avoids startup cycle
+        return _read_main_provider() or ""
+    except Exception:
+        logger.debug("Active vision provider lookup failed; using conservative image limits", exc_info=True)
+        return ""
+
+
+async def _lossless_fallback_reason(prepared: _PreparedImage, image_data_url: str) -> Optional[str]:
+    """Return None when an opted-in lossless PNG may pass through, else the reason it falls back."""
+    if prepared.source_mime != "image/png" or prepared.mime != "image/png":
+        return f"source/prepared format is {prepared.source_mime!r}/{prepared.mime!r}, not PNG"
+    lossless_max_bytes = _resolve_lossless_max_bytes()
+    if prepared.size_bytes > lossless_max_bytes:
+        return f"raw PNG size {prepared.size_bytes} B exceeds vision.lossless_max_bytes ({lossless_max_bytes} B)"
+    data_url_len = len(image_data_url)
+    if data_url_len > _MAX_BASE64_BYTES:
+        return f"base64 data URL ({data_url_len} B) exceeds _MAX_BASE64_BYTES ({_MAX_BASE64_BYTES} B)"
+    limits = _resolve_provider_image_limits(_active_vision_provider())
+    if data_url_len > limits.max_data_url_bytes:
+        return (f"base64 data URL ({data_url_len} B) exceeds {limits.label} pre-send limit "
+                f"({limits.max_data_url_bytes} B)")
+    dims = await _run_encode_on_cpu_executor(_png_dimensions, prepared.path)
+    if dims is None:
+        return "PNG IHDR dimensions unreadable"
+    max_dim = min(_LOSSLESS_MAX_DIMENSION, limits.max_dimension)
+    if max(dims) > max_dim:
+        return f"dimensions {dims[0]}x{dims[1]} exceed {max_dim} px limit ({limits.label})"
+    if limits.max_patches is not None:
+        patches = ((dims[0] + 31) // 32) * ((dims[1] + 31) // 32)
+        if patches > limits.max_patches:
+            return f"patch count {patches} ({dims[0]}x{dims[1]}) exceeds {limits.label} limit ({limits.max_patches})"
+    return None
 
 
 async def _vision_analyze_native(
@@ -739,17 +787,30 @@ async def _vision_analyze_native(
         _scale_info: dict = {}
         # Anthropic still rejects >5 MB / >8000px with a non-retryable 400, but those are one-shot viewing
         # limits — history embeds are sized smaller so repeated vision_analyze turns don't blow the context
-        # (#92699).
-        embed_target_bytes = _resolve_embed_target_bytes()
-        _over_dims = await _run_encode_on_cpu_executor(
-            _image_exceeds_dimension, prepared.path, _EMBED_MAX_DIMENSION)
-        if len(image_data_url) > embed_target_bytes or _over_dims:
-            image_data_url = await _resize_prepared(
-                prepared, _scale_info,
-                max_base64_bytes=embed_target_bytes, max_dimension=_EMBED_MAX_DIMENSION, force_jpeg=True)
-            # Reject rather than embed a session-wedging payload.
-            if len(image_data_url) > _MAX_BASE64_BYTES:
-                return tool_error(_too_large_message(image_data_url), success=False)
+        # (#92699). Opt-in lossless PNG passthrough bypasses the 1568px/force_jpeg path only when raw PNG
+        # bytes fit vision.lossless_max_bytes, base64 data URL fits _MAX_BASE64_BYTES and provider-specific
+        # or conservative safety limits, and dimensions fit min(4096 px, provider limit) and any patch cap.
+        lossless_eligible = False
+        if _resolve_lossless_passthrough():
+            fallback_reason = await _lossless_fallback_reason(prepared, image_data_url)
+            if fallback_reason is None:
+                lossless_eligible = True
+            else:
+                logger.info(
+                    "vision_analyze: lossless PNG passthrough falling back to resize/JPEG (%s)",
+                    fallback_reason,
+                )
+        if not lossless_eligible:
+            embed_target_bytes = _resolve_embed_target_bytes()
+            _over_dims = await _run_encode_on_cpu_executor(
+                _image_exceeds_dimension, prepared.path, _EMBED_MAX_DIMENSION)
+            if len(image_data_url) > embed_target_bytes or _over_dims:
+                image_data_url = await _resize_prepared(
+                    prepared, _scale_info,
+                    max_base64_bytes=embed_target_bytes, max_dimension=_EMBED_MAX_DIMENSION, force_jpeg=True)
+                # Reject rather than embed a session-wedging payload.
+                if len(image_data_url) > _MAX_BASE64_BYTES:
+                    return tool_error(_too_large_message(image_data_url), success=False)
         embedded = True
         if not reserved:
             _record_embed(image_url)

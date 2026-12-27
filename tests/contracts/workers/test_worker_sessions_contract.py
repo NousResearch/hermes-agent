@@ -445,7 +445,7 @@ def test_transcript_rows_keep_the_stored_content_encoding(backend, scope_a):
 
 
 def test_prepared_summary_sidecar_key_is_registered_and_lands(backend, scope_a) -> None:
-    """agent/prepared_compaction.py saves a completed summary under this key when a
+    """agent/compaction/prepared_compaction.py saves a completed summary under this key when a
     worker's agent is released, and clears it with a ``None`` patch when the next
     agent restores it. An unregistered key made the owner refuse the patch with
     invalid_params, the refusal stuck in the worker journal, and the turn ended as

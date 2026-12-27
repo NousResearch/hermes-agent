@@ -20,6 +20,7 @@ from persistence.workers.vocabulary import HANDOFF_MESSAGE_FIELDS, SIDECAR_KEYS,
 from ..authority._runtime import _text, _worker_assignment
 from ..authority._runtime_guards import _ENDED_ROW_SQL, _ended_by_compression
 from ..conversation._store.sql_common import _PUBLISHED_CONTINUATION_SQL
+from ..conversation._store.turn_clock import restore_turn_clock
 from ._context import worker_context
 
 _LOCK_ROW_SQL = "SELECT holder, expires_at FROM compression_locks WHERE session_id = ?"
@@ -292,7 +293,7 @@ def worker_archive(holder, conn, sid, payload):
                             or any(not isinstance(m, dict) for m in cas)):
         raise AuthorityRefusal('invalid_params')
     _watermarks(payload)
-    # Micro-compaction and proactive prune archive in place without a lease, like the owner path.
+    # Proactive prune archives in place without a lease, like the owner path.
     if payload['lock_holder'] is not None:
         _text(payload['lock_holder'])
     patch = payload['model_config_patch']
@@ -462,6 +463,7 @@ def reopen_on_connection(holder, conn, session_id):
         if deleted.rowcount != 1:
             return False
     updated = conn.execute("UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ? AND ended_at IS NOT NULL AND end_reason = 'compression'", (session_id,))
+    restore_turn_clock(conn, session_id)
     return updated.rowcount == 1
 
 

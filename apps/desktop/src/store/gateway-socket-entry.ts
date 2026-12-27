@@ -261,3 +261,12 @@ export function routeOpened(entry: Pick<Secondary, 'connectionId' | 'profile'>):
  *  profile route's descriptor may name a registry connection the app does not judge them as). */
 export const secondaryDialTarget = (entry: Pick<Secondary, 'connection' | 'connectionId'>): GatewayDialTarget | null =>
   entry.connection && { ...entry.connection, connectionId: entry.connectionId ?? undefined }
+
+let readFocusedRuntimeId: () => string | null | undefined = () => null
+
+/** Called by the renderer boot owner so secondary gateways read focus without a gateway -> session-states cycle. */
+export function setFocusedRuntimeIdReader(reader: () => string | null | undefined): void {
+  readFocusedRuntimeId = reader
+}
+
+export const getFocusedRuntimeId = (): string | null | undefined => readFocusedRuntimeId()

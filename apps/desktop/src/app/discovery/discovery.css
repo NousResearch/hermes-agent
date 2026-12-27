@@ -17,9 +17,19 @@
      the stage: a theme switch changing the row (Light offers two artworks, Dark ten) must never hand
      an ancestor a horizontal scroll range for a focus or scroll offset to move. */
   overflow: clip;
-  /* Paint the fixed window artwork on the non-scrolling wrapper so .discovery-splash can composite-scroll. */
+  /* Paint the window-aligned artwork on the non-scrolling wrapper (with background-attachment: scroll
+     via --artwork-paint) so .discovery-splash can composite-scroll. */
+  --artwork-origin-x: var(--workspace-left, var(--global-nav-width, var(--portal-rail-width)));
+  --artwork-origin-y: calc(var(--portal-workspace-inset-top, 0px) + 1px + var(--portal-chat-bar-height, 0px));
   background: var(--artwork-stage-noise), linear-gradient(var(--portal-surface-stage-veil)), var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
+  background-position:
+    0 0,
+    0 0,
+    var(--artwork-over-pos),
+    calc(var(--artwork-pos-x) - var(--artwork-origin-x, 0px))
+      calc(var(--artwork-pos-y) - var(--artwork-origin-y, 0px)),
+    0 0;
   background-blend-mode: normal, normal, var(--artwork-blend);
 }
 
@@ -55,10 +65,10 @@
   flex-direction: column;
   gap: 1.5rem;
   /* How far the stage reaches past the column on each side: the artwork row runs into it. The
-     stage here is the SPLASH's client box — the layer less the 0.5rem vertical scrollbar this
-     leaving the splash a horizontal scroll range when the mode swaps Light's two artworks for
-     Dark's ten. */
-  --discovery-stage: calc(100cqi - var(--portal-scrollbar-size));
+     stage here is the SPLASH's client box — the layer less the measured vertical scrollbar gutter,
+     avoiding a horizontal scroll range under standard thin scrollbars when Light's two artworks
+     swap for Dark's ten. */
+  --discovery-stage: calc(100cqi - var(--portal-page-scrollbar-gutter));
   --discovery-bleed: calc((var(--discovery-stage) - min(var(--portal-column-landing), var(--discovery-stage))) / 2);
   inline-size: min(var(--portal-column-landing), 100%);
   /* The artwork row is the one child whose content width changes with the mode; it must not be able

@@ -20,19 +20,28 @@ import {
   secondaryRouteOpened
 } from '@/store/gateway-kept-routes'
 import { $hubInstalledOverride } from '@/store/hub-actions'
+import { $launchRestore } from '@/store/launch-restore'
 import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import {
+  $messages,
   $selectedStoredSessionId,
+  $sessions,
+  $sessionsLoading,
   _resetLegacyDiscardForTests,
   _resetSessionOwnerHintsForTests,
   getSessionOwnerHint,
   requestSessionResume,
-  setSessionOwnerHint
+  setMessages,
+  setSelectedStoredSessionId,
+  setSessionOwnerHint,
+  setSessions
 } from '@/store/session'
 import { dropSessionState, publishSessionState } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
+import { hydrateSidebarSnapshot, saveSidebarSnapshot } from '@/store/sidebar-snapshot'
+import { saveTranscriptTail } from '@/store/transcript-tail-cache'
 import type * as WindowsStore from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -40,6 +49,7 @@ import { makeSessionInfo } from '../../../test/session-info'
 import { sessionRoute } from '../../routes'
 
 import { useDesktopIntegrations } from './use-desktop-integrations'
+import { reopenLastChatBeforeRender } from './use-remembered-navigation'
 
 // Mutable HUD-window flag so the restore tests can flip the window kind the
 // hook believes it runs in. Default false keeps the pre-existing restore
@@ -226,6 +236,119 @@ describe('useDesktopIntegrations', () => {
       $shellChoice.set(null)
       window.history.replaceState(null, '', href)
     }
+  })
+
+  describe('what the launch shows while it reopens the last chat', () => {
+    const remembered = [session({ id: 'last', profile: 'default' })]
+
+    beforeEach(() => {
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'last')
+      $launchRestore.set('pending')
+      $sessionsLoading.set(true)
+    })
+
+    afterEach(() => $launchRestore.set('settled'))
+
+    it('stays pending from connecting until the chat is on screen', () => {
+      const props = { profileReady: true, resumeExhaustedSessionId: null, resumeLastSession: true, routedSessionId: null }
+      const hook = render({ profileReady: false })
+      hook.rerender({ ...props, activeProfile: 'default', locationPathname: '/', sessions: [] })
+      expect($launchRestore.get()).toBe('pending')
+
+      hook.rerender({ ...props, activeProfile: 'default', locationPathname: '/', sessions: remembered })
+      expect(navigate).toHaveBeenCalledWith('/last', { replace: true })
+      expect($launchRestore.get()).toBe('pending')
+
+      hook.rerender({ ...props, activeProfile: 'default', locationPathname: '/last', sessions: remembered })
+      expect($launchRestore.get()).toBe('settled')
+    })
+
+    it('gives way to the new chat when there is nothing to reopen', async () => {
+      render({ profileReady: true, resumeLastSession: false, sessions: remembered })
+      expect($launchRestore.get()).toBe('settled')
+
+      // Every chat was deleted.
+      $launchRestore.set('pending')
+      render({ profileReady: true })
+      expect($launchRestore.get()).toBe('pending')
+      act(() => $sessionsLoading.set(false))
+      expect($launchRestore.get()).toBe('settled')
+
+      // The chat is not listed and looking it up fails.
+      $launchRestore.set('pending')
+      render({ profileReady: true, sessions: [session({ id: 'other', profile: 'default' })] })
+      expect($launchRestore.get()).toBe('pending')
+      await waitFor(() => expect($launchRestore.get()).toBe('settled'))
+      expect(navigate).not.toHaveBeenCalled()
+    })
+
+    it('is declined by the first key or pointer press, even before connecting', () => {
+      render({ profileReady: false })
+      act(() => void window.dispatchEvent(new Event('pointerdown')))
+      expect($launchRestore.get()).toBe('declined')
+    })
+  })
+
+  describe('reopening the last chat before the first render', () => {
+    const last = [session({ id: 'last', profile: 'default' })]
+
+    const firstRoute = (remembered: string, localProfile: null | string = 'default') => {
+      window.history.replaceState(null, '', '/#/')
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', remembered)
+      Object.assign(desktopWindow.hermesDesktop!, { localProfile })
+      reopenLastChatBeforeRender()
+
+      return window.location.hash
+    }
+
+    beforeEach(() => {
+      window.localStorage.setItem('hermes-desktop-resume-last-session-v1:default', '1')
+      saveSidebarSnapshot('kept', last)
+      hydrateSidebarSnapshot('kept')
+      saveTranscriptTail('last', [{ id: 'm1', parts: [], role: 'user' }], 'default')
+    })
+
+    afterEach(() => {
+      setSessions([])
+      setMessages([])
+      setSelectedStoredSessionId(null)
+      window.history.replaceState(null, '', '/#/')
+    })
+
+    it('opens the window on it, with its saved copy, and does not reopen it once the user left', () => {
+      expect(firstRoute('last')).toBe('#/last')
+      expect($messages.get().map(message => message.id)).toEqual(['m1'])
+      expect($launchRestore.get()).toBe('settled')
+
+      const hook = render({ locationPathname: '/last', routedSessionId: 'last', sessions: $sessions.get() })
+      act(() => void window.dispatchEvent(new Event('pointerdown')))
+      hook.rerender({
+        activeProfile: 'default', locationPathname: '/', profileReady: true, resumeExhaustedSessionId: null,
+        resumeLastSession: true, routedSessionId: null, sessions: last
+      })
+      expect(navigate).not.toHaveBeenCalled()
+    })
+
+    it('carries no draft of a new chat into it', () => {
+      stashSessionDraft(null, 'an older idea', [])
+      firstRoute('last')
+      expect(adoptNewSessionDraft('last')).toBe(false)
+    })
+
+    it('leaves to the live list whatever the kept one cannot settle', () => {
+      expect(firstRoute('unlisted')).toBe('#/')
+      expect(firstRoute('last', null)).toBe('#/')
+
+      window.localStorage.setItem('hermes-desktop-resume-last-session-v1:default', '0')
+      expect(firstRoute('last')).toBe('#/')
+      window.localStorage.removeItem('hermes-desktop-resume-last-session-v1:default')
+      expect(firstRoute('last')).toBe('#/')
+
+      setSessions(last)
+      window.localStorage.setItem('hermes-desktop-resume-last-session-v1:default', '1')
+      expect(firstRoute('last')).toBe('#/')
+      expect($selectedStoredSessionId.get()).toBeNull()
+    })
   })
 
   describe('profile-ready gate', () => {

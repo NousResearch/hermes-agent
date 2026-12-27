@@ -36,6 +36,7 @@ __all__ = [
     "is_container_startup_environment",
     "is_desktop_ssh_backend_argv",
     "is_global_fast_version_argv",
+    "live_profile_home",
     "normalize_hermes_home_env",
     "print_fast_version_info",
     "project_root_str",
@@ -84,6 +85,34 @@ def normalize_hermes_home_env() -> None:
     expanded = os.path.expanduser(os.path.expandvars(raw.strip()))
     if expanded != raw:
         os.environ["HERMES_HOME"] = expanded
+
+
+# ``hermes_cli.profiles._RESERVED_NAMES``, minus ``default`` (test_live_profile_home keeps them equal).
+_RESERVED_PROFILE_NAMES = frozenset({"hermes", "test", "tmp", "root", "sudo"})
+
+
+def live_profile_home(profile_name: str) -> str | None:
+    """``hermes_cli.profiles.resolve_profile_env`` for ``default`` or a live profile, else None.
+
+    Every ``-p``/``--profile``/sticky-profile start asks this first, so the usual answer does not
+    import the profile manager. None (a missing, invalid or reserved name, an unreadable path) means
+    ask the full resolver, which owns every error and its wording.
+    """
+    from pathlib import Path
+
+    from hermes_constants import PROFILE_ID_RE, get_default_hermes_root, named_profile_is_live, profile_layout_root
+
+    canon = profile_name.strip().lower()
+    if canon in _RESERVED_PROFILE_NAMES or not PROFILE_ID_RE.match(canon):
+        return None
+    env_home = os.environ.get("HERMES_HOME", "").strip()
+    try:
+        # The exported spelling is kept: it may be a symlink or junction alias of the root (#82581).
+        root = profile_layout_root(Path(env_home)) if env_home else get_default_hermes_root()
+        home = root if canon == "default" else root / "profiles" / canon
+        return str(home) if canon == "default" or named_profile_is_live(home) else None
+    except (OSError, ValueError):
+        return None
 
 
 def _realpath_or_self(path: str) -> str:

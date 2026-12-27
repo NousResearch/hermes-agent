@@ -8,7 +8,7 @@ import logging
 import sys
 
 from agent.i18n import t
-from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON
+from agent.compaction.attempt import RAPID_REFILL_REASON
 from agent.credits_tracker import AgentNotice
 from agent.compaction.manual_compression_feedback import summary_blocked_by_data_policy
 from agent.notice_clear import deliver_notice_clear

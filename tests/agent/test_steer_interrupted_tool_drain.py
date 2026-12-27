@@ -396,7 +396,7 @@ def test_inplace_compaction_persists_reattached_steer_after_dispatch(tmp_path):
     from unittest.mock import patch
 
     from agent.interrupt_control import note_model_dispatch, note_model_response
-    from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
+    from agent.compaction.turn_preflight import PreflightGateVerdict, run_preflight_compression
     from agent.voice_turn_route import spoken_steer_row
 
     db = SessionDB(tmp_path / "state.db")
@@ -418,7 +418,7 @@ def test_inplace_compaction_persists_reattached_steer_after_dispatch(tmp_path):
             "", None, messages, "system", [], 2, 0, None, False, None, False, False, False, None,
         )
         with (
-            patch("agent.turn_preflight.ensure_compression_feasibility_checked"),
+            patch("agent.compaction.turn_preflight.ensure_compression_feasibility_checked"),
             patch("agent.conversation_loop._maybe_grow_local_window", return_value=False),
         ):
             verdict = run_preflight_compression(

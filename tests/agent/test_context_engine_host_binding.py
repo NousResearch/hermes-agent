@@ -12,6 +12,7 @@ import pytest
 from agent.context_engine import CompactionEnded, CompactionStarted, ContextEngine, ContextOwner, EngineHost, OwnerRole, TurnSnapshot
 from agent.conversation_compression import finalize_context_engine_compression_notification
 from agent.conversation_loop import _notify_context_engine_turn_complete
+from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 if TYPE_CHECKING:
@@ -67,7 +68,7 @@ class _ProbeEngine(ContextEngine):
 
 def _agent(engine: _ProbeEngine, *, home: Path | None = None, platform: str = "cli",
            parent_session_id: str | None = None) -> "AIAgent":
-    cfg = {"context": {"engine": "probe"}, "compression": {"threshold": 0.6, "in_place": False},
+    cfg = {"context": {"engine": "probe"}, "compression": {"threshold": 0.6},
            "model": {"context_length": 204_800}}
     with (
         patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}),
@@ -79,10 +80,14 @@ def _agent(engine: _ProbeEngine, *, home: Path | None = None, platform: str = "c
     ):
         from run_agent import AIAgent
 
+        persistence = None
+        if home is not None:
+            persistence = storage_handle(home)
+            seed_session(persistence, "live-session", platform)
         return AIAgent(api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model",
                        quiet_mode=True, skip_context_files=True, skip_memory=True, platform=platform,
                        parent_session_id=parent_session_id, session_id="live-session",
-                       persistence=storage_handle(home) if home is not None else None)
+                       persistence=persistence)
 
 
 def test_engine_reads_its_owner_and_builds_the_configured_stock_compressor() -> None:
@@ -132,7 +137,7 @@ def test_each_started_compaction_ends_once_with_whether_the_host_kept_the_rows(
     assert (ended.started, ended.committed) == (started, compressed is not None)
     assert ended.session_id == engine.host.owner().session_id
     assert notices == (["compression"] if ended.committed else [])
-    assert (ended.session_id != "live-session") is ended.committed
+    assert ended.session_id == "live-session"  # compaction commits in place
 
 
 def test_a_manual_compaction_ends_when_its_hosts_transaction_rolls_back(tmp_path: Path) -> None:

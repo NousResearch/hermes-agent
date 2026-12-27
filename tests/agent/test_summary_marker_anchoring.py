@@ -1,8 +1,8 @@
-"""Compaction markers are boundaries only on their own line (#165277).
+"""Compaction markers are boundaries only in a paragraph of their own (#165277).
 
-The summary end marker and the merged-summary delimiter are emitted on their own
-lines, so a marker quoted mid-line (log excerpt, code span) is summary data: every
-reader must keep it, and the real boundaries must still cut.
+The writer puts the summary end marker and the merged-summary delimiter behind a blank
+line, so one quoted in a code span or a fenced excerpt is data: every reader must keep it,
+and the real boundaries must still cut.
 """
 
 import sqlite3
@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     _INFLIGHT_TASK_REPLAY_HEADER,
     _MERGED_SUMMARY_DELIMITER,
     _SUMMARY_END_MARKER,
@@ -24,7 +24,7 @@ from session_rules import turns
 
 
 def _make_compressor() -> ContextCompressor:
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
         compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=2)
     compressor.tail_token_budget = 500
     return compressor
@@ -39,9 +39,10 @@ def _preview(content: str) -> tuple[bool, str]:
     return bool(eligible), preview.strip() if eligible else ""
 
 
+@pytest.mark.parametrize("quote", ["`{}` in a code span", "```\n{}\n```", "```log, never closed\n{}"])
 @pytest.mark.parametrize("quoted", [_SUMMARY_END_MARKER, _MERGED_SUMMARY_DELIMITER])
-def test_quoted_marker_is_data_and_real_boundaries_still_cut(quoted: str) -> None:
-    body = SUMMARY_PREFIX + "\n## A\ntext\n## B\nquotes `" + quoted + "` in a code span\n## C\nlast section"
+def test_quoted_marker_is_data_and_real_boundaries_still_cut(quoted: str, quote: str) -> None:
+    body = SUMMARY_PREFIX + "\n## A\ntext\n## B\n" + quote.format(quoted) + "\n## C\nlast section"
     stored = body + "\n\n" + _SUMMARY_END_MARKER
 
     # Every reader keeps the whole stored summary.
@@ -60,18 +61,20 @@ def test_quoted_marker_is_data_and_real_boundaries_still_cut(quoted: str) -> Non
     assert turns._handoff_only_content(merged["content"]) == stored
     assert _preview(merged["content"]) == (True, "prior reply")
 
-    leading = {"role": "user", "content": "live ask"}
+    ask = "explain\n```\n" + quoted + "\n```\nplease"
+    leading = {"role": "user", "content": ask}
     compressor._merge_summary_into_tail_row(leading, body, "user", True)
-    assert turns._strip_context_summary_handoff_message(leading)["content"] == "live ask"
+    assert turns._strip_context_summary_handoff_message(leading)["content"] == ask
     assert turns._handoff_only_content(leading["content"]) == stored
-    assert _preview(leading["content"]) == (True, "live ask")
+    assert _preview(leading["content"]) == (True, ask)
 
 
-def test_quoted_end_marker_does_not_suppress_restatement() -> None:
+@pytest.mark.parametrize("quote", ["Quoting `{}` inline.", "```\n{}\n```\nDone."])
+def test_quoted_end_marker_does_not_suppress_restatement(quote: str) -> None:
     """A carrier quoting the end marker is not already actionable: the live request is re-appended."""
     carrier = {
         "role": "assistant",
-        "content": SUMMARY_PREFIX + "\n## Summary\nQuoting `" + _SUMMARY_END_MARKER + "` inline.\n\n" + _SUMMARY_END_MARKER,
+        "content": SUMMARY_PREFIX + "\n## Summary\n" + quote.format(_SUMMARY_END_MARKER) + "\n\n" + _SUMMARY_END_MARKER,
         COMPRESSED_SUMMARY_METADATA_KEY: True,
     }
     compressed: list[dict[str, Any]] = [

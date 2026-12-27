@@ -43,7 +43,7 @@ from agent.compaction.cut_plan import (
     sanitize_tool_pairs as _cut_sanitize_tool_pairs,
 )
 from session_rules import turns as _turns
-from session_rules.summary_markers import after_marker, before_marker
+from session_rules.summary_markers import after_marker, before_marker, live_text_start
 from session_rules.turns import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
     HISTORICAL_TASK_HEADING,
@@ -204,20 +204,21 @@ def _insert_after_end_marker(content: Any, restated: str) -> Any:
     from agent.compaction.attempt import _request_text_as_typed
 
     def joined(text: str) -> Optional[str]:
-        head, marker, rest = text.rpartition(_SUMMARY_END_MARKER)
-        if not marker:
+        live_at = live_text_start(text)
+        if live_at is None:
             return None
-        rest = _request_text_as_typed(rest).strip()
-        return head + marker + "\n\n" + restated + (f"\n\n{rest}" if rest else "")
+        rest = _request_text_as_typed(text[live_at:]).strip()
+        return text[:live_at] + "\n\n" + restated + (f"\n\n{rest}" if rest else "")
 
     if isinstance(content, str):
         return joined(content)
     if isinstance(content, list):
-        for i in range(len(content) - 1, -1, -1):
-            part = content[i]
-            if isinstance(part, dict) and isinstance(part.get("text"), str) and _SUMMARY_END_MARKER in part["text"]:
-                text = joined(part["text"])
-                return None if text is None else [*content[:i], {**part, "text": text}, *content[i + 1:]]
+        # From the summary's own part on: a request in a later part can quote the marker.
+        texts = [part["text"] if isinstance(part, dict) and isinstance(part.get("text"), str) else "" for part in content]
+        own = max((i for i, text in enumerate(texts) if after_marker(text, _MERGED_SUMMARY_DELIMITER) is not None), default=0)
+        for i in range(own, len(content)):
+            if (text := joined(texts[i])) is not None:
+                return [*content[:i], {**content[i], "text": text}, *content[i + 1:]]
     return None
 
 
@@ -711,10 +712,8 @@ class HandoffAndInflightMixin:
 
         carrier = compressed[carrier_idx]
         carrier_text = _content_text_for_contains(carrier.get("content"))
-        # As every reader: a merged summary starts after its delimiter line.
-        merged = after_marker(carrier_text, _MERGED_SUMMARY_DELIMITER)
-        live = after_marker(carrier_text if merged is None else merged, _SUMMARY_END_MARKER)
-        if live is None or live.strip():
+        live_at = live_text_start(carrier_text)
+        if live_at is None or carrier_text[live_at:].strip():
             # No boundary, or the _force_user_leading layout keeps the live request after it.
             return compressed
 
@@ -842,12 +841,13 @@ class HandoffAndInflightMixin:
     @classmethod
     def _turn_request_text(cls, message: dict[str, Any]) -> str:
         """The user words a row carries as a request, read from the text the model gets (``_row_model_text``):
-        for a carrier only what follows its last end marker; for any row what follows its last replay frame."""
+        for a carrier only what follows its own summary; for any row what follows its last replay frame."""
         from agent.compaction.attempt import _request_text_as_typed
 
         text = cls._row_model_text(message)
         if cls._is_context_summary_message(message):
-            text = text.rpartition(_SUMMARY_END_MARKER)[2] if _SUMMARY_END_MARKER in text else ""
+            live_at = live_text_start(text)
+            text = "" if live_at is None else text[live_at:]
         return _request_text_as_typed(text).strip()
 
     @classmethod

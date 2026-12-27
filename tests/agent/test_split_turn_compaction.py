@@ -16,6 +16,7 @@ import pytest
 
 from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
+    SUMMARY_PREFIX,
     ContextCompressor,
     _ACTIVE_TASK_MAX_CHARS,
     _INFLIGHT_TASK_REPLAY_HEADER,
@@ -230,11 +231,10 @@ def test_a_tail_that_fits_the_budget_still_anchors_the_active_request() -> None:
     )
 
 
-def test_request_quoting_the_end_marker_survives_a_second_compaction(compressor):
-    """An inline quote in the request must not move the boundary past the replay header."""
-    from agent.context_compressor import SUMMARY_PREFIX
-
-    ask = f"Find the log line containing `{_SUMMARY_END_MARKER}` and explain it."
+@pytest.mark.parametrize("quote", ["`{}`", "\n```\n{}\n```\n", "\n\n{}\n\n"])
+def test_request_quoting_the_end_marker_survives_a_second_compaction(compressor, quote):
+    """A quote in the request must not move the boundary past the replay header."""
+    ask = f"Find the log line containing {quote.format(_SUMMARY_END_MARKER)} and explain it."
     messages = _oversized_active_turn(ask)
     for cycle in range(2):
         if cycle:

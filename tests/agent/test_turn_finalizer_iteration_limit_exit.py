@@ -166,6 +166,8 @@ def test_pending_response_does_not_mask_later_terminal_exit(
 def test_pending_response_records_kanban_timeout(monkeypatch):
     monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
     monkeypatch.setenv("HERMES_KANBAN_TASK", "task-123")
+    monkeypatch.delenv("HERMES_KANBAN_RUN_ID", raising=False)
+    monkeypatch.setattr("hermes_cli.kanban_db_dispatch._kanban_config", dict)
     record = MagicMock(name="record_task_failure")
     conn = SimpleNamespace(close=lambda: None)
     monkeypatch.setattr("hermes_cli.kanban_db_connect.connect", lambda: conn)
@@ -185,10 +187,46 @@ def test_pending_response_records_kanban_timeout(monkeypatch):
         "task-123",
         error=ANY,
         outcome="timed_out",
+        failure_limit=2,
+        expected_run_id=None,
         release_claim=True,
         end_run=True,
         event_payload_extra={"budget_used": 60, "budget_max": 60},
     )
+
+
+def test_budget_exhausted_forwards_pinned_run_id_and_configured_failure_limit(
+    monkeypatch,
+):
+    """A late wake from a finished worker must name its own run and the configured
+    breaker threshold, so ``_record_task_failure`` can refuse to book the timeout
+    onto a newer active run and can honor ``kanban.failure_limit``."""
+    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "task-777")
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", "688")
+    monkeypatch.setattr(
+        "hermes_cli.kanban_db_dispatch._kanban_config", lambda: {"failure_limit": 5}
+    )
+    record = MagicMock(name="record_task_failure")
+    conn = SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr("hermes_cli.kanban_db_connect.connect", lambda: conn)
+    monkeypatch.setattr("hermes_cli.kanban_db_dispatch._record_task_failure", record)
+    agent = _LimitAgent()
+
+    _finalize(
+        agent,
+        final_response=None,
+        exit_reason="unknown",
+        pending_verification_response="composed report",
+    )
+
+    args, kwargs = record.call_args
+    assert args[0] is conn and args[1] == "task-777"
+    assert kwargs["outcome"] == "timed_out"
+    assert kwargs["expected_run_id"] == 688
+    assert kwargs["failure_limit"] == 5
+    assert kwargs["release_claim"] is True
+    assert kwargs["end_run"] is True
 
 
 def test_published_pending_candidate_is_not_duplicated_by_finalizer(monkeypatch):

@@ -1711,7 +1711,7 @@ class GatewayAgent:
         viewer's transcript that yields the gateway's figure: rows after the first API call of a
         multi-call turn are the estimated delta (main's ``~``); a single reply is covered by the anchor."""
         from agent.model_metadata import estimate_messages_tokens_rough
-        from agent.usage_anchor import capture_usage_anchor
+        from agent.compaction.usage_anchor import capture_usage_anchor
         messages = self._session_messages if isinstance(self._session_messages, list) else []
         tokens = getattr(self, "_context_tokens", 0) or 0
         if tokens <= 0 or not messages or self._generation is not None or self._usage_outran_transcript:

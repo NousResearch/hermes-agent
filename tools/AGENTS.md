@@ -9,13 +9,13 @@ Most capabilities should NOT be core tools. Long-form: `apps/docs/content/en/dev
 `tools/registry.py` imports one `tools/` module at module top, `tools/context.py`, and is imported
 by every tool file; each `tools/*.py` calls
 `registry.register()` at import time; `tools/schemas.py` imports the registry and triggers discovery
-(`discover_builtin_tools()`), then `run_agent.py`, `cli.py`, `batch_runner.py`, `environments/`
+(`discover_builtin_tools()`), then the agent, CLI and gateway
 consume it. Discovery imports the modules listed in `registry.py::_TOOL_MODULES`, in order;
 `just check` (`scripts/check_tool_discovery.py`) fails when a `tools/` file with a top-level
 `registry.register()` is not listed. A tool that is a whole package (`tools/connectors/`) registers
 from `tools/<pkg>/tool.py`, listed as `tools.<pkg>.tool`; every sibling in the package is a library,
 and the package needs an `__init__.py` (setuptools would drop it from the wheel). The registry handles schema collection, dispatch (`handle_function_call()`),
-availability (`check_fn`, TTL-cached process-wide), and error wrapping. **All handlers return a JSON
+availability (`check_fn`, TTL-cached per profile), and error wrapping. **All handlers return a JSON
 string**, except a tool that hands the model pixels: it may return the multimodal envelope
 `{"_multimodal": True, "content": [text, image_url…], "text_summary": str}` (`registry._normalize_handler_result`
 accepts exactly that shape). Its image path goes through `vision_tools._native_tool_result_images` — never a
@@ -53,30 +53,27 @@ Rules for tool code:
   multiplex it shows the launch home, which is display-only). **State files use `get_hermes_home()`**
   at call time, never `Path.home()/.hermes` and never a module constant, so each served profile gets
   its own state.
-- **No `offset`/`limit` on instructional tools** (skills, prompts, playbooks) — models read page 1
-  and skip the rest (root rubric).
+- **A new schema field must be forwarded by hand** where the handler lists its arguments
+  (`_RAW_INLINE_TOOL_EXECUTORS`, `AIAgent._dispatch_delegate_task`), or it is silently dropped.
 - **`check_fn` answers reachability/opt-in for the profile it runs under, never surface.** Results
-  are TTL-cached in `registry.py::_check_fn_cache` keyed by `hermes_home_key()`, and one process
+  are TTL-cached per profile (`registry.py::check_fn_cache_scope`), and one process
   serves many sessions AND many profiles: a probe reads credentials through
   `agent.secret_scope.get_secret`, never bare `os.getenv` (that answers with the launch profile's
   `.env` for everyone). The registry classifies an `UnscopedSecretError` from
   `current_secret_scope()` at the catch site — a boot-time probe with no scope is DEBUG, not a
-  traceback. GUI-only tools go in a named toolset (`desktop_ui`, `project`) folded in by
-  `_load_enabled_toolsets(platform)` (root: capability is a property of the SESSION).
-- **Agent-level tools** (`todo`, `memory`) are intercepted before `handle_function_call()` via the
-  `INLINE_TOOL_EXECUTORS` table (`agent/inline_tool_executors.py`; `agent/AGENTS.md`).
-- **`_last_resolved_tool_names`** is a process-global in `tools/schemas.py`; `_run_single_child()` in
-  `agent/subagents/spawn.py` saves/restores it around child runs — readers may see it stale mid-delegation.
+  traceback. GUI-only tools go in a named toolset (last section).
+- **Agent-level tools** (`todo_list`, `memory`) are intercepted before `handle_function_call()`
+  (`agent/inline_tool_executors.py::_RAW_INLINE_TOOL_EXECUTORS`).
+- **`_last_resolved_tool_names`** is a process-global in `tools/schemas.py`; child
+  construction and cleanup restore the parent's — readers may see another agent's mid-delegation.
 - New tools integrate with existing setup UX (`hermes tools`, `hermes setup`, auto-install) rather
   than a raw env var; secrets go in `OPTIONAL_ENV_VARS` (`hermes_cli/AGENTS.md`).
 
 ## Toolsets (`tools/toolsets.py`)
 
-Single `TOOLSETS` dict. Keys today: `browser, clarify, code_execution, cronjob, debugging,
-delegation, discord, discord_admin, file, image_gen,
-kanban, memory, messaging, moa, rl, safe, search, session_search, skills, terminal, todo,
-tts, video, vision, web` (don't assert the list in tests). Per-platform enable/disable via
-`hermes tools` (curses) or `tools.<platform>.enabled/disabled` in config.yaml. `browser_exec` is the
+Single `TOOLSETS` dict; read it for the current names and don't assert the list in tests.
+`hermes tools` writes `platform_toolsets.<platform>`; `agent.disabled_toolsets` filters it before
+the active context engine's tools are added. `browser_exec` is the
 one core browser tool (beside `browser_cdp` / `browser_dialog` / `browser_vault`, all CDP).
 
 ## Browser runtime
@@ -103,7 +100,7 @@ docstrings); never grow them.
 ## Backends and providers inside tools/
 
 Several tools front pluggable backends: terminal environments in `terminal_backends/` (local,
-docker, ssh, modal, daytona; `terminal_backends/backends.py`, `tool_backend_helpers.py`),
+docker, ssh, modal, daytona, vercel_sandbox; `terminal_backends/backends.py`, `tool_backend_helpers.py`),
 browser (`browser/launcher.py` + `browser/session*.py`: lifecycle, cloud, cdp, real_profile, sandbox), MCP
 client (`mcp/`: models, manager, connection, transport, handlers, policy, schema, errors), TTS
 (`speech/synthesis/providers.py`, `speech/command_provider.py`), skills hub sources (`skills_hub_official.py`
@@ -119,11 +116,11 @@ the repeat counter is keyed on (session id, resolved source) so region crops sha
 and its default cap applies only inside `agent.delegation_context.is_delegated_child_process_context()`.
 Put new embed-cost rules there, never a second counter in a tool.
 
-**Every spawn goes through one env builder.** `environments/local.py::build_subprocess_env` (+
+**Every spawn goes through one env builder.** `terminal_backends/local.py::build_subprocess_env` (+
 `hermes_constants.apply_subprocess_home_env`, `terminal_backends/env_passthrough.py::resolve_passthrough_value`) is
 how a terminal, `execute_code`, background process, delegation child, ACP or MCP stdio child gets
 its environment; a child that acts FOR the served profile (`hermes -p X` workers, `key_cmd`
-helpers, browser drivers, Bot Chat relay turns) uses `environments/local.py::
+helpers, browser drivers, Bot Chat relay turns) uses `terminal_backends/local.py::
 served_profile_child_env(target_home=, inherit_credentials=)`: launch-profile `.env` /
 `TERMINAL_*` residue dropped (`strip_launch_profile_env`), the target home pinned, only the
 target's own secrets overlaid. `os.environ.copy()` / `dict(os.environ)` pins the launch profile;
@@ -132,7 +129,7 @@ contextvars do not cross process boundaries, so resolve before `Popen`. A child'
 from scoped code use `agent.memory_provider.spawn_context_thread` (a bare `threading.Thread`
 drops the scope). **MCP trust is a per-profile record:** `mcp/handlers.py::
 _record_scope_trust` keys trust on the home; a secondary never adopts the launch profile's trust
-for a same-named server, and `mcp/handlers.py::_trust_gate_check` consults the calling
+for a same-named server, and `mcp/policy.py::_trust_gate_check` consults the calling
 session's profile.
 
 **Background-process teardown signals the parent first.** `terminal_backends/process_registry_termination.py::
@@ -151,16 +148,16 @@ it is never the first signal a live parent receives.
 Spawns a subagent with isolated context + terminal session. A top-level model call returns a delegation id and
 re-enters the result via the async-delegation completion queue where the session can receive it and does not join
 inline (`delegation.gateway_mode`); elsewhere, or while the background pool is full, the parent waits for the
-summary (a model-sent `background` arg is ignored; direct Python callers default to synchronous). Shapes: single
-(`goal` + optional `context`, `toolsets`) or batch (`tasks: [...]`, concurrency capped by
-`delegation.max_concurrent_children`, default 10). A background batch returns as ONE
+summary (a model-sent `background` arg is ignored; direct Python callers default to synchronous). The model sends
+`tasks: [...]` (capped by `delegation.max_concurrent_children`, default 10); a top-level `goal` is
+accepted for old transcripts only, never advertised. A background batch returns as ONE
 completion by default; with `delegation.independent_completions` it is split into completion **units**
 (`batch._units_of`): tasks sharing a `group` join and report together; each ungrouped
 task reports alone as it finishes. That variant's schema marks `group` required per task (`_build_dynamic_schema_overrides`)
 so the model states the delivery choice in every call; the handler never enforces it. Units of one call share ONE pool slot (`slot_key` in
 `background._dispatch`) — never count units against capacity; the executor is sized by live UNITS
-and the stall clock arms when the runner starts, so a queued unit is never judged stalled. Roles: `leaf` (default;
-no `delegate_task`, `clarify`, `memory`, `send_message`, `cronjob`; keeps `execute_code`) and
+and the stall clock arms when the runner starts, so a queued unit is never judged stalled. Roles come from depth, never from
+the model: `leaf` (no `DELEGATE_BLOCKED_TOOLS`; keeps `execute_code`) and
 `orchestrator` (keeps `delegate_task`; gated by `delegation.orchestrator_enabled`, bounded by
 `delegation.max_spawn_depth`, default 1). Config knobs under `delegation:`:
 `max_concurrent_children, independent_completions, gateway_mode, max_spawn_depth, child_timeout_seconds, orchestrator_enabled,
@@ -169,17 +166,17 @@ delegation provider (`agent/delegation_provider.py`, `ctx.register_delegation_pr
 `delegation.backends.<name>`) that answers each task's route (`agent/subagents/routes.py`: model/provider fields
 resolved like the `delegation` section, `service_tier` checked like `/fast` in `tuning.py`, or `profile` →
 the child is built, leases and converses inside that profile's scope) and may add enum-checked per-task schema params; it
-never owns lifecycle. The `default` strategy is the bundled `plugins/delegation/default` plugin (no core special case
-beyond selecting it). Fails closed: an unusable backend is a tool error naming it (never a silent `default`), an
+never owns lifecycle. The bundled `default` gives every task the one `delegation` route; choosing a model per task
+is for a plugin the user installs, so core and bundled code never add or assume it. Fails closed: an unusable backend is a tool error naming it (never a silent `default`), an
 unroutable task is refused alone (`TaskRoute.error`), as is a task sending a parameter its backend lacks. A session routes on the backend its `delegate_task` was built from (`agent._delegation_backend`, pinned with its tools), so a save applies at `/new` or `--now` (`agent/delegation_backends.py`). Internal `credentials_cfg` callers (/review) and the lifecycle API bypass it. **Child processes:** a child's background
 processes are killed at its teardown and their notices are suppressed in the parent; `process_manage(action="handoff")`
 (children only) flips `ProcessSession.owner_task_id` to the parent under the registry lock
 (`process_registry.transfer_ownership`) so the completion routes and reaps by the new owner; un-handed leftovers land on
-the result as `orphaned_processes`, exited-but-never-read notify processes as `unread_completions` (`_ChildRun.account_background_processes`, before `cleanup` kills them). **Child kernels:** a child's `execute_code` kernels are keyed `<parent-owner>::child::<child-session-id>`, pinned against the `max_session_kernels` LRU cap while the child runs and disposed by `cleanup` (`code_kernel.shutdown_kernels_for_delegated_child`) — never let a finished child's kernel squat the cap. **output_schema:** a miss after the one retry keeps `status: completed` with the raw text in `summary` plus `schema_valid: false` / `schema_errors` / `schema_note` — never discard a child's result. **Durability:** background
-delegation is process-local; work that must survive restart uses `cronjob`
+the result as `orphaned_processes`, exited-but-never-read notify processes as `unread_completions` (`_ChildRun.account_background_processes`, before `cleanup` kills them). **Child kernels:** a child's `execute_code` kernels are keyed `<parent-owner>::child::<child-session-id>`, pinned against the `max_session_kernels` LRU cap while the child runs and disposed by `cleanup` (`code_kernel.shutdown_kernels_for_delegated_child`) — never let a finished child's kernel squat the cap. **output_schema:** a miss after the one retry keeps `status: completed` with the raw text in `summary` plus `schema_valid: false` / `schema_errors` / `schema_note` — never discard a child's result. **Durability:** a
+restart ends running children; one that did not finish can be continued (`action='continue'`), by itself only with
+`delegation.auto_resume`. Work that must survive a restart uses `cronjob_manage`
 (`terminal(background=True, persist_on_release=True)` survives only the session ending). `heartbeat=N` on the same spawn emits a `heartbeat` event (type on the completion queue; delta output only, `HEARTBEAT_MIN_SECONDS` floor, one daemon timer thread for all sessions in `terminal_backends/process_registry.py::ProcessRegistry._heartbeat_loop`) — every surface that renders `watch_match` must render `heartbeat` (`agent/completion_notices/rendering.py`, `gateway/run.py::_drain_gateway_watch_events`, `tui_gateway/session_notifications.py::_DEDUP_EXTRA_FIELDS`). **Stop fan-out:** a turn's hard interrupt reaches only
-`_active_children`; background units are detached at dispatch and survive it on purpose (Teknium ruling: a
-background subagent, `/review` included, is independent of the chat that spawned it). Turn stops — Ctrl+C,
+`_active_children`; background units are detached at dispatch and survive it on purpose (`/review` included). Turn stops — Ctrl+C,
 Esc, the Desktop/TUI Stop button, a message that interrupts, `session.interrupt`, ACP `cancel` — never call
 `background.interrupt_for_session`. Only the explicit `/stop` command (gateway busy AND idle paths, CLI
 and Desktop process stop) and session close/reset end them. Depth>0 delegations are always synchronous
@@ -204,11 +201,11 @@ topologies — the tool is stripped from the schema while the platform hint tell
 is "inside the Hermes desktop app". The pattern:
 
 - **The toolset is the surface gate.** Keep such tools off `_HERMES_CORE_TOOLS` and in a named
-  toolset (`desktop_ui`, `project`); the GUI gateway's `_load_enabled_toolsets(platform)`
+  toolset (`CLIENT_SURFACE_TOOLSETS`); `tui_gateway/agent_factory.py::_load_enabled_toolsets`
   folds it in when the session's platform says GUI. One resolver, every topology.
 - **`check_fn` answers reachability or opt-in, not surface.** "Is the bridge wired?" — fine.
-  "Was I spawned by Electron?" — not. `check_fn` results are TTL-cached process-wide
-  (`tools/registry.py`); a per-session answer does not belong there.
+  "Was I spawned by Electron?" — not. `check_fn` results are TTL-cached per profile;
+  a per-session answer does not belong there.
 - **Ask which identity you mean.** `HERMES_DESKTOP=1` legitimately means "this backend was
   spawned by the app" (cron ticker, web-dist handling). It does NOT mean "a GUI is watching";
   the embedded terminal pane (`hermes --tui` against that backend) is the counterexample.

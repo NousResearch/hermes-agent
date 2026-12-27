@@ -10,6 +10,7 @@ import {
   type DragEvent as ReactDragEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
@@ -65,6 +66,7 @@ import {
 } from '@/app/chat/hooks/use-composer-actions'
 import { uploadComposerAttachment } from '@/app/session/hooks/use-prompt-actions'
 import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-text'
+import { registerInlineEditor } from '@/components/assistant-ui/thread/use-thread-resize-pin'
 import {
   StickyHumanMessageContainer,
   StopGlyph,
@@ -104,6 +106,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
   const draft = useAuiState(s => s.composer.text)
   const textDirection = useForcedTextDirection()
   const rootRef = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => (rootRef.current ? registerInlineEditor(rootRef.current) : undefined), [])
   const editorRef = useRef<HTMLDivElement | null>(null)
   const touchPointer = useStore($touchPointer)
   const tapFocus = useMemo(() => (touchPointer ? touchTapFocusHandlers() : undefined), [touchPointer])
@@ -438,7 +441,11 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
 
       // Bank BEFORE the insert — insertInlineRefsIntoEditor mutates in place, so
       // recording after it would snapshot the state we're trying to undo to.
-      const undone = withUndoPoint(() => insertInlineRefsIntoEditor(editor, refs) !== null)
+      const undone = withUndoPoint(beforeEdit => {
+        beforeEdit()
+
+        return insertInlineRefsIntoEditor(editor, refs) !== null
+      })
 
       if (!undone) {
         return false
@@ -846,7 +853,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     }
 
     // A typed link finished with a space chips like a pasted one.
-    if (withUndoPoint(() => chipTypedUrlOnSpace(event))) {
+    if (withUndoPoint(beforeEdit => chipTypedUrlOnSpace(event, beforeEdit))) {
       event.preventDefault()
       rememberInitialDraft()
       syncDraftFromEditor(event.currentTarget)
@@ -855,7 +862,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     }
 
     // Same for a bare `@path`.
-    if (withUndoPoint(() => chipTypedPathOnSpace(event))) {
+    if (withUndoPoint(beforeEdit => chipTypedPathOnSpace(event, beforeEdit))) {
       event.preventDefault()
       rememberInitialDraft()
       syncDraftFromEditor(event.currentTarget)

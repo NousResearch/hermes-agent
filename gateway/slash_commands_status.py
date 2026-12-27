@@ -220,7 +220,7 @@ def _context_compressor_lines(agent, ctx, used: int) -> list[str]:
     """/context full view: auto-compression threshold/headroom, compression count + last savings,
     and cumulative throughput (labelled as throughput, NOT context size)."""
     lines: list[str] = []
-    from agent.context_breakdown import context_display_source
+    from agent.compaction.context_breakdown import context_display_source
     mark = "~" if context_display_source(ctx) != "provider_usage" else ""
     threshold = _n(ctx, "threshold_tokens")
     threshold_pct = f"{_n(ctx, 'threshold_percent') * 100:.0f}"
@@ -295,8 +295,8 @@ def _usage_agent_stats_lines(agent, *, include_rate_limits: bool = True) -> list
     ctx = agent.context_compressor
     if ctx.last_prompt_tokens > 0:
         pct = _pct(ctx.last_prompt_tokens, ctx.context_length)
-        from agent.context_breakdown import context_display_source
-        from agent.context_pin import agent_context_suffix
+        from agent.compaction.context_breakdown import context_display_source
+        from agent.compaction.context_pin import agent_context_suffix
         mark = "~" if context_display_source(ctx) != "provider_usage" else ""
         lines.append(t("gateway.usage.label_context", used=mark + _fmt(ctx.last_prompt_tokens),
                        total=_fmt(ctx.context_length), pct=f"{mark}{pct:.0f}") + agent_context_suffix(agent))
@@ -382,11 +382,11 @@ class GatewayStatusCommandsMixin:
             lines.append(t("gateway.status.model_provider", model=fields["model"], provider=fields["provider"]) + fallback)
         elif fields["model"]:
             lines.append(t("gateway.status.model", model=fields["model"]) + fallback)
-        from agent.context_breakdown import context_display_source
+        from agent.compaction.context_breakdown import context_display_source
         mark = "~" if context_display_source(getattr(status_agent, "context_compressor", None)) != "provider_usage" else ""
         if context_total:
             pct = min(100, round((context_used / context_total) * 100))
-            from agent.context_pin import agent_context_suffix  # (pinned) / (fallback) for the agent's own window
+            from agent.compaction.context_pin import agent_context_suffix  # (pinned) / (fallback) for the agent's own window
             compressor_total = _n(getattr(status_agent, "context_compressor", None), "context_length")
             suffix = agent_context_suffix(status_agent) if compressor_total and compressor_total == context_total else ""
             lines.append(t("gateway.status.context", used=mark + _fmt(context_used), total=_fmt(context_total),
@@ -546,7 +546,7 @@ class GatewayStatusCommandsMixin:
         used, context_length, model_name, window_suffix = await self._resolve_context_figures(
             agent, ctx, session_entry, source
         )
-        from agent.context_breakdown import context_display_source
+        from agent.compaction.context_breakdown import context_display_source
         mark = "~" if context_display_source(ctx) != "provider_usage" else ""
         # Gauge path: preserve the provenance of the selected occupancy figure.
         if used > 0 and context_length > 0:
@@ -587,7 +587,7 @@ class GatewayStatusCommandsMixin:
         """``(used, context_length, model_name, window_suffix)`` for /context: used = compressor -> SessionStore;
         model = agent -> SessionDB row; window = compressor -> gateway model route -> model metadata. The suffix
         is `` (pinned)`` / `` (fallback)`` from whichever source supplied the window."""
-        from agent.context_pin import agent_context_suffix, context_window_suffix
+        from agent.compaction.context_pin import agent_context_suffix, context_window_suffix
         used = max(0, _n(ctx, "last_prompt_tokens")) or max(0, _int_value(getattr(session_entry, "last_prompt_tokens", 0)))
         context_length = _n(ctx, "context_length")
         suffix = agent_context_suffix(agent) if context_length else ""
@@ -725,7 +725,7 @@ class GatewayStatusCommandsMixin:
         """/context per-category block (plain text, chars/4 estimate, same engine as /usage).
         Runs in a thread; returns [] and never raises."""
         try:
-            from agent.context_breakdown import compute_context_details, render_context_breakdown_lines
+            from agent.compaction.context_breakdown import compute_context_details, render_context_breakdown_lines
             try:
                 payload = self._session_context_breakdown(agent, source)
             except TranscriptReadError:
@@ -742,7 +742,7 @@ class GatewayStatusCommandsMixin:
     def _session_context_breakdown(self, agent, source) -> dict:
         """Per-category context estimate (chars/4) for *agent* over the session transcript (sync).
         Raises ``TranscriptReadError`` (unreadable rows must not pass as an empty transcript)."""
-        from agent.context_breakdown import compute_session_context_breakdown
+        from agent.compaction.context_breakdown import compute_session_context_breakdown
         store = self.session_store
         try:
             history = store.load_transcript(store.get_or_create_session(source).session_id) or []

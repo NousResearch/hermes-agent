@@ -196,7 +196,8 @@ async def test_watcher_keeps_draining_while_orphan_sweep_holds_ledger_lock(
     list_orphans = SQLiteCoordinationRepository.list_orphan_completions
 
     def stall_first_sweep(store, **kwargs):
-        if not entered.is_set():
+        # ``now=inf`` is the sweep's read-only look for anything owed, which takes no ledger lock.
+        if kwargs["now"] != float("inf") and not entered.is_set():
             entered.set()
             assert release.wait(15), "test did not release the ledger lock"
         return list_orphans(store, **kwargs)

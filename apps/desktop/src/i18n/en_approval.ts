@@ -63,6 +63,10 @@ export const enApproval: ApprovalCopy = {
     deny: 'Don’t allow',
     askFailed: 'Could not save your answer'
   },
+  fileEdit: {
+    title: 'Allow this file change?',
+    partial: 'This change is too long to show in full: its middle is left out.'
+  },
   schedule: {
     title: 'Schedule this job?',
     allowSession: 'Allow for this chat',

@@ -55,10 +55,62 @@
       html[data-hermes-boot-paint]:not([data-hermes-mode]):not([data-hermes-glass]) body {
         background-color: var(--hermes-boot-background);
       }
+      #boot-frame div {
+        position: fixed;
+        box-sizing: border-box;
+      }
     </style>
   </head>
   <body>
+    <!-- Pre-mounted inactive Radix focus guard (adopted by src/lib/radix-focus-guards.tsx)
+         so opening/closing the first menu or dialog never inserts a node before #root
+         (which invalidates style for the entire document subtree). -->
+    <span
+      aria-hidden="true"
+      data-radix-focus-guard=""
+      style="outline: none; opacity: 0; position: fixed; pointer-events: none"
+      tabindex="-1"
+    ></span>
     <div id="root" class="scrollbar-dt"></div>
+    <script>
+      // The app's panes as the last launch left them (src/lib/boot-frame.ts), on screen until its
+      // first render replaces them. The main window only: it alone opens without parameters.
+      try {
+        const saved = JSON.parse(localStorage.getItem('hermes-boot-frame'))
+        const active = localStorage.getItem('hermes-desktop-active-profile-v1') || 'default'
+        let mode = null
+        try {
+          mode = JSON.parse(localStorage.getItem('hermes-desktop-profile-modes-v1') || '{}')[active]
+        } catch {}
+        mode = mode || localStorage.getItem('hermes-desktop-mode-v1')
+        const system = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+        const scheme =
+          mode === 'light' || mode === 'dark'
+            ? document.documentElement.style.colorScheme || localStorage.getItem('hermes-boot-color-scheme') || mode
+            : system
+        if (
+          saved &&
+          !location.search &&
+          saved.width === innerWidth &&
+          saved.height === innerHeight &&
+          (saved.scheme === 'dark' || saved.scheme === 'light') &&
+          saved.scheme === scheme
+        ) {
+          const frame = document.createElement('div')
+          frame.id = 'boot-frame'
+          for (const pane of saved.panes) {
+            frame.appendChild(document.createElement('div')).style.cssText = pane
+          }
+          document.body.appendChild(frame)
+          new MutationObserver((_, observer) => {
+            frame.remove()
+            observer.disconnect()
+          }).observe(document.getElementById('root'), { childList: true })
+        }
+      } catch {
+        // Nothing usable was kept: the themed background alone.
+      }
+    </script>
     <script type="module" src="/src/entry.ts"></script>
   </body>
 </html>

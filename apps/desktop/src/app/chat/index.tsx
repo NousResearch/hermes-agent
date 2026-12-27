@@ -31,9 +31,7 @@ import { $activeGatewayProfile, $gatewaySwapTarget, $hydrationSyncProfile } from
 import { $profileSwitchFailure } from '@/store/profile-switch-state'
 import {
   $connection,
-  $contextSuggestions,
   $freshDraftKey,
-  $freshDraftReady,
   $gatewayState,
   $introPersonality,
   $introSeed,
@@ -79,7 +77,7 @@ import { type DroppedFile } from './hooks/use-composer-actions'
 import { useComposerScopeMigration } from './hooks/use-composer-scope-migration'
 import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
 import { shouldShowIntro } from './intro-visibility'
-import { useChatLanding, useClassicIntro, useComposerLanding } from './landing'
+import { useChatLanding, useClassicIntro, useComposerLanding, useLaunchDraft } from './landing'
 import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
 import { isRouteSessionMismatch } from './route-session-state'
 import { useRuntimeMessageRepository } from './runtime-repository'
@@ -591,13 +589,11 @@ const ChatViewContent = memo(function ChatViewContent({
   const awaitingResponse = useStore(view.$awaitingResponse)
   const busy = useStore(view.$busy)
   const activeGatewayProfile = useStore($activeGatewayProfile)
-  const contextSuggestions = useStore($contextSuggestions)
   // Per-session (SessionView) reads — a tile IS its session, so these come
   // from the view slice, not the global atoms (which track the primary only).
   const currentCwd = useStore(view.$cwd)
   const currentModel = useStore(view.$model)
   const currentProvider = useStore(view.$provider)
-  const freshDraftReady = useStore($freshDraftReady)
   const freshDraftKey = useStore($freshDraftKey)
   const gatewayState = useStore($gatewayState)
   const gatewaySwapTarget = useStore($gatewaySwapTarget)
@@ -616,6 +612,7 @@ const ChatViewContent = memo(function ChatViewContent({
   // derivations.
   const messagesEmpty = useStore(view.$messagesEmpty)
   const lastVisibleIsUser = useStore(view.$lastVisibleIsUser)
+  const { freshDraftReady, reopening } = useLaunchDraft({ activeSessionId, isPrimary, messagesEmpty, selectedSessionId })
   const sessions = useStore($sessions)
 
   // Durable composer/queue scope (lineage root) so auto-compression tip rotation
@@ -710,7 +707,7 @@ const ChatViewContent = memo(function ChatViewContent({
   })
 
   const composerEmpty = composerShowsEmpty(messagesEmpty, routedHasHistory, loadingSession)
-  const threadLoading = threadLoadingState(loadingSession, busy, awaitingResponse, lastVisibleIsUser)
+  const threadLoading = threadLoadingState(loadingSession, busy, awaitingResponse, lastVisibleIsUser, reopening)
 
   const showChatBar = useShowChatBar({ resumeExhausted: connection.blocksFullPane })
   const awaitingInput = useStore(composerScope.$awaitingInput)
@@ -720,7 +717,6 @@ const ChatViewContent = memo(function ChatViewContent({
   const chatBarState = useChatBarState({
     activeGatewayProfile,
     activeSessionId,
-    contextSuggestions,
     currentModel,
     currentProvider,
     gateway,
@@ -794,7 +790,7 @@ const ChatViewContent = memo(function ChatViewContent({
         suppressMessages={routeSessionMismatch}
       >
         <div
-          className="relative min-h-0 max-w-full flex-1 overflow-hidden bg-(--ui-chat-surface-background) contain-[layout_paint]"
+          className="relative min-h-0 max-w-full flex-1 overflow-hidden bg-(--ui-chat-surface-background) contain-[style]"
           data-intro-holding={introHoldsThread ? '' : undefined}
           data-slot="composer-bounds"
           {...dropHandlers}

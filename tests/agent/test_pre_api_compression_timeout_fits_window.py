@@ -118,7 +118,7 @@ def test_timed_out_pre_api_pass_on_a_fitting_request(provider_overflow_preflight
     from agent.conversation_compression import (
         mark_context_compression_timed_out, reset_context_compression_timeout_outcome,
     )
-    from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
+    from agent.compaction.turn_preflight import PreflightGateVerdict, run_preflight_compression
 
     def _timed_out(messages, _system, **_kwargs):
         reset_context_compression_timeout_outcome(agent)

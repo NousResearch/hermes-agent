@@ -12,7 +12,7 @@ discriminator here and the unfurl skip stays as it was.
 import re
 from typing import Any, Callable, Collection
 
-from agent.compaction.compression_marker import ELISION_MARKER_MAX_LEN, elide
+from agent.compaction.stubs import ELISION_MARKER_MAX_LEN, elide
 
 #: One ceiling for every forward in a message: a long ("Show more") original arrives whole, and
 #: several forwards share the budget like the unfurl path's nested blocks do.

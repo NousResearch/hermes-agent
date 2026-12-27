@@ -20,7 +20,7 @@ import pytest
 from agent import turn_context as tc
 from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
 from agent.compaction.turn_compaction_guard import TurnCompactionGuard
-from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
+from agent.compaction.turn_preflight import PreflightGateVerdict, run_preflight_compression
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence.conversation.sessions import NewSession
 from persistence_assembly import open_persistence, profile_scope
@@ -121,7 +121,7 @@ def _run_gate(
             _usage_anchor=None, _turn_base_usage_anchor=None, _turn_preflight_display_snapshot=None,
         )
         if anchor_prefix:
-            from agent.usage_anchor import capture_usage_anchor
+            from agent.compaction.usage_anchor import capture_usage_anchor
 
             agent._usage_anchor = capture_usage_anchor(last_prompt_tokens, 0, before[:anchor_prefix])
         v = PreflightGateVerdict(
@@ -234,7 +234,7 @@ def test_projection_preserves_moa_prepared_request_on_continue():
 
 
 def test_projection_skips_kwargs_only_plugin_engine():
-    from agent.turn_preflight import _proactive_tool_result_prune
+    from agent.compaction.turn_preflight import _proactive_tool_result_prune
 
     called = []
 
@@ -282,7 +282,7 @@ def test_projection_commits_under_an_anchored_gap_that_still_fits():
 
 def _gap(anchor: dict | None, rows: list[dict]) -> int:
     """Provider-vs-rough excess an anchored reading of ``rows`` carries."""
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.compaction.usage_anchor import anchored_context_tokens
     from agent.model_metadata import estimate_messages_tokens_rough
 
     reading = anchored_context_tokens(rows, anchor)
@@ -291,7 +291,7 @@ def _gap(anchor: dict | None, rows: list[dict]) -> int:
 
 
 def _first_reading_gap(before: list[dict], prompt_tokens: int, priced: int) -> int:
-    from agent.usage_anchor import capture_usage_anchor
+    from agent.compaction.usage_anchor import capture_usage_anchor
 
     return _gap(capture_usage_anchor(prompt_tokens, 0, before[:priced]), before)
 
@@ -400,7 +400,7 @@ def test_moa_route_leaves_the_elective_summary_untouched():
 
 
 def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = ""):
-    from agent.turn_preflight import compress_after_tool_results
+    from agent.compaction.turn_preflight import compress_after_tool_results
 
     home = Path(os.environ["HERMES_HOME"])
     db = open_persistence(profile_scope(home=home), eager=True)

@@ -794,15 +794,17 @@ def archive_pruned_originals(
             if has_archive_pointer(body):
                 continue
         text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
-        # The sweep scans stored messages, never files inside cache/pruned. Until the first
-        # flush, archiving just the preview could hide the only reference to the full spill.
+        call_id = str(original.get("tool_call_id") or "")
+        tool_name, tool_args = call_at[i]
+        read_back = _readback_archive_path(tool_name, tool_args)
+        # Before the first flush only the stub survives. The sweep follows a preview in
+        # the archive head, but a reused read-back file need not contain this result.
         if (not original.get(_DB_PERSISTED_MARKER) and PERSISTED_OUTPUT_TAG in text
+                and (read_back is not None or len(text.encode("utf-8")) > _LINK_HEAD_BYTES)
                 and spillover_names_in_text(text) - spillover_names_in_text(_row_text(replacement))):
             rows[i], reverted = dict(original), reverted + 1
             continue
-        call_id = str(original.get("tool_call_id") or "")
-        tool_name, tool_args = call_at[i]
-        if (read_back := _readback_archive_path(tool_name, tool_args)) is not None:
+        if read_back is not None:
             rows[i] = {**replacement, "content": _with_pointer(replacement.get("content"), read_back)}
             continue
         archived = write_pruned_original(text, session_id or "session", tool_name, call_id)

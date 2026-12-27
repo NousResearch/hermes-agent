@@ -221,17 +221,18 @@ def test_tool_output_quoting_an_archive_path_still_gets_its_own_archive(tmp_path
     assert Path(written[0]).name in rows[0]["content"]
 
 
-def test_overflow_keeps_an_unflushed_spill_reachable_after_cleanup(tmp_path, monkeypatch):
+@pytest.mark.parametrize("prefix", ["", "\u754c" * 6000], ids=["preview", "link-past-scan-limit"])
+def test_overflow_keeps_an_unflushed_spill_reachable_after_cleanup(tmp_path, monkeypatch, prefix):
     import os
     from persistence.conversation.messages import NewMessage
-    from tools.results import cleanup_spillover_cache, extract_persisted_path, maybe_persist_tool_result
+    from tools.results import cleanup_spillover_cache, extract_persisted_path, maybe_persist_tool_result, pruned_archive_refs
 
     monkeypatch.setenv("TERMINAL_ENV", "local")
     st, db, _ = _seed_recovery(tmp_path, monkeypatch, [{"role": "user", "content": "Count the entries."}])
     source = "line\n" * 22000 + "RECORDS=381"
     preview = maybe_persist_tool_result(source, "terminal", "c0", threshold=1000)
     original = Path(extract_persisted_path(preview))
-    for i, body in enumerate([preview] + ["x" * 80000 + str(n) for n in range(4)]):
+    for i, body in enumerate([prefix + preview] + ["x" * 80000 + str(n) for n in range(4)]):
         call = {"id": f"c{i}", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
         st.messages.append({"role": "assistant", "content": "", "tool_calls": [call]})
         st.messages.append({"role": "tool", "tool_call_id": call["id"], "content": body})
@@ -247,7 +248,12 @@ def test_overflow_keeps_an_unflushed_spill_reachable_after_cleanup(tmp_path, mon
     cleanup_spillover_cache(max_age_hours=1)
     assert not orphan.exists()
     assert original.read_bytes() == source.encode()
-    assert extract_persisted_path(conversation(db, "s")[2]["content"]) == str(original)
+    saved = conversation(db, "s")[2]
+    if prefix:
+        assert saved["content"] == prefix + preview
+    else:
+        ref, = pruned_archive_refs([saved])
+        assert (tmp_path / ref).read_bytes() == preview.encode()
 
 
 def test_output_reservation_is_counted_once(overflow):

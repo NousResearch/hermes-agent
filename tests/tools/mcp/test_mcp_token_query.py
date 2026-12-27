@@ -19,7 +19,7 @@ import pytest
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
 from tools.mcp.connection import MCPServerTask
 from tools.mcp.errors import InvalidMcpUrlError, _mcp_url_with_token
-from tools.mcp.manager import discover_mcp_tools, mcp_servers_ready, register_mcp_servers
+from tools.mcp.manager import discover_mcp_tools, get_mcp_status, mcp_servers_ready, register_mcp_servers
 from tools.registry import registry
 
 
@@ -157,6 +157,21 @@ def test_streamable_http_requests_carry_the_token_query_param_and_logs_mask_it(h
         assert _seen_tokens(srv) == {"windmill-secret"}
         assert "windmill-secret" not in caplog.text
         assert "stale-embedded" not in caplog.text
+
+
+def test_rejected_query_token_is_reported_as_rejected_credentials(hermes_home) -> None:
+    """A refused ``token`` tells the user to fix that token, not to configure another auth method."""
+    with RunningFakeHttpMcpServer() as srv:
+        srv.faults.require_bearer = "something-else"
+        hermes_home.write_config({"mcp_servers": {"windmill": {
+            "url": srv.url, "token": "windmill-secret", "trust": "full", "skip_preflight": True,
+        }}})
+        discover_mcp_tools()
+        row = next(row for row in get_mcp_status() if row["name"] == "windmill")
+
+    assert not row["connected"]
+    assert "credentials rejected (HTTP 401" in row["error"]
+    assert "windmill-secret" not in row["error"]
 
 
 def test_sse_requests_carry_the_token_query_param(hermes_home) -> None:

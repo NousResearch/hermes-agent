@@ -153,7 +153,7 @@ class MCPServerTask:
         self._last_park_line: Optional[str] = None
         self._auth_park: Optional[tuple] = None
         self._header_auth_park: Optional[str] = None
-        self._sends_header_credentials = False
+        self._sends_credentials = False
         self._resolved_identity: Optional[str] = None
         self._single_instance: bool = False
         self._parked_probe_failures: int = 0
@@ -1201,17 +1201,17 @@ class MCPServerTask:
         return _owned_client_streams()
 
     def _credentials_rejection_recorded(self) -> bool:
-        """A 401/403 to configured header credentials, or a 401 to a server sent none: either way
+        """A 401/403 to configured header or query credentials, or a 401 to a server sent none: either way
         every retry with the same inputs gets the same answer, so it is auth, not a transient fault."""
         status = self._http_rejection.get("status")
         if self._auth_type == "oauth":
             return False
-        return status in (401, 403) if self._sends_header_credentials else status == 401
+        return status in (401, 403) if self._sends_credentials else status == 401
 
     def _credentials_rejection(self, handshake_before) -> Optional[McpCredentialsRejectedError]:
         if not self._credentials_rejection_recorded() or self.initialize_result is not handshake_before:
             return None
-        return _credentials_rejected_error(self.name, self._http_rejection, sent=self._sends_header_credentials)
+        return _credentials_rejected_error(self.name, self._http_rejection, sent=self._sends_credentials)
 
     async def _serve_sse(self, common: tuple, connect_timeout: float, handshake_before, *, read_timeout: Optional[float] = None):
         try:
@@ -1291,7 +1291,7 @@ class MCPServerTask:
             raise _sdk_unavailable_error(self.name)
         inputs, configured_header_names = _connect_inputs(self.name, config)
         self._resolved_identity = _registration._identity_digest(inputs)
-        self._sends_header_credentials = bool(configured_header_names)
+        self._sends_credentials = bool(configured_header_names or config.get("token"))
         url, headers = inputs
         logger.debug("MCP server '%s': connecting to %s", self.name, _errors._shown_url(url))
         self._http_rejection = {}

@@ -298,7 +298,7 @@ function declaredPresentation(message: SessionMessage): 'notice' | 'user' | unde
 
 /** A row renders as a notice by its producer's declaration alone; an undeclared (older) row by its kind,
  *  exactly as before the declaration existed (a generic `internal_notification` stayed a user row). */
-function isNoticeRow(message: SessionMessage | undefined): boolean {
+export function isNoticeRow(message: SessionMessage | undefined): boolean {
   const declared = message && declaredPresentation(message)
 
   return declared ? declared === 'notice' : isMachineNotice(message?.display_kind)

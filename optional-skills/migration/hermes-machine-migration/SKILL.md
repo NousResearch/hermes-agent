@@ -21,7 +21,7 @@ A Chinese version lives alongside this file as `SKILL.zh.md`.
 
 - The user wants to move Hermes (agent state + projects) to another machine, especially cross-OS (Windows↔Ubuntu/Linux/macOS).
 - They want to trim/export a profile to another machine.
-- They want to test a profile import but first avoid pitfalls a sandbox cannot escape.
+- They want to safely test a profile import (sandbox-isolation is possible — see Pitfalls).
 - Migrated sessions must become searchable and resumable on the target.
 
 ## Quick Reference
@@ -100,7 +100,7 @@ Tested: 122 sessions → **70 resumable** (the rest never had receipts on the so
 
 ## Pitfalls
 
-- **`hermes profile import` ignores `HERMES_HOME`** — it always writes to the **real** `~/.hermes/profiles/<name>` + creates a `~/.local/bin/<name>.bat` wrapper. Sandbox-testing an import is **impossible** — a test import pollutes the real environment. Either accept it creating a real profile, or verify importability by structurally comparing against the official export contract.
+- **`hermes profile import` honors `HERMES_HOME`** (field-tested correction; older docs said the opposite): resolution chain `import_profile → get_profile_dir → _get_profiles_root → get_default_hermes_root → _hermes_root_of` — when `HERMES_HOME` points **outside** `~/.hermes`, that directory becomes the root (profile lands in `$HERMES_HOME/profiles/<name>`, wrapper in `$HOME/.local/bin/<name>`); only an **unset** `HERMES_HOME` or one **inside** `~/.hermes` falls back to the real `~/.hermes`. Sandbox-testing an import **is possible**: `HOME=$TMP/fh HERMES_HOME=$TMP/ch hermes profile import x.tar.gz --name t` lands in `ch/profiles/t` + `fh/.local/bin/t`, leaving the real `~/.hermes` untouched. "Pollutes the real environment" only holds when `HERMES_HOME` is unset or inside `~/.hermes`.
 - An imported profile may be **absorbed into the running default gateway (multiplexer)**, so the long-lived gateway process **holds that profile's `state.db` handle** → `hermes profile delete <name>` reports `WinError 32 / Device or resource busy`, and profile list shows `delete incomplete`.
 - **Cannot fix from inside the session**: running `hermes gateway restart/stop` inside the gateway process is blocked by Hermes's guard ("cannot restart the gateway from inside the gateway process … would kill this command"). Finish by having the **user run `hermes gateway restart` in a normal terminal outside the gateway** to release the handle, then `hermes profile delete <name>` (confirm by **typing the profile name itself**, not y; `yes|` does not work).
 - Meanwhile the residual profile is parked/not running, with only a few locked small files remaining — harmless; the next natural gateway restart clears it.

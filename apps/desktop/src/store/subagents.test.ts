@@ -22,6 +22,32 @@ const listFor = (sid: string) => $subagentsBySession.get()[sid] ?? []
 describe('subagent store', () => {
   beforeEach(() => $subagentsBySession.set({}))
 
+  it('merges by child identity across concurrent starts, progress, retirements and missed stops', () => {
+    const start = (id: string) => ({ subagent_id: id, status: 'running', tool_count: 1 })
+    for (const id of ['progress', 'finished', 'gone']) {
+      upsertSubagent('s', start(id))
+    }
+    const before = listFor('s')
+    upsertSubagent('s', start('new'))
+    upsertSubagent('s', { ...start('progress'), tool_count: 9 })
+    upsertSubagent('s', { subagent_id: 'finished', status: 'completed' })
+    pruneFinishedSessionSubagents('s')
+    reconcileSubagentSnapshot('s', ['finished', 'missed', 'progress'].map(start), [], { before })
+    expect(
+      listFor('s')
+        .map(row => row.id)
+        .sort()
+    ).toEqual(['missed', 'new', 'progress'])
+    expect(listFor('s').find(row => row.id === 'progress')?.toolCount).toBe(9)
+    const prior = listFor('s')
+    clearSessionSubagents('s')
+    reconcileSubagentSnapshot('s', [start('new')], [], { before: prior })
+    expect(listFor('s')).toEqual([])
+    upsertSubagent('s', start('replacement'))
+    reconcileSubagentSnapshot('s', [start('old')], [], { before: prior })
+    expect(listFor('s').map(row => row.id)).toEqual(['replacement'])
+  })
+
   it('upserts subagent progress and keeps terminal status stable', () => {
     upsertSubagent('s1', { goal: 'scan files', status: 'running', subagent_id: 'a1', task_index: 0 })
     upsertSubagent('s1', { goal: 'scan files', status: 'completed', subagent_id: 'a1', summary: 'done', task_index: 0 })

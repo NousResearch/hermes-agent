@@ -17,6 +17,7 @@ from typing import Any, Literal, Optional
 from agent.compaction._scaffolding import _SYNTHETIC_USER_FLAGS, _message_text
 from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough, message_token_weights
+from agent.turn_surface_tools import request_tools
 from session_rules.turns import (
     _strip_context_summary_handoff_message,
     coalesce_tool_call_id,
@@ -526,7 +527,8 @@ def _reply_replay_floor(
     threshold = getattr(agent.context_compressor, "threshold_tokens", None) if agent is not None else None
     if isinstance(threshold, int) and threshold > 0:
         overhead = estimate_request_tokens_rough(
-            [], system_prompt=agent._cached_system_prompt or system_message, tools=agent.tools or None,
+            [], system_prompt=agent._cached_system_prompt or system_message,
+            tools=request_tools(agent, agent.tools) or None,
         )
         ceiling = min(ceiling, threshold - overhead)
     remaining = (ceiling - estimate_messages_tokens_rough(compressed)) // 2

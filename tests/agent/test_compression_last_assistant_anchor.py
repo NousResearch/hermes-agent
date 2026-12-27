@@ -270,11 +270,12 @@ class TestEngineDropsReplyEndToEnd:
         assert _count_reply(live) == _count_reply(display) == 1
         assert [m.get("content") for m in display].count(large["content"]) == 1
 
-    @pytest.mark.parametrize("overhead", ["system", "tools", "none"])
+    @pytest.mark.parametrize("overhead", ["system", "tools", "hud", "none"])
     @pytest.mark.parametrize("mid_turn", [True, False], ids=["mid-turn", "preflight"])
     def test_replay_respects_request_headroom(self, tmp_path, overhead, mid_turn):
         """Half the transcript savings can still put a schema-heavy request over the trigger."""
         from agent.model_metadata import estimate_request_tokens_rough
+        from agent.turn_surface_tools import request_tools
 
         call, report = _tool_chain("previous")
         call["content"], report["content"] = "Reading the report.", "x" * 9000
@@ -286,9 +287,15 @@ class TestEngineDropsReplyEndToEnd:
             {"role": "user", "content": SUMMARY}, *({**m, "_compaction_tail": True} for m in messages[-len(current) - 1:]),
         ]
         prompt = agent._cached_system_prompt = "p" * 16000 if overhead == "system" else "sys"
-        schemas = agent.tools = [{"type": "function", "function": {
+        agent.tools = [{"type": "function", "function": {
             "name": "f", "description": "d" * 16000 if overhead == "tools" else "read",
         }}]
+        if overhead == "hud":
+            # A HUD turn adds a direct definition without changing the session's tool list.
+            agent._turn_surface_tools = ({"type": "function", "function": {
+                "name": "computer_use", "description": "d" * 16000,
+            }},)
+        schemas = request_tools(agent, agent.tools)
         agent.context_compressor.threshold_tokens = 5500
 
         active = ["current"] if mid_turn else []

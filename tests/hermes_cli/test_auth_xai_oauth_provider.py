@@ -17,6 +17,7 @@ from hermes_cli.auth import (
     refresh_xai_oauth_pure,
     resolve_xai_oauth_runtime_credentials,
 )
+from hermes_cli.config import read_raw_config
 
 
 # ---------------------------------------------------------------------------
@@ -702,11 +703,6 @@ def test_login_xai_oauth_relogin_clears_suppression_and_reseeds(tmp_path, monkey
             "last_refresh": "2026-06-30T10:00:00Z",
         },
     )
-    # Don't mutate a real config file during the test.
-    monkeypatch.setattr(
-        "hermes_cli.auth._update_config_for_provider",
-        lambda *args, **kwargs: "config.toml",
-    )
 
     _login_xai_oauth(
         SimpleNamespace(no_browser=True, timeout=3),
@@ -714,6 +710,8 @@ def test_login_xai_oauth_relogin_clears_suppression_and_reseeds(tmp_path, monkey
         force_new_login=True,
     )
 
+    assert read_raw_config()["model"]["provider"] == "xai-oauth"
+    assert json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))["active_provider"] == "xai-oauth"
     # The explicit interactive login cleared the suppression marker...
     assert is_source_suppressed("xai-oauth", "device_code") is False
     # ...so the singleton seed re-creates the canonical pool entry.

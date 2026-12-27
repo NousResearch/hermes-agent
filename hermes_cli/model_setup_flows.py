@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import argparse
+from functools import partial
 import os
 
 from hermes_cli.config import clear_model_endpoint_credentials
@@ -405,17 +406,16 @@ def _model_flow_xai_oauth(_config, current_model="", *, args=None):
     """xAI Grok OAuth (SuperGrok / Premium+) provider: ensure logged in, then pick model."""
     from hermes_cli.auth import (
         get_xai_oauth_auth_status, _prompt_model_selection, resolve_xai_oauth_runtime_credentials, _login_xai_oauth,
-        DEFAULT_XAI_OAUTH_BASE_URL, PROVIDER_REGISTRY)
+        DEFAULT_XAI_OAUTH_BASE_URL, PROVIDER_REGISTRY, _save_model_choice)
     from hermes_cli.models import provider_model_ids
     login_args = argparse.Namespace(no_browser=bool(getattr(args, "no_browser", False)), timeout=getattr(args, "timeout", None))
     if not _oauth_gate(
-        bool(get_xai_oauth_auth_status().get("logged_in")), "xAI Grok OAuth (SuperGrok / Premium+)", _login_xai_oauth,
-        login_args, PROVIDER_REGISTRY["xai-oauth"], fresh_name="xAI OAuth"):
+        bool(get_xai_oauth_auth_status().get("logged_in")), "xAI Grok OAuth (SuperGrok / Premium+)",
+        partial(_login_xai_oauth, update_config=False), login_args, PROVIDER_REGISTRY["xai-oauth"], fresh_name="xAI OAuth"):
         return
 
-    # ``resolve_xai_oauth_runtime_credentials`` only reads the auth.json singleton, but
-    # credentials may live only in the pool (``hermes auth add xai-oauth``) — fall back to
-    # the default base URL so the picker still completes.
+    # Fall back to the default route if the status check found a pool-only login
+    # that the runtime resolver cannot use.
     base_url = DEFAULT_XAI_OAUTH_BASE_URL
     with contextlib.suppress(Exception):
         creds = resolve_xai_oauth_runtime_credentials()
@@ -423,8 +423,11 @@ def _model_flow_xai_oauth(_config, current_model="", *, args=None):
 
     models = provider_model_ids("xai-oauth")
     selected = _prompt_model_selection(models, current_model=current_model or (models[0] if models else "grok-4.6"))
-    _activate_provider_model(selected, "xai-oauth", base_url,
-                             f"Default model set to: {selected} (via xAI Grok OAuth — SuperGrok / Premium+)")
+    if not selected:
+        print("No change.")
+        return
+    _save_model_choice(selected, provider_id="xai-oauth", base_url=base_url)
+    print(f"Default model set to: {selected} (via xAI Grok OAuth — SuperGrok / Premium+)")
 
 
 def _model_flow_qwen_oauth(_config, current_model=""):

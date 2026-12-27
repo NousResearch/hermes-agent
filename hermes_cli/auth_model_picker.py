@@ -383,18 +383,22 @@ def model_choice_save_count() -> int:
     return _model_choice_saves
 
 
-def _save_model_choice(model_id: str) -> None:
-    """Save the selected model to config.yaml only — NOT .env, which would stomp in multi-agent setups."""
+def _save_model_choice(model_id: str, *, provider_id: str = "", base_url: str = "") -> None:
+    """Save the pick to config.yaml, optionally activating an OAuth route in the same write."""
     global _model_choice_saves
-    from hermes_cli.config import save_config, load_config
-    _model_choice_saves += 1
-    config = load_config()
-    # Always use dict format so provider/base_url can be stored alongside
-    if isinstance(config.get("model"), dict):
-        config["model"]["default"] = model_id
+    if provider_id:
+        from hermes_cli.auth import _update_config_for_provider  # auth imports this picker
+        _update_config_for_provider(provider_id, base_url, selected_model=model_id)
     else:
-        config["model"] = {"default": model_id}
-    save_config(config)
+        from hermes_cli.config import load_config, save_config
+        config = load_config()
+        # Always use dict format so provider/base_url can be stored alongside
+        if isinstance(config.get("model"), dict):
+            config["model"]["default"] = model_id
+        else:
+            config["model"] = {"default": model_id}
+        save_config(config)
+    _model_choice_saves += 1
     from hermes_cli.observability.shared_metrics_setup import note_provider_setup_saved
 
     note_provider_setup_saved()

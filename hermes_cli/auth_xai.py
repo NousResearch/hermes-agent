@@ -133,7 +133,7 @@ def _write_through_xai_oauth_to_global_root(state: dict[str, Any]) -> None:
 def _save_xai_oauth_tokens(
     tokens: dict[str, Any], *, discovery: Optional[dict[str, Any]] = None, redirect_uri: str = "",
     last_refresh: Optional[str] = None, auth_mode: str = "oauth_device_code",
-    set_active: bool = True,
+    set_active: bool = True, new_login: bool = False,
 ) -> None:
     """Persist xAI OAuth tokens; *set_active* also promotes ``xai-oauth`` to ``active_provider``.
 
@@ -148,7 +148,8 @@ def _save_xai_oauth_tokens(
         # A profile lacking its own xai-oauth block reads root's grant via fallback; refreshing it
         # must write the rotated chain back to root or root keeps a revoked refresh token. Decide by
         # where the grant was resolved FROM (key presence lies: _store_provider_state creates it).
-        state, source_path = _load_provider_state_with_source(auth_store, "xai-oauth")
+        # A new login belongs to this profile, even when it previously borrowed a root grant.
+        state, source_path = (None, None) if new_login else _load_provider_state_with_source(auth_store, "xai-oauth")
         state = state if state is not None else {}
         state.update(tokens=tokens, last_refresh=last_refresh, auth_mode=auth_mode)
         if discovery:
@@ -592,7 +593,10 @@ def resolve_xai_oauth_runtime_credentials(
     }
 
 
-def _login_xai_oauth(args, pconfig: ProviderConfig, *, force_new_login: bool = False) -> None:
+def _login_xai_oauth(
+    args, pconfig: ProviderConfig, *, force_new_login: bool = False, update_config: bool = True,
+) -> None:
+    """Save credentials only in the model picker; direct login also switches provider."""
     from hermes_cli.auth import _is_remote_session, _offer_existing_oauth_credentials, _print_login_success, _update_config_for_provider, _xai_oauth_device_code_login, resolve_xai_oauth_runtime_credentials, unsuppress_credential_source
     del pconfig
 
@@ -601,7 +605,7 @@ def _login_xai_oauth(args, pconfig: ProviderConfig, *, force_new_login: bool = F
         resolve=resolve_xai_oauth_runtime_credentials,
         is_expiring=_xai_access_token_is_expiring,
         display_name="xAI OAuth",
-        default_base_url=DEFAULT_XAI_OAUTH_BASE_URL,
+        default_base_url=DEFAULT_XAI_OAUTH_BASE_URL, update_config=update_config,
     ):
         return
 
@@ -619,13 +623,15 @@ def _login_xai_oauth(args, pconfig: ProviderConfig, *, force_new_login: bool = F
     _save_xai_oauth_tokens(
         creds["tokens"], discovery=creds.get("discovery"),
         redirect_uri=creds.get("redirect_uri", ""), last_refresh=creds.get("last_refresh"),
-        auth_mode="oauth_device_code",
+        auth_mode="oauth_device_code", set_active=False, new_login=True,
     )
     # Explicit re-login re-enables the credential: clear the ``device_code`` suppression marker left
     # by ``hermes auth remove xai-oauth``. Deliberately NOT inside _save_xai_oauth_tokens — the
     # refresh hot path shares that helper and must never mutate suppression state.
     unsuppress_credential_source("xai-oauth", "device_code")
-    config_path = _update_config_for_provider("xai-oauth", creds.get("base_url", DEFAULT_XAI_OAUTH_BASE_URL))
+    config_path = None
+    if update_config:
+        config_path = _update_config_for_provider("xai-oauth", creds.get("base_url", DEFAULT_XAI_OAUTH_BASE_URL))
     _print_login_success("xai-oauth", config_path, show_auth_state=True)
 
 

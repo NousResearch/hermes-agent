@@ -489,19 +489,20 @@ def _prompt_yes_no(prompt: str, *, default: str) -> bool:
 
 
 def _print_login_success(
-    provider_id: str, config_path: Path, *, show_auth_state: bool = False) -> None:
+    provider_id: str, config_path: Optional[Path], *, show_auth_state: bool = False) -> None:
     print()
     print("Login successful!")
     if show_auth_state:
         from hermes_constants import display_hermes_home as _dhh
         print(f"  Auth state: {_dhh()}/auth.json")
-    print(f"  Config updated: {config_path} (model.provider={provider_id})")
+    if config_path is not None:
+        print(f"  Config updated: {config_path} (model.provider={provider_id})")
 
 
 def _offer_existing_oauth_credentials(
     provider_id: str, *, resolve: Callable[[], dict[str, Any]],
     is_expiring: Callable[[str, int], bool], display_name: str, default_base_url: str,
-    expired_notice: Optional[str] = None) -> bool:
+    expired_notice: Optional[str] = None, update_config: bool = True) -> bool:
     """Offer to reuse still-valid stored OAuth credentials. Returns True when the user accepted.
 
     *resolve* attempts a refresh, so a resolved token should be valid — but double-check the
@@ -514,8 +515,10 @@ def _offer_existing_oauth_credentials(
         if isinstance(api_key, str) and api_key and not is_expiring(api_key, 60):
             print(f"Existing {display_name} credentials found in Hermes auth store.")
             if _prompt_yes_no("Use existing credentials? [Y/n]: ", default="y"):
-                config_path = _update_config_for_provider(
-                    provider_id, existing.get("base_url", default_base_url))
+                config_path = None
+                if update_config:
+                    config_path = _update_config_for_provider(
+                        provider_id, existing.get("base_url", default_base_url))
                 _print_login_success(provider_id, config_path)
                 return True
         elif expired_notice:

@@ -12,6 +12,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tools.builtin.files import extract as read_extract
+from tools.builtin.files.models import ReadResult
+from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.tool import read_file_tool
 from tools.builtin.files.extract import (
     ExtractionError,
@@ -260,6 +262,133 @@ def test_full_read_of_open_sqlite_database_keeps_process_posix_locks(tmp_path, m
         assert probe.returncode != 0, "POSIX fcntl lock was dropped by read_file!"
     finally:
         fh.close()
+
+
+@pytest.fixture
+def wal_db(tmp_path, monkeypatch):
+    """A WAL-mode database held open by its writer; its first commit has not reached the main file."""
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    path = tmp_path / "app.db"
+    conn = sqlite3.connect(str(path), isolation_level=None)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA wal_autocheckpoint=0")
+    conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, item TEXT)")
+    conn.execute("INSERT INTO orders (item) VALUES ('widget')")
+    yield path, conn
+    conn.close()
+
+
+def _read_db(path: Path) -> str:
+    result = json.loads(read_file_tool(str(path), task_id="wal-read"))
+    assert result.get("extracted_document"), result
+    return result["content"]
+
+
+def test_sqlite_overview_includes_commits_still_in_the_wal(wal_db, tmp_path):
+    path, conn = wal_db
+    content = _read_db(path)
+    assert "orders  (1 rows)" in content and "widget" in content
+
+    # A partly checkpointed database: the main file alone is readable, but one commit behind.
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.execute("ALTER TABLE orders ADD COLUMN paid INTEGER")
+    conn.execute("INSERT INTO orders (item, paid) VALUES ('gadget', 1)")
+    content = _read_db(path)
+    assert "orders  (2 rows)" in content and "paid" in content and "gadget" in content
+
+    # The read is a copy: it leaves the writer's own files alone.
+    assert conn.execute("SELECT count(*) FROM orders").fetchone() == (2,)
+    assert sorted(p.name for p in tmp_path.glob("app.db*")) == ["app.db", "app.db-shm", "app.db-wal"]
+
+
+@pytest.mark.parametrize("log_ends_empty", [False, True])
+def test_sqlite_overview_survives_a_checkpoint_between_the_two_copies(wal_db, monkeypatch, log_ends_empty):
+    """The main file and the WAL are copied one after the other. A checkpoint that restarts the WAL in
+    between pairs an old main file with a WAL that no longer holds its missing commits: copy again, and
+    refuse rather than guess when that never settles."""
+    path, conn = wal_db
+    if log_ends_empty:  # empty before and after: the log alone shows no sign of the commit in between
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    real, raced, races = ShellFileOperations.read_file_bytes, [], 1
+
+    def checkpoint_after_main_copy(self, target, max_bytes=None):
+        result = real(self, target, max_bytes=max_bytes)
+        if target == str(path) and len(raced) < races:
+            raced.append(target)
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.execute("INSERT INTO orders (item) VALUES ('gadget')")
+            if log_ends_empty:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return result
+
+    monkeypatch.setattr(ShellFileOperations, "read_file_bytes", checkpoint_after_main_copy)
+    content = _read_db(path)
+    assert raced and "orders  (2 rows)" in content and "NOTE" not in content
+
+    races = float("inf")
+    assert "written too fast" in json.loads(read_file_tool(str(path), task_id="wal-read"))["error"]
+
+
+@pytest.mark.parametrize("cause", [
+    "unreadable", "no_cksum", pytest.param("protected", marks=pytest.mark.platforms("posix"))])
+def test_sqlite_overview_says_when_wal_commits_are_missing(wal_db, monkeypatch, cause):
+    """Without the WAL the overview is behind, so it must say so instead of reading as complete."""
+    path, conn = wal_db
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.execute("INSERT INTO orders (item) VALUES ('gadget')")
+    real = ShellFileOperations.read_file_bytes
+
+    def read(self, target, max_bytes=None):
+        if cause == "unreadable" and target.endswith("-wal"):
+            return ReadResult(error="File is too large")
+        return real(self, target, max_bytes=max_bytes)
+
+    monkeypatch.setattr(ShellFileOperations, "read_file_bytes", read)
+    if cause == "no_cksum":  # nothing can show that the two copies belong together
+        run = ShellFileOperations._exec
+        monkeypatch.setattr(ShellFileOperations, "_exec", lambda self, command, *args, **kwargs: run(
+            self, command.replace("cksum", "no-such-cksum"), *args, **kwargs))
+    if cause == "protected":
+        # A sidecar that points into a protected store must not be read through the database beside it.
+        protected = Path(os.environ["HERMES_HOME"]) / "browser-profile" / "Cookies-wal"
+        protected.parent.mkdir(parents=True)
+        protected.write_bytes(Path(f"{path}-wal").read_bytes())
+        path = path.with_name("copy.db")
+        path.write_bytes(path.with_name("app.db").read_bytes())
+        Path(f"{path}-wal").symlink_to(protected)
+    content = _read_db(path)
+    assert "NOTE" in content and f"{path.name}-wal" in content and "## orders" in content
+
+
+@pytest.mark.parametrize("cause", [
+    "too_large", pytest.param("fifo_wal", marks=pytest.mark.platforms("posix"))])
+def test_sqlite_overview_does_not_read_what_it_will_refuse(wal_db, monkeypatch, cause):
+    """A database over the limit is refused on its size, not after a checksum of all of it, and a pipe at
+    ``-wal`` is never opened: that would wait for a writer until the terminal times out."""
+    source, conn = wal_db
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    path = source.with_name("copy.db")
+    path.write_bytes(source.read_bytes())
+    monkeypatch.setenv("TERMINAL_TIMEOUT", "5")
+    run, ran = ShellFileOperations._exec, []
+
+    def record(self, command, *args, **kwargs):
+        result = run(self, command, *args, **kwargs)
+        ran.append((command, result.exit_code))
+        return result
+
+    monkeypatch.setattr(ShellFileOperations, "_exec", record)
+    if cause == "too_large":
+        monkeypatch.setattr(read_extract, "MAX_DOCUMENT_BYTES", 1024)
+        assert "too large" in json.loads(read_file_tool(str(path), task_id="wal-read"))["error"]
+        assert not [command for command, _ in ran if "cksum" in command]
+    else:
+        os.mkfifo(f"{path}-wal")
+        content = _read_db(path)
+        assert "NOTE" in content and "## orders" in content
+        assert 124 not in [code for _, code in ran]  # 124: the command timed out
 
 
 def test_anydoc_availability_size_limits_pdf_gap_map_and_ocr_gating(tmp_path, monkeypatch):

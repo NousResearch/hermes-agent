@@ -504,6 +504,7 @@ class TestContentDivergenceGuard:
         ("    audit.log(order, total)", '    print("debug", total)'),
         ("    charge(card, amount)", "    refund(card, amount)"),
         ("    audit.log(order, total)", ""),
+        ("    add_notification_handler(callback)", "    del_notifications_handler(callback)"),
     ])
     def test_one_unnamed_line_refuses_the_whole_block(self, ours, asked):
         """The other lines match exactly and outweigh it in any whole-block score."""

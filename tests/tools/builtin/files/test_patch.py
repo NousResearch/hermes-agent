@@ -492,6 +492,28 @@ def test_block_anchor_wrong_region_is_rejected(tmp_path, mode):
     assert target.read_text(encoding="utf-8") == content
 
 
+@pytest.mark.parametrize("mode", ["replace", "v4a"])
+def test_refused_lookalike_is_not_reported_as_already_applied(tmp_path, mode):
+    """The new text already stands in another function: that says nothing about the refused edit.
+    Sending an edit again after it landed is still a no-op success."""
+    target = tmp_path / "cache.py"
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+
+    def send(old, new):
+        return (fops.patch_replace(str(target), old, new) if mode == "replace" else
+                fops.patch_v4a(_make_v4a_update(str(target), [old], [new])))
+
+    content = "def load():\n    return response.text()\n\ndef cached():\n    return cached_value\n"
+    target.write_text(content, encoding="utf-8")
+    refused = send("    return response.json()", "    return cached_value")
+    assert refused.success is False and "response.text()" in refused.error
+    assert target.read_text(encoding="utf-8") == content
+
+    for _ in range(2):  # the second call finds only the text the first one wrote
+        assert send("    return response.text()", "    return response.json()").success is True
+    assert target.read_text(encoding="utf-8") == content.replace("text()", "json()")
+
+
 def test_patch_shape_gate_v4a_layer_and_sensitive_header_blocking(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     target = tmp_path / "edit.txt"

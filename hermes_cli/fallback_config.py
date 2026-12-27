@@ -259,6 +259,9 @@ def apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
         unavailable = getattr(agent, "_unavailable_fallback_keys", None)
         if unavailable:
             unavailable.clear()
+        skip_store = getattr(agent, "_session_fallback_skip_reasons", None)
+        if skip_store:
+            skip_store.clear()
 
 
 def scoped_fallback_chain(

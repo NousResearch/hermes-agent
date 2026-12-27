@@ -137,3 +137,71 @@ def announce_fallback_switch(agent, notice: str) -> None:
 
 
 FALLBACK_STATUS_KIND = "fallback"
+
+_FALLBACK_SKIP_REASON_COPY = {
+    "previously_unavailable": "marked unavailable earlier this session",
+    "malformed_entry": "entry is missing provider or model",
+    "entitlement_rejected": "this account is not entitled to that model",
+    "credential_pool_exhausted": "all credentials are in cooldown",
+    "nous_token_missing": "not signed in to Nous Portal",
+    "same_backend": "same backend as the model that just failed",
+    "provider_not_configured": "provider is not configured",
+    "could_not_be_started": "could not be started",
+}
+
+def _fallback_skip_reason_text(reason_code: str) -> str:
+    if reason_code.startswith("earlier_session:"):
+        return f"{_fallback_skip_reason_text(reason_code[16:])} when checked earlier in this session"
+    if reason_code.startswith("nous_auth_unreadable:"):
+        return "Nous sign-in state could not be read"
+    return _FALLBACK_SKIP_REASON_COPY.get(reason_code, "not available")
+
+
+def clear_turn_skipped_fallback_notices(agent) -> None:
+    agent._turn_skipped_fallback_keys, agent._turn_skipped_fallback_notices = set(), []
+
+
+def _record_fallback_skip(agent, record_skip: bool, provider: str, model: str, fb_key: tuple, reason: str) -> None:
+    if not record_skip:
+        return
+    if not reason.startswith("earlier_session:") and reason != "previously_unavailable":
+        store = agent.__dict__.setdefault("_session_fallback_skip_reasons", {})
+        store[fb_key] = reason
+    record_skipped_fallback_candidate(agent, provider, model, fb_key, reason)
+
+
+def record_skipped_fallback_candidate(agent, provider: str, model: str, fb_key: tuple, reason_code: str) -> None:
+    keys = agent.__dict__.setdefault("_turn_skipped_fallback_keys", set())
+    if fb_key in keys:
+        return
+    keys.add(fb_key)
+    agent.__dict__.setdefault("_turn_skipped_fallback_notices", []).append(
+        (provider, model, _fallback_skip_reason_text(reason_code)),
+    )
+
+
+def format_skipped_fallbacks_appendix(agent) -> str:
+    if getattr(agent, "_provider_fallback_active", False) or not (getattr(agent, "_fallback_chain", None) or []):
+        return ""
+    notices = getattr(agent, "_turn_skipped_fallback_notices", None) or []
+    if not notices:
+        return ""
+    from agent.redact import redact_sensitive_text
+
+    def _route_label(value: str) -> str:
+        raw = str(value or "").strip()
+        if not raw:
+            return "unknown"
+        if "://" in raw or "@" in raw:
+            return "(custom endpoint)"
+        redacted = " ".join(redact_sensitive_text(raw, force=True, redact_url_credentials=True).split())
+        if redacted != raw or "://" in redacted or "@" in redacted:
+            return "(custom endpoint)"
+        return redacted
+
+    lines = ["", "Fallback entries not tried:"]
+    for provider, model, reason in notices:
+        sm, sp = (_route_label(x) for x in (model, provider))
+        sr = " ".join(redact_sensitive_text(reason, force=True, redact_url_credentials=True).split())
+        lines.append(f"- {sm} via {sp}: {sr}")
+    return "\n".join(lines)

@@ -167,6 +167,23 @@ def primary_still_benched(agent) -> bool:
     return bool(model) and (_is_entitlement_rejected(agent, provider, model) or is_known_non_chat_model(model))
 
 
+def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str) -> bool:
+    """True when every credential the candidate would use sits in an exhaustion cooldown longer
+    than the retry loop's longest wait (the 600s Retry-After cap): switching to it only fails the
+    turn the same way the primary just did (#89401). A short throttle still gets its chance."""
+    pool = getattr(agent, "_credential_pool", None)
+    if pool is None or (getattr(pool, "provider", "") or "").strip().lower() != fb_provider:
+        try:
+            from agent.credential_pool import load_pool
+            pool = load_pool(fb_provider)
+        except Exception:
+            return False
+    if pool is None or not pool.has_credentials() or pool.has_available(model=fb_model):
+        return False
+    until = pool.next_available_at(model=fb_model)
+    return until is None or until - time.time() > 600
+
+
 def _is_entitlement_rejected(agent, provider: str, model: str) -> bool:
     """True when (provider, model) — as configured or normalized — was rejected as unentitled
     for this account (see _mark_entitlement_rejected_model)."""

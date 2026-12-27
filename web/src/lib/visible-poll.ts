@@ -1,3 +1,5 @@
+const READ_LIMIT_MS = 60_000;
+
 type Poll = (signal: AbortSignal, shown: boolean) => Promise<unknown>;
 
 /** The dashboard's one polling schedule: run `polls` now, every `intervalMs` while the tab is visible, and
@@ -10,10 +12,11 @@ type Poll = (signal: AbortSignal, shown: boolean) => Promise<unknown>;
  *  A poll still pending skips its own ticks only; if the tab came back meanwhile it runs again when done,
  *  since its answer may predate the return. Each poll handles its own errors, and checks `signal`
  *  before showing a result: cleanup aborts it on navigation, profile changes and manual refresh.
- *  `now: false` leaves the first read to a caller that already made it. */
+ *  A read that has not ended after a minute is given up the same way, so one stuck connection cannot stop
+ *  the page from updating. `now: false` leaves the first read to a caller that already made it. */
 export function pollWhileVisible(intervalMs: number, polls: Poll[], { now = true } = {}) {
-  const controller = new AbortController();
-  const pending = new Set<Poll>();
+  let stopped = false;
+  const pending = new Map<Poll, () => void>();
   const again = new Set<Poll>();
   const visible = () => document.visibilityState === "visible";
   const start = (poll: Poll, shown: boolean) => {
@@ -21,11 +24,17 @@ export function pollWhileVisible(intervalMs: number, polls: Poll[], { now = true
       if (shown) again.add(poll);
       return;
     }
-    pending.add(poll);
-    void poll(controller.signal, shown).finally(() => {
+    const read = new AbortController();
+    const end = () => {
+      if (pending.get(poll) !== end) return;
+      window.clearTimeout(limit);
       pending.delete(poll);
-      if (again.delete(poll) && !controller.signal.aborted && visible()) start(poll, true);
-    });
+      read.abort();
+      if (again.delete(poll) && !stopped && visible()) start(poll, true);
+    };
+    const limit = window.setTimeout(end, READ_LIMIT_MS);
+    pending.set(poll, end);
+    void poll(read.signal, shown).finally(end);
   };
   const run = (shown: boolean) => {
     for (const poll of polls) start(poll, shown);
@@ -41,7 +50,8 @@ export function pollWhileVisible(intervalMs: number, polls: Poll[], { now = true
   const id = window.setInterval(tick, intervalMs);
   document.addEventListener("visibilitychange", onVisibility);
   return () => {
-    controller.abort();
+    stopped = true;
+    for (const end of [...pending.values()]) end();
     window.clearInterval(id);
     document.removeEventListener("visibilitychange", onVisibility);
   };

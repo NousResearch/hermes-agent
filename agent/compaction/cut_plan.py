@@ -19,7 +19,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from agent.compaction.row_kinds import is_summary_carrier
 from session_rules import turns as _turns
 
 logger = logging.getLogger(__name__)
@@ -120,9 +119,16 @@ def find_last_assistant_idx(
     messages: Sequence[dict[str, Any]],
     head_end: int,
     *,
-    is_summary: Callable[[dict[str, Any]], bool] = is_summary_carrier,
+    is_summary: Callable[[dict[str, Any]], bool] | None = None,
 ) -> int:
-    """Last text-bearing non-summary assistant reply at/after *head_end* (else last non-summary assistant), or -1."""
+    """Last text-bearing non-summary assistant reply at/after *head_end* (else last non-summary assistant), or -1.
+
+    *is_summary* defaults to :func:`agent.compaction.row_kinds.is_summary_carrier`, imported on call: this module
+    loads under ``agent.replay_cleanup``, where a process updated in place still holds its older
+    ``session_rules.turns`` and the row classifier's imports would not resolve.
+    """
+    if is_summary is None:
+        from agent.compaction.row_kinds import is_summary_carrier as is_summary
     last_any = -1
     for i in range(len(messages) - 1, head_end - 1, -1):
         msg = messages[i]

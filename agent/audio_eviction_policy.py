@@ -31,7 +31,7 @@ from typing import Any, Iterable, NamedTuple, Optional
 
 from agent.media_input import (
     AUDIO_PART_TYPES, audio_part_context_tokens, audio_part_paths, audio_part_seconds_estimate, audio_parts_seconds,
-    audio_payload_digest, video_group_path,
+    MediaDigests, video_group_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -97,14 +97,15 @@ class _Clip(NamedTuple):
     known: bool  # a probed duration (recorded at prepare time or stated by the turn's hint), not a size estimate
 
 
-def _clips(api_messages: list) -> list[_Clip]:
+def _clips(api_messages: list, digests: Optional[MediaDigests] = None) -> list[_Clip]:
     """Every audio part, oldest first, timed by ``media_input.audio_parts_seconds`` (the context
     estimate's source too). The key is the whole-payload digest plus its occurrence number counted
     from the NEWEST copy, so a re-sent identical clip is its own occurrence, distinct clips never
     collide, and compaction dropping older copies never renumbers a surviving one onto a retired key."""
-    found = [(i, j, seconds, known, audio_payload_digest(parts[j]))
+    digests = digests or MediaDigests()
+    found = [(i, j, seconds, known, digests.audio(parts[j]))
              for i, msg in enumerate(api_messages) if (parts := _parts(msg))
-             for j, seconds, known in audio_parts_seconds(parts)]
+             for j, seconds, known in audio_parts_seconds(parts, digests.audio)]
     seen: Counter[str] = Counter()
     clips: list[_Clip] = []
     for i, j, seconds, known, digest in reversed(found):
@@ -158,6 +159,7 @@ def _rewrite(messages: list, decide) -> tuple[list, int]:
 
 def retire_outbound_audio(
     api_messages: list, retired: Optional[set[str]] = None, *, budget_seconds: float = OUTBOUND_AUDIO_BUDGET_SECONDS,
+    digests: Optional[MediaDigests] = None,
 ) -> tuple[list, int]:
     """Messages with the oldest audio parts replaced by the retired marker so the request's audio
     stays within ``budget_seconds``; ``(messages, retired_count)``. Latched retires stay retired;
@@ -165,7 +167,7 @@ def retire_outbound_audio(
     budget, one batch instead of one clip per turn. The newest clip is retired only when its
     probed duration alone is over the budget (it cannot be sent at all), never on a size estimate."""
     retired = set() if retired is None else retired
-    clips = _clips(api_messages)
+    clips = _clips(api_messages, digests)
     live = [c for c in clips if c.key not in retired]
     if sum(c.seconds for c in live) > budget_seconds:
         keep_budget = budget_seconds * AUDIO_RETIRE_LOW_WATERMARK
@@ -226,6 +228,7 @@ def prepare_audio_for_route(agent: Any, api_messages: list) -> list:
     route cannot take them, else retire the oldest audio past the request budget. Fail-open."""
     agent._native_video_sent = False  # describes this request only; ``attach_native_videos`` sets it
     if not has_audio_or_video(api_messages):
+        agent._media_digests = None
         return api_messages
     try:
         return _prepare_audio_for_route(agent, api_messages)
@@ -238,15 +241,19 @@ def prepare_audio_for_route(agent: Any, api_messages: list) -> list:
 def _prepare_audio_for_route(agent: Any, api_messages: list) -> list:
     from agent.media_input import decide_media_input_mode
     from agent.native_video import attach_native_videos
-    from hermes_cli.config import load_config
+    from hermes_cli.config import load_config_readonly
 
-    cfg = load_config()
+    cfg = load_config_readonly()
+    digests = getattr(agent, "_media_digests", None)
+    if not isinstance(digests, MediaDigests):
+        digests = agent._media_digests = MediaDigests()
+    digests.next_request()
     route = dict(provider=(getattr(agent, "provider", "") or "").strip(), model=(getattr(agent, "model", "") or "").strip())
     if decide_media_input_mode("video", route["provider"], route["model"], cfg,
                                requested_provider=getattr(agent, "requested_provider", "") or "") != "native":
         api_messages, _ = collapse_video_groups(api_messages, "this model does not take video input")
     else:  # before the audio steps: a video sent as its file carries its own soundtrack
-        api_messages = attach_native_videos(agent, api_messages, cfg)
+        api_messages = attach_native_videos(agent, api_messages, cfg, digests)
     takes_audio = decide_media_input_mode(
         "audio", route["provider"], route["model"], cfg,
         requested_provider=getattr(agent, "requested_provider", "") or "", api_mode=getattr(agent, "api_mode", "") or "",
@@ -254,7 +261,8 @@ def _prepare_audio_for_route(agent: Any, api_messages: list) -> list:
     if not takes_audio:
         return strip_audio_parts(api_messages)[0]
     return retire_outbound_audio(
-        api_messages, outbound_retired_audio_keys(agent), budget_seconds=outbound_audio_budget_seconds(agent)
+        api_messages, outbound_retired_audio_keys(agent), budget_seconds=outbound_audio_budget_seconds(agent),
+        digests=digests,
     )[0]
 
 

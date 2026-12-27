@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from agent.compaction.compression_marker import _COMPRESSION_MARKER_RE
+from agent.compaction.stubs import _COMPRESSION_MARKER_RE
 
 
 def _make_agent(memory_manager, compressor):

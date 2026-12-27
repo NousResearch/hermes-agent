@@ -5,7 +5,7 @@ the ``compaction`` vs ``compaction.attempt`` name rule, and that publishing can 
 compaction returns.
 """
 
-from agent.compaction.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn.compaction_guard import TurnCompactionGuard
 import json
 import logging
 import os
@@ -62,7 +62,6 @@ class _Agent:
         self.provider = "test-provider"
         self.tools = []
         self._compression_feasibility_checked = True
-        self.compression_in_place = False
         self._memory_manager = None
         self._session_db = None
         self._todo_store = _TodoStore()
@@ -300,32 +299,9 @@ def test_codex_native_compaction_observed_by_hermes_is_an_unofficial_provider_co
     assert payload["trigger_class"] == "provider" and payload["compression_count"] == 1
 
 
-@pytest.mark.parametrize(
-    ("outcome", "name", "expected"),
-    [
-        ("absorbed", "compaction", ("committed", "llm_summary", "none")),
-        ("defrag", "compaction", ("committed", "llm_summary", "none")),
-        ("stale_generation", "compaction.attempt", ("skipped", "none", "stale_generation")),
-        ("summarize_failed", "compaction.attempt", ("failed", "none", "summarize_failed")),
-    ],
-)
-def test_micro_compaction_pass_publishes_one_record(published, outcome, name, expected):
-    compressor = _compressor()
-    compressor._session_id = "micro-session"
-    compressor._emit_micro_compaction_telemetry(
-        outcome=outcome, messages_before=12, messages_after=10, tokens_before=900, tokens_after=600, duration_ms=5,
-    )
-
-    [(session_id, mark, payload)] = published
-    assert (session_id, mark) == ("micro-session", name)
-    assert (payload["outcome"], payload["method"], payload["failure_class"]) == expected
-    assert (payload["kind"], payload["official"], payload["trigger"]) == ("micro_summarize", False, "between_turns")
-    assert payload["tokens_reclaimed"] == 300
-
-
 def _prune_after_tool_results(persist_disabled):
     """Drive the post-tool caller with the attempt budget spent, so it takes the proactive prune branch."""
-    from agent.compaction.turn_preflight import compress_after_tool_results
+    from agent.compaction.turn.preflight import compress_after_tool_results
 
     compressor = _compressor(
         proactive_prune_tokens=48_000, proactive_prune_min_result_chars=8_000, proactive_prune_min_reclaim_tokens=4096,
@@ -402,28 +378,28 @@ def test_an_attempt_aborted_after_a_commit_marks_only_its_own_attempt(published)
     assert aborted["tokens_reclaimed"] is None and aborted["cache_break"] is False
 
 
-def test_rotation_publishes_after_the_split_with_the_attempts_own_session(published):
-    """A rotating commit re-points the agent at a child session and its memory flush resets the compressor's
-    telemetry; the record is still built from this attempt's telemetry and names the session it started in."""
+def test_commit_publishes_after_the_memory_flush_with_the_attempts_own_telemetry(published):
+    """The commit's memory flush resets the compressor's telemetry; the record is still built from this
+    attempt's telemetry and names the session it compacted (in place: the same id)."""
     from run_agent import AIAgent
 
     with tempfile.TemporaryDirectory() as tmpdir, patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
+        db = storage_handle(Path(tmpdir))
+        seed_session(db, "live-session", "cli", model="test/model")
         agent = AIAgent(
             api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
-            persistence=storage_handle(Path(tmpdir)), session_id="rotating-session",
-            skip_context_files=True, skip_memory=True,
+            persistence=db, session_id="live-session", skip_context_files=True, skip_memory=True,
         )
-        agent.compression_in_place = False
         agent.context_compressor.tail_token_budget = 10
         with patch.object(agent.context_compressor, "_generate_summary", return_value="SANITIZED SUMMARY"):
             agent._compress_context(_messages(), "sys", approx_tokens=80_000, trigger="pre_api")
         agent.close()
 
-    assert agent.session_id != "rotating-session"
+    assert agent.session_id == "live-session"
     [(session_id, name, payload)] = published
-    assert (session_id, name) == ("rotating-session", "compaction")
+    assert (session_id, name) == ("live-session", "compaction")
     assert (payload["split_status"], payload["session_rotated"], payload["in_place"]) == (
-        "rotated_committed", True, False,
+        "in_place_committed", False, True,
     )
     assert payload["tokens_after"] is not None and payload["method"] == "llm_summary"
 
@@ -440,7 +416,6 @@ def test_a_split_that_fails_after_rewriting_history_is_still_a_compaction(publis
             api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
             persistence=db, session_id="in-place-session", skip_context_files=True, skip_memory=True,
         )
-        agent.compression_in_place = True
         agent.context_compressor.tail_token_budget = 10
         with patch.object(agent.context_compressor, "_generate_summary", return_value="SANITIZED SUMMARY"), \
                 patch("agent.context_compressor.stamp_db_persisted_markers", side_effect=OSError("disk full")):
@@ -477,7 +452,6 @@ def test_an_in_place_engine_whose_split_fails_after_the_archive_is_still_a_compa
             api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
             persistence=db, session_id="in-place-engine", skip_context_files=True, skip_memory=True,
         )
-        agent.compression_in_place = True
         messages = _messages()
         with patch.object(type(agent.context_compressor), "compress", side_effect=_in_place), \
                 patch("agent.context_compressor.stamp_db_persisted_markers", side_effect=OSError("disk full")):

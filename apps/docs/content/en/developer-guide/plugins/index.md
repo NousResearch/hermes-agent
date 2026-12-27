@@ -1131,8 +1131,9 @@ def unit_convert(args: dict, **kwargs) -> str:
    Inside a plugin's [session fork](../plugin-llm-access.md#forking-the-sessions-own-agent-ctxfork_session)
    the handler also receives `turn_origin="plugin_fork:<plugin id>"`; live-turn calls carry none.
 5. **Key per-conversation state on `conversation_id`:** `session_id` names the current transcript
-   segment, and a rotating compression (`compression.in_place: false`) replaces it mid-conversation.
-   `conversation_id` is the id of the conversation's first session and does not change. `/new` and
+   segment; compaction keeps it, but sessions stored before compaction became in-place-only may be a
+   chain of rotated segments. `conversation_id` is the id of the conversation's first session and does
+   not change. `/new` and
    `/branch` start a new conversation. A delegated subagent's calls carry its own `session_id` and its
    delegator's `conversation_id`. Both are empty when the call has no session (for example, a tool call
    from inside an `execute_code` script).

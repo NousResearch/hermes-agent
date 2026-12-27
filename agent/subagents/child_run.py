@@ -13,7 +13,7 @@ import time
 from agent.subagents.redaction import redact_child_result, redact_child_text
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
-from agent.compaction.compression_marker import elide
+from agent.compaction.stubs import elide
 from agent.interrupt_compat import request_hard_interrupt
 from agent.session_activity import format_iteration_progress
 from agent.turn_failure_copy import is_max_iteration_handoff

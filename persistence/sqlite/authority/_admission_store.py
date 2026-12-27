@@ -556,13 +556,15 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         from ..workers._runtime_workers import retire_stale_children, transfer_detached_workers
         transfer_detached_workers(conn, epoch)
         retire_stale_children(conn, epoch)
-        conn.execute("UPDATE worker_executions SET status='unknown' WHERE status IN ('registered','running') AND owner_epoch!=?", (epoch,))
+        conn.execute("UPDATE worker_executions SET status='unknown' WHERE status!='terminal' "
+                     "AND status IN ('registered','running') AND owner_epoch!=?", (epoch,))
         # A steer handed to a lost claim may or may not have reached its agent: never replayed.
         conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome=? "
                      "AND owner_epoch!=?", (STEERING, epoch))
         lost = conn.execute("SELECT DISTINCT target_session_id FROM session_admissions "
-                            "WHERE status='started' AND owner_epoch!=?", (epoch,)).fetchall()
-        marked = conn.execute("UPDATE session_admissions SET status='unknown' WHERE status='started' AND owner_epoch!=?", (epoch,)).rowcount
+                            "WHERE status!='terminal' AND status='started' AND owner_epoch!=?", (epoch,)).fetchall()
+        marked = conn.execute("UPDATE session_admissions SET status='unknown' WHERE status!='terminal' "
+                              "AND status='started' AND owner_epoch!=?", (epoch,)).rowcount
         for (session_id,) in lost:
             sync_turn_clock(conn, session_id)
         return marked

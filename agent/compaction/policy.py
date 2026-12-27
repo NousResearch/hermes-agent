@@ -157,31 +157,46 @@ class CompactionPolicy:
 
 # Where providers state their window in an overflow error, most specific first (vLLM's
 # `max_model_len`, OpenAI's "maximum context length is N", "N tokens > M maximum", Gemini's
-# "supports up to N"); an error about the output cap alone names no window.
-_STATED = tuple(
-    re.compile(p)
-    for p in (
-        r"max_model_len\s*(?:is\s*)?[:=(]?\s*(\d{4,})",
-        r"maximum model length\s*(?:is\s*)?[:=(]?\s*(\d{4,})",
-        r"(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})",
-        r"context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})",
-        r"(\d{4,})\s*(?:token)?\s*(?:context|limit)",
-        r">\s*(\d{4,})\s*(?:max|limit|token)",
-        r"(\d{4,})\s*(?:max(?:imum)?)\b",
-        r"supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})",
-    )
-)
+# "supports up to N"). An error that also talks about an output or throughput quota
+# (TPM, "output tokens") is read only through context-anchored wordings, so the quota figure is
+# never mistaken for the window.
+_MODEL_VALUE = r"\s*(?:is\s*)?[:=(]?\s*(\d{4,})"
+_MODEL_LEN = ("max_model_len" + _MODEL_VALUE, "maximum model length" + _MODEL_VALUE)
+_QUOTA_WORDS = re.compile(r"\b(?:output\s+(?:limits?|tokens?)|tokens?\s*(?:per\s+minute|/\s*min(?:ute)?)|tpm)\b")
+_Q_VALUE = r"\s*(?:(?:is|of)\s*)?[:=]?\s*(\d{4,8})\b"
+_Q_MAXIMUM = r"\bmax(?:imum)?\s+context(?:\s+(?:length|size|window|limit))?"
+_Q_PROMPT = r"\bprompt\s+(?:is\s+)?too\s+long\s*:\s*\d+\s+tokens?\s*>\s*(\d{4,8})\s+"
+_Q_END = r"(?=\s*(?:$|[.;,\n]))"
+_STATED_WITH_QUOTA = tuple(re.compile(p) for p in (*_MODEL_LEN, *(
+    _Q_MAXIMUM + _Q_VALUE, r"\bcontext\s+limit" + _Q_VALUE,
+    r"(?:^|[.:;,\n])\s*(?:model\s+)?context\s+window" + _Q_VALUE,
+    _Q_PROMPT + _Q_MAXIMUM + _Q_END, _Q_PROMPT + r"(?P<bare>max(?:imum)?)" + _Q_END,
+)))
+_STATED = tuple(re.compile(p) for p in (*_MODEL_LEN, *(
+    r"(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})",
+    r"context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})",
+    r"(\d{4,})\s*(?:token)?\s*(?:context|limit)",
+    r">\s*(\d{4,})\s*(?:max|limit|token)",  # "250000 tokens > 200000 maximum"
+    r"(\d{4,})\s*(?:max(?:imum)?)\b",  # "200000 maximum"
+    r"supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})",
+)))
 
 
 def stated_window(message: str) -> int | None:
-    """The window a provider's overflow error states (1,024 to 10M tokens), if it states one."""
+    """The window a provider's overflow error states (1,024 to 10M tokens), if it states one.
+
+    The single parser for provider-stated windows: ``CompactionSession.on_overflow`` clamps with
+    it and ``agent.model_metadata.parse_context_limit_from_error`` delegates to it."""
     lowered = message.lower()
-    if "context" not in lowered and any(w in lowered for w in ("output limit", "output tokens", "output token")):
-        return None
-    for pattern in _STATED:
-        match = pattern.search(lowered)
-        if match is not None:
-            limit = int(match.group(1))
-            if 1024 <= limit <= 10_000_000:
-                return limit
+    patterns = _STATED_WITH_QUOTA if _QUOTA_WORDS.search(lowered) else _STATED
+    for match in filter(None, (pattern.search(lowered) for pattern in patterns)):
+        # A bare prompt maximum can echo the TPM/output cap: trust it only when its value is
+        # distinct from the surrounding quota details.
+        if match.lastgroup == "bare":
+            surrounding = lowered[:match.start()] + " " + lowered[match.end():]
+            if re.search(rf"\b{match.group(1)}\b", surrounding):
+                continue
+        limit = int(match.group(1))
+        if 1024 <= limit <= 10_000_000:
+            return limit
     return None

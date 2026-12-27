@@ -16,6 +16,9 @@ from hermes_cli.web_routers._common import (
     env_write_allowed_or_409, http_failure, is_redacted_credential_preview,
     redacted_credential_preview, scoped_to_thread,
 )
+from hermes_cli.web_routers.save_gate import SAVE_GATE
+from agent.secret_scope import refresh_installed_secret_scope
+from hermes_constants import get_hermes_home
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, ConfigLockedError, refusing_locked_omissions
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
@@ -82,14 +85,19 @@ def _env_write_errors(log_msg: str):
 
 @config_router.get("/api/config")
 async def get_config(profile: Optional[str] = None, include_defaults: bool = True):
-    # _profile_scope blocks on the process-wide _SKILLS_PROFILE_LOCK and
-    # load_config() reads from disk; a slow lock-holder on the event loop froze
-    # the whole gateway for >1s. asyncio.to_thread copies the contextvar
-    # context, so the profile override stays scoped to the worker thread.
-    # Opt in to saved values so clients can distinguish user choices from defaults.
-    config = await scoped_to_thread(
-        profile, lambda: _normalize_config_for_web(load_config() if include_defaults else read_raw_config())
-    )
+    # load_config() reads from disk, so it runs on a worker thread. A read takes no
+    # _SKILLS_PROFILE_LOCK (it exists for writers' read-modify-write): behind it, a slow
+    # holder stalled every page that loads the config. SAVE_GATE only waits out a save in progress.
+    def _read():
+        with SAVE_GATE.read():
+            # The scope read .env before the gate, maybe between two writes of a save. Read it again so
+            # ``${VAR}`` values match the config; what the secret sources supplied is kept, not pulled again.
+            refresh_installed_secret_scope(get_hermes_home())
+            # Opt in to saved values so clients can distinguish user choices from defaults.
+            config = load_config() if include_defaults else read_raw_config()
+        return _normalize_config_for_web(config)
+
+    config = await config_scoped_to_thread(profile, _read)
     # Strip internal keys that the frontend shouldn't see or send back
     return {k: v for k, v in config.items() if not k.startswith("_")}
 
@@ -104,7 +112,7 @@ async def get_config_issues(profile: Optional[str] = None):
     from hermes_cli.config import validate_config_structure
 
     try:
-        issues = await scoped_to_thread(profile, validate_config_structure)
+        issues = await config_scoped_to_thread(profile, validate_config_structure)
     except ConfigBackendUnavailable as exc:  # a SystemExit: `except Exception` below the route misses it
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {"issues": [{"severity": i.severity, "message": i.message, "hint": i.hint} for i in issues]}
@@ -338,13 +346,12 @@ def _catalog_provider_env_metadata() -> dict:
 
 @router.get("/api/env")
 async def get_env_vars(profile: Optional[str] = None):
-    # _profile_scope takes _SKILLS_PROFILE_LOCK and load_env()/catalog
-    # discovery read from disk — keep the whole build off the event loop.
+    # load_env()/catalog discovery read from disk — keep the whole build off the event loop.
     return await asyncio.to_thread(_get_env_vars_sync, profile)
 
 
 def _get_env_vars_sync(profile: Optional[str] = None):
-    with _profile_scope(profile):
+    with _config_profile_scope(profile), SAVE_GATE.read():
         env_on_disk = load_env()
     channel_keys = _channel_managed_env_keys()
     catalog_meta = _catalog_provider_env_metadata()
@@ -425,7 +432,8 @@ def _save_env_credential(key: str, value: str, provider_setup: bool = False) -> 
     from hermes_cli.observability.shared_metrics_setup import record_api_key_saved, web_setup_surface
 
     previous = load_env().get(key)
-    result = save_provider_env_credential(key, value)
+    with SAVE_GATE.save():  # .env, then the config.yaml copies of the old value
+        result = save_provider_env_credential(key, value)
     record_api_key_saved(key, value, previous, web_setup_surface(), connecting=provider_setup)
     return result
 
@@ -1316,9 +1324,11 @@ async def remove_env_var(body: EnvVarDelete, profile: Optional[str] = None):
     with _env_write_errors("DELETE /api/env failed"):
         from hermes_cli.credential_lifecycle import remove_provider_env_credential
 
-        result = await scoped_to_thread(
-            body.profile or profile, lambda: remove_provider_env_credential(body.key)
-        )
+        def _remove():
+            with SAVE_GATE.save():  # .env, then the config.yaml copies of the value
+                return remove_provider_env_credential(body.key)
+
+        result = await scoped_to_thread(body.profile or profile, _remove)
         if not result.get("found"):
             raise HTTPException(status_code=404, detail=f"{body.key} not found in .env")
         return result

@@ -37,7 +37,7 @@ _checkout_root = _Path(__file__).resolve().parents[3]
 if str(_checkout_root) not in sys.path:
     sys.path.append(str(_checkout_root))
 
-from agent.compaction.compression_marker import ELISION_MARKER_MAX_LEN, elide
+from agent.compaction.stubs import ELISION_MARKER_MAX_LEN, elide
 from agent.i18n import t
 from agent.retry_utils import parse_retry_after_seconds
 from agent.secret_scope import get_secret

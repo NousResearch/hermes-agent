@@ -39,7 +39,7 @@ class SummaryModel(CatalogModel):
 # The managed_workers=True rows live in test_session_mutation_compress_managed.py: every turn
 # spawns a fresh agent.managed_worker interpreter (~5-7 s x 10 turns per row), and all five rows
 # in one file ran ~360 s, over the per-file cap.
-@pytest.mark.parametrize(('mode', 'in_place'), [('normal', True), ('normal', False), ('safe', None)])
+@pytest.mark.parametrize(('mode', 'in_place'), [('normal', True), ('safe', None)])
 def test_compress_preserves_configured_history_and_admission_owner(tmp_path, mode, in_place):
     run_compress_case(tmp_path, mode, in_place)
 
@@ -113,8 +113,8 @@ def run_compress_case(tmp_path, mode, in_place):
             assert result['revision'] == before['revision'] + 1
             assert result['execution_generation'] == before['execution_generation'] + 1
             assert result['previous_target_session_id'] == physical
-            effective_in_place = in_place is not False
-            assert (result['target_session_id'] == physical) is effective_in_place
+            # Compaction always runs in place, whatever the (deprecated) in_place setting says.
+            assert result['target_session_id'] == physical
             compressed = await call('session.resume', session_id=sid)
             assert 'SUMMARY_RETAINED_FACTS' in json.dumps(compressed['messages'])
             # Main's agent counts the compaction (status bar `🗜️ N`, /usage): the evicted agent's
@@ -147,18 +147,12 @@ def run_compress_case(tmp_path, mode, in_place):
             child = await call('session.resume', session_id=branch['branched_session_id'])
             assert 'SUMMARY_RETAINED_FACTS' in json.dumps(child['messages'])
             with closing(sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True)) as db:
-                assert db.execute('SELECT end_reason FROM sessions WHERE id=?', (physical,)).fetchone()[0] == (
-                    None if effective_in_place else 'compression')
+                assert db.execute('SELECT end_reason FROM sessions WHERE id=?', (physical,)).fetchone()[0] is None
                 assert db.execute('SELECT DISTINCT target_session_id FROM session_admissions').fetchall() == [(sid,)]
                 assert db.execute("SELECT session_id FROM messages WHERE role='user' AND content='AFTER_COMPRESSION' AND session_id!=?",
                                   (branch['branched_session_id'],)).fetchall() == [(result['target_session_id'],)]
                 archived = db.execute('SELECT count(*) FROM messages WHERE session_id=? AND active=0 AND compacted=1', (physical,)).fetchone()[0]
-                assert (archived > 0) is effective_in_place
-                # A rotation moves the conversation's name onto its live segment, as automatic
-                # compression does (the in-place row reset first, so it never carried one).
-                if not effective_in_place:
-                    titled = db.execute('SELECT id FROM sessions WHERE title=?', ('Named chat',)).fetchall()
-                    assert titled == [(result['target_session_id'],)]
+                assert archived > 0
                 if mode != 'normal':
                     assert not db.execute("SELECT execution_id FROM worker_executions WHERE status!='terminal'").fetchall()
                     journals = list((home / 'worker-outboxes').rglob('pending.json'))

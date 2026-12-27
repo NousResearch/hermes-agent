@@ -414,6 +414,25 @@ class SessionListingMixin:
         row = table.get(session_id)
         return None if row is None else self._entry(scope, table, row, compact=compact_rows)
 
+    def summaries_by_ids(
+        self,
+        session_ids: Sequence[SessionId],
+        *,
+        compact_rows: bool = False,
+        include_preview: bool = True,
+    ) -> dict[SessionId, SessionListEntry]:
+        out: dict[SessionId, SessionListEntry] = {}
+        for sid in session_ids:
+            if not sid or sid in out:
+                continue
+            entry = self.summary(sid, compact_rows=compact_rows)
+            if entry is None:
+                continue
+            if not include_preview:
+                entry = dataclasses.replace(entry, preview="", first_branch_message=None)
+            out[SessionId(str(sid))] = entry
+        return out
+
     def list_row(self, session_id: SessionId) -> Optional[SessionListRow]:
         scope = self._backend.scope
         row = self._table(scope).get(session_id)

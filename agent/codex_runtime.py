@@ -224,7 +224,8 @@ def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bo
     if adjudicate and isinstance(messages, list):
         from agent.compaction.usage_anchor import capture_usage_anchor, set_usage_anchor
 
-        anchor = capture_usage_anchor(prompt_tokens, canonical_usage.output_tokens, messages)
+        anchor = capture_usage_anchor(prompt_tokens, canonical_usage.output_tokens, messages,
+                                      previous=getattr(agent, "_usage_anchor", None))
         if anchor is not None:
             set_usage_anchor(agent, anchor)
     cost_result = usage_cost_or_unknown(

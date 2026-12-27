@@ -32,6 +32,7 @@ function createMocks() {
     reopen: vi.fn(async () => ({ opened: true })),
     cancel: vi.fn(async () => ({ cancelled: true })),
     signOut: vi.fn(async () => status()),
+    localMode: vi.fn(async () => status({ localMode: true })),
     clientIdInstruction: vi.fn(async () => 'OPENVERSE_GOOGLE_CLIENT_ID=<your OAuth Desktop Client ID>'),
     onChanged: vi.fn((callback: (status: DesktopGoogleAccountStatus) => void) => {
       listeners.push(callback)
@@ -59,6 +60,7 @@ beforeEach(() => {
     reopen: mocks.reopen,
     cancel: mocks.cancel,
     signOut: mocks.signOut,
+    localMode: mocks.localMode,
     clientIdInstruction: mocks.clientIdInstruction,
     onChanged: mocks.onChanged
   }

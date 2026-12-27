@@ -6,7 +6,7 @@ import path from 'node:path'
 import { z } from 'zod'
 
 import { parseSpawnLedger, SPAWN_LEDGER_FILENAME } from '../../apps/desktop/electron/backend-discovery.ts'
-import { resolveDesktopHermesHome } from '../../apps/desktop/electron/data-paths.mjs'
+import { resolveDesktopOpenverseHome } from '../../apps/desktop/electron/data-paths.mjs'
 import { within } from '../../tests/install/e2e-assets/smoke-env.mjs'
 
 export interface NativeProcess {
@@ -277,7 +277,7 @@ export function localBackendProcess(port: number, electronPid: number, hermesHom
     // The product writes one machine-root ledger for every profile, and the app
     // reads it at its own resolved root (`main.ts` -> `spawnLedgerPath(HERMES_HOME)`,
     // where a `<root>/profiles/<name>` home resolves to `<root>`).
-    const ledgerRoot = resolveDesktopHermesHome({ home: os.homedir(), env: { HERMES_HOME: hermesHome } })
+    const ledgerRoot = resolveDesktopOpenverseHome({ home: os.homedir(), env: { HERMES_HOME: hermesHome } })
     // A named profile is served by the root's multiplexer; a standalone one by its own gateway.
     gateways = canonicalGateways([hermesHome, ledgerRoot], processes)
 

@@ -207,7 +207,6 @@ export const zhOverrides = {
     googleSignInWaiting: '正在等待浏览器中的 Google 登录...',
     googleSignInReopen: '重新打开浏览器',
     googleSignInCancel: '取消',
-    googleSignInContinueLocally: '不登录，直接继续',
     googleSignInConfigTitle: '尚未配置 Google 登录',
     googleSignInConfigBody: '管理员需要为此安装设置一次 OAuth 桌面版 Client ID：',
     googleSignInFootnote: 'OPEN-VERSE 绝不会询问您的 Google 密码。登录在浏览器中的 Google 页面上完成。',

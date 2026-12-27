@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
 import { mountTypeFor } from '../../../apps/desktop/electron/appimage-payload-shared.mjs'
-import { resolveDesktopHermesHome } from '../../../apps/desktop/electron/data-paths.mjs'
+import { resolveDesktopOpenverseHome } from '../../../apps/desktop/electron/data-paths.mjs'
 import { applyBundleEnvironment } from '../../../apps/desktop/scripts/bundle-env.mjs'
 import { type ChatIdentity, readChatIdentity, runDesktopChatSmoke, waitForChatReady } from '../../../tests-js/scripts/desktop-chat-smoke.ts'
 import { assertBackendOrigin, localBackendProcess, readBundledBundleEnv, readBundledBundleEnvFromStamp, readInstallationCommit, reusedDesktopBuildCommit } from '../../../tests-js/scripts/desktop-smoke-process.ts'
@@ -80,7 +80,7 @@ export function predictSmokeHermesHome(
   home: string = platform === 'linux' ? launchEnv.HOME || os.homedir() : os.homedir(),
 ): string {
   const effective = applyBundleEnvironment(launchEnv, bundleEnv)
-  return resolveDesktopHermesHome({ home, env: effective, platform, directoryExists: (): boolean => false, readWindowsHome: (): null => null })
+  return resolveDesktopOpenverseHome({ home, env: effective, platform, directoryExists: (): boolean => false, readWindowsHome: (): null => null })
 }
 
 /** A predicted home must be empty before the driver seeds it: the smoke tests a

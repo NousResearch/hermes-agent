@@ -64,7 +64,6 @@ export function GoogleSignInCard({
   clientIdConfigured = true,
   clientIdInstruction = '',
   onContinueWithGoogle,
-  onContinueLocally,
   onReopenBrowser,
   onCancel
 }: GoogleSignInCardProps) {

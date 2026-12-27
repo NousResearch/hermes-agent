@@ -205,11 +205,12 @@ def _diff_target(file: str, cwd: str, request: Request) -> str:
 @router.get("/api/git/review/diff")
 async def git_review_diff_route(
     path: str, file: str, request: Request,
-    scope: str = "uncommitted", base: Optional[str] = None, staged: bool = False
+    scope: str = "uncommitted", base: Optional[str] = None, staged: bool = False,
+    ignore_whitespace: bool = False,
 ):
     cwd = _git_path(path)
     target = await asyncio.to_thread(_diff_target, file, cwd, request)
-    return {"diff": await _git_op(_web_git.review_diff, cwd, target, scope, base, staged)}
+    return {"diff": await _git_op(_web_git.review_diff, cwd, target, scope, base, staged, ignore_whitespace)}
 
 
 @router.get("/api/git/file-diff")

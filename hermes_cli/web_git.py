@@ -347,18 +347,26 @@ def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
     return _git_out(cwd, ["diff", "--no-renames", *args, "--", literal])
 
 
-def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, staged: bool) -> str:
+def review_diff(
+    cwd: str, file_path: str, scope: str, base_ref: str | None, staged: bool, ignore_whitespace: bool = False
+) -> str:
+    """One file's diff for display. ``ignore_whitespace`` hides whitespace-only differences
+    (``git diff -w``); it shapes what is shown only, every write still acts on the raw file."""
     if not _is_dir(cwd):
         return ""
+    ws = ["-w"] if ignore_whitespace else []
     if scope == "branch":
         base = _branch_base(cwd)
-        return _single_file_diff(cwd, ["--end-of-options", f"{base}...HEAD"], file_path) if base else ""
+        return _single_file_diff(cwd, [*ws, "--end-of-options", f"{base}...HEAD"], file_path) if base else ""
     if scope == "lastTurn":
-        return _single_file_diff(cwd, ["--end-of-options", _revision_arg(base_ref)], file_path) if base_ref else ""
+        return _single_file_diff(cwd, [*ws, "--end-of-options", _revision_arg(base_ref)], file_path) if base_ref else ""
     if staged:
-        return _single_file_diff(cwd, ["--cached"], file_path)
-    worktree = _single_file_diff(cwd, [], file_path)
-    return worktree if worktree.strip() else _all_add_diff(cwd, file_path)
+        return _single_file_diff(cwd, [*ws, "--cached"], file_path)
+    worktree = _single_file_diff(cwd, ws, file_path)
+    # An empty filtered diff of a tracked file means "only whitespace changed", not "untracked".
+    if worktree.strip() or (ws and _single_file_diff(cwd, [], file_path).strip()):
+        return worktree
+    return _all_add_diff(cwd, file_path)
 
 
 def file_diff_vs_head(cwd: str, file_path: str) -> str:

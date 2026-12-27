@@ -196,11 +196,13 @@ function remoteGitVia(api: GitApi): GitBridge {
       list: (repoPath, scope, baseRef) =>
         gitGet<HermesReviewList>('review/list', { base: baseRef, path: repoPath, scope }),
 
-      diff: async (repoPath, filePath, scope, baseRef, staged) =>
+      diff: async (repoPath, filePath, scope, baseRef, staged, options) =>
         (
           await gitGet<{ diff: string }>('review/diff', {
             base: baseRef,
             file: filePath,
+            // Omitted when off, so an older gateway sees the exact request it always did.
+            ignore_whitespace: options?.ignoreWhitespace ? true : undefined,
             path: repoPath,
             scope,
             staged

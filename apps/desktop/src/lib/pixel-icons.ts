@@ -424,6 +424,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   vscode: KEEP_CLASSIC, // brand mark
   warning: 'warning-diamond',
   watch: 'date-time', // rail "Routines" (1040:17988)
+  whitespace: 'arrows-horizontal', // Review: hide whitespace changes
   window: 'window-frame',
   worktree: 'git-branch',
   x: 'close',

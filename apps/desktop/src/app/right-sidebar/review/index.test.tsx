@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { group } from '@/components/pane-shell/tree/model'
@@ -10,12 +10,15 @@ import {
   $reviewDiff,
   $reviewDiffLoading,
   $reviewFiles,
+  $reviewIgnoreWhitespace,
   $reviewIsRepo,
   $reviewLoading,
   $reviewOpen,
   $reviewScope,
+  $reviewScopeCwd,
   $reviewScopeTarget,
-  $reviewSelectedPath
+  $reviewSelectedPath,
+  selectReviewFile
 } from '@/store/review'
 import { $cronSessions, $selectedStoredSessionId, $sessions } from '@/store/session'
 
@@ -160,5 +163,113 @@ describe('ReviewPane pinned chat', () => {
     expect(container.querySelector('[data-slot="review-pinned-chat"]')?.textContent).toBe(
       'Pinned to Nightly cron repo-b'
     )
+  })
+})
+
+describe('ReviewPane whitespace filter', () => {
+  const RAW = 'diff --git a/guard.js b/guard.js\n@@ -1,6 +1,6 @@\n function guard(x) {\n-  if (x > 0) {\n-    return x\n+    if (x >= 0) {\n+        return x\n'
+  const QUIET = 'diff --git a/guard.js b/guard.js\n@@ -1,6 +1,6 @@\n function guard(x) {\n-  if (x > 0) {\n+    if (x >= 0) {\n'
+  const requests: Array<{ ignoreWhitespace: boolean; path: string }> = []
+  const guard: HermesReviewFile = { added: 4, path: 'guard.js', removed: 4, staged: false, status: 'M' }
+  const spaces: HermesReviewFile = { added: 4, path: 'spaces.js', removed: 4, staged: false, status: 'M' }
+
+  beforeEach(() => {
+    requests.length = 0
+    $reviewIgnoreWhitespace.set(false)
+    $reviewScope.set('uncommitted')
+    $reviewScopeCwd.set('/repo')
+    $reviewIsRepo.set(true)
+    $reviewLoading.set(false)
+    $reviewFiles.set([guard, spaces])
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+      git: {
+        review: {
+          diff: async (_cwd: string, path: string, _scope: string, _base: unknown, _staged: boolean, options?: { ignoreWhitespace?: boolean }) => {
+            const ignoreWhitespace = options?.ignoreWhitespace === true
+
+            requests.push({ ignoreWhitespace, path })
+            if (path === 'missing.js') {
+              return ''
+            }
+            if (path === 'disconnected.js') {
+              throw new Error('disconnected')
+            }
+
+            return ignoreWhitespace ? (path === 'spaces.js' ? '' : QUIET) : RAW
+          }
+        }
+      }
+    }
+  })
+
+  afterEach(() => {
+    cleanup()
+    delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
+    $reviewIgnoreWhitespace.set(false)
+    $reviewScopeCwd.set(null)
+    $reviewFiles.set([])
+    $reviewSelectedPath.set(null)
+  })
+
+  it('does not describe a failed read as a whitespace-only change', async () => {
+    const lost = { ...guard, path: 'disconnected.js' }
+    $reviewFiles.set([lost, spaces, { ...lost, path: 'missing.js' }])
+    $reviewIgnoreWhitespace.set(true)
+    await act(() => selectReviewFile(spaces))
+    const { container } = renderPane()
+    await act(() => selectReviewFile(lost))
+    expect(container.textContent).not.toContain('Only whitespace changed in this file.')
+    expect(container.textContent).toContain('Could not load the diff.')
+
+    // An unavailable repository can resolve to empty text instead of rejecting.
+    await act(() => selectReviewFile({ ...lost, path: 'missing.js' }))
+    expect(container.textContent).not.toContain('Only whitespace changed in this file.')
+    expect(container.textContent).toContain('Could not load the diff.')
+  })
+
+  it('hides whitespace per request, keeps raw counts, reveals one file and resets on demand', async () => {
+    await act(() => selectReviewFile(guard))
+    const { container } = renderPane()
+
+    expect(requests.at(-1)).toEqual({ ignoreWhitespace: false, path: 'guard.js' })
+    expect(container.querySelector('[data-slot="review-whitespace-chip"]')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide whitespace changes', pressed: false }))
+
+    await waitFor(() => expect(requests.at(-1)).toEqual({ ignoreWhitespace: true, path: 'guard.js' }))
+    const chip = await screen.findByRole('button', { name: 'Show whitespace in this file' })
+
+    expect(chip.textContent).toBe('Whitespace hidden')
+    // The header's +/- stays the raw count: the reindent still touched four lines each way.
+    expect(container.querySelector('[data-slot="review-diff"]')?.textContent).toContain('4')
+
+    chip.focus()
+    fireEvent.click(chip)
+    expect(chip.ownerDocument.activeElement).toBe(chip)
+    expect(chip.getAttribute('aria-busy')).toBe('true')
+    const pendingCount = requests.length
+    fireEvent.click(chip)
+    expect(requests).toHaveLength(pendingCount)
+    await waitFor(() => expect(chip.getAttribute('aria-busy')).toBe('false'))
+    expect(chip.ownerDocument.activeElement).toBe(chip)
+    expect(requests.at(-1)).toEqual({ ignoreWhitespace: false, path: 'guard.js' })
+    expect((await screen.findByRole('button', { name: 'Hide whitespace in this file' })).textContent).toBe(
+      'Whitespace shown'
+    )
+
+    // Another file keeps the pane-wide mode; one that only changed whitespace says so.
+    await act(() => selectReviewFile(spaces))
+    expect(requests.slice(-2)).toEqual([
+      { ignoreWhitespace: true, path: 'spaces.js' },
+      { ignoreWhitespace: false, path: 'spaces.js' }
+    ])
+    expect(container.querySelector('[data-slot="review-diff-empty"]')?.textContent).toBe(
+      'Only whitespace changed in this file.'
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show whitespace changes', pressed: true }))
+    await waitFor(() => expect(requests.at(-1)).toEqual({ ignoreWhitespace: false, path: 'spaces.js' }))
+    expect(container.querySelector('[data-slot="review-whitespace-chip"]')).toBeNull()
+    expect($reviewIgnoreWhitespace.get()).toBe(false)
   })
 })

@@ -591,8 +591,10 @@ def create_state_meta_value_indexes(cursor: sqlite3.Cursor) -> None:
     # Existing history is indexed on the post-readiness housekeeping tick, never at launch.
     from persistence.sqlite.conversation._store.uid_projection import create_uid_index_if_empty
     from persistence.sqlite.conversation._store.rare_rows import create_rare_rows
+    from persistence.sqlite.conversation._store.reply_hold_rows import create_reply_holds
     if create_uid_index_if_empty(cursor):
         create_rare_rows(cursor)
+        create_reply_holds(cursor)
 
 _LIST_REVISION_NOW = f"(SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = '{SESSIONS_LIST_REVISION_KEY}')"
 

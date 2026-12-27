@@ -1451,8 +1451,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // to read the window underneath and work in it.
           ...($hudMode.get() && { surface: 'hud' }),
           // A GPT-Live delegation: the text is a voice transcript and the reply
-          // will be spoken by the voice model. Wins over HUD for this turn.
+          // will be spoken by the voice model. Wins over HUD for this turn; `hud_origin` keeps
+          // where it was spoken.
           ...(options?.surface && { surface: options.surface }),
+          ...(options?.surface && $hudMode.get() && { hud_origin: true }),
           ...(options?.surface && options.voiceContext && { voice_context: options.voiceContext }),
           ...(options?.voiceTurn && { voice_turn: true }),
           ...(options?.voiceAside && { voice_aside: options.voiceAside }),

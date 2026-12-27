@@ -17,6 +17,7 @@ from agent.message_sanitization import sanitize_outbound_kwargs, strip_images_fo
 from agent.compaction.prepared_compaction import has_deferred_prepared_guard, note_output_reserve
 from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming, start_in_flight_prompt_cache_warming
 from agent.prompt_cache_lifecycle.miss import sent_body, stage_request as stage_cache_miss_request
+from agent.turn_surface_tools import request_tools
 from hermes_cli.observability.shared_metrics_efficiency import observe_request_prefix, observe_request_tools
 from utils import env_var_enabled
 
@@ -102,7 +103,7 @@ def _fire_pre_api_request_hook(
                 request_messages=list(request_messages) if isinstance(request_messages, list) else [],
                 system_prompt=_system_prompt_for_hooks(api_kwargs, request_messages),
                 message_count=len(api_messages),
-                tool_count=len(agent.tools or []),
+                tool_count=len(request_tools(agent, agent.tools) or []),
                 approx_input_tokens=approx_tokens,
                 request_char_count=total_chars,
                 max_tokens=agent.max_tokens,

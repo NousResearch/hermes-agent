@@ -616,9 +616,9 @@ def _manifest_field(plugin_dir: Path, key: str, *, recover: bool = True) -> str 
         except (OSError, UnicodeError):
             return None
         from hermes_yaml import YAMLError
-        from utils import fast_safe_load
+        from pm.plugin_declarations import parsed_manifest
         try:
-            data = fast_safe_load(text)
+            data = parsed_manifest(text)
         except YAMLError:
             data = None  # malformed third-party manifest: the line scan below recovers the field
         if isinstance(data, dict):

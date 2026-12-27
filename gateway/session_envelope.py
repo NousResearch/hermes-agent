@@ -320,10 +320,11 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         from gateway.session_persistence import authority_persistence
         authority = active_authority(runner)
         entry = runner.session_store.lookup_by_session_key(envelope['route'])
-        if entry is not None:
+        if entry is not None and event.message_id is not None:
             legacy = deepcopy(payload)
             legacy['native_text_v1'].pop('provenance')
-            for row in authority_persistence(authority).admissions.list(session_id=entry.session_id, pending_only=False):
+            for row in authority_persistence(authority).admissions.match(
+                    session_id=entry.session_id, request_id=event.message_id):
                 if row.request_id == event.message_id and row.payload == legacy:
                     return legacy
     return payload

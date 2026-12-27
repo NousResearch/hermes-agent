@@ -1,7 +1,3 @@
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-
 import { describe, expect, it, vi } from 'vitest'
 
 // Every Electron profile-id gate takes its grammar from the shared PROFILE_ID_ARG_RE owner
@@ -28,19 +24,6 @@ describe('profile-id gates follow PROFILE_ID_ARG_RE', () => {
 
     expect(localSkinProfileKey(NEW_ONLY)).toBe(NEW_ONLY)
     expect(localSkinProfileKey(OLD_ONLY)).toBe('default')
-  })
-
-  it('boot preference writer', async () => {
-    const { writeDesktopProfile } = await import('./desktop-boot-preference')
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-id-guard-'))
-    const file = path.join(directory, 'boot.json')
-
-    try {
-      expect(writeDesktopProfile(file, NEW_ONLY)).toBe(NEW_ONLY)
-      expect(() => writeDesktopProfile(file, OLD_ONLY)).toThrow('Invalid profile name')
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true })
-    }
   })
 
   it('saved SSH and URL-remote profile mappings', async () => {

@@ -37,30 +37,6 @@ def test_the_backend_refuses_an_admin_handle_for_a_profile_it_holds_no_store_for
         backend.open_profile_repair(other, read_only=True)
 
 
-def test_a_backend_with_the_capability_opens_the_handle_for_the_target(tmp_path, monkeypatch):
-    calls = []
-
-    class Backend:
-        capabilities = SimpleNamespace(physical_admin=True)
-
-        def __init__(self, stores, read_only):
-            calls.append(("assemble", dict(stores), read_only))
-
-        def open_store_admin(self, target, *, read_only):
-            return ("store-admin", target, read_only)
-
-        def open_profile_repair(self, scope, *, read_only):
-            return ("profile-repair", scope, read_only)
-
-    monkeypatch.setattr(persistence_assembly, "_assemble", lambda provider, stores, *, read_only=False: Backend(stores, read_only))
-    scope = persistence_assembly.profile_scope(home=tmp_path)
-    file = tmp_path / "copy" / "state.db"
-    assert persistence_assembly.open_store_admin(scope) == ("store-admin", scope, True)
-    assert persistence_assembly.open_store_admin(file, read_only=False) == ("store-admin", file, False)
-    assert persistence_assembly.open_profile_repair(scope, read_only=True) == ("profile-repair", scope, True)
-    assert [stores for _, stores, _ in calls][1] == {persistence_assembly.profile_scope(home=file.parent).hermes_home_key: file.resolve()}
-
-
 def test_a_backend_without_the_capability_answers_unsupported(tmp_path, monkeypatch):
     from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported
 

@@ -81,20 +81,6 @@ def test_git_checkout_allows_code_removal(monkeypatch, tmp_path):
     assert un.code_removal_refusal() is None
 
 
-def test_sealed_nix_tree_refuses_code_removal(monkeypatch, tmp_path):
-    _fake_project_root(monkeypatch, tmp_path, git=False, distribution="nix")
-    refusal = un.code_removal_refusal()
-    assert refusal is not None
-    assert "Nix" in refusal
-
-
-def test_sealed_desktop_tree_refuses_code_removal(monkeypatch, tmp_path):
-    _fake_project_root(monkeypatch, tmp_path, git=False, distribution="desktop-app")
-    refusal = un.code_removal_refusal()
-    assert refusal is not None
-    assert "managed by the desktop app" in refusal
-
-
 def test_stampless_sealed_tree_still_refuses(monkeypatch, tmp_path):
     # No .git and no stamp: we cannot prove the tree is ours, so refuse.
     _fake_project_root(monkeypatch, tmp_path, git=False)

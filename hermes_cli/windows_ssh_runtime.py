@@ -383,7 +383,11 @@ def _resolve_direct_command(hermes_path: str) -> list[str]:
 def _spawn_env(payload: dict[str, Any]) -> dict[str, str]:
     """The serve's environment. A Desktop dev build's renderer is an http origin the backend trusts
     only from the HERMES_DESKTOP_DEV_SERVER it inherits, so the payload's ``devServer`` is handed
-    down exactly as the POSIX spawn command does; without one the variable is not set at all."""
+    down exactly as the POSIX spawn command does; without one the variable is not set at all.
+
+    ``HERMES_DESKTOP=1`` is the leg of the Desktop loopback exemption (#96490) the argv cannot
+    carry: without it a non-loopback ``dashboard.public_url`` gates the child's own session-token
+    calls (401 ``no_cookie``, #135784). The POSIX spawn sets it with ``exec env HERMES_DESKTOP=1``."""
     dev_server = str(payload.get("devServer") or "")
     if len(dev_server) > 2048 or any(ch in dev_server for ch in "\x00\r\n"):
         raise ValueError("invalid devServer")
@@ -391,6 +395,7 @@ def _spawn_env(payload: dict[str, Any]) -> dict[str, str]:
     env.pop("VIRTUAL_ENV", None)
     env.pop("PYTHONPATH", None)
     env.pop("HERMES_DESKTOP_DEV_SERVER", None)
+    env["HERMES_DESKTOP"] = "1"
     if dev_server:
         env["HERMES_DESKTOP_DEV_SERVER"] = dev_server
     return env
@@ -453,7 +458,7 @@ def _inventory(*_: str) -> dict[str, Any]:
     """Desktop's read-only roster: the canonical root and profile predicate; never mints an identity."""
     from hermes_cli.install_identity import _INSTALL_ID_FILENAME, _read_existing
     from hermes_cli.profiles import _iter_named_profile_dirs
-    install_id, _ = _read_existing(get_default_hermes_root() / _INSTALL_ID_FILENAME)
+    install_id, _created = _read_existing(get_default_hermes_root() / _INSTALL_ID_FILENAME)
     return {"profiles": ["default", *[p.name for p in _iter_named_profile_dirs()]], "installId": install_id}
 
 

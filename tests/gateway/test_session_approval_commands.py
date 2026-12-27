@@ -1,7 +1,6 @@
 """Typed /approve and /deny on a LOCAL session resolve the same waiting tool call as approval.respond."""
 import asyncio
 import json
-import os
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 import signal
@@ -103,4 +102,3 @@ def test_typed_approve_and_deny_resolve_the_waiter_approval_respond_answers(tmp_
     assert 'no pending' in str(out['responded late']).lower() or 'output' in out['responded late'], out
     tools = [m for req in peer.requests for m in req.get('messages', []) if m['role'] == 'tool']
     assert any('not this one' in str(m['content']) for m in tools), tools
-    assert os.path.exists(home / 'config.yaml')

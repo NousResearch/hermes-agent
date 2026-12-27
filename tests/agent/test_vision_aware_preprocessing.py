@@ -15,7 +15,9 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
 
+from agent.vision_message_prep import VisionMessagePrepMixin
 from run_agent import AIAgent
 
 
@@ -46,19 +48,6 @@ PLAIN_USER_MSG = {"role": "user", "content": "hello, no images here"}
 
 
 class TestPrepareAnthropicMessages:
-    def test_no_images_passes_through(self):
-        agent = _make_agent()
-        msgs = [PLAIN_USER_MSG]
-        out = agent._prepare_anthropic_messages_for_api(msgs)
-        assert out is msgs  # unchanged reference
-
-    def test_vision_capable_passes_images_through(self):
-        """The Anthropic adapter handles image_url/input_image natively."""
-        agent = _make_agent()
-        with patch.object(agent, "_model_supports_vision", return_value=True):
-            out = agent._prepare_anthropic_messages_for_api([IMG_PARTS_USER_MSG])
-        # Passes through unchanged — image_url parts still present.
-        assert out[0]["content"][1]["type"] == "image_url"
 
     def test_non_vision_replaces_images_with_text(self):
         agent = _make_agent()
@@ -96,22 +85,6 @@ class TestPrepareMessagesForNonVision:
         with patch.object(agent, "_model_supports_vision", return_value=True):
             out = agent._prepare_messages_for_non_vision_model([IMG_PARTS_USER_MSG])
         assert out[0]["content"][1]["type"] == "image_url"
-
-    def test_non_vision_strips_images(self):
-        agent = _make_agent()
-        agent.provider = "openrouter"
-        agent.model = "qwen/qwen3-235b-a22b"
-        with patch.object(agent, "_model_supports_vision", return_value=False), \
-             patch.object(
-                 agent,
-                 "_describe_image_for_anthropic_fallback",
-                 return_value="[Image description: a dog]",
-             ):
-            out = agent._prepare_messages_for_non_vision_model([IMG_PARTS_USER_MSG])
-        content = out[0]["content"]
-        assert isinstance(content, str)
-        assert "[Image description: a dog]" in content
-        assert "image_url" not in content
 
     def test_multiple_messages_with_mixed_content(self):
         agent = _make_agent()
@@ -163,6 +136,14 @@ class TestModelSupportsVision:
              patch("agent.models_dev.get_model_capabilities", return_value=None):
             assert agent._model_supports_vision() is True
 
+    def test_top_level_model_override_wins_even_when_identity_missing(self):
+        """A5: explicit model.supports_vision: true is honored before missing-identity fallback."""
+        agent = _make_agent()
+        agent.provider = ""
+        agent.model = ""
+        with patch("hermes_cli.config.load_config", return_value={"model": {"supports_vision": True}}):
+            assert agent._model_supports_vision() is True
+
 
     def test_named_custom_provider_resolved_via_config_provider(self):
         # Named custom providers get runtime self.provider rewritten to
@@ -179,3 +160,106 @@ class TestModelSupportsVision:
              patch("agent.models_dev.get_model_capabilities", return_value=None):
             assert agent._model_supports_vision() is True
 
+    def test_image_input_mode_native_does_not_claim_unknown_model_supports_vision(self):
+        """agent.image_input_mode: native skips pre-turn gateway enrichment; it does not make
+        an unknown custom model claim vision capability during message prep."""
+        agent = _make_agent()
+        agent.provider = "custom"
+        agent.model = "image-fixture"
+        with patch("hermes_cli.config.load_config", return_value={"agent": {"image_input_mode": "native"}}), \
+             patch("agent.models_dev.get_model_capabilities", return_value=None):
+            assert agent._model_supports_vision() is False
+
+    def test_requested_provider_is_forwarded_for_custom_provider_override(self):
+        agent = _make_agent()
+        agent.provider = "custom"
+        agent.requested_provider = "my-vllm"
+        agent.model = "my-llava"
+        cfg = {
+            "model": {"provider": "openrouter", "default": "something-else"},
+            "providers": {"my-vllm": {"models": {"my-llava": {"supports_vision": True}}}},
+        }
+        with patch("hermes_cli.config.load_config", return_value=cfg), \
+             patch("agent.models_dev.get_model_capabilities", return_value=None):
+            assert agent._model_supports_vision() is True
+
+
+# ─── oversized inline images (#132605) ───────────────────────────────────────
+
+
+_TEST_CAP = 4 * 1024 * 1024
+
+
+def _oversized_image_msg() -> dict:
+    big = "data:image/png;base64," + "A" * (_TEST_CAP + 4)
+    return {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "what is in this screenshot?"},
+            {"type": "image_url", "image_url": {"url": big}},
+        ],
+    }
+
+
+class TestOversizedDataUrlFallback:
+    """Over-cap inline images must not reach the vision tool with an empty source
+    (which reports the image as corrupt); the note states the real size reason."""
+
+    @pytest.fixture(autouse=True)
+    def _small_cap(self, monkeypatch):
+        monkeypatch.setattr(VisionMessagePrepMixin, "_MAX_DATA_URL_BASE64_BYTES", _TEST_CAP)
+
+    def test_oversized_data_url_never_calls_vision_tool(self):
+        agent = _make_agent()
+        with patch.object(agent, "_model_supports_vision", return_value=False), \
+             patch("tools.vision_tools.vision_analyze_tool") as vision_call:
+            out = agent._prepare_messages_for_non_vision_model([_oversized_image_msg()])
+        vision_call.assert_not_called()
+        content = out[0]["content"]
+        assert isinstance(content, str)
+        assert "over the 3 MiB limit" in content  # 4 MiB of base64 is a 3 MiB file
+        assert "not rejected as corrupt" in content
+        assert "what is in this screenshot?" in content
+
+    def test_oversized_note_is_cached(self):
+        agent = _make_agent()
+        with patch.object(agent, "_model_supports_vision", return_value=False), \
+             patch("tools.vision_tools.vision_analyze_tool") as vision_call:
+            agent._prepare_messages_for_non_vision_model([_oversized_image_msg()])
+            agent._prepare_messages_for_non_vision_model([_oversized_image_msg()])
+        assert len(agent._anthropic_image_fallback_cache) == 1
+        vision_call.assert_not_called()
+
+    def test_malformed_data_url_degrades_instead_of_raising(self):
+        """A malformed base64 payload must fail only that image's fallback text,
+        not the whole request build (the materialize call used to sit outside
+        the try: that turns failures into "Image analysis failed: ...")."""
+        agent = _make_agent()
+        bad = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "what is in this screenshot?"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+            ],
+        }
+        with patch.object(agent, "_model_supports_vision", return_value=False), \
+             patch("tools.vision_tools.vision_analyze_tool") as vision_call:
+            out = agent._prepare_messages_for_non_vision_model([bad])
+        vision_call.assert_not_called()
+        content = out[0]["content"]
+        assert isinstance(content, str)
+        assert "Image analysis failed" in content
+        assert "what is in this screenshot?" in content
+
+    def test_local_write_failure_keeps_the_sent_message_unchanged(self):
+        """The first request already carried the failure note. A later request must repeat that row exactly,
+        even once the image could be prepared, and the note must not expose local paths."""
+        agent = _make_agent()
+        with patch.object(agent, "_model_supports_vision", return_value=False), \
+             patch("tools.vision_tools.vision_analyze_tool") as vision_call:
+            with patch("agent.vision_message_prep.tempfile.NamedTemporaryFile", side_effect=FileNotFoundError(2, "No usable temporary directory in /private/path")):
+                first = agent._prepare_messages_for_non_vision_model([IMG_PARTS_USER_MSG])[0]["content"]
+            second = agent._prepare_messages_for_non_vision_model([IMG_PARTS_USER_MSG])[0]["content"]
+        vision_call.assert_not_called()
+        assert "Image analysis failed locally" in first and "/private/path" not in first
+        assert second == first

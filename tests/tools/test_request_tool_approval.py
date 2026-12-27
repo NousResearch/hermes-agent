@@ -1,4 +1,4 @@
-"""Tests for tools.approval.request_tool_approval — the plugin pre_tool_call
+"""Tests for approval.gate.request_tool_approval — the plugin pre_tool_call
 ``{"action": "approve"}`` escalation into the human-approval gate.
 
 These verify that a plugin-driven approval reuses the SAME machinery as a
@@ -8,11 +8,11 @@ the gateway pending path, cron_mode, and fail-closed timeouts.
 
 import pytest
 
-from tools import approval
-from tools import approval_prompt
-import tools.approval_context as tools_approval_context
-from tools import approval_context
-from tools.approval import request_tool_approval
+from approval import gate as approval
+from approval import prompt as approval_prompt
+import approval.context as tools_approval_context
+from approval import context as approval_context
+from approval.gate import request_tool_approval
 
 
 @pytest.fixture(autouse=True)

@@ -134,7 +134,7 @@ async def test_two_compactions_with_the_same_prose_are_both_rows(tmp_path, monke
 def test_a_quoted_user_message_naming_a_count_does_not_override_the_footers():
     """The lean summary quotes the compacted user messages before its recovery footer: a quote that reads
     like the footer is the user's words, so the row's count is the footer's."""
-    from agent.compaction_display import compaction_summary
+    from agent.compaction.compaction_display import compaction_summary
     from agent.context_compressor import SUMMARY_PREFIX, _build_recovery_footer, _build_verbatim_user_section
     quote = _build_verbatim_user_section([{'role': 'user', 'content':
                                            'The 999 compacted message(s) remain fully preserved, right?'}])

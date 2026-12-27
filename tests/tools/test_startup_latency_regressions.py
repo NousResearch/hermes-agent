@@ -4,7 +4,7 @@ non-blocking banner update check.
 These pin the CLI cold-start contract established in the sub-400ms pass:
 - check_fn availability probes must not import the OpenAI SDK or build
   real HTTP clients (aux_probe_mode).
-- tools/mcp_tool must not import the `mcp` SDK at module import time.
+- tools/mcp/client must not import the `mcp` SDK at module import time.
 - build_welcome_banner must not block on the update-check prefetch.
 """
 
@@ -23,6 +23,27 @@ class TestAuxProbeMode:
             client = aux._create_openai_client(api_key="k", base_url="https://x.invalid/v1")
         assert isinstance(client, aux._AuxProbeClientStub)
         assert client.api_key == "k"
+
+    def test_probe_mode_user_header_merge_does_not_import_openai(self, tmp_path):
+        """Merging configured model.default_headers must not pull the OpenAI SDK in (header merge is stdlib-only)."""
+        import os
+        import subprocess
+        from pathlib import Path
+
+        (tmp_path / "config.yaml").write_text("model:\n  default_headers:\n    X-Grok-Client-Version: '1.0.99'\n")
+        probe = (
+            "import sys\n"
+            "import agent.auxiliary_client as aux\n"
+            "with aux.aux_probe_mode():\n"
+            "    merged = aux._apply_user_default_headers({'x-grok-client-version': '1.0.67'})\n"
+            "assert merged == {'X-Grok-Client-Version': '1.0.99'}, merged\n"
+            "assert 'openai' not in sys.modules\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", probe], capture_output=True, text=True, timeout=120,
+            cwd=Path(__file__).resolve().parents[2], env={**os.environ, "HERMES_HOME": str(tmp_path)}, check=False,
+        )
+        assert result.returncode == 0, result.stderr[-2000:]
 
     def test_probe_stub_never_cached(self):
         import agent.auxiliary_client as aux
@@ -103,12 +124,12 @@ class TestVisionCheckUsesProbeMode:
 
 class TestLazyMcpSdk:
     def test_module_import_does_not_import_mcp_sdk(self):
-        """Importing tools.mcp_tool must not pull in the `mcp` package."""
+        """Importing tools.mcp.connection must not pull in the `mcp` package."""
         import subprocess
 
         code = (
             "import sys; sys.modules.pop('mcp', None); "
-            "import tools.mcp_tool; "
+            "import tools.mcp.connection; "
             "assert 'mcp' not in sys.modules, 'mcp imported eagerly'; "
             "print('ok')"
         )
@@ -122,7 +143,7 @@ class TestLazyMcpSdk:
 
     def test_lazy_symbol_getattr_resolves_via_ensure(self):
         import importlib.util
-        from tools import mcp_tool
+        from tools.mcp import connection as mcp_tool
 
         if importlib.util.find_spec("mcp") is None:
             pytest.skip("mcp SDK not installed")

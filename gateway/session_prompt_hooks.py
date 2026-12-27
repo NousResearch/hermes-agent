@@ -11,7 +11,7 @@ Observers only: return values are ignored and a failing plugin never affects the
 order on one worker thread, so plugin code never runs under ``event_stream.lock`` or
 ``session_server_requests._lock``, on the agent thread or on the event loop; each runs in the owning
 profile's scope (``session_authorities.owner_scope``). ``params`` is a deep copy with every string
-force-redacted (as ``tools/human_input_hooks.py`` redacts its ``prompt``) inside that owner scope, so
+force-redacted (as ``approval/human_input_hooks.py`` redacts its ``prompt``) inside that owner scope, so
 the owning profile's registered vault values are scrubbed too, and never holds an answer.
 """
 from __future__ import annotations
@@ -141,6 +141,7 @@ def _drain() -> None:
     while True:
         context, hook_name, authority, payload = _calls.get()
         context.run(_dispatch, hook_name, authority, payload)
+        del context, authority, payload  # waiting for the next call must not pin this one's request
 
 
 def _dispatch(hook_name, authority, payload) -> None:

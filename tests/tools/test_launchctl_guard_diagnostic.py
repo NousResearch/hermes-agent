@@ -7,9 +7,9 @@ from tools.terminal_tool_guards import gateway_lifecycle_block
 
 
 def test_bootstrap_rejection_does_not_invent_keepalive(tmp_path, monkeypatch):
-    from tools import process_registry
+    from gateway import systemd_scope
 
-    monkeypatch.setattr(process_registry, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
     plist = tmp_path / "com.example.schedule.plist"
     plist.write_bytes(plistlib.dumps({
         "Label": "com.example.schedule",

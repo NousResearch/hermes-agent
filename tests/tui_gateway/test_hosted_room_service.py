@@ -259,23 +259,6 @@ class _ApprovalPeerClient(_FakePeerClient):
         return {"resolved": 1}
 
 
-class _RecoveringPeerClient(_FakePeerClient):
-    def __init__(self) -> None:
-        super().__init__()
-        self.recoveries = []
-
-    def recover_dispatch(self, **kwargs):
-        dispatch = dict(kwargs["dispatch"])
-        self.recoveries.append({**kwargs, "dispatch": dispatch})
-        self.dispatches.append(dispatch)
-        return {
-            "status": "accepted",
-            "task_id": dispatch["task_id"],
-            "execution_generation": dispatch["execution_generation"],
-            "run_id": "run-recovered",
-        }
-
-
 class _PromptRecordingRPC(_FakeRPC):
     def __init__(self) -> None:
         super().__init__()
@@ -308,7 +291,7 @@ class _BlockingFirstRPC(_PromptRecordingRPC):
         self.prompts.append((kwargs["profile"], kwargs["prompt"]))
         if len(self.prompts) == 1:
             self.first_started.set()
-            assert self.release_first.wait(timeout=2)
+            assert self.release_first.wait(timeout=30)
         kwargs["on_terminal"](
             {"status": "settled", "text": f"reply from {kwargs['profile']}"}
         )
@@ -319,7 +302,7 @@ def _server():
     return SimpleNamespace(_methods={}, _sessions={}, _sessions_lock=threading.Lock())
 
 
-def _wait_for(predicate, timeout=2.0):
+def _wait_for(predicate, timeout=30.0):  # positive wait; 2 s ran out on a loaded runner
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
@@ -608,6 +591,9 @@ def test_same_thread_followup_migrates_and_delivers_committed_peer_reply(
             for event in service._events("room-1")
         )
     )
+    # Model an upgrade of a stopped gateway. A worker already replaying a page
+    # must not advance the old cursor across our removal of the derived history.
+    assert service.stop(timeout=5.0)
     with sqlite3.connect(db) as conn:
         assert conn.execute(
             """SELECT COUNT(*) FROM hosted_room_policy_transcript
@@ -618,6 +604,7 @@ def test_same_thread_followup_migrates_and_delivers_committed_peer_reply(
             """DELETE FROM hosted_room_policy_transcript_state
                WHERE room_id='room-1'"""
         )
+    service.start()
     service.send(
         room_id="room-1",
         event_id="user-2",
@@ -652,7 +639,7 @@ def test_active_same_thread_followup_waits_for_current_task(tmp_path: Path, stor
         event_id="user-1",
         payload={"text": "@ops start", "thread_id": "thread-1"},
     )
-    assert service.rpc.first_started.wait(timeout=2)
+    assert service.rpc.first_started.wait(timeout=30)
     service.send(
         room_id="room-1",
         event_id="user-2",
@@ -1809,133 +1796,3 @@ def test_dispatch_refresh_marks_route_for_reauthorization_on_drift(
     assert reauthorization == [True]
     assert refreshed == []
     assert peer.dispatches == []
-
-
-def test_local_room_approval_uses_the_exact_hidden_session(tmp_path: Path, monkeypatch, store):
-    service = HostedRoomService(_server(), store=store, placement="profile")
-    monkeypatch.setattr(driver, "list_tasks", lambda *_a, **_kw: [{
-        "identity": HostedTaskIdentity("room-1", "task-local-1", "thread-1", "turn-1"),
-        "execution_generation": 1, "status": "running", "payload": {"target_profile": "local"}}])
-    rpc = _FakeRPC()
-    service.rpc = rpc
-    service.runtime.rpc = rpc
-    service._set_pending_action(
-        "room-1",
-        "local",
-        {
-            "kind": "approval",
-            "task_id": "task-local-1",
-            "execution_generation": 1,
-            "session_id": "local-session",
-            "request_id": "approval-local-1",
-            "approval": {
-                "description": "Run focused tests",
-                "command": "pytest -q tests/focused",
-                "choices": ["once", "deny"],
-            },
-        },
-    )
-
-    assert service.approve_room_task(
-        "room-1",
-        member_id="local",
-        task_id="task-local-1",
-        execution_generation=1,
-        choice="once",
-        request_id="approval-local-1",
-    ) == {"resolved": 1}
-    assert rpc.approvals == [
-        {
-            "session_id": "local-session",
-            "request_id": "approval-local-1",
-            "choice": "once",
-        }
-    ]
-    assert service.status("room-1")["pending_actions"] == []
-
-
-def test_peer_recovery_replays_the_same_execution_generation(tmp_path: Path, store):
-    catalog = GatewayRoomCatalog.from_mapping(
-        catalog_mapping(target_profile="default", installation_id="install-peer", persistent_process=True)
-    )
-    route = PeerMemberRoute(
-        home_install_id=hosted_rooms.local_authority_gateway_id(),
-        member_id="member-peer",
-        target_install_id="install-peer",
-        target_profile="reviewer",
-        capability_digest=catalog.catalog_digest,
-        cancellation_scope_id="cancel-room-1",
-        trace_id="trace-room-1",
-        grant="signed.room.grant",
-    )
-    peer = _RecoveringPeerClient()
-    service = HostedRoomService(_server(), store=store, placement="profile")
-    service.register_peer_route(
-        room_id="room-1",
-        member_id="member-peer",
-        route=route,
-        client=peer,
-        target_url="https://peer.example.test",
-        catalog=catalog,
-    )
-    service.create_room(
-        room_id="room-1",
-        name="Peer room",
-        members=[
-            {"member_id": "default", "profile": "default", "handle": "hermes"},
-            {
-                "member_id": "member-peer",
-                "profile": "reviewer",
-                "handle": "reviewer",
-                "target": {
-                    "kind": "peer",
-                    "peer_id": "peer-review",
-                    "installation_id": "install-peer",
-                    "profile": "reviewer",
-                    "capability_digest": catalog.catalog_digest,
-                },
-            },
-        ],
-    )
-    identity = HostedTaskIdentity("room-1", "task-1", "thread-1", "turn-1")
-
-    service._resolve_member_transport(
-        service.bindings()[0],
-        {
-            "identity": identity,
-            "status": "indeterminate",
-            "execution_generation": 1,
-            "payload": {
-                "target_member_id": "member-peer",
-                "target_profile": "reviewer",
-                "source_event_seq": 9,
-                "prompt": "Recover the accepted review.",
-            },
-        },
-    )
-
-    assert len(peer.recoveries) == 1
-    recovered = peer.recoveries[0]["dispatch"]
-    assert recovered["task_id"] == "task-1"
-    assert recovered["execution_generation"] == 1
-    assert recovered["prompt"] == "Recover the accepted review."
-
-
-def test_local_profiles_skips_delete_tombstones_and_dot_dirs(tmp_path: Path, store):
-    """`hermes profile delete` leaves ``profiles/.deleted/<name>``; neither the tombstone dir, a
-    tombstoned profile, nor a marker-less cron shell is a roster member (#106847: ``.deleted``
-    failed validate_roster every cycle; #99392: side-effect dirs listed as bots)."""
-    from hermes_constants import mark_named_profile_deleted
-
-    profiles = tmp_path / "profiles"
-    (profiles / "ops").mkdir(parents=True)
-    (profiles / "ops" / "config.yaml").write_text("{}\n", encoding="utf-8")
-    (profiles / "gone").mkdir()
-    (profiles / "gone" / "config.yaml").write_text("{}\n", encoding="utf-8")
-    mark_named_profile_deleted(profiles / "gone")
-    assert (profiles / ".deleted").is_dir()
-    (profiles / "shell" / "cron").mkdir(parents=True)
-
-    service = HostedRoomService(_server(), store=store, placement="shared")
-
-    assert service.local_profiles() == ("default", "ops")

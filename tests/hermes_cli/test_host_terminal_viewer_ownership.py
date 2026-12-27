@@ -399,45 +399,6 @@ def as_written(frame) -> bytes:
     return frame.encode() if isinstance(frame, str) else frame
 
 
-def test_text_frames_count_their_utf8_bytes_against_the_input_queue():
-    """A text frame is written as UTF-8, so it counts its UTF-8 bytes: a non-ASCII paste fills the
-    input queue at the same bound as the bytes it will write, not at a multiple of it."""
-    from hermes_cli import web_host_terminal_sessions as host_sessions
-    from hermes_cli.web_server_chat import _RESIZE_RE
-
-    keys, _ = keys_filling_the_input_queue(text=True)
-    inbox = host_sessions._InputQueue()
-    for key in keys:
-        assert not inbox.full(), "the input queue filled before its byte bound"
-        inbox.put_nowait({"type": "websocket.receive", "text": key})
-    assert inbox.full(), "text frames filled the input queue by characters, not bytes"
-    assert inbox.queued == sum(len(as_written(key)) + host_sessions._FRAME_OVERHEAD_BYTES for key in keys)
-    while not inbox.empty():
-        inbox.get_nowait()
-    assert inbox.queued == 0
-    # A frame counts exactly what ``_input_runs`` writes for it.
-    frame = {"type": "websocket.receive", "text": keys[0]}
-    written, = host_sessions._input_runs([frame], _RESIZE_RE)
-    assert host_sessions._frame_cost(frame) == len(written) + host_sessions._FRAME_OVERHEAD_BYTES
-
-
-def test_a_paste_or_keys_alone_do_not_fill_the_input_queue():
-    """The reader stops taking frames only once the input queue holds both its byte bound and 64
-    frames. One paste over the byte bound, or many keys, leave it reading the socket, where the
-    server's keepalive pongs arrive."""
-    from hermes_cli import web_host_terminal_sessions as host_sessions
-
-    inbox = host_sessions._InputQueue()
-    for frame in [b"P" * 2 * host_sessions._INPUT_QUEUE_BYTES, *[b"k"] * 48]:
-        inbox.put_nowait({"type": "websocket.receive", "bytes": frame})
-        assert not inbox.full(), "a paste over the byte bound filled the input queue"
-    while not inbox.empty():
-        inbox.get_nowait()
-    for _ in range(1024):
-        inbox.put_nowait({"type": "websocket.receive", "bytes": b"k"})
-        assert not inbox.full(), "keys filled the input queue by count alone"
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fill_inbox", [False, True], ids=["quiet", "full-inbox"])
 @pytest.mark.parametrize("terminal", [

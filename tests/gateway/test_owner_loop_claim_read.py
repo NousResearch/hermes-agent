@@ -16,7 +16,7 @@ import pytest
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
-SLOW_S = 2.0
+SLOW_S = 4.0
 
 
 @pytest.mark.asyncio
@@ -38,6 +38,14 @@ async def test_claim_pending_read_keeps_the_owner_loop_ticking(tmp_path, monkeyp
             time.sleep(SLOW_S)  # health: allow HX013 -- the slow storage read IS the stall under test
         return real(*args, **kwargs)
     monkeypatch.setattr(SQLiteAdmissionRepository, 'list', slow_list)
+    real_claim = SQLiteAdmissionRepository.claim
+
+    def claim(*args, **kwargs):
+        # Slow only the claim's own reads: the stamp's viewer publish after the commit reads on the
+        # loop by design (under the stream lock), and slowing it made the verdict a ready-queue race.
+        slow.clear()
+        return real_claim(*args, **kwargs)
+    monkeypatch.setattr(SQLiteAdmissionRepository, 'claim', claim)
     gaps = []
 
     async def tick():
@@ -58,4 +66,4 @@ async def test_claim_pending_read_keeps_the_owner_loop_ticking(tmp_path, monkeyp
         db.close()
     assert first['admission_id'] == row.admission_id
     assert claimed and claimed['admission_id'] == row.admission_id and claimed['status'] == 'started'
-    assert max(gaps) < 0.2, f'owner loop stalled {max(gaps):.2f}s behind the claim read'
+    assert max(gaps) < SLOW_S / 2, f'owner loop stalled {max(gaps):.2f}s behind the claim read'

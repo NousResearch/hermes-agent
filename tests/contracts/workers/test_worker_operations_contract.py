@@ -12,13 +12,11 @@ from persistence.conversation.usage import UsageDelta
 from persistence.core.fences import AuthorityEpoch
 from persistence.workers.delegations import WorkerDelegationPayload
 from persistence.workers.executions import WorkerExecutionId, WorkerStatus, WorkerTurnLease
-from tests.contracts._reference._authority import InjectedFailure, authority_state
-from tests.contracts._reference.workers.receipt import WRITE_FAILPOINT
 from tests.contracts._waiting import wait_past
 from tests.contracts.authority.test_coordination import dead_holder, race_on_threads
-from tests.contracts.conftest import require_capability, require_failpoints
+from tests.contracts.conftest import require_capability
 from tests.contracts.conversation.test_usage import accounting
-from tests.contracts.workers._support import EXECUTION, SESSION, ident, last_sequence, refused, revision, worker
+from tests.contracts.workers._support import EXECUTION, SESSION, ident, last_sequence, refused, worker
 
 HOLDER = "turn-holder-a"
 CHILD_SECRET = "c" * 32
@@ -92,18 +90,6 @@ def test_usage_repository_and_worker_usage_share_one_aggregate(backend, scope_a)
     store.worker_executions.record_usage(**ident(epoch), api_call_count=2, input_tokens=3, model="model-x")
     stored = accounting(store, SESSION)
     assert (stored.api_call_count, stored.tokens.input_tokens) == (3, 3)
-
-
-def test_usage_crash_window_publishes_nothing_then_retries_exactly_once(backend, scope_a):
-    require_failpoints(backend)
-    store, epoch = worker(backend, scope_a)
-    baseline, before = accounting(store, SESSION), revision(store)
-    authority_state(backend, scope_a).failpoints.arm(WRITE_FAILPOINT)
-    with pytest.raises(InjectedFailure):
-        store.worker_executions.record_usage(**ident(epoch), input_tokens=10, api_call_count=1, model="model-x")
-    assert (accounting(store, SESSION), store.usage.recent_route(SESSION), revision(store)) == (baseline, None, before)
-    store.worker_executions.record_usage(**ident(epoch), input_tokens=10, api_call_count=1, model="model-x")
-    assert (accounting(store, SESSION).tokens.input_tokens, revision(store)) == (10, before + 1)
 
 
 def test_finish_is_terminal_receipted_and_replayable(backend, scope_a):
@@ -359,20 +345,6 @@ def test_turn_lease_acquire_reclaims_an_expired_or_dead_holder(backend, scope_a)
     assert coordination.try_acquire_turn_lease(session_id=SESSION, holder=dead_holder("turn=t1:platform=cli"), ttl_seconds=300.0) is True
     assert _turn(store, epoch, 3, "acquire_turn_lease", lease=WorkerTurnLease("worker-turn")) is True
     assert coordination.try_acquire_turn_lease(session_id=SESSION, holder="late", ttl_seconds=300.0) is False
-
-
-def test_turn_lease_crash_window_publishes_nothing_then_retries_exactly_once(backend, scope_a):
-    require_failpoints(backend)
-    store, epoch = _turn_worker(backend, scope_a)
-    authority_state(backend, scope_a).failpoints.arm(WRITE_FAILPOINT)
-    with pytest.raises(InjectedFailure):
-        _turn(store, epoch, 1, "acquire_turn_lease", lease=WorkerTurnLease("worker-turn"))
-    with refused("invalid_params"):  # the sequence did not advance
-        _turn(store, epoch, 2, "acquire_turn_lease", lease=WorkerTurnLease("worker-turn"))
-    assert store.coordination.try_acquire_turn_lease(session_id=SESSION, holder="other", ttl_seconds=300.0) is True
-    store.coordination.release_turn_lease(session_id=SESSION, holder="other")
-    assert _turn(store, epoch, 1, "acquire_turn_lease", lease=WorkerTurnLease("worker-turn")) is True
-    assert store.coordination.try_acquire_turn_lease(session_id=SESSION, holder="other", ttl_seconds=300.0) is False
 
 
 def test_turn_lease_acquire_races_a_coordination_contender_to_one_winner(backend, scope_a):

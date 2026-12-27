@@ -98,3 +98,28 @@ def test_restart_declines_every_non_failure_state(tmp_path, monkeypatch):
             sid, session, None) is False
     finally:
         server._sessions.pop(sid, None)
+
+
+def test_failed_build_is_logged_with_the_profile_home(tmp_path, monkeypatch, caplog):
+    """The client only gets the error text; the backend log must name which profile's chat could not
+    start and why, or a multi-profile host has nothing to diagnose from (#162590, #159884)."""
+    sid = "unbuildable-session"
+    session = failed_session(tmp_path, sid)
+    session.update(agent_error=None, agent_ready=threading.Event())
+    session.pop("agent_build_started")
+
+    def unknown_provider(*_a, **_k):
+        raise ValueError("Unknown provider 'claude-subscription-directsdk-experimental'")
+
+    monkeypatch.setattr(server, "_make_agent", unknown_provider)
+    monkeypatch.setattr(server, "_bind_build_profile_scopes", lambda _home: None)
+    monkeypatch.setattr(server, "_open_profile_session_db", lambda _home: None)
+    try:
+        with caplog.at_level("WARNING"):
+            server._start_agent_build(sid, session)
+            assert session["agent_ready"].wait(30)
+        assert "Unknown provider" in session["agent_error"]
+        logged = [r.getMessage() for r in caplog.records if "agent build failed" in r.getMessage()]
+        assert logged and str(tmp_path) in logged[0] and "Unknown provider" in logged[0]
+    finally:
+        server._sessions.pop(sid, None)

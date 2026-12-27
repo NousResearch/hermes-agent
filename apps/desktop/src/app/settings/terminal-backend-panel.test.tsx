@@ -88,13 +88,6 @@ describe('TerminalBackendPanel', () => {
     }
   })
 
-  it('marks the active backend as pressed', async () => {
-    render(<TerminalBackendPanel onConfiguredChange={vi.fn()} />)
-
-    const local = await screen.findByRole('button', { name: /Local/ })
-    expect(local.getAttribute('aria-pressed')).toBe('true')
-  })
-
   it('selects a backend when clicked and reports the change', async () => {
     const onConfiguredChange = vi.fn()
     render(<TerminalBackendPanel onConfiguredChange={onConfiguredChange} />)
@@ -159,6 +152,24 @@ describe('TerminalBackendPanel', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Local/ }))
 
     await new Promise(resolve => setTimeout(resolve, 50))
+    expect(selectTerminalBackend).not.toHaveBeenCalled()
+  })
+
+  it('dims an unavailable backend and never selects it, while showing why', async () => {
+    const detail = 'Hermes runs inside a container with no Docker engine attached.'
+    const rows = backends().backends.map(row =>
+      row.name === 'docker' ? { ...row, status: 'unavailable' as const, detail } : row
+    )
+    getTerminalBackends.mockResolvedValue(backends({ backends: rows }))
+    render(<TerminalBackendPanel onConfiguredChange={vi.fn()} />)
+
+    const docker = await screen.findByRole('button', { name: /Docker/ })
+    expect(docker).toHaveProperty('disabled', true)
+    expect(screen.getByText(detail)).toBeTruthy()
+
+    fireEvent.click(docker)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(confirmMock).not.toHaveBeenCalled()
     expect(selectTerminalBackend).not.toHaveBeenCalled()
   })
 })

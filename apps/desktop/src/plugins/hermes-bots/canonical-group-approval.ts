@@ -10,7 +10,7 @@ export function canonicalApprovalPreview(action: CanonicalPendingAction) {
   const command = text(approval?.command)
   const description = text(approval?.description)
   // A synthetic tool label ("<tool> (…)", as a plugin approval rule sends from
-  // tools/approval.py request_tool_approval) names no command: its description is the
+  // approval/gate.py request_tool_approval) names no command: its description is the
   // operation, which is what the chat approval card shows in its place.
   const labelled = /^<[^>]+> \(/.test(command)
   const actualCommand = labelled ? '' : command

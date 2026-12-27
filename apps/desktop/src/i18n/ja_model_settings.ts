@@ -12,6 +12,8 @@ export const jaModelSettings: TranslationOverride<ModelSettingsTranslations> = {
   moaAggregator: '集約モデル',
   moaAggregatorBilled: '実行モデル · 実行費用の請求先',
   moaReferenceHint: '既定では各ターンに一度だけ助言',
+  moaNotConnected: '未接続',
+  moaOpenProviders: 'プロバイダーを開く',
   setupProviderFallback: 'プロバイダー',
   setUpProvider: name => `${name} を設定`,
   staleAuxBefore: (count, names) => `${count} 件の補助タスク（${names}）は引き続き `,

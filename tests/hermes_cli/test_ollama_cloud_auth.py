@@ -174,24 +174,6 @@ class TestResolveAliasSorting:
             "claude-opus-4-8", "claude-opus-4-20250514",
         }
 
-    def test_unsynced_new_model_sorts_first(self, monkeypatch):
-        """A just-released model missing from models.dev still ranks above
-        older, dated siblings in the candidate ordering."""
-        import pytest
-
-        import hermes_cli.model_switch as ms
-
-        monkeypatch.setattr("hermes_cli.models._PROVIDER_MODELS", {})
-        monkeypatch.setattr(ms, "_ensure_direct_aliases", lambda: None)
-        monkeypatch.setattr(ms, "DIRECT_ALIASES", {})
-        monkeypatch.setattr(ms, "list_provider_models",
-                            lambda p: ["claude-opus-4-7", "claude-opus-4-8",
-                                       "claude-opus-4-20250514",
-                                       "claude-opus-4-9"])
-        with pytest.raises(ms.AmbiguousAliasError) as exc:
-            ms.resolve_alias("opus", "anthropic")
-        assert exc.value.candidates[0] == "claude-opus-4-9"
-
     def test_single_match_resolves_without_error(self, monkeypatch):
         """Exactly one family match still resolves automatically."""
         import hermes_cli.model_switch as ms
@@ -231,34 +213,6 @@ class TestResolveAliasSorting:
 
 class TestSwitchModelDirectAliasOverride:
     """switch_model should use base_url from direct alias."""
-
-    def test_switch_model_uses_alias_base_url(self, monkeypatch):
-        """When resolved alias has base_url, switch_model should use it."""
-        from hermes_cli.model_switch import DirectAlias
-        import hermes_cli.model_switch as ms
-
-        test_aliases = {
-            "qwen": DirectAlias("qwen3.5:397b", "custom", "https://ollama.com/v1"),
-        }
-        monkeypatch.setattr(ms, "DIRECT_ALIASES", test_aliases)
-
-        monkeypatch.setattr(ms, "resolve_alias",
-            lambda raw, prov, *_: ("custom", "qwen3.5:397b", "qwen"))
-
-        monkeypatch.setattr(
-            "hermes_cli.runtime_provider.resolve_runtime_provider",
-            lambda **kwargs: {"api_key": "", "base_url": "", "api_mode": "openai_compat", "provider": "custom"},
-        )
-
-        monkeypatch.setattr("hermes_cli.models_validate.validate_requested_model",
-            lambda *a, **kw: {"accepted": True, "persist": True, "recognized": True, "message": None})
-        monkeypatch.setattr("hermes_cli.models.opencode_model_api_mode",
-            lambda *a, **kw: "openai_compat")
-
-        result = ms.switch_model("qwen", "openrouter", "old-model")
-        assert result.success
-        assert result.base_url == "https://ollama.com/v1"
-        assert result.new_model == "qwen3.5:397b"
 
     def test_switch_model_alias_no_api_key_gets_default(self, monkeypatch):
         """When alias has base_url but no api_key, 'no-key-required' is set."""

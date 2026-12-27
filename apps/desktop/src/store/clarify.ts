@@ -285,6 +285,55 @@ function typedAnswer(question: ClarifyQuestion, text: string): string {
   return question.multiSelect ? JSON.stringify([answer]) : answer
 }
 
+type Gateway = NonNullable<ReturnType<typeof $gateway.get>>
+
+/** The answers a mounted card stages for a request: card edits the server may not hold yet. */
+const cardStages = new Map<string, () => Record<string, null | string>>()
+
+/** A live card publishes its staged answers (qid → answer, null = cleared) for the composer's last answer. */
+export function registerClarifyStage(requestId: string, read: () => Record<string, null | string>): () => void {
+  cardStages.set(requestId, read)
+
+  return () => {
+    if (cardStages.get(requestId) === read) {
+      cardStages.delete(requestId)
+    }
+  }
+}
+
+/**
+ * Complete a clarify request: lock every question's answer (null = skipped) in one ordered run. Questions
+ * the server already holds an answer for go first, so a card edit to one lands before the last open
+ * question's lock closes the request. The card's Confirm and a composer answer that leaves nothing open
+ * both end here, so neither drops an answer the other staged. Rejects when a lock fails.
+ */
+export async function finalizeClarify(
+  gateway: Gateway,
+  request: ClarifyRequest,
+  answers: Record<string, null | string>
+): Promise<{ status?: string }> {
+  const locked = request.lockedAnswers ?? {}
+  const held = request.questions.filter(question => locked[question.qid] !== undefined)
+  const open = request.questions.filter(question => locked[question.qid] === undefined)
+  let reply: { status?: string } = {}
+
+  // Sequential, not Promise.all: a reordered burst could close the batch with a missing answer. Each lock
+  // rides the session's OWNER socket (a profile / Bot Chat switch re-points ambient elsewhere).
+  for (const question of [...held, ...open]) {
+    reply = await requestForOwnedSession<{ status?: string }>(
+      request.sessionId,
+      <R>(...args: Parameters<Gateway['request']>) => gateway.request<R>(...args),
+      'clarify.lock',
+      { answer: answers[question.qid] ?? null, question_id: question.qid, request_id: request.requestId }
+    )
+  }
+
+  // The last lock resolved the batch server-side (or its wait already ended), so no response frame is owed.
+  forgetServerRequest(request.requestId)
+
+  return reply
+}
+
 /**
  * A request's typed answers are locked one at a time in answer order, as the card's Confirm does: an
  * answer is not sent after an earlier one failed, so the server never holds a later answer without it.
@@ -302,6 +351,10 @@ function lockTypedAnswer(request: ClarifyRequest, text: string): null | Promise<
   const answer = typedAnswer(question, text)
   const lockedAnswers = { ...request.lockedAnswers, [question.qid]: answer }
   const last = request.questions.every(entry => lockedAnswers[entry.qid] !== undefined)
+  // The answer that leaves nothing open completes the request with the card's edits to earlier answers.
+  const finalAnswers = last
+    ? { ...request.lockedAnswers, ...cardStages.get(request.requestId)?.(), [question.qid]: answer }
+    : {}
 
   // The store changes before the RPC returns, so a second Enter locks the next question, not this one again.
   if (last) {
@@ -309,10 +362,10 @@ function lockTypedAnswer(request: ClarifyRequest, text: string): null | Promise<
     settleClarify(request, {
       outcome: 'submitted',
       responses: request.questions.map(entry => {
-        const locked = lockedAnswers[entry.qid]
+        const final = finalAnswers[entry.qid]
 
-        return locked
-          ? { question: entry.question, status: 'answered', user_response: lockedAnswer(entry, locked) }
+        return final
+          ? { question: entry.question, status: 'answered', user_response: lockedAnswer(entry, final) }
           : { question: entry.question, status: 'skipped', user_response: null }
       })
     })
@@ -325,19 +378,18 @@ function lockTypedAnswer(request: ClarifyRequest, text: string): null | Promise<
   const sent = previous.then(async earlierSaved => {
     if (earlierSaved) {
       try {
-        const reply = await requestForOwnedSession<{ status?: string }>(
-          request.sessionId,
-          <R>(...args: Parameters<typeof gateway.request>) => gateway.request<R>(...args),
-          'clarify.lock',
-          { answer, question_id: question.qid, request_id: request.requestId }
-        )
+        const reply = last
+          ? await finalizeClarify(gateway, request, finalAnswers)
+          : await requestForOwnedSession<{ status?: string }>(
+              request.sessionId,
+              <R>(...args: Parameters<Gateway['request']>) => gateway.request<R>(...args),
+              'clarify.lock',
+              { answer, question_id: question.qid, request_id: request.requestId }
+            )
 
         if (reply.status === 'expired') {
           // The wait already ended; the tool's own result says how.
           forgetSettledClarify(request.requestId)
-        } else if (last) {
-          // The last lock resolved the batch server-side, so no response frame is owed.
-          forgetServerRequest(request.requestId)
         }
 
         return true
@@ -347,7 +399,9 @@ function lockTypedAnswer(request: ClarifyRequest, text: string): null | Promise<
     }
 
     forgetSettledClarify(request.requestId)
-    rollBackTypedAnswer(request, lockedAnswers, question.qid, answer)
+    // A failed final run brings the card back with the edits it carried (the card that staged them is
+    // gone), so a retry sends them again rather than the older locks.
+    rollBackTypedAnswer(request, last ? finalAnswers : lockedAnswers, question.qid, answer)
 
     return false
   })

@@ -6,12 +6,9 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
 
 import asyncio
 import contextlib
-import contextvars
 import logging
 import os
-import secrets
 import sys
-import threading
 import time
 from datetime import datetime, timezone, UTC
 from typing import Any, Callable, Dict, Optional
@@ -20,11 +17,14 @@ from fastapi import APIRouter, HTTPException, Request
 
 from hermes_cli.auth_constants import _codex_err
 from hermes_cli.web_deps import LateState, late
-from hermes_cli.web_server_oauth import (
-    _external_process_cli_command, _oauth_profile_name, _oauth_sessions, _oauth_sessions_lock, _truncate_token,
+from hermes_cli.web_server_oauth import (  # session registry re-exported: tests and callers use these names
+    _drop_oauth_session, _external_process_cli_command, _gc_oauth_sessions, _new_oauth_session, _oauth_profile_name,
+    _oauth_sessions, _oauth_sessions_lock, _scoped_card, _start_poller, _track_oauth_setup, _truncate_token,
+    is_hermes_minted_anthropic_oauth, login_inherited_from_root, own_credential_pool,
 )
-from hermes_cli.web_models import OAuthSubmitBody
-from hermes_cli.web_routers._common import config_scoped_to_thread, scoped_to_thread
+from hermes_cli.web_models import OAuthStartBody, OAuthSubmitBody
+from hermes_cli.web_routers import oauth_cli_login, oauth_pkce
+from hermes_cli.web_routers._common import config_scoped_to_thread, destructive_profile, scoped_to_thread
 
 _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
@@ -47,7 +47,6 @@ _CODEX_ISSUER = "https://auth.openai.com"
 _JSON_HEADERS = {"Content-Type": "application/json"}
 _CODEX_EXPIRES_IN = 15 * 60  # OpenAI's effective limit
 _CANCELLED: Any = object()
-_OAUTH_SESSION_TTL_SECONDS = 15 * 60
 
 
 def _http_response_error_detail(resp: Any) -> str:
@@ -86,58 +85,6 @@ def _codex_device_code_start_error(resp: Any) -> str:
             "again from the dashboard after checking your OpenAI account settings."
         )
     return f"{message} (HTTP {status}: {detail})" if detail else f"{message} (HTTP {status})"
-
-
-def _new_oauth_session(provider_id: str, flow: str, profile: Optional[str] = None) -> tuple[str, dict[str, Any]]:
-    """Create + register a new OAuth session, return (session_id, session_dict)."""
-    sid = secrets.token_urlsafe(16)
-    sess = {
-        "session_id": sid, "provider": provider_id, "flow": flow, "profile": _oauth_profile_name(profile),
-        "created_at": time.time(),
-        "status": "pending",  # pending | approved | denied | expired | error
-        "error_message": None,
-    }
-    with _oauth_sessions_lock:
-        _oauth_sessions[sid] = sess
-    return sid, sess
-
-
-def _drop_oauth_session(sid: str) -> None:
-    """Forget a session that never got started, so the dashboard does not poll a corpse forever."""
-    with _oauth_sessions_lock:
-        _oauth_sessions.pop(sid, None)
-
-
-def _start_poller(target, sid: str, prefix: str = "oauth-poll") -> None:
-    with _oauth_sessions_lock:
-        sess = _oauth_sessions.get(sid)
-
-    def run() -> None:
-        try:
-            target(sid)
-        finally:  # the session's status is final once its poller returns
-            from hermes_cli.observability.shared_metrics_setup import settle_oauth_setup
-            settle_oauth_setup(sess)
-
-    # The poller saves credentials under ``_profile_scope(sess['profile'])``; an implicit
-    # selector (None) must resolve in the REQUEST's home (a secondary-profile native ticket's
-    # override), so the thread runs in a copy of the starting request's context.
-    context = contextvars.copy_context()
-    threading.Thread(target=context.run, args=(run,), daemon=True, name=f"{prefix}-{sid[:6]}").start()
-
-
-def _track_oauth_setup(flow, session_id: str) -> None:
-    """Hand the setup flow to its session; settle it now if the poller already ended."""
-    from hermes_cli.observability.shared_metrics_setup import (
-        attach_oauth_setup, finish_provider_setup, settle_oauth_setup,
-    )
-    with _oauth_sessions_lock:
-        sess = _oauth_sessions.get(session_id)
-    if sess is None:  # cancelled before the start response even returned
-        finish_provider_setup(flow, "abandoned")
-        return
-    attach_oauth_setup(sess, flow)
-    settle_oauth_setup(sess)
 
 
 def _device_session_started(
@@ -330,7 +277,7 @@ def _codex_full_login_worker(session_id: str) -> None:
             return
 
         tokens = _codex_exchange_tokens(httpx, code_resp)
-        from hermes_cli.auth import _save_codex_tokens
+        from hermes_cli.auth import _save_codex_tokens, mark_provider_active_if_unset
 
         # The cancellation check and the save are one atomic critical section
         # under the lock cancel_oauth_session() uses; otherwise DELETE could
@@ -341,7 +288,8 @@ def _codex_full_login_worker(session_id: str) -> None:
         with _profile_scope(session_profile), _oauth_sessions_lock:
             if _codex_cancelled(sess, session_id, " before token save"):
                 return
-            _save_codex_tokens(tokens)
+            _save_codex_tokens(tokens, set_active=False)
+            mark_provider_active_if_unset("openai-codex")
             sess["status"] = "approved"
         _log.info("oauth/device: openai-codex login completed (session=%s)", session_id)
     except Exception as e:
@@ -404,6 +352,18 @@ _PROVIDER_STATUS: dict[str, tuple[str, Callable[[dict], dict]]] = {
 
 
 def _resolve_provider_status(provider_id: str, status_fn) -> dict[str, Any]:
+    """Dispatch to the right status helper for an OAuth provider entry; an auth.json-backed login a
+    named profile reads from the default profile is marked ``inherited``."""
+    status = _provider_status(provider_id, status_fn)
+    if status_fn is None and status.get("logged_in"):
+        from providers import get_provider_profile
+        # A profile's own ``disconnect_account`` reports inheritance itself (``inherited_from_default``).
+        owns_disconnect = callable(getattr(get_provider_profile(provider_id), "disconnect_account", None))
+        status["inherited"] = not owns_disconnect and login_inherited_from_root(provider_id)
+    return status
+
+
+def _provider_status(provider_id: str, status_fn) -> dict[str, Any]:
     """Dispatch to the right status helper for an OAuth provider entry."""
     try:
         if status_fn is not None:
@@ -418,7 +378,7 @@ def _resolve_provider_status(provider_id: str, status_fn) -> dict[str, Any]:
         # a new OAuth/account provider plugin never renders permanently logged-out.
         raw = hauth.get_auth_status(provider_id)
         if isinstance(raw, dict) and "logged_in" in raw:
-            return _status_card(
+            card = _status_card(
                 raw,
                 raw.get("source") or raw.get("provider") or provider_id,
                 raw.get("source_label") or raw.get("auth_store") or raw.get("auth_store_path")
@@ -427,6 +387,11 @@ def _resolve_provider_status(provider_id: str, status_fn) -> dict[str, Any]:
                 raw.get("expires_at") or raw.get("access_expires_at"),
                 bool(raw.get("has_refresh_token")),
             )
+            # An external CLI's ``logged_in`` is structural (its binary resolves); ``auth_verified`` says whether a
+            # login is actually there, so the app can show a signed-out CLI as signed out (#166755).
+            if "auth_verified" in raw:
+                card["auth_verified"] = bool(raw["auth_verified"])
+            return card
     except Exception as e:
         return {"logged_in": False, "error": str(e)}
     return {"logged_in": False}
@@ -669,6 +634,11 @@ def _oauth_provider_disconnect_hint(provider: dict[str, Any], status: dict[str, 
         return "Managed by that provider's CLI; remove it there."
     if status.get("source") == "env_var":
         return "Remove the API key from Settings → Keys instead."
+    if status.get("inherited"):
+        # Root owns that login: deleting it from here would sign out every profile, and rewriting
+        # the rest of root's rows into this profile would shadow root from then on.
+        return ("Signed in through the default profile; disconnect it there. "
+                f"`hermes -p <profile> auth add {provider.get('id')}` gives this profile a login of its own.")
     return None
 
 
@@ -681,7 +651,7 @@ def _build_oauth_catalog() -> list[dict[str, Any]]:
     for entry in _OAUTH_PROVIDER_CATALOG:
         if entry["id"] not in seen:
             seen.add(entry["id"])
-            rows.append(dict(entry))
+            rows.append(_scoped_card(entry))
     try:
         from hermes_cli.provider_catalog import provider_catalog
         for d in provider_catalog():
@@ -698,20 +668,21 @@ def _build_oauth_catalog() -> list[dict[str, Any]]:
 
 def _profile_account_row(d) -> Optional[dict[str, Any]]:
     """Accounts-tab card for one catalog provider: the generic external card, overlaid with what its
-    profile declares (``account_card``, ``account_status``, an in-app ``start_device_login``). A
-    Keys-tab provider gets a card only when its profile asks for one."""
+    profile declares (``account_card``, ``account_status``, an in-app ``start_device_login`` or
+    ``start_pkce_login``). A Keys-tab provider gets a card only when its profile asks for one."""
     from providers import get_provider_profile
     prof = get_provider_profile(d.slug)
     card = dict(getattr(prof, "account_card", None) or {})
     device = _device_login_profile(d.slug) is not None
-    if d.tab != "accounts" and not (card or device):
+    pkce = oauth_pkce.pkce_login_profile(d.slug) is not None
+    if d.tab != "accounts" and not (card or device or pkce):
         return None
     return {
         "id": d.slug, "name": card.get("name") or d.label,
-        "flow": "device_code" if device else card.get("flow") or "external",
+        "flow": "device_code" if device else ("pkce" if pkce else card.get("flow") or "external"),
         "cli_command": card.get("cli_command") or f"hermes auth add {d.slug}",
         "docs_url": card.get("docs_url") or d.signup_url or "",
-        "status_fn": getattr(prof, "account_status", None),
+        "status_fn": getattr(prof, "account_status", None), "card_extras": oauth_pkce.account_card_extras(card),
     }
 
 
@@ -729,7 +700,10 @@ async def list_oauth_providers(profile: Optional[str] = None):
                 "cli_command": _external_process_cli_command(p["id"], p["cli_command"]),
                 "docs_url": p["docs_url"], "disconnect_hint": disconnect_hint,
                 "disconnect_command": _oauth_provider_disconnect_command(p),
-                "disconnectable": disconnect_hint is None, "status": status,
+                "disconnectable": disconnect_hint is None, "status": status, **p.get("card_extras", {}),
+                **(oauth_cli_login.card_extras(p["id"]) if p["flow"] == "external" else {}),
+                # Only a card that declares it carries `completion`; absent means `provider` (Desktop default).
+                **({"completion": p["completion"]} if p.get("completion") else {}),
             })
         return {"providers": providers}
 
@@ -743,7 +717,12 @@ def _reject_if_not_disconnectable(provider: dict[str, Any], status: dict[str, An
 
 
 def _clear_anthropic_auth() -> bool:
-    """Clear only the Hermes-managed PKCE file and auth-store entry (never ~/.claude/*)."""
+    """Clear the Hermes-managed PKCE file and the pool's Hermes-minted OAuth rows (never ~/.claude/*).
+
+    The card names one sign-in, so its delete removes that sign-in: API-key rows (``hermes auth add
+    anthropic --type api-key``), ``claude_code`` and env-seeded rows stay. Only when nothing is left
+    in the Anthropic pool does the whole auth-store entry go, as before. Only THIS profile's store:
+    a pool read through the default profile's fallback is root's, never rewritten here."""
     cleared = False
     try:
         from agent.anthropic_credentials import _get_hermes_oauth_file
@@ -755,8 +734,16 @@ def _clear_anthropic_auth() -> bool:
         _log.exception("disconnect anthropic OAuth file failed")
         raise
     try:
-        from hermes_cli.auth import clear_provider_auth
-        cleared = clear_provider_auth("anthropic") or cleared
+        from hermes_cli.auth import clear_provider_auth, write_credential_pool
+        rows = own_credential_pool("anthropic")
+        minted = {str(row["id"]) for row in rows if is_hermes_minted_anthropic_oauth(row) and row.get("id")}
+        kept = [row for row in rows if not (isinstance(row, dict) and str(row.get("id")) in minted)]
+        if kept:
+            if minted:
+                write_credential_pool("anthropic", kept, removed_ids=minted)
+                cleared = True
+        else:
+            cleared = clear_provider_auth("anthropic") or cleared
     except Exception:
         _log.exception("disconnect anthropic auth store failed")
         raise
@@ -772,11 +759,19 @@ def _disconnect_http_error(status_code: int, provider_name: str) -> HTTPExceptio
 
 
 @router.delete("/api/providers/oauth/{provider_id}")
-async def disconnect_oauth_provider(provider_id: str, request: Request, profile: Optional[str] = None):
+async def disconnect_oauth_provider(
+    provider_id: str,
+    request: Request,
+    profile: Optional[str] = None,
+    mode: Optional[str] = None,
+    sub: Optional[str] = None,
+):
     """Disconnect an OAuth provider. Token-protected (matches /env/reveal)."""
     _require_token(request)
 
     def _run():
+        from providers import get_provider_profile
+
         catalog_by_id = {p["id"]: p for p in _build_oauth_catalog()}
         provider = catalog_by_id.get(provider_id)
         if provider is None:
@@ -784,6 +779,12 @@ async def disconnect_oauth_provider(provider_id: str, request: Request, profile:
         # Flow-only rejection first so external providers never reach status resolution.
         _reject_if_not_disconnectable(provider, {})
         _reject_if_not_disconnectable(provider, _resolve_provider_status(provider_id, provider.get("status_fn")))
+
+        prof = get_provider_profile(provider_id)
+        disconnect_fn = getattr(prof, "disconnect_account", None) if prof is not None else None
+        if callable(disconnect_fn):
+            return oauth_pkce.disconnect_account(disconnect_fn, provider_id, provider["name"], mode, sub,
+                                                 http_error=_disconnect_http_error)
 
         if provider_id == "anthropic":
             try:
@@ -823,14 +824,7 @@ async def disconnect_oauth_provider(provider_id: str, request: Request, profile:
 # Sessions are in-memory (single-process), expire after 15 min, GC'd on /start.
 
 
-def _gc_oauth_sessions() -> None:
-    cutoff = time.time() - _OAUTH_SESSION_TTL_SECONDS
-    with _oauth_sessions_lock:
-        for sid in [sid for sid, sess in _oauth_sessions.items() if sess["created_at"] < cutoff]:
-            _oauth_sessions.pop(sid, None)
-
-
-def _validate_oauth_profile(profile: Optional[str]) -> str:
+def _validate_oauth_profile(profile: Optional[str]) -> Optional[str]:
     """Validate the requested profile (404 via ``_resolve_profile_dir``) and return its name."""
     profile_name = _oauth_profile_name(profile)
     if profile_name:
@@ -839,8 +833,10 @@ def _validate_oauth_profile(profile: Optional[str]) -> str:
 
 
 @router.post("/api/providers/oauth/{provider_id}/start")
-async def start_oauth_login(provider_id: str, request: Request, profile: Optional[str] = None):
-    """Initiate an OAuth login flow. Token-protected."""
+async def start_oauth_login(
+    provider_id: str, request: Request, profile: Optional[str] = None, body: Optional[OAuthStartBody] = None,
+):
+    """Initiate an OAuth login flow, or run an external CLI's own sign-in (``oauth_cli_login``). Token-protected."""
     _require_token(request)
     _gc_oauth_sessions()
     _validate_oauth_profile(profile)
@@ -850,12 +846,17 @@ async def start_oauth_login(provider_id: str, request: Request, profile: Optiona
     if catalog_entry is None:
         raise HTTPException(status_code=400, detail=f"Unknown provider {provider_id}")
     if catalog_entry["flow"] == "external":
-        raise HTTPException(400, f"{provider_id} uses an external CLI; run `{catalog_entry['cli_command']}` manually")
-    if catalog_entry["flow"] != "device_code":
+        if not await scoped_to_thread(profile, lambda: oauth_cli_login.cli_login_profile(provider_id)):
+            raise HTTPException(400, f"{provider_id} uses an external CLI; run `{catalog_entry['cli_command']}` manually")
+        return await oauth_cli_login.start(provider_id, profile, body.account if body else None)
+    if catalog_entry["flow"] not in ("device_code", "pkce"):
         raise HTTPException(status_code=400, detail="Unsupported flow")
     flow = await _begin_oauth_setup_metric(provider_id, profile)
     try:
-        body = await _start_device_code_flow(provider_id, profile=profile)
+        if catalog_entry["flow"] == "pkce":
+            started = await oauth_pkce.start(provider_id, profile)
+        else:
+            started = await _start_device_code_flow(provider_id, profile=profile)
     except Exception as e:
         await _end_oauth_setup_metric(flow, e)
         if isinstance(e, HTTPException):
@@ -863,8 +864,8 @@ async def start_oauth_login(provider_id: str, request: Request, profile: Optiona
         _log.exception("oauth/start %s failed", provider_id)
         raise HTTPException(status_code=500, detail=str(e))
     if flow is not None:
-        await asyncio.to_thread(_track_oauth_setup, flow, body["session_id"])
-    return body
+        await asyncio.to_thread(_track_oauth_setup, flow, started["session_id"])
+    return started
 
 
 async def _begin_oauth_setup_metric(provider_id: str, profile: Optional[str]):
@@ -897,9 +898,30 @@ async def _end_oauth_setup_metric(flow, exc: Exception) -> None:
 async def submit_oauth_code(
     provider_id: str, body: OAuthSubmitBody, request: Request, profile: Optional[str] = None,
 ):
-    """Submit the auth code for PKCE flows. Token-protected."""
+    """Submit the auth code or pasted callback URL for PKCE flows. Token-protected. The provider
+    lookup runs in the requested profile, the one ``/start`` found it in."""
     _require_token(request)
-    raise HTTPException(status_code=400, detail=f"submit not supported for {provider_id}")
+    requested_profile = _validate_oauth_profile(profile)
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.get(body.session_id)
+    if sess is not None and sess.get("flow") == oauth_cli_login.FLOW:
+        if sess["provider"] != provider_id or sess.get("profile") != requested_profile:
+            raise HTTPException(status_code=400, detail="OAuth session mismatch")
+        return oauth_cli_login.submit(sess, body.code)
+    if await config_scoped_to_thread(requested_profile, lambda: oauth_pkce.pkce_login_profile(provider_id)) is None:
+        raise HTTPException(status_code=400, detail=f"submit not supported for {provider_id}")
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.get(body.session_id)
+        if not sess:
+            raise HTTPException(status_code=404, detail="Session not found or expired")
+        if sess["provider"] != provider_id:
+            raise HTTPException(status_code=400, detail="Provider mismatch for session")
+        if sess.get("profile") != requested_profile:
+            raise HTTPException(status_code=400, detail="OAuth session profile mismatch")
+        if sess.get("flow") != "pkce" or sess.get("_pkce_session") is None:
+            raise HTTPException(status_code=400, detail=f"submit not supported for {provider_id}")
+    # A settled or claimed session reports its verdict as {ok, status, ...} (approved -> ok True).
+    return await oauth_pkce.submit(sess, body.code)
 
 
 # A long-poll answers as soon as what it watches changes, and otherwise after at most this long, so
@@ -933,13 +955,22 @@ async def poll_oauth_session(provider_id: str, session_id: str, profile: Optiona
     if sess.get("profile") != requested_profile:
         raise HTTPException(status_code=400, detail="OAuth session profile mismatch")
 
-    async def _status() -> str:
-        with _oauth_sessions_lock:
-            return "cancelled" if sess.get("cancelled") else sess["status"]
+    cli = sess.get("flow") == oauth_cli_login.FLOW
 
-    # The poller thread writes the session dict, so watching it costs no network.
-    await _long_poll(_status, lambda status: status != "pending", wait, tick=0.25)
+    def _read() -> tuple[str, dict[str, Any]]:
+        with _oauth_sessions_lock:
+            status = "cancelled" if sess.get("cancelled") else sess["status"]
+            return status, (oauth_cli_login.poll_fields(sess) if cli else {})
+
+    async def _status() -> tuple[str, dict[str, Any]]:
+        return _read()
+
+    # The poller thread writes the session dict, so watching it costs no network. A CLI sign-in also answers
+    # once its sign-in URLs change, so the app opens the page while the CLI waits.
+    seen = _read()[1]
+    _, cli_fields = await _long_poll(_status, lambda read: read[0] != "pending" or read[1] != seen, wait, tick=0.25)
     return {
+        **cli_fields,
         "session_id": session_id, "status": sess["status"],
         "error_message": sess.get("error_message"), "expires_at": sess.get("expires_at"),
         # Nous: why a sign-in ended, who signed in, and the default model the completion settled on
@@ -990,9 +1021,42 @@ async def cancel_oauth_session(session_id: str, request: Request, profile: Optio
                 raise HTTPException(status_code=400, detail="OAuth session profile mismatch")
             sess["cancelled"] = True
             _oauth_sessions.pop(session_id, None)
+    if sess is not None:
+        oauth_pkce.close(sess)
+        oauth_cli_login.close(sess)
     if sess is None:
         return {"ok": False, "message": "session not found"}
     # Recorded now, not when the poller next wakes: a Nous/xAI poll can block for the code's lifetime.
     from hermes_cli.observability.shared_metrics_setup import settle_oauth_setup
     await asyncio.to_thread(settle_oauth_setup, sess)
     return {"ok": True, "session_id": session_id}
+
+
+@router.get("/api/providers/oauth/{provider_id}/accounts")
+async def list_cli_login_accounts(provider_id: str, profile: Optional[str] = None):
+    """The profile's pooled accounts of an external CLI provider and their state. Read-only, no secrets."""
+    _validate_oauth_profile(profile)
+
+    def _run():
+        if oauth_cli_login.cli_login_profile(provider_id) is None:
+            raise HTTPException(400, f"{provider_id} has no sign-in Hermes can run")
+        return {"provider": provider_id, "accounts": oauth_cli_login.account_rows(provider_id)}
+
+    return await scoped_to_thread(profile, _run)
+
+
+@router.delete("/api/providers/oauth/{provider_id}/accounts/{entry_id}")
+async def remove_cli_login_account(provider_id: str, entry_id: str, request: Request, profile: Optional[str] = None):
+    """Remove one pooled account (and the sign-in folder Hermes made for it). Token-protected."""
+    _require_token(request)
+    profile = destructive_profile(profile, "DELETE /api/providers/oauth/{provider_id}/accounts/{entry_id}")
+    _validate_oauth_profile(profile)
+
+    def _run():
+        if oauth_cli_login.cli_login_profile(provider_id) is None:
+            raise HTTPException(400, f"{provider_id} has no sign-in Hermes can run")
+        if not oauth_cli_login.remove_account(provider_id, entry_id):
+            raise HTTPException(404, "No such account")
+        return {"ok": True, "provider": provider_id}
+
+    return await scoped_to_thread(profile, _run)

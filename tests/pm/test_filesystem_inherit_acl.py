@@ -43,3 +43,42 @@ def test_a_tree_moved_out_of_a_temporary_directory_inherits_from_its_new_parent(
 
 def test_never_raises(tmp_path):
     assert inherit_parent_acl(tmp_path / "missing") is False
+
+
+@pytest.mark.platforms("windows")
+def test_a_tree_its_parent_passes_read_execute_to_is_never_made_writable(tmp_path):
+    """Checking the tree needs no write into it: a parent whose group grant is full control on the
+    folder only and read+execute below leaves a read-only tree read-only, with no explicit entry."""
+    import win32api
+    import win32security
+    from tests.e2e.core.windows_update.test_paths_and_acls import standard_user_access
+
+    parent, inherit = tmp_path / "plugins", win32security.OBJECT_INHERIT_ACE | win32security.CONTAINER_INHERIT_ACE
+    tree = parent / "example"
+    (tree / "pkg").mkdir(parents=True)
+    (tree / "pkg" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+    user = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    system, admins, users = map(win32security.ConvertStringSidToSid, ("S-1-5-18", "S-1-5-32-544", "S-1-5-32-545"))
+
+    def protect(entries):
+        dacl = win32security.ACL()
+        for sid, flags, mask in entries:
+            dacl.AddAccessAllowedAceEx(win32security.ACL_REVISION, flags, mask, sid)
+        win32security.SetNamedSecurityInfo(str(parent), win32security.SE_FILE_OBJECT,
+                                           win32security.DACL_SECURITY_INFORMATION
+                                           | win32security.PROTECTED_DACL_SECURITY_INFORMATION, None, None, dacl, None)
+
+    protect([(users, 0, 0x001F01FF), (users, inherit | win32security.INHERIT_ONLY_ACE, 0x001200A9),
+             (system, 0, 0x001F01FF), (admins, 0, 0x001F01FF)])
+    try:
+        assert inherit_parent_acl(tree) is True
+
+        dacl = win32security.GetNamedSecurityInfo(str(tree), win32security.SE_FILE_OBJECT,
+                                                  win32security.DACL_SECURITY_INFORMATION).GetSecurityDescriptorDacl()
+        explicit = [dacl.GetAce(i) for i in range(dacl.GetAceCount())
+                    if not dacl.GetAce(i)[0][1] & win32security.INHERITED_ACE]
+        assert explicit == [], explicit
+        assert standard_user_access([tree / "pkg" / "mod.py"]) == {tree / "pkg" / "mod.py": ""}
+    finally:
+        protect([(sid, inherit, 0x001F01FF) for sid in (user, system, admins)])

@@ -102,6 +102,19 @@ def test_subagents_are_not_routed(tmp_path, monkeypatch):
         assert calls == [] and routed.main_requests() == []
 
 
+def test_live_voice_delegation_keeps_the_session_model(tmp_path, monkeypatch):
+    """A reasoning-only voice turn runs on the session's own model; the next typed turn is routed again."""
+    with FakeLLMServer([Text("main")]) as main, FakeLLMServer([Text("routed")]) as routed:
+        monkeypatch.setenv("HERMES_HOME", str(_home(tmp_path, main.base_url, routed.base_url)))
+        calls = _install(monkeypatch, lambda **_: _route(routed.base_url))
+        agent = _agent(main.base_url)
+        agent._voice_reasoning_only_pending = True
+        first = agent.run_conversation("delegated by live voice")
+        assert first["model"] == "fake-model"
+        assert calls == [] and routed.main_requests() == []
+        assert agent.run_conversation("typed", conversation_history=first["messages"])["model"] == "routed-model"
+
+
 @pytest.mark.parametrize("content,text,attached", [
     ("plain words", "plain words", False),
     ([{"type": "text", "text": "@tag look at this"}, {"type": "image_url", "image_url": {"url": "data:x"}}],

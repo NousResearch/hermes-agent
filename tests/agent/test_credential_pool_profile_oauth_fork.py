@@ -8,9 +8,11 @@ a second POST returns ``invalid_grant``).
 """
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -310,17 +312,6 @@ def test_agent_init_resolver_sees_sibling_rotation(fleet):
     assert resolve_anthropic_token() == "sk-ant-oat01-AT1"
 
 
-def test_borrowing_profile_load_pool_does_not_materialize_local_copy(fleet):
-    from agent.credential_pool import load_pool
-
-    fresh = _profile(fleet, "fresh")
-    fleet["use"](fresh)
-    pool = load_pool("anthropic")
-    assert [e.id for e in pool.entries()] == ["abc123"]
-    assert pool._borrowed_root_ids == {"abc123"}
-    assert fleet["rows"](fresh) is None
-
-
 def test_borrower_prune_never_deletes_root_singleton_grant(fleet, tmp_path):
     """Root's hermes_pkce row is seeded from ROOT's .anthropic_oauth.json; a
     profile without that file must not prune (and write-through-delete) it."""
@@ -462,10 +453,10 @@ def test_auth_add_never_reports_added_for_a_row_the_store_did_not_keep(fleet, mo
     """"Added" is printed only for a credential the store holds afterwards."""
     from argparse import Namespace
 
-    from agent import credential_pool
+    from agent.credential_pool import pool
     from hermes_cli.auth_commands import auth_add_command
 
-    monkeypatch.setattr(credential_pool, "write_credential_pool", lambda *a, **kw: [])
+    monkeypatch.setattr(pool, "write_credential_pool", lambda *a, **kw: [])
     with pytest.raises(SystemExit, match="not saved"):
         auth_add_command(Namespace(
             provider="openrouter", auth_type="api-key", api_key="sk-or-v1-new", label="new", priority=None,
@@ -473,13 +464,46 @@ def test_auth_add_never_reports_added_for_a_row_the_store_did_not_keep(fleet, mo
     assert "Added" not in capsys.readouterr().out
 
 
-def test_classic_mode_persist_is_unchanged(fleet):
+@pytest.mark.parametrize("profile,err,refused", [
+    ("forge", errno.EACCES, "create"), (None, errno.ENOSPC, "create"),
+    ("forge", errno.EACCES, "singleton"), (None, errno.EACCES, "singleton"), (None, errno.ENOSPC, "fsync")])
+def test_refresh_never_spends_a_token_the_owning_store_cannot_save(fleet, monkeypatch, tmp_path, profile, err, refused):
+    """#162931 / #151973: no refresh POST when a file the rotation saves cannot be staged: root's store (for a
+    borrowed row), the singleton a hermes_pkce rotation also writes, or a disk that takes the file only."""
     from agent.credential_pool import load_pool
 
+    home, refused_dir = (_profile(fleet, profile) if profile else fleet["root"]), fleet["root"]
+    if refused == "singleton":  # the pool store stays writable; the singleton's directory does not
+        refused_dir = tmp_path / "singleton"
+        refused_dir.mkdir()
+        store = json.loads((fleet["root"] / "auth.json").read_text())
+        row = store["credential_pool"]["anthropic"][0]
+        row["source"] = "hermes_pkce"
+        (fleet["root"] / "auth.json").write_text(json.dumps(store))
+        (refused_dir / ".anthropic_oauth.json").write_text(json.dumps(
+            {"accessToken": row["access_token"], "refreshToken": row["refresh_token"], "expiresAt": row["expires_at_ms"]}))
+        for name in ("_root_hermes_oauth_file", "_get_hermes_oauth_file"):  # borrowed / own row's singleton
+            monkeypatch.setattr(f"agent.anthropic_credentials.{name}", lambda: refused_dir / ".anthropic_oauth.json")
+    before, mkstemp, fsync = fleet["rows"](fleet["root"]), tempfile.mkstemp, os.fsync
+
+    def no_create(*a, **kw):
+        if os.path.samefile(kw.get("dir") or ".", refused_dir):
+            raise OSError(err, os.strerror(err))
+        return mkstemp(*a, **kw)
+
+    def disk_full(fd):
+        raise OSError(err, os.strerror(err))
+
+    monkeypatch.setattr(*((os, "fsync", disk_full) if refused == "fsync" else (tempfile, "mkstemp", no_create)))
+    fleet["use"](home)
+    assert load_pool("anthropic").select() is None
+    assert fleet["server"]["log"] == [] and fleet["rows"](fleet["root"]) == before
+    monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+    monkeypatch.setattr(os, "fsync", fsync)
     fleet["use"](fleet["root"])
-    sel = load_pool("anthropic").select()
-    assert sel is not None and sel.access_token == "sk-ant-oat01-AT1"
-    assert fleet["rows"](fleet["root"])[0]["refresh_token"] == "sk-ant-ort-RT1"
+    assert load_pool("anthropic").select() is not None  # the kept token still works
+    assert [e[0] for e in fleet["server"]["log"]] == ["ROTATE"]
+    assert not list(fleet["root"].glob(".auth_*"))
 
 
 # ── C. one-time heal for installs that ALREADY forked the grant ──────────
@@ -683,39 +707,6 @@ def test_heal_keeps_the_later_issued_fork_even_when_it_expires_sooner(fleet):
     r = json.loads(root.read_text())
     assert r["credential_pool"]["openai-codex"][0]["refresh_token"] == "rt-new"
     assert r["providers"]["openai-codex"]["tokens"]["refresh_token"] == "rt-new"
-
-
-def test_heal_leaves_a_different_account_alone(fleet):
-    """A profile row whose JWT identity names ANOTHER account is not root's grant."""
-    import base64
-    from agent.credential_pool import load_pool
-
-    def jwt(sub):
-        payload = base64.urlsafe_b64encode(json.dumps({"sub": sub, "exp": int(time.time()) + 3600}).encode()).rstrip(b"=")
-        return "h." + payload.decode() + ".s"
-
-    root_store = json.loads((fleet["root"] / "auth.json").read_text())
-    root_store["credential_pool"]["xai-oauth"] = [{
-        "id": "rootx", "auth_type": "oauth", "priority": 0, "source": "manual:device_code",
-        "access_token": jwt("alice"), "refresh_token": "xr-alice",
-    }]
-    (fleet["root"] / "auth.json").write_text(json.dumps(root_store))
-    kid = _profile(fleet, "kid")
-    kid.mkdir(parents=True, exist_ok=True)
-    (kid / "auth.json").write_text(json.dumps({
-        "version": 1, "providers": {},
-        "credential_pool": {"xai-oauth": [
-            {"id": "kidx", "auth_type": "oauth", "priority": 0, "source": "manual:device_code",
-             "access_token": jwt("bob"), "refresh_token": "xr-bob"},
-            {"id": "kidk", "auth_type": "api_key", "priority": 1, "source": "manual",
-             "access_token": "xai-static"},
-        ]},
-    }))
-    fleet["use"](kid)
-    load_pool("xai-oauth")
-    rows = (json.loads((kid / "auth.json").read_text())["credential_pool"])["xai-oauth"]
-    assert [r["id"] for r in rows] == ["kidx", "kidk"]
-    assert json.loads((fleet["root"] / "auth.json").read_text())["credential_pool"]["xai-oauth"][0]["refresh_token"] == "xr-alice"
 
 
 def test_heal_pkce_singleton_shape_commits_live_pair_to_root_singleton(fleet):

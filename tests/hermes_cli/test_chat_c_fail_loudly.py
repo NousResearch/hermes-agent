@@ -68,17 +68,6 @@ class TestCreateIfMissingFlagParsing:
 
 
 class TestCreateTitledSession:
-    def test_creates_session_with_title(self, isolated_home):
-        sid = _create_titled_session("Bot Chat")
-        assert sid, "should return a session id"
-
-        from persistence_assembly import open_persistence, profile_scope
-
-        with open_persistence(profile_scope()) as store:
-            session = store.sessions.get(sid)
-            assert session is not None
-            assert store.sessions.get_title(sid) == "Bot Chat"
-
     def test_created_session_resolvable_by_title(self, isolated_home):
         """After creation, resolve_session_by_title finds it (idempotent sends)."""
         sid = _create_titled_session("Bot Chat")

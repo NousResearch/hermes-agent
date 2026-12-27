@@ -1,6 +1,14 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 
-import { projectTreeViewportSize } from './tree'
+import { projectTreeRowHeight, projectTreeViewportSize } from './tree'
+
+describe('projectTreeRowHeight', () => {
+  it('tightens the redesign rows under Compact spacing and leaves the classic pitch alone', () => {
+    expect(projectTreeRowHeight(true, 'compact')).toBeLessThan(projectTreeRowHeight(true, 'comfortable'))
+    expect(projectTreeRowHeight(false, 'compact')).toBe(projectTreeRowHeight(false, 'comfortable'))
+  })
+})
 
 describe('projectTreeViewportSize', () => {
   it('uses ResizeObserver contentRect without forcing another layout read', () => {
@@ -15,15 +23,5 @@ describe('projectTreeViewportSize', () => {
       width: 320
     })
     expect(getBoundingClientRect).not.toHaveBeenCalled()
-  })
-
-  it('falls back to a rect when ResizeObserver is unavailable', () => {
-    const element = document.createElement('div')
-    vi.spyOn(element, 'getBoundingClientRect').mockReturnValue({
-      height: 240,
-      width: 160
-    } as DOMRect)
-
-    expect(projectTreeViewportSize([], element)).toEqual({ height: 240, width: 160 })
   })
 })

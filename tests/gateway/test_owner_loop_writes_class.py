@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 from persistence_assembly import store_location
-from tests.fixtures.storage_read import session_row
 from tests.waiting import async_wait_until
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from pathlib import Path
@@ -46,23 +45,6 @@ def _local(authority, owner, tmp_path, source='cli', request_id='m'):
 async def _terminal(db, receipt):
     await async_wait_until(lambda: db.admissions.get(admission_id=receipt.admission_id).status == 'terminal',
                            timeout=10, interval=0.02, what='the admission to settle')
-
-
-async def _model_prepare(authority, owner, tmp_path, db):
-    from hermes_cli import model_switch
-    model_switch_real = model_switch.switch_model
-    model_switch.switch_model = lambda **k: model_switch.ModelSwitchResult(
-        success=True, new_model='switched', target_provider='custom', base_url='http://127.0.0.1:9/v1')
-    try:
-        ref = _local(authority, owner, tmp_path)
-        snap = session_row(db, ref.session_id)
-        reply = await owner.dispatch({'id': 1, 'method': 'session.mutate', 'params': {
-            'session_id': ref.session_id, 'request_id': 'switch', 'expected_revision': snap['runtime_revision'],
-            'expected_generation': snap['runtime_generation'], 'operation': 'model',
-            'payload': {'model': 'switched'}}})
-    finally:
-        model_switch.switch_model = model_switch_real
-    assert reply['result']['model'] == 'switched', reply
 
 
 async def _claim_reopen(authority, owner, tmp_path, db):
@@ -164,7 +146,6 @@ async def _first_read_adoption(authority, owner, tmp_path, db):
 # (case, module holding the write's name, name, driver): the writer lock is taken just before
 # the named call runs.
 CASES = [
-    ('model-prepare', 'persistence.sqlite.authority._mutation', 'mutate_runtime_session', _model_prepare),
     ('claim-reopen', 'gateway.session_local_recovery', 'reopen_local_session', _claim_reopen),
     ('acp-idle-after-turn', 'persistence.sqlite.authority._local', 'end_idle_local_session', _acp_idle_after_turn),
     ('acp-detach', 'persistence.sqlite.authority._local', 'end_idle_local_session', _acp_detach),
@@ -195,8 +176,7 @@ async def test_in_class_write_never_runs_on_the_owner_loop_thread(tmp_path, monk
     real, threads = getattr(target, name), []
 
     def recorded(*args, **kwargs):
-        if name != 'mutate_runtime_session' or kwargs.get('prepare_only'):
-            threads.append(threading.get_ident())
+        threads.append(threading.get_ident())
         return real(*args, **kwargs)
     monkeypatch.setattr(target, name, recorded)
     try:

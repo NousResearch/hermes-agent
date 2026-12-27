@@ -1,7 +1,8 @@
 """Exact operator controls for canonical hosted attempts, never legacy replay."""
 from gateway import hosted_room_driver as tasks
 from persistence.core.errors import AuthorityRefusal
-from tui_gateway.hosted_room_driver import HostedRoomBinding, discarded_receipt
+from persistence.gateway.hosted_rooms import InvalidTaskTransitionError
+from tui_gateway.hosted_room_driver import HostedRoomBinding, HostedRoomRuntime, discarded_receipt
 from tui_gateway.hosted_room_prepare_stall import RETRY_TASK_PREFIX
 from tui_gateway.hosted_room_service import attempt_action, task_member_id
 
@@ -9,6 +10,8 @@ _GRANT_ERRORS = frozenset({'invalid_room_grant', 'room_reauthorization_required'
 
 
 class HostedControls:
+    runtime: HostedRoomRuntime  # the service this mixes into owns it
+
     def _control_task(self, room_id, member_id, task_id, execution_generation):
         if (type(execution_generation) is not int or execution_generation < 1
                 or not isinstance(member_id, str) or not member_id
@@ -98,7 +101,9 @@ class HostedControls:
         if local:
             # Every daemon is asked before the policy lock (a reverse RPC under it deadlocks real
             # gateways); a deferred turn is never admitted meanwhile, and the requeue is fenced.
-            self._local_retry_probe(room_id, member_id, task_id, execution_generation)
+            settled = self._local_retry_probe(room_id, member_id, task_id, execution_generation)
+            if settled is not None:
+                return settled  # its lost attempt had answered: published, not run again
         with self._policy_lock:
             task, binding = self._control_task(room_id, member_id, task_id, execution_generation)
             # Unknown is not non-admission. Never advance its hosted generation
@@ -119,24 +124,33 @@ class HostedControls:
         from gateway.session_hosted_member_homes import moved_attempt_gone, unsettled_legacy_homes
         task, binding = self._control_task(room_id, member_id, task_id, execution_generation)
         if task['status'] != 'deferred':
-            return  # refused under the lock
+            return None  # refused under the lock
         held = unsettled_legacy_homes(self, room_id, task)
         if held:
             raise AuthorityRefusal('session_busy', field='home', detail=(
                 f'an older home of this profile may still run this turn: {held[0]}'))
         if moved_attempt_gone(self, room_id, task):
-            return
+            return None
+        # A restart can leave this attempt heading the bot's session as unknown, or an earlier Discard
+        # can have committed its captured answer with the reply lost: resolve that exact attempt first.
+        try:
+            settled = self.runtime.settle_lost_attempt_for_retry(binding, task)
+        except InvalidTaskTransitionError as exc:
+            raise AuthorityRefusal('unknown_execution') from exc
+        if settled is not None:
+            return settled
         rpc, profile = self._resolve_member_transport(binding, task), task['payload']['target_profile']
         ref = getattr(rpc, 'ref', None)
         # A fresh transport to another profile's daemon learns its session id by resolving it.
         session_id = ref.session_id if ref is not None else self.runtime._resume_exact(rpc, room_id, profile)
         if session_id is None:
-            return  # that daemon answered: no room session, nothing runs
+            return None  # that daemon answered: no room session, nothing runs
         info = rpc.info(profile=profile, source='bot_room', session_id=session_id)
         if info.get('status') == 'unknown':
             raise AuthorityRefusal('unknown_execution')
         if info.get('active'):
             raise AuthorityRefusal('session_busy')
+        return None
 
     def _retry_peer(self, binding, task):
         """A member on another gateway may still hold this generation: replay it under its own key

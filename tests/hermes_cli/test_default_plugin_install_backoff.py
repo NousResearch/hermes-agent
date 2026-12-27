@@ -25,7 +25,7 @@ _COORDINATOR = textwrap.dedent("""
     import json, os, sys
     from pathlib import Path
     from tests.waiting import wait_until
-    import hermes_cli.left_core_migration as lcm
+    from hermes_cli.left_core_migration import migrate as lcm_migrate
     import hermes_cli.plugin_catalog as catalog
     from hermes_cli import default_plugins
     from hermes_cli.plugin_catalog import entry_from_mapping
@@ -44,7 +44,7 @@ _COORDINATOR = textwrap.dedent("""
             wait_until(lambda: (signals / "go").exists(), timeout=60, what="signal 'go'")
             return {"ok": False, "error": "fatal: unable to access 'https://github.com/': Could not resolve host"}
         return install
-    lcm._install_into = install_into
+    lcm_migrate._install_into = install_into
     print(json.dumps(default_plugins.install_and_record(say=lambda m: None, wait=30)))
 """)
 
@@ -58,7 +58,8 @@ _BOOT = textwrap.dedent("""
     def spawned(argv, **kwargs):  # the detached child itself would read the live catalog
         with open(signals / "spawned", "a", encoding="utf-8") as fh:
             fh.write("1\\n")
-    default_plugins.subprocess.Popen = spawned
+    # Windows asyncio subclasses subprocess.Popen when the fetch policy imports the gateway.
+    default_plugins._popen_detached = spawned
     print(json.dumps(default_plugins.step_install_default_plugins()))
 """)
 
@@ -73,7 +74,7 @@ def test_boots_during_a_failing_pass_never_repeat_it(tmp_path):
     signals.mkdir()
     (home / "config.yaml").write_text("_config_version: 1\n", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HERMES_", "PYTHONPATH"))}
-    env.update(HOME=str(tmp_path), HERMES_HOME=str(home),
+    env.update(HOME=str(tmp_path), HERMES_HOME=str(home), HERMES_DISABLE_LAZY_INSTALLS="0",  # the real boot step
                PYTHONPATH=str(Path(default_plugins.__file__).parents[1]))
 
     def boot() -> dict:

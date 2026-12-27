@@ -23,6 +23,9 @@ from pathlib import Path
 from dataclasses import asdict, dataclass
 from typing import Any, Collection, Literal, Optional
 
+from hermes_cli.plugins_activation import activation_hint
+
+_RESTART_HINT = "{name} is installed; restart Hermes to load it in this window."
 Badge = Literal["official", "verified"]
 _TIER_BADGES: dict[str, Badge] = {"official": "official", "verified": "verified"}
 # Why a row cannot install, keyed by the reason code the surfaces translate.
@@ -55,34 +58,18 @@ def badge_for(entry: Any) -> Optional[Badge]:
     return _TIER_BADGES.get(entry.tier)
 
 
-# Hermes home key -> the plugin-tree signature the loaded registry was refreshed against.
-_refreshed_at: dict[str, tuple] = {}
 _refresh_lock = threading.Lock()
-
-
-def _plugin_tree_signature() -> tuple:
-    """What decides which platform plugins the bound home loads: every user platform manifest
-    (added, removed, replaced, edited) and the ``plugins.enabled`` / ``plugins.disabled`` lists."""
-    from hermes_cli.config import platform_manifest_stamp
-    from hermes_cli.plugins_cmd import _get_disabled_set, _get_enabled_set
-    return platform_manifest_stamp(), tuple(sorted(_get_enabled_set())), tuple(sorted(_get_disabled_set()))
 
 
 def refresh_platform_plugins() -> None:
     """Load the bound home's plugins so the platform registry matches its plugin tree now. Discovery
-    is cached for the process; a tree that moved since this process last looked (or a registry some
-    other caller loaded before this module first looked) is rediscovered once, then reads are a
-    stat-cheap signature compare."""
+    is cached for the process; a tree that moved since the registry was loaded is rediscovered once,
+    and every other read is a stat-cheap signature compare. A registry loaded against the tree as it
+    is stays as loaded: a second load would replace the modules of a plugin that runs in this process."""
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
-    from hermes_constants import hermes_home_key
-    key = hermes_home_key()
     with _refresh_lock:
-        signature = _plugin_tree_signature()
-        if _refreshed_at.get(key) == signature:
-            discover_plugins()
-            return
-        discover_plugins(force=bool(get_plugin_manager()._discovered))
-        _refreshed_at[key] = signature
+        manager = get_plugin_manager()
+        discover_plugins(force=manager._discovered and manager.tree_changed())
 
 
 def _mtime_ns(path: Path) -> Optional[int]:
@@ -183,7 +170,7 @@ def install_catalog_platform(name: str) -> dict[str, Any]:
     "platforms": [ids], "warnings"}`` on success; else ``{"ok": False, "error", "install_command"}``.
     Only a row :func:`available_catalog_platforms` offers installs: a community (Hermes Labs included)
     or unknown name is refused here, never installed past the list's tier rule."""
-    from hermes_cli.left_core_migration import _first_cause
+    from hermes_cli.left_core_migration.migrate import _first_cause
     from hermes_cli.plugins_cmd_install import dashboard_install_plugin
 
     if (present := _already_installed(name)) is not None:
@@ -200,8 +187,12 @@ def install_catalog_platform(name: str) -> dict[str, Any]:
                                             "install_command": row.install_command}
     plugin_name = str(result.get("plugin_name") or name)
     refresh_platform_plugins()
-    return {"ok": True, "plugin_name": plugin_name, "platforms": platforms_of(plugin_name),
-            "warnings": list(result.get("warnings") or [])}
+    platforms = platforms_of(plugin_name)
+    warnings = list(result.get("warnings") or [])
+    if not platforms:
+        missing = (result.get("activation") or {}).get("missing_dependencies")
+        warnings.append(activation_hint(result) if missing else _RESTART_HINT.format(name=plugin_name))
+    return {"ok": True, "plugin_name": plugin_name, "platforms": platforms, "warnings": warnings}
 
 
 def _already_installed(name: str) -> Optional[dict[str, Any]]:
@@ -215,6 +206,6 @@ def _already_installed(name: str) -> Optional[dict[str, Any]]:
     target = _catalog_installed_dir(name)
     plugin_name = str((_read_manifest(target).get("name") if target else None) or name)
     platforms = platforms_of(plugin_name)
-    warnings = [] if platforms else [f"{plugin_name} is installed; restart Hermes to load it in this window."]
+    warnings = [] if platforms else [_RESTART_HINT.format(name=plugin_name)]
     return {"ok": True, "plugin_name": plugin_name, "platforms": platforms, "warnings": warnings,
             "already_installed": True}

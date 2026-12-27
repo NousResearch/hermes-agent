@@ -62,13 +62,17 @@ _EPOCH_HIGH = 4_000_000_000.0  # 2096
 _STUB_TITLE_LABEL = "best-effort recovered"
 STUB_TITLE_PREFIX = f"[{_STUB_TITLE_LABEL}"
 
+SQLITE3_CLI_MIN_VERSION = (3, 55, 0)
+SQLITE3_CLI_MIN_VERSION_STR = ".".join(str(part) for part in SQLITE3_CLI_MIN_VERSION)
+_SQLITE3_CLI_INSTALL_HINT = "e.g. `brew install sqlite` or the precompiled sqlite-tools from sqlite.org"
+
 SQLITE3_CLI_GUIDANCE = (
-    "A last-resort page-level salvage is available when a `.recover`-capable `sqlite3` command-line shell is "
-    "installed: its `.recover` command can rebuild rows into lost_and_found tables even when the table schemas are "
-    "unreadable (this is a CLI-only feature, not part of Python's sqlite3 module, and some distro builds lack it — "
-    "the shell must include the sqlite_dbpage extension, as the official builds from sqlite.org do). Install such a "
-    "sqlite3 CLI (e.g. `brew install sqlite` or the precompiled sqlite-tools from sqlite.org) so it is on PATH, then "
-    "re-run with --allow-partial."
+    "A last-resort page-level salvage is available when a `.recover`-capable `sqlite3` command-line shell "
+    f"({SQLITE3_CLI_MIN_VERSION_STR} or newer) is installed: its `.recover` command can rebuild rows into "
+    "lost_and_found tables even when the table schemas are unreadable (this is a CLI-only feature, not part of "
+    "Python's sqlite3 module, and some distro builds lack it — the shell must include the sqlite_dbpage extension, "
+    f"as the official builds from sqlite.org do). Install sqlite3 {SQLITE3_CLI_MIN_VERSION_STR}+ "
+    f"({_SQLITE3_CLI_INSTALL_HINT}) so it is on PATH, then re-run with --allow-partial."
 )
 
 # SQLite's WAL-reset bug (https://sqlite.org/wal.html#walresetbug) lets a
@@ -82,16 +86,18 @@ SQLITE3_CLI_GUIDANCE = (
 # generations. A salvage shell must therefore be version-gated, not just
 # capability-gated, before it is pointed at (a copy of) a Hermes database.
 #
-# The predicate is sqlite_support's, so the embedded runtime and the salvage
-# shell can never disagree about which versions are safe.
+# The WAL-reset predicate stays shared with sqlite_support for the embedded
+# runtime; page-level salvage also enforces SQLITE3_CLI_MIN_VERSION (3.55.0+),
+# where `.recover` keeps only the first statement of each schema entry and
+# enables safe mode so recovery stays inside the scratch database.
 
 _WAL_RESET_VULNERABLE_GUIDANCE = (
     "salvage against a Hermes database with the WAL-reset bug "
     "(https://sqlite.org/wal.html#walresetbug, fixed in 3.51.3+ / backports "
     "3.50.7 / 3.44.6; the vulnerable fresh-opener can unlink a live WAL/SHM "
     "pair and split the database into two generations, losing acknowledged "
-    "writes — #100368). Install a fixed sqlite3 CLI (3.51.3+, e.g. `brew "
-    "install sqlite` or the precompiled sqlite-tools from sqlite.org)"
+    f"writes — #100368). Page-level salvage requires sqlite3 {SQLITE3_CLI_MIN_VERSION_STR}+ "
+    f"({_SQLITE3_CLI_INSTALL_HINT})"
 )
 
 
@@ -110,7 +116,7 @@ def _parse_sqlite3_cli_version(binary: str) -> Optional[tuple[int, int, int]]:
     match = re.search(rb"(\d+)\.(\d+)\.(\d+)", probe.stdout)
     if match is None:
         return None
-    return tuple(int(part) for part in match.groups())
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
 
 _last_cli_refusal: dict[str, Any] = {}
@@ -118,18 +124,55 @@ _last_cli_refusal: dict[str, Any] = {}
 
 def find_sqlite3_cli_refusal() -> dict[str, Any]:
     """Why the last :func:`find_sqlite3_cli` call in this process refused: ``{"reason": ...}`` with reason in
-    ``missing``, ``no_dbpage`` (shell cannot run ``.recover``), ``wal_reset_vulnerable``; empty if it succeeded."""
+    ``missing``, ``no_dbpage`` (shell cannot run ``.recover``), ``wal_reset_vulnerable``, ``version_too_old``
+    (below 3.55.0), or ``version_unknown``; empty if it succeeded."""
     return dict(_last_cli_refusal)
 
 
-def find_sqlite3_cli() -> Optional[str]:
-    """A salvage-safe ``.recover``-capable sqlite3 CLI path, or None.
+def _cli_version_refusal(binary: str, version: Optional[tuple[int, int, int]]) -> Optional[dict[str, Any]]:
+    """Refusal record when *binary*'s version is unparseable, fails the WAL-reset gate, or is below 3.55.0."""
+    floor = SQLITE3_CLI_MIN_VERSION_STR
+    if version is None:
+        logger.warning("sqlite3 CLI %s did not report a parseable version; refusing salvage (requires %s+)", binary, floor)
+        return {
+            "reason": "version_unknown", "binary": binary, "minimum_version": floor,
+            "detail": (
+                f"did not report a parseable version; page-level `.recover` salvage requires "
+                f"sqlite3 {floor}+ ({_SQLITE3_CLI_INSTALL_HINT})"
+            ),
+        }
+    version_str = ".".join(str(part) for part in version)
+    if _wal_reset_vulnerable(version):
+        logger.warning(
+            "sqlite3 CLI %s reports version %s, which still carries the "
+            "WAL-reset opener bug; refusing to use it for salvage",
+            binary,
+            version_str,
+        )
+        return {
+            "reason": "wal_reset_vulnerable", "binary": binary, "version": version_str, "minimum_version": floor,
+            "detail": f"reports version {version_str}, which has " + _WAL_RESET_VULNERABLE_GUIDANCE,
+        }
+    if version < SQLITE3_CLI_MIN_VERSION:
+        logger.warning("sqlite3 CLI %s reports version %s; page-level salvage requires %s+", binary, version_str, floor)
+        return {
+            "reason": "version_too_old", "binary": binary, "version": version_str, "minimum_version": floor,
+            "detail": (
+                f"reports version {version_str}; page-level `.recover` salvage requires "
+                f"sqlite3 {floor}+ ({_SQLITE3_CLI_INSTALL_HINT})"
+            ),
+        }
+    return None
 
-    PATH presence is not enough, and neither is ``.recover`` support alone: (1) distro builds can lack the
-    ``sqlite_dbpage`` virtual table ``.recover`` needs — probed once on a scratch DB; (2) a capable CLI can still
-    carry the WAL-reset opener bug (fixed 3.51.3+ / backports 3.50.7 / 3.44.6). The salvage lane only runs it on a
-    snapshot copy, but refusing it keeps vulnerable shells out of the documented workflow. Refusals are recorded
-    for :func:`find_sqlite3_cli_refusal` so callers can say exactly what to install.
+
+def find_sqlite3_cli() -> Optional[str]:
+    """A ``.recover``-capable sqlite3 CLI path meeting the salvage floor (3.55.0+), or None.
+
+    PATH presence and ``.recover`` support are not enough: (1) distro builds can lack the ``sqlite_dbpage``
+    virtual table ``.recover`` needs — probed once on a scratch DB; (2) the shell must report a parseable version
+    that clears the shared WAL-reset opener gate and is at least 3.55.0 (where ``.recover`` keeps only the first
+    statement of each schema entry and enables safe mode). Refusals are recorded for
+    :func:`find_sqlite3_cli_refusal` so callers can say exactly what to install.
     """
     global _last_cli_refusal
     _last_cli_refusal = {}
@@ -140,21 +183,9 @@ def find_sqlite3_cli() -> Optional[str]:
     if not _cli_supports_recover(binary):
         _last_cli_refusal = {"reason": "no_dbpage", "binary": binary}
         return None
-    version = _parse_sqlite3_cli_version(binary)
-    if version is not None and _wal_reset_vulnerable(version):
-        version_str = ".".join(str(part) for part in version)
-        logger.warning(
-            "sqlite3 CLI %s reports version %s, which still carries the "
-            "WAL-reset opener bug; refusing to use it for salvage",
-            binary,
-            version_str,
-        )
-        _last_cli_refusal = {
-            "reason": "wal_reset_vulnerable",
-            "binary": binary,
-            "version": version_str,
-            "detail": f"reports version {version_str}, which has " + _WAL_RESET_VULNERABLE_GUIDANCE,
-        }
+    refusal = _cli_version_refusal(binary, _parse_sqlite3_cli_version(binary))
+    if refusal is not None:
+        _last_cli_refusal = refusal
         return None
     return binary
 
@@ -222,11 +253,13 @@ def _cli_recover_attempts(source: Path, lf_path: Path, sqlite3_bin: str, *, time
         # far more than a pipe buffer holds, so stderr drains to a temp file — an undrained
         # PIPE would block the dump child, stall load's stdin, and burn the whole timeout.
         with tempfile.TemporaryFile(prefix="hermes-recover-dump-stderr-") as dump_stderr:
+            # Start both shells in safe mode (dump also stays read-only) so recovery only
+            # reads the snapshot copy and writes the scratch database.
             dump = subprocess.Popen(
-                [sqlite3_bin, "-readonly", str(source), command], stdout=subprocess.PIPE, stderr=dump_stderr
+                [sqlite3_bin, "-safe", "-readonly", str(source), command], stdout=subprocess.PIPE, stderr=dump_stderr
             )
             load = subprocess.Popen(
-                [sqlite3_bin, str(lf_path)], stdin=dump.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+                [sqlite3_bin, "-safe", str(lf_path)], stdin=dump.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
             )
             assert dump.stdout is not None
             dump.stdout.close()  # let dump receive SIGPIPE if load dies
@@ -670,7 +703,9 @@ def _insert_named_row(
     dest_index = {name: index for index, name in enumerate(dest_columns)}
     mapped: dict[str, Any] = {}
     for name, value in zip(layout, cells):
-        index = dest_index.get(name) if name is not None else None
+        if name is None:
+            continue
+        index = dest_index.get(name)
         if index is None:
             continue
         if value is None and index in notnull_substitutes:

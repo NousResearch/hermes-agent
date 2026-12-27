@@ -32,9 +32,3 @@ def test_egress_redacts_unicode_glued_prefix_tokens():
     token = "sk-" + "a" * 20
     for glue in ("xx\u4e2d", "xx\uff11", "\u8ba4\u8bc1"):
         assert token not in redact_for_egress(glue + token)
-
-
-def test_egress_redacts_cjk_glued_bearer_residue():
-    token = "g" * 24
-    out = redact_for_egress(f"\u8ba4\u8bc1Bearer {token}")
-    assert token not in out

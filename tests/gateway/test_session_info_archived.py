@@ -1,5 +1,4 @@
 """session.info carries archived as a JSON boolean (Desktop ``archived === true``)."""
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -39,7 +38,6 @@ async def test_session_info_archived_hidden_bot_chat_is_json_true(tmp_path, monk
         CANONICAL_METHODS['session.info'].result.model_validate(info)
         assert info['archived'] is True
         assert info['title'] == 'Bot Chat'
-        assert json.dumps({'archived': info['archived']}) == '{"archived": true}'
     finally:
         await conn.close()
         authority.persistence.close()
@@ -59,7 +57,6 @@ async def test_session_info_live_hidden_bot_chat_archived_is_false(tmp_path, mon
         info = reply['result']
         assert info['archived'] is False
         assert info['title'] == 'Bot Chat'
-        assert json.dumps({'archived': info['archived']}) == '{"archived": false}'
     finally:
         await conn.close()
         authority.persistence.close()

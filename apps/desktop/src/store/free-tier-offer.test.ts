@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $freeTierStatus, type FreeTierRequester } from '@/store/free-tier'
@@ -67,6 +68,7 @@ afterEach(() => {
   stop()
   stop = () => undefined
   stopFreeTierOffer()
+  $openAppWindows.set(0)
   closeFreeTierSignIn()
   $freeTierStatus.set(null)
   setOnboardingSurfaceActive('onboarding', false)
@@ -103,14 +105,32 @@ describe('sign-in offer after a finished task', () => {
     expect($freeTierSignIn.get().status).toBe('offer')
   })
 
-  it('due now: claims once and opens the offer', async () => {
+  it('holds a late claim until the last app window closes without claiming twice', async () => {
     const requestGateway = gateway({ statuses: [status(null)] })
-
+    own(requestGateway)
     syncFreeTierOffer(status(0), requestGateway)
+    $openAppWindows.set(1)
     await vi.advanceTimersByTimeAsync(0)
+    expect($freeTierSignIn.get().status).toBe('closed')
 
-    expect(claims(requestGateway)).toBe(1)
+    $openAppWindows.set(0)
+    syncFreeTierOffer($freeTierStatus.get(), requestGateway)
     expect($freeTierSignIn.get()).toEqual({ kind: 'trial', status: 'offer' })
+    expect(claims(requestGateway)).toBe(1)
+  })
+
+  it('drops a held offer when a fresh status says the identity is gone', async () => {
+    const requestGateway = gateway({ statuses: [status(null)] })
+    own(requestGateway)
+    syncFreeTierOffer(status(0), requestGateway)
+    $openAppWindows.set(1)
+    await vi.advanceTimersByTimeAsync(0)
+    $freeTierStatus.set(status(null, false))
+
+    $openAppWindows.set(0)
+    syncFreeTierOffer($freeTierStatus.get(), requestGateway)
+    expect($freeTierSignIn.get().status).toBe('closed')
+    expect(claims(requestGateway)).toBe(1)
   })
 
   it('due later: waits out nudge_due_in, re-reads the status, then claims', async () => {

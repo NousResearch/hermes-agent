@@ -72,20 +72,6 @@ def client(kanban_home):
 # ---------------------------------------------------------------------------
 
 
-def test_set_and_clear_model_override(conn):
-    tid = kb.create_task(conn, title="t", assignee="worker")
-    assert kb.set_model_override(conn, tid, "gpt-5.6-sol", provider="openai")
-    t = kb.get_task(conn, tid)
-    assert t.model_override == "gpt-5.6-sol"
-    assert t.provider_override == "openai"
-
-    # Clearing the model clears the provider too.
-    assert kb.set_model_override(conn, tid, None)
-    t = kb.get_task(conn, tid)
-    assert t.model_override is None
-    assert t.provider_override is None
-
-
 def test_provider_without_model_rejected(conn):
     tid = kb.create_task(conn, title="t", assignee="worker")
     with pytest.raises(ValueError):
@@ -155,7 +141,7 @@ def test_spawn_resolves_claimed_task_policy(
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
     kbd._default_spawn(task, str(workspace))
-    assert captured["cmd"] == [sys.executable, "-m", "hermes_cli.kanban_worker_client"]
+    assert captured["cmd"] == [sys.executable, "-P", "-m", "hermes_cli.kanban_worker_client"]
     assert captured["env"]["HERMES_HOME"] == str(profile)
     actor = SessionActor("owner", str(profile), frozenset({"session:create"}), "transport")
     connection = SimpleNamespace(

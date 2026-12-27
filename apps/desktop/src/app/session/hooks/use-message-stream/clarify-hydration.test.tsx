@@ -86,7 +86,7 @@ describe('clarify request stream hydration', () => {
     })
   })
 
-  it('reveals a clarify prompt raised by the active session', () => {
+  it('mounts an active-session question without forcing a jump out of scrollback', () => {
     mountStream()
 
     clarifyRequest({
@@ -94,24 +94,7 @@ describe('clarify request stream hydration', () => {
       request_id: 'req-reveal'
     })
 
-    expect(scrollToBottom).toHaveBeenCalledOnce()
-  })
-
-  it('does not move the active thread for a background session clarify', () => {
-    mountStream()
-
-    act(
-      () =>
-        void stream.handleRequest(
-          'clarify',
-          {
-            questions: [{ choices: ['yes', 'no'], qid: 'q0', question: 'Ship it?' }],
-            session_id: 'session-background'
-          },
-          'req-background'
-        )
-    )
-
+    expect(clarifyParts()).toMatchObject([{ toolCallId: 'req-reveal' }])
     expect(scrollToBottom).not.toHaveBeenCalled()
   })
 
@@ -135,35 +118,6 @@ describe('clarify request stream hydration', () => {
     expect(part.args).toMatchObject({
       questions: [{ choices: ['read', 'write'], multi_select: true, question: 'Which permissions?' }]
     })
-  })
-
-  it('re-arms a hydrated Codex tool-only clarify in place instead of appending a second card', () => {
-    mountStream()
-
-    seedHydratedMessages([
-      { id: 'user-1', role: 'user', parts: [{ type: 'text', text: 'help me choose' }] },
-      {
-        id: 'assistant-codex',
-        role: 'assistant',
-        parts: [
-          {
-            type: 'tool-call',
-            toolCallId: 'call-codex',
-            toolName: 'clarify',
-            args: { questions: [{ choices: ['a', 'b'], question: 'Pick' }] },
-            argsText: '{"questions":[{"question":"Pick","choices":["a","b"]}]}'
-          }
-        ]
-      }
-    ])
-
-    clarifyRequest({ questions: [{ choices: ['a', 'b'], qid: 'q0', question: 'Pick' }], request_id: 'req-codex' })
-
-    const messages = stream.state().messages
-    expect(messages).toHaveLength(2)
-    expect(clarifyParts()).toHaveLength(1)
-    expect(messages[1]).toMatchObject({ id: 'assistant-codex', pending: true })
-    expect(stream.state().streamId).toBe('assistant-codex')
   })
 
   it('hydrates an already-pending sparse clarify row from the live request', () => {

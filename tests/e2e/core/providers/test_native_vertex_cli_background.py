@@ -28,7 +28,7 @@ import pytest
 
 pytest.importorskip("google.auth", reason="Vertex minting needs google-auth (CI installs it)")
 
-from tests.e2e.core.cli_tmux._classic import kill_home_processes, require_tmux
+from tests.e2e.core.cli_tmux._classic import adopt_tmux_orphans, kill_home_processes, require_tmux
 from tests.e2e.core.providers._native_helpers import make_home, messages
 from tests.fakes.providers.vertex import PROJECT, REGION, SA_EMBEDDED_PROJECT, FakeVertex, Say, hermes_setup
 
@@ -83,33 +83,34 @@ def _drive(fake: FakeVertex, tmp_path: Path):
     # `-t file` like the sibling Vertex suites: the default toolset trips #109115 (terminal.notify's
     # anyOf schema), tracked in test_native_vertex_tools.py, which is not what this test is about.
     argv = [sys.executable, "-m", "hermes_cli.main", "chat", "--cli", "--yolo", "-t", "file"]
-    try:
-        subprocess.run(["tmux", "-L", sock, "-f", os.devnull, "new-session", "-d", "-s", "p", "-x", "160", "-y", "48",
-                        "-c", str(nh.project), *argv], env=env, check=True, timeout=30)
-        tmux("set", "-g", "remain-on-exit", "on")
-        wait_for("\u2624 ", timeout=120)  # the status bar: the app owns the terminal (raw mode)
-
-        # The CLI resolves its route at the first turn (as main did); /config reads that route.
-        submit("hello vertex")
-        wait_for("foreground ok", timeout=120)
-
-        mints_before_config = len(fake.token_requests)
-        submit("/config")
-        config_screen = wait_for("Google OAuth (Vertex AI)", timeout=30)
-        assert "Microsoft Entra ID" not in config_screen
-        assert len(fake.token_requests) == mints_before_config, "/config minted a Vertex token to display it"
-
-        submit(f"/bg {BG_MARK} compute something")
-        wait_for(BG_ANSWER, timeout=120)
-    finally:
-        # Independent steps: a tmux failure or a graceful stop that times out still kills every
-        # process on this home (the fake server is stopped by the caller's own finally).
+    with adopt_tmux_orphans():
         try:
-            tmux("kill-server")
+            subprocess.run(["tmux", "-L", sock, "-f", os.devnull, "new-session", "-d", "-s", "p", "-x", "160", "-y", "48",
+                            "-c", str(nh.project), *argv], env=env, check=True, timeout=30)
+            tmux("set", "-g", "remain-on-exit", "on")
+            wait_for("\u2624 ", timeout=120)  # the status bar: the app owns the terminal (raw mode)
+
+            # The CLI resolves its route at the first turn (as main did); /config reads that route.
+            submit("hello vertex")
+            wait_for("foreground ok", timeout=120)
+
+            mints_before_config = len(fake.token_requests)
+            submit("/config")
+            config_screen = wait_for("Google OAuth (Vertex AI)", timeout=30)
+            assert "Microsoft Entra ID" not in config_screen
+            assert len(fake.token_requests) == mints_before_config, "/config minted a Vertex token to display it"
+
+            submit(f"/bg {BG_MARK} compute something")
+            wait_for(BG_ANSWER, timeout=120)
         finally:
-            kill_home_processes(nh.hermes_home, lambda: subprocess.run(
-                [sys.executable, "-m", "hermes_cli.main", "gateway", "stop"], cwd=nh.project, env=env,
-                capture_output=True, text=True, timeout=60, check=False))
+            # Independent steps: a tmux failure or a graceful stop that times out still kills every
+            # process on this home (the fake server is stopped by the caller's own finally).
+            try:
+                tmux("kill-server")
+            finally:
+                kill_home_processes(nh.hermes_home, lambda: subprocess.run(
+                    [sys.executable, "-m", "hermes_cli.main", "gateway", "stop", "--yes"], cwd=nh.project, env=env,
+                    capture_output=True, text=True, timeout=60, check=False))
     return nh
 
 

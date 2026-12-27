@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Literal, NoReturn, Sequence
 
-from tools.ansi_strip import strip_ansi as _strip_ansi
+from utils.text import strip_ansi as _strip_ansi
 
 
 ConsoleStatus = Literal["ok", "error", "confirm_required", "exit", "clear"]
@@ -614,7 +614,7 @@ def _sessions_stats(_engine: HermesConsoleEngine, args: list[str]) -> str:
     with _session_db() as store:
         total = store.sessions.count_sessions()
         listable = store.sessions.count_sessions(
-            SessionCountQuery(exclude_children=True, exclude_sources=INTERNAL_LISTING_SOURCES))
+            SessionCountQuery(exclude_children=True, exclude_sources=INTERNAL_LISTING_SOURCES, include_hidden=False))
         lines = [
             f"Total sessions: {total}",
             f"Listable sessions: {listable}",

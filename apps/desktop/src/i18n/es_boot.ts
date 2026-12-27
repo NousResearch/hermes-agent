@@ -4,6 +4,8 @@ import type { TranslationOverrides } from './define-locale'
 export const esBoot = {
   boot: {
     ready: 'Hermes Desktop está listo',
+    loadingDesktopHeadline: 'Cargando la app de escritorio…',
+    loadingSubtitle: 'Se abrirá aquí en cuanto tu agente esté listo. Esto puede tardar un momento.',
     desktopBootFailedWithMessage: message => `Falló el arranque del escritorio: ${message}`,
     steps: {
       connectingGateway: 'Conectando el gateway de escritorio en vivo',
@@ -12,6 +14,15 @@ export const esBoot = {
       retryingRemoteBackend: 'Reconectando al backend remoto de Hermes…',
       startingDesktopConnection: 'Iniciando la conexión de escritorio',
       startingHermesDesktop: 'Iniciando Hermes Desktop…'
+    },
+    // Los textos de arranque de la Webapp: una pestaña del navegador no nombra la app de escritorio (lib/boot-copy).
+    webapp: {
+      ready: 'Hermes está listo',
+      loadingHeadline: 'Cargando la app web…',
+      steps: {
+        startingConnection: 'Iniciando la conexión',
+        startingHermes: 'Iniciando Hermes…'
+      }
     },
     errors: {
       backgroundExited:
@@ -37,7 +48,8 @@ export const esBoot = {
       permission: 'Hermes no pudo escribir en su carpeta de datos (problema de permisos).',
       diskFull: 'El disco está lleno, así que Hermes no pudo iniciarse.',
       portInUse: 'Otro programa está usando el puerto de red que necesita Hermes.',
-      installMissing: 'Falta parte de la instalación de Hermes. Elige Reparar instalación para restaurarla.'
+      installMissing: 'Falta parte de la instalación de Hermes. Elige Reparar instalación para restaurarla.',
+      savedState: 'Esta versión de Hermes no puede leer parte de tu trabajo guardado, así que no se inició.'
     },
     failure: {
       title: 'Hermes no pudo iniciarse',
@@ -54,6 +66,9 @@ export const esBoot = {
       back: 'Atrás',
       openLogs: 'Abrir registros',
       repairHint: 'La reparación vuelve a ejecutar el instalador y puede tardar unos minutos en una máquina nueva.',
+      savedStateGuide: 'Abrir la guía de recuperación',
+      savedStateHint:
+        'Si hace poco pasaste a una versión anterior de Hermes, vuelve a instalar la más reciente. Si no, sigue la guía para restaurar tus chats de antes de la actualización.',
       remoteSignInHint: signInLabel =>
         `Cierra la sesión guardada del navegador remoto y abre ${signInLabel}. Usa el gateway local para cambiar al backend incluido.`,
       signOutAndSignIn: 'Cerrar sesión e iniciar sesión',
@@ -71,6 +86,7 @@ export const esBoot = {
       signedInMessage: 'Reconectando con el gateway remoto…',
       signInIncompleteTitle: 'Inicio de sesión incompleto',
       signInIncompleteMessage: 'La ventana de inicio de sesión se cerró antes de que terminara la autenticación.',
+      browserSignInIncompleteMessage: 'El inicio de sesión no se completó en el navegador.',
       signInFailed: 'No se pudo iniciar sesión',
       signInToRemoteGateway: 'Iniciar sesión en el gateway remoto',
       signInWithProvider: provider => `Iniciar sesión con ${provider}`,

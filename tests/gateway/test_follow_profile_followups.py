@@ -235,3 +235,280 @@ async def test_follow_session_runs_the_profiles_current_toolsets_and_a_frozen_on
     finally:
         await owner.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_follow_session_runs_an_mcp_server_the_profile_added_after_creation(home):
+    """Issue #166394: a following Bot Chat re-reads live ``mcp_servers`` (including private values)
+    each turn; pinned-toolset and editor-MCP sessions keep their frozen servers."""
+    from dataclasses import replace
+    from gateway.session_policy import active_policy, policy_for_source, policy_scope
+    old_srv = {'url': 'http://127.0.0.1:8/mcp', 'headers': {'Authorization': 'Bearer old-tok'}}
+    new_srv = {'url': 'http://127.0.0.1:9/mcp', 'headers': {'Authorization': 'Bearer new-tok'}}
+    _profile(home, 'old', 1, 'k', mcp_servers={'old_srv': old_srv})
+    store, runner, authority, owner = _owner(home)
+    try:
+        follow = await _create_bot_chat(owner, authority, home, 'follow-mcp')
+        pinned = await _create_bot_chat(owner, authority, home, 'pinned-mcp', toolsets=['web'])
+        _profile(home, 'old', 1, 'k', mcp_servers={'old_srv': old_srv, 'new_srv': new_srv})
+        follow_policy = policy_for_source(runner, follow.source)
+        with policy_scope(follow_policy, authority=authority):
+            assert {'old_srv', 'new_srv'} <= set(active_policy().toolsets)
+            cfg = follow_policy.config(authority)
+            assert cfg['mcp_servers']['new_srv']['headers'] == {'Authorization': 'Bearer new-tok'}
+            assert {'old_srv', 'new_srv'} <= set(follow_policy.current_toolsets(cfg))
+        pinned_policy = policy_for_source(runner, pinned.source)
+        with policy_scope(pinned_policy, authority=authority):
+            assert set(active_policy().toolsets) == {'web'}
+            pinned_cfg = pinned_policy.config(authority)
+            assert set(pinned_cfg.get('mcp_servers', {})) == {'old_srv'}
+            assert pinned_cfg['mcp_servers']['old_srv']['headers'] == {'Authorization': 'Bearer old-tok'}
+        editor_policy = replace(follow_policy, editor_mcp_json='{"scope":"s","fingerprint":"f","schemas":{}}')
+        assert set(editor_policy.config(authority, secrets=False).get('mcp_servers', {})) == {'old_srv'}
+        # Rotated private values reach the following chat on a fresh owner (no in-memory frozen secrets).
+        authority._local_config_secrets = {}
+        rotated = {'url': 'http://127.0.0.1:8/mcp', 'headers': {'Authorization': 'Bearer rotated-tok'}}
+        _profile(home, 'old', 1, 'k', mcp_servers={'old_srv': rotated, 'new_srv': new_srv})
+        with policy_scope(follow_policy, authority=authority):
+            cfg = follow_policy.config(authority)
+            assert cfg['mcp_servers']['old_srv']['headers'] == {'Authorization': 'Bearer rotated-tok'}
+            assert cfg['mcp_servers']['new_srv']['headers'] == {'Authorization': 'Bearer new-tok'}
+        # Removing mcp_servers from the profile removes them from the following chat too.
+        _profile(home, 'old', 1, 'k')
+        with policy_scope(follow_policy, authority=authority):
+            assert 'mcp_servers' not in follow_policy.config(authority)
+            assert not ({'old_srv', 'new_srv'} & set(active_policy().toolsets))
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_managed_worker_bootstrap_hydrates_current_toolsets_for_follow_session(home, monkeypatch):
+    """A managed-worker follow session receives newly added MCP servers in its worker toolsets and
+    discovery allowlist; a pinned-toolset session keeps its creation-time toolsets."""
+    import os
+    from agent.managed_worker import discover_profile_mcp
+    from gateway import session_managed_worker as smw
+    from gateway.session_policy import policy_for_source, restore_policy
+
+    old_srv = {'url': 'http://127.0.0.1:8/mcp', 'headers': {'Authorization': 'Bearer old-tok'}}
+    new_srv = {'url': 'http://127.0.0.1:9/mcp', 'headers': {'Authorization': 'Bearer new-tok'}}
+    _profile(home, 'm', 1, 'k', gateway={'managed_workers': True}, mcp_servers={'old_srv': old_srv})
+    store, runner, authority, owner = _owner(home)
+    try:
+        base = {'source': 'cli', 'cwd': str(home), 'provider': 'custom',
+                'base_url': 'http://127.0.0.1:1/v1', 'follow_profile_config': True}
+        r_follow = await owner.dispatch({'id': 'f', 'method': 'session.create', 'params': {'request_id': 'mw-f', **base}})
+        r_pinned = await owner.dispatch({'id': 'p', 'method': 'session.create', 'params': {
+            'request_id': 'mw-p', **base, 'toolsets': ['old_srv']}})
+        assert 'result' in r_follow and 'result' in r_pinned
+        f_sid, p_sid = r_follow['result']['session_id'], r_pinned['result']['session_id']
+        f_policy = policy_for_source(runner, authority.sessions[f_sid].source)
+        p_policy = policy_for_source(runner, authority.sessions[p_sid].source)
+        assert smw.policy_if_managed(f_policy) is f_policy
+
+        rotated = {'url': 'http://127.0.0.1:8/mcp', 'headers': {'Authorization': 'Bearer rot-tok'}}
+        _profile(home, 'm', 1, 'k', gateway={'managed_workers': True}, mcp_servers={'old_srv': rotated, 'new_srv': new_srv})
+        scope = {'profile_id': str(home), 'session_id': f_sid, 'execution_id': 'e1', 'generation': 1,
+                 'pid': os.getpid(), 'birth': 0, 'secret': 's', 'epoch': 1}
+        f_frame = smw._bootstrap(authority, SimpleNamespace(session_id=f_sid), {'payload': {'text': 'hi'}}, f_policy, scope)
+        p_frame = smw._bootstrap(authority, SimpleNamespace(session_id=p_sid), {'payload': {'text': 'hi'}}, p_policy,
+                                 {**scope, 'session_id': p_sid})
+
+        restored_f = restore_policy(f_frame['policy'])
+        restored_p = restore_policy(p_frame['policy'])
+        assert {'old_srv', 'new_srv'} <= set(restored_f.toolsets)
+        f_mcp = json.loads(restored_f.config_json)['mcp_servers']
+        assert f_mcp['old_srv']['headers'] == {'Authorization': 'Bearer rot-tok'}
+        assert f_mcp['new_srv']['headers'] == {'Authorization': 'Bearer new-tok'}
+        assert set(restored_p.toolsets) == {'old_srv'}
+        assert set(json.loads(restored_p.config_json).get('mcp_servers', {})) == {'old_srv'}
+
+        allowed = []
+        monkeypatch.setattr('tools.mcp.manager.discover_mcp_tools',
+                            lambda *, allowed_mcp_names=None, **kw: allowed.extend(allowed_mcp_names or []))
+        discover_profile_mcp(restored_f)
+        assert 'new_srv' in allowed
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_follow_session_drops_removed_mcp_servers_and_cached_secrets_on_empty_profile(home):
+    """Removing ``mcp_servers`` when it is the profile's last section leaves ``{}``; the next turn
+    must drop the server and never recover its cached private value, while unreadable/missing configs
+    still degrade gracefully."""
+    from gateway.session_policy import active_policy, policy_for_source, policy_scope
+    from hermes_cli import config_effective
+
+    only_srv = {'url': 'http://127.0.0.1:8/mcp', 'headers': {'Authorization': 'Bearer retired-secret'}}
+    (home / 'config.yaml').write_text(json.dumps({'mcp_servers': {'only_srv': only_srv}}))
+    store, runner, authority, owner = _owner(home)
+    try:
+        follow = await _create_bot_chat(owner, authority, home, 'empty-profile-mcp')
+        policy = policy_for_source(runner, follow.source)
+        assert policy.config_secret_ref is not None
+        assert 'only_srv' in policy.toolsets
+
+        # Remove mcp_servers leaving a valid empty {} config file; cached secrets remain in memory.
+        (home / 'config.yaml').write_text('{}\n')
+        with policy_scope(policy, authority=authority):
+            assert 'only_srv' not in active_policy().toolsets
+            cfg = policy.config(authority)
+            assert 'mcp_servers' not in cfg
+            assert 'retired-secret' not in json.dumps(cfg)
+            assert 'only_srv' not in policy.current_toolsets(cfg)
+        assert 'mcp_servers' not in policy.config(authority)
+
+        # Missing or corrupt config.yaml with no last-good cache/backup degrades gracefully.
+        (home / 'config.yaml').unlink()
+        assert policy.read_profile(authority) is None
+        import shutil
+        shutil.rmtree(home / 'backups', ignore_errors=True)
+        (home / 'config.yaml').write_text('mcp_servers: [unclosed\n')
+        config_effective._LAST_GOOD_USER_RAW.pop(str(home / 'config.yaml'), None)
+        config_effective._EFFECTIVE_CACHE.pop(str(home / 'config.yaml'), None)
+        assert policy.read_profile(authority) is None
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_follow_session_keeps_cached_mcp_secrets_when_the_profile_is_missing_or_unreadable(home):
+    """A missing or unreadable ``config.yaml`` falls back to the frozen ``mcp_servers`` with their cached
+    private values (in-process and managed-worker config); a valid empty ``{}`` profile drops both."""
+    import shutil
+    from gateway.session_managed_worker import _worker_config
+    from gateway.session_policy import policy_for_source, policy_scope
+    from hermes_cli import config_effective
+
+    srv = {'url': 'http://127.0.0.1:8/mcp', 'headers': {'Authorization': 'Bearer cached-tok'}}
+    _profile(home, 'm', 1, 'k', mcp_servers={'srv': srv})
+    store, runner, authority, owner = _owner(home)
+    try:
+        policy = policy_for_source(runner, (await _create_bot_chat(owner, authority, home, 'cached-mcp')).source)
+        path = home / 'config.yaml'
+        shutil.rmtree(home / 'backups', ignore_errors=True)
+
+        def unreadable():
+            path.write_text('mcp_servers: [unclosed\n')
+            config_effective._LAST_GOOD_USER_RAW.pop(str(path), None)
+            config_effective._EFFECTIVE_CACHE.pop(str(path), None)
+        for broken in (path.unlink, unreadable):
+            broken()
+            assert policy.read_profile(authority) is None
+            with policy_scope(policy, authority=authority):
+                for cfg in (policy.config(authority), _worker_config(authority, policy)):
+                    assert cfg['mcp_servers']['srv']['headers'] == {'Authorization': 'Bearer cached-tok'}
+        path.write_text('{}\n')
+        with policy_scope(policy, authority=authority):
+            assert 'cached-tok' not in json.dumps(policy.config(authority))
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_managed_worker_bootstrap_carries_one_profile_route_even_when_the_profile_moves_mid_read(home, monkeypatch):
+    """The worker's model, endpoint and key are the profile's current ones for a following session, all from
+    one read; a pick that still holds and a session that does not follow keep their own model."""
+    import os
+    from gateway import run, session_managed_worker as smw
+    from gateway.session_policy import policy_for_source, restore_policy
+
+    managed = {'gateway': {'managed_workers': True}}
+    _profile(home, 'old', 1, 'k-old', **managed)
+    store, runner, authority, owner = _owner(home)
+    try:
+        policies = {}
+        for name, extra in (('follow', {'follow_profile_config': True}),
+                            ('safe', {'follow_profile_config': True, 'safe_mode': True, 'model': 'explicit'}),
+                            ('ignore', {'follow_profile_config': True, 'ignore_user_config': True, 'model': 'explicit'}),
+                            ('pick', {'follow_profile_config': True, 'model': 'picked'}), ('frozen', {'model': 'fixed'})):
+            created = await owner.dispatch({'id': name, 'method': 'session.create', 'params': {
+                'request_id': name, 'source': 'cli', 'cwd': str(home), 'toolsets': [], 'provider': 'custom',
+                'base_url': 'http://127.0.0.1:1/v1', **extra}})
+            assert 'result' in created, created
+            sid = created['result']['session_id']
+            policies[name] = sid, policy_for_source(runner, authority.sessions[sid].source)
+
+        def route(name):
+            sid, policy = policies[name]
+            scope = {'profile_id': str(home), 'session_id': sid, 'execution_id': 'e1', 'generation': 1,
+                     'pid': os.getpid(), 'birth': 0, 'secret': 's', 'epoch': 1}
+            frame = smw._bootstrap(authority, SimpleNamespace(session_id=sid), {'payload': {'text': 'hi'}}, policy, scope)
+            child = restore_policy(frame['policy'])
+            return child.model, child.base_url, frame['api_key'] or child.config()['model'].get('api_key')
+
+        _profile(home, 'old', 1, 'k-rotated', **managed)
+        assert route('pick') == ('picked', 'http://127.0.0.1:1/v1', 'k-rotated')
+        _profile(home, 'a', 2, 'k-a', **managed)
+        assert route('follow') == route('pick') == ('a', 'http://127.0.0.1:2/v1', 'k-a')
+        assert route('frozen') == ('fixed', 'http://127.0.0.1:1/v1', 'k-old')
+        for name in ('safe', 'ignore'):
+            assert route(name)[:2] == ('explicit', 'http://127.0.0.1:1/v1')
+
+        real, reads = run._load_gateway_config, []
+        def moves_after_first_read(path=None):
+            config = real(path)
+            if not reads:
+                _profile(home, 'b', 3, 'k-b', **managed)
+            reads.append(path)
+            return config
+        monkeypatch.setattr(run, '_load_gateway_config', moves_after_first_read)
+        assert route('follow') == ('a', 'http://127.0.0.1:2/v1', 'k-a')
+        assert route('follow') == ('b', 'http://127.0.0.1:3/v1', 'k-b')
+        assert reads
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_managed_worker_fallbacks_come_from_the_same_profile_read_as_its_route(home, monkeypatch):
+    """A profile edit right after the chain is resolved never pairs one profile's fallback model with the
+    other's ``providers`` endpoint and key; the next turn moves whole. A bypass session carries neither."""
+    import os
+    from gateway import session_managed_worker as smw, session_worker_construct as swc
+    from gateway.run_config_loaders import GatewayConfigLoadersMixin as Loaders
+    from gateway.session_policy import policy_for_source, restore_policy
+
+    def profile(name, port):
+        _profile(home, name, port, f'k-{name}', gateway={'managed_workers': True},
+                 providers={'spare': {'base_url': f'http://127.0.0.1:{port}/spare', 'api_key': f'spare-{name}'}},
+                 fallback_providers=[{'provider': 'custom:spare', 'model': f'backup-{name}'}])
+    profile('a', 1)
+    store, runner, authority, owner = _owner(home)
+    runner._refresh_fallback_model = lambda: Loaders._refresh_fallback_model(runner)
+    try:
+        policies = {}
+        for name, extra in (('follow', {}), ('bypass', {'ignore_user_config': True, 'model': 'explicit',
+                                                       'provider': 'custom', 'base_url': 'http://127.0.0.1:1/v1'})):
+            live = await _create(owner, authority, home, name, **extra)
+            policies[name] = policy_for_source(runner, live.source), live.source.chat_id
+
+        def route(name):
+            policy, sid = policies[name]
+            scope = {'profile_id': str(home), 'session_id': sid, 'execution_id': 'e1', 'generation': 1,
+                     'pid': os.getpid(), 'birth': 0, 'secret': 's', 'epoch': 1}
+            frame = smw._bootstrap(authority, SimpleNamespace(session_id=sid), {'payload': {'text': 'hi'}}, policy, scope)
+            child = restore_policy(frame['policy'])
+            chain = swc.construct_kwargs(frame)['fallback_model'] or []
+            spare = (child.config().get('providers') or {}).get('spare') or {}
+            return child.model, [e['model'] for e in chain], spare.get('api_key')
+
+        real = swc._fallback_chain
+        def moved_after(*args):
+            chain = real(*args)
+            profile('b', 2)
+            return chain
+        monkeypatch.setattr(swc, '_fallback_chain', moved_after)
+        assert route('follow') == ('a', ['backup-a'], 'spare-a')
+        assert route('follow') == ('b', ['backup-b'], 'spare-b')
+        assert route('bypass')[:2] == ('explicit', [])
+    finally:
+        await owner.close()
+        store.close_all_db_handles()

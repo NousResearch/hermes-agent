@@ -7,7 +7,6 @@ import logging
 import os
 import shutil
 import sqlite3
-import sys
 import tempfile
 import threading
 import time
@@ -16,10 +15,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from persistence.sqlite._state.holders import read_only_db_uri
+from persistence.sqlite._state.holders import foreign_state_db_holders, read_only_db_uri
 from hermes_cli.sqlite_safe_read import connect_tracked, read_header_bytes_preopen
 
-from .._backend import translated
+from .._backend import _store_error, translated
+from ..authority.state_compat import read_state_compat_facts
 
 from . import _recovery
 from ._base import AdminFile
@@ -219,7 +219,8 @@ def _safe_copy_db(src: Path, dst: Path, *, timeout_seconds: float = 10.0) -> boo
             # One step: SQLite restarts a multi-step backup whenever another connection writes the
             # source, and a WAL reader never blocks a writer however long the copy takes.
             # Run off the main thread so a SIGTERM is serviced during the copy (_OffThreadCopy).
-            copier = _OffThreadCopy(lambda: _wal_copy_until_deadline(conn, backup_conn, _check_backup_progress))
+            wal_dst = backup_conn
+            copier = _OffThreadCopy(lambda: _wal_copy_until_deadline(conn, wal_dst, _check_backup_progress))
             copier.run()
         else:
             _stepped_rollback_journal_copy(conn, backup_conn, _check_backup_progress)
@@ -267,12 +268,58 @@ def _query_ro_sqlite(path: Path, fn):
         _close_quietly(conn)
 
 
+@contextmanager
+def _file_read_errors():
+    """The contract's errors for a read of any file; unlike ``translated()``, a disk-full error here says nothing about
+    the current root's disk, so its emergency reserve stays."""
+    try:
+        yield
+    except sqlite3.Error as exc:
+        raise _store_error(exc) from exc
+
+
+def _read_only_file(path: Path, timeout_s: float) -> closing[sqlite3.Connection]:
+    """One tracked ``mode=ro`` connection to *path* that waits at most ``timeout_s`` for a lock, closed on exit."""
+    try:
+        uri = read_only_db_uri(path)
+    except RuntimeError as exc:  # a symlink loop on Python 3.11 and 3.12; later versions fail the open instead
+        raise sqlite3.OperationalError(f"unable to open database file: {exc}") from exc
+    return closing(connect_tracked(uri, uri=True, timeout=timeout_s, tracking_path=path, connect_fn=sqlite3.connect))
+
+
+def _probe_verdict(exc: BaseException) -> Optional[bool]:
+    """Only SQLite reporting bad bytes (NOTADB/CORRUPT) accuses the file; failing to open or read it
+    (CANTOPEN, IOERR, BUSY, a Windows sharing violation) proves nothing, so the verdict is ``None``."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    return False if code is not None and code & 0xFF in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT) else None
+
+
+def _wal_may_hold_pages(path: Path) -> bool:
+    """Whether *path* has a ``-wal`` sidecar SQLite may still read committed pages from.
+
+    A crashed writer can leave every committed page, page 1 included, in the WAL while the main
+    file is short or its header is damaged; a read-only open still serves those rows (#140053).
+    A sidecar that cannot be stat'd is not proof it is empty, so SQLite's probe decides.
+    """
+    # SQLite keeps a symlinked database's -wal beside the file the link resolves to.
+    target = Path(os.path.realpath(path))
+    try:
+        return target.with_name(target.name + "-wal").stat().st_size > 0
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
 def verify_sqlite_integrity(
     path: Path, *, check_header: bool = True, run_pragma: bool = True,
     max_bytes: int = DEFAULT_INTEGRITY_CHECK_MAX_BYTES) -> dict:
     """Verify a SQLite database: existence + minimum size, header magic, then a read-only
-    ``PRAGMA integrity_check`` (or a cheap structural probe above ``max_bytes``)."""
-    def _done(message: str, valid: bool = False, size: Optional[int] = None) -> dict:
+    ``PRAGMA integrity_check`` (or a cheap structural probe above ``max_bytes``).
+
+    ``valid`` is tri-state: ``True``, ``False`` (the bytes are bad), or ``None`` when the file could
+    not be read right now (locked or held). Callers must not restore over a ``None`` (#147938)."""
+    def _done(message: str, valid: Optional[bool] = False, size: Optional[int] = None) -> dict:
         return {"valid": valid, "message": message, "size": size}
     try:
         st = path.stat()
@@ -281,17 +328,41 @@ def verify_sqlite_integrity(
     except OSError as exc:
         return _done(f"cannot stat: {exc}")
     size = st.st_size
+    # A short main file or a bad header magic is decided by SQLite itself when a WAL may still
+    # hold the pages and the caller asked for the probe; without either the raw verdict stands.
+    wal_may_serve = run_pragma and _wal_may_hold_pages(path)
+    note = ""
+    raw_verdict = ""  # what the main file alone says, when only the WAL can still serve it
     if size < 100:  # SQLite minimum viable size (header + 1 page)
-        return _done(f"too small ({size} bytes) to be a valid SQLite database", size=size)
-    if check_header:
+        raw_verdict = f"too small ({size} bytes) to be a valid SQLite database"
+        note = f"main file only {size} bytes, read through its WAL; "
+    elif check_header:
         # Refused when a live connection exists: close() would cancel this process's POSIX locks
-        # (see sqlite_safe_read); verification targets offline snapshots/backup artifacts anyway.
+        # (see sqlite_safe_read). An OSError (a Windows sharing violation) or a short read is
+        # refused too. Neither is evidence of corruption, so SQLite's own probe decides below.
         head = read_header_bytes_preopen(path, length=len(_SQLITE_HEADER))
-        if head is None:
-            return _done("cannot read header", size=size)
-        if head != _SQLITE_HEADER:
-            return _done(f"missing SQLite header magic (got {head[:16].hex()!r})", size=size)
-    if max_bytes > 0 and size > max_bytes:
+        if head is None or len(head) < len(_SQLITE_HEADER):
+            note = "cannot read header; "
+        elif head != _SQLITE_HEADER:
+            raw_verdict = f"missing SQLite header magic (got {head[:16].hex()!r})"
+            note = f"main header damaged (got {head[:16].hex()!r}), read through its WAL; "
+    if raw_verdict:
+        if not wal_may_serve:
+            return _done(raw_verdict, size=size)
+        # A stale or torn -wal (shorter than its header, or frames that never committed) opens
+        # as an EMPTY database whose integrity check passes; only pages SQLite can see prove the
+        # WAL still serves the database, or that empty schema would be kept over the snapshot.
+        geometry, exc = _query_ro_sqlite(path, lambda c: tuple(
+            c.execute(f"PRAGMA {pragma}").fetchone()[0] for pragma in ("page_count", "page_size")))
+        if exc is not None:
+            return _done(f"{note}page probe failed: {exc}", _probe_verdict(exc), size=size)
+        if not geometry[0]:
+            return _done(f"{raw_verdict}; its -wal holds no page SQLite can read", size=size)
+        # The main file's few bytes say nothing about the data walk: the WAL may serve gigabytes.
+        scanned = max(size, geometry[0] * geometry[1])
+    else:
+        scanned = size
+    if max_bytes > 0 and scanned > max_bytes:
         # O(1) probe: the header check caught the zeroed signature; reading sqlite_master + page
         # geometry catches malformed-schema and truncated-header-page classes without a data walk.
         _, exc = _query_ro_sqlite(path, lambda c: (
@@ -299,9 +370,9 @@ def verify_sqlite_integrity(
             c.execute("SELECT count(*) FROM sqlite_master").fetchone()))
         if exc is not None:
             kind = "failed" if isinstance(exc, sqlite3.DatabaseError) else "error"
-            return _done(f"schema probe {kind}: {exc}", size=size)
+            return _done(f"{note}schema probe {kind}: {exc}", _probe_verdict(exc), size=size)
         return _done(
-            f"size {size:,} bytes exceeds max_bytes {max_bytes:,}; "
+            f"{note}size {scanned:,} bytes exceeds max_bytes {max_bytes:,}; "
             "skipped PRAGMA integrity_check (header + schema probe passed)",
             valid=True, size=size)
     if run_pragma:
@@ -309,57 +380,13 @@ def verify_sqlite_integrity(
             path, lambda c: [str(r[0]) for r in c.execute("PRAGMA integrity_check")])
         if exc is not None:
             kind = "cannot open database" if isinstance(exc, sqlite3.DatabaseError) else "integrity check error"
-            return _done(f"{kind}: {exc}", size=size)
+            return _done(f"{note}{kind}: {exc}", _probe_verdict(exc), size=size)
         if rows == ["ok"]:
-            return _done("integrity check passed", valid=True, size=size)
+            return _done(f"{note}integrity check passed", valid=True, size=size)
         return _done(f"integrity check failed: {'; '.join(rows[:5])}", size=size)
+    if note:
+        return _done(note.rstrip("; "), None, size=size)
     return _done("header check passed", valid=True, size=size)
-
-
-def _foreign_db_holder_pids(db_path: Path) -> Optional[list[int]]:
-    """PIDs of OTHER processes holding *db_path* or its WAL/SHM open.
-
-    Linux-only ``/proc/<pid>/fd`` scan (no psutil dependency), preserving the
-    kernel's ``(deleted)`` suffix so an already-unlinked sidecar generation
-    (the split-brain fingerprint) still counts as held. Returns
-    ``None`` when the scan is unavailable (non-Linux, or /proc unreadable);
-    callers must treat ``None`` as "unknown", not as "no holders".
-    """
-    if not sys.platform.startswith("linux"):
-        return None
-
-    def _canonical(path: str) -> str:
-        return os.path.normcase(
-            os.path.abspath(path.removesuffix(" (deleted)"))
-        )
-
-    canonical_db = _canonical(os.fspath(db_path))
-    watched = {canonical_db, canonical_db + "-wal", canonical_db + "-shm"}
-    pids: list[int] = []
-    try:
-        own_pid = os.getpid()
-        for pid_str in os.listdir("/proc"):
-            if not pid_str.isdigit():
-                continue
-            pid = int(pid_str)
-            if pid == own_pid:
-                continue
-            fd_dir = f"/proc/{pid}/fd"
-            try:
-                fds = os.listdir(fd_dir)
-            except OSError:
-                continue
-            for fd in fds:
-                try:
-                    target = os.readlink(f"{fd_dir}/{fd}")
-                except OSError:
-                    continue
-                if _canonical(target) in watched:
-                    pids.append(pid)
-                    break
-    except OSError:
-        return None
-    return pids
 
 
 def _restore_epoch(path: Path) -> int:
@@ -420,7 +447,7 @@ def _restore_epoch_source(src: Path, dst: Path):
         yield prepared
 
 
-def _restore_db_pages(src: Path, dst: Path) -> bool:
+def _restore_db_pages(src: Path, dst: Path, before_publish: Optional[Callable[[], None]] = None) -> bool:
     """Restore a SQLite database from snapshot *src* into live *dst*.
 
     Uses SQLite's backup() API to write snapshot pages into the live
@@ -439,22 +466,30 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
     closed (returns ``False``) and the caller reports the file as skipped.
     Callers go through ``restore_from``, which validates *src* and holds
     the maintenance reservation and epoch floor around this publication.
+
+    ``before_publish`` runs once before the first byte of *dst* changes, while no other
+    connection can commit to it: a copy of what is about to be replaced taken there holds every
+    acknowledged commit. If it raises, nothing is published and the restore returns ``False``.
     """
     from hermes_cli.sqlite_safe_read import connect_tracked
 
     dst_conn: Optional[sqlite3.Connection] = None
     try:
         dst_conn = connect_tracked(str(dst), tracking_path=dst)
-        try:
-            # Force a WAL checkpoint so the backup starts from a clean
-            # state rather than writing on top of a deep WAL.
-            dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        except sqlite3.Error as exc:
-            # Optional: backup() still publishes over a deep WAL, just less tidily.
-            logger.debug("Pre-restore WAL checkpoint of %s skipped: %s", dst, exc)
+        if before_publish is None:
+            try:
+                # Force a WAL checkpoint so the backup starts from a clean
+                # state rather than writing on top of a deep WAL.
+                dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error as exc:
+                # Optional: backup() still publishes over a deep WAL, just less tidily.
+                logger.debug("Pre-restore WAL checkpoint of %s skipped: %s", dst, exc)
         src_conn = sqlite3.connect(read_only_db_uri(src), uri=True)  # health: allow HX015 -- the backup being restored, not a live store
         try:
-            src_conn.backup(dst_conn)
+            if before_publish is None:
+                src_conn.backup(dst_conn)
+            else:
+                _backup_with_writers_held_off(src_conn, dst_conn, before_publish)
         finally:
             src_conn.close()
         dst_conn.close()
@@ -466,6 +501,10 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
             # The data is restored; only the snapshot's file mode could not be carried over.
             logger.warning("Restored %s but could not apply the snapshot's file mode: %s", dst, exc)
         return True
+    except _PrePublishFailed as exc:
+        _close_quietly(dst_conn)
+        logger.error("Restore of %s stopped before publication: %s", dst, exc)
+        return False
     except (sqlite3.Error, OSError, ValueError) as exc:  # ValueError: an unrepresentable path
         logger.warning("SQLite safe restore failed for %s -> %s: %s", src, dst, exc)
         # Release our own handle on *dst* before the fallback: on Windows an
@@ -476,68 +515,128 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
                 dst_conn.close()
             except sqlite3.Error as close_exc:
                 logger.debug("Closing %s before the fallback restore failed: %s", dst, close_exc)
-        # Fallback: unlink+move.  This still works for
-        # the common case where no other process holds the DB open.
-        from hermes_cli.sqlite_safe_read import (
-            LiveConnectionError,
-            offline_file_access,
-        )
+        return _replace_db_file(src, dst, before_publish)
 
+
+class _PrePublishFailed(Exception):
+    """Nothing was published and the fallback must not run: ``before_publish`` raised (the error is
+    ``__cause__``), or the snapshot cannot be published with writers held off."""
+
+
+def _backup_with_writers_held_off(src_conn: sqlite3.Connection, dst_conn: sqlite3.Connection,
+                                  before_publish: Callable[[], None]) -> None:
+    """``src_conn.backup(dst_conn)`` with ``before_publish`` run under the destination's write lock.
+
+    SQLite takes the destination's write transaction on the first backup step and holds it until
+    the last one commits, so a one-page first step leaves a window where *dst* is still untouched
+    on disk and no other connection can commit. A source of one page would finish (and commit) in
+    that first step, and a one-page database holds no table, so it is refused.
+    """
+    if src_conn.execute("PRAGMA page_count").fetchone()[0] < 2:
+        raise _PrePublishFailed("the snapshot holds no table; refusing to publish it")
+    ran = False
+
+    def _progress(status: int, _remaining: int, _total: int) -> None:
+        nonlocal ran
+        if ran or status != sqlite3.SQLITE_OK:
+            return
+        ran = True
         try:
-            holders = _foreign_db_holder_pids(dst)
-            if holders:
-                # Replacing the inode under a live holder is the split-brain
-                # corruption class: the holder keeps writing through a
-                # deleted-inode fd, and removing its sidecars
-                # detaches the WAL index it is checkpointing through. The
-                # backup-API path above is the live-safe route; if it failed,
-                # fail closed rather than corrupt.
-                logger.error(
-                    "Refusing unlink+move restore of %s: process(es) %s still "
-                    "hold the database or its WAL open. Stop them and retry.",
-                    dst, holders,
-                )
-                return False
-            # The foreign-pid scan above deliberately excludes THIS process,
-            # but an in-process store handle (the agent's own handle during
-            # /snapshot restore, a second store handle, a read pool)
-            # is exactly as much of a live holder: unlinking the DB and its
-            # sidecars under it leaves this process on deleted-inode fds,
-            # the same split brain, produced first-party
-            # (``/proc/self/fd`` shows ``state.db-wal (deleted)`` right
-            # after this fallback runs under a tracked connection).
-            # ``offline_file_access`` fails CLOSED when any tracked
-            # connection to *dst* is live and holds the connection-lifecycle
-            # lock across the whole swap so no new connection can appear
-            # mid-replace.
-            with offline_file_access(dst, what="unlink+move restore of"):
-                tmp = dst.parent / f".{dst.name}.snap_restore"
-                shutil.copy2(src, tmp)
-                dst.unlink(missing_ok=True)
-                # Drop the destination's sidecars before installing the
-                # snapshot. The snapshot is a checkpointed ``sqlite3.backup()``
-                # image (see ``_safe_copy_db``) that owns no WAL, so any
-                # ``-wal``/``-shm`` still sitting here describes the database we
-                # just unlinked: an ungracefully killed gateway leaves them
-                # behind, which is exactly when a restore gets run. SQLite
-                # replays that foreign WAL over the restored file on the next
-                # open and the database comes up "malformed" (or silently
-                # resurrects post-snapshot rows). The backup excludes the same
-                # sidecars for the same reason.
-                for _sidecar_suffix in ("-wal", "-shm", "-journal"):
-                    dst.with_name(dst.name + _sidecar_suffix).unlink(missing_ok=True)
-                shutil.move(str(tmp), str(dst))
-            return True
-        except LiveConnectionError as exc2:
+            before_publish()
+        except Exception as exc:  # health: allow BLE001 -- any failure stops the publication
+            raise _PrePublishFailed(str(exc)) from exc
+
+    src_conn.backup(dst_conn, pages=1, progress=_progress)
+
+
+def _replace_db_file(src: Path, dst: Path, before_publish: Optional[Callable[[], None]]) -> bool:
+    """The unlink+move fallback of ``_restore_db_pages``; ``False`` (logged) when refused or failed."""
+    from hermes_cli.sqlite_safe_read import (
+        LiveConnectionError,
+        offline_file_access,
+    )
+
+    # SQLite keeps a symlinked database's sidecars beside the file the link resolves to: replace
+    # that file and its sidecars, and leave the link in place.
+    target = Path(os.path.realpath(dst))
+    tmp = target.parent / f".{target.name}.snap_restore"
+    try:
+        # A scan that cannot finish reports a (-1, reason) holder, so an
+        # unknown answer refuses here the same as a live holder does.
+        holders = foreign_state_db_holders(target)
+        if holders:
+            # Replacing the inode under a live holder is the split-brain
+            # corruption class: the holder keeps writing through a
+            # deleted-inode fd, and removing its sidecars
+            # detaches the WAL index it is checkpointing through. The
+            # backup-API path above is the live-safe route; if it failed,
+            # fail closed rather than corrupt.
             logger.error(
-                "Refusing unlink+move restore of %s: %s Close the in-process "
-                "database handles (or restart Hermes) and retry.",
-                dst, exc2,
+                "Refusing unlink+move restore of %s: other processes hold "
+                "the database or its WAL open, or the holder scan could not "
+                "rule them out (%s). Stop them and retry.",
+                dst, holders,
             )
             return False
-        except (OSError, ValueError) as exc2:  # ValueError: a path the OS cannot represent
-            logger.error("Fallback restore also failed for %s -> %s: %s", src, dst, exc2)
-            return False
+        # The foreign-pid scan above deliberately excludes THIS process,
+        # but an in-process store handle (the agent's own handle during
+        # /snapshot restore, a second store handle, a read pool)
+        # is exactly as much of a live holder: unlinking the DB and its
+        # sidecars under it leaves this process on deleted-inode fds,
+        # the same split brain, produced first-party
+        # (``/proc/self/fd`` shows ``state.db-wal (deleted)`` right
+        # after this fallback runs under a tracked connection).
+        # ``offline_file_access`` fails CLOSED when any tracked
+        # connection to *dst* is live and holds the connection-lifecycle
+        # lock across the whole swap so no new connection can appear
+        # mid-replace.
+        with offline_file_access(target, what="unlink+move restore of"):
+            # Copied through SQLite, never byte for byte: a snapshot whose pages sit in its -wal
+            # has a main file that alone opens as an empty or unreadable database.
+            tmp.unlink(missing_ok=True)
+            if not _safe_copy_db(src, tmp):
+                logger.error("Refusing unlink+move restore of %s: no consistent copy of %s", dst, src)
+                return False
+            staged = verify_sqlite_integrity(tmp)
+            if staged["valid"] is not True:
+                logger.error("Refusing unlink+move restore of %s: the staged copy did not verify (%s)",
+                             dst, staged["message"])
+                return False
+            tmp.chmod(src.stat().st_mode)
+            if before_publish is not None:
+                try:
+                    before_publish()
+                except Exception as exc:  # health: allow BLE001 -- any failure stops the publication
+                    logger.error("Restore of %s stopped before publication: %s", dst, exc)
+                    return False
+            target.unlink(missing_ok=True)
+            # Drop the destination's sidecars before installing the
+            # snapshot. The staged copy is a checkpointed ``sqlite3.backup()``
+            # image that owns no WAL, so any
+            # ``-wal``/``-shm`` still sitting here describes the database we
+            # just unlinked: an ungracefully killed gateway leaves them
+            # behind, which is exactly when a restore gets run. SQLite
+            # replays that foreign WAL over the restored file on the next
+            # open and the database comes up "malformed" (or silently
+            # resurrects post-snapshot rows). The backup excludes the same
+            # sidecars for the same reason.
+            for _sidecar_suffix in ("-wal", "-shm", "-journal"):
+                target.with_name(target.name + _sidecar_suffix).unlink(missing_ok=True)
+            shutil.move(str(tmp), str(target))
+        return True
+    except LiveConnectionError as exc2:
+        logger.error(
+            "Refusing unlink+move restore of %s: %s Close the in-process "
+            "database handles (or restart Hermes) and retry.",
+            dst, exc2,
+        )
+        return False
+    except (OSError, ValueError) as exc2:  # ValueError: a path the OS cannot represent
+        logger.error("Fallback restore also failed for %s -> %s: %s", src, dst, exc2)
+        return False
+    finally:
+        with suppress(OSError, ValueError):
+            tmp.unlink(missing_ok=True)
 
 
 class BackupAdmin(AdminFile):
@@ -561,19 +660,26 @@ class BackupAdmin(AdminFile):
         try:
             if not _safe_copy_db(source, staged):
                 raise RuntimeError("SQLite safe copy failed; previous emergency snapshots were retained")
-            connection = sqlite3.connect(str(staged))  # health: allow HX015 -- staged copy written by this function
-            try:
-                result = connection.execute("PRAGMA quick_check").fetchall()
-                if result != [("ok",)]:
-                    raise RuntimeError(f"SQLite snapshot integrity check failed: {result}")
-            finally:
-                connection.close()
             size = staged.stat().st_size
+            if size > DEFAULT_INTEGRITY_CHECK_MAX_BYTES:
+                verdict = verify_sqlite_integrity(staged, run_pragma=False, max_bytes=DEFAULT_INTEGRITY_CHECK_MAX_BYTES)
+                if verdict["valid"] is not True:
+                    raise RuntimeError(f"SQLite snapshot integrity check failed: {verdict['message']}")
+            else:
+                connection = sqlite3.connect(str(staged))  # health: allow HX015 -- staged copy written by this function
+                try:
+                    result = connection.execute("PRAGMA quick_check").fetchall()
+                    if result != [("ok",)]:
+                        raise RuntimeError(f"SQLite snapshot integrity check failed: {result}")
+                finally:
+                    connection.close()
             os.replace(staged, destination)
         finally:
             staged.unlink(missing_ok=True)
-            # A copy stopped mid-write leaves the staging copy's rollback journal behind too.
-            Path(f"{staged}-journal").unlink(missing_ok=True)
+            # A copy stopped mid-write leaves the staging copy's rollback journal behind too, and the
+            # read-only probe of a WAL-mode copy leaves its -wal/-shm.
+            for sidecar in ("-journal", "-wal", "-shm"):
+                Path(f"{staged}{sidecar}").unlink(missing_ok=True)
         for old in sorted(home.glob(f"{prefix}*.bak"), reverse=True)[2:]:
             try:
                 old.unlink()
@@ -587,12 +693,13 @@ class BackupAdmin(AdminFile):
         cheap structural probe for a file over ``max_bytes``."""
         return verify_sqlite_integrity(path, max_bytes=max_bytes)
 
-    def restore_from(self, snapshot: Path) -> bool:
+    def restore_from(self, snapshot: Path, *, before_publish: Optional[Callable[[], None]] = None) -> bool:
         """Restore only while holding the destination authority's maintenance reservation.
 
         Returns ``False``, without touching the file, when *snapshot* fails the SQLite
         integrity check, when the runtime owns the profile, or when a canonical
-        ``state.db`` epoch floor cannot be proven.
+        ``state.db`` epoch floor cannot be proven. ``before_publish`` runs once right before the
+        file first changes, while no other connection can commit to it (see ``_restore_db_pages``).
         """
         self._require_writable("restore_from")
         from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
@@ -608,7 +715,7 @@ class BackupAdmin(AdminFile):
         try:
             with exclusive_maintenance([dst.absolute().parent, dst.resolve().parent]):
                 with _restore_epoch_source(src, dst) as prepared:
-                    return _restore_db_pages(prepared, dst)
+                    return _restore_db_pages(prepared, dst, before_publish)
         except (OwnershipConflict, OSError, sqlite3.Error) as exc:
             logger.error("%s", exc)
             return False
@@ -665,6 +772,33 @@ class BackupAdmin(AdminFile):
         unreadable file raises the store error."""
         with translated(), closing(sqlite3.connect(read_only_db_uri(path), uri=True)) as conn:  # health: allow HX015 -- quick-snapshot copy, never the live store
             return conn.execute("SELECT 1 FROM sqlite_master WHERE name='session_admissions'").fetchone() is not None
+
+    @staticmethod
+    def schema_version_of(path: Path, *, timeout_s: float) -> Optional[int]:
+        """The first ``schema_version`` row of the file at ``path`` on one ``mode=ro`` connection waiting at most
+        ``timeout_s`` for a lock; None for no row or a value that is not an integer, the store error otherwise."""
+        with _file_read_errors(), _read_only_file(path, timeout_s) as conn:
+            row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
+        return row[0] if row and isinstance(row[0], int) else None
+
+    @staticmethod
+    def table_names_of(path: Path, *, timeout_s: float) -> frozenset[str]:
+        """The ``type='table'`` names in the ``sqlite_master`` of the file at ``path`` on one ``mode=ro`` connection
+        waiting at most ``timeout_s`` for a lock; an unreadable file raises the store error."""
+        with _file_read_errors(), _read_only_file(path, timeout_s) as conn:
+            return frozenset(row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"))
+
+    @staticmethod
+    def state_compat_facts(path: Path, *, timeout_s: float = 5.0) -> dict[str, Any]:
+        """Read ``declared``, ``schema_version``, ``writer_raw`` and ``runtime_epoch`` from ``path`` on one
+        ``mode=ro`` snapshot transaction waiting at most ``timeout_s`` for a lock; never creates or migrates it."""
+        with _file_read_errors(), _read_only_file(path, timeout_s) as conn:
+            conn.execute("BEGIN DEFERRED")
+            try:
+                return read_state_compat_facts(conn)
+            finally:
+                with suppress(sqlite3.Error):
+                    conn.rollback()
 
     @staticmethod
     def recover_transcripts(

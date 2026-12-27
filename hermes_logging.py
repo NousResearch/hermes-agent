@@ -9,6 +9,7 @@ with ``RedactingFormatter`` so secrets never reach disk.
 import atexit
 import contextlib
 import copy
+import errno
 import io
 import logging
 import os
@@ -23,6 +24,7 @@ from typing import Optional, Sequence
 from hermes_constants import (
     get_config_path, get_hermes_home, mkdir_under_hermes_home, named_profile_is_deleted,
 )
+from storage_errors import is_disk_full_error
 
 # setup_logging() is idempotent: a second call is a no-op unless ``force=True``.
 _logging_initialized = False
@@ -229,9 +231,11 @@ def _warn_windows_lock_timeout_once() -> None:
 
 
 def _is_unavailable_log_stream(exc: BaseException | None) -> bool:
-    """True when a file handler lost its backing stream during teardown or I/O."""
+    """True when a file handler lost its backing stream during teardown or I/O, or its disk is full:
+    every write fails until someone fixes it, and a traceback per record buries the line that says why."""
     return (
-        (isinstance(exc, OSError) and exc.errno == 5)
+        is_disk_full_error(exc)
+        or (isinstance(exc, OSError) and exc.errno == errno.EIO)
         or (isinstance(exc, ValueError) and "closed file" in str(exc).lower())
     )
 
@@ -334,7 +338,13 @@ COMPONENT_PREFIXES = {
     # memory-provider profile refusals (#140058), which the operator reads in gateway.log.
     "gateway": ("gateway", "hermes_plugins", "plugins.platforms", "agent.memory_caller_scope"),
     "agent": ("agent", "run_agent", "model_tools", "batch_runner"),
-    "tools": ("tools",),
+    # ``browser``: the browser sessions, launcher and CDP supervisor that left ``tools/`` keep their component.
+    # ``speech``: the voice and speech modules left ``tools/`` and stay under this component.
+    # ``utils.url_safety``: the SSRF guard left ``tools/``; its "Blocked request" lines stay under this component.
+    # ``approval``: the approval gate, command detection and human prompts that left ``tools/`` keep their component.
+    # ``bots``: Bot Mode delivery and the Bot Desktop left ``tools/`` and stay under this component.
+    # ``terminal_backends``: the terminal backends left ``tools/environments/`` and stay under this component.
+    "tools": ("tools", "browser", "speech", "utils.url_safety", "approval", "bots", "terminal_backends"),
     "cli": ("hermes_cli", "cli"),
     "cron": ("cron",),
     "gui": ("hermes_cli.web_server", "hermes_cli.pty_bridge", "hermes_cli.desktop", "tui_gateway", "uvicorn"),
@@ -811,8 +821,84 @@ class _ProfileRoutingFileHandler(logging.Handler):
 # rotation lock (module header); on an asyncio thread that stalls the loop and
 # drops WebSocket clients. Every file handler is therefore driven by a single
 # QueueListener thread; loggers only do a non-blocking enqueue.
+#
+# The queue is fixed-capacity: a log storm (or a wedged listener) must cost
+# records, never the emitting thread's progress or unbounded memory.
+_LOG_QUEUE_MAXSIZE = 4096
+_dropped_log_records = 0
+_dropped_log_records_lock = threading.Lock()
 
-_log_queue: Optional[queue.SimpleQueue] = None
+
+def dropped_log_record_count() -> int:
+    """Records the full async log queue discarded since process start (monotonic diagnostic)."""
+    with _dropped_log_records_lock:
+        return _dropped_log_records
+
+
+def _note_dropped_log_record() -> None:
+    global _dropped_log_records
+    with _dropped_log_records_lock:
+        _dropped_log_records += 1
+
+
+# ``QueueListener.stop()`` ends its worker by putting this on the queue: CPython's private
+# ``QueueListener._sentinel``, which is ``None``. Aliased here because typeshed leaves the private
+# attribute undeclared, and a log record is never ``None``.
+_LISTENER_SENTINEL = None
+
+
+class _BoundedLogQueue(queue.Queue):
+    """Fixed-capacity log queue that never blocks or raises for its producer.
+
+    At capacity the OLDEST queued record is discarded to admit the new one: a log
+    storm then costs the stalest lines instead of the caller's thread. The listener's
+    shutdown sentinel is exempt: it is never evicted, and a full queue still accepts it,
+    because dropping it would turn ``QueueListener.stop()``'s join into a hung shutdown.
+    """
+
+    def put_nowait(self, item) -> None:
+        dropped = False
+        with self.mutex:
+            if item is _LISTENER_SENTINEL:
+                # Every enqueue of the sentinel must land: ``stop()`` blocks on this queue's
+                # consumer reading it, so refusing (or evicting) it at capacity hangs the join.
+                self._put(item)
+                self.unfinished_tasks += 1
+                self.not_empty.notify()
+                return
+            enqueued = True
+            if self.maxsize > 0 and self._qsize() >= self.maxsize:
+                dropped = True
+                enqueued = self._drop_oldest_record_locked()
+            if enqueued:
+                self._put(item)
+                if not dropped:
+                    # Net growth only: an evicted record's unfinished task leaves with it, so a
+                    # queue kept at capacity does not inflate unfinished_tasks forever.
+                    self.unfinished_tasks += 1
+                self.not_empty.notify()
+        if dropped:
+            # Outside ``self.mutex``: the counter's lock must never invert against the queue's.
+            _note_dropped_log_record()
+
+    def _drop_oldest_record_locked(self) -> bool:
+        """Evict the stalest queued record (``self.mutex`` held); ``False`` if all are sentinels.
+
+        Callers then drop the arriving record instead: a sentinel is never displaced.
+        """
+        for index, queued in enumerate(self.queue):
+            if queued is _LISTENER_SENTINEL:
+                continue
+            if index:
+                self.queue.rotate(-index)
+            self.queue.popleft()
+            if index:
+                self.queue.rotate(index)
+            return True
+        return False
+
+
+_log_queue: Optional[_BoundedLogQueue] = None
 _queue_listener: Optional[QueueListener] = None
 _queued_file_handlers: list = []
 _queue_atexit_registered = False
@@ -852,10 +938,15 @@ def _start_queue_listener_locked() -> None:
     A running listener is stopped first; this only happens while handlers are being
     added (queue empty), so ``stop()`` returns immediately.
     """
-    global _queue_listener
+    global _queue_listener, _log_queue
     if _queue_listener is not None:
         _queue_listener.stop()
-    _queue_listener = QueueListener(_log_queue, *_queued_file_handlers, respect_handler_level=True)
+    log_queue = _log_queue
+    if log_queue is None:
+        # Only reachable if a caller starts a listener before registering a handler; binding it
+        # keeps the queue global and the listener on one object rather than a ``None`` queue.
+        log_queue = _log_queue = _BoundedLogQueue(maxsize=_LOG_QUEUE_MAXSIZE)
+    _queue_listener = QueueListener(log_queue, *_queued_file_handlers, respect_handler_level=True)
     _queue_listener.start()
 
 
@@ -868,7 +959,7 @@ def _register_queued_handler(handler: logging.Handler) -> None:
     global _log_queue, _queue_atexit_registered
     with _queue_state_lock:
         if _log_queue is None:
-            _log_queue = queue.SimpleQueue()
+            _log_queue = _BoundedLogQueue(maxsize=_LOG_QUEUE_MAXSIZE)
             qh = _NonFormattingQueueHandler(_log_queue)
             qh._hermes_queue = True  # type: ignore[attr-defined]
             # Always on the root logger so records from any logger reach the queue.

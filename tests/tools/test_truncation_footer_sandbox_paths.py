@@ -5,7 +5,7 @@ footer is unreadable from the sandbox (#72389, #81984, #77015)."""
 import os
 import re
 
-from tools import delegate_tool_results
+from agent.subagents import results as delegate_tool_results
 from tools import web_tools_truncate
 
 

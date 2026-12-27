@@ -23,7 +23,7 @@ def _regex_hint(pattern: str, message: str | Callable[[str], str], flags: int = 
     def hint(command: str, output: str) -> Optional[str]:
         m = rx.search(output)
         if m:
-            return message(m.group(1)) if callable(message) else message.format(*m.groups())
+            return message.format(*m.groups()) if isinstance(message, str) else message(m.group(1))
         return None
 
     return hint
@@ -80,7 +80,7 @@ _EXIT_CODE_HINTS: dict[int, str] = {
 }
 
 # The per-command wrapper runs ``builtin cd -- <cwd> || exit 126`` before the command when it
-# may not fall back (an explicit workdir; tools/environments/base_session_env.py), so a 126 whose last line is bash's error
+# may not fall back (an explicit workdir; terminal_backends/environment_session_env.py), so a 126 whose last line is bash's error
 # for that ``cd`` means the command never ran: the working directory is the problem, and the
 # chmod hint above sends the model after the wrong file. The shell path may start with a drive
 # letter, and bash localizes "line N: " ("Zeile 2: ", "ligne 2 : ").
@@ -153,14 +153,30 @@ def _first_token(command: str) -> str:
     return ""
 
 
+# The parallel runner counts collection failures and crashes separately from
+# failed tests. Only its explicit failed-file footer is decisive, not "0 failed".
+_RUNNER_FAILURE = re.compile(
+    r"(?m)^=== Summary: \d+ files, \d+ tests passed, \d+ failed[^\n;]*; FAILED: [1-9]\d* of \d+ files?\b"
+)
+
+
 def annotate_masked_success(command: str, output: str) -> Optional[str]:
     """Warning note when an exit-0 result likely masks a failure (caller gates on exit 0)."""
     cmd = command or ""
     window = (output or "")[:_SCAN_CHARS]
-    if (not cmd or not window or _first_token(cmd) in _READONLY_HEADS
-            or not _FAILURE_SHAPES.search(window)):
+    if not cmd or not window or _first_token(cmd) in _READONLY_HEADS:
         return None
-    return next((note for rx, note in _MASKING_SHAPES if rx.search(cmd)), None)
+    if _FAILURE_SHAPES.search(window):
+        for rx, note in _MASKING_SHAPES:
+            if rx.search(cmd):
+                return note
+    # A trailing successful command can hide the runner's status without a
+    # pipeline. Keep both scans bounded; progress can push the footer past the head.
+    if (re.search(r"(?:^|[\s/'\"])run_tests(?:\.sh|_parallel\.py)(?=[\s'\";&|)]|$)", cmd)
+            and (_RUNNER_FAILURE.search(window) or _RUNNER_FAILURE.search(output[-_SCAN_CHARS:]))):
+        return ("The test runner reported failed files despite shell exit_code 0. Check the failed-file "
+                "summary before treating this as a pass; run the tests separately if needed.")
+    return None
 
 
 def annotate_failure(command: str, exit_code: int, output: str) -> Optional[str]:

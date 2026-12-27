@@ -413,7 +413,7 @@ def test_a_sibling_name_the_process_served_elsewhere_is_not_taken_over_when_repo
         (profiles / "ops2").unlink()
         (profiles / "ops2").symlink_to(home, target_is_directory=True)
         with pytest.raises(PluginHomeMoved):
-            manager.owner_home
+            _ = manager.owner_home
     finally:
         plugins_mod._reset_plugin_managers_for_tests()
 
@@ -521,7 +521,7 @@ def test_a_host_start_whose_link_is_repointed_before_it_reads_ambient_credential
     from hermes_cli.plugins_loader import PluginHomeMoved
 
     if moved == "after_the_launcher_cold":  # the start is the process's first importer
-        for module in ("tools.environments.local", "tools.environments.local_env_policy"):
+        for module in ("terminal_backends.local", "terminal_backends.local_env_policy"):
             monkeypatch.delitem(sys.modules, module, raising=False)
         PROVIDER_REGISTRY.sync_before_first_read()
 
@@ -546,7 +546,7 @@ def test_a_host_start_whose_link_is_repointed_before_it_reads_ambient_credential
 
     if moved == "while_the_env_builds":
         import providers
-        from tools.environments import local
+        from terminal_backends import local
         # The env build outlasts the provider layer's stamp check (1 s): the scan after it re-reads the plugin dirs.
         monkeypatch.setattr(providers, "_PLUGIN_DIR_STAMP_TTL_SECONDS", 0.0)
         build = local.served_profile_child_env
@@ -576,7 +576,7 @@ def test_a_host_start_from_a_caller_bound_to_a_moved_name_reads_providers_throug
     from hermes_cli.plugin_isolation import ISOLATION_IN_PROCESS
     from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
 
-    for module in ("tools.environments.local", "tools.environments.local_env_policy"):
+    for module in ("terminal_backends.local", "terminal_backends.local_env_policy"):
         monkeypatch.delitem(sys.modules, module, raising=False)
     PROVIDER_REGISTRY.sync_before_first_read()
     home = _home_with_plugins(tmp_path / "home", monkeypatch, {})

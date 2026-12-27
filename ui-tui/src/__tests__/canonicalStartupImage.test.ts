@@ -26,7 +26,7 @@ it('startup image bytes travel with the literal prompt and attachment failure pr
       if (!valid) { rmSync(startup.image) }
       const submit = vi.fn()
       const sys = vi.fn()
-      const request = vi.fn(async () => ({}))
+      const request = vi.fn(async (_method?: string) => ({}))
 
       const handler = createGatewayEventHandler({
         gateway: { gw: { isCanonical: true, request }, rpc: request },

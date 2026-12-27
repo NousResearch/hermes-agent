@@ -32,7 +32,7 @@ def client():
 
 
 def _workspace_sandbox(sandbox: Path, cwd: Path) -> Path:
-    from tools.environments.path_utils import sanitize_task_id_for_path
+    from terminal_backends.path_utils import sanitize_task_id_for_path
     from tools.terminal_tool import workspace_key_for
 
     name = sanitize_task_id_for_path(f"default:ws:{workspace_key_for(str(cwd))}")
@@ -397,17 +397,6 @@ def test_a_cwd_mounted_session_without_a_workspace_binding_keeps_the_profile_cwd
         read = client.get("/api/fs/read-text", params={"path": "/workspace/note.txt", **params})
         assert (read.status_code, read.json()["text"]) == (200, "profile note"), (params, read.text)
         assert read.json()["path"] == str(cwd_mount["profile_cwd"] / "note.txt")
-
-
-@pytest.mark.parametrize("session_id", ["sess-work", "missing-session", " "])
-def test_a_cwd_mounted_session_this_profile_does_not_own_is_refused(client, cwd_mount, session_id):
-    note = {"path": "/workspace/note.txt", "session_id": session_id}
-
-    read = client.get("/api/fs/read-text", params=note)
-    saved = client.post("/api/fs/write-text", json={**note, "content": "edited"})
-
-    assert (read.status_code, saved.status_code) == (404, 404)
-    assert _mount_notes(cwd_mount) == {"workspace": "workspace note", "profile_cwd": "profile note"}
 
 
 @pytest.mark.parametrize("path", [

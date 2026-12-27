@@ -100,3 +100,42 @@ test.each(['viewer', 'peer'] as const)('%s disconnect rejects an unfinished publ
     await shut(client, server)
   }
 })
+
+test('strips canonical-only attachments from prompt.submit on legacy dials while keeping submission_id and canonical attachments', async () => {
+  const server = await listen()
+  const submits: Record<string, unknown>[] = []
+  let connection = 0
+  server.on('connection', (socket: FixtureSocket) => {
+    const canonical = ++connection === 1
+    socket.on('message', bytes => {
+      const frame = JSON.parse(bytes.toString())
+
+      if (frame.method === 'prompt.submit') { submits.push(frame.params) }
+      reply(socket, frame, frame.method === 'session.resume' ? snapshot : frame.method === 'prompt.submit'
+        ? { admission_id: 'admission', ref: { session_id: 'chat' }, sequence: 1, status: 'queued', outcome: null, authority_epoch: 1, execution_generation: 1 }
+        : {})
+    })
+    socket.send(readyFrame(canonical ? { session_authority: true } : {}))
+  })
+  const client = new HermesGateway()
+  const url = publicUrl(server)
+  const attachments = [{ path: '/profile/cache/images/upload_1.png', mime: 'image/png' }]
+
+  try {
+    await client.connect(url)
+    await client.request('session.resume', { session_id: 'chat', profile: 'engineer' })
+    await client.request('prompt.submit', { session_id: 'chat', text: 'canonical image', attachments })
+    expect(submits[0]).toMatchObject({ attachments, text: 'canonical image' })
+
+    client.close()
+    await client.connect(url)
+    expect(client.sessionWire).toBe('legacy')
+    await client.request('prompt.submit', {
+      session_id: 'chat', text: 'legacy image', submission_id: 'keep-for-4000-retry', attachments
+    })
+    expect(submits[1]).not.toHaveProperty('attachments')
+    expect(submits[1]).toHaveProperty('submission_id', 'keep-for-4000-retry')
+  } finally {
+    await shut(client, server)
+  }
+})

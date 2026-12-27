@@ -118,7 +118,9 @@ def source_fields(data: object) -> dict[str, str]:
         "SHA": str(sha),
         "SUBDIR": subdir,
         "ATTESTED": "\n".join(attested),
-        "DEFAULT": "true" if mapping.get("default") is True else "",
+        # A ``default: ">=X"`` spec is a default too (on Hermes X+), so it gets the same venv-rebuild lint.
+        "DEFAULT": "true" if mapping.get("default") is True or (
+            isinstance(mapping.get("default"), str) and mapping["default"].strip()) else "",
         "PLATFORMS": "\n".join(_platforms(data)),
         "REQUIRES_HERMES": requires_hermes,
         "BAD": bad,

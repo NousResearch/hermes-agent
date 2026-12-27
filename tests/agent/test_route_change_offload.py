@@ -35,8 +35,8 @@ def _stop_response():
 
 def _agent():
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(api_key="test-key-1234567890", base_url=_PRIMARY[1], model=_PRIMARY[2], provider=_PRIMARY[0],
@@ -85,7 +85,7 @@ def test_fallback_first_request_offloads_old_tool_output():
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
-        patch("agent.compaction_events.publish_prune"),
+        patch("agent.compaction.compaction_events.publish_prune"),
     ):
         agent.run_conversation("next question", conversation_history=history)
 

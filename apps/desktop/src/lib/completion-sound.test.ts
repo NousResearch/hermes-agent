@@ -1,13 +1,17 @@
+// @vitest-environment jsdom
 // Check completion cue ownership races without opening a real audio device.
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { getAudioContext } from '@/lib/audio-context'
+import { disposeActiveBrowserClientLogs } from '@/lib/browser-client-logs'
+import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import {
   $completionSoundVariantId,
   DEFAULT_COMPLETION_SOUND_VARIANT_ID,
   NO_COMPLETION_SOUND_VARIANT_ID
 } from '@/store/completion-sound'
 import { $hapticsMuted, setHapticsMuted } from '@/store/haptics'
+import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { playCompletionSound, previewCompletionSound } from './completion-sound'
 
@@ -72,4 +76,149 @@ it('stays silent on None and never claims the cue from an audible peer', () => {
 
   expect(claim).not.toHaveBeenCalled()
   expect(getAudioContext).not.toHaveBeenCalled()
+})
+
+it('does not let a suspended browser-bridge tab steal the completion sound from a playable peer (including when userActivation is absent)', async () => {
+  const originalActivation = Object.getOwnPropertyDescriptor(navigator, 'userActivation')
+  const originalAutoplayPolicy = Object.getOwnPropertyDescriptor(navigator, 'getAutoplayPolicy')
+  const originalAudioCtx = Object.getOwnPropertyDescriptor(window, 'AudioContext')
+  window.localStorage.clear()
+  seedWebappSession('served-token')
+
+  try {
+    let audioState: AudioContextState = 'suspended'
+    const close = vi.fn(async () => undefined)
+
+    Object.defineProperty(window, 'AudioContext', {
+      configurable: true,
+      value: class ProbeAudioContext {
+        close = close
+        get state() {
+          return audioState
+        }
+      }
+    })
+
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const suspendedBridge = window.hermesDesktop!
+    const suspendedClaimSpy = vi.spyOn(suspendedBridge, 'claimAmbientCue')
+
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const playableBridge = window.hermesDesktop!
+
+    // Case 1: userActivation.hasBeenActive === false with suspended AudioContext bails before claiming.
+    Object.defineProperty(navigator, 'userActivation', {
+      configurable: true,
+      value: { hasBeenActive: false, isActive: false }
+    })
+    window.hermesDesktop = suspendedBridge
+    playCompletionSound('autoplay-session')
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(suspendedClaimSpy).not.toHaveBeenCalled()
+    expect(getAudioContext).not.toHaveBeenCalled()
+
+    // Case 2: userActivation API absent altogether with suspended AudioContext also bails before claiming.
+    Object.defineProperty(navigator, 'userActivation', {
+      configurable: true,
+      value: undefined
+    })
+    playCompletionSound('autoplay-session')
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(suspendedClaimSpy).not.toHaveBeenCalled()
+    expect(getAudioContext).not.toHaveBeenCalled()
+
+    // Playable peer tab (userActivation.hasBeenActive === true) still claims and plays once.
+    Object.defineProperty(navigator, 'userActivation', {
+      configurable: true,
+      value: { hasBeenActive: true, isActive: false }
+    })
+    window.hermesDesktop = playableBridge
+    playCompletionSound('autoplay-session')
+
+    await vi.waitFor(() => {
+      expect(getAudioContext).toHaveBeenCalledTimes(1)
+    })
+
+    // A tab with userActivation absent whose AudioContext starts running (autoplay allowed) still plays.
+    Object.defineProperty(navigator, 'userActivation', {
+      configurable: true,
+      value: undefined
+    })
+    audioState = 'running'
+    window.hermesDesktop = suspendedBridge
+    playCompletionSound('autoplay-running-session')
+
+    await vi.waitFor(() => {
+      expect(getAudioContext).toHaveBeenCalledTimes(2)
+    })
+
+    // Firefox-style getAutoplayPolicy('audiocontext') === 'allowed' also allows playing.
+    audioState = 'suspended'
+    Object.defineProperty(navigator, 'getAutoplayPolicy', {
+      configurable: true,
+      value: () => 'allowed'
+    })
+    playCompletionSound('autoplay-policy-session')
+
+    await vi.waitFor(() => {
+      expect(getAudioContext).toHaveBeenCalledTimes(3)
+    })
+  } finally {
+    if (originalActivation) {
+      Object.defineProperty(navigator, 'userActivation', originalActivation)
+    } else {
+      Reflect.deleteProperty(navigator, 'userActivation')
+    }
+
+    if (originalAutoplayPolicy) {
+      Object.defineProperty(navigator, 'getAutoplayPolicy', originalAutoplayPolicy)
+    } else {
+      Reflect.deleteProperty(navigator, 'getAutoplayPolicy')
+    }
+
+    if (originalAudioCtx) {
+      Object.defineProperty(window, 'AudioContext', originalAudioCtx)
+    } else {
+      Reflect.deleteProperty(window, 'AudioContext')
+    }
+
+    disposeActiveBrowserClientLogs()
+    clearWebappSession()
+    window.localStorage.clear()
+    document.documentElement.removeAttribute('data-hermes-desktop-host')
+  }
+})
+
+it('plays the turn-end sound once when two browser-bridge tabs observe the same session', async () => {
+  window.localStorage.clear()
+  seedWebappSession('served-token')
+
+  try {
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const firstBridge = window.hermesDesktop!
+
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const secondBridge = window.hermesDesktop!
+
+    window.hermesDesktop = firstBridge
+    playCompletionSound('shared-session')
+    window.hermesDesktop = secondBridge
+    playCompletionSound('shared-session')
+
+    await vi.waitFor(() => {
+      expect(getAudioContext).toHaveBeenCalledTimes(1)
+    })
+    // Give any duplicate async claim a chance to settle too.
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect(getAudioContext).toHaveBeenCalledTimes(1)
+  } finally {
+    disposeActiveBrowserClientLogs()
+    clearWebappSession()
+    window.localStorage.clear()
+    document.documentElement.removeAttribute('data-hermes-desktop-host')
+  }
 })

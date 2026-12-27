@@ -28,6 +28,9 @@ class _Cli(mixin_mod.CLITuiMixin):
     def _tui_cancel_voice_recording(self, event):
         return False
 
+    def _voice_realtime_handle_ctrl_c(self, app):
+        return False
+
     def _tui_cancel_foreground_ui(self, event, closers):
         return False
 

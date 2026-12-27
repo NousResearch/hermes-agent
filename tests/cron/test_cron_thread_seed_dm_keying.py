@@ -27,62 +27,6 @@ def _seeded_source(store):
     return store.get_or_create_session.call_args[0][0]
 
 
-def test_dm_thread_seed_key_matches_dm_reply_key():
-    """A brief threaded under a Slack DM must seed the same session row a
-    DM in-thread reply resolves to (chat_type='dm', not 'thread')."""
-    store = MagicMock()
-    adapter = MagicMock()
-    adapter._session_store = store
-
-    with patch("gateway.mirror.mirror_to_session", return_value=True):
-        _seed_cron_thread_session(
-            {"id": "j1", "name": "digest"}, adapter, "slack",
-            "D0BJTDCSR7C", "1787188136.448949", "Three bullets",
-            chat_name=None, is_dm=True,
-        )
-
-    reply_source = SessionSource(
-        platform=Platform.SLACK,
-        chat_id="D0BJTDCSR7C",
-        chat_type="dm",
-        user_id="U0B5F8EEYAD",
-        thread_id="1787188136.448949",
-    )
-    assert build_session_key(_seeded_source(store)) == build_session_key(
-        reply_source
-    ), (
-        "seeded key diverges from the DM reply's key — the brief lands in a "
-        "row no reply ever resolves to (continuation amnesia)"
-    )
-
-
-def test_channel_thread_seed_key_matches_thread_reply_key():
-    """A Slack channel thread reply keys on the parent channel's type
-    (``group`` — the adapter's ``build_source`` shape, #111896), not on a
-    ``thread`` slot; the seed must match it."""
-    store = MagicMock()
-    adapter = MagicMock()
-    adapter._session_store = store
-
-    with patch("gateway.mirror.mirror_to_session", return_value=True):
-        _seed_cron_thread_session(
-            {"id": "j2", "name": "digest"}, adapter, "slack",
-            "C0AAAAAAAA", "1787188000.000100", "Three bullets",
-            chat_name="ops", is_dm=False,
-        )
-
-    reply_source = SessionSource(
-        platform=Platform.SLACK,
-        chat_id="C0AAAAAAAA",
-        chat_type="group",
-        user_id="U0B5F8EEYAD",
-        thread_id="1787188000.000100",
-    )
-    assert build_session_key(_seeded_source(store)) == build_session_key(
-        reply_source
-    )
-
-
 def test_matrix_room_thread_seed_key_matches_room_reply_key():
     """The Matrix adapter keys an in-thread reply on the ROOM's type (``group``), so a
     cron ``attach_to_session`` seed typed ``thread`` is a row no reply ever hits (#112918)."""

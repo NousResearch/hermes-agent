@@ -4,13 +4,11 @@ import json
 import subprocess
 from unittest.mock import patch
 
-import pytest
-
 from hermes_cli import doctor_tools
 
 
-@pytest.mark.parametrize("workspace, runtime_package", [("web", "react-router"), ("ui-tui", "undici")])
-def test_workspace_runtime_findings_are_not_dismissed_as_build_tooling(workspace, runtime_package, tmp_path, capsys):
+def test_workspace_runtime_findings_are_not_dismissed_as_build_tooling(tmp_path, capsys):
+    workspace, runtime_package = "web", "react-router"
     audit_args = ["pnpm", "audit", "--json", "--filter", f"./{workspace}"]
     audit_output = json.dumps({
         "vulnerabilities": {

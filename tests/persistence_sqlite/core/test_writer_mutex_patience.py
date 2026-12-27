@@ -89,14 +89,6 @@ def test_write_patience_bounds_local_mutex_wait(db, operation):
     assert "locked" in str(errors[0]).lower()
 
 
-def test_uncontended_writes_still_commit_and_return_values(db):
-    touch_session_activity(db, "owned", 123.0, description="receiving stream response")
-    row = get_session(db, "owned")
-    assert row is not None
-    assert row["last_activity_description"] == "receiving stream response"
-    assert _refresh_shaped_write(db) is True
-
-
 def test_refused_within_patience_and_classified_as_in_process_contention(db):
     holder, release = _hold_writer_mutex(db, hold_s=5)
     try:

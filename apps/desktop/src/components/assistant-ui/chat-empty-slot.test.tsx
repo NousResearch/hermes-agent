@@ -38,13 +38,19 @@ describe('an empty transcript asks every contributor', () => {
     expect(screen.getByTestId('owner').textContent).toBe('owner of s-1')
   })
 
-  it('renders nothing when everyone declines', () => {
+  it('renders nothing when everyone declines so the host element stays :empty', () => {
     contribute('a', () => null)
     contribute('b', () => null)
 
-    const { container } = render(<ChatEmptySlot sessionId="s-1" />)
+    const { container } = render(
+      <div data-chat-empty-host="">
+        <ChatEmptySlot sessionId="s-1" />
+      </div>
+    )
 
-    expect(container.textContent).toBe('')
+    const host = container.querySelector('[data-chat-empty-host]')!
+    expect(host.childNodes.length).toBe(0)
+    expect(host.matches(':empty')).toBe(true)
   })
 
   it('shows a conflict rather than hiding one of the claimants', () => {

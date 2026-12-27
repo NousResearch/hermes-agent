@@ -17,8 +17,8 @@ from gateway.session_authority import LiveSession, SessionAuthority
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.waiting import wait_until
-from tools import approval, clarify_gateway
-from tools.approval_gateway_wait import _ApprovalEntry
+from approval import gate as approval, clarify_gateway
+from approval.gateway_wait import _ApprovalEntry
 
 OPENED, SETTLED = "on_session_prompt", "on_session_prompt_settled"
 TOKEN = "ghp_" + "Z" * 36

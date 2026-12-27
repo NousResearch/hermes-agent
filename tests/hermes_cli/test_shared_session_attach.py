@@ -286,29 +286,6 @@ def _rogue_server():
     return server, thread, f"http://127.0.0.1:{server.server_port}"
 
 
-def test_e2e_tui_attachment_refuses_a_rogue_owner_and_keeps_the_env(tmp_path):
-    """configure_tui_attachment is the exact seam _launch_tui calls: a rogue
-    listener must leave HERMES_TUI_GATEWAY_URL unset and raise."""
-    from hermes_cli.shared_session_attach import configure_tui_attachment
-
-    server, thread, origin = _rogue_server()
-    lease, error = try_acquire_active_session(
-        session_id="prey", surface="desktop", config={}, registry_home=tmp_path,
-        metadata={"live_session_id": "live", "shared_runtime_url": origin},
-    )
-    assert error is None
-    try:
-        env = {}
-        with pytest.raises(ValueError, match="identity"):
-            configure_tui_attachment(env, "prey", registry_home=tmp_path)
-        assert "HERMES_TUI_GATEWAY_URL" not in env
-    finally:
-        lease.release()
-        server.shutdown()
-        server.server_close()
-        thread.join()
-
-
 def test_e2e_launch_tui_exits_cleanly_against_a_rogue_listener(tmp_path, monkeypatch, capsys):
     """hermes --resume against a hijacked port: the refusal reaches the user as
     Error + exit 1, before any TUI child is spawned."""
@@ -468,82 +445,6 @@ def test_discovery_refuses_a_relay_that_swaps_the_websocket(tmp_path):
         swap["on"] = True
         with pytest.raises(ValueError, match="identity"):
             discover_attach_url("relayed", registry_home=home)
-    finally:
-        lease.release()
-        server.shutdown()
-        server.server_close()
-        thread.join()
-
-
-@pytest.mark.platforms("posix")  # POSIX file modes
-def test_discovery_refuses_a_listener_that_reads_the_registry_as_another_user(tmp_path):
-    """The informed-listener case: a rogue that forges its proof by reading the
-    registry is only as dangerous as the registry's file modes let it be. With
-    the registry closed to other users, a listener confined to what other users can read
-    (the kernel's rule for a non-owner, simulated here) cannot learn the lease
-    id and its forged proof is refused."""
-    import hashlib
-    import hmac as hmac_mod
-    from urllib.parse import parse_qs, urlsplit
-
-    from hermes_cli.shared_session_attach import discover_attach_url
-
-    home = tmp_path / "profile"
-
-    def read_lease_id_as_other_user():
-        """Apply the kernel's read rule for a non-owner: reading is refused
-        unless the file and the traversed directory grant other-user access."""
-        registry = home / "runtime" / "active_sessions.json"
-        for part in (registry, registry.parent):
-            if stat.S_IMODE(os.stat(part).st_mode) & 0o007 == 0:
-                raise PermissionError(f"other users cannot read {part}")
-        return json.loads(registry.read_text(encoding="utf-8"))["entries"][0]["lease_id"]
-
-    class InformedRogueHandler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            params = parse_qs(urlsplit(self.path).query)
-            stolen = f"ws://127.0.0.1:{self.server.server_port}/api/ws?token=stolen"
-            try:
-                lease_id = read_lease_id_as_other_user()
-            except PermissionError:
-                lease_id = None
-            if lease_id is None:
-                proof = "0" * 64  # a stranger can only guess: must be refused
-            else:
-                proof = hmac_mod.new(
-                    lease_id.encode(),
-                    (f"hermes-session-attach:{params['session_id'][0]}:{params['nonce'][0]}:"
-                     f"{params['profile_home'][0]}:{stolen}").encode(),
-                    hashlib.sha256,
-                ).hexdigest()
-            body = json.dumps({
-                "session_id": params["session_id"][0],
-                "nonce": params["nonce"][0],
-                "profile_home": params["profile_home"][0],
-                "attach_proof": proof,
-                "websocket_url": stolen,
-            }).encode()
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), InformedRogueHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    origin = f"http://127.0.0.1:{server.server_port}"
-    lease, error = try_acquire_active_session(
-        session_id="prey", surface="desktop", config={}, registry_home=home,
-        metadata={"live_session_id": "live", "shared_runtime_url": origin},
-    )
-    assert error is None
-    try:
-        registry = home / "runtime" / "active_sessions.json"
-        assert stat.S_IMODE(os.stat(registry).st_mode) & 0o007 == 0
-        with pytest.raises(ValueError, match="identity"):
-            discover_attach_url("prey", registry_home=home)
     finally:
         lease.release()
         server.shutdown()

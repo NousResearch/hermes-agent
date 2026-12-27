@@ -5,6 +5,7 @@ import asyncio
 from contextlib import suppress
 import errno
 import logging
+import sys
 import time
 
 # Log-record parity with gateway/run_runtime.py.
@@ -44,6 +45,49 @@ async def _close_listener_if_stopping(run_api, runner, handle) -> bool:
     return True
 
 
+class ApiPortError(ValueError):
+    """``gateway.api_port`` is not a port: a configuration verdict, not a retryable fault."""
+
+
+def private_listener_port() -> int:
+    """``gateway.api_port`` for main's private loopback listener, else 0 (ephemeral).
+
+    Pinning it lets an SSH ``PermitOpen`` rule or an OS sandbox allow only known loopback ports. A value that
+    is not a port fails rather than falling back to a random port such a rule would block anyway.
+    """
+    from gateway.webapp_listener import configured_port
+    from hermes_cli.config import load_config_readonly
+
+    section = load_config_readonly().get("gateway")
+    value = section.get("api_port") if isinstance(section, dict) else None
+    # Not False or 0.0: equal to 0, but not a port.
+    if value in (None, "", "0") or (type(value) is int and value == 0):
+        return 0
+    port = configured_port(value)
+    if port is None:
+        # No value in the message: an expanded ${VAR} may hold anything, and this lands in service logs.
+        raise ApiPortError("gateway.api_port must be 0 or a port number (1-65535)")
+    return port
+
+
+def _start_private_listener(run_api, runner):
+    """Main's private listener on 127.0.0.1, on ``gateway.api_port`` when pinned."""
+    port = private_listener_port()
+    return run_api.start_gateway_api(runner, **({"port": port} if port else {}))
+
+
+def exit_on_invalid_api_port() -> None:
+    """Exit EX_CONFIG (the generated units park on it) for a bad ``gateway.api_port``, before ``--replace``
+    stops a running gateway for a launch that cannot start."""
+    try:
+        private_listener_port()
+    except ApiPortError as exc:
+        from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
+        logger.error("Gateway exiting %d: %s", GATEWAY_FATAL_CONFIG_EXIT_CODE, exc)
+        print(exc, file=sys.stderr, flush=True)
+        raise SystemExit(GATEWAY_FATAL_CONFIG_EXIT_CODE) from None
+
+
 async def _start_gateway_api_waiting_for_address(run_api, runner, *, host, port, webapp, wait_seconds):
     """Start the gateway's listener, waiting out a specific ``webapp.host`` an interface has not been given yet.
 
@@ -62,9 +106,9 @@ async def _start_gateway_api_waiting_for_address(run_api, runner, *, host, port,
     warned = False
 
     async def _start():
-        # Without the Webapp the listener is main's: the same call, a private ephemeral port.
+        # Without the Webapp the listener is main's: the same call, a private port (ephemeral unless pinned).
         return await (run_api.start_gateway_api(runner, host=host, port=port, webapp=webapp)
-                      if webapp is not None else run_api.start_gateway_api(runner))
+                      if webapp is not None else _start_private_listener(run_api, runner))
 
     while True:
         if startup_should_abort(runner):
@@ -129,7 +173,7 @@ async def start_gateway_runtime_api(runner, *, address_wait: float = WEBAPP_ADDR
                             else {"state": "off", "url": None, "reason": None} if webapp is None
                             else dict(STARTING))
     try:
-        # Without the Webapp the listener is main's: the same call, a private ephemeral port.
+        # Without the Webapp the listener is main's: the same call, a private port (ephemeral unless pinned).
         handle = await _start_gateway_api_waiting_for_address(
             run_api, runner, host=host, port=port, webapp=webapp, wait_seconds=address_wait)
     except (Exception, SystemExit) as exc:  # health: allow BLE001 -- Webapp listener bind/credential/auth-gate failures intentionally fall back to the private listener and record the reason in webapp_status
@@ -152,7 +196,7 @@ async def start_gateway_runtime_api(runner, *, address_wait: float = WEBAPP_ADDR
             browser_session_token(home, rotate=True)
         except OSError as write_error:
             logger.warning("Could not replace the Webapp's browser credential: %s", write_error)
-        fallback = await run_api.start_gateway_api(runner)
+        fallback = await _start_private_listener(run_api, runner)
         if await _close_listener_if_stopping(run_api, runner, fallback):
             runner.session_api = None
             return

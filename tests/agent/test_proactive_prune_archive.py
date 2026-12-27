@@ -265,3 +265,37 @@ def test_a_home_switched_right_after_the_save_does_not_lose_the_pointer(tmp_path
     monkeypatch.setattr(results, "_write_to_spillover", switching)
     _host_path, stub_path = results.write_pruned_original("the body", "s1", "terminal", "call_1")
     assert Path(os.path.expanduser(stub_path)).read_text() == "the body"
+
+
+@pytest.mark.parametrize("isolated", [False, True])
+def test_named_profile_archive_pointers_survive_tool_home(tmp_path, monkeypatch, isolated):
+    from tools import results
+    from tools.builtin.files.tool import read_file_tool
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    profile = _use_home(monkeypatch, tmp_path / "profiles" / "demo")
+    host, stub = results.write_pruned_original("original bytes", "s1", "terminal", "call_1")
+    ref = Path(host).relative_to(profile).as_posix()
+    summary = results.archive_list_for_summary({ref}, [])
+    readback = results._readback_archive_path("read_file", json.dumps({"path": stub}))
+    pointers = [stub, summary.splitlines()[-1].removeprefix("- "), readback]
+    # A plain archive name has no content digest to rescue a broken pointer.
+    plain = Path(host).with_name("sample.txt")
+    plain.write_text("plain original")
+    link = results._archive_stub_path(str(plain))
+    assert link is not None
+    if isolated:
+        tool_home = profile / "home"
+        tool_home.mkdir()
+        monkeypatch.setenv("HOME", str(tool_home))
+        monkeypatch.setenv("USERPROFILE", str(tool_home))
+        # Existing digest-bearing pointers still use the verified moved-file fallback.
+        old = f"~/profiles/demo/{ref}"
+        assert results.current_archive_path(old, Path(old).expanduser()) == Path(host)
+    for pointer in pointers:
+        assert pointer is not None
+        assert Path(pointer).expanduser() == Path(host)
+    assert "plain original" in json.loads(read_file_tool(link))["content"]
+    assert "original bytes" in json.loads(read_file_tool(stub))["content"]

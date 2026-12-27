@@ -421,10 +421,26 @@ _VISION_NAME_RE = re.compile(
 )
 
 
+# Vision-shaped ids whose server refused an image (llama.cpp started without its projector file).
+# Process-wide because routing has no agent; losing the guess only restores the text route.
+_REFUSED_NAME_GUESSES: set[str] = set()
+
+
+def retract_name_guess(model: str) -> bool:
+    """The server refused an image from ``model``: stop guessing vision from its name. True when that
+    changed the guess, so the retry describes the images as text instead of dropping them."""
+    if _probe_model_name("", model, None) is None:
+        return False
+    _REFUSED_NAME_GUESSES.add(model.strip())
+    return True
+
+
 def _probe_model_name(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> Optional[bool]:
     """Last resort when no catalog or server knows the model: True for a vision-shaped id, else
     unknown. Never False, so a known text-only verdict above it always wins; a wrong True is
-    recovered by the image-rejection strip-and-retry path."""
+    taken back by :func:`retract_name_guess` when the server refuses the image."""
+    if (model or "").strip() in _REFUSED_NAME_GUESSES:
+        return None
     tail = (model or "").strip().lower().rsplit("/", 1)[-1].split(":", 1)[0]
     return True if tail and _VISION_NAME_RE.search(tail) else None
 
@@ -477,8 +493,10 @@ def _lookup_supports_vision(
     cfg: Optional[dict[str, Any]] = None,
     *,
     requested_provider: str = "",
+    name_guess: bool = True,
 ) -> Optional[bool]:
     """Return True/False if vision capability can be resolved, None if unknown.
+    ``name_guess=False`` leaves out the model-name heuristic.
 
     Order: config ``supports_vision`` override → :data:`_VISION_PROBES`
     (managed local runtime → models.dev catalog → Nous Portal catalog → Ollama probe → model-name
@@ -512,6 +530,8 @@ def _lookup_supports_vision(
         return None
 
     for label, probe in _VISION_PROBES:
+        if probe is _probe_model_name and not name_guess:
+            continue
         try:
             verdict = probe(provider, model, cfg)
         except Exception as exc:  # pragma: no cover - defensive

@@ -404,6 +404,7 @@ def _strip_images_from_messages(messages: list) -> bool:
 _IMAGE_REJECTION_PHRASES = (
     "only 'text' content type is supported", "only text content type is supported",
     "image_url is not supported", "image content is not supported",
+    "image input is not supported",  # llama.cpp without an mmproj file; sent as HTTP 500
     "multimodal is not supported", "multimodal content is not supported", "multimodal input is not supported",
     "vision is not supported", "vision input is not supported",
     "does not support images", "does not support image input", "does not support multimodal",

@@ -12,7 +12,7 @@
 import { Codicon, host, useValue } from '@hermes/plugin-sdk'
 import type { RpcEvent } from '@hermes/plugin-sdk'
 import type { PaletteContribution, ProfileGroupRoute } from '@hermes/plugin-sdk'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 
 import { $lastRoster, botSelectionKey } from './data'
 import { type BotsText, botsText, useBots } from './i18n'
@@ -543,8 +543,11 @@ function useStableScreenWatchBot(bot: RosterRow): RosterRow {
 }
 
 export function useScreenPortalState(bot: RosterRow) {
-  const all = useValue($screenState)
-  const state = screenStateFor(all, bot)
+  // One agent's entry, not the whole cache: every other agent's answer replaces the cache too.
+  const state = useSyncExternalStore(
+    listener => $screenState.listen(listener),
+    () => screenStateFor($screenState.get(), bot)
+  )
   const status = state?.status ?? null
   const watchBot = useStableScreenWatchBot(bot)
 

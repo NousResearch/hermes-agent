@@ -730,7 +730,8 @@ export const koOverrides = {
       permission: 'Hermes가 데이터 폴더에 쓰지 못했습니다(권한 문제).',
       diskFull: '디스크가 가득 차서 Hermes를 시작하지 못했습니다.',
       portInUse: '다른 프로그램이 Hermes에 필요한 네트워크 포트를 쓰고 있습니다.',
-      installMissing: 'Hermes 설치 파일 일부가 없습니다. 설치 복구를 선택해 복원하세요.'
+      installMissing: 'Hermes 설치 파일 일부가 없습니다. 설치 복구를 선택해 복원하세요.',
+      savedState: '이 버전의 Hermes가 저장해 둔 작업 일부를 읽지 못해 시작하지 않았습니다.'
     },
     failure: {
       title: 'Hermes를 시작하지 못했습니다',
@@ -752,6 +753,9 @@ export const koOverrides = {
       bundledReinstallHint:
         '이 번들 설치본은 앱 안에서 스스로 복구할 수 없습니다 — 백엔드를 되살리려면 앱을 다시 설치하세요.',
       reinstallApp: '앱 다시 설치',
+      savedStateGuide: '복구 안내 열기',
+      savedStateHint:
+        '최근에 Hermes를 이전 버전으로 되돌렸다면 최신 버전을 다시 설치하세요. 그렇지 않다면 안내에 따라 업데이트 전의 채팅을 복원하세요.',
       remoteSignInHint: signInLabel =>
         `저장된 원격 브라우저 세션에서 로그아웃한 뒤 ${signInLabel}을(를) 엽니다. 대신 번들 백엔드로 바꾸려면 로컬 게이트웨이를 사용하세요.`,
       signOutAndSignIn: '로그아웃 후 로그인',
@@ -3754,7 +3758,44 @@ export const koOverrides = {
         unavailable: '사용할 수 없음'
       },
       statusUnavailable: '메모리 상태를 확인할 수 없음',
-      statusUnavailableDesc: '어떤 메모리 공급자가 활성인지, 준비되었는지 확인하지 못했습니다.'
+      statusUnavailableDesc: '어떤 메모리 공급자가 활성인지, 준비되었는지 확인하지 못했습니다.',
+      pendingMemory: {
+        title: '대기 중인 메모리 변경',
+        description: 'Hermes가 메모리에 저장하려는 변경 내용을 적용하기 전에 검토하세요.',
+        loading: '대기 중인 메모리 변경을 불러오는 중…',
+        emptyTitle: '대기 중인 메모리 변경 없음',
+        emptyDescription:
+          '검토를 기다리는 항목이 없습니다. 승인 게이트가 켜져 있으면 새 메모리 기록이 여기에 표시됩니다.',
+        originBackground: '백그라운드 검토',
+        originForeground: '제안된 편집',
+        originUnknown: '메모리 변경',
+        targetMemory: '에이전트 메모리 (MEMORY.md)',
+        targetUser: '사용자 프로필 (USER.md)',
+        actionAdd: '추가',
+        actionEdit: '편집',
+        actionRemove: '삭제',
+        before: '변경 전',
+        after: '변경 후',
+        stale: '오래됨',
+        unpinned: '확인 불가',
+        staleWhy: '제안한 뒤에 항목이 바뀌어 이대로는 적용할 수 없습니다. 버린 다음 Hermes에게 다시 요청하세요.',
+        unpinnedWhy: 'Hermes가 이 변경의 바탕이 된 항목을 찾지 못했습니다. 버린 다음 Hermes에게 다시 요청하세요.',
+        approve: '승인',
+        discard: '버리기',
+        approveAll: '모두 승인',
+        discardAll: '모두 버리기',
+        done: '완료',
+        retry: '재시도',
+        approvalGateOn: '승인 게이트: 켜짐',
+        approvalGateOff: '승인 게이트: 꺼짐',
+        loadFailed: '대기 중인 메모리 변경을 불러오지 못했습니다.',
+        approveFailed: '이 변경을 승인하지 못했습니다.',
+        discardFailed: '이 변경을 버리지 못했습니다.',
+        partialFailure: count => `변경 ${count}건을 적용하지 못해 목록에 남아 있습니다.`,
+        pendingRowDesc: count => `검토를 기다리는 변경 ${count}건`,
+        pendingRowAction: '검토',
+        reviewChanges: '변경 검토'
+      }
     },
     personalities: {
       custom: '직접 만들기…',
@@ -3935,6 +3976,8 @@ export const koOverrides = {
       },
       updateToPin: (sha: string) => `${sha}(으)로 업데이트`,
       updateFailed: (name: string) => `${name}을(를) 업데이트하지 못했습니다`,
+      updateDesktopHalfFailed: (name: string, reason: string) =>
+        `${name} 플러그인은 Hermes에서 업데이트됐지만 이 앱의 페이지는 업데이트되지 않았습니다: ${reason}`,
       updated: (name: string) =>
         `${name}을(를) 현재 카탈로그 고정 커밋으로 업데이트했습니다. 적용하려면 게이트웨이를 재시작하세요.`,
       updateConsentTitle: (name: string) => `${name}이(가) 추가 권한을 요청합니다`,
@@ -5554,6 +5597,8 @@ export const koOverrides = {
     queueDroppedTitle: '대기 중인 프롬프트가 삭제됨',
     queueDroppedBody:
       '세션을 여러 번 재개하지 못해 이 백그라운드 대기열 항목을 삭제했습니다. 대기열의 다른 항목에는 영향이 없습니다.',
+    imageAttachmentLimit: limit =>
+      `메시지 하나에는 이미지를 ${limit}장까지 첨부할 수 있습니다. 초과한 이미지를 빼고 다시 보내세요.`,
     terminalSelectionMissingTitle: '터미널 선택 영역을 사용할 수 없음',
     terminalSelectionMissingBody:
       '보내기 전에 터미널 줄을 다시 선택하세요(Ctrl/Cmd+L) — 이 칩에는 원본 텍스트가 없습니다.',
@@ -6769,6 +6814,7 @@ export const koOverrides = {
     largeBody: (label, size) => `${label}은(는) ${size}입니다. Hermes는 앞부분 512KB만 표시합니다.`,
     previewAnyway: '그래도 미리보기',
     truncated: '앞부분 512KB만 표시합니다.',
+    notUtf8: '이 파일은 UTF-8이 아니어서 일부 문자를 표시할 수 없으며, 여기서는 읽기 전용입니다.',
     noInlineTitle: '인라인 미리보기 없음',
     noInlineBody: mimeType => `${mimeType || '이 파일 형식'}도 맥락으로 첨부할 수는 있습니다.`,
     edit: '편집',
@@ -7466,6 +7512,10 @@ export const koOverrides = {
           configured: '설정됨',
           unknown: '알 수 없음'
         }
+      },
+      fileEdit: {
+        title: '이 파일 변경을 허용할까요?',
+        partial: '변경 내용이 너무 길어 전부 표시하지 못하고 가운데 부분을 생략했습니다.'
       },
       schedule: {
         allowSession: '이 대화에서 허용',

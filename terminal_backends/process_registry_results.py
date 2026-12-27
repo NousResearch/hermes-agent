@@ -10,6 +10,8 @@ import logging
 import math
 import re
 import time
+from pathlib import Path
+
 from hermes_dir_acl import make_user_dir
 
 from gateway.session_detached import detached_key
@@ -24,6 +26,9 @@ from session_rules.automation import admits_identity, encode_completion_identity
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
+# Tail of the output a completion notification carries. Right for a build log; a spawner whose
+# output IS the payload (a bot DM's reply) asks for more per process (completion_output_chars).
+COMPLETION_OUTPUT_CHARS = 2000
 RESULT_RETENTION_SECONDS = 7 * 24 * 60 * 60
 MAX_RETAINED_RESULTS = 64
 _RESULT_FIELDS = (
@@ -37,6 +42,45 @@ def output_tail(session, n: int) -> str:
     """Last *n* chars of a session's output with ANSI sequences stripped. The buffer is masked as it
     fills (``ProcessSession._append_locked``), so this cut cannot split a registered secret."""
     return strip_ansi(session.output_buffer[-n:])
+
+
+def dropped_output(session) -> dict:
+    """How much early output has left the rolling buffer for good, and what to do about it; ``{}`` when
+    none has. Every view that would otherwise pass the kept tail off as the whole output carries it."""
+    kept = len(session.output_buffer)
+    dropped = getattr(session, "total_output_chars", 0) - kept
+    if dropped <= 0:
+        return {}
+    where = _capture_file(session)
+    remedy = (f"They may still be in {where}. " if where else "") + (
+        "To keep all of it next time, redirect the command's output to a file.")
+    return {"output_dropped": dropped, "output_dropped_note": (
+        f"The first {dropped:,} characters of output were not kept; process_manage(action=\"log\") has only the "
+        f"last {kept:,}. {remedy}")}
+
+
+def _capture_file(session) -> str:
+    """The file the process wrote to (a worker spawn's log on this host, a sandbox spawn's log inside its
+    sandbox) with what it depends on, or "". Never a promise: the command can truncate it (``> /dev/stderr``),
+    a sandbox takes it along, and a queued notice is read later than it was written."""
+    if session.sandbox_log and session.completion_reason != "lost":
+        return f"{session.sandbox_log} inside the sandbox, if that sandbox still exists and the command did not truncate the file"
+    if session.output_log and Path(session.output_log).is_file():
+        return f"{session.output_log}, unless the command truncated that file"
+    return ""
+
+
+def completion_output(session) -> dict:
+    """``output`` sized by the session's ``completion_output_chars`` plus ``output_cut`` when trimmed.
+
+    Shared by the completion notification AND the wait/poll/kill snapshots: a bot in an api_server
+    or one-shot session cannot receive notifications and polls instead, so the polled result must
+    carry the same whole reply and the same cut marker (#115334). ``output_cut`` counts every character
+    not shown, ``dropped_output``'s included."""
+    limit = session.completion_output_chars or COMPLETION_OUTPUT_CHARS
+    dropped = dropped_output(session)
+    cut = max(0, len(session.output_buffer) - limit) + dropped.get("output_dropped", 0)
+    return {"output": output_tail(session, limit), **({"output_cut": cut} if cut > 0 else {}), **dropped}
 
 
 def _completion_routes(db, owner: str, route: str):
@@ -112,6 +156,9 @@ def save_completed_result(session) -> None:
         with session._lock:
             record = {key: getattr(session, key) for key in _RESULT_FIELDS}
             record["output"] = session.output_buffer[-MAX_OUTPUT_CHARS:]
+            # Counted before redaction changes the length. The file only when a later process can still open it.
+            record["dropped_chars"] = max(0, session.total_output_chars - len(record["output"]))
+            record["output_log"] = session.output_log
         # Live-output opt-out must not persist raw credentials in durable receipts.
         record["output"] = redact_terminal_output(record["output"], record["command"], force=True)
         record["command"] = redact_sensitive_text(record["command"], code_file=True, force=True)
@@ -201,6 +248,9 @@ def load_completed_results(prefix: str = "") -> dict:
                 **{key: record[key] for key in _RESULT_FIELDS}, _retained_result=True,
                 # Receipts written before processes carried a sandbox are a local activity's.
                 sandbox_key=record.get("sandbox_key", ""), exited=True, output_buffer=record["output"],
+                # Absent from receipts written before these were recorded.
+                total_output_chars=len(record["output"]) + record.get("dropped_chars", 0),
+                output_log=record.get("output_log", ""),
             )
             session._completion_event.set()
             results[session.id] = session

@@ -40,7 +40,8 @@ from terminal_backends.process_registry_output_log import ProcessOutputLogMixin,
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
 from terminal_backends.process_registry_results import (
-    completion_handoff, continued_result, load_completed_results, output_tail, save_completed_result)
+    COMPLETION_OUTPUT_CHARS, completion_handoff, completion_output, continued_result, dropped_output,
+    load_completed_results, output_tail, save_completed_result)
 from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
@@ -56,9 +57,6 @@ def _checkpoint_path() -> Path:
     return get_hermes_home() / "processes.json"
 
 MAX_OUTPUT_CHARS = 200_000      # rolling output buffer
-# Tail of the output a completion notification carries. Right for a build log; a spawner whose
-# output IS the payload (a bot DM's reply) asks for more per process (completion_output_chars).
-COMPLETION_OUTPUT_CHARS = 2000
 FINISHED_TTL_SECONDS = 1800     # keep finished processes 30 minutes
 MAX_PROCESSES = 64              # max tracked processes (LRU pruning)
 
@@ -113,17 +111,6 @@ def _not_found(session_id: str) -> dict:
     return {"status": "not_found", "error": f"No process with ID {session_id}"}
 
 
-def _completion_output(session: "ProcessSession") -> dict:
-    """``output`` sized by the session's ``completion_output_chars`` plus ``output_cut`` when trimmed.
-
-    Shared by the completion notification AND the wait/poll/kill snapshots: a bot in an api_server
-    or one-shot session cannot receive notifications and polls instead, so the polled result must
-    carry the same whole reply and the same cut marker (#115334)."""
-    limit = session.completion_output_chars or COMPLETION_OUTPUT_CHARS
-    cut = len(session.output_buffer) - limit
-    return {"output": output_tail(session, limit), **({"output_cut": cut} if cut > 0 else {})}
-
-
 @dataclass
 class ProcessSession:
     """A tracked background process with output buffering."""
@@ -158,6 +145,7 @@ class ProcessSession:
     persist_on_release: bool = False           # opt out of agent-lifecycle cleanup (release()/turn-abandon kill
                                                 # sweeps), per terminal(background=true, persist_on_release=true) (#41225)
     output_log: str = ""                        # file the process writes to (worker spawns; no pipe to lose)
+    sandbox_log: str = ""                       # the same inside env_ref's sandbox (spawn_via_env)
     pty_fallback: str = ""                      # why a pty=true local spawn runs in pipe mode instead
     # Watcher/notification routing (persisted for crash recovery)
     watcher_platform: str = ""
@@ -889,6 +877,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         # command never started, so raise like a failed Popen instead of returning a session.
         if session.pid is None:
             raise RuntimeError(f"launch wrapper exited {result.get('returncode')} without a PID: {output or '(no output)'}")
+        session.sandbox_log = log_path
         self._track_started(
             session, self._env_poller_loop, f"proc-poller-{session.id}", (env, log_path, pid_path, exit_path))
         return session
@@ -1030,7 +1019,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                         with session._lock:
                             if session.exited:
                                 return
-                            session.output_buffer = ""
+                            session.output_buffer = session.sandbox_log = ""  # nor does the file hold it all
                             session._scrubber.flush()  # with any value prefix held back from the old log
                     prev_output_bytes = reply.size
                 if delta:
@@ -1182,7 +1171,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
             **self._exit_fields(session),
             # A consumer that relays the output (a bot DM's reply) must know it is not whole.
-            **_completion_output(session),
+            **completion_output(session),
             # Stable producer identity across checkpoint recovery (unlike a
             # consumer-observed completion timestamp).
             "started_at": session.started_at,
@@ -1526,19 +1515,23 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 self._poll_observed.add(session.id)
                 if acknowledge:
                     self._completion_consumed.add(session.id)
+        return {**result, **self._recovered_note(session)}
+
+    @staticmethod
+    def _recovered_note(session: ProcessSession) -> dict:
         if session.detached and not session.output_log:
-            result.update(detached=True, note="Process recovered after restart -- output history unavailable")
-        return result
+            return {"detached": True, "note": "Process recovered after restart -- output history unavailable"}
+        return {}
 
     def read_log(self, session_id: str, offset: int | None = None, limit: int = 200) -> dict:
-        """Read the full output log with optional pagination by lines."""
+        """Read the kept output (a rolling tail, see ``dropped_output``) with optional pagination by lines."""
         from utils.text import strip_ansi
 
         session = self.get(session_id)
         if session is None:
             return _not_found(session_id)
         with session._lock:
-            full_output = strip_ansi(session.output_buffer)
+            full_output, dropped = strip_ansi(session.output_buffer), dropped_output(session)
             exited, finalizing = session.exited, self._reader_finalizing(session)
         lines = full_output.splitlines()
         total_lines = len(lines)
@@ -1555,7 +1548,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             observed_completion_output = total_lines == 0 or (bool(selected) and stop == total_lines)
         result = {
             **self._status_head(session), "output": "\n".join(selected),
-            "total_lines": total_lines, "showing": f"{len(selected)} lines"}
+            "total_lines": total_lines, "showing": f"{len(selected)} lines",
+            **({"truncated": True, **dropped} if dropped else {}), **self._recovered_note(session)}
         if exited and observed_completion_output and not finalizing:
             self._completion_consumed.add(session.id)
         return result
@@ -1631,7 +1625,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """Result dict for an exited session: exit metadata + the completion-sized output tail."""
         return {
             "status": status, "command": session.command,
-            **ProcessRegistry._exit_fields(session), **_completion_output(session)}
+            **ProcessRegistry._exit_fields(session), **completion_output(session)}
 
     def kill_process(
         self, session_id: str, *, source: str = "process.kill", consume_output: bool = True,
@@ -1710,7 +1704,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # closes the delayed-notification race without losing the transcript.
             with session._lock:
                 session._append_locked("", final=True)
-                output = _completion_output(session)
+                output = completion_output(session)
                 if consume_output:
                     self._completion_consumed.add(session.id)
                 session.exited = True
@@ -1766,7 +1760,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             if self._detached_host_fate(session.pid, session.host_start_time) != "running":
                 scope_stopped = self._stop_scope(session)
                 with session._lock:
-                    output = _completion_output(session)
+                    output = completion_output(session)
                 if consume_output:
                     self._completion_consumed.add(session.id)
                 # No waitable handle, so this is not a collected exit. Close the

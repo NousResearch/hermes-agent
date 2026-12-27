@@ -658,10 +658,12 @@ def format_process_notification(evt: dict) -> str | None:
     # A subagent-owned process's full output belongs in the child's transcript, not as
     # a raw wall in the parent — trim hard but keep enough tail to recognise failures.
     if _attribution and isinstance(_out, str) and len(_out) > 600:
-        _out = (
-            "...(output trimmed — subagent-owned process; see the "
-            "delegation's live transcript for full output)\n"
-            + _out[-600:])
+        _where = evt.get("output_dropped_note") or "see the delegation's live transcript for full output"
+        _out = f"...(output trimmed — subagent-owned process; {_where})\n{_out[-600:]}"
+    elif evt.get("output_dropped_note"):
+        # The gateway watcher's event marks its own cut inside ``output`` and carries no ``output_cut``.
+        _cut = f"first {evt['output_cut']} characters cut. " if evt.get("output_cut") else ""
+        _out = f"...({_cut}{evt['output_dropped_note']})\n{_out}"
     elif evt.get("output_cut"):
         # Say so where the output is the payload (a teammate's reply): a silent tail reads as whole.
         _out = (f"...(first {evt['output_cut']} characters cut — process(action=\"log\", "

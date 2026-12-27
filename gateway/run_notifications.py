@@ -1369,6 +1369,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if len(output) > 800:
                 output = f"[… truncated …]\n{output[-800:]}"
             lines.append(f"\n- {session_id}: exit_code={exit_code}, reason={reason}")
+            if evt.get("output_dropped_note"):
+                lines.append(_redact_gateway_user_facing_secrets(evt["output_dropped_note"]))
             if output:
                 lines.append(output)
         omitted = len(entries) - len(shown)
@@ -1770,7 +1772,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         from gateway.run import _redact_gateway_user_facing_secrets
         from agent.redact import redact_terminal_output
         from utils.text import strip_ansi
-        from terminal_backends.process_registry import COMPLETION_OUTPUT_CHARS, transform_process_output
+        from terminal_backends.process_registry import COMPLETION_OUTPUT_CHARS, dropped_output, transform_process_output
         _command = getattr(session, "command", "") or ""
         _raw = strip_ansi(session.output_buffer) if session.output_buffer else ""
         _raw = transform_process_output(_raw, command=_command, returncode=session.exit_code,
@@ -1809,6 +1811,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             "completion_reason": getattr(session, "completion_reason", "exited"),
             "termination_source": getattr(session, "termination_source", ""),
             "output": _redact_gateway_user_facing_secrets(_out),
+            **dropped_output(session),
             # Spawning session-db id: lets pre-flight drop this completion if the user /new'd first.
             "parent_session_id": (
                 watcher.get("parent_session_id") or getattr(session, "parent_session_id", "") or ""

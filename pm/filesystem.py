@@ -394,8 +394,9 @@ class _AclApi:
             self.kernel32.CloseHandle(token)
 
     def standard_user_token(self):
-        """An impersonation copy of this process's token with BUILTIN\\Administrators deny-only and
-        no privilege but SeChangeNotify: the user as their non-elevated processes run."""
+        """An impersonation token of the user as their non-elevated processes run: the one Windows
+        linked to this process when it was elevated, else a copy of its own token with
+        BUILTIN\\Administrators deny-only and no privilege but SeChangeNotify."""
         from ctypes import wintypes
 
         ctypes = self.ctypes
@@ -408,6 +409,9 @@ class _AclApi:
             return None
         admins, restricted, impersonation = ctypes.c_void_p(), wintypes.HANDLE(), wintypes.HANDLE()
         try:
+            # UAC also filters groups such as Domain Admins and Backup Operators; only this token knows which.
+            if linked := self._linked_limited_token(token):
+                return linked
             if not self.advapi.ConvertStringSidToSidW("S-1-5-32-544", ctypes.byref(admins)):
                 return None
             disable = (SidAndAttributes * 1)(SidAndAttributes(admins, 0))
@@ -423,6 +427,24 @@ class _AclApi:
                     self.kernel32.CloseHandle(handle)
             if admins:
                 self.kernel32.LocalFree(admins)
+
+    def _linked_limited_token(self, token):
+        """The non-elevated half of a UAC-split *token*; None when it is not the elevated half."""
+        from ctypes import wintypes
+
+        ctypes, size = self.ctypes, wintypes.DWORD()
+        kind, linked, impersonation = wintypes.DWORD(), wintypes.HANDLE(), wintypes.HANDLE()
+        if not self.advapi.GetTokenInformation(token, 18, ctypes.byref(kind), 4, ctypes.byref(size)):  # ElevationType
+            return None
+        if kind.value != 2 or not self.advapi.GetTokenInformation(  # TokenElevationTypeFull; TokenLinkedToken
+                token, 19, ctypes.byref(linked), ctypes.sizeof(linked), ctypes.byref(size)):
+            return None
+        try:
+            if not self.advapi.DuplicateToken(linked, 1, ctypes.byref(impersonation)):  # SecurityIdentification
+                return None
+            return impersonation
+        finally:
+            self.kernel32.CloseHandle(linked)
 
     def _descriptor(self, path: Path):
         """*path*'s owner, group and DACL as a self-relative descriptor buffer; None when unreadable."""

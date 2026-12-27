@@ -391,7 +391,8 @@ def validate_room_link_url(value: Any) -> tuple[str, TransportSecurity]:
         _ = parsed.port
     except ValueError as exc:
         raise HostedRoomPeerError("target_url is invalid") from exc
-    if not hostname or parsed.username is not None or parsed.password is not None:
+    if (not hostname or parsed.username is not None or parsed.password is not None
+            or hostname == _SAVED_MACHINE_HOST):  # never taken from a caller or a member's catalog
         raise HostedRoomPeerError("target_url is invalid")
     if parsed.query or parsed.fragment:
         raise HostedRoomPeerError("target_url must not include query or fragment")
@@ -405,6 +406,36 @@ def validate_room_link_url(value: Any) -> tuple[str, TransportSecurity]:
     except ValueError:
         pass
     raise HostedRoomPeerError("target_url must use https outside the local machine")
+
+
+# A route over a saved machine (``connection_id`` in this home's gateway list) is stored under this
+# reserved address, which never resolves: a Hermes that predates saved-machine routes reads the row,
+# finds the member unreachable and keeps its turns queued.
+_SAVED_MACHINE_HOST = "saved-machine.invalid"
+_SAVED_MACHINE_URL = f"https://{_SAVED_MACHINE_HOST}/"
+
+
+def saved_machine_url(connection_id: str, target_profile: str) -> str:
+    """Names the machine and the profile served there: ``.../<connection id>/p/<profile>``."""
+    parts = (_identifier(connection_id, field="connection_id"), _identifier(target_profile, field="target_profile"))
+    return _SAVED_MACHINE_URL + "/p/".join(urllib.parse.quote(part, safe="") for part in parts)
+
+
+def saved_machine_target(target_url: Any) -> tuple[str, str]:
+    """``(connection id, profile)`` a stored route's address names; ``("", "")`` for a RoomLink URL."""
+    url = str(target_url or "")
+    if not url.startswith(_SAVED_MACHINE_URL):
+        return "", ""
+    connection_id, _, profile = url[len(_SAVED_MACHINE_URL):].partition("/p/")
+    return urllib.parse.unquote(connection_id), urllib.parse.unquote(profile)
+
+
+def stored_room_link_url(value: Any) -> tuple[str, TransportSecurity]:
+    """:func:`validate_room_link_url` for an address this home stored: a saved machine's too."""
+    connection_id, profile = saved_machine_target(value)
+    if connection_id:
+        return saved_machine_url(connection_id, profile), "tls"
+    return validate_room_link_url(value)
 
 
 # Validator per dispatch field, in validation order (prompt/prompt_digest are cross-checked in from_mapping).

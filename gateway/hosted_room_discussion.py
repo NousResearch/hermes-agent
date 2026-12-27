@@ -695,8 +695,10 @@ def _make_task_plan(
     *, room: DiscussionRoom, discussion_event: _ValidatedEvent, member: DiscussionMember, member_index: int,
     round_index: int, seen_through_seq: int, prompt: str,
     input_context: Mapping[str, Any] | None = None,
-    attachments: Sequence[Mapping[str, Any]] = (), lead_routing: bool = False) -> DiscussionTaskPlan:
-    turn_id = f"d{discussion_event.seq}.r{round_index}.p{member_index}.s{seen_through_seq}.m{_member_digest(member)}"
+    attachments: Sequence[Mapping[str, Any]] = (), lead_routing: bool = False,
+    member_digest: str | None = None) -> DiscussionTaskPlan:
+    turn_id = (f"d{discussion_event.seq}.r{round_index}.p{member_index}.s{seen_through_seq}"
+               f".m{member_digest or _member_digest(member)}")
     if attachments:
         attachments = driver.validate_bound_task_manifest(list(attachments))
     # A routing turn's id omits its prompt: the planner re-mints it on every replay to find its receipt, and
@@ -955,7 +957,11 @@ def reconstruct_task_plan(
     member = next((
         m for m in room.members
         if m.profile == profile and (target_member_id is None or m.member_id == target_member_id)), None)
-    if member is None or _member_digest(member) != match.group("member"):
+    # A peer seat's pinned capability digest moves when its bot's tools change (a re-seat over a saved
+    # machine) while a turn minted under the old one is still in flight. Its machine and profile cannot
+    # change, so the turn keeps the digest it was minted with.
+    repinned = member is not None and (member.target or {}).get("kind") == "peer"
+    if member is None or not repinned and _member_digest(member) != match.group("member"):
         raise DiscussionReconstructionError("task target member does not match turn_id")
     if not isinstance(prompt := payload.get("prompt"), str) or not prompt.strip():
         raise DiscussionReconstructionError("task prompt is missing")
@@ -985,7 +991,8 @@ def reconstruct_task_plan(
     reconstructed = _make_task_plan(
         room=room, discussion_event=discussion, member=member, member_index=int(match.group("position")),
         round_index=int(match.group("round")), seen_through_seq=int(match.group("seen")), prompt=prompt,
-        input_context=input_context, attachments=attachments, lead_routing=lead_routing)
+        input_context=input_context, attachments=attachments, lead_routing=lead_routing,
+        member_digest=match.group("member"))
     if reconstructed.identity != identity or dict(reconstructed.payload) != dict(payload):
         raise DiscussionReconstructionError("driver task failed deterministic reconstruction")
     return reconstructed

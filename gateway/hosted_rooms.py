@@ -188,12 +188,14 @@ def list_room_link_records(store: Persistence, *, placement: HostedPlacement) ->
 
 def upsert_room_link_record(
     store: Persistence, *, placement: HostedPlacement, record: Mapping[str, Any], max_links: int,
-    hold_replaced: bool = False) -> None:
+    hold_replaced: bool = False, repin_member: bool = False) -> None:
     """Atomically insert or replace one private RoomLink record. With ``hold_replaced``, a replaced grant that
     outlives its replacement (by its hard expiry) is kept as a held owed revoke, so the room's end still revokes
-    the scope for as long as that grant could pass."""
+    the scope for as long as that grant could pass. With ``repin_member``, the room's member record takes the
+    link's capability digest in the same write."""
     store.hosted_room_peers.upsert_room_link_record(
-        placement=placement, record=_typed(RoomLinkRecord, record), max_links=max_links, hold_replaced=hold_replaced)
+        placement=placement, record=_typed(RoomLinkRecord, record), max_links=max_links, hold_replaced=hold_replaced,
+        repin_member=repin_member)
 
 
 def update_room_link_status(

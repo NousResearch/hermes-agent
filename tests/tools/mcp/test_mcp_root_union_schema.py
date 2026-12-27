@@ -16,6 +16,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from tests.tools.mcp.fixtures import reset_mcp_state
+from tools.arg_coercion import coerce_tool_args
 from tools.calls import handle_function_call
 from tools.deferral import validate_deferred_call_args
 from tools.mcp.manager import discover_mcp_tools
@@ -144,3 +145,15 @@ def test_union_whose_branches_add_no_argument_is_left_as_it_was() -> None:
         "type": "object", "properties": {"m": _S}, "oneOf": [{"required": ["m"]}, {"required": ["n"]}]}})
     assert fn == {"name": "t", "description": "d",
                   "parameters": {"type": "object", "properties": {"m": _S}, "required": []}}
+
+
+def test_a_string_some_alternative_accepts_is_sent_unchanged() -> None:
+    rows = {"type": "array", "items": {"anyOf": [_S, {"type": "object"}]}}
+    registry.register(name="mcp__u__codes", toolset="mcp-u", handler=lambda args, **kw: "{}", schema={
+        "name": "mcp__u__codes", "description": "d", "parameters": {"type": "object", "anyOf": [
+            {"properties": {"code": {"type": ["string", "integer"]}, "rows": rows}}, {"properties": {"n": _I}}]}})
+    try:
+        args = {"code": "00123", "rows": ['{"x": 1}'], "n": "7"}
+        assert coerce_tool_args("mcp__u__codes", args) == {"code": "00123", "rows": ['{"x": 1}'], "n": 7}
+    finally:
+        registry.deregister("mcp__u__codes")

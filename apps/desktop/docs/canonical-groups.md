@@ -55,6 +55,21 @@ A classic group chat that reaches `GroupExecutionGate` on a gateway connection i
 
 Under the gate, a classic group chat's earlier messages stay readable, read only and inert, like gateway group chat history below: no `MEDIA:` path, Markdown image, file link or directive card resolves, rich fences show their source, and only an explicit web link to a public host opens, on a click. They stay on this Desktop.
 
+## Each member's context
+
+Turn on **Context usage** in the status bar to see the current group's member gauges.
+Select the gauges for exact token counts and each member's context limit. A tilde marks an
+estimate. Open the member's row for the category breakdown. The cache-hit chip reports each
+member's own rate when available. A member who has not taken a turn, a peer or an unavailable
+gateway may have no reading. Desktop never fills in a private chat's numbers.
+
+To summarize one member's earlier context, wait for the group to become idle, select **Compact**
+beside the member and confirm the group and name. The shared transcript, other members and private
+conversations stay intact. Wait until compaction finishes before posting to that room, editing
+its membership or disbanding it. The owning gateway provides `groups.member.context` and
+`groups.member.compress` for profiles served by that gateway. Both resolve the current membership
+on the room owner. A confirmation applies only to the version of the member context it displayed.
+
 ## The group chat workspace
 
 The gateway owns the log and the work. Desktop polls `groups.state` and `groups.log` every two seconds while the group chat is visible. It reads the log after the last event it showed, and from the start again when the group chat's `authority_epoch` changes.

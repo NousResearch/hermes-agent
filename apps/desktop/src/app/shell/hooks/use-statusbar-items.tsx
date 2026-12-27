@@ -13,6 +13,7 @@ import { useApprovalModeStatusbarItem } from '@/app/shell/approval-mode-menu'
 import { useFocusedApprovalOwner } from '@/app/shell/approval-owner'
 import { ContextMeterDetail, ContextUsagePanel } from '@/app/shell/context-usage-panel'
 import { GatewayMenuPanel } from '@/app/shell/gateway-menu-panel'
+import { useGroupUsage } from '@/app/shell/group-context-item'
 import { useCompactConversation } from '@/app/shell/hooks/use-compact-conversation'
 import { useContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { rowOnOtherGateway, useFocusedSessionRow } from '@/app/shell/hooks/use-focused-session-row'
@@ -346,7 +347,10 @@ export function useStatusbarItems({
 
   // EMPTY_USAGE (module constant) keeps the fallback referentially stable —
   // a fresh `{...}` each render would bust the usage-label memos below.
-  const currentUsage = primaryFocused ? primaryUsage : (focusedUsage ?? EMPTY_USAGE)
+  const hiddenIds = useStore($statusbarHiddenIds)
+  const contextItemHidden = hiddenIds.includes('context-usage')
+  const groupUsage = useGroupUsage(!contextItemHidden || !hiddenIds.includes('cache-hit-rate'))
+  const currentUsage = groupUsage ? EMPTY_USAGE : primaryFocused ? primaryUsage : (focusedUsage ?? EMPTY_USAGE)
 
   const turnStartedAt = primaryFocused ? primaryTurnStartedAt : focusedTurnStartedAt
 
@@ -407,13 +411,12 @@ export function useStatusbarItems({
   // read-only RPC the popover uses, so the readout is right the moment it's on
   // screen. Gated on the gauge being shown — the bar itself is unmounted while
   // toggled off, so this covers the rest.
-  const contextItemHidden = useStore($statusbarHiddenIds).includes('context-usage')
-  const contextSessionId = runtimeBelongsToFocus ? activeSessionId : null
+  const contextSessionId = !groupUsage && runtimeBelongsToFocus ? activeSessionId : null
 
   const { breakdown: contextBreakdown, loading: contextBreakdownLoading } = useContextBreakdown({
     busy,
     compressions: currentUsage.compressions,
-    enabled: !contextItemHidden,
+    enabled: !contextItemHidden && !groupUsage,
     requestGateway,
     sessionId: contextSessionId
   })
@@ -446,7 +449,7 @@ export function useStatusbarItems({
   const contextBar = useMemo(() => contextBarLabel(gaugeUsage), [gaugeUsage])
   // Both ride the same usage payload the context meter does (session.usage
   // ticks mid-turn, message.complete after) — no extra RPC, no polling.
-  const cacheHit = cacheHitLabel(currentUsage)
+  const cacheHit = groupUsage?.cacheHit ?? cacheHitLabel(currentUsage)
   // A resumed/idle chat has no reply headers in this gateway process yet, so
   // its usage payload carries no plan gauge until the first turn. The composer
   // already cached this session's model catalog — with the account's window
@@ -777,7 +780,7 @@ export function useStatusbarItems({
         toggleLabel: copy.toggleRunningTimer,
         variant: 'text'
       },
-      {
+      groupUsage?.context ?? {
         detail: contextBar ? (
           <ContextMeterDetail bar={contextBar} compressions={currentUsage.compressions} />
         ) : undefined,
@@ -887,6 +890,7 @@ export function useStatusbarItems({
       copy,
       currentUsage.compressions,
       gaugeUsage,
+      groupUsage,
       sessionStartedAt,
       gatewayState,
       planGauge,

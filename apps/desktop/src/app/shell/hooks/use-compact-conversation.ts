@@ -4,6 +4,7 @@ import { useCallback, useMemo } from 'react'
 import { useI18n } from '@/i18n'
 import { $compactingSessions } from '@/store/compaction'
 import { confirm } from '@/store/confirm'
+import { $groupChatInFront } from '@/store/group-focus'
 import { notifyError } from '@/store/notifications'
 import { $activeSessionId, $busy, $sessions } from '@/store/session'
 import { $focusedRuntimeId, $sessionStates, sessionTileDelegate } from '@/store/session-states'
@@ -63,7 +64,7 @@ export function useCompactConversation({
   const onRequest = useCallback(() => {
     const target = sessionId
 
-    if (!target || busy || pending) {
+    if (!target || busy || pending || $groupChatInFront.get()) {
       return
     }
 
@@ -76,7 +77,7 @@ export function useCompactConversation({
         title: title ? copy.questionNamed(title) : copy.question
       })
 
-      if (!ok || $focusedRuntimeId.get() !== target || sessionBusy(target) || $compactingSessions.get()[target]) {
+      if (!ok || $groupChatInFront.get() || $focusedRuntimeId.get() !== target || sessionBusy(target) || $compactingSessions.get()[target]) {
         return
       }
 

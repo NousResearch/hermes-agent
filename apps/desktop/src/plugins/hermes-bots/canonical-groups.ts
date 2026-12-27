@@ -77,6 +77,11 @@ export async function canonicalGroupRequest<T>(
   }
 
   // The descriptor overload never falls back to the foreground gateway.
+  if (method === 'groups.member.compress') {
+    // Match /compress. The normal 30 s socket deadline can expire while the
+    // summary model is still working and the mutation can still commit.
+    return host.requestProfile<T>(canonicalGroupProfileRoute(route), method, { ...params, profile: route.profile }, 660_000)
+  }
   return host.requestProfile<T>(canonicalGroupProfileRoute(route), method, { ...params, profile: route.profile })
 }
 

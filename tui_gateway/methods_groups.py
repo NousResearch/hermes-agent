@@ -25,8 +25,8 @@ _METHODS = (
     "groups.promote", "groups.demote", "groups.stop", "groups.continue", "groups.retry", "groups.approve",
     "groups.peer.invite", "groups.peer.revoke", "groups.peer.register", "groups.attachment.upload",
     "groups.attachment.download")
-#: ``groups.discard`` is forwarded to an owning gateway only, so local capabilities never list it.
-LONG_HANDLERS = frozenset(_METHODS) | {"groups.discard"}
+#: Forward-only controls are absent from standalone room capabilities.
+LONG_HANDLERS = frozenset(_METHODS) | {"groups.discard", "groups.member.context", "groups.member.compress"}
 
 _service_lock = threading.Lock()
 _store_lock = threading.Lock()
@@ -621,6 +621,18 @@ def _(rid, params: dict, service) -> dict:
         "execution_generation": int(task.get("execution_generation") or 0),
         "cancel_generation": int(task.get("cancel_generation") or 0)}
     return _ok(rid, {"retried": True, "task": receipt})
+
+
+@_room_method("groups.member.context", code=5129)
+def _(rid, params: dict) -> dict:
+    """Forward a member usage read to the owning gateway only."""
+    return _err(rid, 4127, "Only the owning gateway can read this Group Chat member's context.")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+
+
+@_room_method("groups.member.compress", code=5130)
+def _(rid, params: dict) -> dict:
+    """Forward a member compaction to the owning gateway only."""
+    return _err(rid, 4127, "Only the owning gateway can compact this Group Chat member's context.")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @_room_method("groups.discard", code=5125)

@@ -5171,6 +5171,9 @@ export const esOverrides = {
           confirm: 'Compactar',
           hint: 'Resume el contexto anterior para hacer espacio. Continúa en esta misma conversación.',
           question: '¿Compactar esta conversación en un resumen?',
+          memberHint: 'Se resumirá el contexto anterior de este miembro en este grupo. Los chats privados, los demás miembros y el historial del grupo se conservarán.',
+          memberDone: 'Contexto de grupo compactado',
+          memberUnchanged: 'No hay contexto que compactar',
           questionNamed: title => `¿Compactar «${title}» en un resumen?`,
           working: 'Compactando…'
         },

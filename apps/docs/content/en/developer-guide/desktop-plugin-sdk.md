@@ -1589,6 +1589,11 @@ host.state.gatewayProfile   // ReadableAtom<string>  the agent the window's gate
 host.state.viewport         // ReadableAtom<{ width, height, narrow }>
 ```
 
+While a Group Chat is in front, `focusedSessionId`, `focusedStoredSessionId`
+and `focusedUsage` return `null`. Each member has a separate session. The
+primary workspace keeps its `activeSessionId` for navigation, so using it as a
+fallback in a usage readout would display the background chat.
+
 `profile` names the agent the plugin is being used for: the owner of the focused
 chat, or a draft's agent, else the window's own agent. It follows focus live, and
 `ctx.rest` / `ctx.socket` go to that same agent's backend. It is not the socket's

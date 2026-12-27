@@ -79,8 +79,8 @@ def rig(monkeypatch):
     return Socket(), gates, started, log
 
 
-def rpc(req_id: str | int, method: str) -> dict:
-    return {"jsonrpc": "2.0", "id": req_id, "method": method, "params": {}}
+def rpc(req_id: str | int, method: str, **params) -> dict:
+    return {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
 
 
 @pytest.mark.asyncio
@@ -336,7 +336,7 @@ async def test_reply_failing_during_stalled_close_keeps_the_stall_teardown(rig, 
 
 
 def _frame(req_id: str, method: str, session_id: str, **params) -> dict:
-    return {"jsonrpc": "2.0", "id": req_id, "method": method, "params": {"session_id": session_id, **params}}
+    return rpc(req_id, method, session_id=session_id, **params)
 
 
 async def _answered(sock: Socket, *req_ids: str) -> None:
@@ -361,6 +361,33 @@ async def test_a_running_compress_holds_only_its_own_chat(rig):
         sock.inbound.put_nowait(_frame("send-B", "prompt.submit", "B"))
         sock.inbound.put_nowait(rpc("beat", "gateway.ping"))
         await _answered(sock, *reads, "send-B", "beat")
+        assert "done:compress" not in log
+        release.set()
+        await _answered(sock, "compress")
+    finally:
+        release.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 10)
+
+
+@pytest.mark.asyncio
+async def test_member_compress_does_not_block_the_shared_socket(rig):
+    """A room member has no client-visible session id. Other chats and the heartbeat
+    must still get replies, and the room owner must see competing writes while busy."""
+    sock, gates, started, log = rig
+    method = "groups.member.compress"
+    gates[method] = release = asyncio.Event()
+    started[method] = summary_started = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(rpc("compress", method, room_id="crew", member_id="ops",
+                                    member_profile="ops", version="v1"))
+        await asyncio.wait_for(summary_started.wait(), timeout=10)
+        sock.inbound.put_nowait(_frame("private", "prompt.submit", "ops"))
+        sock.inbound.put_nowait(rpc("stop", "groups.stop", room_id="other"))
+        sock.inbound.put_nowait(rpc("disband", "groups.disband", room_id="crew"))
+        sock.inbound.put_nowait(rpc("beat", "gateway.ping"))
+        await _answered(sock, "private", "stop", "disband", "beat")
         assert "done:compress" not in log
         release.set()
         await _answered(sock, "compress")

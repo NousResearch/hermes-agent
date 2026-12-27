@@ -1357,6 +1357,42 @@
       }
     },
     {
+      "name": "groups.member.compress",
+      "summary": "Compact the selected member\u2019s versioned group context on the owning gateway.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RoomMemberCompressParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RoomMemberCompressResult"
+        }
+      }
+    },
+    {
+      "name": "groups.member.context",
+      "summary": "Read one group member\u2019s context gauge on the owning gateway.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RoomMemberContextParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RoomMemberContextResult"
+        }
+      }
+    },
+    {
       "name": "groups.members.update",
       "summary": "Replace the local roster of an idle hosted room while preserving the room and its history.",
       "params": [
@@ -41663,6 +41699,117 @@
         "title": "RoomMemberActivity",
         "type": "object"
       },
+      "RoomMemberCompressParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "member_profile": {
+            "title": "Member Profile",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "room_id",
+          "member_id",
+          "member_profile",
+          "version"
+        ],
+        "title": "RoomMemberCompressParams",
+        "type": "object"
+      },
+      "RoomMemberCompressResult": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "title": "Changed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "title": "RoomMemberCompressResult",
+        "type": "object"
+      },
+      "RoomMemberContextParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "member_profile": {
+            "title": "Member Profile",
+            "type": "string"
+          }
+        },
+        "required": [
+          "room_id",
+          "member_id",
+          "member_profile"
+        ],
+        "title": "RoomMemberContextParams",
+        "type": "object"
+      },
+      "RoomMemberContextResult": {
+        "additionalProperties": false,
+        "properties": {
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoomMemberUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "usage"
+        ],
+        "title": "RoomMemberContextResult",
+        "type": "object"
+      },
       "RoomMemberInput": {
         "additionalProperties": true,
         "description": "A roster row as the client proposes it; ``validate_roster`` owns the exact rules.",
@@ -41730,6 +41877,55 @@
           }
         },
         "title": "RoomMemberInput",
+        "type": "object"
+      },
+      "RoomMemberUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "context_used": {
+            "title": "Context Used",
+            "type": "integer"
+          },
+          "context_max": {
+            "title": "Context Max",
+            "type": "integer"
+          },
+          "context_estimated": {
+            "title": "Context Estimated",
+            "type": "boolean"
+          },
+          "cache_hit_pct": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cache Hit Pct"
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/ContextCategory"
+            },
+            "title": "Categories",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "context_used",
+          "context_max",
+          "context_estimated",
+          "categories",
+          "version"
+        ],
+        "title": "RoomMemberUsage",
         "type": "object"
       },
       "RoomTaskReceipt": {
@@ -57516,6 +57712,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/GroupsListAllResult"
+        }
+      }
+    },
+    {
+      "name": "groups.member.compress",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RoomMemberCompressParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RoomMemberCompressResult"
+        }
+      }
+    },
+    {
+      "name": "groups.member.context",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RoomMemberContextParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RoomMemberContextResult"
         }
       }
     },

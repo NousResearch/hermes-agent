@@ -4106,6 +4106,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
           confirm: string
           hint: string
           question: string
+          memberHint: string
+          memberDone: string
+          memberUnchanged: string
           questionNamed: (title: string) => string
           working: string
         }

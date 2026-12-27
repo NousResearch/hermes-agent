@@ -40,11 +40,17 @@ def test_group_management_on_ordinary_authenticated_socket(tmp_path):
             capabilities = await rpc(ws, 'groups.capabilities')
             assert 'result' in capabilities, capabilities
             assert 'groups.create' in capabilities['result']['methods']
+            assert {'groups.member.context', 'groups.member.compress'} <= set(capabilities['result']['methods'])
             members = [{'member_id': 'one', 'profile': 'default', 'handle': 'one'},
                        {'member_id': 'two', 'profile': 'helper', 'handle': 'two'}]
             created = await rpc(ws, 'groups.create', room_id='room-fixture', name='First', members=members)
             assert 'result' in created, created
             room = created['result']['room']
+            target = dict(room_id=room['room_id'], member_id='one', member_profile='default')
+            gauge = await rpc(ws, 'groups.member.context', **target)
+            assert gauge.get('result') == {'usage': None}, gauge
+            forged = await rpc(ws, 'groups.member.compress', **target, version='fake', session_id='private')
+            assert 'error' in forged
             retry = (await rpc(ws, 'groups.create', room_id='room-fixture', name='First', members=members))['result']['room']
             assert retry['room_id'] == room['room_id'] and retry['idempotent']
             renamed = await rpc(ws, 'groups.rename', room_id='room-fixture', event_id='rename-fixture', name='Renamed')

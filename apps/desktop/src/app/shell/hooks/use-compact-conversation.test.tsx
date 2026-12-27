@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
+import { $groupChatInFront } from '@/store/group-focus'
 import { $activeSessionId, $sessions } from '@/store/session'
 import { $sessionStates, type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
 
@@ -38,6 +39,19 @@ it('runs the shared /compress pipeline on the chat it was opened on once confirm
   const executeSlash = await requestAndAnswer(() => settleConfirm(true))
 
   expect(executeSlash).toHaveBeenCalledWith('/compress', 'rt-a', { typed: false })
+})
+
+it('abandons a private compression confirmation if a group now covers the same chat', async () => {
+  const group = vi.spyOn($groupChatInFront, 'get').mockReturnValue(false)
+  try {
+    const executeSlash = await requestAndAnswer(() => {
+      group.mockReturnValue(true)
+      settleConfirm(true)
+    })
+    expect(executeSlash).not.toHaveBeenCalled()
+  } finally {
+    group.mockRestore()
+  }
 })
 
 it('compacts nothing when the user switched chats while the confirmation was open', async () => {

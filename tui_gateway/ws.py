@@ -566,9 +566,8 @@ class _WSDispatchLanes:
       Stop / correction never waits on the serial lane's in-flight handler;
     * concurrent reads (``_WS_CONCURRENT_READ_METHODS``): bounded tasks beside the serial lane;
     * held lanes: frames waiting for a profile's start, one task per start;
-    * compress lanes: a manual compress and the later frames of ITS session, one task per session, so
-      the summary holds no other chat and never the read admission that keeps the reader (and its
-      ``gateway.ping`` answers) moving.
+    * compress lanes: a private summary holds later writes to its session. A group member summary
+      runs on its own so the room owner can refuse conflicting writes. Neither uses read admission.
 
     A reply that cannot be written sets ``send_failed`` (ends the reader). A reader park past
     ``_WS_READER_PARK_DEADLINE_S`` trips the watchdog, which sets the permanent ``lane_stalled`` flag
@@ -612,9 +611,9 @@ class _WSDispatchLanes:
         # client leaves, so a start that ends a moment later (before the lane resumes) cannot run them.
         self.held_waiting: dict[str, asyncio.Event] = {}
         self.held_dropped: set[str] = set()
-        # Compress lanes, by session id: the running compress first, then what must wait for it. They
-        # share the held lanes' bound and teardown (``held_room``, ``held_lanes``).
-        self.compressing: dict[str, collections.deque] = {}
+        # Private compress lanes hold later writes by session id. Member compressions have their
+        # own per-request lanes. Both share the held lanes' bound and teardown.
+        self.compressing: dict[str | int, collections.deque] = {}
         # Server monotonic receipt stamps ``(received_at, seq)`` for queued cross-lane-ordered frames,
         # keyed by id(req) so the wire dict is never mutated and bare object() transports stay untouched.
         self._received_at: dict[int, tuple[float, int] | float] = {}
@@ -698,35 +697,39 @@ class _WSDispatchLanes:
             frames.popleft()
             self.held_room.release()
 
-    async def _dispatch_compress(self, sid: str) -> None:
+    async def _dispatch_compress(self, key: str | int) -> None:
         try:
-            await self._drain(self.compressing[sid])
+            await self._drain(self.compressing[key])
         except _SendFailed:
             self._fail()
         finally:
-            del self.compressing[sid]  # no await since the last pop: a later frame takes the serial lane
+            del self.compressing[key]  # no await since the last pop: a later frame takes the serial lane
 
     async def _hold_for_compress(self, req: Any, method: Any) -> bool:
-        """Start a session's compress lane, or queue *req* on the one its session has. The key is the
-        frame's ``session_id``; another id of the same conversation is fenced by the mutation itself."""
-        sid, starts = self._params(req).get("session_id"), _starts_compress(req)
-        if not isinstance(sid, str) or not sid:
-            return False
-        frames = self.compressing.get(sid)
+        """Run a slow summary off the serial lane, preserving order for private session writes."""
+        if method == "groups.member.compress":
+            # The member session is hidden. Give only this request a lane so competing writes
+            # reach the room owner's busy check instead of running after the summary finishes.
+            key, starts = id(req), True
+        else:
+            key, starts = self._params(req).get("session_id"), _starts_compress(req)
+            if not isinstance(key, str) or not key:
+                return False
+        frames = self.compressing.get(key)
         if frames is None and not starts:
             return False
         if method in _WS_COMPRESS_OVERTAKERS and frames and len(frames) == 1 and _starts_compress(frames[0]):
             return False
         await self.bounded_park(self.held_room.acquire(), "held_room.acquire")
-        frames = self.compressing.get(sid)  # read again: the lane may have drained while we waited
+        frames = self.compressing.get(key)  # read again: the lane may have drained while we waited
         if frames is not None:
             frames.append(req)
             return True
         if not starts:
             self.held_room.release()
             return False
-        self.compressing[sid] = collections.deque([req])
-        lane = asyncio.create_task(self._dispatch_compress(sid))
+        self.compressing[key] = collections.deque([req])
+        lane = asyncio.create_task(self._dispatch_compress(key))
         self.held_lanes.add(lane)
         lane.add_done_callback(self.held_lanes.discard)
         return True

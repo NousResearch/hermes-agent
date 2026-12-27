@@ -4585,6 +4585,9 @@ export const zhOverrides = {
           confirm: '压缩',
           hint: '总结较早的上下文以腾出空间，继续当前对话。',
           question: '将此对话压缩为摘要？',
+          memberHint: '只总结该成员在本群的较早上下文。私聊、其他成员和群聊记录都将保留。',
+          memberDone: '已压缩该成员的群聊上下文',
+          memberUnchanged: '没有可压缩的上下文',
           questionNamed: title => `将“${title}”压缩为摘要？`,
           working: '正在压缩…'
         },

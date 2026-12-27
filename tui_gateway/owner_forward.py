@@ -246,6 +246,9 @@ def forward_rpc(home: Path, endpoint, method: str, params: dict) -> Any:
 
     async def call():
         async with connect_owner(home, endpoint, scope="host", max_size=frame) as client:
+            if method == 'groups.member.compress':
+                # A summary model may take longer than a normal control RPC.
+                return await client.rpc(method, _timeout=660, **params)
             return await client.rpc(method, **params)
     return asyncio.run(call())
 

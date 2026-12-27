@@ -3637,6 +3637,9 @@ export const jaOverrides = {
           confirm: '圧縮',
           hint: '古いコンテキストを要約して空きを作ります。同じ会話を続けられます。',
           question: 'この会話を要約に圧縮しますか？',
+          memberHint: 'このグループでのこのメンバーの過去のコンテキストだけを要約します。個人チャット、他のメンバー、グループの履歴には影響しません。',
+          memberDone: 'グループのコンテキストを圧縮しました',
+          memberUnchanged: '圧縮できる内容がありません',
           questionNamed: title => `「${title}」を要約に圧縮しますか？`,
           working: '圧縮中…'
         },

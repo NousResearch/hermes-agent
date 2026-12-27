@@ -10,7 +10,8 @@ from .groups_bot_relay import (
 )
 from .prompt_voice import AttachedImageResult, ImageAttachBytesParams
 from .profiles_vault_complete_foreign_subagents import ProfileCanonicalSession, ProfileRow, ProfilesListResult
-from .registry import canonical_method
+from .registry import canonical_method, method
+from .sessions import ContextCategory
 
 
 class CanonicalConfigGetResult(ConfigGetResult):
@@ -53,6 +54,38 @@ class CanonicalProfilesParams(ProfileParams):
 class CanonicalRoomCreateParams(RoomParams):
     name: str
     members: list[RoomMemberInput]
+
+
+class RoomMemberContextParams(RoomParams):
+    member_id: str
+    member_profile: str
+
+
+class RoomMemberUsage(Result):
+    context_used: int
+    context_max: int
+    context_estimated: bool
+    cache_hit_pct: int | None = None
+    categories: list[ContextCategory]
+    version: str
+
+
+class RoomMemberContextResult(Result):
+    usage: RoomMemberUsage | None
+
+
+class RoomMemberCompressParams(RoomMemberContextParams):
+    version: str
+
+
+class RoomMemberCompressResult(Result):
+    changed: bool
+
+
+method('groups.member.context', params=RoomMemberContextParams, result=RoomMemberContextResult,
+       doc='Read one group member’s context gauge on the owning gateway.')
+method('groups.member.compress', params=RoomMemberCompressParams, result=RoomMemberCompressResult,
+       doc='Compact the selected member’s versioned group context on the owning gateway.')
 
 
 class CanonicalRoomAttemptParams(RoomParams):
@@ -99,6 +132,8 @@ for _name, _params, _result in (
     ('image.attach_bytes', ImageAttachBytesParams, CanonicalAttachedImageResult),
     ('groups.retry', CanonicalRoomAttemptParams, GroupsRetryResult),
     ('groups.create', CanonicalRoomCreateParams, GroupsCreateResult),
+    ('groups.member.context', RoomMemberContextParams, RoomMemberContextResult),
+    ('groups.member.compress', RoomMemberCompressParams, RoomMemberCompressResult),
     ('groups.approve', CanonicalRoomApproveParams, GroupsApproveResult),
     ('bot_relay.deliver', CanonicalBotDeliverParams, BotRelayDeliverResult),
     # The sender's finalize of a refusal marked ``admitted: false``: the same identity, answered

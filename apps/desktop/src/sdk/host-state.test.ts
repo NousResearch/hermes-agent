@@ -44,6 +44,32 @@ describe('host.state focused-session atoms', () => {
     session.setConnection(null)
   })
 
+  it('does not expose the remembered private session while a Group Chat is in front', async () => {
+    const { host, session, states } = await setup()
+    const tree = await import('@/components/pane-shell/tree/store')
+    const { group } = await import('@/components/pane-shell/tree/model')
+    const pane = 'plugin-workspace:hermes-bots:group:room'
+    const show = (active: string) => {
+      tree.$layoutTree.set(group(['workspace', pane], { active, id: 'main' }))
+      tree.noteActiveTreeGroup('main')
+    }
+    const usage = { calls: 1, input: 23, output: 2, total: 25, cache_hit_pct: 92 }
+    session.setActiveSessionId('runtime')
+    session.$selectedStoredSessionId.set('private')
+    states.$sessionStates.set({ runtime: { ...createClientSessionState(), storedSessionId: 'private', usage } })
+    show('workspace')
+    expect(host.state.focusedUsage.get()).toBe(usage)
+    show(pane)
+    expect(host.state.focusedUsage.get()).toBeNull()
+    expect(host.state.focusedSessionId.get()).toBeNull()
+    expect(host.state.focusedStoredSessionId.get()).toBeNull()
+    expect(host.state.activeSessionId.get()).toBe('runtime')
+    show('workspace')
+    expect(host.state.focusedSessionId.get()).toBe('runtime')
+    expect(host.state.focusedStoredSessionId.get()).toBe('private')
+    expect(host.state.focusedUsage.get()).toBe(usage)
+  })
+
   it('follows the interacted tile while the primary-only atom stays put', async () => {
     const { host, session, states } = await setup()
     const tree = await import('@/components/pane-shell/tree/store')

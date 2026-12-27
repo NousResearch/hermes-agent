@@ -505,6 +505,9 @@ export const zhHantChrome = {
           confirm: '壓縮',
           hint: '摘要較早的上下文以騰出空間，繼續目前的對話。',
           question: '將此對話壓縮為摘要？',
+          memberHint: '只摘要該成員在此群組的較早上下文。私聊、其他成員與群聊記錄都會保留。',
+          memberDone: '已壓縮該成員的群聊上下文',
+          memberUnchanged: '沒有可壓縮的上下文',
           questionNamed: title => `將「${title}」壓縮為摘要？`,
           working: '正在壓縮…'
         },

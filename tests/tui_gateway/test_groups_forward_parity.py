@@ -105,6 +105,18 @@ def test_a_file_attached_to_a_handed_room_lands_in_the_gateway_copy(home, monkey
     assert fenced is None  # nothing was written to the frozen standalone copy
 
 
+def test_standalone_group_context_never_uses_an_unrelated_session(home, monkeypatch):
+    _gateway(monkeypatch, "absent")
+    offered = srv._methods["groups.capabilities"](1, {})["result"]["methods"]
+    params = {"room_id": "room-desk", "member_id": "ops", "member_profile": "ops"}
+    for method in ("groups.member.context", "groups.member.compress"):
+        assert method not in offered
+        if method == "groups.member.compress":
+            params["version"] = "stale"
+        reply = srv._methods[method](2, params)
+        assert reply["error"]["code"] == 4127, reply
+
+
 def test_discard_on_a_room_this_backend_drives_is_refused_locally(home, monkeypatch):
     _gateway(monkeypatch, "absent")
     srv._methods["groups.create"](1, {"room_id": "room-desk", "name": "Desk", "members": MEMBERS})

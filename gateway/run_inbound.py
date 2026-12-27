@@ -1827,7 +1827,7 @@ class GatewayInboundMixin(
             message_text = record_vision_note(event, message_text, enriched, image_paths)
         if audio_paths:
             message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
-        message_text = await self._prepend_observed_voice(event, history, message_text, audio_paths)
+        await self._transcribe_observed_voice(event, history, session_key, audio_paths)
         audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))

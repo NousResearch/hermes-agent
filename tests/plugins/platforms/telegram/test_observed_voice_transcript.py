@@ -1,5 +1,5 @@
-"""A voice message the bot only observed reaches the next addressed turn as words: no agent tool can
-hear the cached file its observed line points at."""
+"""A voice message the bot only observed reaches the next addressed turn as words in the observed
+context: no agent tool can hear the cached file its observed line points at."""
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -9,61 +9,93 @@ import pytest
 from gateway.config import GatewayConfig, Platform
 from gateway.platforms.base import CachedMedia
 from gateway.platforms.event import MessageEvent
-from gateway.run import GatewayRunner
-from gateway.session import SessionSource
+from gateway.run import GatewayRunner, _build_gateway_agent_history
+from gateway.session import SessionSource, SessionStore
 from plugins.platforms.telegram.adapter import TelegramAdapter
 
 _SOURCE = SessionSource(platform=Platform.TELEGRAM, chat_id="-100", chat_type="group", user_id="7", user_name="Ana")
+_PROMPT = "observed Telegram group context may be provided"
 
 
-async def _observed_row(tmp_path, monkeypatch, name: str, *, voice: bool = True) -> dict:
-    """The transcript row the adapter writes for an unaddressed audio attachment."""
-    path = tmp_path / name
-    path.write_bytes(b"OggS" + name.encode())
-    adapter, store = object.__new__(TelegramAdapter), MagicMock()
-    monkeypatch.setattr(adapter, "_bot", None, raising=False)
-    monkeypatch.setattr(adapter, "_session_store", store, raising=False)
-    monkeypatch.setattr(adapter, "_accept_update", MagicMock())
-    monkeypatch.setattr(adapter, "_download_observed_media", AsyncMock(
-        return_value=("ok", CachedMedia(str(path), "audio/ogg", "audio", name))))
-    msg, event = SimpleNamespace(voice=object() if voice else None), MessageEvent(text="", source=_SOURCE)
-    await adapter._cache_observed_media(msg, event)
-    adapter._observe_unmentioned_group_message(msg, event.message_type, event=event)
-    return store.append_to_transcript.call_args.args[1]
+class _Group:
+    """One observed group on the real session store; only the download and the STT provider are stand-ins."""
 
+    def __init__(self, tmp_path, monkeypatch, *, stt_enabled: bool = True):
+        self.tmp_path, self.monkeypatch, self.heard = tmp_path, monkeypatch, []
+        config = GatewayConfig(stt_enabled=stt_enabled)
+        self.store = SessionStore(tmp_path / "sessions", config)
+        self.runner = object.__new__(GatewayRunner)
+        self.runner.config, self.runner.adapters, self.runner.session_store = config, {}, self.store
+        self.runner._session_model_overrides = {}
+        self.entry = self.store.get_or_create_session(_SOURCE)
+        monkeypatch.setattr("speech.transcription.transcriber.transcribe_audio", self._transcribe)
 
-async def _addressed_turn(monkeypatch, history: list[dict], *, stt_enabled: bool = True) -> tuple[str, list[str]]:
-    heard: list[str] = []
+    def _transcribe(self, path, *_args, **_kwargs):
+        self.heard.append(path.rsplit("/", 1)[-1])
+        return {"success": True, "transcript": f"words of {self.heard[-1]}", "provider": "local"}
 
-    def transcribe_audio(path, *_args, **_kwargs):
-        heard.append(path.rsplit("/", 1)[-1])
-        return {"success": True, "transcript": f"words of {heard[-1]}", "provider": "local"}
+    def clip(self, name: str, content: str = "") -> str:
+        path = self.tmp_path / name
+        path.write_bytes(b"OggS" + (content or name).encode())
+        return str(path)
 
-    monkeypatch.setattr("speech.transcription.transcriber.transcribe_audio", transcribe_audio)
-    runner = object.__new__(GatewayRunner)
-    runner.config, runner.adapters = GatewayConfig(stt_enabled=stt_enabled), {}
-    runner._session_model_overrides = {}
-    event = MessageEvent(text="what did Ana say?", source=_SOURCE)
-    text = await runner._prepare_inbound_message_text(event=event, source=_SOURCE, history=history)
-    return text or "", heard
+    async def observe(self, name: str, *, voice: bool = True) -> None:
+        """An unaddressed audio attachment, through the adapter that writes its transcript row."""
+        adapter = object.__new__(TelegramAdapter)
+        for attr, value in {"_bot": None, "_session_store": self.store, "_accept_update": MagicMock(),
+                            "_telegram_group_observe_shared_source": lambda source: source,
+                            "_download_observed_media": AsyncMock(return_value=(
+                                "ok", CachedMedia(self.clip(name), "audio/ogg", "audio", name)))}.items():
+            self.monkeypatch.setattr(adapter, attr, value, raising=False)
+        msg, event = SimpleNamespace(voice=object() if voice else None), MessageEvent(text="", source=_SOURCE)
+        await adapter._cache_observed_media(msg, event)
+        adapter._observe_unmentioned_group_message(msg, event.message_type, event=event)
+
+    def say(self, role: str, content: str) -> None:
+        self.store.append_to_transcript(self.entry.session_id, {"role": role, "content": content})
+
+    async def address(self, text: str = "what did Ana say?", **event) -> tuple[str, str]:
+        """An addressed turn → (its own message, the observed context sent beside it)."""
+        history = self.store.load_transcript(self.entry.session_id)
+        message = await self.runner._prepare_inbound_message_text(
+            event=MessageEvent(text=text, source=_SOURCE, channel_prompt=_PROMPT, **event), source=_SOURCE,
+            history=history, session_key=self.entry.session_key)
+        return message or "", _build_gateway_agent_history(history, channel_prompt=_PROMPT)[1] or ""
 
 
 @pytest.mark.asyncio
-async def test_next_addressed_turn_hears_the_latest_observed_voice_message_once(tmp_path, monkeypatch):
-    history = [await _observed_row(tmp_path, monkeypatch, "old.ogg"), await _observed_row(tmp_path, monkeypatch, "new.ogg"),
-               {"role": "user", "content": "[Bo|8]\nlol", "observed": True}]
-    text, heard = await _addressed_turn(monkeypatch, history)
-    assert heard == ["new.ogg"]
-    assert "words of new.ogg" in text and text.endswith("what did Ana say?")
+async def test_latest_observed_voice_is_context_and_is_transcribed_once(tmp_path, monkeypatch):
+    group = _Group(tmp_path, monkeypatch)
+    group.say("user", "@bot a long task")
+    await group.observe("old.ogg")
+    await group.observe("new.ogg")
+    group.say("assistant", "Done.")  # the turn was running when the clips arrived
+    for _turn in range(2):  # the second one reads the stored words
+        message, context = await group.address()
+        assert "words of new.ogg" in context
+        assert "words of" not in message  # someone else's speech is never part of the request
+        assert group.heard == ["new.ogg"]
+        group.say("user", message)
+        group.say("assistant", "She said…")
 
-    answered = [*history, {"role": "user", "content": text}, {"role": "assistant", "content": "She said…"}]
-    text, heard = await _addressed_turn(monkeypatch, answered)
-    assert heard == [] and "words of" not in text
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_clip", [False, True])
+async def test_spoken_reply_only_covers_the_observed_clip_it_carries(tmp_path, monkeypatch, same_clip):
+    """A voice reply to the bot carries the asker's own note; a reply to the clip carries the clip itself."""
+    group = _Group(tmp_path, monkeypatch)
+    await group.observe("ana.ogg")
+    own = group.clip("reply.ogg", "ana.ogg" if same_clip else "")
+    message, context = await group.address("", media_urls=[own], media_types=["audio/ogg"], reply_to_message_id="5")
+    assert "words of reply.ogg" in message
+    assert group.heard == (["reply.ogg"] if same_clip else ["reply.ogg", "ana.ogg"])
+    assert ("words of ana.ogg" in context) is not same_clip
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("voice", "stt_enabled"), [(False, True), (True, False)])
 async def test_music_files_and_disabled_stt_spend_no_transcription(tmp_path, monkeypatch, voice, stt_enabled):
-    history = [await _observed_row(tmp_path, monkeypatch, "clip.ogg", voice=voice)]
-    text, heard = await _addressed_turn(monkeypatch, history, stt_enabled=stt_enabled)
-    assert heard == [] and "words of" not in text
+    group = _Group(tmp_path, monkeypatch, stt_enabled=stt_enabled)
+    await group.observe("clip.ogg", voice=voice)
+    message, context = await group.address()
+    assert group.heard == [] and "words of" not in message + context

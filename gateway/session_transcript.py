@@ -7,8 +7,10 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import threading
 import time
+from dataclasses import dataclass
 from agent.turn_context import extract_api_content_sidecar
 from gateway.session_routing_state import SessionStoreHost
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -26,6 +28,25 @@ class TranscriptReadError(RuntimeError):
     def __init__(self, session_id: str) -> None:
         self.session_id = session_id
         super().__init__(f"transcript read failed for session {session_id}")
+
+
+@dataclass(frozen=True)
+class ObservedVoice:
+    """One stored voice message from group chatter the bot only observed; ``note`` ends its ``content``."""
+
+    session_id: str
+    row_id: int
+    path: str
+    content: str
+    note: str
+
+    def content_with(self, transcript: str) -> str:
+        """The row's text with the words between the sender line and the attachment note."""
+        return self.content.removesuffix(self.note) + observed_transcript_line(transcript) + self.note
+
+
+def observed_transcript_line(transcript: str) -> str:
+    return f'[Transcript of this voice message: "{transcript}"]\n' if transcript else ""
 
 
 def _spool_dropped(session_id: str, message: dict[str, Any]):
@@ -696,6 +717,36 @@ class SessionTranscriptMixin(SessionStoreHost):
                 "Transcript read failed for session %s; refusing to treat the conversation as "
                 "empty: %s", session_id, e, exc_info=True)
             raise TranscriptReadError(session_id) from e
+
+    def latest_observed_voice(self, session_key: str) -> Optional[ObservedVoice]:
+        """The newest observed voice message, unless its transcription was already tried or its file is gone.
+        Read row by row: ``load_transcript`` merges adjacent observed rows and keeps one row's metadata."""
+        from persistence.conversation.messages import ConversationRequest
+        try:
+            session_id = self._follow_reroutes(self.peek_session_id(session_key) or "")
+            if not (store := self._persistence_for_session_id(session_id)):
+                return None
+            session_id = store.lineage.tip(session_id) or session_id
+            rows = store.messages.read_conversation(session_id, ConversationRequest(include_row_ids=True))
+        except Exception as e:  # health: allow BLE001 -- the clip is context; the turn runs without it
+            logger.warning("Observed voice lookup failed for %s: %s", session_key, e)
+            return None
+        for row in reversed(rows):
+            media = (row.display_metadata or {}).get("observed_media") if row.observed else None
+            if isinstance(media, dict) and (path := media.get("voice_path")):
+                if media.get("transcribed") or row.row_id is None or not os.path.isfile(path):
+                    return None
+                return ObservedVoice(session_id, row.row_id, path, row.content, row.content[-media["length"]:])
+        return None
+
+    def record_observed_transcript(self, voice: ObservedVoice, transcript: str) -> None:
+        """Store the words above the attachment note of *voice*'s row (none: only that it was tried)."""
+        try:
+            self._persistence_for_session_id(voice.session_id).messages.set_user_message_content(
+                voice.session_id, voice.row_id, voice.content_with(transcript),
+                display_metadata={"observed_media": {"transcribed": True}})
+        except Exception as e:  # health: allow BLE001 -- losing the stored words costs one more STT call
+            logger.warning("Observed voice transcript not saved for %s: %s", voice.session_id, e)
 
     def retain_refused_turn_for_display(
         self, session_id: str, *, notice: str, boundary_row_id: Optional[int] = None,

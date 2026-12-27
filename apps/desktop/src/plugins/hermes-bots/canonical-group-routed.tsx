@@ -3,11 +3,11 @@ import { Button } from '@hermes/plugin-sdk'
 import type { CanonicalGroupEvent } from './canonical-group-history'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import type { CanonicalRoomMember } from './canonical-groups'
+import { CONTINUED_EVENT_KIND } from './group-room-status'
 import { fill, RoomNoticeRow } from './group-room-ui'
 
 /** Gateway-authored events of an auto-routed, continuable discussion (`gateway/hosted_room_discussion.py`). */
 export const ROUTED_EVENT_KIND = 'room.routed'
-export const CONTINUED_EVENT_KIND = 'room.continued'
 
 const discussionOf = (event: CanonicalGroupEvent) =>
   typeof event.payload.discussion_event_id === 'string' ? event.payload.discussion_event_id : ''

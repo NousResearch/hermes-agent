@@ -50,6 +50,8 @@ export type MemberStatus =
 export const STALL_AFTER_S = 120
 
 const TERMINAL_KINDS = new Set(['turn.settled', 'turn.failed', 'turn.cancelled', 'turn.deferred'])
+/** The gateway's receipt for a Continue at the discussion cap (`gateway/hosted_room_router.py`). */
+export const CONTINUED_EVENT_KIND = 'room.continued'
 const str = (value: unknown) => (typeof value === 'string' ? value : '')
 const firstLine = (text: string) => text.split('\n').map(line => line.trim()).find(Boolean) ?? ''
 const threadOf = (event: RoomLogEvent) => str(event.payload.thread_id)
@@ -222,6 +224,14 @@ function guessedRound(events: readonly RoomLogEvent[], discussion: string | unde
   return round < 0 ? 0 : live.some(id => doneInRound.get(round)?.has(id)) ? round + 1 : round
 }
 
+/** Every Continue grants its discussion one more full budget of rounds (`plan_next_task` in
+ *  `gateway/hosted_room_discussion.py`), so `max_rounds` is the cap per budget, not per discussion. */
+function roundBudgets(events: readonly RoomLogEvent[], discussion: string | undefined): number {
+  return discussion
+    ? 1 + events.filter(event => event.kind === CONTINUED_EVENT_KIND && str(event.payload.discussion_event_id) === discussion).length
+    : 1
+}
+
 /**
  * Where the room is: `Round N` (1-based) while members work, else how the focused thread's discussion
  * ended. The round is the live tasks' own (the focused thread's when it has any, else whichever thread
@@ -258,8 +268,9 @@ export function roomCycle(
   const rounds = owning.map(row => row.round_index).filter((index): index is number => typeof index === 'number' && Number.isInteger(index) && index >= 0)
   const thread = owning.find(row => row.thread_id !== undefined)?.thread_id ?? focus
   const live = owning.filter(isLive).map(row => row.member_id)
-  const current = rounds.length ? Math.max(...rounds) : guessedRound(events, thread === undefined ? undefined : discussions.get(thread), live)
-  const max = typeof maxRounds === 'number' && maxRounds > 0 ? maxRounds : undefined
+  const discussion = thread === undefined ? undefined : discussions.get(thread)
+  const current = rounds.length ? Math.max(...rounds) : guessedRound(events, discussion, live)
+  const max = typeof maxRounds === 'number' && maxRounds > 0 ? maxRounds * roundBudgets(events, discussion) : undefined
 
   return { kind: 'working', round: current + 1, maxRounds: max, members: live }
 }

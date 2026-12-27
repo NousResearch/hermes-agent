@@ -236,6 +236,27 @@ export function registerFsIpc({
     })
   })
 
+  // Hermes on another machine says which commit of a plugin it has: this app's copy of the page follows it.
+  ipcMain.handle('hermes:plugin:followDesktopHalf', async (_event, payload) => {
+    const [name, source, sha, follower] = [payload?.package, payload?.source, payload?.sha, payload?.follower].map(
+      value => (typeof value === 'string' ? value.trim() : '')
+    )
+
+    if (!name || !source || !sha || !follower) {
+      return { status: 'skipped' }
+    }
+
+    const { installedGit } = await import('./desktop-plugin-install')
+    const { followRemoteHalf } = await import('./desktop-plugin-follow')
+
+    return followRemoteHalf(await installedGit(resolveGitBinary()), path.join(hermesHome, DESKTOP_PLUGINS_DIR), {
+      package: name,
+      source,
+      sha,
+      follower
+    })
+  })
+
   // Uninstall a standalone desktop plugin by FOLDER NAME under the app-level
   // root. The renderer never passes a path; containment is re-checked inside.
   ipcMain.handle('hermes:plugin:removeDesktop', async (_event, payload) => {

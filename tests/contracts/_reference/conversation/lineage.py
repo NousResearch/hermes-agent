@@ -330,6 +330,13 @@ class InMemoryLineageRepository:
         for name in ("git_branch", "git_repo_root", "user_id", "session_key", "chat_id", "chat_type", "thread_id", "display_name", "origin", "tool_pin"):
             row[name] = parent[name]
         row["project_id"] = parent.get("project_id") if "_reset_from" not in (child.model_config or {}) else None
+        row["turn_started_at"] = parent["turn_started_at"] if continuation and parent["ended_at"] is None else None
+        if continuation and row["turn_started_at"] is None:
+            from .._authority import authority_state
+            from ..authority.admissions_rows import running_claim_started_at
+
+            row["turn_started_at"] = running_claim_started_at(
+                authority_state(self._backend, scope).snapshot, _sessions_table(self._backend, scope), parent["session_id"])
         sync_lineage_markers(row)
         return row
 
@@ -378,8 +385,7 @@ class InMemoryLineageRepository:
             leases[parent_id] = (compression_lock_holder, expires)
         table[str(child.session_id)] = child_row
         namespace["transcripts"].setdefault(str(child.session_id), _Transcript()).rows.extend(staged.rows)
-        parent["ended_at"] = datetime.now(UTC)
-        parent["end_reason"] = END_REASON_COMPRESSION
+        parent.update(ended_at=datetime.now(UTC), end_reason=END_REASON_COMPRESSION, turn_started_at=None)
         self._stamp_ancestors(scope, table, str(child.session_id))
         if parent["archived"]:
             self._backend.sessions._unarchive_auto_archived_lineage(table, str(child.session_id))
@@ -413,6 +419,9 @@ class InMemoryLineageRepository:
         return sum(self._stamp_ancestors(scope, table, sid) for sid in edges)
 
     def reopen_orphaned_compression(self, session_id: SessionId) -> bool:
+        from .._authority import authority_state
+        from ..authority.admissions_rows import reopen_row
+
         scope = self._backend.scope
         table = _sessions_table(self._backend, scope)
         row = table.get(str(session_id)) if session_id else None
@@ -426,8 +435,7 @@ class InMemoryLineageRepository:
             if lock[1] >= time.time():
                 return False
             del leases[str(session_id)]
-        row["ended_at"] = None
-        row["end_reason"] = None
+        reopen_row(authority_state(self._backend, scope).snapshot, table, row)
         return True
 
     def finalize_orphaned_compression_children(self) -> int:

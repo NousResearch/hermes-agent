@@ -20,7 +20,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
 from hermes_startup_watchdog import report_startup_progress
 from persistence.core.errors import StoreContention
@@ -34,7 +34,7 @@ from persistence.sqlite._state.holders import _read_proc_argv
 from storage_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 
 from ._schema_ddl import (
-    DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY,
+    DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY, READER_OPTIONAL_COLUMNS,
     FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL,
     SCHEMA_SQL, SCHEMA_VERSION, _FTS5_SHADOW_SUFFIXES, _non_continuation_child_sql, _FTS_TRIGGERS, _drop_orphan_fts_shadow_tables,
     SESSIONS_LIST_REVISION_SQL, create_state_meta_value_indexes,
@@ -109,8 +109,8 @@ def _holder_cmdline(pid: int) -> str:
     argv = _read_proc_argv(pid)
     return " ".join(argv)[:120] if argv else "<cmdline unavailable>"
 
-# schema_read_probe_statements() cache (parses SCHEMA_SQL in an in-memory DB; once per process).
-_READ_PROBE_STATEMENTS: Optional[tuple] = None
+# The declared (table, columns) the read probes are built from (parses SCHEMA_SQL in an in-memory DB; once per process).
+_DECLARED_COLUMNS: Optional[tuple] = None
 
 # Trigram triggers need the trigram tokenizer (SQLite >= 3.34); without it _ensure_fts_schema
 # soft-fails that DDL and "all six present" is unsatisfiable, so a trigger's absence is
@@ -218,30 +218,30 @@ def _q(ident: str) -> str:
     return '"' + ident.replace('"', '""') + '"'
 
 
-def schema_read_probe_statements(home: Path) -> tuple:
+def schema_read_probe_statements(home: Path, optional: Optional[Mapping[str, frozenset[str]]] = None) -> tuple:
     """SELECT statements that fail iff a live store is behind SCHEMA_SQL. Read-only opens skip
     ``_reconcile_columns()`` (no DDL against another profile's live DB), so healing callers
     run these afterwards: a missing table/column raises at prepare time. Derived from
     SCHEMA_SQL (a hand-maintained list went stale within days). Columns are
     table-qualified: an unqualified double-quoted identifier that fails to resolve silently
-    degrades to a string literal (SQLite misfeature) and would pass on the stale store."""
-    global _READ_PROBE_STATEMENTS
-    if _READ_PROBE_STATEMENTS is None:
-        tables = _parse_schema_columns(SCHEMA_SQL, home)
-        _READ_PROBE_STATEMENTS = tuple(
-            "SELECT {} FROM {} LIMIT 0".format(", ".join(f"{_q(table)}.{_q(col)}" for col in cols), _q(table))
-            for table, cols in sorted(tables.items())
-        )
-    return _READ_PROBE_STATEMENTS
+    degrades to a string literal (SQLite misfeature) and would pass on the stale store.
+    ``optional`` columns are not probed."""
+    global _DECLARED_COLUMNS
+    if _DECLARED_COLUMNS is None:
+        _DECLARED_COLUMNS = tuple((table, tuple(cols)) for table, cols in sorted(_parse_schema_columns(SCHEMA_SQL, home).items()))
+    return tuple(
+        "SELECT {} FROM {} LIMIT 0".format(
+            ", ".join(f"{_q(table)}.{_q(col)}" for col in cols if col not in (optional or {}).get(table, ())), _q(table))
+        for table, cols in _DECLARED_COLUMNS)
 
 
 def declared_schema_drift(conn: sqlite3.Connection, home: Path) -> Optional[str]:
     """The read error naming a declared table or column ``conn``'s store lacks, or None. Any other read error
-    raises."""
+    raises. A missing ``READER_OPTIONAL_COLUMNS`` column is no drift: readers answer NULL for it."""
     from persistence.sqlite._state.repair import _schema_not_built
 
     try:
-        for statement in schema_read_probe_statements(home):
+        for statement in schema_read_probe_statements(home, READER_OPTIONAL_COLUMNS):
             conn.execute(statement).fetchone()
     except sqlite3.OperationalError as exc:
         if _schema_not_built(exc):

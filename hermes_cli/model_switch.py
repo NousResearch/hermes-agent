@@ -1764,7 +1764,7 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
         st.base_url = normalize_opencode_base_url(st.target_provider, st.api_mode, st.base_url)
 
     capabilities = get_model_capabilities(st.target_provider, st.new_model, allow_network=True)
-    from agent.native_compaction import resolve_native_compaction_capabilities
+    from agent.compaction.native_compaction import resolve_native_compaction_capabilities
     runtime_capabilities = resolve_native_compaction_capabilities(
         model=st.new_model, base_url=st.base_url, provider=st.target_provider,
         is_codex_backend=st.target_provider.strip().lower() == "openai-codex")

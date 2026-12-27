@@ -14,7 +14,7 @@ from typing import Literal
 from pydantic import Field
 
 from .base import JsonValue, Params, Result
-from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, Usage
+from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, PromptCacheMiss, Usage
 from .events import SkinPayload
 from .groups_bot_relay import (
     GroupsListParams, GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult,
@@ -262,6 +262,8 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     archived: bool | None = None
     started_at: float | None = None
     last_active_at: float | None = None
+    # Epoch seconds the running turn started; null while idle, absent from an owner that predates it.
+    turn_started_at: float | None = None
     yolo: bool | None = None
     # The owning profile's ``approvals.mode`` (manual / smart / off). Absent from an owner that predates it.
     approval_mode: str | None = None
@@ -310,6 +312,8 @@ class SessionStats(Result):
     plan_gauge: PlanGauge | None = None
     # ``agent/prompt_cache_clock.py::prompt_cache_warm_until``: epoch seconds; absent = unknown.
     prompt_cache_warm_until: float | None = None
+    # ``agent/prompt_cache_lifecycle/miss.py::miss_payload``; absent until a reply was observed.
+    prompt_cache_miss: PromptCacheMiss | None = None
 
 
 canonical_method("session.stats", params=SessionStatsParams, result=SessionStats,
@@ -673,11 +677,12 @@ class WorkerAdoption(WorkerExecution):
     ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);
     ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;
     ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the
-    transcript. An owner predating any of them omits it."""
+    transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``. An owner predating any of them omits it."""
 
     dispatch_receipts: bool
     publish_excluded_tail_ids: bool = False
     compaction_prompt: bool = False
+    turn_clock: bool = False
 
 
 canonical_method("worker.register", params=WorkerRegisterParams, result=WorkerExecution,

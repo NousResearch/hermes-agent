@@ -12,9 +12,9 @@ import pytest
 import agent.subagents.spawn as dt
 from agent.subagents import config as dcfg
 from hermes_cli import config as config_module
-from tests.agent.subagents.test_delegate_waves import _CREDS, _Child, _entry, _parent, _tasks
+from tests.agent.subagents.test_delegate_batch_limits import _CREDS, _Child, _entry, _parent, _tasks
 
-SAVED = "delegation:\n  max_concurrent_children: 1\n  max_tasks_per_call: 3\n"  # default width would be 3
+SAVED = "delegation:\n  max_concurrent_children: 2\n"  # below the default, so a list of 3 is refused
 BROKEN = "delegation: [unclosed\n  max_concurrent_children: 2\n"
 
 
@@ -87,15 +87,17 @@ def test_a_failing_config_read_refuses_the_fanout_too(monkeypatch):
     assert "could not be read" in result.get("error", "") and built == [] and started == []
 
 
-@pytest.mark.parametrize("state, width", [("absent", 3), ("saved", 1), ("broken-after-good-copy", 1),
-                                          ("broken-warm", 1)])
-def test_absent_saved_and_recovered_limits_still_run_under_their_own_width(monkeypatch, state, width):
+@pytest.mark.parametrize("state, width", [("absent", 3), ("saved", 2), ("broken-after-good-copy", 2),
+                                          ("broken-warm", 2)])
+def test_absent_saved_and_recovered_limits_still_apply(monkeypatch, state, width):
     """A missing file is the defaults by choice; a broken file with a last-known-good copy keeps the saved choice."""
     _state(state)
     result, _built, started, peak = _fanout(monkeypatch)
-    assert "error" not in result, result
-    assert sorted(started) == [0, 1, 2]
-    assert peak == width
+    if width < 3:
+        assert f"max_concurrent_children is {width}" in result["error"] and started == []
+    else:
+        assert "error" not in result, result
+        assert sorted(started) == [0, 1, 2] and peak == 3
 
 
 def test_other_delegation_knobs_keep_their_defaults_on_an_unreadable_config():

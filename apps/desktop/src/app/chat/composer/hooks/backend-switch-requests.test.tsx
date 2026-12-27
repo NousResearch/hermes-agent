@@ -210,7 +210,7 @@ describe("a queued message behind a running reply while the profile's backend is
       expect(await hook.result.current.steerQueuedNow(second!.id)).toBe(true)
     })
 
-    expect(onSteer).toHaveBeenCalledExactlyOnceWith('second queued')
+    expect(onSteer).toHaveBeenCalledExactlyOnceWith('second queued', 'interrupt')
     expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.id)).toEqual([first!.id])
   })
 })

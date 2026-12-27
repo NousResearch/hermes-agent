@@ -672,6 +672,52 @@ test('pooled local dial preflight budget fits inside renderer dial timeouts and 
   expect(runEnsure).toHaveBeenCalledTimes(1)
 })
 
+test('settleLater runs the preflight alone, after the delay, and a stopped lifecycle cancels it', async () => {
+  vi.useFakeTimers()
+  const lifecycle = new AbortController()
+  const runEnsure = vi.fn(async () => ({ code: 0, stdout: '{}', stderr: '' }))
+
+  const runPreflight = vi.fn(async () => ({
+    skipped: false, exitCode: 0, timedOut: false, aborted: false, elapsedMs: 1, payload: null, error: null, logLine: null
+  }))
+
+  const log = vi.fn()
+
+  const runner = createPreflightGatewayRunner({
+    hermesHome: tmpDir,
+    resolveCwd: () => tmpDir,
+    buildSpawnEnv: env => env,
+    buildParentEnv: () => ({}),
+    runEnsure,
+    log,
+    getSignal: () => lifecycle.signal,
+    runPreflight
+  })
+
+  const backend = { kind: 'python', command: process.execPath, env: {}, shell: false }
+
+  try {
+    runner.settleLater(backend, 'default', 1_000)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(runPreflight).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(runPreflight).toHaveBeenCalledTimes(1)
+
+    // It settled this app run: a later start does not pay it again.
+    await runner.run(backend, 'default')
+    expect(runPreflight).toHaveBeenCalledTimes(1)
+    expect(runEnsure).toHaveBeenCalledTimes(1)
+
+    runner.settleLater(backend, 'default', 1_000)
+    lifecycle.abort(new Error('app is quitting'))
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(runPreflight).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('app is quitting'))
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('a settled preflight is not paid again by later starts in the same app run unless a restart rechecks', async () => {
   const order: string[] = []
   const exitCodes: Array<number | null> = [2, 0]

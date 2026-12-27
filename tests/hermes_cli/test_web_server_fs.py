@@ -203,7 +203,7 @@ def test_fs_routes_workspace_reads_to_ssh_backend(client, monkeypatch):
 def test_fs_backend_resolves_ssh_connection_from_profile_env(monkeypatch):
     captured = {}
     expected = object()
-    monkeypatch.setattr(file_routes, "_profile_scope", lambda _profile: nullcontext())
+    monkeypatch.setattr(file_routes, "_config_profile_scope", lambda _profile: nullcontext())
     monkeypatch.setattr(file_routes, "_fs_profile_home", lambda _profile: None)
     monkeypatch.setattr(
         file_routes,
@@ -800,6 +800,33 @@ def test_fs_write_text_never_decodes_percent_path(client, tmp_path):
     assert response.status_code == 200
     assert sibling.read_text() == "existing"
     assert (tmp_path / "report%20v2.md").read_text() == "new"
+
+
+@pytest.mark.parametrize("desktop", ["old", "new"])
+def test_fs_write_text_keeps_crlf_on_windows_for_old_and_new_desktops(client, tmp_path, monkeypatch, desktop):
+    """#175944: a new Desktop sends each line's own ending. An old one sends LF and relies on this host for CRLF."""
+    fdopen = os.fdopen
+
+    def windows_fdopen(fd, mode="r", *args, **kwargs):
+        if "b" not in mode and kwargs.get("newline") is None:
+            kwargs["newline"] = "\r\n"  # what text mode does there
+        return fdopen(fd, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", windows_fdopen)
+    monkeypatch.setattr(os, "linesep", "\r\n")
+    target = tmp_path / "notes.txt"
+    target.write_bytes(b"a\r\nb\r\n")
+
+    for expected in (b"aX\r\nb\r\n", b"aXX\r\nb\r\n"):
+        read = client.get("/api/fs/read-text", params={"path": str(target)}).json()
+        assert read["exactWrites"] is True
+        content = read["text"].replace("a", "aX", 1)
+        body = {"content": content, "exact": True} if desktop == "new" else {"content": content.replace("\r\n", "\n")}
+        saved = client.post("/api/fs/write-text", json={"path": str(target), **body})
+
+        assert saved.status_code == 200
+        assert target.read_bytes() == expected
+        assert saved.json()["byteSize"] == len(expected)
 
 
 @pytest.mark.parametrize("name", [".env", "config.yaml", "auth.json"])

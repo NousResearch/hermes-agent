@@ -329,6 +329,48 @@ function peerCount(connections: RelayConnection[]): number {
   return new Set(connections.map(connection => connection.id)).size
 }
 
+/** Read registered connection ids without triggering `host.profileRoutes()`'s
+ *  profile inventory fetch or disk/remote enumeration. Returns `null` on older
+ *  shells without `host.connections` (or on read error) so callers fall back
+ *  to `relayConnections()`. */
+async function registeredConnectionIds(): Promise<string[] | null> {
+  if (typeof host.connections !== 'function') {
+    return null
+  }
+
+  try {
+    const rows = await host.connections()
+
+    if (!Array.isArray(rows)) {
+      return null
+    }
+
+    return [...new Set(rows.map(row => String(row?.id || '').trim()).filter(Boolean))]
+  } catch {
+    return null
+  }
+}
+
+async function canSkipEmptyRelaySync(): Promise<boolean> {
+  if (relayRouteRetentions.size !== 0 || relayAgentsCache.size !== 0) {
+    return false
+  }
+
+  const ids = await registeredConnectionIds()
+
+  return Boolean(ids && (ids.length === 0 || (ids.length === 1 && ids[0] === relay.rosterClearedFor)))
+}
+
+async function canSkipEmptyRelayDrain(): Promise<boolean> {
+  if (relayRouteRetentions.size !== 0 || drainedRelayRoutes.size !== 0 || relayRoutesWithoutOwner.size !== 0) {
+    return false
+  }
+
+  const ids = await registeredConnectionIds()
+
+  return Boolean(ids && ids.length < 2)
+}
+
 /** Human label per connection id, from the registry — the only place that has one.
  *  A `host.profileRoutes()` route carries identity alone, so without this the roster a
  *  peer gateway shows its bots ("@chii on 127-0-0-1-9119", bots/roster_probe.py) and
@@ -493,6 +535,10 @@ async function syncRelayRosters() {
   const isCurrent = () => !relay.disposed && relay.rosterGeneration === generation && relayBotModeOn()
 
   try {
+    if (await canSkipEmptyRelaySync()) {
+      return
+    }
+
     const connections = await relayConnections()
 
     if (!isCurrent()) {
@@ -682,6 +728,10 @@ async function drainRelayOutboxes() {
   relay.drainBusy = true
 
   try {
+    if (await canSkipEmptyRelayDrain()) {
+      return
+    }
+
     const connections = await relayConnections()
 
     if (generation !== relay.rosterGeneration) {return}

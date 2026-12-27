@@ -20,7 +20,7 @@ from typing import Literal
 from pydantic import Field
 
 from .base import JsonValue, Payload, WireEnum
-from .common import MessageReaction, PlanGauge, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
+from .common import MessageReaction, PlanGauge, PromptCacheMiss, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
 from .config_free_tier_control import FreeTierChallengePayload, SessionControlSnapshot
 from .provider_auth import ProviderAuthChangedPayload
 from .registry import event
@@ -83,6 +83,9 @@ class GatewayReadyPayload(Payload):
     #: socket. Advertised per CONNECTION — the authority answers ``client.hello``, so a socket with
     #: no session authority does not advertise it.
     resumed_handshake: bool | None = None
+    #: This connection accepts ``client.hello`` ``replay_budget_bytes`` and ``session.events.since``
+    #: ``max_bytes``. Absent on an owner that would refuse those keys.
+    replay_paging: bool | None = None
 
 
 event("gateway.ready", GatewayReadyPayload,
@@ -178,7 +181,8 @@ class MessageStartPayload(Payload):
     user_attachment_refs: list[str] | None = None
     #: Originating client's submission id so the submitter skips duplicating its optimistic bubble.
     user_submission_id: str | None = None
-    #: True when the human prompt exceeded the inline start-frame cap and should hydrate on settle.
+    #: True when the stored prompt says more than ``user_text`` (a quote header, a queue batch) or it is
+    #: absent (over the inline cap): the client re-reads the stored row at settle.
     user_prompt_deferred: bool | None = None
     #: True when the deferred prompt is a compiled queue batch: its single stored row joins several
     #: sends, so a client showing only some of them must hydrate at settle.
@@ -397,6 +401,7 @@ class SessionUsagePayload(Payload):
     fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
     prompt_cache_warm_until: float | None = None
+    prompt_cache_miss: PromptCacheMiss | None = None
 
 
 event("session.usage", SessionUsagePayload, doc="Mid-turn usage tick; message.complete carries the authoritative final usage.")

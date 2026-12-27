@@ -27,6 +27,24 @@ request, which carries the tool results, gets "done" as usual.
 Fan-out trigger: a user turn containing ``RIGFANOUT <n>`` (and a ``delegate_task`` tool on offer) gets
 one ``delegate_task`` call with ``n`` tasks ("Rig task <k>: ..."). Each child of it answers after
 ``RIG_CHILD_SECONDS`` (default 4) seconds, so a scenario can shoot the card mid-run.
+
+The last user message can also script the default reply with marks (the first match wins, so a turn's
+own marks go before a ``[delegate:…]`` goal carrying the subagent's):
+
+- ``[cache:<read>/<write>]`` makes the usage report those prompt-cache reads and writes (the OpenAI
+  ``prompt_tokens_details`` shape). ``[cache:<r1>/<w1>|<r2>/<w2>]`` scripts each request of the turn in
+  order (the Nth request after the user message uses the Nth pair, the last pair repeats). A ``-`` write
+  (``[cache:900/-]``) leaves the write counter out, as providers that report only reads do.
+- ``[usage:none]`` answers with no usage object at all.
+- ``[upstream:<name>]`` names the upstream that served the reply (OpenRouter's ``provider`` field).
+- ``[tool]`` in a conversation's first user message (a subagent's goal) answers its first request with a
+  harmless ``read_file`` call, so it makes a second request; ``[delegate:<goal>]]`` answers the turn's first
+  request with a ``delegate_task`` call for ``<goal>]`` (the goal ends with its own mark, whose closing
+  bracket doubles the delimiter). The chat's completion notice quotes the goal, so its first cache pair is
+  also what that notice's turn reads, and its ``[tool]`` stays inert there.
+
+A request that offers no tools is an auxiliary call (the compaction summarizer, a title): it answers a short
+synthetic summary, so a rig home can compact for real.
 """
 
 import json
@@ -50,6 +68,10 @@ STEP = re.compile(r"\s*(?:\{(?P<thought>[^}]*)\})?\s*(?P<text>[^>]*?)\s*(?:>(?P<
 TOOL_CALL_MARK = "rig-tool-call:"
 FANOUT = re.compile(r"RIGFANOUT (\d+)")
 CHILD = re.compile(r"Rig task \d+:")
+CACHE_MARK = re.compile(r"\[cache:([\d/|-]+)\]")
+UPSTREAM_MARK = re.compile(r"\[upstream:([\w .-]+)\]")
+DELEGATE_MARK = re.compile(r"\[delegate:(.+?)\]\]")
+SUMMARY = "## Synthetic summary\nThe earlier turns asked the rig model for scripted replies; nothing else happened."
 
 
 def _text(message: dict) -> str:
@@ -121,15 +143,27 @@ def _fanout_call(req: dict, msgs: list) -> dict | None:
             "function": {"name": "delegate_task", "arguments": json.dumps({"tasks": tasks})}}
 
 
+def _step_script(text: str) -> str | None:
+    """A turn's steps: written in its message, or kept by its exact text in the run's ``steps.json``."""
+    found = STEPS.search(text)
+    if found:
+        return found.group(1)
+    named = os.path.join(os.path.dirname(LOG), "steps.json")
+    if not os.path.exists(named):
+        return None
+    with open(named, encoding="utf-8-sig") as file:
+        return json.load(file).get(text.strip())
+
+
 def scripted_step(msgs: list) -> tuple[list[dict], str, str] | None:
     """The calls, text and thought of the ``[[steps: ...]]`` step this request is for, if the turn has one."""
     last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=None)
     if last_user is None:
         return None
-    script = STEPS.search(_text(msgs[last_user]))
+    script = _step_script(_text(msgs[last_user]))
     if not script:
         return None
-    steps = script.group(1).split(" | ")
+    steps = script.split(" | ")
     done = sum(1 for m in msgs[last_user + 1:] if m.get("role") == "assistant")
     step = STEP.match(steps[min(done, len(steps) - 1)])
     if not step:
@@ -137,6 +171,46 @@ def scripted_step(msgs: list) -> tuple[list[dict], str, str] | None:
     commands = [c.strip() for c in (step["commands"] or "").split(" ; ") if c.strip()]
     calls = [dict(_call({"command": command}), id=f"call_{done}_{i}") for i, command in enumerate(commands)]
     return calls, step["text"], step["thought"] or ""
+
+
+def _last_user(msgs: list) -> tuple[str, int, bool]:
+    """The last user message's text, how many requests of its turn came before this one, and whether it is
+    the conversation's first user message."""
+    for index in range(len(msgs) - 1, -1, -1):
+        if msgs[index].get("role") == "user":
+            content = msgs[index].get("content")
+            text = content if isinstance(content, str) else json.dumps(content)
+            first = not any(m.get("role") == "user" for m in msgs[:index])
+            return text or "", sum(1 for m in msgs[index + 1:] if m.get("role") == "assistant"), first
+    return "", 0, False
+
+
+def _usage(text: str, step: int) -> dict | None:
+    """10 prompt tokens, or the cache reads/writes the last user message scripts for this request."""
+    if "[usage:none]" in text:
+        return None
+    mark = CACHE_MARK.search(text)
+    if mark is None:
+        return {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
+    pairs = mark.group(1).split("|")
+    read_text, write_text = pairs[min(step, len(pairs) - 1)].split("/")
+    read, write = int(read_text), None if write_text == "-" else int(write_text)
+    prompt = read + (write or 0) + 10
+    details = {"cached_tokens": read} if write is None else {"cached_tokens": read, "cache_write_tokens": write}
+    return {"prompt_tokens": prompt, "completion_tokens": 1, "total_tokens": prompt + 1,
+            "prompt_tokens_details": details}
+
+
+def _mark_tool_call(text: str, step: int, first: bool, tools: set) -> dict | None:
+    """The tool call a ``[tool]`` / ``[delegate:…]]`` mark asks the turn's first request for."""
+    if step:
+        return None
+    delegate = DELEGATE_MARK.search(text)
+    if delegate and "delegate_task" in tools:
+        return {"name": "delegate_task", "arguments": json.dumps({"goal": delegate.group(1) + "]"})}
+    if first and "[tool]" in text and "read_file" in tools:
+        return {"name": "read_file", "arguments": json.dumps({"path": "rig-missing-file.txt"})}
+    return None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -157,7 +231,8 @@ class Handler(BaseHTTPRequestHandler):
         calls = scripted_tool_calls(msgs)
         with open(LOG, "a", encoding="utf-8") as log:
             log.write(json.dumps({"t": time.time(), "path": self.path, "messages": len(msgs),
-                                  "last_role": msgs[-1].get("role"), "tool_calls": len(calls)}) + "\n")
+                                  "last_role": msgs[-1].get("role"), "tools": bool(req.get("tools")),
+                                  "tool_calls": len(calls)}) + "\n")
         last_user = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
         slow = SLOW.search(_text(last_user))
         if slow:
@@ -165,10 +240,10 @@ class Handler(BaseHTTPRequestHandler):
         usage = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
         if calls:
             return self._tool_reply(req, calls, None, usage)
-        step = scripted_step(msgs)
-        if step is not None:
+        script = scripted_step(msgs)
+        if script is not None:
             time.sleep(1)
-            return self._tool_reply(req, step[0], step[1], usage, step[2])
+            return self._tool_reply(req, script[0], script[1], usage, script[2])
         scripted = _tool_call(msgs)
         if scripted is not None:
             call, text = scripted
@@ -176,21 +251,35 @@ class Handler(BaseHTTPRequestHandler):
         lines = STREAM.search(_text(msgs[-1])) if msgs[-1].get("role") == "user" else None
         if lines and req.get("stream"):
             return self._slow_stream(int(lines.group(1)), usage)
-        call = _fanout_call(req, msgs)
-        if call is None and req.get("tools") and CHILD.search(_user_text(msgs)):
+        text, step, first = _last_user(msgs)
+        usage = _usage(text, step)
+        tools = {(t.get("function") or {}).get("name") for t in req.get("tools") or [] if isinstance(t, dict)}
+        fanout = _fanout_call(req, msgs)
+        call = fanout["function"] if fanout else _mark_tool_call(text, step, first, tools) if tools else None
+        if call is None and tools and CHILD.search(_user_text(msgs)):
             time.sleep(float(os.environ.get("RIG_CHILD_SECONDS", "4")))
-        delta = {"role": "assistant", "tool_calls": [call]} if call else {"role": "assistant", "content": "done"}
-        finish = "tool_calls" if call else "stop"
+        upstream = UPSTREAM_MARK.search(text)
+        extra = {"provider": upstream.group(1)} if upstream and tools else {}
+        if not tools:
+            usage = {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30}
+        usage_field = {} if usage is None else {"usage": usage}
+        rid = f"x{time.time_ns()}"
+        if call:
+            calls = [{"index": 0, "id": f"call_{rid}", "type": "function", "function": call}]
+            delta = {"role": "assistant", "tool_calls": calls}
+            message = {"role": "assistant", "content": None,
+                       "tool_calls": [{k: v for k, v in calls[0].items() if k != "index"}]}
+            finish = "tool_calls"
+        else:
+            delta = message = {"role": "assistant", "content": "done" if tools else SUMMARY}
+            finish = "stop"
         if req.get("stream"):
-            base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
+            base = {"id": rid, "object": "chat.completion.chunk", "created": 0, "model": MODEL, **extra}
             chunks = [dict(base, choices=[{"index": 0, "delta": delta, "finish_reason": None}]),
-                      dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": finish}], usage=usage)]
+                      dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": finish}], **usage_field)]
             body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
             return self._send("text/event-stream", body.encode())
-        message = {"role": "assistant", "content": delta.get("content")}
-        if call:
-            message["tool_calls"] = [{k: v for k, v in call.items() if k != "index"}]
-        reply = {"id": "x", "object": "chat.completion", "created": 0, "model": MODEL, "usage": usage,
+        reply = {"id": rid, "object": "chat.completion", "created": 0, "model": MODEL, **usage_field, **extra,
                  "choices": [{"index": 0, "message": message, "finish_reason": finish}]}
         return self._send("application/json", json.dumps(reply).encode())
 

@@ -43,6 +43,7 @@ class _Proposal:
     args: dict[str, Any]
     job: dict[str, Any]
     unregistered: bool = False  # saved, but its external scheduler refused it: it may not run yet
+    outcome: str = ""  # what became of the card that offered it: "answered", or ``ScheduleDeclined.outcome``
     answered: bool = False  # its save asked on the job's own card, and that card's outcome was already shown
 
 
@@ -70,13 +71,37 @@ def turn_job_proposals(agent: Any) -> Iterator[TurnProposals]:
     try:
         yield turn
     finally:
-        _turn.reset(token)
         result = turn.result if isinstance(turn.result, dict) else {}
+        if not turn.proposals:
+            _offer_repeat(agent, result)
+            for offered in turn.proposals:
+                offered.job[SURFACE] = str(getattr(agent, "platform", "") or "")
+        _turn.reset(token)
         try:
             finish(turn, str(getattr(agent, "session_id", "") or ""),
-                   interrupted=not result or bool(result.get("interrupted") or result.get("failed")), agent=agent)
+                   interrupted=not result or bool(result.get("interrupted") or result.get("failed"))
+                   or getattr(agent, "_interrupt_requested", False) is True, agent=agent)
         except Exception:  # the turn's reply must still return; the proposals are lost, and logged
             logger.exception("cronjob turn-end card failed: %s", _names(turn.proposals))
+
+
+def _offer_repeat(agent: Any, result: dict[str, Any]) -> None:
+    """A finished task worth repeating adds one offered job to this turn's card (``cron/routine_offer.py``)."""
+    from cron.routine_offer import offer  # health: allow PLC0415 -- cron.jobs loads at first use
+
+    asked = False
+
+    def show_reply() -> None:
+        nonlocal asked
+        asked = True
+        agent._job_card_settling = True  # as in ``finish``: nothing reads a steer from here on
+        _show_reply_first(agent, result)
+    try:
+        offer(agent, result, show_reply)
+    except Exception:  # health: allow BLE001 -- an offer is optional; the turn's reply must still return
+        logger.warning("routine offer failed", exc_info=True)
+    if asked and getattr(agent, "_interrupt_requested", False) is True and not agent._interrupt_message:
+        agent.clear_interrupt()  # that Stop ended the offer: left set, it would cancel the next message
 
 
 def replaying() -> Optional[dict]:
@@ -102,9 +127,13 @@ def defer(args: dict[str, Any], job: dict[str, Any]) -> bool:
     turn = _turn.get()
     if turn is None:
         return False
-    from tools.cronjob_consent import turn_user_request  # health: allow PLC0415 -- consent imports this module
+    from cron.routine_offer import offering  # health: allow PLC0415 -- cron.jobs loads at first use
+    from tools.cronjob_consent import outward_reasons, turn_user_request  # health: allow PLC0415 -- consent imports this module
     # Read now: the card can be shown turns later, when the agent holds a newer message.
-    turn.proposals.append(_Proposal(dict(args), {**job, REQUEST: turn_user_request()}))
+    shown = {**job, REQUEST: turn_user_request()}
+    if key := offering():
+        shown.update({OFFER: key, REACH: outward_reasons(job)})
+    turn.proposals.append(_Proposal(dict(args), shown))
     return True
 
 
@@ -145,6 +174,9 @@ _GRANTED = "granted"
 # Keys on a proposal's shown record (never saved: keep_shown_run copies named keys only).
 SCRIPTS_SEEN = "_scripts_seen"
 REQUEST = "_request"  # what the person had typed when the job was proposed
+OFFER = "_offer"  # the dedup key of a job offered after a finished task (cron/routine_offer.py)
+SURFACE = "_surface"  # where that offer was made, for its count in the shared metrics
+REACH = "_reach"  # what that job can do beyond messaging the user, as its card says it
 
 
 def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
@@ -155,25 +187,32 @@ def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
     for job in jobs:  # the code each row shows, by content, for the save to check against
         job[SCRIPTS_SEEN] = consent.scripts_seen(job)
     if len(jobs) == 1:
-        description = f"Schedule {consent._summary(jobs[0])}\n{consent._why(request)}"
+        why = consent.why_offered(jobs[0][REACH]) if jobs[0].get(OFFER) else consent._why(request)
+        description = f"Schedule {consent._summary(jobs[0])}\n{why}"
     else:
         description = "\n".join([f"Schedule these {len(jobs)} jobs:",
                                  *(f"{i}. {consent._summary(j)}" for i, j in enumerate(jobs, 1)),
                                  consent._why(request)])
     description += consent._answer_by(*(j.get("next_run_at") for j in jobs),
                                       names=[j["name"] for j in jobs] if len(jobs) > 1 else None)
+    offer = bool(jobs[0].get(OFFER))
     try:
+        # An offer that can act beyond this chat is asked once, like any such job; new input still dismisses it.
         result = consent.ask_card(action="create", name=jobs[0]["name"], description=description,
+                                  once_only=offer and bool(jobs[0].get(REACH)),
                                   display_target=f"<cronjob_manage> (schedule \"{jobs[0]['name']}\")",
                                   jobs=[{"index": i, "name": j["name"], "summary": consent._summary(j)}
                                         for i, j in enumerate(jobs, 1)] if len(jobs) > 1 else None)
     except consent.ScheduleDeclined as declined:
+        proposals[0].outcome = declined.outcome
         return set(), str(json.loads(declined.args[0]).get("error") or "not approved")
     if result is None:  # no card could be shown by the turn's end
-        if consent.gate.is_approved(consent.gate.get_current_session_key(), consent.CREATE_KEY):
+        # "Always allow new jobs" covers what the model proposes, never an offer nobody saw.
+        if not offer and consent.gate.is_approved(consent.gate.get_current_session_key(), consent.CREATE_KEY):
             return set(range(1, len(jobs) + 1)), _GRANTED
         return set(), ("nobody could answer a card when the turn ended (the chat closed or went unattended); "
                        "do not retry it")
+    proposals[0].outcome = "answered"
     include = result.get("include")
     return (set(include) if include is not None else set(range(1, len(jobs) + 1))), ""
 
@@ -213,6 +252,24 @@ def _unread_steer(agent: Any, result: Any) -> bool:
     return isinstance(leftover, str) and bool(leftover.strip()) and not consent._skip_reason(consent.CREATE_KEY)
 
 
+def _record_offer(offered: _Proposal, accepted: bool) -> None:
+    """Count an offer's card and keep the person's answer, after that answer was carried out. A card nobody
+    answered in time counts as shown only and its task can be offered again; one never shown counts nothing."""
+    from cron.routine_offer import remember  # health: allow PLC0415 -- cron.jobs loads at first use
+    from hermes_cli.observability.shared_metrics_events import record_routine_offer  # health: allow PLC0415 -- read only once a card is shown
+    if offered.outcome not in ("answered", "denied", "dismissed", "timeout"):
+        return
+    surface = offered.job.get(SURFACE, "")
+    record_routine_offer(event="shown", surface=surface)
+    if not accepted and offered.outcome not in ("denied", "dismissed"):
+        return  # timed out, or allowed too late to save
+    record_routine_offer(event="accepted" if accepted else "declined", surface=surface)
+    try:
+        remember(offered.job[OFFER], offered.job, accepted=accepted)
+    except Exception:  # health: allow BLE001 -- the job is settled; only a repeat offer is at stake
+        logger.warning("could not keep the answer to a routine offer", exc_info=True)
+
+
 def _settle(proposals: list[_Proposal], session_id: str, agent: Any = None) -> None:
     """Show the card, save the kept jobs, queue the one note that tells the model how it was answered, and
     show the chat of *agent*'s turn the same outcome."""
@@ -221,6 +278,8 @@ def _settle(proposals: list[_Proposal], session_id: str, agent: Any = None) -> N
     saved, left, failed = [], [], []  # by position: two identical proposals are still two jobs
     for i, p in enumerate(proposals, 1):
         (left if i not in kept else saved if _save(p) else failed).append(p)
+    if proposals[0].job.get(OFFER):  # an offer is alone on its card
+        _record_offer(proposals[0], accepted=bool(saved))
     parts = [f"saved {_names(saved)}" if saved else "", f"left out {_names(left)}" if left else "",
              f"not saved, its first run passed or create refused it: {_names(failed)}" if failed else ""]
     note = "; ".join(part for part in parts if part)

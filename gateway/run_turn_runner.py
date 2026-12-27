@@ -22,8 +22,9 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
-from agent.replay_cleanup import canonicalize_replay_history
+from agent.compaction.assembly import canonicalize_replay_history
 from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
+from agent.turn_facade_lease import STOPPED_BEFORE_START
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
@@ -32,6 +33,7 @@ from gateway.platforms.base_exec_approval import (
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
+from hermes_cli.mem_trim import note_agent_building
 from hermes_cli.plugins_dispatch import stream_held
 from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
 from session_rules.recovery import trailing_tool_run_has_receipt
@@ -172,7 +174,7 @@ class _ExecApprovalDeclined(RuntimeError):
 
 
 from gateway.run_turn_progress import GatewayTurnProgressMixin
-from gateway.session_execution import GatewaySessionAgentMixin
+from gateway.session_execution import GatewaySessionAgentMixin, wait_for_mcp_servers
 
 
 def _settle_api_runtime_lock(agent, result, captured):
@@ -366,6 +368,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     _live_resume_history: list[dict] | None = None
 
     def __init__(self, runner: GatewayRunner, ctx: TurnContext) -> None:
+        note_agent_building()  # the agent's callbacks will close a cycle through this turn and *ctx*
         self._runner = runner
         self._ctx = ctx
         from gateway.session_authorities import active_authority
@@ -1586,7 +1589,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.session_terminal_cwd import persist_turn_cwd, restore_turn_cwd
                 cwd_owner = restore_turn_cwd(self._runner, self._ctx.session_key, policy)
                 try:
-                    result = self._run_sync_scoped()
+                    result = self._run_sync_scoped() if wait_for_mcp_servers(self) else {
+                        "final_response": STOPPED_BEFORE_START, "messages": [], "api_calls": 0, "tools": [],
+                        "completed": False, "interrupted": True, "agent_persisted": False}
                 finally:
                     persist_turn_cwd(self._runner, self._ctx.session_key, cwd_owner)
             from gateway.session_results import execution_result

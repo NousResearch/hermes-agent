@@ -5,7 +5,10 @@ import threading
 from contextlib import suppress
 from typing import Any
 
+import psutil
+
 from gateway.systemd_scope import _is_supervised_gateway_process, _stop_systemd_unit
+from hermes_cli import update_lock
 from hermes_cli.process_identity import own_process_groups, release_process_groups, spawn_owned
 
 
@@ -14,7 +17,10 @@ class ProcessOwnershipMixin:
     so it dies with this process however this process dies (SIGKILL, OOM, crash): the agent-lifecycle
     sweeps only run while we are alive, and a killed CLI/TUI/worker left every job running on init.
     ``ProcessSession._owned_pgid`` is that group, cleared by the one release so a recycled pgid is
-    never unregistered on someone else's behalf. The subclass supplies ``_terminate_host_pid``."""
+    never unregistered on someone else's behalf. The subclass supplies ``_terminate_host_pid``
+    and ``_LIFECYCLE_KILL_SOURCES``."""
+
+    _LIFECYCLE_KILL_SOURCES: frozenset[str]
 
     # Set by recover_from_checkpoint: this host re-adopts the jobs a crashed predecessor left
     # running, so its own jobs must outlive its crash the same way (see _owns_job).
@@ -36,6 +42,30 @@ class ProcessOwnershipMixin:
 
         return not (_IS_WINDOWS or persist_on_release or self._jobs_outlive_host
                     or is_worker_process() or _is_supervised_gateway_process())
+
+    def _survives_sweep(self, session: Any, source: str) -> bool:
+        """A cleanup sweep (not a deliberate stop) leaves this job running: ``persist_on_release``
+        survives the agent, the live ``hermes update`` also the gateway restart it asked for."""
+        lifecycle = source in self._LIFECYCLE_KILL_SOURCES
+        return (lifecycle and session.persist_on_release) or (
+            (lifecycle or source == "gateway_shutdown") and self._runs_live_update(session))
+
+    def outlives_agent(self, session: Any) -> bool:
+        """``agent_close`` must not kill this running job."""
+        return session is not None and self._survives_sweep(session, "agent_close")
+
+    @staticmethod
+    def _runs_live_update(session: Any) -> bool:
+        """The job is, or is running, the live ``hermes update`` (the update lock's holder)."""
+        if not session.pid or session.pid_scope != "host":
+            return False
+        holder = update_lock.read_live_update()
+        if holder is None or holder.pid <= 0:
+            return False
+        try:
+            return session.pid in (holder.pid, *(p.pid for p in psutil.Process(holder.pid).parents()))
+        except psutil.Error:
+            return False
 
     def _spawn_job(self, session: Any, argv: list[str], persist_on_release: bool, **popen_kwargs) -> subprocess.Popen:
         """Start a pipe job in its own session, owned unless ``_owns_job`` says it must outlive us."""

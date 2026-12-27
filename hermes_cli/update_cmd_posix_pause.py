@@ -31,6 +31,9 @@ when this process dies.
   stopped only after this process moved into a transient scope of its own. A launchd job
   whose coalition holds it, or any gateway whose stop would take the updater down, is left
   running for the post-commit restart.
+* nor does it wait for its own chat: draining the gateway that runs the turn which launched this
+  update would wait for that turn, while the turn waits for the update. That gateway is left running
+  too; the post-commit restart has it restart once all its work, that turn included, is done.
 """
 
 from __future__ import annotations
@@ -975,6 +978,14 @@ def _mark_isolated_targets(services: list[dict], manual: list[dict], target_pids
                 raise OwnerStillLive(f"Cannot safely pause gateway PID {entry['pid']}. Stop it when idle and retry.")
 
 
+def _runs_launching_turn(pid: int) -> bool:
+    """Gateway *pid* runs the turn that launched this update. ``/update`` and the dashboard spawn the
+    updater under a gateway too, but no turn waits on those: that gateway is paused."""
+    from agent.turn_lineage import launched_by_hermes_turn
+    from hermes_cli.gateway import _is_pid_ancestor_of_current_process
+    return launched_by_hermes_turn() and _is_pid_ancestor_of_current_process(pid)
+
+
 def _pause_targets(force: bool) -> tuple[list[dict], list[dict], list[str]]:
     """An unpausable owner still imports this checkout. Never quietly exclude it from the guard."""
     discovered: list[dict] = []
@@ -988,6 +999,10 @@ def _pause_targets(force: bool) -> tuple[list[dict], list[dict], list[str]]:
         units, jobs, notices = _left_running(units, jobs)
         manual, more = _discover_bare({e["pid"] for e in services})
         discovered.extend(manual)
+        if not force and (own := [u for u in units if _runs_launching_turn(u["pid"])]):  # force waits for nothing
+            units = [u for u in units if u not in own]
+            notices.append(f"  ↷ {_names(own)} keeps running until after the update (one of its chats "
+                           "started this update); it restarts once its running work is done")
         supervised = units + jobs
         bare = [e for e in manual if not e.get("unpausable")]
         if not force:

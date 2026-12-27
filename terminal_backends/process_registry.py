@@ -2014,9 +2014,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         timeout, or ``agent_close``): an explicitly persisted background job must survive
         session end / compression / error recovery (#41225). An explicit operator stop
         (``process.kill`` via process_manage, CLI /stop) passes its own source and still
-        reaches them, so the user can always stop a persisted process on purpose."""
+        reaches them, so the user can always stop a persisted process on purpose.
+        The live ``hermes update`` is skipped by those sweeps and by ``gateway_shutdown``."""
         from terminal_backends.hosted_scope import sandbox_visible
-        lifecycle = source in self._LIFECYCLE_KILL_SOURCES
         # A sweep reaches only the current activity's own processes; a hosted agent's run in its
         # sandbox and end with it (its kill would go through that agent's scope anyway).
         with self._lock:
@@ -2024,8 +2024,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 s for s in (*self._running.values(), *self._finished.values())
                 if (task_id is None or s.owner_task_id == task_id) and sandbox_visible(s.sandbox_key)
                 and s.id not in exclude_ids and (not s.exited or s._scope_stop_pending)
-                and not (lifecycle and s.persist_on_release)
             ]
+        targets = [s for s in targets if not self._survives_sweep(s, source)]
         results = [self.kill_process(s.id, source=source, consume_output=consume_output) for s in targets]
         return sum(
             r.get("status") in {"killed", "already_exited"} and "scope_stop_failed" not in r

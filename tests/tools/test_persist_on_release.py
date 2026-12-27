@@ -107,6 +107,27 @@ def test_explicit_operator_stop_still_reaches_persisted_sessions(registry):
     assert [c[0] for c in calls] == ["proc_persisted"]
 
 
+@pytest.mark.live_system_guard_bypass
+def test_cleanup_sweeps_spare_the_job_running_the_live_update(registry, monkeypatch, tmp_path):
+    """The end of the turn that launched `hermes update`, or the gateway restart the update asked for,
+    killed the updater halfway (#176746). A deliberate stop still reaches it, other jobs still die."""
+    from hermes_cli import update_lock
+
+    update = registry.spawn_local("sleep 60", cwd=str(tmp_path), task_id="turn-1")
+    other = registry.spawn_local("sleep 60", cwd=str(tmp_path), task_id="turn-1")
+    monkeypatch.setattr(update_lock, "read_live_update",
+                        lambda **_: update_lock.UpdateHolder(pid=update.pid, age_seconds=1.0))
+    try:
+        for source in ("kill_all", "gateway_turn_timeout", "agent_close", "gateway_shutdown"):
+            registry.kill_all(source=source)
+            assert registry.poll(update.id)["status"] == "running", source
+        assert registry.outlives_agent(registry.get(update.id))  # what agent close asks for its own jobs
+        assert registry.poll(other.id)["status"] != "running"
+    finally:
+        registry.kill_all(source="process.kill")
+    assert registry.poll(update.id)["status"] != "running"
+
+
 def test_list_sessions_flags_persist_on_release(registry):
     """The agent_close loop reads list_sessions(); the flag must be visible
     there for it (and for the agent) to act on."""

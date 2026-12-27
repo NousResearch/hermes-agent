@@ -1820,3 +1820,26 @@ def test_a_checkout_that_is_not_whole_still_names_the_isolated_gateway_left_runn
     assert f"profile 'work' (gateway PID {os.getpid()})" in out and "mid-pull" in out.split("profile 'work'")[1]
     assert "hermes -p work gateway restart --listener-only" in out
     assert record.read()["token"]["posix_units"] == [_UNIT]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("launcher", ["turn", "slash-update", "turn --force"])
+def test_only_the_gateway_running_the_launching_turn_is_not_waited_for(monkeypatch, launcher):
+    """An agent's `hermes update` waited for the very turn that was waiting for it (#176746). Every other
+    gateway is still drained, and so is this one when no turn waits on the update (`/update`) or the
+    update stops live work anyway (--force)."""
+    from agent.turn_lineage import TURN_LINEAGE_ENV
+    from hermes_cli import update_cmd_posix_pause as pause
+    own, other = os.getppid(), 2 ** 22 + 7
+    monkeypatch.delenv(TURN_LINEAGE_ENV, raising=False)
+    if launcher.startswith("turn"):
+        monkeypatch.setenv(TURN_LINEAGE_ENV, "1")
+    monkeypatch.setattr(pause, "_discover_systemd", lambda: [
+        {"kind": "systemd", "unit": f"u{pid}", "pid": pid, "home": "/h"} for pid in (own, other)])
+    monkeypatch.setattr(pause, "_discover_launchd", list)
+    monkeypatch.setattr(pause, "_discover_bare", lambda _: ([], []))
+    monkeypatch.setattr(pause, "_isolated_owner", lambda entry: False)
+    monkeypatch.setattr(pause, "_left_running", lambda units, jobs: (units, jobs, []))
+    units, _, notices = pause._pause_targets("--force" in launcher)
+    assert [u["pid"] for u in units] == ([other] if launcher == "turn" else [own, other])
+    assert len(notices) == (launcher == "turn")

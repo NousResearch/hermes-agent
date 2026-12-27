@@ -36,7 +36,18 @@ from agent.auxiliary_client import (
     extract_content_or_reasoning,
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
-from agent.compaction.context_compressor_durable import DurableStateMixin
+from agent.compaction.attempt import (
+    DurableStateMixin, _ALWAYS_REPLAYED_BUDGET_KEYS, _GATEWAY_REPLY_POINTER_RE, _MEDIA_DIRECTIVE_RE,
+    _NEWEST_TURN_ONLY_BUDGET_KEYS, _PATH_MENTION_RE, _REPLAY_BUDGET_KEYS, _append_text_to_content,
+    _authored_request_text, _bullets, _collect_path_mentions, _collect_paths_from_jsonish, _compact_fallback_turn,
+    _content_length_for_budget, _dedupe_append, _estimate_msg_budget_tokens, _extract_tool_call_name_and_args,
+    _is_text_only_content, _last_assistant_index, _last_index_with_role, _memory_provider_section,
+    _model_threshold_key_rank, _pending_tool_round, _reasoning_details_text_chars, _redact_compaction_text,
+    _request_text_as_typed, _restated_request_text, _serialized_length_for_budget, _tc_get, _tool_calls_by_id,
+    resolve_model_threshold, RAPID_REFILL_REASON, RefillWatch, CompactionWindowMixin, summary_tail_offset,
+    summary_view, demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, tail_cut_pricer,
+    elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
+)
 from agent.compaction.media import (
     _MAX_KEEP_TOOL_IMAGES,
     _content_has_images,
@@ -54,18 +65,7 @@ from agent.compaction.media import (
     _tool_result_parts,
     evict_stale_outbound_tool_images,
 )
-from agent.compaction.context_compressor_budget import (
-    _ALWAYS_REPLAYED_BUDGET_KEYS, _GATEWAY_REPLY_POINTER_RE, _MEDIA_DIRECTIVE_RE,
-    _NEWEST_TURN_ONLY_BUDGET_KEYS, _PATH_MENTION_RE, _REPLAY_BUDGET_KEYS,
-    _append_text_to_content, _authored_request_text, _bullets, _collect_path_mentions,
-    _collect_paths_from_jsonish, _compact_fallback_turn, _content_length_for_budget,
-    _dedupe_append, _estimate_msg_budget_tokens, _extract_tool_call_name_and_args,
-    _is_text_only_content, _last_assistant_index, _last_index_with_role, _memory_provider_section,
-    _model_threshold_key_rank, _pending_tool_round, _reasoning_details_text_chars,
-    _redact_compaction_text, _request_text_as_typed, _restated_request_text,
-    _serialized_length_for_budget, _tc_get, _tool_calls_by_id, resolve_model_threshold,
-)
-from agent.compaction.context_compressor_handoff import (
+from agent.compaction.assembly import (
     OLD_QUOTE_LABEL, _COMPACTION_TAIL_MARKER, _NO_USER_TASK_SENTINEL,
     HandoffAndInflightMixin, _HandoffScan, _typed_user_text, _fresh_compaction_message_copy, _last_template_visible_role,
     _template_visible_role, is_before_summary, mark_rows_before_summary,
@@ -79,8 +79,6 @@ from agent.compaction.skills import (
     _collect_ghosted_skill_names, _collect_protected_skill_names, _reinject_pruned_skill_markers,
     _skill_view_call_sites, _synthetic_user_row, format_user_quotes, skill_view_names_by_call_id,
 )
-from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
-from agent.compaction.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.compaction.summary import (
     _CONSECUTIVE_OVERLOAD_ABORT_ESCALATION, _HYGIENE_PREAGENT_ONLY_COOLDOWN_MARKERS,
     _SUMMARY_MISSING_CREDENTIAL_MARKERS, _SUMMARY_PERMANENT_QUOTA_MARKERS,
@@ -102,10 +100,6 @@ from agent.compaction.summary_input import (
     TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, typed_summary_messages,
 )
 from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
-from agent.compaction.context_compressor_tail import (
-    demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, tail_cut_pricer,
-    elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
-)
 from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
 from agent.compaction.cut_plan import (
     align_boundary_backward as _cut_align_boundary_backward,
@@ -128,7 +122,6 @@ from agent.compaction.policy import (
 )
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, stamp_data_use
-from agent.compaction.micro_compaction import MicroCompactionMixin
 from agent.prompt_builder import STEER_DISPLAY_KIND
 from agent.model_metadata import (
     CHARS_PER_TOKEN, MINIMUM_CONTEXT_LENGTH, get_model_context_length, estimate_messages_tokens_rough, estimate_tokens_rough,
@@ -144,7 +137,10 @@ from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CON
 from tools.todo_tool import TODO_INJECTION_HEADER
 from tools.builtin.files.v4a import patch_shape
 from tools.results import strip_archive_list
-from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, is_compression_continuation_marker, user_originated_turn_view
+from session_rules.turns import (
+    MODEL_ONLY_DISPLAY_METADATA_KEY, _content_text_for_contains, is_compaction_summary_message, is_compression_continuation_marker,
+    split_user_originated_turn, user_originated_turn_view,
+)
 from session_rules.turns import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY, COMPRESSED_SUMMARY_METADATA_KEY, COMPRESSION_CONTINUATION_USER_CONTENT,
     HISTORICAL_TASK_HEADING, LEGACY_SUMMARY_PREFIX, MAX_ITERATIONS_SUMMARY_REQUEST,
@@ -240,9 +236,6 @@ _SUMMARY_RATIO = 0.20
 # Summaries above ~10K tokens are themselves a context-pressure source.
 _SUMMARY_TOKENS_CEILING = 10_000
 
-# After this many failures at one cursor, skip the exchange to avoid busy-looping.
-_MICRO_COMPACT_MAX_CONSECUTIVE_FAILURES = 3
-
 # Prompt-side char cap on the serialized turn block (~40K tokens; head+tail kept,
 # see _bound_summary_input). NEVER add a max_tokens wire cap on the summary call.
 _SUMMARY_INPUT_MAX_CHARS = 160_000
@@ -288,7 +281,7 @@ _SMALL_CTX_THRESHOLD_PERCENT = 0.75
 class ContextCompressor(
     SummaryGenerationMixin,
     HandoffAndInflightMixin,
-    SummaryDispatchMixin, SummaryInputSamplingMixin, PreLlmSkipMixin, CompressionTelemetryMixin, MicroCompactionMixin,
+    SummaryDispatchMixin, SummaryInputSamplingMixin, PreLlmSkipMixin, CompressionTelemetryMixin,
     ProactivePruneMixin, CompactionWindowMixin, DurableStateMixin, ContextEngine,
 ):
     """Default context engine: prune tool results, protect head/tail, summarize the middle
@@ -311,19 +304,10 @@ class ContextCompressor(
         return _pinned_summary_call_kwargs()
 
     def on_session_reset(self) -> None:
-        """Reset all per-session state for /new or /reset (also resets micro-compaction)."""
+        """Reset all per-session state for /new or /reset."""
         super().on_session_reset()
         self._forget_prepared_summary()
         self._reset_session_compaction_state()
-        self._reset_micro_compact_cursor_state()
-        self._micro_compact_passes = self._micro_compact_tokens_saved_total = self._micro_compact_turns_since_pass = 0
-
-    def _reset_micro_compact_cursor_state(self) -> None:
-        """Forget the rolling micro summary and its cursor/failure bookkeeping."""
-        self._micro_compact_cursor = 0
-        self._micro_compact_rolling_summary = ""
-        self._micro_compact_consecutive_failures = 0
-        self._micro_compact_last_failure_cursor = -1
 
     def _emit_init_summary_once(self) -> None:
         """Emit the init log line once, on first context-length resolution (keeps __init__ non-blocking)."""
@@ -988,18 +972,6 @@ class ContextCompressor(
         # test MagicMock).
         self.abort_on_summary_failure = abort_on_summary_failure
 
-        # Micro-compaction is OFF by default: each pass breaks the prompt-cache prefix every turn.
-        self._micro_compact_enabled = False
-        self._reset_micro_compact_cursor_state()
-        self._micro_compact_defrag_threshold_tokens = 2000
-        # Set when _defrag_rolling_summary pops _DB_PERSISTED_MARKER in place; finalize_turn resets the flush cursor.
-        # Set by _defrag_rolling_summary when it pops _DB_PERSISTED_MARKER from a live dict in place;
-        # consumed by finalize_turn to invalidate the agent's bounded flush-scan cursor (sibling of the
-        # #75170 site).
-        self._flush_scan_cursor_invalidated: bool = False
-        self._micro_compact_passes = self._micro_compact_tokens_saved_total = self._micro_compact_turns_since_pass = 0
-        # Cadence dial: how often the cache-breaking pass is paid. 1 = every turn.
-        self._micro_compact_every_n_turns: int = 1
         # Deferred: get_model_context_length() may issue a sync HTTP probe that must not block construction.
         # The small-context threshold floor and the absolute threshold cap both need the resolved window, so
         # they are applied on first resolution (see _resolve_context_length / the threshold_tokens property)
@@ -1747,9 +1719,6 @@ class ContextCompressor(
         except Exception as exc:
             logger.debug("post-compression memory trim failed: %s: %s", type(exc).__name__, exc)
 
-        # Batch marker holds MORE history than the rolling summary: reset micro state so it can't
-        # supersede/defrag content it lacks; the next micro pass rehydrates from the batch marker.
-        self._reset_micro_compact_cursor_state()
         self._reset_proactive_prune_rearm()
         return compressed
 

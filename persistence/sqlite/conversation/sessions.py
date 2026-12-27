@@ -39,8 +39,8 @@ from ._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_lineag
 from ._store.local_migration import LEGACY_PREFIX
 from ._store.model_config import recent_model_config_key_ids, session_ids_with_model_config_key, update_conversation_model_config_value
 from ._store.portability import (
-    cron_run_identity, distinct_session_cwds, get_session_rich_row, list_cron_job_runs, list_skill_scaffolded_sessions,
-    session_last_active,
+    _get_session_rich_rows_batch, cron_run_identity, distinct_session_cwds, get_session_rich_row, list_cron_job_runs,
+    list_skill_scaffolded_sessions, session_last_active,
 )
 from ._store.prompt_refresh import count_sessions_with_stored_prompt, prompt_refresh_epoch, request_prompt_refresh
 from ._store.search import search_sessions_by_id
@@ -980,6 +980,23 @@ class SQLiteSessionRepository:
         with refusals(holder, session_id):
             row = get_session_rich_row(holder, session_id, compact_rows=compact_rows)
         return _list_entry(holder, row, compact=compact_rows) if row else None
+
+    def summaries_by_ids(
+        self,
+        session_ids: Sequence[SessionId],
+        *,
+        compact_rows: bool = False,
+        include_preview: bool = True,
+    ) -> dict[SessionId, SessionListEntry]:
+        ids = [str(sid) for sid in session_ids if sid]
+        if not ids:
+            return {}
+        holder = self._store.holder()
+        with refusals(holder):
+            rows = _get_session_rich_rows_batch(
+                holder, ids, compact_rows=compact_rows, include_preview=include_preview,
+            )
+        return {SessionId(sid): _list_entry(holder, row, compact=compact_rows) for sid, row in rows.items()}
 
     def search_by_id(
         self,

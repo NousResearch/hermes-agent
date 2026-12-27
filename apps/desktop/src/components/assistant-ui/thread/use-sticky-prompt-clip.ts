@@ -5,6 +5,7 @@ import { browserUiScale } from '@/lib/browser-zoom'
 import { usePromptPinActive } from '@/store/prompt-pin'
 
 import { requestScrollFrame, subscribeScrollFrame } from './scroll-frame-scheduler'
+import { SESSION_SWITCHING_ATTRIBUTE } from './session-switching'
 
 const GROUP = '[data-slot="aui_message-group"]'
 const PROMPT = '[data-slot="aui_user-message-root"]'
@@ -159,7 +160,15 @@ export function useStickyPromptClip({ contentRef, edgeRef, scrollRef, paneVisibl
       controller.current ??= observeStickyPromptClip(viewport, content, edgeRef?.current ?? null)
       // Reconcile before paint without tearing down surviving clips when a
       // stream appends a message or the history window changes its rows.
-      controller.current.reconcile()
+      // While a session-switch mask hides the viewport (set just above in
+      // ThreadMessageList's restore layout effect), reading geometry here would
+      // force a synchronous style/layout flush on the entire masked subtree;
+      // defer to the next animation frame so clips land before reveal.
+      if (viewport.closest(`[data-chat-surface][${SESSION_SWITCHING_ATTRIBUTE}]`)) {
+        controller.current.scheduleReconcile()
+      } else {
+        controller.current.reconcile()
+      }
     }
   }, [contentRef, edgeRef, scrollRef, active, rows])
 
@@ -186,6 +195,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
   // Whether anything changed since the last measure. `reconcile` measures before
   // paint and clears it, so the queued frame cannot re-measure the same commit.
   let stale = true
+  let needsReconcile = false
 
   /** Read every box this frame clips, converting screen pixels to CSS lengths. */
   const readClipPlan = (viewportRect: DOMRect): ClipPlan => {
@@ -251,60 +261,8 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     }
   }
 
-  // Read then write, before paint, in the same frame as the transcript's other
-  // box readers: the mask this writes can never force a second layout there.
-  const unsubscribeFrame = subscribeScrollFrame(viewport, {
-    read: geometry => {
-      if (stale) {
-        pending = readClipPlan(geometry.rect)
-      }
-    },
-    write: () => {
-      const measured = pending
-      pending = null
-      stale = false
-
-      if (measured) {
-        writeClipPlan(measured)
-      }
-    }
-  })
-
-  const measure = () => {
-    stale = false
-    pending = null
-    writeClipPlan(readClipPlan(viewport.getBoundingClientRect()))
-  }
-
-  const schedule = () => {
-    stale = true
-    requestScrollFrame(viewport)
-  }
-
-  const sizes = new ResizeObserver(schedule)
-
-  const intersections = new IntersectionObserver(
-    entries => {
-      for (const entry of entries) {
-        const group = entry.target as HTMLElement
-
-        if (entry.isIntersecting) {
-          visible.add(group)
-          sizes.observe(group)
-        } else {
-          visible.delete(group)
-          sizes.unobserve(group)
-        }
-      }
-
-      schedule()
-    },
-    { root: viewport }
-  )
-
-  const reconcile = () => {
+  const syncGroups = (viewportRect: DOMRect) => {
     const groups = new Set(content.querySelectorAll<HTMLElement>(GROUP))
-    const viewportRect = viewport.getBoundingClientRect()
 
     for (const group of observed) {
       if (!groups.has(group)) {
@@ -333,9 +291,75 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
         sizes.unobserve(group)
       }
     }
+  }
 
+  // Read then write, before paint, in the same frame as the transcript's other
+  // box readers: the mask this writes can never force a second layout there.
+  const unsubscribeFrame = subscribeScrollFrame(viewport, {
+    read: geometry => {
+      if (needsReconcile) {
+        needsReconcile = false
+        syncGroups(geometry.rect)
+        stale = true
+      }
+
+      if (stale) {
+        pending = readClipPlan(geometry.rect)
+      }
+    },
+    write: () => {
+      const measured = pending
+      pending = null
+      stale = false
+
+      if (measured) {
+        writeClipPlan(measured)
+      }
+    }
+  })
+
+  const measure = () => {
+    stale = false
+    pending = null
+    writeClipPlan(readClipPlan(viewport.getBoundingClientRect()))
+  }
+
+  const schedule = () => {
+    stale = true
+    requestScrollFrame(viewport)
+  }
+
+  const reconcile = () => {
+    needsReconcile = false
+    syncGroups(viewport.getBoundingClientRect())
     measure()
   }
+
+  const scheduleReconcile = () => {
+    needsReconcile = true
+    requestScrollFrame(viewport)
+  }
+
+  const sizes = new ResizeObserver(schedule)
+
+  const intersections = new IntersectionObserver(
+    entries => {
+      for (const entry of entries) {
+        const group = entry.target as HTMLElement
+
+        if (entry.isIntersecting) {
+          visible.add(group)
+          sizes.observe(group)
+        } else {
+          visible.delete(group)
+          sizes.unobserve(group)
+        }
+      }
+
+      schedule()
+    },
+    { root: viewport }
+  )
 
   sizes.observe(viewport)
   sizes.observe(content)
@@ -358,5 +382,5 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     edge?.removeAttribute('data-sticky-prompt-edge')
   }
 
-  return { viewport, content, reconcile, dispose }
+  return { viewport, content, reconcile, scheduleReconcile, dispose }
 }

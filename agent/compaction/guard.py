@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON
+from agent.compaction.attempt import RAPID_REFILL_REASON
 
 INEFFECTIVE_BREAKER_STRIKES = 2
 

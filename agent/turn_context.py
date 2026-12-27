@@ -477,7 +477,7 @@ def export_current_turn_boundary(agent: Any, result: Any, user_message: Any) -> 
 
     Hosts that settle their own transcript by index (hermes-webui) must never guess which
     row is the current user turn after this loop rewrote history (alternation repair,
-    compaction, post-turn micro-compaction): a guessed index or a text match can relabel an
+    compaction): a guessed index or a text match can relabel an
     identical historical prompt and claim its old answer as this turn's. So the producer
     exports the coordinate, computed on the final list, only when the addressed row is this
     turn's user message verbatim, or the row holding the turn's ``message_uid`` (identity proves a merged row
@@ -1579,8 +1579,8 @@ def build_turn_context(
     turn_author = parse_turn_author(turn_author)
     agent._turn_author = turn_author
 
-    # Recover a rotated session before binding log/turn ids or copying client history so
-    # everything in this turn belongs to the canonical child.
+    # A session an older build rotated: adopt its live continuation (or reopen an orphan) before binding log/turn
+    # ids or copying client history, so everything in this turn belongs to the canonical tip.
     recovered_history = recover_rotated_compression_session(agent)
     if recovered_history is not None:
         conversation_history = recovered_history
@@ -1858,7 +1858,7 @@ def build_api_messages(
     replayed verbatim."""
     from agent.agent_runtime_helpers import fill_empty_non_final_wire_payload
     from agent.conversation_loop import _clone_message_for_send
-    from agent.compaction.replay_cleanup import canonicalize_replay_history
+    from agent.compaction.assembly import canonicalize_replay_history
 
     if getattr(agent, "_memory_note_superseded", False) and isinstance(plugin_user_context, str):
         plugin_user_context = without_memory_note(plugin_user_context)

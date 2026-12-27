@@ -293,7 +293,7 @@ def worker_archive(holder, conn, sid, payload):
                             or any(not isinstance(m, dict) for m in cas)):
         raise AuthorityRefusal('invalid_params')
     _watermarks(payload)
-    # Micro-compaction and proactive prune archive in place without a lease, like the owner path.
+    # Proactive prune archives in place without a lease, like the owner path.
     if payload['lock_holder'] is not None:
         _text(payload['lock_holder'])
     patch = payload['model_config_patch']

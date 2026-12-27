@@ -329,6 +329,9 @@ interface SingleFlightOutcome {
 }
 
 const inFlight = new Map<string, Promise<void>>()
+// Match browser HTTP/1.1 per-origin connection concurrency so a cold Library
+// scan overlaps transcript reads across chats without saturating the gateway.
+const REFRESH_CONCURRENCY = 6
 const chatReadsInFlight = new Map<string, Promise<SingleFlightOutcome>>()
 const chatWriteEpochs = new Map<string, number>()
 function chatFromRow(owner: string, row: SessionInfo): Pick<IndexedChat, 'connectionId' | 'key' | 'profile'> {
@@ -637,20 +640,41 @@ async function runRefresh(owner: string): Promise<void> {
     })
 
     const failures: ArtifactLoadFailure[] = []
+    let nextIndex = 0
+    let aborted = false
 
-    for (const row of stale) {
-      // A switch of machine mid-refresh stops reading: later reads would dial the new one.
-      if (!stillOwner()) {
-        return
+    const worker = async (): Promise<void> => {
+      while (nextIndex < stale.length) {
+        // A switch of machine mid-refresh stops reading: later reads would dial the new one.
+        if (!stillOwner()) {
+          aborted = true
+
+          return
+        }
+
+        const row = stale[nextIndex++]!
+        const held = ownerIndex(owner).snapshot.chats[chatFromRow(owner, row).key]
+        const reconcileFull =
+          held?.marker === sessionMarker(row) && ((held.incrementalReads ?? 0) > 0 || held.needsFullRead === true)
+        const outcome = await indexChatSingleFlight(owner, row, { reconcileFull })
+
+        if (!stillOwner()) {
+          aborted = true
+
+          return
+        }
+
+        failures.push(...outcome.failures)
       }
-
-      const held = ownerIndex(owner).snapshot.chats[chatFromRow(owner, row).key]
-      const reconcileFull =
-        held?.marker === sessionMarker(row) && ((held.incrementalReads ?? 0) > 0 || held.needsFullRead === true)
-      const outcome = await indexChatSingleFlight(owner, row, { reconcileFull })
-
-      failures.push(...outcome.failures)
     }
+
+    const workers = Math.min(REFRESH_CONCURRENCY, stale.length)
+    await Promise.all(Array.from({ length: workers }, () => worker()))
+
+    if (aborted) {
+      return
+    }
+
     setOwner(owner, { error: null, failures })
   } catch (error) {
     setOwner(owner, { error })

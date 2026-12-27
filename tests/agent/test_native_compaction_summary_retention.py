@@ -196,7 +196,7 @@ class TestPrunePreCheckpointItemsLiveCompressorEmissions:
     (#90975 blocking review, required item 5)."""
 
     def test_standalone_live_marker_is_retained(self):
-        rendered = ContextCompressor._render_micro_marker_content("Live handoff body")
+        rendered = ContextCompressor._with_summary_prefix("Live handoff body")
         assert ContextCompressor.classify_summary_content(rendered) == "standalone"
 
         items = [

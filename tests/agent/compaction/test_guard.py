@@ -7,7 +7,7 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 from agent.compaction import compaction_events
-from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON
+from agent.compaction.attempt import RAPID_REFILL_REASON
 from agent.compaction.guard import (
     INEFFECTIVE_BREAKER_STRIKES,
     GuardDecision,

@@ -195,6 +195,11 @@ const CITATION_TRANSPORT_MARKER_RE =
 // (`_SOURCES_HEADER_RE` in scripts/sources.py) so only the section shape it
 // actually emits is recognized.
 const SOURCES_HEADER_RE = /^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?sources:?(?:\*\*)?[ \t]*\r?$/i
+const SOURCES_QUICK_RE = /sources/i
+const EMPTY_SOURCE_LIST_IDS = new Set<string>()
+const SETTLED_PROSE_CACHE_MAX = 256
+const SETTLED_PROSE_CACHE_MAX_LEN = 32_768
+const settledProseCache = new Map<string, string>()
 // Numbered source-list entries inside a `Sources` section — a `[3] https://…`
 // line (optionally behind a list marker or a `-`/`–`/`:` separator), as the
 // bundled grounded-citations skill renders its entries. Such an entry anchors
@@ -450,7 +455,9 @@ function rewriteFilesystemImagesInLine(line: string): string {
 }
 
 function rewriteFilesystemImages(text: string): string {
-  if (!text.includes('![') || !text.includes('](')) {
+  // Remote images need no bracket index. Match a superset of the local prefixes
+  // here, including padded and angle-bracket destinations. The parser validates them.
+  if (!text.includes('![') || !/\]\([ \t]*<?(?:[/~]|file:|[a-z]:)/i.test(text)) {
     return text
   }
 
@@ -509,6 +516,10 @@ function hasCloseFenceLine(body: string, marker: string): boolean {
 }
 
 function scrubBacktickNoise(text: string): string {
+  if (!text.includes('``')) {
+    return text
+  }
+
   const balancedFenceRe = /(^|\n)([ \t]*)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\n[ \t]*\3[ \t]*(?=\n|$)/g
   const protectedRanges: { end: number; start: number }[] = []
   let match: RegExpExecArray | null
@@ -571,6 +582,10 @@ function scrubBacktickNoise(text: string): string {
 // the match edges rather than slicing the accumulated text, which would copy
 // O(n) per closed block on every flush.
 export function stripReasoningBlocks(text: string): string {
+  if (!text.includes('<')) {
+    return text
+  }
+
   const closed = text.replace(REASONING_BLOCK_RE, (match: string, _tag: string, offset: number, whole: string) => {
     const prev = whole[offset - 1]
     const next = whole[offset + match.length]
@@ -588,6 +603,8 @@ export interface MarkdownSegment {
   text: string
 }
 
+const hasFenceMarker = (text: string): boolean => text.includes('```') || text.includes('~~~')
+
 // Prose and fenced-code segments in order; joined, they are `text` exactly. A
 // fence opens only on its own line (after any blockquote / list-item prefix)
 // and closes only on a line holding the same character at least as long — the
@@ -596,6 +613,10 @@ export interface MarkdownSegment {
 // as one ran the prose rewrites over the rest of the listing (`arr[0]` lost its
 // index, `$5` gained a backslash) and dropped the closing fences.
 export function splitFencedCode(text: string): MarkdownSegment[] {
+  if (!hasFenceMarker(text)) {
+    return [{ code: false, empty: false, text }]
+  }
+
   const segments: MarkdownSegment[] = []
   let cursor = 0
   let fence: null | { marker: string; openerEnd: number; start: number } = null
@@ -642,13 +663,6 @@ export function splitFencedCode(text: string): MarkdownSegment[] {
   }
 
   return segments
-}
-
-function stripEmptyFenceBlocks(text: string): string {
-  return splitFencedCode(text)
-    .filter(segment => !segment.empty)
-    .map(segment => segment.text)
-    .join('')
 }
 
 function isUrlOnlyBlock(lines: string[]): boolean {
@@ -763,6 +777,10 @@ function routeFileLinksToPreview(text: string): string {
 // header opens (fenced code excluded). A marker survives only when this
 // response actually lists a corresponding `[n] url` entry.
 function collectSourceListIds(text: string): Set<string> {
+  if (!SOURCES_QUICK_RE.test(text)) {
+    return EMPTY_SOURCE_LIST_IDS
+  }
+
   const ids = new Set<string>()
   const lines = text.split('\n')
   let inFence = false
@@ -814,27 +832,44 @@ function collectSourceListIds(text: string): Set<string> {
 }
 
 function rewriteProseSegment(segment: string, sourceListIds: Set<string>): string {
-  return linkifySessionRefs(
-    escapeLoneTildes(
-      autoLinkRawUrls(
-        routeFileLinksToPreview(
-          escapeUnknownHtmlLikeTags(
-            segment
-              .replace(/`{3,}/g, '')
-              .replace(CITATION_TRANSPORT_MARKER_RE, '')
-              .replace(CITATION_MARKER_RE, marker => {
-                const ids = marker
-                  .slice(1, -1)
-                  .split(',')
-                  .map(id => id.trim())
+  let out = segment
 
-                return ids.every(id => sourceListIds.has(id)) ? marker : ''
-              })
-          )
-        )
-      )
-    )
-  )
+  if (out.includes('```')) {
+    out = out.replace(/`{3,}/g, '')
+  }
+
+  if (out.includes('\uE200') || out.includes('citeturn')) {
+    out = out.replace(CITATION_TRANSPORT_MARKER_RE, '')
+  }
+
+  if (out.includes('[')) {
+    out = out.replace(CITATION_MARKER_RE, marker => {
+      const ids = marker
+        .slice(1, -1)
+        .split(',')
+        .map(id => id.trim())
+
+      return ids.every(id => sourceListIds.has(id)) ? marker : ''
+    })
+  }
+
+  if (out.includes('<')) {
+    out = escapeUnknownHtmlLikeTags(out)
+  }
+
+  if (out.includes('[')) {
+    out = routeFileLinksToPreview(out)
+  }
+
+  if (out.includes('://')) {
+    out = autoLinkRawUrls(out)
+  }
+
+  if (out.includes('~')) {
+    out = escapeLoneTildes(out)
+  }
+
+  return linkifySessionRefs(out)
 }
 
 /**
@@ -878,17 +913,25 @@ function liftDirectives(text: string): { text: string; restore: (rewritten: stri
  * `startsWith('$')` test, so a prose segment that merely opens with a stray
  * dollar can't be mistaken for math.
  */
+function rewriteOutsideMath(part: string, sourceListIds: Set<string>): string {
+  if (!part.includes('$')) {
+    return rewriteProseSegment(part, sourceListIds)
+  }
+
+  return part
+    .split(MATH_SPAN_SPLIT_RE)
+    .map((segment, index) => (index % 2 === 1 ? segment : rewriteProseSegment(segment, sourceListIds)))
+    .join('')
+}
+
 function normalizeVisibleProse(text: string, sourceListIds: Set<string>): string {
+  if (!text.includes('`')) {
+    return rewriteOutsideMath(text, sourceListIds)
+  }
+
   return text
     .split(INLINE_CODE_SPLIT_RE)
-    .map(part =>
-      part.startsWith('`')
-        ? part
-        : part
-            .split(MATH_SPAN_SPLIT_RE)
-            .map((segment, index) => (index % 2 === 1 ? segment : rewriteProseSegment(segment, sourceListIds)))
-            .join('')
-    )
+    .map(part => (part.startsWith('`') ? part : rewriteOutsideMath(part, sourceListIds)))
     .join('')
 }
 
@@ -1198,6 +1241,15 @@ function normalizeDisplayMathForMarkdown(text: string): string {
 }
 
 function normalizeProseMath(text: string): string {
+  // No dollar math or currency, LaTeX delimiters, or [/math] and [/inline] tags.
+  if (!text.includes('$') && !text.includes('\\') && !text.includes('[/')) {
+    return text
+  }
+
+  const hasBackslash = text.includes('\\')
+  const hasMathTag = text.includes('[/math]')
+  const hasInlineTag = text.includes('[/inline]')
+
   // remark-math requires multiline display delimiters on their own lines.
   // Normalize those locally before the dependency handles inline forms;
   // its compact `$$body$$` rewrite makes the first equation line metadata
@@ -1207,7 +1259,19 @@ function normalizeProseMath(text: string): string {
   // a source of the hugging form: a multi-line `\[…\]` comes out of it as
   // `$$\begin{aligned}…\end{aligned}$$`. Running afterwards catches both the
   // hugging math the model emitted and the hugging math the rewrite produced.
-  const normalized = splitHuggingDisplayMath(normalizeMathDelimiters(normalizeDisplayMathForMarkdown(text)))
+  const displayNormalized = hasBackslash || hasMathTag ? normalizeDisplayMathForMarkdown(text) : text
+  const delimitersNormalized =
+    hasBackslash || hasMathTag || hasInlineTag || displayNormalized.includes('$$')
+      ? normalizeMathDelimiters(displayNormalized)
+      : displayNormalized
+  const normalized = delimitersNormalized.includes('$$')
+    ? splitHuggingDisplayMath(delimitersNormalized)
+    : delimitersNormalized
+
+  if (!normalized.includes('$')) {
+    return normalized
+  }
+
   const cjkEscaped = escapeCjkProseDollars(normalized)
 
   return escapeCurrencyDollarsPreservingMath(cjkEscaped)
@@ -1372,18 +1436,61 @@ function normalizeFenceBlocks(text: string): string {
   return out.join('\n')
 }
 
+function preprocessProseSegment(part: string, sourceListIds: Set<string>, cacheable: boolean): string {
+  if (cacheable) {
+    const cached = settledProseCache.get(part)
+
+    if (cached !== undefined) {
+      return cached
+    }
+  }
+
+  const { text: prose, restore } = liftDirectives(part)
+  const visible = normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sourceListIds)
+  const result = restore(visible.includes('<') ? clampHtmlNestingDepth(visible) : visible)
+
+  if (cacheable) {
+    settledProseCache.set(part, result)
+
+    if (settledProseCache.size > SETTLED_PROSE_CACHE_MAX) {
+      settledProseCache.delete(settledProseCache.keys().next().value as string)
+    }
+  }
+
+  return result
+}
+
 export function preprocessMarkdown(text: string): string {
-  const cleaned = stripReasoningBlocks(text).replace(PREVIEW_MARKER_RE, '')
+  const stripped = stripReasoningBlocks(text)
+  const cleaned = stripped.includes('[') && stripped.includes('#') ? stripped.replace(PREVIEW_MARKER_RE, '') : stripped
   const scrubbed = scrubBacktickNoise(cleaned)
-  const normalizedFences = normalizeFenceBlocks(scrubbed)
-  const strippedEmptyFences = stripEmptyFenceBlocks(normalizedFences)
+  const normalizedFences = hasFenceMarker(scrubbed) ? normalizeFenceBlocks(scrubbed) : scrubbed
+  const initialSegments = splitFencedCode(normalizedFences)
+  let hasEmptyFence = false
+
+  for (const segment of initialSegments) {
+    if (segment.empty) {
+      hasEmptyFence = true
+      break
+    }
+  }
+
+  const strippedEmptyFences = hasEmptyFence
+    ? initialSegments
+        .filter(segment => !segment.empty)
+        .map(segment => segment.text)
+        .join('')
+    : normalizedFences
+  const segments = hasEmptyFence ? splitFencedCode(strippedEmptyFences) : initialSegments
   // Anchors come from the response's `Sources` section only: a marker
   // survives the orphan strip exactly when this response lists a matching
   // `[n] url` entry there (see collectSourceListIds).
   const sourceListIds = collectSourceListIds(strippedEmptyFences)
+  const canCacheSettledProse = sourceListIds.size === 0
+  const lastIndex = segments.length - 1
 
-  return splitFencedCode(strippedEmptyFences)
-    .map(({ code, text: part }) => {
+  return segments
+    .map(({ code, text: part }, index) => {
       // Fence blocks pass through untouched.
       if (code) {
         return part
@@ -1394,10 +1501,10 @@ export function preprocessMarkdown(text: string): string {
       // reason: a fenced block renders as code and never reaches rehype-raw,
       // so escaping tags inside one would corrupt the listing for nothing.
       // Directives sit out the rewrites entirely (see liftDirectives).
-      const { text: prose, restore } = liftDirectives(part)
-
-      return restore(
-        clampHtmlNestingDepth(normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sourceListIds))
+      return preprocessProseSegment(
+        part,
+        sourceListIds,
+        canCacheSettledProse && index < lastIndex && part.length <= SETTLED_PROSE_CACHE_MAX_LEN
       )
     })
     .join('')

@@ -136,7 +136,7 @@ class TestAnchorInvalidation:
     def test_middle_splice_shifts_base_and_fails_closed(self):
         messages = _history_with_images(4)
         anchor = capture_usage_anchor(30_000, 50, messages)
-        # Micro-compact style splice: middle window replaced by one marker.
+        # In-place splice: middle window replaced by one marker.
         spliced = messages[:1] + [_msg("assistant", "[marker]")] + messages[5:]
         assert anchored_context_tokens(spliced, anchor) is None
 

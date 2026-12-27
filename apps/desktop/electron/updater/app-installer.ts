@@ -117,7 +117,7 @@ interface PreparedMsix {
   descriptorFile: string
 }
 
-/** apply() is called right after asking what is running. Later than this, other work can have started. */
+/** apply() is called right after asking what is running. After longer than this, ask again even without a download. */
 const WORK_ANSWER_HOLDS_MS = 2_000
 
 export class AppInstallerStrategy {
@@ -303,8 +303,20 @@ export class AppInstallerStrategy {
     }
   }
 
+  /** Work can start during a download, which can take minutes. The backend still runs, and nothing has changed yet. */
+  private async askAgain(due: boolean, opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire | null> {
+    const refusal = due ? await runningWorkRefusal(this, opts?.confirmActiveWork === true) : null
+
+    if (refusal) {
+      this.deps.emitUpdateProgress({ stage: 'activeWork', message: '', percent: null })
+    }
+
+    return refusal
+  }
+
   async apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
     const asked = performance.now()
+    let downloading = this.preparing !== null
     const feed = this.deps.feed
 
     if (this.preparing) {
@@ -369,6 +381,7 @@ export class AppInstallerStrategy {
             fallbackInstallerFile: file
           }
         } else {
+          downloading = true
           file = prefetchedFile ?? (await this.serializeDescriptor(() => this.deps.installer.prepare(appinstallerUrl)))
           await this.deps.feed?.verifyPrepared(file)
 
@@ -399,15 +412,10 @@ export class AppInstallerStrategy {
 
         }
 
-        // A download can take minutes, also one that was already under way. The backend still runs here.
-        const refusal =
-          performance.now() - asked > WORK_ANSWER_HOLDS_MS
-            ? await runningWorkRefusal(this, opts?.confirmActiveWork === true)
-            : null
+        const refusal = await this.askAgain(downloading || performance.now() - asked > WORK_ANSWER_HOLDS_MS, opts)
 
         if (refusal) {
           this.prepared ??= downloaded
-          this.deps.emitUpdateProgress({ stage: 'activeWork', message: '', percent: null })
 
           return refusal
         }

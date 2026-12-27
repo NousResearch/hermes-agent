@@ -21,7 +21,6 @@
 import { THEME_PRESET_PALETTES } from '@hermes/shared'
 
 import { EMOJI_FALLBACK, THAI_SANS_FALLBACK } from './font-stacks'
-import { portalTheme } from './portal'
 import { skinToDesktopTheme } from './skin'
 import type { DesktopTheme, DesktopThemeTypography } from './types'
 
@@ -501,58 +500,265 @@ export const cyberpunkTheme: DesktopTheme = {
   }
 }
 
-/** Cool slate blue for developers. Matches the CLI slate skin. */
+/**
+ * OPEN-VERSE v2.0.6 — the only two desktop themes.
+ *
+ *   cosmic  Deep cosmic black/navy with crimson-red + electric-blue neon. Default.
+ *   slate   Dark slate glassmorphism with muted steel/teal glow and sky-blue accents.
+ *
+ * Both are dark-first. `colors` and `darkColors` carry the same palette so the
+ * appearance mode toggle can never paint a light shell outside the brand.
+ */
+export const cosmicTheme: DesktopTheme = {
+  name: 'cosmic',
+  label: 'Cosmic',
+  description: 'Deep cosmic navy with crimson red and electric blue neon',
+  colors: {
+    background: '#05070D',
+    foreground: '#F3F6FF',
+    card: '#0B1121',
+    cardForeground: '#F3F6FF',
+    muted: '#121A2E',
+    mutedForeground: '#98A4C2',
+    popover: '#090D18',
+    popoverForeground: '#F3F6FF',
+    primary: '#FF3B4E',
+    primaryForeground: '#FFFFFF',
+    secondary: '#1A2440',
+    secondaryForeground: '#DCE6FF',
+    accent: '#16233F',
+    accentForeground: '#D7EEFF',
+    border: '#1B2744',
+    input: '#243252',
+    ring: '#38BDF8',
+    destructive: '#FF5B5B',
+    destructiveForeground: '#FFFFFF',
+    sidebarBackground: '#070B16',
+    sidebarBorder: '#141E36',
+    userBubble: '#101A32',
+    userBubbleBorder: '#1E2E52'
+  },
+  darkColors: {
+    background: '#05070D',
+    foreground: '#F3F6FF',
+    card: '#0B1121',
+    cardForeground: '#F3F6FF',
+    muted: '#121A2E',
+    mutedForeground: '#98A4C2',
+    popover: '#090D18',
+    popoverForeground: '#F3F6FF',
+    primary: '#FF3B4E',
+    primaryForeground: '#FFFFFF',
+    secondary: '#1A2440',
+    secondaryForeground: '#DCE6FF',
+    accent: '#16233F',
+    accentForeground: '#D7EEFF',
+    border: '#1B2744',
+    input: '#243252',
+    ring: '#38BDF8',
+    destructive: '#FF5B5B',
+    destructiveForeground: '#FFFFFF',
+    sidebarBackground: '#070B16',
+    sidebarBorder: '#141E36',
+    userBubble: '#101A32',
+    userBubbleBorder: '#1E2E52'
+  },
+  typography: {
+    fontSans: SYSTEM_SANS,
+    fontMono: SYSTEM_MONO
+  },
+  terminal: {
+    foreground: '#F3F6FF',
+    cursor: '#FF3B4E',
+    selectionBackground: 'rgba(255, 59, 78, 0.35)',
+    black: '#0B1121',
+    red: '#FF3B4E',
+    green: '#22C55E',
+    yellow: '#F59E0B',
+    blue: '#3B82F6',
+    magenta: '#8B5CF6',
+    cyan: '#38BDF8',
+    white: '#DCE6FF',
+    brightBlack: '#6D7899',
+    brightRed: '#FF6B6B',
+    brightGreen: '#4ADE80',
+    brightYellow: '#FBBF24',
+    brightBlue: '#60A5FA',
+    brightMagenta: '#A78BFA',
+    brightCyan: '#7DD3FC',
+    brightWhite: '#FFFFFF'
+  },
+  customCSS: `
+    :root {
+      --ui-bg-chrome: #070B16;
+      --ui-bg-elevated: #0D1426;
+      --portal-skin-window: #05070D;
+      --ov-ambient:
+        radial-gradient(1100px 620px at 12% 4%, rgba(37, 99, 235, 0.24), transparent 62%),
+        radial-gradient(1000px 620px at 92% 92%, rgba(255, 45, 85, 0.18), transparent 62%),
+        radial-gradient(760px 480px at 50% 44%, rgba(124, 58, 237, 0.10), transparent 70%);
+    }
+    :root.dark {
+      --ui-bg-chrome: #070B16;
+      --ui-bg-elevated: #0D1426;
+      --portal-skin-window: #05070D;
+    }
+    :root[data-hermes-theme="cosmic"] #root {
+      background-image: var(--ov-ambient);
+      background-attachment: fixed;
+    }
+  `
+}
+
 export const slateTheme: DesktopTheme = {
   name: 'slate',
   label: 'Slate',
-  description: 'Cool slate blue — focused developer theme',
-  ...THEME_PRESET_PALETTES.slate,
+  description: 'Dark slate glassmorphism with sky-blue accents',
+  colors: {
+    background: '#0D1117',
+    foreground: '#F1F5F9',
+    card: '#12151C',
+    cardForeground: '#F1F5F9',
+    muted: '#161B24',
+    mutedForeground: '#94A3B8',
+    popover: '#11151D',
+    popoverForeground: '#F1F5F9',
+    primary: '#38BDF8',
+    primaryForeground: '#08121D',
+    secondary: '#1B212C',
+    secondaryForeground: '#E2E8F0',
+    accent: '#18202C',
+    accentForeground: '#BAE6FD',
+    border: '#242C3A',
+    input: '#2A3444',
+    ring: '#38BDF8',
+    destructive: '#F87171',
+    destructiveForeground: '#160A0A',
+    sidebarBackground: '#0B0F15',
+    sidebarBorder: '#1C232E',
+    userBubble: '#151B25',
+    userBubbleBorder: '#253041'
+  },
+  darkColors: {
+    background: '#0D1117',
+    foreground: '#F1F5F9',
+    card: '#12151C',
+    cardForeground: '#F1F5F9',
+    muted: '#161B24',
+    mutedForeground: '#94A3B8',
+    popover: '#11151D',
+    popoverForeground: '#F1F5F9',
+    primary: '#38BDF8',
+    primaryForeground: '#08121D',
+    secondary: '#1B212C',
+    secondaryForeground: '#E2E8F0',
+    accent: '#18202C',
+    accentForeground: '#BAE6FD',
+    border: '#242C3A',
+    input: '#2A3444',
+    ring: '#38BDF8',
+    destructive: '#F87171',
+    destructiveForeground: '#160A0A',
+    sidebarBackground: '#0B0F15',
+    sidebarBorder: '#1C232E',
+    userBubble: '#151B25',
+    userBubbleBorder: '#253041'
+  },
   typography: {
-    fontMono: `"JetBrains Mono", ${SYSTEM_MONO}`
-  }
+    fontSans: SYSTEM_SANS,
+    fontMono: SYSTEM_MONO
+  },
+  terminal: {
+    foreground: '#F1F5F9',
+    cursor: '#38BDF8',
+    selectionBackground: 'rgba(56, 189, 248, 0.32)',
+    black: '#12151C',
+    red: '#F87171',
+    green: '#34D399',
+    yellow: '#FBBF24',
+    blue: '#38BDF8',
+    magenta: '#818CF8',
+    cyan: '#2DD4BF',
+    white: '#CBD5E1',
+    brightBlack: '#64748B',
+    brightRed: '#FCA5A5',
+    brightGreen: '#6EE7B7',
+    brightYellow: '#FDE68A',
+    brightBlue: '#7DD3FC',
+    brightMagenta: '#A5B4FC',
+    brightCyan: '#5EEAD4',
+    brightWhite: '#F8FAFC'
+  },
+  customCSS: `
+    :root {
+      --ui-bg-chrome: #0B0F15;
+      --ui-bg-elevated: rgba(255, 255, 255, 0.06);
+      --portal-skin-window: #0D1117;
+      --ov-ambient:
+        radial-gradient(1000px 600px at 12% 0%, rgba(56, 189, 248, 0.12), transparent 62%),
+        radial-gradient(900px 560px at 90% 100%, rgba(45, 212, 191, 0.10), transparent 62%);
+    }
+    :root.dark {
+      --ui-bg-chrome: #0B0F15;
+      --ui-bg-elevated: rgba(255, 255, 255, 0.06);
+      --portal-skin-window: #0D1117;
+    }
+    :root[data-hermes-theme="slate"] #root {
+      background-image: var(--ov-ambient);
+      background-attachment: fixed;
+    }
+    :root[data-hermes-theme="slate"] [data-slot="card"],
+    :root[data-hermes-theme="slate"] .glass-surface {
+      background-color: rgba(255, 255, 255, 0.06);
+      border-color: rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(14px);
+    }
+  `
 }
 
+/** Only the two OPEN-VERSE themes are offered. Everything else is retired. */
 export const BUILTIN_THEMES: Record<string, DesktopTheme> = {
-  portal: portalTheme,
-  nous: nousTheme,
-  github: githubTheme,
-  catppuccin: catppuccinTheme,
-  everforest: everforestTheme,
-  solarized: solarizedTheme,
-  'nous-alt': nousAltTheme,
-  classic: classicTheme,
-  midnight: midnightTheme,
-  ember: emberTheme,
-  mono: monoTheme,
-  noir: noirTheme,
-  slate: slateTheme,
-  cyberpunk: cyberpunkTheme
+  cosmic: cosmicTheme,
+  slate: slateTheme
 }
 
 export const BUILTIN_THEME_LIST = Object.values(BUILTIN_THEMES)
 
 /** Skin used when nothing is persisted or the persisted name is retired. */
-export const DEFAULT_SKIN_NAME = 'nous'
+export const DEFAULT_SKIN_NAME = 'cosmic'
 
-/** The redesigned shell's out-of-the-box skin: its Figma palette. */
-export const PORTAL_SKIN_NAME = 'portal'
+/** The redesigned shell's out-of-the-box skin: the same Cosmic default. */
+export const PORTAL_SKIN_NAME = 'cosmic'
 
-/** The skin a window paints without an explicit pick. The default follows the
- *  shell, so flipping the redesign repaints an unchosen skin and leaves a chosen
- *  one alone; nothing is persisted by the flip itself. */
-export function defaultSkinName(portalShell: boolean): string {
-  return portalShell ? PORTAL_SKIN_NAME : DEFAULT_SKIN_NAME
+/** Every unchosen or retired pick resolves to Cosmic. */
+export function defaultSkinName(_portalShell: boolean): string {
+  return DEFAULT_SKIN_NAME
 }
 
-/** Whether `name` belongs to this shell's skin set. The Portal skin is the redesign's own
- *  palette: classic neither lists nor paints it (its picker is main's), so a stored Portal pick
- *  reads as "no pick" there — classic paints its default and the pick returns with the redesign. */
-export function skinInShell(name: string, portalShell: boolean): boolean {
-  return portalShell || name !== PORTAL_SKIN_NAME
+/** Only Cosmic and Slate belong to the OPEN-VERSE app. */
+export function skinInShell(name: string, _portalShell: boolean): boolean {
+  return name === 'cosmic' || name === 'slate'
 }
 
 /** Names that no longer resolve to a skin of their own. A stored pick of one
- *  falls back to DEFAULT_SKIN_NAME, and a cached backend theme under one is
- *  dropped (the reverted #130015 build cached the CLI `default` skin as a
- *  second "Classic OPEN-VERSE"). */
-export const RETIRED_SKINS = new Set(['nous-light', 'default', 'gold'])
+ *  falls back to DEFAULT_SKIN_NAME (Cosmic). All former Hermes built-ins are
+ *  retired alongside the legacy CLI skins so nothing external can re-enter
+ *  the selector. */
+export const RETIRED_SKINS = new Set([
+  'nous-light',
+  'default',
+  'gold',
+  'portal',
+  'nous',
+  'github',
+  'catppuccin',
+  'everforest',
+  'solarized',
+  'nous-alt',
+  'classic',
+  'midnight',
+  'ember',
+  'mono',
+  'noir',
+  'cyberpunk'
+])

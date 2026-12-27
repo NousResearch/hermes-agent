@@ -371,8 +371,8 @@ function request(fields: Fields): ChannelRequest {
     'OPENVERSE_HOME',
     'OPENVERSE_DATA_DIR_SUFFIX',
     'OPENVERSE_DESKTOP_USER_DATA_DIR',
-    'OPENVERSE_SHARED_AUTH_DIR',
-    'OPENVERSE_PREVIEW_FULL_CONNECTORS'
+    'HERMES_SHARED_AUTH_DIR',
+    'HERMES_PREVIEW_FULL_CONNECTORS'
   ])
 
   for (const key of environment.keys()) {

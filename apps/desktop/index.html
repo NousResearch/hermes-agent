@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#0a0a0a" />
+    <meta name="theme-color" content="#05070D" />
     <!-- The redesign's two faces (fonts/*.ttf, @font-face in app/redesign/tokens/type.css). Preloaded
          so the first portal paint already has them instead of swapping them in a beat later; Vite
          rewrites a link href like any other HTML asset reference, so these follow the hashed build
@@ -35,9 +35,9 @@
           let bg = localStorage.getItem('hermes-boot-background')
           let scheme = localStorage.getItem('hermes-boot-color-scheme')
           if (!bg) {
-            const dark = window.matchMedia('(prefers-color-scheme: dark)').matches
-            bg = dark ? '#111111' : '#f7f7f7'
-            scheme = dark ? 'dark' : 'light'
+            // Cosmic is the default theme on every first paint.
+            bg = '#05070D'
+            scheme = 'dark'
           }
           document.documentElement.style.backgroundColor = bg
           if (scheme === 'dark' || scheme === 'light') {

@@ -599,7 +599,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const availableThemes = useMemo(
     () =>
       listAllThemes()
-        .filter(({ name }) => skinInShell(name, portalShell))
+        // OPEN-VERSE v2.0.6: only the two built-in themes are selectable; user/
+        // backend/Marketplace themes never enter the picker.
+        .filter(({ name }) => name === 'cosmic' || name === 'slate')
         .map(({ name, label, description }) => ({
           name,
           label,

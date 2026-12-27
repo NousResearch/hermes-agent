@@ -167,9 +167,9 @@ def cmd_channel(args) -> None:
         if args.channel:
             bundle_env = parse_assignments(args.bundle_env, args.bundle_unset)
             if args.channel_specific_data_dirs:
-                bundle_env["HERMES_DATA_DIR_SUFFIX"] = f"-channel-build-{args.channel}"
-                bundle_env["HERMES_HOME"] = None
-                bundle_env["HERMES_DESKTOP_USER_DATA_DIR"] = None
+                bundle_env["OPENVERSE_DATA_DIR_SUFFIX"] = f"-channel-build-{args.channel}"
+                bundle_env["OPENVERSE_HOME"] = None
+                bundle_env["OPENVERSE_DESKTOP_USER_DATA_DIR"] = None
                 bundle_env["HERMES_SHARED_AUTH_DIR"] = None
 
             result = prepare_build(

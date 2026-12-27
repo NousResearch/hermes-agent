@@ -20,7 +20,7 @@ export const enRedesign: RedesignOverlay = {
       'Counts only, sent once a day with a random ID for this agent. Never your messages, files, paths or error text.',
     consentBody:
       'OPEN-VERSE can count how you use it: chat length, which models and tools run, and when something fails. It never records your messages, files, paths or error text.',
-    collectedActivity: 'Chats: length, outcome, error type, active time per day'
+    collectedActivity: 'Tasks: length, outcome, error type, active time per day'
   },
   appTour: {
     capabilities: {
@@ -190,8 +190,8 @@ export const enRedesign: RedesignOverlay = {
       'profile.create': 'Create agent',
       'agents.new': 'New agent (Agents page)',
       'nav.artifacts': 'Open library',
-      'session.new': 'New chat',
-      'session.newTab': 'New chat tab',
+      'session.new': 'New task',
+      'session.newTab': 'New task tab',
       'session.next': 'Next chat',
       'session.prev': 'Previous chat',
       'session.slot.1': 'Switch to recent chat 1',
@@ -203,7 +203,7 @@ export const enRedesign: RedesignOverlay = {
       'session.slot.7': 'Switch to recent chat 7',
       'session.slot.8': 'Switch to recent chat 8',
       'session.slot.9': 'Switch to recent chat 9',
-      'session.focusSearch': 'Search chats',
+      'session.focusSearch': 'Search tasks',
       'session.togglePin': 'Pin / unpin current chat',
       'session.archive': 'Archive current chat',
       'view.toggleSidebar': 'Toggle chats sidebar',
@@ -250,7 +250,7 @@ export const enRedesign: RedesignOverlay = {
     },
     searchPlaceholder: {
       gateway: 'Machine connection...',
-      sessions: 'Search archived chats...'
+      sessions: 'Search archived tasks...'
     },
     appearance: {
       reactionsDesc: 'iMessage-style emoji tapbacks — react to messages, and the agent can react to yours.',
@@ -263,7 +263,7 @@ export const enRedesign: RedesignOverlay = {
         intro:
           'Adopt an animated petdex mascot that floats over the app and reacts to what the agent is doing — running while tools execute, celebrating on success, sulking on errors.'
       },
-      sessionDensityTitle: 'Chat List Density',
+      sessionDensityTitle: 'Task List Density',
       sessionDensityDesc: 'Choose how much context appears beneath chat titles in the sidebar.'
     },
     uninstallSection: {
@@ -444,7 +444,7 @@ export const enRedesign: RedesignOverlay = {
     },
     sessions: {
       loading: 'Loading archived chats…',
-      archivedTitle: 'Archived chats',
+      archivedTitle: 'Archived tasks',
       defaultDirDesc:
         'New chats start in this folder unless you pick another. Leave it unset to use your home directory.',
       failedLoad: 'Could not load archived chats'
@@ -495,7 +495,7 @@ export const enRedesign: RedesignOverlay = {
         detail: 'Machine status, logs, and diagnostics'
       },
       sessions: {
-        title: 'Chats panel',
+        title: 'Tasks panel',
         detail: 'Search, pin, and manage chats'
       }
     },
@@ -506,29 +506,29 @@ export const enRedesign: RedesignOverlay = {
     sharedGatewayRestartTitle: 'Restart OPEN-VERSE for all agents?',
     sharedGatewayRestartDescription: bots => `All agents on this device reconnect: ${bots}`,
     sharedGatewayRestarted: count => `OPEN-VERSE restarted (${count} ${count === 1 ? 'agent' : 'agents'})`,
-    searchPlaceholder: 'Search chats, views, and actions',
-    goToSession: 'Go to chat',
-    newSessionInProject: project => `New chat in ${project}`,
+    searchPlaceholder: 'Search tasks, views, and actions',
+    goToSession: 'Go to task',
+    newSessionInProject: project => `New task in ${project}`,
     sections: {
       sessions: 'TASKS'
     },
     nav: {
       newChat: {
-        title: 'New chat',
+        title: 'New task',
         detail: 'Start a fresh chat'
       },
       artifacts: {
         title: 'Library'
       }
     },
-    providerSessions: 'Chats',
-    pinSession: 'Pin chat',
-    unpinSession: 'Unpin chat',
-    exportSession: 'Export chat',
-    deleteSession: 'Delete chat',
-    noSessions: 'No chats yet.',
-    hermesActiveSessions: (version, count) => `OPEN-VERSE ${version} · Active chats ${count}`,
-    statSessions: 'Chats',
+    providerSessions: 'Tasks',
+    pinSession: 'Pin task',
+    unpinSession: 'Unpin task',
+    exportSession: 'Export task',
+    deleteSession: 'Delete task',
+    noSessions: 'No tasks yet.',
+    hermesActiveSessions: (version, count) => `OPEN-VERSE ${version} · Active tasks ${count}`,
+    statSessions: 'Tasks',
     maintenance: {
       backupDesc: 'Zip config, memories, skills, and chats',
       resetUser: 'Reset user profile'
@@ -638,9 +638,9 @@ export const enRedesign: RedesignOverlay = {
     failedCreate: 'Failed to create agent',
     failedRename: 'Failed to rename agent',
     status: {
-      unread: count => (count === 1 ? '1 unread chat' : `${count} unread chats`),
-      needsInput: count => (count === 1 ? '1 chat needs your answer' : `${count} chats need your answer`),
-      working: count => (count === 1 ? '1 chat running' : `${count} chats running`)
+      unread: count => (count === 1 ? '1 unread task' : `${count} unread tasks`),
+      needsInput: count => (count === 1 ? '1 chat needs your answer' : `${count} tasks need your answer`),
+      working: count => (count === 1 ? '1 chat running' : `${count} tasks running`)
     }
   },
   cron: {
@@ -696,7 +696,7 @@ export const enRedesign: RedesignOverlay = {
     profileRail: 'Agent rail',
     nav: {
       cron: 'Routines',
-      'new-session': 'New chat',
+      'new-session': 'New task',
       artifacts: 'Library'
     },
     cronJobs: 'Routines',
@@ -709,7 +709,7 @@ export const enRedesign: RedesignOverlay = {
     projects: {
       createdInPreviousContext:
         "Project created on the previous connection or agent. Switch back to find it; IDEA.md wasn't written.",
-      showAllSessions: 'Show all chats',
+      showAllSessions: 'Show all tasks',
       moveFailed: 'Could not move chat',
       toggle: (label, open) => `${open ? 'Show' : 'Hide'} ${label} chats`,
       showAllCount: count => `Show all ${count} chats`
@@ -717,26 +717,26 @@ export const enRedesign: RedesignOverlay = {
     row: {
       ownedByProfile: profile => `Agent: ${profile}`,
       copyIdFailed: 'Could not copy chat ID',
-      sessionActions: 'Chat actions',
-      sessionRunning: 'Chat running',
-      renameTitle: 'Rename chat',
-      untitledPlaceholder: 'Untitled chat',
-      deleteTitle: 'Delete chat?',
-      deleted: 'Chat deleted'
+      sessionActions: 'Task actions',
+      sessionRunning: 'Task running',
+      renameTitle: 'Rename task',
+      untitledPlaceholder: 'Untitled task',
+      deleteTitle: 'Delete task?',
+      deleted: 'Task deleted'
     },
-    searchAria: 'Search chats',
-    searchPlaceholder: 'Search chats…',
-    noMatch: query => `No chats match “${query}”.`,
+    searchAria: 'Search tasks',
+    searchPlaceholder: 'Search tasks…',
+    noMatch: query => `No tasks match “${query}”.`,
     sessions: 'TASKS',
-    groupAriaGrouped: 'Show chats as a single list',
+    groupAriaGrouped: 'Show tasks as a single list',
     groupAriaUngrouped: 'Group chats by workspace',
-    showSessions: 'Show chats',
+    showSessions: 'Show tasks',
     groupTitleGrouped: 'Ungroup chats',
-    projectEmpty: 'No chats yet',
-    projectLoadFailed: 'Could not load chats',
-    noSessions: 'No chats yet',
-    noFilterMatches: 'No chats match these filters',
-    newSessionIn: label => `New chat in ${label}`
+    projectEmpty: 'No tasks yet',
+    projectLoadFailed: 'Could not load tasks',
+    noSessions: 'No tasks yet',
+    noFilterMatches: 'No tasks match these filters',
+    newSessionIn: label => `New task in ${label}`
   },
   composer: {
     portalPlaceholders: [
@@ -996,8 +996,8 @@ export const enRedesign: RedesignOverlay = {
     chooseHelp: 'Choose a chat to read its history before bringing it into OPEN-VERSE.'
   },
   titlebar: {
-    searchTitle: 'Search chats, views, and actions',
-    unreadSessions: count => (count === 1 ? '1 unread chat' : `${count} unread chats`)
+    searchTitle: 'Search tasks, views, and actions',
+    unreadSessions: count => (count === 1 ? '1 unread task' : `${count} unread tasks`)
   },
   skillDeepLink: {
     installDescription: 'This skill will be available in new chats. Only install sources you trust.'
@@ -1033,6 +1033,6 @@ export const enRedesign: RedesignOverlay = {
   zones: {
     closeRunningBody:
       'This chat is still working (or waiting on your input). Closing the tab hides it — the chat keeps its progress and can be reopened from the sidebar.',
-    newSessionTab: 'New chat tab'
+    newSessionTab: 'New task tab'
   }
 }

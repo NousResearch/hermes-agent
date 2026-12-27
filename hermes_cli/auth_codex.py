@@ -624,6 +624,18 @@ def _import_codex_cli_tokens() -> Optional[dict[str, str]]:
 # SHA-256 of singleton refresh tokens the endpoint rejected terminally in this process. Keyed by the
 # token itself, so it needs no profile scope and a re-login (a new token) is never shadowed.
 _TERMINALLY_REJECTED_CODEX_GRANTS: set[str] = set()
+# Snapshot of the terminal AuthError per rejected grant fingerprint so repeated checks (for example,
+# the background auth health monitor) re-surface the rejection without re-sending the token.
+_TERMINALLY_REJECTED_CODEX_ERRORS: dict[
+    str, tuple[str, str, Optional[str], bool, Optional[float], Optional[bool]]
+] = {}
+
+
+def _remember_rejected_codex_grant(grant: str, exc: AuthError) -> None:
+    _TERMINALLY_REJECTED_CODEX_GRANTS.add(grant)
+    _TERMINALLY_REJECTED_CODEX_ERRORS[grant] = (
+        str(exc), exc.provider, exc.code, exc.relogin_required, exc.retry_after, exc.retryable,
+    )
 
 
 def _refresh_grant_fingerprint(refresh_token: Any) -> str:
@@ -765,18 +777,23 @@ def resolve_codex_runtime_credentials(
                 dead_access = _stripped(tokens.get("access_token"))
                 grant = _refresh_grant_fingerprint(tokens.get("refresh_token"))
                 # This process already saw the endpoint reject this exact refresh token: re-sending it
-                # cannot succeed, so do what a rejection leads to without the POST (Codex CLI adoption,
-                # then a healthy pool row). A new login writes a new refresh token, which misses the
-                # memo; with neither available, retry as before so the rejection still surfaces.
-                if grant in _TERMINALLY_REJECTED_CODEX_GRANTS and (
-                        known := _resolve_rejected_grant(dead_access, _pool_fallback)) is not None:
-                    return known
+                # cannot succeed, so adopt a fresh Codex CLI login or healthy pool row without the
+                # POST. If neither exists, re-surface the remembered rejection instead of polling
+                # the token endpoint again; a new login writes a new refresh token, which misses the
+                # memo.
+                if grant in _TERMINALLY_REJECTED_CODEX_GRANTS:
+                    if (known := _resolve_rejected_grant(dead_access, _pool_fallback)) is not None:
+                        return known
+                    if (prior := _TERMINALLY_REJECTED_CODEX_ERRORS.get(grant)) is not None:
+                        msg, provider, code, relogin, retry_after, retryable = prior
+                        raise AuthError(msg, provider=provider, code=code, relogin_required=relogin,
+                                        retry_after=retry_after, retryable=retryable)
                 try:
                     tokens = _refresh_codex_auth_tokens(tokens, refresh_timeout_seconds)
                 except AuthError as exc:
                     if not getattr(exc, "relogin_required", False):
                         raise
-                    _TERMINALLY_REJECTED_CODEX_GRANTS.add(grant)
+                    _remember_rejected_codex_grant(grant, exc)
                     # Terminal singleton refresh failure — CLI adoption already failed inside
                     # _refresh_codex_auth_tokens. Before the error propagates and the gateway
                     # swaps providers, try an eligible independent pool credential, skipping the

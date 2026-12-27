@@ -10,17 +10,13 @@
  * before, a new session was created in another process and the
  * paginated list is stale — refresh it.
  *
- * Returns false on the very first poll (no baseline yet) and when
- * either id is null (empty DB / transient empty response), so we never
- * trigger a spurious reload on mount or while the DB is empty.
+ * `undefined` means no poll has answered yet, so mount never triggers a
+ * spurious reload. `null` is a list known to be empty: its first session,
+ * or losing its last one, is a change like any other.
  */
 export function shouldRefreshSessions(
-  prevNewestId: string | null,
+  prevNewestId: string | null | undefined,
   currentNewestId: string | null,
 ): boolean {
-  return (
-    prevNewestId !== null &&
-    currentNewestId !== null &&
-    prevNewestId !== currentNewestId
-  );
+  return prevNewestId !== undefined && prevNewestId !== currentNewestId;
 }

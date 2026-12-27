@@ -184,6 +184,82 @@ describe("SessionsPage overview polling", () => {
   });
 });
 
+describe("SessionsPage shown again after being hidden", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("refreshes everything it displays, whatever happened meanwhile", async () => {
+    const chat = (i: number) => ({ id: `s${i}`, title: `Chat ${i};`, source: "cli", last_active: 1, message_count: 2, is_active: true });
+    let store: ReturnType<typeof chat>[] = [];
+    let fail = false;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const show = async (value: DocumentVisibilityState) => {
+      visibility.mockReturnValue(value);
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    };
+    const text = () => container.textContent ?? "";
+    await renderSessionsPage([chat(0)]);
+    apiMocks.getSessions.mockImplementation(async (limit: number, offset: number) => {
+      if (fail && limit < 50) throw new Error("network changed");
+      return { sessions: store.slice(offset, offset + limit), total: store.length, limit, offset };
+    });
+    apiMocks.getSessionStats.mockImplementation(async () => ({
+      total: store.length, active_store: 0, archived: 0, messages: 900 + store.length, by_source: { cli: store.length },
+    }));
+
+    // An empty list is known, not still loading: two chats started while hidden must appear.
+    await show("hidden");
+    await show("visible");
+    expect(text()).toContain("No sessions yet");
+    await show("hidden");
+    store = [chat(2), chat(1)];
+    await show("visible");
+    expect(text()).toContain("Chat 1;");
+    expect(text()).toContain("Chat 2;");
+    expect(text()).toContain("902");
+
+    // The newest chat did not change, but an older one was deleted. The first list read fails on return.
+    await show("hidden");
+    store = [chat(2)];
+    fail = true;
+    await show("visible");
+    fail = false;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(text()).not.toContain("Chat 1;");
+
+    // A later page refreshes in place, and gives way to the last page left when it is gone.
+    store = Array.from({ length: 25 }, (_, i) => chat(100 - i));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await act(async () => click(button("Next page")));
+    await waitFor(() => text().includes("Chat 76;"));
+    await show("hidden");
+    store = store.filter((s) => s.id !== "s78");
+    await show("visible");
+    expect(text()).not.toContain("Chat 78;");
+    expect(text()).toContain("Chat 76;");
+    await show("hidden");
+    store = store.slice(0, 3);
+    await show("visible");
+    await waitFor(() => text().includes("Chat 98;"));
+
+    // Search results are what the page displays while a search is open.
+    apiMocks.searchSessions.mockResolvedValue({ results: [] });
+    const search = document.querySelector<HTMLInputElement>("input[placeholder]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "found");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await waitFor(() => apiMocks.searchSessions.mock.calls.length > 0);
+    await show("hidden");
+    apiMocks.searchSessions.mockResolvedValue({ results: [{ ...chat(7), session_id: "s7", snippet: "found", role: "user", session_started: 1 }] });
+    await show("visible");
+    expect(text()).toContain("Chat 7;");
+  });
+});
+
 describe("SessionsPage per-row profile routing (#99387)", () => {
   it("sends every per-row request to the row's owning profile, not the management default", async () => {
     await renderSessionsPage([

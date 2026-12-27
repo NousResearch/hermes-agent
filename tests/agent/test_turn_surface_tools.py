@@ -5,9 +5,11 @@ A real agent over a loopback provider: the assertions are on the tools[] each re
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from agent import turn_surface_tools as surface_tools
 from agent.prompt_builder import hud_surface_note
 from gateway.session_surface import arm_surface_turn, surface_turn_scope
 from run_agent import AIAgent
@@ -116,3 +118,16 @@ def test_a_hud_turn_keeps_computer_use_direct_through_compaction(tmp_path, monke
     assert first["tools"] == after_compaction["tools"] == last["tools"]
     assert first["tools"][:-1] == window["tools"] and _names(first["tools"])[-1] == "computer_use"
     assert len(desktop_calls) == 2
+
+
+@pytest.mark.parametrize("host", [SimpleNamespace(), object.__new__(AIAgent)], ids=["not-an-agent", "bare-agent"])
+def test_a_host_without_a_hud_turn_gets_its_own_tools_back(host):
+    """Turn helpers run on hosts far smaller than a built agent, some with no tool fields at all."""
+    surface_tools.mark_hud_turn(host, False)
+    surface_tools.bind_turn_tools(host)
+    surface_tools.rebind_turn_tools(host)
+    assert surface_tools.pending_turn_tool_names(host) == set()
+    for own in (None, [], [{"function": {"name": "read_file"}}]):
+        assert surface_tools.request_tools(host, own) is own
+    for names in (None, set(), {"read_file"}):
+        assert surface_tools.request_tool_names(host, names) is names

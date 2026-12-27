@@ -103,7 +103,7 @@ def _fire_pre_api_request_hook(
                 request_messages=list(request_messages) if isinstance(request_messages, list) else [],
                 system_prompt=_system_prompt_for_hooks(api_kwargs, request_messages),
                 message_count=len(api_messages),
-                tool_count=len(request_tools(agent) or []),
+                tool_count=len(request_tools(agent, agent.tools) or []),
                 approx_input_tokens=approx_tokens,
                 request_char_count=total_chars,
                 max_tokens=agent.max_tokens,

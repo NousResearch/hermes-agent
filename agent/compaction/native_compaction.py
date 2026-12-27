@@ -644,7 +644,7 @@ def try_native_manual_compaction(
         resp_kwargs = transport.build_kwargs(
             model=agent.model,
             messages=api_messages,
-            tools=request_tools(agent),
+            tools=request_tools(agent, getattr(agent, "tools", None)),
             reasoning_config={"enabled": True, "effort": "low"},
             session_id=getattr(agent, "session_id", None),
             cache_scope_id=cache_scope_id,

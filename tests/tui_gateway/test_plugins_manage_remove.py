@@ -137,6 +137,18 @@ def test_remove_drops_only_the_removed_plugins_tools_from_new_chats(tmp_path, mo
 
 @pytest.mark.parametrize("category_link", [False, True], ids=["directory", "symlink"])
 def test_remove_category_unloads_a_missing_child_only_with_its_own_category(tmp_path, monkeypatch, category_link):
+    _check_missing_child_removal(tmp_path, monkeypatch, category_link)
+
+
+@pytest.mark.platforms("posix")
+def test_remove_unloads_a_missing_child_through_a_double_root(tmp_path, monkeypatch):
+    storage = tmp_path / "store"
+    storage.mkdir()
+    (tmp_path / "plugins").symlink_to("/" + str(storage), target_is_directory=True)
+    _check_missing_child_removal(tmp_path, monkeypatch, category_link=False)
+
+
+def _check_missing_child_removal(tmp_path, monkeypatch, category_link):
     from tools.registry import registry
 
     plugins = tmp_path / "plugins"
@@ -219,14 +231,20 @@ def test_unlink_preserves_the_installation_regardless_of_discovery_order(tmp_pat
     assert "removed_probe_tool" not in new_chat_tools()
 
 
-@pytest.mark.parametrize("activation", ["remove-probe", "group/a-backup"])
-def test_unlink_keeps_the_surviving_category_plugins_activation(tmp_path, monkeypatch, activation):
+@pytest.mark.parametrize("activation, unrelated", [
+    ("remove-probe", False), ("group/a-backup", False), ("remove-probe", True),
+])
+def test_unlink_keeps_the_surviving_category_plugins_activation(tmp_path, monkeypatch, activation, unrelated):
     from hermes_cli.config import load_config
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
 
     plugin = tmp_path / "plugins" / "group" / "a-backup"
     _write_tool_plugin(plugin, "remove-probe", "removed_probe_tool")
-    (plugin.parent / "remove-probe").symlink_to(plugin, target_is_directory=True)
+    target = plugin
+    if unrelated:
+        target = tmp_path / "plugins" / "__checkout__" / "other-plugin"
+        _write_tool_plugin(target, "other-plugin", "unrelated_tool")
+    (plugin.parent / "remove-probe").symlink_to(target, target_is_directory=True)
     new_chat_tools = _start_gateway(tmp_path, monkeypatch, [activation], disabled=["group/remove-probe"])
     assert "removed_probe_tool" in new_chat_tools()
     assert get_plugin_manager()._plugins["group/a-backup"].enabled
@@ -239,22 +257,30 @@ def test_unlink_keeps_the_surviving_category_plugins_activation(tmp_path, monkey
     assert "removed_probe_tool" in new_chat_tools()
 
 
-def test_unlink_flat_plugin_does_not_transfer_activation_to_a_nested_copy(tmp_path, monkeypatch):
+@pytest.mark.parametrize("alias, separate", [
+    ("remove-probe", False), ("z-alias", False), ("z-alias", True),
+])
+def test_unlink_flat_plugin_does_not_transfer_activation_to_a_nested_copy(tmp_path, monkeypatch, alias, separate):
     from hermes_cli.config import load_config
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
 
     plugins = tmp_path / "plugins"
-    target = plugins / "group" / "a-backup"
-    _write_tool_plugin(target, "remove-probe", "removed_probe_tool")
-    (plugins / "remove-probe").symlink_to(target, target_is_directory=True)
+    backup = plugins / "group" / "a-backup"
+    _write_tool_plugin(backup, "remove-probe", "backup_probe_tool" if separate else "removed_probe_tool")
+    target = backup
+    if separate:
+        target = plugins / "__checkout__" / "remove-probe"
+        _write_tool_plugin(target, "remove-probe", "removed_probe_tool")
+    (plugins / alias).symlink_to(target, target_is_directory=True)
     new_chat_tools = _start_gateway(tmp_path, monkeypatch, ["remove-probe"])
     assert "removed_probe_tool" in new_chat_tools()
     assert not get_plugin_manager()._plugins["group/a-backup"].enabled
 
-    assert _remove("remove-probe")["result"]["ok"]
+    assert _remove(alias)["result"]["ok"]
     assert load_config()["plugins"]["enabled"] == []
     discover_plugins(force=True)
-    assert "removed_probe_tool" not in new_chat_tools()
+    assert not get_plugin_manager()._plugins["group/a-backup"].enabled
+    assert {"removed_probe_tool", "backup_probe_tool"}.isdisjoint(new_chat_tools())
 
 
 @pytest.mark.parametrize("shared", [True, False], ids=["shared-home", "separate-project"])

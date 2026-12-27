@@ -152,10 +152,21 @@ def _marker_names(key: str, entries: list, manifests: list | None = None) -> set
     return names
 
 
+def _traversal_root(anchor: str, link_targets: dict[Path, Path | None]) -> Path:
+    root = Path(anchor)
+    if os.name != "posix" or anchor != "//":
+        return root
+    # Resolve only the POSIX root: full-path resolution would hide intermediate links.
+    canonical = link_targets.get(root)
+    if canonical is None:
+        canonical = link_targets[root] = root.resolve()
+    return canonical
+
+
 def _path_traverses(found: Path, removed: Path, link_targets: dict[Path, Path | None]) -> bool:
     """Whether resolving *found* passes through the canonical directory entry *removed*."""
     parts = list(found.absolute().parts)
-    current = Path(parts.pop(0))
+    current = _traversal_root(parts.pop(0), link_targets)
     links = 0
     while parts:
         part = parts.pop(0)
@@ -180,7 +191,7 @@ def _path_traverses(found: Path, removed: Path, link_targets: dict[Path, Path | 
         if links > 64:
             return False
         if target.is_absolute():
-            current = Path(target.anchor)
+            current = _traversal_root(target.anchor, link_targets)
             parts = list(target.parts[1:]) + parts
         else:
             parts = list(target.parts) + parts
@@ -292,6 +303,37 @@ def _toolset_only_of(key: str, remaining: set) -> str | None:
     return None if shared else toolset
 
 
+def _unlink_plugin(link: Path, entries: list, manifests: list) -> set[str]:
+    """Unlink the plugin and return the config names that lost their owner."""
+    from hermes_cli.plugin_identity import keyed_identity
+    from hermes_cli.plugins_discovery import resolve_manifest_winners
+
+    before = resolve_manifest_winners(manifests)
+    aliases = {link.name}
+    targets: dict[str, Path] = {}
+    removed = link.parent.resolve() / link.name
+    link_targets: dict[Path, Path | None] = {}
+    for key, manifest in before.items():
+        if manifest.source not in {"user", "project"} or not manifest.path:
+            continue
+        found = Path(manifest.path)
+        if _path_traverses(found, removed, link_targets):
+            targets[key] = found.resolve()
+            aliases.update(keyed_identity(key, manifest.name, before))
+
+    survivors = _remove_and_unload(link, unlink=True)
+    # A nested plugin can keep a bare name only if it owned it before unlink.
+    # An exact key on either side takes precedence over that name.
+    keys = before.keys() | survivors.keys()
+    for key in before.keys() & survivors.keys():
+        if key in targets and not _surviving_installation(survivors, key, targets[key]):
+            continue
+        aliases.difference_update(keyed_identity(key, survivors[key].name, keys))
+
+    # Entry points and broken installs may only appear in the CLI inventory.
+    return aliases - {e[5] for e in entries if e[5] not in before and not _installed_in(e, link)}
+
+
 def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bool = False) -> dict[str, Any]:
     """Shared ``remove`` tail for the CLI, the dashboard and the ``plugins.manage`` RPC.
 
@@ -311,22 +353,8 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     if not force:
         _refuse_remove_while_running(name, link if link.is_symlink() else installed, entries, manifests)
     if link.is_symlink():
-        from hermes_cli.plugin_identity import keyed_identity
-
-        remaining = {e[5] for e in entries if not _installed_in(e, link)}
-        remaining |= _project_keys(manifests) - {e[5] for e in entries if _installed_in(e, link)}
-        # The inventory lists one path per key. A link named after the key can
-        # hide a second path to the same installation, even in a fresh CLI.
-        linked_target = link.resolve()
-        survivors = _remove_and_unload(link, unlink=True)
-        # A bare manifest name can select a nested plugin, unless an exact
-        # key owned that setting before unlink or owns it now.
-        keys = survivors.keys() | {e[5] for e in entries}
-        if any(link.name in keyed_identity(key, manifest.name, keys)
-               and _surviving_installation(survivors, key, linked_target)
-               for key, manifest in survivors.items()):
-            remaining.add(link.name)
-        return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name} - remaining)}
+        aliases = _unlink_plugin(link, entries, manifests)
+        return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases)}
     rows = [e for e in entries if e[3] in ("user", "git")]
     # The exact path first: a linked category lists the same tree again under another key.
     entry = next((e for e in rows if Path(str(e[4])) == installed), None) or next(

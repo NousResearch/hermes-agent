@@ -85,6 +85,22 @@ class _InputMixin:
                 return None
         return _refuse(tool, missing_msg) if missing_msg else None
 
+    def _gesture_args(self, tool: str, args: dict[str, Any], button: Optional[str],
+                      modifiers: Optional[list[str]]) -> Optional[ActionResult]:
+        """Add the button and held keys, or refuse. A strict driver rejects the whole action over a property its schema
+        lacks, so an implied left button is left out; anything else it cannot do must never arrive as a plain left one."""
+        button_norm = (button or "left").lower()
+        if button_norm not in {"left", "right", "middle"}:
+            return _refuse(tool, f"unknown button {button!r} — expected left, right, middle.")
+        wanted: dict[str, Any] = {"button": button_norm} if tool == "click" or button_norm != "left" else {}
+        if modifiers:
+            wanted["modifier"] = [_KEY_ALIASES.get(m, m) for m in modifiers]
+        for name, value in wanted.items():
+            if tool != "click" and not self._session.supports_input_property(tool, name):
+                return _refuse(tool, f"This driver's {tool} cannot use {name} {value!r}. No input was sent.")
+        args.update(wanted)
+        return None
+
     def _apply_delivery(self, action: str, args: dict[str, Any], delivery_mode: Optional[str]) -> Optional[ActionResult]:
         """Attach delivery_mode to an input-action args dict. Background is the default and needs no flag.
         Foreground is only sent when the live action schema accepts it; on an older driver we refuse with
@@ -205,16 +221,13 @@ class _InputMixin:
         # `button` enum (Surface 5 of NousResearch/hermes-agent#47072). cua-driver-rs gained an explicit
         # `button: "left"|"right"|"middle"` arg on `click` in trycua/cua#1961 which rejects unknown buttons;
         # before that, `middle` was silently mapped to a left-click via name-routing through `right_click`.
-        button_norm = (button or "left").lower()
-        if button_norm not in {"left", "right", "middle"}:
-            return _refuse("click", f"unknown button {button!r} — expected left, right, middle.")
-        tool, args["button"] = ("double_click" if click_count == 2 else "click"), button_norm
+        tool = "double_click" if click_count == 2 else "click"
+        if (refusal := self._gesture_args(tool, args, button, modifiers)) is not None:
+            return refusal
         refusal = self._pointer_args(tool, args, (
             ("element_index click", {"element_index": element} if element is not None else None),
             ("coordinate click", {"x": x, "y": y} if x is not None and y is not None else None),
         ), "click requires element= or x/y.")
-        if modifiers:
-            args["modifier"] = [_KEY_ALIASES.get(m, m) for m in modifiers]
         return refusal if refusal is not None else self._run_input_action(tool, args, delivery_mode, bring_to_front)
 
     def _gesture_supported(self, name: str, *fields: str) -> bool:

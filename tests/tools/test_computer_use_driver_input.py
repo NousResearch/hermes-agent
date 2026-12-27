@@ -6,6 +6,7 @@ from tools.computer_use.cua_backend import CuaDriverBackend
 _POINTER = ("pid", "window_id", "x", "y", "element_token", "session", "delivery_mode")
 _PINNED = {  # cua-driver 0.82.1
     "click": (*_POINTER, "button", "modifier"),
+    "double_click": _POINTER,
     "hotkey": ("pid", "window_id", "keys", "session", "delivery_mode"),
     "press_key": ("pid", "window_id", "key", "session", "delivery_mode"),
 }
@@ -40,3 +41,27 @@ def test_alt_is_sent_under_the_one_name_every_driver_accepts(driver, keys, name,
     backend, sent = driver()
     assert backend.key(keys).ok and backend.click(x=5, y=5, modifiers=["option", "shift"]).ok
     assert sent == [(name, expected), ("click", {"x": 5, "y": 5, "button": "left", "modifier": ["alt", "shift"]})]
+
+
+@pytest.mark.parametrize("mode", [{}, {"delivery_mode": "foreground"}], ids=["background", "foreground"])
+def test_plain_double_click_carries_nothing_the_driver_would_refuse(driver, mode):
+    backend, sent = driver()
+    assert backend.click(x=5, y=5, click_count=2, **mode).ok
+    assert sent == [("double_click", {"x": 5, "y": 5, **mode})]
+
+
+_GESTURES = [({"button": "right"}, {"button": "right"}), ({"button": "middle"}, {"button": "middle"}),
+             ({"modifiers": ["option"]}, {"modifier": ["alt"]})]
+
+
+@pytest.mark.parametrize("asked, wire", _GESTURES)
+@pytest.mark.parametrize("name, call", [
+    ("double_click", lambda b, **kw: b.click(x=5, y=5, click_count=2, **kw)),
+])
+def test_another_gesture_is_sent_whole_or_refused_never_sent_as_a_plain_left_one(driver, name, call, asked, wire):
+    plain = tuple(p for p in _PINNED[name] if p not in ("button", "modifier"))
+    backend, sent = driver({**_PINNED, name: plain})
+    assert not call(backend, **asked).ok and sent == []
+    backend, sent = driver({**_PINNED, name: (*plain, "button", "modifier")})
+    assert call(backend, **asked).ok
+    assert [(n, {k: v for k, v in a.items() if k in ("button", "modifier")}) for n, a in sent] == [(name, wire)]

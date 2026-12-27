@@ -1,15 +1,15 @@
 name: rebots
 title: "Re:bots"
 repo: https://github.com/AlexDemzz/rebots-plugin
-sha: 858dbc20976831715d845a57bd15a8480b0fedae
-version: "1.2.2"
-description: "One inbox for everything your agents are waiting on, through the hosted Re:bots MCP server (Streamable HTTP at https://rebots.app/mcp, OAuth 2.1 sign-in, free account, no keys in config). Agents file questions, decisions, approvals and to-dos as separate items (file_items, list_items), the user answers in Re:bots with a button, a key or a sentence, and the agent picks the answer up (list_answers) and closes or withdraws the item (resolve_item, withdraw_item). Agent Plugins v1 package (plugin.json + mcp.json + one skill), no code, submitted by the maker of Re:bots. Disclosure: hosted-only connector with no local code; every tool call goes to rebots.app, which stores the asks agents file and the answers given. Three tools write to the signed-in user's own Re:bots inbox (file, resolve, withdraw) and list_answers marks answers as picked up; none spends money or messages anyone else. The package leaves the server at Hermes's default trust so that scheduled runs can file asks, which means Hermes does not ask before each call. The skill holds all of its instructions: it has the agent file every ask in Re:bots, ask the user the same in chat, and keep one daily cron job that picks up answers while asks wait, unless the answers go to a webhook. It stops when nothing waits, or after 3 days without a change. An answer from Re:bots does not replace a Hermes approval. Hermes stores the OAuth token. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+sha: 2f835d4c4aec50b609f23937d21c2c920b6b6ef5
+version: "1.2.3"
+description: "One inbox for everything your agents are waiting on, through the hosted Re:bots MCP server (Streamable HTTP at https://rebots.app/mcp, OAuth 2.1 sign-in, free account, no keys in config). Agents file questions, decisions, approvals and to-dos as separate items (file_items, list_items), the user answers in Re:bots with a button, a key or a sentence, and the agent picks the answer up (list_answers) and closes or withdraws the item (resolve_item, withdraw_item). Agent Plugins v1 package (plugin.json + mcp.json + one skill), no code, submitted by the maker of Re:bots. Disclosure: hosted-only connector with no local code; every tool call goes to rebots.app, which stores the asks agents file and the answers given. Three tools write to the signed-in user's own Re:bots inbox (file, resolve, withdraw) and list_answers marks answers as picked up; none spends money or messages anyone else. The package leaves the server at Hermes's default trust so that scheduled runs can file asks, which means Hermes does not ask before each call. The skill holds all of its instructions: it has the agent file every ask in Re:bots, ask the user the same in chat, and keep one daily cron job that picks up answers while asks wait, unless the answers go to a webhook. It stops when nothing waits, or after 3 days without a change. The skill also tells the agent never to put passwords, keys, tokens or sensitive personal data in an ask, and to tell the user when it creates the cron job. An answer from Re:bots does not replace a Hermes approval. Hermes stores the OAuth token. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
 maintainer: AlexDemzz
 tier: community
 category: tools
 docs_url: https://rebots.app/connect
 requires_hermes: ">=1.0.0"
-image: https://raw.githubusercontent.com/AlexDemzz/rebots-plugin/858dbc20976831715d845a57bd15a8480b0fedae/assets/banner.png
+image: https://raw.githubusercontent.com/AlexDemzz/rebots-plugin/2f835d4c4aec50b609f23937d21c2c920b6b6ef5/assets/banner.png
 readme: true
 platforms: []
 capabilities:

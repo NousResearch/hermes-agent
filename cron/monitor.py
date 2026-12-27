@@ -610,7 +610,7 @@ def retry_active(job: dict, now=None) -> bool:
     return at is not None and _instant_after(at, now or _hermes_now())
 
 
-def claim_failure_notice(job_id: str) -> bool:
+def claim_failure_notice(job_id: str, *, final_repeat: bool = False) -> bool:
     """Whether this failed run may deliver a monitor failure notice.
 
     While a bounded retry is pending the interim notice is held; at the retry limit exactly one
@@ -634,7 +634,7 @@ def claim_failure_notice(job_id: str) -> bool:
                 return True
             retry = _retry_for(state, str(pending.get("hash") or ""))
             attempts = int(retry.get("attempts") or 0)
-            if ((_monitor_retry_eligible(job) and attempts <= len(RETRY_DELAYS_SECONDS))
+            if ((not final_repeat and _monitor_retry_eligible(job) and attempts <= len(RETRY_DELAYS_SECONDS))
                     or retry.get("notified")):
                 allowed = False
             else:

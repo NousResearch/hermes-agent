@@ -164,14 +164,19 @@ def _ladder_instant(job: dict[str, Any], natural_next: Optional[datetime],
     return retry_dt
 
 
-def will_retry(job: dict[str, Any]) -> bool:
-    """True iff ``plan_retry`` will park a re-run for this flagged failure, so the scheduler
-    may hold the interim notice. Called before ``mark_job_run``."""
+def consumes_last_repeat(job: dict[str, Any]) -> bool:
+    """Whether this dispatch will retire a finite job before any retry can be parked."""
     repeat = job.get("repeat") or {}
     times = repeat.get("times")
     counted = 0 if is_retry_run(job) else 1  # a ladder re-run does not count (``ladder_rung``)
-    if times is not None and times > 0 and int(repeat.get("completed") or 0) + counted >= times:
-        return False  # _advance_after_run completes the job; plan_retry never runs
+    return times is not None and times > 0 and int(repeat.get("completed") or 0) + counted >= times
+
+
+def will_retry(job: dict[str, Any]) -> bool:
+    """True iff ``plan_retry`` will park a re-run for this flagged failure, so the scheduler
+    may hold the interim notice. Called before ``mark_job_run``."""
+    if consumes_last_repeat(job):
+        return False
     from cron.jobs import _parse_aware, compute_next_run
 
     now = _hermes_now()

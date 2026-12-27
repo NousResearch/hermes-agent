@@ -522,6 +522,56 @@ def test_agent_failure_retry_survives_scheduler_restart(hermes_env, monkeypatch)
     assert "+state B" in observed["prompts"][-1]
 
 
+@pytest.mark.parametrize("repeat", [1, 2])
+def test_monitor_failure_notice_on_final_repeat(hermes_env, monkeypatch, repeat):
+    """Delivery is composed before bookkeeping retires a finite job. Only hold a notice
+    when the failed occurrence can actually retry."""
+    from datetime import datetime, timedelta
+
+    from cron import jobs, scheduler
+
+    _write_script(hermes_env, "mon.sh", "echo 'state A'\n")
+    job = jobs.create_job(
+        prompt="Report changes", model="test-model", schedule="every 24h",
+        monitor_script="mon.sh", repeat=repeat, deliver="local",
+    )
+    observed = {"fail_with": RuntimeError("HTTP 402 Payment Required")}
+    _install_agent_stubs(monkeypatch, observed)
+    notices = []
+    compose = scheduler._compose_run_delivery
+
+    def capture(*args, **kwargs):
+        result = compose(*args, **kwargs)
+        notices.append(bool(result[0].strip()))
+        return result
+
+    monkeypatch.setattr(scheduler, "_compose_run_delivery", capture)
+
+    def fire():
+        now = datetime.fromisoformat(jobs.get_job(job["id"])["next_run_at"]) + timedelta(seconds=1)
+        monkeypatch.setattr(jobs, "_hermes_now", lambda: now)
+        due = next(j for j in jobs.get_due_jobs() if j["id"] == job["id"])
+        due["execution_id"] = scheduler.create_execution(
+            job["id"], source="builtin", scheduled_instant=due.get("_scheduled_instant"),
+        )["id"]
+        scheduler._process_due_job(due, None, None, False)
+        return jobs.get_job(job["id"])
+
+    stored = fire()
+    assert stored["last_status"] == "error"
+    if repeat == 1:
+        assert stored["state"] == "completed"
+        assert stored["next_run_at"] is None
+        assert notices == [True]
+    else:
+        # A retry of the first occurrence does not spend the last repeat either.
+        assert stored["monitor_state"]["retry"]["at"] == stored["next_run_at"]
+        stored = fire()
+        assert stored["repeat"]["completed"] == 1
+        assert stored["monitor_state"]["retry"]["attempts"] == 2
+        assert notices == [False, False]
+
+
 def test_monitor_failure_retries_back_off_and_notice_is_emitted_once(hermes_env, monkeypatch):
     from datetime import datetime
 

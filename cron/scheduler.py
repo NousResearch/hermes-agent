@@ -2797,7 +2797,8 @@ def _record_fire_ownership_lost(
 
 def _monitor_failure_notice_allowed(job: dict) -> bool:
     from cron.monitor import claim_failure_notice
-    return claim_failure_notice(job["id"])
+    from cron.unreachable_retry import consumes_last_repeat
+    return claim_failure_notice(job["id"], final_repeat=consumes_last_repeat(job))
 
 
 def _compose_run_delivery(

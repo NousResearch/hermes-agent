@@ -7,7 +7,8 @@ import json
 import pytest
 
 from bots.desktop import lease
-from tools.computer_use import tool
+from tools.computer_use import atspi_tabs, tool
+from tools.computer_use.atspi_tabs import TabObjects
 from tools.computer_use.backend import ActionResult, CaptureResult
 from tools.computer_use.cua_backend import CuaDriverBackend
 from tools.computer_use.cua_backend_parse import _parse_elements_from_structured
@@ -47,6 +48,10 @@ class Chrome(CuaDriverBackend):
         super().__init__()
         self.tabs, self.page_tabs, self.at, self.clicks, self.reads = ["Inbox", "Budget 2025", "Budget 2026"], [], 0, [], 0
         self.dead, self.app, self.over = False, "Google-chrome", []
+        self.objects = [":1.7", "a", "b", "c"]  # None: this desktop cannot tell tabs apart
+
+    def local_env(self):
+        return {}
 
     def start(self):
         pass
@@ -84,6 +89,7 @@ def chrome(monkeypatch):
     backend = Chrome()
     backend.on_prompt = lambda: "once"
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    monkeypatch.setattr(TabObjects, "read", lambda self: backend.objects and (tuple(backend.objects),))
     monkeypatch.setattr(tool, "_new_backend", lambda mode: backend)
     monkeypatch.setattr(tool, "_approval_callback", lambda *_a, **_k: backend.on_prompt())
     tool.handle_computer_use({"action": "list_windows"}, session_id=SESSION)
@@ -134,6 +140,63 @@ def test_nothing_is_sent_once_the_approved_situation_is_gone(chrome):
     chrome.on_prompt = lambda: pytest.fail("asked")
     assert say("next tab") is None  # a handback needs a fresh look first
     assert not chrome.clicks
+
+
+def _while_asked(chrome, **changes):
+    chrome.on_prompt = lambda: vars(chrome).update(changes) or "once"
+
+
+def test_other_tabs_may_retitle_themselves_while_the_card_is_open(chrome):
+    _while_asked(chrome, tabs=["(3) Inbox", "Budget 2025", "Ticker 41"])
+    assert say("switch to the 2025 tab") == "On “Budget 2025”." and chrome.clicks == [1]
+    chrome.tabs = ["Inbox", "Inbox", "Inbox"]
+    _while_asked(chrome, tabs=["Inbox", "News", "Inbox"])
+    assert say("next tab") == "On “Inbox”." and chrome.clicks == [1, 2]  # a place, and the tabs are known
+
+
+@pytest.mark.parametrize("text, changes", [
+    ("switch to the 2025 tab", {"tabs": ["Inbox", "Payroll", "Budget 2026"]}),              # it shows something else
+    ("switch to the 2025 tab", {"tabs": ["Budget 2025 copy", "Budget 2025", "Ticker"]}),    # no longer the only one
+    ("switch to the 2025 tab", {"tabs": ["App", "Budget 2025", "x"], "page_tabs": ["2025"]}),  # the page has one now
+    ("next tab", {"objects": [":1.7", "a", "c", "b"]}), ("next tab", {"objects": [":1.7", "a", "d", "c"]}),
+    ("next tab", {"objects": [":1.9", "a", "b", "c"]}), ("next tab", {"at": 2}),
+    ("next tab", {"objects": None}), ("go to tab 3", {"tabs": ["Inbox", "Budget 2025"], "objects": [":1.7", "a", "b"]}),
+])
+def test_a_moved_replaced_or_retitled_target_is_not_clicked(chrome, text, changes):
+    _while_asked(chrome, **changes)
+    assert say(text) is None and not chrome.clicks
+
+
+def test_without_tab_identity_every_title_counts_and_twins_are_refused(chrome):
+    chrome.objects = None
+    assert say("next tab") == "On “Budget 2025”."
+    _while_asked(chrome, tabs=["(1) Inbox", "Budget 2025", "Budget 2026"])
+    assert say("next tab") is None
+    chrome.tabs, chrome.on_prompt = ["Inbox", "News", "Inbox"], lambda: pytest.fail("asked")
+    assert say("next tab") is None and chrome.clicks == [1]
+
+
+def test_tab_objects_come_from_that_process_and_cover_every_window(monkeypatch):
+    kids = {"root": ["w"], "w": ["doc", "box"], "box": ["strip"], "strip": ["t1", "t2"], "doc": ["page strip"], "v": ["box2"]}
+    roles = {"doc": 95, "box": 39, "strip": 38, "page strip": 38, "box2": 39, "strip2": 38}
+
+    def call(self, *args, bus=None):
+        path, kind = args[1].rsplit("/", 1)[-1], args[3]
+        if kind == "GetConnectionUnixProcessID":
+            return [41 if args[5] == ":1.7" else 9]
+        if args[0] == "org.a11y.atspi.Registry":
+            return [[[":1.3", "x"], [":1.7", "x"]]]
+        return {"GetAddress": ["unix:x"], "GetRole": [roles.get(path)],
+                "GetChildren": [[[":1.7", k] for k in kids.get(path, [])]]}[kind]
+    monkeypatch.setattr(TabObjects, "_call", call)
+    monkeypatch.setattr(atspi_tabs.sys, "platform", "linux")
+    monkeypatch.setattr(atspi_tabs.shutil, "which", lambda name: name)
+    tabs = TabObjects(41, {})
+    assert tabs.read() == ((":1.7", "w"), ("t1", "t2")) and TabObjects(40, {}).read() is None
+    kids["root"].append("v")
+    assert tabs.read() is None is tabs.read()  # a window whose strip is unknown could be the one that matters
+    kids["box2"] = ["strip2"]
+    assert tabs.read() == ((":1.7", "w", "v"), ("t1", "t2"), ())
 
 
 def test_an_uncertain_click_is_neither_repeated_nor_left_to_the_agent(chrome):

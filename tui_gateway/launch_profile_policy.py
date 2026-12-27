@@ -58,13 +58,22 @@ def capture_launch_env() -> dict[str, str]:
             return dict(_snapshot)
     # The first capture holds the dotenv loader's publication lock (taken before ``_lock``, the order
     # env_loader documents), so a ``.env`` reload can't land between the env copy and the record copy.
+    from gateway.bridged_env import BRIDGE_PUBLICATION, bridge_revision, prepare_launch_env
+
     loader = sys.modules.get("hermes_cli.env_loader")  # not imported yet: nothing published
     with loader.dotenv_publication_lock() if loader is not None else contextlib.nullcontext(), _lock:
-        if _snapshot is None:
-            _snapshot = dict(os.environ)
-            _snapshot_dotenv_record = loader.dotenv_publication_record() if loader is not None else {}
-            _snapshot_dotenv_names = loader._reload_published_names(_snapshot) if loader is not None else frozenset()
-            _source_writes = _source_writes_held_by(_snapshot)
+        while _snapshot is None:
+            # Prepare privately. Retry only these reads, never plugin registration.
+            revision, candidate = prepare_launch_env()
+            record = loader.dotenv_publication_record() if loader is not None else {}
+            names = loader._reload_published_names(candidate) if loader is not None else frozenset()
+            sources = _source_writes_held_by(candidate)
+            with BRIDGE_PUBLICATION:
+                if revision != bridge_revision():
+                    continue
+                _snapshot_dotenv_record, _source_writes = record, sources
+                _snapshot_dotenv_names = names
+                _snapshot = candidate
         return dict(_snapshot)
 
 
@@ -226,14 +235,6 @@ def activate_multi_profile_hosting_eagerly() -> bool:
     return True
 
 
-def _launch_env() -> dict[str, str]:
-    """The launch profile's env: frozen once multiplexing is active; the LIVE process env before
-    (no secondary has run yet, so it is provably the launch profile's, and freezing it early would
-    miss values the launch process still bridges at startup)."""
-    from agent.secret_scope import is_multiplex_active
-    return capture_launch_env() if is_multiplex_active() else dict(os.environ)
-
-
 def launch_terminal_env() -> dict[str, str]:
     """The frozen launch ``TERMINAL_*`` overlay for a launch-profile turn's terminal scope.
 
@@ -267,14 +268,18 @@ def launch_secret_scope(launch_home: str | Path, *, template_env: Optional[dict[
     *launch_home* is the launch profile's by another rule (the plugin host's launcher, by the key the
     process remembered for its own path, where a renamed link no longer leads).
     """
-    from gateway.bridged_env import follow_bridged_env
+    from agent.secret_scope import is_multiplex_active
+    from gateway.bridged_env import follow_bridged_env, read_bridge_state
     from hermes_cli.secret_snapshot import build_profile_secret_snapshot
-    scope = {k: v for k, v in _launch_env().items() if not is_global_env(k)}
-    # The frozen env's config.yaml-bridged lists follow the live bridge, or a user removed from the
-    # launch profile's config.yaml stays admitted until a restart; operator values stay frozen.
-    follow_bridged_env(scope)
+    if is_multiplex_active():
+        scope = {k: v for k, v in capture_launch_env().items() if not is_global_env(k)}
+        grant = follow_bridged_env(scope)
+    else:
+        # An unlocked copy between the value and marker writes looks like an operator override.
+        live, grant = read_bridge_state()
+        scope = {k: v for k, v in live.items() if not is_global_env(k)}
     return build_profile_secret_snapshot(Path(launch_home), process_home=process_home, template_env=template_env,
-                                         launch_env=scope).as_env()
+                                         launch_env=scope, bridge_grant=grant).as_env()
 
 
 def follow_launch_bridged_env() -> None:
@@ -282,14 +287,15 @@ def follow_launch_bridged_env() -> None:
     mapping (built at the body's entry, before the reload) up to date, so the rest of this body reads
     the edited lists. The caller runs this only with the launch scope bound (``_owner_scope``) and its
     bridge not skipped, so the mapping is never another profile's."""
-    from agent.secret_scope import build_profile_secret_scope, current_secret_scope
+    from agent.secret_scope import current_secret_scope
+    from hermes_cli.secret_snapshot import build_profile_secret_snapshot
     from gateway.bridged_env import follow_bridged_env
     from hermes_constants import get_hermes_home
 
     scope = current_secret_scope()
     if isinstance(scope, dict):
-        follow_bridged_env(scope)
-        scope.update(build_profile_secret_scope(get_hermes_home()))  # .env / sources still win, as at build
+        grant = follow_bridged_env(scope)
+        scope.update(build_profile_secret_snapshot(get_hermes_home(), bridge_grant=grant).as_env())
 
 
 def owner_secret_scope(home: str | Path) -> dict[str, str]:

@@ -1,5 +1,7 @@
 """Plugin discovery and a gateway config load never wait for each other.
 
+Adapted from jakerist/hermes-agent ec7c5a399d4a94d2b8464e6650206277d09455f0.
+
 ``load_gateway_config`` holds ``YAML_ENV_LOCK`` for the whole load and discovers plugins inside it, so it can
 wait for the plugin discovery lock. Code that runs under the discovery lock (a plugin or memory provider that
 starts a plugin host, a sweep's secret refresh, a deferred adapter's import) reads the bridged env. When it
@@ -206,6 +208,8 @@ def test_a_plugin_starting_a_host_during_the_boot_sweep_does_not_wait_for_a_conf
 
     gate.on_register = on_register
     threads.start("boot sweep", lambda: _manager().discover_and_load())
+    # Start the writer at registration, not during unrelated cold-start imports.
+    assert gate.discovery_held.wait(_JOIN_SECONDS)
     config_load()
     assert _allowed(threads.join()["config load"]) == ["111"]
     plugin = _manager()._plugins["fixture-plugin"]
@@ -239,6 +243,9 @@ def test_a_sweeps_secret_refresh_does_not_wait_for_a_config_load(home, gate, thr
             return dict(current_secret_scope())
 
     threads.start("cron fire", fire)
+    # Scope construction is an ordinary reader. Pause the writer only after
+    # discovery owns its lock and is about to refresh the scope.
+    assert gate.discovery_held.wait(_JOIN_SECONDS)
     config_load()
     results = threads.join()
     assert _allowed(results["config load"]) == ["111"]
@@ -292,6 +299,46 @@ def test_a_config_load_inside_register_does_not_wait_for_another_load(home, gate
     assert _allowed(seen["config"]) == ["111"]
     assert seen["bridged"] is False
     assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+
+
+def test_direct_yaml_layer_in_provider_does_not_reacquire_the_writer_lock(home, gate, threads, config_load):
+    """The direct layer entry has no outer transaction to set the read-only flag for it."""
+    from gateway.config_loader import load_yaml_layer
+    from plugins.memory import _ProviderCollector
+
+    _manager().discover_and_load()
+
+    def register(_ctx):
+        gate.under_discovery()
+        data = {}
+        load_yaml_layer(home, data)
+        assert "telegram" in data["platforms"]
+        assert "TELEGRAM_ALLOWED_USERS" not in os.environ
+
+    threads.start("memory provider", lambda: _ProviderCollector("isolated-memory").collect(register))
+    config_load()
+    assert _allowed(threads.join()["config load"]) == ["111"]
+    assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+
+
+def test_scope_does_not_mix_old_lists_with_a_later_grant(home, monkeypatch):
+    """A publication between the bridge read and secret resolution cannot add a grant."""
+    from gateway import config_loader
+    from gateway.config import load_gateway_config
+    from hermes_cli import secret_snapshot
+
+    load_gateway_config()
+    build = secret_snapshot.build_profile_secret_snapshot
+
+    def publish_then_build(*args, **kwargs):
+        monkeypatch.setattr(config_loader, "_BRIDGED_ALLOW_ALL_USERS", True)
+        monkeypatch.setenv("GATEWAY_ALLOW_ALL_USERS", "true")
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(secret_snapshot, "build_profile_secret_snapshot", publish_then_build)
+    scope = _start_host(home)
+    assert scope["TELEGRAM_ALLOWED_USERS"] == "111"
+    assert "GATEWAY_ALLOW_ALL_USERS" not in scope
 
 
 def test_a_config_load_inside_register_does_not_wait_for_an_adapter_another_load_wants(
@@ -449,9 +496,12 @@ def test_a_broken_config_read_inside_register_does_not_wait_for_another_load(hom
     _manager().discover_and_load()
     load_gateway_config()
 
+    # Publish the malformed file before the barrier. A concurrent truncate can
+    # otherwise look like a valid empty file and legitimately retract the list.
+    (home / "config.yaml").write_text("telegram: [unclosed\n", encoding="utf-8")
+
     def register(_ctx):
         gate.under_discovery()
-        (home / "config.yaml").write_text("telegram: [unclosed\n", encoding="utf-8")
         load_gateway_config()
 
     threads.start("memory provider", lambda: _ProviderCollector("isolated-memory").collect(register))
@@ -482,8 +532,76 @@ def test_a_child_env_never_carries_an_allow_all_grant_from_a_load_in_progress(ho
     assert granted.wait(_JOIN_SECONDS)
     try:
         assert os.environ["GATEWAY_ALLOW_ALL_USERS"] == "true"
-        child = drop_bridged_env(dict(os.environ))
+        copied = dict(os.environ)
+        child = drop_bridged_env(copied.copy())
     finally:
         done.set()
     threads.join()
+    assert "GATEWAY_ALLOW_ALL_USERS" not in drop_bridged_env(copied)
     assert "GATEWAY_ALLOW_ALL_USERS" not in child
+
+
+@pytest.fixture
+def first_capture(home, monkeypatch):
+    from tui_gateway import launch_profile_policy as policy
+
+    monkeypatch.setattr(policy, "_snapshot", None)
+    monkeypatch.setattr(policy, "_snapshot_dotenv_record", {})
+    monkeypatch.setattr(policy, "_snapshot_dotenv_names", frozenset())
+    monkeypatch.setattr(policy, "_source_writes", {})
+    return policy.capture_launch_env
+
+
+def test_first_capture_does_not_freeze_a_half_written_value(first_capture, threads, monkeypatch):
+    from gateway.platforms import _shared
+
+    name = "TELEGRAM_ALLOWED_USERS"
+    digest = _shared.bridged_env_digest
+    captured = {}
+
+    def between_writes(value):
+        if value == "222" and os.getenv(name) == value:
+            threads.start("activation", first_capture)
+            captured.update(threads.join()["activation"])
+        return digest(value)
+
+    monkeypatch.setattr(_shared, "bridged_env_digest", between_writes)
+    with pytest.raises(ValueError, match="rollback"), _shared.yaml_env_transaction():
+        _shared.yaml_env_setter()(name, "222")
+        raise ValueError("rollback")
+    assert captured and name not in captured
+    assert name not in first_capture()
+
+
+def test_first_capture_revalidates_after_a_concurrent_rewrite(first_capture, monkeypatch, threads):
+    from gateway.platforms import _shared
+    from hermes_cli import env_loader
+
+    name = "TELEGRAM_ALLOWED_USERS"
+    _shared.yaml_env_setter()(name, "111")
+    record = env_loader.dotenv_publication_record
+
+    def change_before_publication():
+        monkeypatch.setattr(env_loader, "dotenv_publication_record", record)
+        threads.start("rewrite", lambda: _shared.replace_bridged_env(name, "222"))
+        threads.join()
+        return record()
+
+    monkeypatch.setattr(env_loader, "dotenv_publication_record", change_before_publication)
+    captured = first_capture()
+    assert captured[name] == "222"
+    assert captured[_shared.bridged_env_marker(name)] == _shared.bridged_env_digest("222")
+
+
+def test_failed_first_capture_publishes_nothing(first_capture, monkeypatch):
+    from hermes_cli import env_loader
+
+    def fail():
+        raise ValueError("metadata unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env_loader, "dotenv_publication_record", fail)
+        with pytest.raises(ValueError, match="metadata unavailable"):
+            first_capture()
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "333")
+    assert first_capture()["TELEGRAM_ALLOWED_USERS"] == "333"

@@ -110,6 +110,37 @@ class TestPlatformRegistry:
         assert reg.unregister("beta") is False  # already gone
 
 
+    def test_replaced_loader_releases_previous_manager_before_acquiring_next(self):
+        reg = PlatformRegistry()
+        entry, _ = self._make_entry("switch")
+        held = []
+
+        def replacement():
+            assert held == ["new"]
+            reg.register(entry)
+
+        def original():
+            pytest.fail("superseded loader ran")
+
+        class Guard:
+            def __init__(self, name):
+                self.name = name
+
+            def __enter__(self):
+                assert not held
+                held.append(self.name)
+                if self.name == "old":
+                    reg.register_deferred("switch", replacement)
+
+            def __exit__(self, *exc):
+                held.pop()
+
+        original.runs_under = Guard("old")
+        replacement.runs_under = Guard("new")
+        reg.register_deferred("switch", original)
+        assert reg.get("switch") is entry
+        assert not held
+
     def test_registered_names_includes_deferred_without_materializing(self):
         reg = PlatformRegistry()
         entry, _ = self._make_entry("concrete")

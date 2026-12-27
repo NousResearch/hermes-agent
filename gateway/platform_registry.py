@@ -364,8 +364,14 @@ class PlatformRegistry:
             self._prune_scope(scope)
             return True
 
-    def _resolve(self, name: str, scope: Optional[str] = None, *, held: Any = None) -> None:
-        """Run the deferred loader for *name* if one is pending.
+    def _resolve(self, name: str, scope: Optional[str] = None) -> None:
+        """Retry a changed registration only after releasing the previous manager's lock."""
+        active_scope = scope or self.current_scope_key()
+        while self._resolve_once(name, active_scope):
+            continue
+
+    def _resolve_once(self, name: str, active_scope: str, *, held: Any = None) -> bool:
+        """Return True when a competing publication requires a fresh lookup.
 
         A loader that ``runs_under`` a lock (its plugin manager's discovery lock) is in flight only while this
         thread holds that lock (*held*): another holder may look the same platform up, and would wait for a
@@ -373,7 +379,6 @@ class PlatformRegistry:
         loader: Optional[_Loader] = None
         is_loader = False
         with self._lock:
-            active_scope = scope or self.current_scope_key()
             entries, deferred = self._scope_maps(active_scope)
             scoped_key = (active_scope, name)
             global_key = (None, name)
@@ -382,7 +387,7 @@ class PlatformRegistry:
             if event is None and name not in entries and self._loading.get():
                 from hermes_cli.plugins_loader import in_plugin_load_worker
                 if in_plugin_load_worker():
-                    return  # on a deadline worker: never block on a sibling load the parent may hold the lock for; caller sees it unloaded
+                    return False  # A deadline worker cannot wait on a sibling blocked by its parent.
             if event is None and name not in entries:
                 loader = deferred.get(name)
             if event is None and loader is None and name not in entries:
@@ -391,27 +396,29 @@ class PlatformRegistry:
                 if event is None:
                     loader = deferred.get(name)
             runs_under: Any = getattr(loader, "runs_under", None)
-            if event is None and loader is not None and runs_under in (None, held):
+            if held is not None and (event is not None or runs_under is not held):
+                # The registration changed while we waited. Never wait for an event or
+                # acquire a replacement manager's lock while holding the original one.
+                return True
+            if event is None and loader is not None and runs_under is held:
                 del deferred[name]
                 event = threading.Event()
                 self._inflight[load_key] = event
                 self._inflight_loaders[load_key] = loader
                 is_loader = True
             if event is None and loader is None:
-                return
+                return False
             if event is not None and not is_loader and load_key in self._loading.get():
                 logger.warning("Deferred platform '%s' recursively requested while loading", name)
-                return
+                return False
         if event is None:
             with runs_under:
-                self._resolve(name, active_scope, held=runs_under)
-            return
+                return self._resolve_once(name, active_scope, held=runs_under)
         if not is_loader:
             event.wait()
             # Teardown may have restored an older deferred generation while cancelling the one
             # we waited for; resolve that predecessor instead of a one-shot false negative.
-            self._resolve(name, active_scope)
-            return
+            return True
         assert loader is not None
         token = self._loading.set(self._loading.get() | {load_key})
         try:
@@ -431,8 +438,7 @@ class PlatformRegistry:
                 self._inflight_loaders.pop(load_key, None)
                 self._cancelled_inflight.discard(load_key)
                 event.set()
-        if was_cancelled:
-            self._resolve(name, active_scope)
+        return was_cancelled
 
     def is_deferred_load_cancelled(self, name: str, *, scope: Optional[str] = None) -> bool:
         """Whether ownership teardown cancelled an in-flight loader."""

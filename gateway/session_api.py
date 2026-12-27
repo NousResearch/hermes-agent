@@ -283,7 +283,9 @@ def restore_api_session(authority, session_id):
     if receipt.storage_source == 'bot_room':
         identity = receipt.room_identity
         expected = room_session_id(identity, receipt.room_generation)
-        if expected != session_id or row.title != 'Group: ' + identity[1] or not row.hidden:
+        # The id is the digest of the room identity; the title only labels it. Compaction in older
+        # releases moved the label to a continuation, and such a member must still answer.
+        if expected != session_id or not row.hidden:
             raise AuthorityRefusal('admission_conflict')
     store = authority.runner.session_store
     target = authority.physical_target(SessionRef(authority.profile_id, session_id))

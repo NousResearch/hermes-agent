@@ -12,14 +12,14 @@ import re
 import time
 from hermes_dir_acl import make_user_dir
 
-from gateway.session_detached import detached_key
+from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import CONTEXT_CHARS, LONG_RUN_CHARS, Hide, seal
+from gateway.session_detached import detached_key
 from hermes_constants import assert_named_profile_home_live, get_hermes_home
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from persistence import STORE_FAILURES
 from gateway.session_context import get_session_env
 from utils import atomic_json_write
-from utils.text import strip_ansi
 from persistence_assembly import open_persistence_reader, profile_scope
 from session_rules.automation import admits_identity, encode_completion_identity, process_completion_identity
 
@@ -63,7 +63,12 @@ def raw_output_tail(session, n: int, hide: Hide | None = None) -> str:
 
 def output_tail(session, n: int, hide: Hide | None = None) -> str:
     """``raw_output_tail`` with ANSI sequences stripped."""
-    return strip_ansi(raw_output_tail(session, n, hide))
+    return plain_output(session, raw_output_tail(session, n, hide))
+
+
+def plain_output(session, text: str) -> str:
+    """*text*, output of *session*, without its control codes."""
+    return strip_codes(text, secret_hider(getattr(session, "command", "")))
 
 
 def _completion_output(session) -> dict:
@@ -75,7 +80,7 @@ def _completion_output(session) -> dict:
     limit = session.completion_output_chars or COMPLETION_OUTPUT_CHARS
     output = raw_output_tail(session, limit)
     cut = len(session.output_buffer) - len(output) if len(session.output_buffer) > limit else 0
-    return {"output": strip_ansi(output), **({"output_cut": cut} if cut > 0 else {})}
+    return {"output": plain_output(session, output), **({"output_cut": cut} if cut > 0 else {})}
 
 
 def _completion_routes(db, owner: str, route: str):

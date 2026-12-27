@@ -25,17 +25,19 @@ from gateway.hosted_room_context import ROUTING_MODES, room_context
 from gateway.hosted_room_policy_checkpoint import HostedRoomPolicyCheckpoint
 from gateway.hosted_room_peer import (
     GatewayRoomCatalog, HostedMemberDispatch, PROTOCOL_VERSION, room_grant_hard_expiry,
-    room_grant_needs_dispatch_refresh)
+    room_grant_needs_dispatch_refresh, saved_machine_target)
 from tui_gateway import hosted_room_prepare_stall as prepare_stall
 from tui_gateway import hosted_room_router_call as router_call
 from tui_gateway.hosted_room_driver import HostedRoomBinding, HostedRoomRuntime
 from tui_gateway.hosted_room_member_activity import (
     forget_task_progress, record_task_progress, task_is_active, task_progress)
+from tui_gateway.hosted_room_outage import MemberOutages
 from tui_gateway.hosted_room_server_rpc import HostedRoomServerRPC
 from tui_gateway.hosted_room_peer_http import (
     PeerRunsHTTPClient, PeerRunsHTTPError, digest_reauthorization_error)
 from tui_gateway.hosted_room_peer_transport import (
     HostedRoomPeerClient, PeerHostedRoomTransport, PeerMemberRoute, build_member_dispatch)
+from tui_gateway.hosted_room_saved_routes import SavedRouteClient, SavedRoutes
 from persistence.gateway.hosted_rooms import (
     AuthorityConflictError, EventCursorConflictError, HostedPlacement, HostedTaskIdentity,
     InvalidTaskTransitionError, OwedRevokesFullError, PolicySnapshot, RoomConflictError, RoomStopPendingError,
@@ -64,6 +66,10 @@ _OWED_REVOKES_PER_CYCLE = 1
 _OWED_REVOKE_TIMEOUT_SECONDS = 3.0
 _OWED_REVOKE_FIRST_RETRY_SECONDS = 5.0
 _OWED_REVOKE_MAX_RETRY_SECONDS = 3600.0
+# A saved-machine route's statuses and the older words its stored row keeps, which any Hermes can read
+# (``connecting`` is never stored).
+_STORED_ROUTE_STATUS = {"offline": "unavailable", "needs_attention": "needs_reauthorization"}
+_LOADED_ROUTE_STATUS = {stored: status for status, stored in _STORED_ROUTE_STATUS.items()}
 logger = logging.getLogger(__name__)
 
 
@@ -223,6 +229,8 @@ class HostedRoomService:
         self.rpc = self._make_rpc(server)
         self._link_load_error = None
         self._peer_route_status: dict[tuple[str, str], str] = {}
+        self._peer_route_reasons: dict[tuple[str, str], str] = {}  # why a saved machine's route is not ready
+        self.saved_routes = SavedRoutes(self)
         self.peer_routes: dict[tuple[str, str], PeerMemberRoute] = {}
         self.peer_clients: dict[tuple[str, str], Any] = {}
         # Duck-typed transports of dropped routes, by grant digest, for this process's owed revokes;
@@ -263,6 +271,7 @@ class HostedRoomService:
             poll_interval_seconds=_HOSTED_ROOM_IDLE_FALLBACK_SECONDS,
             active_poll_interval_seconds=_HOSTED_ROOM_ACTIVE_POLL_SECONDS,
             turn_timeout_seconds=_hosted_room_turn_timeout_seconds())
+        self.outages = self.runtime.outages = MemberOutages(self)
         with _live_services_lock:
             _live_services.add(self)
 
@@ -289,7 +298,8 @@ class HostedRoomService:
             self.peer_clients[key] = PeerRunsHTTPClient(
                 base_url=stored.target_url, api_key="", receipt_store=self.store,
                 receipt_placement=self.placement)
-            self._peer_route_status[key] = stored.status
+            self._peer_route_status[key] = (
+                _LOADED_ROUTE_STATUS.get(stored.status, stored.status) if stored.connection_id else stored.status)
         if errors:
             self._link_load_error = ",".join(errors)
 
@@ -351,16 +361,17 @@ class HostedRoomService:
         for status in statuses:
             yield from driver.list_tasks(self.store, placement=self.placement, room_id=room_id, status=status)
 
-    def _save_link(self, **link: Any) -> None:
+    def _save_link(self, *, repin_member: bool = False, **link: Any) -> None:
         """Persist one stored link (``make_stored_link`` keyword fields)."""
         hosted_room_links.save_room_link(
-            self.store, hosted_room_links.make_stored_link(**link), placement=self.placement)
+            self.store, hosted_room_links.make_stored_link(**link), placement=self.placement, repin_member=repin_member)
 
     def register_peer_route(
         self, *, room_id: str, member_id: str, route: PeerMemberRoute,
         client: HostedRoomPeerClient, target_url: str | None = None,
-        catalog: GatewayRoomCatalog | None = None) -> None:
-        """Register one verified route and optionally persist its scoped grant."""
+        catalog: GatewayRoomCatalog | None = None, repin_member: bool = False) -> None:
+        """Register one verified route and optionally persist its scoped grant. ``repin_member`` moves the
+        room's pinned capability digest in the same write."""
         bind_store = _hook(client, "bind_receipt_store")
         if bind_store is not None:
             bind_store(self.store, placement=self.placement)
@@ -376,7 +387,8 @@ class HostedRoomService:
                 self._save_link(
                     room_id=room_id, member_id=member_id, target_url=target_url,
                     target_profile=route.target_profile, grant=route.grant, catalog=catalog,
-                    cancellation_scope_id=route.cancellation_scope_id, trace_id=route.trace_id)
+                    cancellation_scope_id=route.cancellation_scope_id, trace_id=route.trace_id,
+                    repin_member=repin_member)
         # Persistence is the publication boundary: a failed disk write must never
         # leave a process-local route that disappears after restart.
         self._publish_route((room_id, member_id), route, client)
@@ -386,7 +398,10 @@ class HostedRoomService:
         """Make a persisted route live as ``ready`` (and bind its client when given)."""
         with self._policy_lock:
             previous, current = self.peer_routes.get(key), self.peer_clients.get(key)
-            if (previous is not None and replace(previous, grant=route.grant) == route
+            # Digests move with a re-seat over a saved machine; the target and the turn's identity do not.
+            if (previous is not None and replace(
+                    previous, grant=route.grant, capability_digest=route.capability_digest,
+                    execution_policy_digest=route.execution_policy_digest) == route
                     and isinstance(current, PeerRunsHTTPClient) and isinstance(client, PeerRunsHTTPClient)
                     and current.base_url == client.base_url):
                 # The active worker still polls this client; keep its observed approval identities.
@@ -394,6 +409,7 @@ class HostedRoomService:
             self.peer_routes[key] = route
             with self._state_lock:
                 self._peer_route_status[key] = "ready"
+                self._peer_route_reasons.pop(key, None)
             self._may_owe_revokes = True
             if client is not None:
                 self.peer_clients[key] = client
@@ -402,7 +418,7 @@ class HostedRoomService:
         """Revoke and forget every scoped peer route for one room; an unreachable target
         leaves the room intact for retry rather than a false disband with a live grant.
         Retained grants are revoked individually: an expired route proves nothing about them."""
-        revoked = self._revoke_retained_room_grants(room_id)
+        revoked, removed = self._revoke_retained_room_grants(room_id)
         with self._policy_lock:
             routes = [(key, route) for key, route in self.peer_routes.items() if key[0] == room_id]
         for key, route in routes:
@@ -413,33 +429,43 @@ class HostedRoomService:
             try:
                 revoke(grant=route.grant)
             except PeerRunsHTTPError as exc:
-                if not _grant_revoke_is_terminal(exc):
+                if exc.link_reason == "machine_removed":
+                    removed = True
+                elif not _grant_revoke_is_terminal(exc):
                     raise
         with self.peer_route_lock, self._policy_lock:
             if dict(routes) != {key: route for key, route in self.peer_routes.items() if key[0] == room_id}:
                 raise RoomConflictError("Group chat peer routes changed during Disband; retry.")
             revoked.update(grant_digest(route.grant) for _key, route in routes)
-            hosted_rooms.retire_room_link_records(self.store, placement=self.placement, room_id=room_id, revoked_digests=revoked)
+            # No retry can reach a machine taken off the saved list: its grants stay owed until they expire
+            # (paid if it is saved again) instead of keeping the room undeletable.
+            hosted_rooms.retire_room_link_records(
+                self.store, placement=self.placement, room_id=room_id, owe_routes=removed,
+                revoked_digests=None if removed else revoked)
             for key, _route in routes:
                 for table in (self.peer_routes, self.peer_clients):
                     table.pop(key, None)
                 with self._state_lock:
                     self._peer_route_status.pop(key, None)
+                    self._peer_route_reasons.pop(key, None)
         self.runtime.wakeup()
         return len(routes)
 
-    def _revoke_retained_room_grants(self, room_id: str) -> set[str]:
-        revoked = set()
+    def _revoke_retained_room_grants(self, room_id: str) -> tuple[set[str], bool]:
+        """The held grants' digests once revoked, and whether one is for a machine no longer saved."""
+        revoked, removed = set(), False
         for held in hosted_rooms.held_room_grant_revokes(
                 self.store, placement=self.placement, room_id=room_id, now=self.runtime.clock()):
             client = PeerRunsHTTPClient(base_url=held["target_url"], api_key="")
             try:
                 client.revoke_grant(grant=held["grant"])
             except PeerRunsHTTPError as exc:
-                if not _grant_revoke_is_terminal(exc):
+                if exc.link_reason == "machine_removed":
+                    removed = True
+                elif not _grant_revoke_is_terminal(exc):
                     raise
             revoked.add(grant_digest(held["grant"]))
-        return revoked
+        return revoked, removed
 
     def hold_grant_revoke(self, *, room_id: str, member_id: str, target_url: str, grant: str) -> None:
         """Hold until the tombstone; a full live hold is refused, never revoked prematurely."""
@@ -506,6 +532,7 @@ class HostedRoomService:
         """The runtime's per-cycle maintenance: True while revokes may still be owed, so their retries
         keep the base poll cadence on a profile whose last room just went."""
         self.retry_owed_revokes()
+        self.saved_routes.maintain()
         return self._may_owe_revokes
 
     def retry_owed_revokes(self) -> int:
@@ -519,27 +546,40 @@ class HostedRoomService:
         settled = 0
         for owed in hosted_rooms.due_room_grant_revokes(
                 self.store, placement=self.placement, limit=_OWED_REVOKES_PER_CYCLE, now=self.runtime.clock()):
-            key = {k: str(owed[k]) for k in ("room_id", "member_id", "grant_digest")}
-            try:
-                client = self._revoke_clients.get(key["grant_digest"]) or PeerRunsHTTPClient(
-                    base_url=str(owed["target_url"]), api_key="", timeout_seconds=_OWED_REVOKE_TIMEOUT_SECONDS,
-                    total_deadline=True)
-                client.revoke_grant(grant=str(owed["grant"]))
-            except Exception as exc:  # health: allow BLE001 -- every transport fault retains debt with backoff and records an error
-                if not (isinstance(exc, PeerRunsHTTPError) and _grant_revoke_is_terminal(exc)):
-                    delay = min(_OWED_REVOKE_MAX_RETRY_SECONDS,
-                                _OWED_REVOKE_FIRST_RETRY_SECONDS * 2 ** min(int(owed["attempts"]), 20))
-                    hosted_rooms.settle_room_grant_revoke(
-                        self.store, placement=self.placement, **key, retry_at=self.runtime.clock() + delay)
-                    self.runtime._record_error(
-                        f"revoke owed for member {key['member_id']} of room {key['room_id']} is pending: {exc}")
-                    continue
-            hosted_rooms.settle_room_grant_revoke(self.store, placement=self.placement, **key)
-            self._revoke_clients.pop(key["grant_digest"], None)
-            settled += 1
+            if any(saved_machine_target(owed["target_url"])):
+                # Reaching the machine can take a minute: off this thread, the next try already scheduled.
+                self._reschedule_owed_revoke(owed)
+                self.saved_routes.pay_revoke(functools.partial(self._pay_owed_revoke, owed, reschedule=False))
+            else:
+                settled += self._pay_owed_revoke(owed)
         with self._policy_lock:  # owe_grant_revoke sets the flag under it after its write
             self._may_owe_revokes = bool(self.peer_routes) or hosted_rooms.owes_room_grant_revokes(self.store, placement=self.placement)
         return settled
+
+    def _reschedule_owed_revoke(self, owed: Mapping[str, Any]) -> None:
+        delay = min(_OWED_REVOKE_MAX_RETRY_SECONDS,
+                    _OWED_REVOKE_FIRST_RETRY_SECONDS * 2 ** min(int(owed["attempts"]), 20))
+        hosted_rooms.settle_room_grant_revoke(
+            self.store, placement=self.placement, room_id=str(owed["room_id"]), member_id=str(owed["member_id"]),
+            grant_digest=str(owed["grant_digest"]), retry_at=self.runtime.clock() + delay)
+
+    def _pay_owed_revoke(self, owed: Mapping[str, Any], *, reschedule: bool = True) -> bool:
+        key = {k: str(owed[k]) for k in ("room_id", "member_id", "grant_digest")}
+        try:
+            client = self._revoke_clients.get(key["grant_digest"]) or PeerRunsHTTPClient(
+                base_url=str(owed["target_url"]), api_key="", timeout_seconds=_OWED_REVOKE_TIMEOUT_SECONDS,
+                total_deadline=True)
+            client.revoke_grant(grant=str(owed["grant"]))
+        except Exception as exc:  # health: allow BLE001 -- every transport fault retains debt with backoff and records an error
+            if not (isinstance(exc, PeerRunsHTTPError) and _grant_revoke_is_terminal(exc)):
+                if reschedule:
+                    self._reschedule_owed_revoke(owed)
+                self.runtime._record_error(
+                    f"revoke owed for member {key['member_id']} of room {key['room_id']} is pending: {exc}")
+                return False
+        hosted_rooms.settle_room_grant_revoke(self.store, placement=self.placement, **key)
+        self._revoke_clients.pop(key["grant_digest"], None)
+        return True
 
     def _resolve_member_transport(self, binding: HostedRoomBinding, task: Mapping[str, Any]):
         payload = task.get("payload", {})
@@ -561,19 +601,27 @@ class HostedRoomService:
             and execution_generation > 0):
             bind_observation(task_id=identity.task_id, execution_generation=execution_generation)
 
-        def set_status(status: str):
-            return lambda: self._set_route_status(*key, status)
-        tracked_client = _RouteStatusPeerClient(
-            client, live=lambda: key in self.peer_routes, on_ready=set_status("ready"),
-            on_reauthorization=set_status("needs_reauthorization"),
-            on_unavailable=set_status("unavailable"),
-            on_refreshed=lambda grant, catalog=None, previous=None: self._rotate_route_grant(
-                *key, grant, catalog, previous=previous))
+        tracked_client = self._tracked_client(key, client)
+        if self.saved_routes.owns(key) and task.get("status") == "queued":
+            self.saved_routes.warm(key)
         self._recover_peer_admission(binding, task, route, tracked_client)
         return PeerHostedRoomTransport(
             binding=binding, route=route, client=tracked_client,
             source_event_seq=int(payload.get("source_event_seq") or 0),
             task_id=getattr(identity, "task_id", None), execution_generation=execution_generation)
+
+    def _tracked_client(self, key: tuple[str, str], client: Any) -> Any:
+        if self.saved_routes.owns(key):
+            return SavedRouteClient(self.saved_routes, key, client)
+
+        def set_status(status: str):
+            return lambda: self._set_route_status(*key, status)
+        return _RouteStatusPeerClient(
+            client, live=lambda: key in self.peer_routes, on_ready=set_status("ready"),
+            on_reauthorization=set_status("needs_reauthorization"),
+            on_unavailable=set_status("unavailable"),
+            on_refreshed=lambda grant, catalog=None, previous=None: self._rotate_route_grant(
+                *key, grant, catalog, previous=previous))
 
     def _recover_peer_admission(
         self, binding: HostedRoomBinding, task: Mapping[str, Any], route: PeerMemberRoute,
@@ -629,13 +677,22 @@ class HostedRoomService:
                 return isinstance(target, Mapping) and target.get("kind") == "peer"
         return False
 
-    def _set_route_status(self, room_id: str, member_id: str, status: str) -> None:
+    def route_status(self, key: tuple[str, str]) -> str:
+        with self._state_lock:
+            return self._peer_route_status.get(key, "")
+
+    def _set_route_status(self, room_id: str, member_id: str, status: str, reason: str = "") -> None:
+        key = (room_id, member_id)
         with self._policy_lock, self._state_lock:
-            if self._peer_route_status.get((room_id, member_id)) == status:
+            previous = self._peer_route_status.get(key)
+            if (previous, self._peer_route_reasons.get(key, "")) == (status, reason):
                 return
-            self._peer_route_status[(room_id, member_id)] = status
+            self._peer_route_status[key], self._peer_route_reasons[key] = status, reason
+        if status in (previous, "connecting"):  # only the reason moved, or nothing the store keeps
+            return
         hosted_room_links.mark_room_link_status(
-            self.store, placement=self.placement, room_id=room_id, member_id=member_id, status=status)
+            self.store, placement=self.placement, room_id=room_id, member_id=member_id,
+            status=_STORED_ROUTE_STATUS.get(status, status))
 
     def _set_pending_action(
         self, room_id: str, member_id: str, action: Mapping[str, Any] | None) -> None:
@@ -698,7 +755,7 @@ class HostedRoomService:
                 catalog.installation_id != route.target_install_id
                 or catalog.execution_policy.target_profile != route.target_profile
                 or PROTOCOL_VERSION not in catalog.protocol_versions
-                or "direct" not in catalog.link_modes or not catalog.text
+                or not stored.connection_id and "direct" not in catalog.link_modes or not catalog.text
                 or catalog.execution_policy.policy_digest != route.execution_policy_digest):
                 self._set_route_status(room_id, member_id, "needs_reauthorization")
                 raise RuntimeError(
@@ -712,12 +769,19 @@ class HostedRoomService:
             cancellation_scope_id=stored.cancellation_scope_id, trace_id=stored.trace_id)
         self._publish_route(key, replace(route, grant=grant, **digests))
 
-    def _route_statuses(self, room_id: str | None = None) -> list[dict[str, str]]:
+    def _saved_machine(self, key: tuple[str, str]) -> str:
+        """The saved machine this member is reached over; empty for a RoomLink address."""
+        return saved_machine_target(str(getattr(self.peer_clients.get(key), "base_url", "")))[0]
+
+    def _route_statuses(self, room_id: str | None = None) -> list[dict[str, Any]]:
         with self._state_lock:
-            rows = sorted(self._peer_route_status.items())
+            rows = [(key, status, self._peer_route_reasons.get(key))
+                    for key, status in sorted(self._peer_route_status.items())]
         return [
-            {"room_id": key[0], "member_id": key[1], "status": status}
-            for key, status in rows if room_id is None or key[0] == room_id]
+            self.outages.overlay({
+                "room_id": key[0], "member_id": key[1], "status": status, **({"reason": reason} if reason else {}),
+                **({"connection_id": machine} if (machine := self._saved_machine(key)) else {})})
+            for key, status, reason in rows if room_id is None or key[0] == room_id]
 
     def _events(self, room_id: str) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
@@ -839,7 +903,10 @@ class HostedRoomService:
             if (decided == "idle" and signal[0] is not None
                     and all(task[1] == "deferred" for task in signal[0].tasks)
                     and self._room_signal(binding) == signal):
-                self._idle_rooms[binding.room_id] = signal, now + _IDLE_ROOM_RECHECK_SECONDS
+                # A turn waiting for an offline member brings the room back when its next try is due.
+                retry = self.runtime.retry_wait(binding.room_id) if signal[0].tasks else None
+                self._idle_rooms[binding.room_id] = signal, now + min(
+                    _IDLE_ROOM_RECHECK_SECONDS, _IDLE_ROOM_RECHECK_SECONDS if retry is None else retry)
 
     def _prepare_changed_room(
             self, binding: HostedRoomBinding, room: Mapping[str, Any]) -> discussion.DecisionStatus | None:
@@ -868,7 +935,11 @@ class HostedRoomService:
                 room_context=None if source_seq is None else room_context(
                     self.store, placement=self.placement, room_id=binding.room_id, before_seq=source_seq))
             if decision.status == "task" and decision.task is not None:
-                existing = driver.get_task_for_turn(self.store, decision.task.identity, placement=self.placement)
+                # By task id second: a peer seat pinned anew mid-turn plans the same task under another turn id.
+                existing = driver.get_task_for_turn(
+                    self.store, decision.task.identity, placement=self.placement) or next((
+                        task for task in self._list_tasks(binding.room_id, _RETRYABLE_STATUSES)
+                        if task["identity"].task_id == decision.task.identity.task_id), None)
                 legacy_payload = dict(decision.task.payload)
                 legacy_payload.pop("input_context", None)
                 if existing is not None and "input_context" in existing["payload"]:
@@ -893,6 +964,12 @@ class HostedRoomService:
                 if decision.source_event_seq is not None and decision.source_event_seq < fence:
                     self.runtime.cancel(
                         admitted["identity"], cancel_id=f"stop-fence:{fence}", acknowledge=False)
+                if ((decision.source_event_seq is None or decision.source_event_seq >= fence)
+                        and self.runtime.deferred_retry_due(admitted, claim=True)):
+                    # No live task holds this room: wake the worker so it retries the
+                    # deferred turn now instead of waiting for an explicit Retry. The claim
+                    # keeps a pass that returns early from waking again until a delay passes.
+                    self.runtime.wakeup()
             elif decision.status in {"settled", "bounded"}:
                 self._append_room_status(room, decision)
             elif decision.status == "route":
@@ -1322,7 +1399,7 @@ class HostedRoomService:
         for (room_id, member_id), action in actions:
             rooms.setdefault(room_id, []).append(("action", member_id, repr(sorted(action.items()))))
         for route in self._route_statuses():
-            rooms.setdefault(route["room_id"], []).append(("route", route["member_id"], route["status"]))
+            rooms.setdefault(route["room_id"], []).append(("route", route["member_id"], route["status"], route.get("reason", "")))
         for room_id in runtime["blocked_rooms"]:
             rooms.setdefault(room_id, []).append(("blocked",))
         for room_id, (stalled, error) in self._prepare_stalls.states().items():
@@ -1340,6 +1417,9 @@ class HostedRoomService:
         # Retained terminal tasks (up to thousands) are only counted; only the rows shown here are decoded.
         counts, tasks = driver.room_task_summary(
             self.store, placement=self.placement, room_id=room_id, statuses=driver.SHOWN_TASK_STATUSES)
+        for route in routes:
+            if route["status"] == "offline":
+                route["queued"] = self.outages.waiting(room_id, route["member_id"], tasks)
         pending_actions = []
         if self._prepare_stalls.stalled(room_id):
             pending_actions.append(prepare_stall.retry_action(room_id, self._room(room_id)))

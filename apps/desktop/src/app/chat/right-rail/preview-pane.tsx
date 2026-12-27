@@ -81,7 +81,7 @@ import {
 import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-state'
 import { previewConsoleState } from './preview-console-store'
 import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
-import { LocalFilePreview, PreviewEmptyState, PreviewModeSwitcher } from './preview-file'
+import { LocalFilePreview, PreviewEmptyState, PreviewModeSwitcher, PreviewShowInFolder } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
 import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
 import { type PreviewInputEvent } from './preview-input'
@@ -344,6 +344,8 @@ function RemoteHtmlBody({ html, title }: { html: ReturnType<typeof useRemoteHtml
     />
   )
 }
+
+const filePathOf = (target: PreviewTarget) => target.path || target.source
 
 /** The body of a tab that is not a web page: a generated artifact or a file. */
 function PreviewDocumentBody(props: ComponentProps<typeof LocalFilePreview>) {
@@ -1481,6 +1483,7 @@ export function PreviewPane({
             active="rendered"
             modes={['rendered', 'source']}
             onSelect={mode => selectRenderMode(mode === 'source' ? 'source' : 'preview')}
+            trailing={<PreviewShowInFolder filePath={filePathOf(target)} sessionId={sessionId} />}
           />
         )}
 

@@ -54,6 +54,7 @@ from session_rules.turns import (
     _MERGED_SUMMARY_DELIMITER,
     _SUMMARY_END_MARKER,
     COMPRESSED_SUMMARY_METADATA_KEY,
+    stamp_message_uid,
 )
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -225,9 +226,16 @@ def _is_standalone_summary(row: Mapping[str, Any]) -> bool:
     return _is_summary(row) and _text(row).rstrip().endswith(_SUMMARY_END_MARKER)
 
 
+def _model_text(row: Mapping[str, Any]) -> str:
+    """The row's text as the model reads it: its ``api_content`` sidecar when set, else its content."""
+    sidecar = row.get("api_content")
+    return sidecar if isinstance(sidecar, str) and sidecar else _text(row)
+
+
 def _carried_text(row: Mapping[str, Any]) -> str:
-    """The row's own words: for a tail row the summary was merged into, the text outside the summary."""
-    text = _text(row)
+    """The row's own words as the model reads them (its ``api_content`` sidecar when set): for a tail row the
+    summary was merged into, the text outside the summary."""
+    text = _model_text(row)
     if not _is_summary(row):
         return text
     after = text.split(_SUMMARY_END_MARKER, 1)[1] if _SUMMARY_END_MARKER in text else ""
@@ -288,7 +296,7 @@ def check_current_asks(rows: Sequence[Mapping[str, Any]], asks: Sequence[str], *
     carried = [_carried_text(row) for row in rows[start:] if row.get("role") == "user"]
     for ask in asks if strict else asks[-1:]:
         assert any(ask in text for text in carried), f"current user words not actionable: {ask[:80]!r}"
-    everything = "\n".join(_text(row) for row in rows)
+    everything = "\n".join(_model_text(row) for row in rows)
     for ask in asks:
         assert ask in everything, f"user words of the active turn lost: {ask[:80]!r}"
 
@@ -394,6 +402,10 @@ class Conversation:
     # -- the turn loop ------------------------------------------------------------------------------------
 
     def _append(self, *rows: Row) -> None:
+        # Like the live agent, a message's uid is minted once onto its dict before the first write, so a later
+        # compaction rewrite carries the same identity and a reload can dedupe it.
+        for row in rows:
+            stamp_message_uid(row)
         self.rows.extend(rows)
         seed_messages(self.db, self.sid, *rows)
 
@@ -697,6 +709,64 @@ def test_original_ask_survives_a_later_steer(context_length: int) -> None:
     chat = Conversation(context_length, prepare_ahead=False, strict_asks=True)
     try:
         chat.play(TurnSpec("fix the flaky deploy test", rounds))
+    finally:
+        chat.close()
+
+
+_REPLY_LEAD = "Done with: "  # the scripted assistant's closing reply quotes the ask
+_LIVE_ONLY_SURFACES = frozenset({"desktop /messages active", "session.history"})
+
+
+def _assert_shown_once(chat: Conversation, words: Sequence[str]) -> None:
+    """Every user-visible transcript read of the session after a reload (session history and resume through the
+    TUI projection, the desktop pages, the CLI resume recap, the timeline) shows each of *words* exactly once."""
+    from tests.agent.test_compaction_inflight_restatement_display import _surface_texts
+
+    for surface, texts in _surface_texts(chat.db, chat.sid).items():
+        shown = [" ".join(text.split()) for text in texts if not text.startswith(_REPLY_LEAD)]
+        counts = [sum(text.count(w) for text in shown) for w in words]
+        # The active page holds only the live rows, so a compacted message is missing there, never doubled.
+        expected = [min(c, 1) for c in counts] if surface in _LIVE_ONLY_SURFACES else [1] * len(words)
+        assert counts == expected, (surface, list(words), counts, shown)
+
+
+@pytest.mark.parametrize("context_length", [32_000, 48_000])
+def test_a_correcting_steer_is_restated_with_the_ask_it_corrects(context_length: int) -> None:
+    """Ask "fix and push", steer "do not push", later steer "also check lint": whenever a pass restates the ask,
+    the correction comes back with it (never the instruction alone), all three stay actionable once each and
+    in the order the user sent them, and a reload through the store shows each user message exactly once."""
+    ask, correction, later = "fix and push", "do not push", "also check lint"
+    rounds = (RoundSpec((_LARGE, _LARGE), steer=correction), RoundSpec((_LARGE,) * 3),
+              RoundSpec((_LARGE, _LARGE), steer=later), *([RoundSpec((_LARGE,) * 3)] * 4))
+    chat = Conversation(context_length, prepare_ahead=False, strict_asks=True)
+    orig_compact = chat.compact
+
+    def compact(trigger: Trigger) -> None:
+        orig_compact(trigger)
+        start = max(i for i, row in enumerate(chat.rows) if _is_summary(row))
+        carried = "\n".join(_carried_text(row) for row in chat.rows[start:] if row.get("role") == "user")
+        sent = [words for words in (ask, correction, later) if words in chat.asks]
+        assert [carried.count(words) for words in sent] == [1] * len(sent), (sent, carried[-600:])
+        assert sorted(sent, key=carried.index) == sent, "restated out of order"
+        _assert_shown_once(chat, sent)
+
+    chat.compact = compact  # type: ignore[method-assign]
+    try:
+        chat.play(TurnSpec(ask, rounds))
+        assert chat.compactions, "the turn never compacted"
+    finally:
+        chat.close()
+
+
+@pytest.mark.parametrize("context_length", [32_000, 48_000])
+def test_reload_after_a_steered_compaction_shows_each_user_message_once(context_length: int) -> None:
+    rounds = (RoundSpec((_LARGE, _LARGE), steer="also check the logs"), *([RoundSpec((_LARGE,) * 3)] * 4))
+    chat = Conversation(context_length, prepare_ahead=False, strict_asks=True)
+    try:
+        chat.play(TurnSpec("read the readme", (RoundSpec((_LARGE,)),)))
+        chat.play(TurnSpec("fix the flaky deploy test", rounds))
+        assert chat.compactions, "the turn never compacted"
+        _assert_shown_once(chat, ("read the readme", "fix the flaky deploy test", "also check the logs"))
     finally:
         chat.close()
 

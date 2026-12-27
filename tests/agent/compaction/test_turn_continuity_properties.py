@@ -6,9 +6,9 @@ network call is made.
 
 1. Every skill a compaction prunes from the middle is named by exactly one ``[SKILL_PRUNED: name]`` marker,
    however many times it was loaded there, with the summary model up or down (deterministic fallback).
-2. When a mid-tool steer of the active turn sits in the kept tail, the turn's opening ask stays actionable
-   too: both are a user row's own words after the summary, once each, with tool pairs whole and no summary
-   row next to a same-role row.
+2. When a mid-tool steer carries the active turn, the turn's opening ask and every steer of it stay
+   actionable: each is a user row's own words (as the model reads them) after the summary, once, oldest
+   first, with tool pairs whole and no summary row next to a same-role row.
 """
 
 from __future__ import annotations
@@ -18,10 +18,12 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from agent.compaction.stubs import _skill_pruned_marker
+from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER, MODEL_ONLY_DISPLAY_METADATA_KEY, TODO_INJECTION_HEADER
 from agent.context_compressor import ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.prompt_builder import steer_user_row
@@ -88,8 +90,10 @@ def _is_summary(row: Mapping[str, Any]) -> bool:
 
 
 def _carried_text(row: Mapping[str, Any]) -> str:
-    """A row's own words: for a row holding the summary, only the text outside it."""
-    text = _text(row)
+    """A row's own words as the model reads them (its ``api_content`` sidecar when set): for a row holding the
+    summary, only the text outside it."""
+    sidecar = row.get("api_content")
+    text = sidecar if isinstance(sidecar, str) and sidecar else _text(row)
     if not _is_summary(row):
         return text
     before = text.split(_MERGED_SUMMARY_DELIMITER, 1)[0] if _MERGED_SUMMARY_DELIMITER in text else ""
@@ -110,13 +114,13 @@ def _check_tool_pairs(rows: Sequence[Mapping[str, Any]]) -> None:
 
 
 def _check_alternation(rows: Sequence[Mapping[str, Any]]) -> None:
-    """No two adjacent assistant text replies, and no summary row beside a same-role visible row."""
+    """No two adjacent assistant text replies, and no standalone summary row beside a same-role visible row."""
     visible = [(i, row["role"]) for i, row in enumerate(rows)
                if row.get("role") not in ("tool", "system") and not (row["role"] == "assistant" and row.get("tool_calls"))]
     for (i, a), (j, b) in itertools.pairwise(visible):
         assert not (a == b == "assistant"), f"adjacent assistant replies at {i} and {j}"
-        if a == b and (_is_summary(rows[i]) or _is_summary(rows[j])):
-            raise AssertionError(f"summary row beside a same-role row at {i}, {j}")
+        standalone = [k for k in (i, j) if _is_summary(rows[k]) and _text(rows[k]).rstrip().endswith(_SUMMARY_END_MARKER)]
+        assert not (a == b and standalone), f"standalone summary row beside a same-role row at {i}, {j}"
 
 
 # ---- 1. one marker per pruned skill ------------------------------------------------------------
@@ -156,25 +160,33 @@ def test_a_skill_loaded_k_times_in_the_middle_is_marked_once(loads: int, down: b
 
 
 @_SETTINGS
-@given(context_length=st.sampled_from((32_000, 48_000)), steer_round=st.integers(min_value=0, max_value=2),
+@given(context_length=st.sampled_from((32_000, 48_000)),
+       steer_rounds=st.lists(st.integers(min_value=0, max_value=4), min_size=1, max_size=3, unique=True).map(sorted),
        later_rounds=st.integers(min_value=6, max_value=10), down=st.booleans(), prior_turn=st.booleans())
-def test_the_opening_ask_and_a_kept_steer_both_stay_actionable(context_length: int, steer_round: int,
-                                                                later_rounds: int, down: bool,
-                                                                prior_turn: bool) -> None:
-    """One active turn: the ask, tool rounds, a mid-tool steer after round ``steer_round``, more rounds. The
-    transcript is compacted whenever it crosses the threshold, as the turn loop would."""
-    ask, steer = "fix the flaky deploy test", "also check the logs"
+def test_the_opening_ask_and_every_steer_stay_actionable_in_order(context_length: int, steer_rounds: list[int],
+                                                                    later_rounds: int, down: bool,
+                                                                    prior_turn: bool) -> None:
+    """One active turn: the ask, tool rounds, a mid-tool steer after each round in ``steer_rounds`` (the first one
+    a correction of the ask), more rounds. The transcript is compacted whenever it crosses the threshold, as the
+    turn loop would. After every pass the ask and each steer sent so far are a user row's own words after the
+    summary exactly once, in the order the user sent them: a restated ask never comes back without the
+    steers that corrected it."""
+    ask = "fix the flaky deploy test and push"
+    steers = ["do not push, keep it local", "also check the logs", "and run lint"][:len(steer_rounds)]
     ids = _Ids()
     comp = _compressor(context_length, down=down)
     rows: list[Row] = [{"role": "system", "content": _SYSTEM}]
     if prior_turn:
         rows += [{"role": "user", "content": "read the readme"}, *ids.terminal(), {"role": "assistant", "content": "Read."}]
     rows.append({"role": "user", "content": ask})
+    sent = [ask]
     passes = 0
-    for r in range(steer_round + 1 + later_rounds):
+    for r in range(steer_rounds[-1] + 1 + later_rounds):
         rows += ids.terminal(3)
-        if r == steer_round:
+        if r in steer_rounds:
+            steer = steers[steer_rounds.index(r)]
             rows.append(steer_user_row(steer))
+            sent.append(steer)
         if estimate_messages_tokens_rough(rows) < comp.threshold_tokens:
             continue
         rows = comp.compress(rows, force=True)
@@ -183,8 +195,124 @@ def test_the_opening_ask_and_a_kept_steer_both_stay_actionable(context_length: i
         _check_alternation(rows)
         newest = max((i for i, row in enumerate(rows) if _is_summary(row)), default=None)
         assert newest is not None, "a compaction pass left no summary"
-        carried = [_carried_text(row) for row in rows[newest:] if row.get("role") == "user"]
-        for words in (ask, steer) if r >= steer_round else (ask,):
-            count = sum(text.count(words) for text in carried)
-            assert count == 1, f"after pass {passes}: {words!r} stands {count}x after the summary"
+        carried = "\n".join(_carried_text(row) for row in rows[newest:] if row.get("role") == "user")
+        counts = [carried.count(words) for words in sent]
+        assert counts == [1] * len(sent), f"after pass {passes}: {list(zip(sent, counts))}"
+        assert sorted(sent, key=carried.index) == sent, f"after pass {passes}: restated out of order"
     assert passes, "the turn never crossed the threshold"
+
+
+# ---- 3. what the walk-back crosses, and what counts as already present --------------------------
+
+
+def _steered_turn(ask: str, steer: str, *, interim: Row | None = None, nudge: Row | None = None,
+                  rounds: int = 8) -> list[Row]:
+    """An earlier finished turn, then the active one: the ask, a round, an optional interim reply and another
+    round, the steer, enough rounds to force a compaction, and optionally a stop gate's held reply and runtime
+    nudge with two more rounds (so the nudge, not the steer, is the newest user-role row in the kept tail)."""
+    ids = _Ids()
+    rows: list[Row] = [{"role": "system", "content": _SYSTEM}, {"role": "user", "content": "read the readme"},
+                       *ids.terminal(), {"role": "assistant", "content": "Read."}, {"role": "user", "content": ask},
+                       *ids.terminal(3)]
+    if interim is not None:
+        rows += [interim, *ids.terminal(3)]
+    rows.append(steer_user_row(steer))
+    for _ in range(rounds):
+        rows += ids.terminal(3)
+    if nudge is not None:
+        # A stop gate held the reply back and nudged the model on: the turn goes on for a couple of rounds.
+        rows += [{"role": "assistant", "content": "All done.", "finish_reason": "verification_required"}, nudge,
+                 *ids.terminal(), *ids.terminal()]
+    return rows
+
+
+def _after_summary(rows: list[Row]) -> str:
+    newest = max(i for i, row in enumerate(rows) if _is_summary(row))
+    return "\n".join(_carried_text(row) for row in rows[newest:] if row.get("role") == "user")
+
+
+_INTERIM_REPLIES = {
+    "length continuation": {"role": "assistant", "content": "Partial answer, continuing", "finish_reason": "length",
+                            "_length_continuation_fragment": True},
+    "codex incomplete": {"role": "assistant", "content": "Working on it", "finish_reason": "incomplete"},
+    "late lsp note": {"role": "assistant", "content": "Edited the file", "finish_reason": "verification_required"},
+    "kanban stop gate": {"role": "assistant", "content": "Card still open", "finish_reason": "kanban_terminal_required"},
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_INTERIM_REPLIES))
+def test_an_interim_reply_does_not_end_the_walk_back(kind: str) -> None:
+    ask, steer = "fix the flaky deploy test and push", "do not push, keep it local"
+    out = _compressor(32_000).compress(_steered_turn(ask, steer, interim=dict(_INTERIM_REPLIES[kind])), force=True)
+    carried = _after_summary(out)
+    assert (carried.count(ask), carried.count(steer)) == (1, 1), carried[-800:]
+    assert carried.index(ask) < carried.index(steer)
+
+
+@pytest.mark.parametrize("flag", ["_verification_stop_synthetic", "_pre_verify_synthetic"])
+def test_a_runtime_nudge_after_the_steer_is_never_the_ask(flag: str) -> None:
+    """A stop-gate nudge kept after the summary is runtime scaffolding: it neither stands in for the user's
+    request (so the compacted steer is still restated with the ask it corrects) nor becomes the ask (so the
+    nudge text is never restated as one)."""
+    ask, steer, nudge_text = "fix the flaky deploy test and push", "do not push, keep it local", "Please run tests."
+    nudge = {"role": "user", "content": nudge_text, flag: True}
+    out = _compressor(32_000).compress(_steered_turn(ask, steer, nudge=nudge), force=True)
+    carried = _after_summary(out)
+    assert (carried.count(ask), carried.count(steer)) == (1, 1), carried[-800:]
+    restated = [_carried_text(r) for r in out if _INFLIGHT_TASK_REPLAY_HEADER in _carried_text(r)]
+    assert not any(nudge_text in text.rpartition(_INFLIGHT_TASK_REPLAY_HEADER)[2] for text in restated)
+
+
+@pytest.mark.parametrize("ask,steer", [("go", "use gofmt first"), ("user", "the user wants tabs"),
+                                       ("check the logs", "check the logs again after the fix")])
+def test_an_ask_quoted_inside_a_steer_still_counts_as_missing(ask: str, steer: str) -> None:
+    """Presence is decided on whole requests: words of the ask inside a kept steer (or inside the steer
+    marker's own wording) do not make the ask present."""
+    out = _compressor(32_000).compress(_steered_turn(ask, steer), force=True)
+    newest = max(i for i, row in enumerate(out) if _is_summary(row))
+    requests = [ContextCompressor._turn_request_text(row) for row in out[newest:] if row.get("role") == "user"]
+    from agent.compaction.assembly import _request_units
+    units = [unit for text in requests for unit in _request_units(text)]
+    assert units.count(ask) == 1, units
+
+
+def test_a_task_list_snapshot_after_the_summary_takes_the_restatement() -> None:
+    """A task-list snapshot left by an earlier pass sits right after an assistant-role summary: it carries the
+    restated ask (and stops being a snapshot-only row a refresh would delete), and no display read shows it."""
+    ask, steer = "fix the flaky deploy test and push", "do not push, keep it local"
+    comp = _compressor(32_000)
+    ids = _Ids()
+    summary = comp._with_summary_prefix("## Goal\nContinue.")
+    todo = {"role": "user", "content": f"{TODO_INJECTION_HEADER}\n- [ ] fix the test", "_todo_snapshot_synthetic": True}
+    messages = [{"role": "system", "content": _SYSTEM}, {"role": "user", "content": ask}, *ids.terminal(),
+                steer_user_row(steer), *ids.terminal()]
+    compressed = [messages[0], {"role": "user", "content": "read the readme"},
+                  {"role": "assistant", "content": summary, COMPRESSED_SUMMARY_METADATA_KEY: True}, todo,
+                  *messages[2:]]
+    turn = comp._find_inflight_turn_requests(messages, comp._find_inflight_user_task(messages))
+    out = comp._restate_inflight_turn_requests(compressed, turn)
+    assert out[3] is todo and "_todo_snapshot_synthetic" not in todo
+    assert todo["content"].startswith(_INFLIGHT_TASK_REPLAY_HEADER + "\n" + ask)
+    assert todo["display_metadata"][MODEL_ONLY_DISPLAY_METADATA_KEY] is True
+    _check_alternation(out)
+    _check_tool_pairs(out[1:])
+
+
+def test_a_second_pass_keeps_an_ask_the_summary_was_merged_into() -> None:
+    """The first pass merged the summary into the row holding the ask (its own words, no frame). The next pass
+    still finds that ask behind the carrier and restates it with the kept steer."""
+    ask, steer = "fix the flaky deploy test and push", "do not push, keep it local"
+    comp = _compressor(32_000)
+    ids = _Ids()
+    summary = comp._with_summary_prefix("## Goal\nContinue.")
+    from session_rules.turns import _MERGED_PRIOR_CONTEXT_HEADER
+    carrier = {"role": "user", COMPRESSED_SUMMARY_METADATA_KEY: True,
+               "content": f"{_MERGED_PRIOR_CONTEXT_HEADER}\n{ask}{_MERGED_SUMMARY_DELIMITER}{summary}"}
+    messages = [{"role": "system", "content": _SYSTEM}, carrier, *ids.terminal(3), *ids.terminal(3),
+                steer_user_row(steer)]
+    for _ in range(8):
+        messages += ids.terminal(3)
+    out = comp.compress(messages, force=True)
+    carried = _after_summary(out)
+    assert (carried.count(ask), carried.count(steer)) == (1, 1), carried[-800:]
+    assert carried.index(ask) < carried.index(steer)

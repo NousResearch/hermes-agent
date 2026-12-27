@@ -92,6 +92,31 @@ export const ga: Translations = {
     webUi: "Web UI",
   },
 
+  claudeNav: {
+    newChat: "Comhrá nua",
+    search: "Cuardaigh",
+    searchPlaceholder: "Cuardaigh comhráite…",
+    searchEmpty: "Níl aon chomhrá comhoiriúnach",
+    searchFailed: "Theip ar an gcuardach",
+    projects: "Tionscadail",
+    library: "Leabharlann",
+    scheduled: "Sceidealta",
+    plugins: "Breiseáin",
+    more: "Tuilleadh",
+    chats: "Comhráite",
+    pinned: "Greamaithe",
+    today: "Inniu",
+    yesterday: "Inné",
+    previous7: "7 lá roimhe seo",
+    previous30: "30 lá roimhe seo",
+    older: "Níos sine",
+    untitled: "Comhrá gan teideal",
+    noChats: "Níl aon chomhrá ann fós",
+    noProjects: "Níor aimsíodh aon tionscadal",
+    projectNewChat: "Comhrá nua i {name}",
+    loading: "Ag lódáil…",
+  },
+
   // ── System page: Memory section ──
   systemMemory: {
     activeProvider: "Soláthraí cuimhne gníomhach",

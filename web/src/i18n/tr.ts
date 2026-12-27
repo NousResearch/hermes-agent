@@ -92,6 +92,31 @@ export const tr: Translations = {
     webUi: "Web UI",
   },
 
+  claudeNav: {
+    newChat: "Yeni sohbet",
+    search: "Ara",
+    searchPlaceholder: "Sohbetlerde ara…",
+    searchEmpty: "Eşleşen sohbet yok",
+    searchFailed: "Arama başarısız",
+    projects: "Projeler",
+    library: "Kitaplık",
+    scheduled: "Zamanlanmış",
+    plugins: "Eklentiler",
+    more: "Daha fazla",
+    chats: "Sohbetler",
+    pinned: "Sabitlenenler",
+    today: "Bugün",
+    yesterday: "Dün",
+    previous7: "Son 7 gün",
+    previous30: "Son 30 gün",
+    older: "Daha eski",
+    untitled: "Başlıksız sohbet",
+    noChats: "Henüz sohbet yok",
+    noProjects: "Proje bulunamadı",
+    projectNewChat: "{name} içinde yeni sohbet",
+    loading: "Yükleniyor…",
+  },
+
   // ── System page: Memory section ──
   systemMemory: {
     activeProvider: "Etkin bellek sağlayıcısı",

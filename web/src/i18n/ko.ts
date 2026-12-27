@@ -92,6 +92,31 @@ export const ko: Translations = {
     webUi: "Web UI",
   },
 
+  claudeNav: {
+    newChat: "새 채팅",
+    search: "검색",
+    searchPlaceholder: "채팅 검색…",
+    searchEmpty: "일치하는 채팅이 없습니다",
+    searchFailed: "검색 실패",
+    projects: "프로젝트",
+    library: "라이브러리",
+    scheduled: "예약됨",
+    plugins: "플러그인",
+    more: "더 보기",
+    chats: "채팅",
+    pinned: "고정됨",
+    today: "오늘",
+    yesterday: "어제",
+    previous7: "지난 7일",
+    previous30: "지난 30일",
+    older: "이전",
+    untitled: "제목 없는 채팅",
+    noChats: "아직 채팅이 없습니다",
+    noProjects: "프로젝트를 찾을 수 없습니다",
+    projectNewChat: "{name}에서 새 채팅",
+    loading: "불러오는 중…",
+  },
+
   // ── System page: Memory section ──
   systemMemory: {
     activeProvider: "활성 메모리 제공자",

@@ -92,6 +92,31 @@ export const ru: Translations = {
     webUi: "Web UI",
   },
 
+  claudeNav: {
+    newChat: "Новый чат",
+    search: "Поиск",
+    searchPlaceholder: "Поиск чатов…",
+    searchEmpty: "Подходящих чатов нет",
+    searchFailed: "Не удалось выполнить поиск",
+    projects: "Проекты",
+    library: "Библиотека",
+    scheduled: "Запланированные",
+    plugins: "Плагины",
+    more: "Ещё",
+    chats: "Чаты",
+    pinned: "Закреплённые",
+    today: "Сегодня",
+    yesterday: "Вчера",
+    previous7: "Последние 7 дней",
+    previous30: "Последние 30 дней",
+    older: "Ранее",
+    untitled: "Чат без названия",
+    noChats: "Чатов пока нет",
+    noProjects: "Проекты не найдены",
+    projectNewChat: "Новый чат в {name}",
+    loading: "Загрузка…",
+  },
+
   // ── System page: Memory section ──
   systemMemory: {
     activeProvider: "Активный провайдер памяти",

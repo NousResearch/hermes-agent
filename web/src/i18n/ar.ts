@@ -92,6 +92,31 @@ export const ar = defineLocale({
     webUi: "واجهة الويب",
   },
 
+  claudeNav: {
+    newChat: "محادثة جديدة",
+    search: "بحث",
+    searchPlaceholder: "ابحث في المحادثات…",
+    searchEmpty: "لا توجد محادثات مطابقة",
+    searchFailed: "فشل البحث",
+    projects: "المشاريع",
+    library: "المكتبة",
+    scheduled: "المجدولة",
+    plugins: "الإضافات",
+    more: "المزيد",
+    chats: "المحادثات",
+    pinned: "المثبتة",
+    today: "اليوم",
+    yesterday: "أمس",
+    previous7: "آخر 7 أيام",
+    previous30: "آخر 30 يومًا",
+    older: "أقدم",
+    untitled: "محادثة بلا عنوان",
+    noChats: "لا توجد محادثات بعد",
+    noProjects: "لم يتم العثور على مشاريع",
+    projectNewChat: "محادثة جديدة في {name}",
+    loading: "جارٍ التحميل…",
+  },
+
   // ── System page: Memory section ──
   systemMemory: {
     activeProvider: "مزوّد الذاكرة النشط",

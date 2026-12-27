@@ -92,6 +92,31 @@ export const hu: Translations = {
     webUi: "Web UI",
   },
 
+  claudeNav: {
+    newChat: "Új csevegés",
+    search: "Keresés",
+    searchPlaceholder: "Csevegések keresése…",
+    searchEmpty: "Nincs egyező csevegés",
+    searchFailed: "A keresés nem sikerült",
+    projects: "Projektek",
+    library: "Könyvtár",
+    scheduled: "Ütemezett",
+    plugins: "Bővítmények",
+    more: "Továbbiak",
+    chats: "Csevegések",
+    pinned: "Kitűzött",
+    today: "Ma",
+    yesterday: "Tegnap",
+    previous7: "Előző 7 nap",
+    previous30: "Előző 30 nap",
+    older: "Régebbiek",
+    untitled: "Névtelen csevegés",
+    noChats: "Még nincs csevegés",
+    noProjects: "Nem találhatók projektek",
+    projectNewChat: "Új csevegés a(z) {name} projektben",
+    loading: "Betöltés…",
+  },
+
   // ── System page: Memory section ──
   systemMemory: {
     activeProvider: "Aktív memóriaszolgáltató",

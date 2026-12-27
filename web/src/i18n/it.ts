@@ -92,6 +92,31 @@ export const it: Translations = {
     webUi: "Web UI",
   },
 
+  claudeNav: {
+    newChat: "Nuova chat",
+    search: "Cerca",
+    searchPlaceholder: "Cerca chat…",
+    searchEmpty: "Nessuna chat corrispondente",
+    searchFailed: "Ricerca non riuscita",
+    projects: "Progetti",
+    library: "Libreria",
+    scheduled: "Pianificati",
+    plugins: "Plugin",
+    more: "Altro",
+    chats: "Chat",
+    pinned: "Fissate",
+    today: "Oggi",
+    yesterday: "Ieri",
+    previous7: "Ultimi 7 giorni",
+    previous30: "Ultimi 30 giorni",
+    older: "Precedenti",
+    untitled: "Chat senza titolo",
+    noChats: "Ancora nessuna chat",
+    noProjects: "Nessun progetto trovato",
+    projectNewChat: "Nuova chat in {name}",
+    loading: "Caricamento…",
+  },
+
   // ── System page: Memory section ──
   systemMemory: {
     activeProvider: "Provider di memoria attivo",

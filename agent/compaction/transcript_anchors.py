@@ -599,6 +599,12 @@ def _ensure_compressed_keeps_last_assistant_reply(
     if not missing_runs:
         return None
 
+    # When only the handoff survived, reserve the follow-up before pricing old tool rounds.
+    # Otherwise the user anchor can land between a replayed result and its closing answer.
+    if (compressed and isinstance(compressed[-1], dict) and compressed[-1].get("role") == "user"
+            and is_compaction_summary_message(compressed[-1]) and _is_real_user_message(original_messages[-1])):
+        _ensure_compressed_has_user_turn(original_messages, compressed)
+
     rough_in = estimate_messages_tokens_rough(original_messages)
     floor = _reply_replay_floor(
         original_messages, compressed, missing_runs, span_end, rough_in, agent=agent, system_message=system_message,

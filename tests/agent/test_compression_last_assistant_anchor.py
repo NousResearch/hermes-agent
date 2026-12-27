@@ -301,6 +301,32 @@ class TestEngineDropsReplyEndToEnd:
         display = conversation(db, sid, ConversationRequest(view=TranscriptView.DISPLAY))
         assert [m["tool_call_id"] for m in display if m["role"] == "tool"] == ["previous", *active]
 
+    @pytest.mark.parametrize("large", [False, True], ids=["fits", "requires-user-headroom"])
+    def test_summary_only_fold_reserves_the_follow_up_before_replay(self, tmp_path, large):
+        """A restored request belongs after the previous answer, even when the engine kept neither."""
+        from agent.model_metadata import estimate_request_tokens_rough
+        from session_rules.turns import SUMMARY_PREFIX
+
+        call, report = _tool_chain("previous")
+        call["content"], report["content"] = "Reading the report.", "x" * 9000
+        request = FOLLOWER + ("r" * 16000 if large else "")
+        db, sid, messages, agent = _seed(tmp_path, [("user", "q" * 40000), call, report], [], request)
+        agent.context_compressor.compress.return_value = [{"role": "user", "content": SUMMARY_PREFIX + "Report"}]
+        agent.context_compressor.threshold_tokens = 5500
+        agent._retain_seeded_system_prompt = True
+        agent._cached_system_prompt, agent.tools = "sys", []
+
+        out = _compress(agent, messages)
+        for rows in (out, conversation(db, sid)):
+            assert estimate_request_tokens_rough(rows, system_prompt=agent._cached_system_prompt, tools=agent.tools) < 5500
+            assert rows[-1]["content"] == request
+            assert rows[-2]["content"].strip() == REPLY.strip()
+            assert [m["tool_call_id"] for m in rows if m["role"] == "tool"] == ([] if large else ["previous"])
+        display = conversation(db, sid, ConversationRequest(view=TranscriptView.DISPLAY))
+        assert [m["tool_call_id"] for m in display if m["role"] == "tool"] == ["previous"]
+        assert _count_reply(display) == 1
+        assert [m.get("content") for m in display].count(request) == 1
+
     @pytest.mark.parametrize("fits", [True, False], ids=["whole-batch", "cut-between-results"])
     def test_mid_turn_budget_replays_parallel_results_together(self, tmp_path, fits):
         call, small, other, bulk = _tool_chain("status", "report")

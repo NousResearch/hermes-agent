@@ -63,7 +63,10 @@ def test_short_history_warning_depends_on_tool_result_size(monkeypatch):
         ]
         result = _result()
         merge_preflight_compression_warning(result, agent=agent, messages=messages)
-        assert ("preflight compression" in (result.warning_message or "")) is expected
+        if expected:
+            assert "may trigger preflight compression" in result.warning_message
+        else:
+            assert not result.warning_message
 
 
 def test_merge_appends_to_existing_warning(monkeypatch):

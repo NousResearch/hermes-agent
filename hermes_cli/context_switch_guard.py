@@ -1,4 +1,4 @@
-"""Warn when an in-session model switch will trigger preflight compression on the next turn."""
+"""Warn when an in-session model switch may trigger preflight compression on the next turn."""
 
 from __future__ import annotations
 
@@ -111,7 +111,7 @@ def merge_preflight_compression_warning(
         f"Session is ~{estimate:,} tokens; "
         f"{result.new_model} allows {new_ctx:,} "
         f"(auto-compress at ~{new_threshold:,}). "
-        f"Your next message will run preflight compression before the model replies.")
+        "Your next message may trigger preflight compression.")
     _append_warning(result, "".join(parts))
 
 

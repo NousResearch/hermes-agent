@@ -94,16 +94,19 @@ def _hermes_home_points_at_production(value: str) -> bool:
         # ``%LOCALAPPDATA%\hermes``, and a dev shell exporting that path used to be honored as
         # "custom", pinning import-time paths (``tui_gateway.server._hermes_home``) to the live
         # install so the state.db guard tripped on every store-touching test (#112692).
-        from hermes_state_guard import _real_platform_state_root
+        from hermes_state_guard import _real_platform_state_roots
 
         resolved = Path(value).expanduser().resolve()
-        real_root = _real_platform_state_root() or (Path.home() / ".hermes").resolve()
+        real_roots = _real_platform_state_roots() or ((Path.home() / ".hermes").resolve(),)
     except Exception:
         return True
-    if resolved == real_root:
-        return True
-    # Profile home directly under the production root: <root>/profiles/<name>
-    return resolved.parent.name == "profiles" and resolved.parent.parent == real_root
+    for real_root in real_roots:
+        if resolved == real_root:
+            return True
+        # Profile home directly under the production root: <root>/profiles/<name>
+        if resolved.parent.name == "profiles" and resolved.parent.parent == real_root:
+            return True
+    return False
 
 
 # ``import hermes_bootstrap`` (transitively: any entry-point module) runs
@@ -127,10 +130,9 @@ if _HERMES_EXPORTED_TMP:
             del os.environ[_key]
     del os.environ[SCRATCH_DIR_MARKER_ENV]
 
-from hermes_state_guard import _real_platform_state_root
+from hermes_state_guard import _real_platform_state_roots
 
-_real_test_root = _real_platform_state_root() or (Path.home() / ".hermes").resolve()
-_guarded_tmp_roots = [_real_test_root]
+_guarded_tmp_roots = list(_real_platform_state_roots() or ((Path.home() / ".hermes").resolve(),))
 _custom_test_home = os.environ.get("HERMES_HOME")
 if _custom_test_home:
     _guarded_tmp_roots.append(Path(_custom_test_home).expanduser().resolve())

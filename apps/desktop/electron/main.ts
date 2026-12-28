@@ -169,7 +169,6 @@ import {
   buildGatewayWsUrlWithTicket,
   connectionScopeKey,
   cookiesHaveLiveSession,
-  cookiesHaveSession,
   gatewayWsUrlIpcResult,
   hostLabelFromBaseUrl,
   isGatewayAuthRejection,
@@ -194,6 +193,7 @@ import {
   resolveTestWsUrl,
   sanitizeRemoteHeaderValue,
   savedProfileSsh,
+  sessionCookieValues,
   sshScopeKey,
   tokenPreview
 } from './connection-config'
@@ -6421,30 +6421,26 @@ async function captureRemoteSessionCookiesIntoMirror(sess, partition, baseUrl) {
   }
 }
 
-async function hasOauthSessionCookie(baseUrl, { connectionId = '', pendingAuthMode = '', pendingKind = '' } = {}) {
-  const sess = getOauthSessionForUrl(baseUrl, { connectionId, pendingAuthMode, pendingKind })
+async function oauthSessionCookieValues(baseUrl, identity = {}): Promise<string[]> {
+  const sess = getOauthSessionForUrl(baseUrl, identity)
 
   if (!sess) {
-    return false
+    return []
   }
 
-  const parsed = new URL(baseUrl)
+  // Query by URL so the cookie jar applies Domain/Path/Secure scoping for us; fall back to a host
+  // match if the URL query path errors.
+  const cookies = await sess.cookies
+    .get({ url: baseUrl })
+    .catch(() => sess.cookies.get({ domain: new URL(baseUrl).hostname }))
+    .catch(() => [])
 
-  try {
-    // Query by URL so the cookie jar applies Domain/Path/Secure scoping for us.
-    const cookies = await sess.cookies.get({ url: baseUrl })
+  return sessionCookieValues(cookies)
+}
 
-    return cookiesHaveSession(cookies)
-  } catch {
-    // Fall back to a host match if the URL query path errors.
-    try {
-      const cookies = await sess.cookies.get({ domain: parsed.hostname })
-
-      return cookiesHaveSession(cookies)
-    } catch {
-      return false
-    }
-  }
+/** *refused*: session values the gateway already turned down, which do not count. */
+async function hasOauthSessionCookie(baseUrl, { refused = [] as string[], ...identity } = {}) {
+  return (await oauthSessionCookieValues(baseUrl, identity)).some(value => !refused.includes(value))
 }
 
 // Like hasOauthSessionCookie, but returns true when EITHER a live access-token
@@ -6564,7 +6560,7 @@ const oauthLoginFlights = new OauthLoginFlights()
 
 function openOauthLoginWindow(
   baseUrl,
-  { silent = false, background = false, connectionId = '', pendingAuthMode = '', pendingKind = '' } = {}
+  { silent = false, background = false, connectionId = '', pendingAuthMode = '', pendingKind = '', refused = [] as string[] } = {}
 ) {
   const identity = { connectionId, pendingAuthMode, pendingKind }
   const unattended = background || !canShowInteractiveOauthLogin()
@@ -6597,7 +6593,7 @@ function openOauthLoginWindow(
               webSecurity: true
             }
           }),
-        hasSessionCookie: () => hasOauthSessionCookie(baseUrl, identity),
+        hasSessionCookie: () => hasOauthSessionCookie(baseUrl, { ...identity, refused }),
         isExpectedNavigationAbort: isExpectedOauthNavigationAbort,
         loadOptionsFor: loginUrl => {
           const loginHeaders = headersForRemoteRequest(loginUrl)
@@ -14023,17 +14019,11 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
   }
 
   // Legacy embedded-webview cookie flow.
-  await openOauthLoginWindow(baseUrl, {
-    connectionId: loginConnectionId,
-    pendingAuthMode,
-    pendingKind
-  })
-
-  const connected = await hasOauthSessionCookie(baseUrl, {
-    connectionId: loginConnectionId,
-    pendingAuthMode,
-    pendingKind
-  })
+  const identity = { connectionId: loginConnectionId, pendingAuthMode, pendingKind }
+  // A renewal leaves the refused session in the jar until the new one replaces it.
+  const login = { ...identity, refused: rawOpts?.renew ? await oauthSessionCookieValues(baseUrl, identity) : [] }
+  await openOauthLoginWindow(baseUrl, login)
+  const connected = await hasOauthSessionCookie(baseUrl, login)
 
   // Only a CONFIRMED sign-in releases the latch. A cancelled/closed login
   // window must leave it set, or the overlay's "Sign in" button starts

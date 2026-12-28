@@ -12,10 +12,7 @@ const login = vi.fn()
 
 beforeEach(() => {
   login.mockReset().mockResolvedValue({ connected: true, ok: true })
-  vi.stubGlobal('hermesDesktop', {
-    oauthLoginConnectionConfig: login,
-    oauthLogoutConnectionConfig: vi.fn(async () => ({ connected: false, ok: true }))
-  })
+  vi.stubGlobal('hermesDesktop', { oauthLoginConnectionConfig: login })
   $connectionsRegistry.set({
     connections: ['team', 'other'].map(id => ({
       authMode: 'oauth' as const,
@@ -51,7 +48,8 @@ it('keeps one notice per machine, whose button signs in to that machine and reco
   expect(login).toHaveBeenCalledExactlyOnceWith('https://team.example', {
     authMode: 'oauth',
     connectionId: 'team',
-    kind: 'remote'
+    kind: 'remote',
+    renew: true
   })
 
   machineSignedIn('team')

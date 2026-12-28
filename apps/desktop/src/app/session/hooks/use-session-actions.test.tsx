@@ -1901,8 +1901,7 @@ describe('resumeSession failure recovery', () => {
       .fn()
       .mockResolvedValueOnce({ ok: false, connected: false, cancelled: true })
       .mockResolvedValue({ ok: true, connected: true })
-    const oauthLogoutConnectionConfig = vi.fn().mockResolvedValue({ ok: true, connected: false })
-    vi.stubGlobal('hermesDesktop', { oauthLoginConnectionConfig, oauthLogoutConnectionConfig })
+    vi.stubGlobal('hermesDesktop', { oauthLoginConnectionConfig })
     $connectionsRegistry.set({
       primary: connectionId,
       connections: [
@@ -1968,7 +1967,8 @@ describe('resumeSession failure recovery', () => {
       expect(oauthLoginConnectionConfig).toHaveBeenLastCalledWith(url, {
         connectionId,
         kind: 'remote',
-        authMode: 'oauth'
+        authMode: 'oauth',
+        renew: true
       })
       await waitFor(() =>
         expect($sessionResumeRequest.get()).toMatchObject({

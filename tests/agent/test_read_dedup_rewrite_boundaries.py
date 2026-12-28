@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.tool_guardrails import ToolCallGuardrailController
 from tools.builtin.files.tracking import _read_tracker, _read_tracker_lock, _task_data
 from tools.skills_tool import _skill_view_with_bump
 from tools.skills_tool_dedup import _skill_view_tracker, reset_skill_view_dedup
@@ -77,17 +78,23 @@ def _run(agent, history, monkeypatch):
     return result
 
 
-def test_native_checkpoint_rearms_read_dedup(served, monkeypatch):
+@pytest.mark.parametrize("repeats", [0, 6])
+def test_native_checkpoint_rearms_read_dedup(served, monkeypatch, repeats):
     """The response carrying a server checkpoint re-views the skill: the next request starts at the
     checkpoint, so that re-view must deliver the body, not a stub for a result the wire dropped."""
     from run_agent import AIAgent
     monkeypatch.setattr("agent.model_metadata._fetch_codex_oauth_context_lengths_with_source", lambda _t, **_kw: ({}, False))
     agent = AIAgent(model="gpt-5.6", base_url="https://chatgpt.com/backend-api/codex", api_key="codex-token",
-                    quiet_mode=True, skip_context_files=True, skip_memory=True, max_iterations=4)
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, max_iterations=10)
     agent.codex_responses_native_compaction = True
     agent.runtime_capabilities = {"native_compaction": True}
     usage = SimpleNamespace(input_tokens=9, output_tokens=1, total_tokens=10)
-    responses = [
+    # Before the checkpoint the skill is still on the wire, so enough repeats of it are refused.
+    responses = [SimpleNamespace(output=[
+        SimpleNamespace(type="function_call", id=f"fc_{i}", call_id=f"call_{i}", name="skill_view",
+                        arguments=json.dumps({"name": "demo-skill"}))],
+        usage=usage, status="completed", model="gpt-5.6") for i in range(repeats)]
+    responses += [
         SimpleNamespace(output=[
             SimpleNamespace(type="compaction", encrypted_content="opaque-checkpoint"),
             SimpleNamespace(type="function_call", id="fc_view", call_id="call_view", name="skill_view",
@@ -99,12 +106,16 @@ def test_native_checkpoint_rearms_read_dedup(served, monkeypatch):
     monkeypatch.setattr(agent, "_interruptible_api_call", lambda api_kwargs: responses.pop(0))
 
     released = []  # the identical-result guard is told too, with no history to look in
-    monkeypatch.setattr("agent.tool_guardrails.ToolCallGuardrailController.release_dropped_result",
-                        lambda self, messages=None: released.append(messages))
+    release = ToolCallGuardrailController.release_dropped_result
+    monkeypatch.setattr(ToolCallGuardrailController, "release_dropped_result",
+                        lambda self, messages=None: (released.append(messages), release(self, messages)))
 
     result = _run(agent, served, monkeypatch)
 
     assert released == [None]
+    if repeats:
+        refused = next(m for m in result["messages"] if m.get("tool_call_id") == "call_5")
+        assert "idempotent_no_progress_steer" in refused["content"]
     re_view = [m for m in result["messages"] if m.get("role") == "tool" and m.get("tool_call_id") == "call_view"]
     assert re_view and "Do the demo steps." in re_view[-1]["content"]
     assert _dedup_state()[1] is False  # the file read served before the checkpoint is off the wire too

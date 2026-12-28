@@ -2,7 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
 import path from 'node:path'
 
-import type { GatewayTicketPurpose } from './local-gateway'
+import { type GatewayTicketPurpose, TICKET_RUNTIME_UNAVAILABLE } from './local-gateway'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
 interface TicketEndpoint {
@@ -188,10 +188,12 @@ interface ResolvedTicketBackend {
 
 const RUNTIME_COMMAND_TIMEOUT_MS = 30_000
 
+const runtimeUnavailable = (message: string) => Object.assign(new Error(message), { reason: TICKET_RUNTIME_UNAVAILABLE })
+
 /** Ask an installation launcher for its interpreter; it owns ABI and store selection. */
 function launcherRuntimePython(backend: ResolvedTicketBackend & { root: string }): Promise<string> {
   return new Promise((resolve, reject) => {
-    const fail = (detail: string) => reject(new Error(`Gateway ticket bootstrap could not resolve the installed Hermes Python runtime: ${detail}`))
+    const fail = (detail: string) => reject(runtimeUnavailable(`Gateway ticket bootstrap could not resolve the installed Hermes Python runtime: ${detail}`))
 
     if (!backend.command) {
       return fail('missing launcher command')
@@ -266,7 +268,7 @@ export async function ticketRuntimeFor(backend: ResolvedTicketBackend): Promise<
     return { command: python, env: { ...backend.env, PYTHONPATH: backend.root } }
   }
 
-  throw new Error('Gateway ticket bootstrap requires the installed Hermes Python runtime')
+  throw runtimeUnavailable('Gateway ticket bootstrap requires the installed Hermes Python runtime')
 }
 
 export function createGatewayTicketResolver(resolveBackend: () => Promise<ResolvedTicketBackend>, cwd: () => string) {

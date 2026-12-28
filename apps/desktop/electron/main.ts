@@ -83,7 +83,7 @@ import {
   REAP_PROBE_TIMEOUT_MS
 } from './backend-claim'
 import { createBackendConnectionState } from './backend-connection-state'
-import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, retireFailedDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
+import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, forgetStaleDescriptor, retireFailedDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
 import { BackendDialClaims } from './backend-dial-claim'
 import { buildDesktopBackendEnv, POSIX_SANE_PATH_ENTRIES, profileBackendParentEnv } from './backend-env'
 import { isNousCloudAgentUrl, isReauthRequiredError, waitForHermesReady } from './backend-health'
@@ -7119,7 +7119,7 @@ async function freshGatewayWsUrl(profile: string, sender: Electron.WebContents) 
   const connection = await ensureBackend(profile)
 
   if (connection.gatewayEndpoint) {
-    return localGatewayDial({ ensure: () => ensureBackend(profile), forget: () => forgetLocalGatewayDescriptor(profile), launchHome: HERMES_HOME,
+    return localGatewayDial({ ensure: () => ensureBackend(profile), forget: failed => forgetLocalGatewayDescriptor(profile, undefined, failed), launchHome: HERMES_HOME,
       prepare: (baseUrl, ticket) => localGatewayDials.prepare(baseUrl, ticket, sender.id), profile: String(profile ?? '') })
   }
 
@@ -9385,21 +9385,21 @@ function profileRouteOptions(
 // Drop the cached descriptor for a canonical local gateway whose owner is gone
 // so the next ensureBackend() re-runs `gateway ensure` (attach or start) instead
 // of minting tickets against a dead control socket. Nothing is killed: the
-// descriptor never owned the runtime.
-async function forgetLocalGatewayDescriptor(profile, request?: { method?: string; path?: string }) {
+// descriptor never owned the runtime. `failed` is the one whose ticket failed: panels notice a gone owner
+// together, and the replacement the first of them is already starting must not be dropped by the rest (#170866).
+async function forgetLocalGatewayDescriptor(profile, request: undefined | { method?: string; path?: string }, failed: unknown) {
   const key = profile && String(profile).trim() ? String(profile).trim() : primaryProfileKey()
   // Resolve the route the failed call used (B2-15): an unscopable mutation's stale entry is pooled.
-  invalidateLocalGatewayRoute({
-    clearPool: poolKey => {
-      if (backendPool.delete(poolKey)) {
+  await invalidateLocalGatewayRoute({
+    clearPool: async poolKey => {
+      if (await forgetStaleDescriptor(backendPool, poolKey, failed)) {
         rememberLog(`[gateway] forgot stale canonical endpoint for profile "${poolKey}"; re-ensuring`)
       }
     },
-    clearPrimary: () => {
-      const attempt = backendConnectionState.startAttempt()
-      attempt.promise = backendConnectionState.getPromise()
-      backendConnectionState.clearPromiseForAttempt(attempt)
-      rememberLog(`[gateway] forgot stale canonical endpoint for primary "${key}"; re-ensuring`)
+    clearPrimary: async () => {
+      if (await retireFailedDescriptor(backendPool, [], failed, backendConnectionState)) {
+        rememberLog(`[gateway] forgot stale canonical endpoint for primary "${key}"; re-ensuring`)
+      }
     },
     key,
     request,
@@ -9432,10 +9432,10 @@ async function forgetRemoteGatewayDescriptor(connectionId, profile, failed?: unk
 // Registry twin of forgetLocalGatewayDescriptor: a 'local' registry connection
 // either delegates to the v1 profile route or pools a forced-local child under
 // its composite key, so the stale descriptor lives wherever ensureRegistryBackend
-// put it. With the failed descriptor in hand, that is found by identity: the
-// route re-resolved here lacks the request's scope (This device, auth host) and
-// may name a different entry than the one that failed, such as the primary.
-async function forgetRegistryLocalGatewayDescriptor(connectionId, profile, failed?) {
+// put it. That is found by identity: the route re-resolved here lacks the
+// request's scope (This device, auth host) and may name a different entry than
+// the one that failed, such as the primary.
+async function forgetRegistryLocalGatewayDescriptor(connectionId, profile, failed: unknown) {
   const profileKey = String(profile ?? '').trim() || 'default'
 
   // Any other connection (an SSH host attached to its own gateway) caches its descriptor under its
@@ -9444,27 +9444,10 @@ async function forgetRegistryLocalGatewayDescriptor(connectionId, profile, faile
     return forgetRemoteGatewayDescriptor(connectionId, profile, failed)
   }
 
-  if (failed !== undefined) {
-    const retired = await retireFailedDescriptor(backendPool, registryLocalDescriptorKeys(profileKey, primaryProfileKey()), failed, backendConnectionState)
+  const retired = await retireFailedDescriptor(backendPool, registryLocalDescriptorKeys(profileKey, primaryProfileKey()), failed, backendConnectionState)
 
-    if (retired) {
-      rememberLog(`[gateway] forgot stale canonical endpoint "${retired}" for connection "${String(connectionId || '').trim() || 'primary'}"; re-ensuring`)
-    }
-
-    return
-  }
-
-  const localRoute = resolveRegistryLocalRoute(profileKey, {
-    globalRemote: globalRemoteActive(),
-    profileRemoteOverride: Boolean(profileHasRemoteOverride(profileKey))
-  })
-
-  if (localRoute.delegate) {
-    return forgetLocalGatewayDescriptor(profile)
-  }
-
-  if (backendPool.delete(localRoute.poolKey)) {
-    rememberLog(`[gateway] forgot stale canonical endpoint for connection "${String(connectionId || '').trim() || 'primary'}" profile "${profileKey}"; re-ensuring`)
+  if (retired) {
+    rememberLog(`[gateway] forgot stale canonical endpoint "${retired}" for connection "${String(connectionId || '').trim() || 'primary'}"; re-ensuring`)
   }
 }
 
@@ -14896,7 +14879,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
         checkTransferBackend(request?.expectedTransferSource, current)
         return fetchJsonForBackend(current, reqPath, fetchOpts)
       },
-      forget: (targetProfile, routeReq) => forgetLocalGatewayDescriptor(targetProfile, routeReq),
+      forget: (targetProfile, routeReq, failed) => forgetLocalGatewayDescriptor(targetProfile, routeReq, failed),
       method: request?.method,
       passive: request?.passive,
       rawPath: request?.path,

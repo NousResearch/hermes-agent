@@ -1,7 +1,7 @@
 name: telegram-reactions
 title: Telegram Reactions
 repo: https://github.com/sandstorm12/hermes-plugins
-sha: 3d45898cd6dd0223e89ecfc7ccab6595d759282d
+sha: 401ee497b3ca908f376779ae2a18478421348cb1
 subdir: telegram-reactions
 description: >-
   Telegram reactions, both ways, for a Hermes gateway on Telegram. Emoji the user
@@ -19,7 +19,7 @@ maintainer: sandstorm12
 tier: community
 category: tools
 requires_hermes: ">=1.1.0"
-docs_url: https://github.com/sandstorm12/hermes-plugins/blob/3d45898cd6dd0223e89ecfc7ccab6595d759282d/telegram-reactions/README.md
+docs_url: https://github.com/sandstorm12/hermes-plugins/blob/401ee497b3ca908f376779ae2a18478421348cb1/telegram-reactions/README.md
 version: "0.3.0"
 capabilities:
   provides_tools: [react_message]

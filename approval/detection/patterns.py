@@ -1868,6 +1868,12 @@ def _output_option_write_findings(command: str):
                 return
 
 
+def _execution_flag_findings_both_reads(command: str):
+    """Execution-flag findings for *command* read normally and with its terminal escapes as text."""
+    for text in dict.fromkeys((command, escape_bytes_as_text(command))):
+        yield from _execution_flag_findings(_normalize_command_for_detection(text))
+
+
 def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None):
     """Yield the description (= pattern key) of every dangerous match, in detection order; may repeat.
     *only* restricts the scan to those pattern rules and skips the parser-limit, execution-flag and
@@ -1916,9 +1922,8 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         if _INVISIBLE_UNICODE_DESCRIPTION in only and _HIDDEN_VARIATION_SELECTOR_RE.search(command):
             yield _INVISIBLE_UNICODE_DESCRIPTION
         return
-    for text in dict.fromkeys((command, escape_bytes_as_text(command))):
-        for description, _ in _execution_flag_findings(_normalize_command_for_detection(text)):
-            yield description
+    for description, _ in _execution_flag_findings_both_reads(command):
+        yield description
     if _is_shell_token_spliced_gateway_lifecycle(command):
         yield _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION
     if _HIDDEN_VARIATION_SELECTOR_RE.search(command):

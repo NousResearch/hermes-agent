@@ -174,6 +174,24 @@ def source_route_metadata(source: Any, metadata: dict | None) -> dict | None:
     return {**(metadata or {}), **anchors} if anchors else metadata
 
 
+def qqbot_reply_metadata(
+    source: Any, metadata: dict | None, reply_to_message_id: str | None,
+) -> dict | None:
+    """Forward QQBot reply anchor and sender id into outbound metadata when anchored."""
+    platform = getattr(source, "platform", None)
+    if str(getattr(platform, "value", platform) or "").lower() != "qqbot" or reply_to_message_id is None:
+        return metadata
+    reply_anchor = str(reply_to_message_id).strip()
+    if not reply_anchor:
+        return metadata
+    merged = dict(metadata or {})
+    merged["reply_to_message_id"] = reply_anchor
+    user_id = getattr(source, "user_id", None)
+    if user_id:
+        merged.setdefault("user_id", str(user_id))
+    return merged
+
+
 def set_session_vars(
     platform: str = "", source: str = "", chat_id: str = "", chat_type: str = "",
     chat_name: str = "", thread_id: str = "", user_id: str = "", user_id_alt: str = "",

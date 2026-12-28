@@ -27,6 +27,7 @@ from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanba
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
+from gateway.session_context import qqbot_reply_metadata
 from utils import normalize_proxy_url, unlink_files_older_than
 from agent.file_safety import is_project_env_basename
 from agent.i18n import t
@@ -118,19 +119,10 @@ def _thread_metadata_for_source(source, reply_to_message_id: str | None = None) 
     thread_id = getattr(source, "thread_id", None)
     platform = _platform_name(getattr(source, "platform", None))
     metadata = {"thread_id": thread_id} if thread_id is not None else {}
-    # Slack workspace identity is routing state: carry it so a multi-workspace Socket Mode
-    # gateway never falls back to its primary WebClient.
-    scope_id = getattr(source, "scope_id", None) if platform == "slack" else None
-    if scope_id:
+    # Slack workspace identity keeps multi-workspace Socket Mode off the primary WebClient.
+    if platform == "slack" and (scope_id := getattr(source, "scope_id", None)):
         metadata["slack_team_id"] = str(scope_id)
-    if platform == "qqbot" and reply_to_message_id is not None:
-        reply_anchor = str(reply_to_message_id).strip()
-        if reply_anchor:
-            metadata["reply_to_message_id"] = reply_anchor
-            user_id = getattr(source, "user_id", None)
-            if user_id:
-                metadata["user_id"] = str(user_id)
-    if not metadata:
+    if not (metadata := qqbot_reply_metadata(source, metadata, reply_to_message_id)):
         return None
     if platform == "telegram" and getattr(source, "chat_type", None) == "dm":
         metadata["telegram_dm_topic_reply_fallback"] = True

@@ -6,11 +6,12 @@ import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { CONFIG_SUBPAGES, configSubpageForField } from './config-subpages'
 import { getNested } from './helpers'
+import { openEnclosingDisclosures } from './use-deep-link-highlight'
 
 type FieldEntry = [string, ConfigFieldSchema]
 
 /** Settings almost nobody changes that a settings page drew unfolded on a default install. The
- *  redesign draws one only while it differs from the shipped default or a link asked for it; search
+ *  redesign draws one only while it differs from the shipped default, or a link or Show asked for it; search
  *  always lists them. Voice provider tuning is not here: it already shows only for the chosen
  *  provider. Safety switches are not here either: a page must show that one is on. */
 export const RARE_FIELDS: ReadonlySet<string> = new Set([
@@ -68,9 +69,13 @@ interface RareFieldsInput {
   /** Every field of the section, for the sibling tabs. Omitted when the page shows no tabs. */
   sectionFields?: readonly FieldEntry[]
   sectionId: string
+  /** The page's Show was pressed: nothing is left out. */
+  showAll?: boolean
   subpage?: string
   /** The `?field=` a link asked for. */
   target: null | string
+  /** The `?page=` of the link. An agent page draws all its subpages, so there it differs from `subpage`. */
+  targetPage?: null | string
 }
 
 interface RareFields {
@@ -88,19 +93,28 @@ export function splitRareFields({
   kept,
   sectionFields = [],
   sectionId,
+  showAll = false,
   subpage,
-  target
+  target,
+  targetPage
 }: RareFieldsInput): RareFields {
   const backendImage = backendImageField(config)
 
   const hideable = ([key]: FieldEntry) =>
-    Boolean(config && defaults && RARE_FIELDS.has(key) && key !== backendImage && atDefault(key, config, defaults))
+    Boolean(
+      !showAll && config && defaults && RARE_FIELDS.has(key) && key !== backendImage && atDefault(key, config, defaults)
+    )
 
   const visible = fields.filter(field => !hideable(field) || field[0] === target || kept.has(field[0]))
 
   // A link to a subpage that holds nothing else came for exactly these settings.
-  const opensEmpty = visible.length === 0 && !PAGES_WITH_OTHER_ROWS.has(`${sectionId}.${subpage}`)
-  const shown = opensEmpty ? [...fields] : visible
+  const openPage = subpage ?? targetPage
+  const onOpenPage = fields.filter(([key]) => configSubpageForField(sectionId, key) === openPage)
+
+  const opensEmpty =
+    !onOpenPage.some(field => visible.includes(field)) && !PAGES_WITH_OTHER_ROWS.has(`${sectionId}.${openPage}`)
+
+  const shown = opensEmpty ? fields.filter(field => visible.includes(field) || onOpenPage.includes(field)) : visible
   const emptyPages = new Set<string>()
   let hiddenCount = fields.length - shown.length
 
@@ -150,22 +164,45 @@ function useConfigDefaults(enabled: boolean, connectionId: null | string | undef
   return { data, settled: !enabled || isFetched || timedOut }
 }
 
-interface UseRareFieldsOptions extends Omit<RareFieldsInput, 'defaults' | 'kept'> {
+interface UseRareFieldsOptions extends Omit<RareFieldsInput, 'defaults' | 'kept' | 'showAll'> {
   connectionId: null | string | undefined
   /** Classic draws every field, as it always has. */
   enabled: boolean
   scope: ProfileScope | undefined
 }
 
+/** Show's button goes away with its line, so focus moves to the first setting it brought back, or to
+ *  the open tab when only sibling tabs came back. Folds around those settings open. */
+function focusShown(keys: readonly string[]) {
+  // Page order, which an agent page's cards and fold make differ from the field list's.
+  const rows = [...document.querySelectorAll<HTMLElement>('[id^="setting-field-"]')].filter(row =>
+    keys.includes(row.id.slice('setting-field-'.length))
+  )
+
+  rows.forEach(openEnclosingDisclosures)
+
+  const [first] = rows
+
+  if (first) {
+    first.tabIndex = -1
+    first.focus()
+  } else {
+    document.querySelector<HTMLElement>('.portal-settings-tab[aria-selected="true"]')?.focus()
+  }
+}
+
 /** Which of a page's fields to draw. A rare field drawn once stays for the whole visit, so resetting
  *  one to its default never pulls it from under the cursor. The backend's image is the exception: it
- *  follows the backend picked. */
+ *  follows the backend picked. Show lasts until the reader leaves the section. */
 export function useRareFields({ connectionId, enabled, scope, ...page }: UseRareFieldsOptions) {
   const { data: defaults, settled } = useConfigDefaults(enabled, connectionId, scope)
   const visitId = `${page.sectionId}.${page.subpage ?? ''}`
   const [visit, setVisit] = useState({ id: visitId, keys: NO_KEYS })
   const kept = visit.id === visitId ? visit.keys : NO_KEYS
-  const split = splitRareFields({ ...page, defaults: enabled ? defaults : undefined, kept })
+  // The section Show was pressed in, and what it brought back to the page.
+  const [shown, setShown] = useState<{ keys: string[]; sectionId: string } | null>(null)
+  const showAll = shown?.sectionId === page.sectionId
+  const split = splitRareFields({ ...page, defaults: enabled ? defaults : undefined, kept, showAll })
   const backendImage = backendImageField(page.config)
 
   const shownRare = settled
@@ -176,5 +213,21 @@ export function useRareFields({ connectionId, enabled, scope, ...page }: UseRare
     setVisit({ id: visitId, keys: new Set([...kept, ...shownRare]) })
   }
 
-  return { ...split, settled }
+  if (shown && !showAll) {
+    setShown(null)
+  }
+
+  useEffect(() => {
+    if (shown) {
+      focusShown(shown.keys)
+    }
+  }, [shown])
+
+  const show = () =>
+    setShown({
+      keys: page.fields.filter(field => !split.visible.includes(field)).map(([key]) => key),
+      sectionId: page.sectionId
+    })
+
+  return { ...split, settled, show }
 }

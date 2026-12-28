@@ -8,26 +8,18 @@ import { getEnvVars, getHermesConfigSchema } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { type IconComponent, Monitor, Package, Settings2, SlidersHorizontal, Wrench } from '@/lib/icons'
 import { type AgentPluginRow, isDesktopRelevantPlugin } from '@/store/agent-plugins'
-import { $settingsSearchAgent } from '@/store/command-palette'
 import { $activeConnectionId } from '@/store/connections'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 
-import { resolveAgentSettingsSection } from '../agent-settings/settings-routes'
 import { useHermesConfigRecord } from '../hooks/use-config-record'
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 
 import { SECTIONS } from './constants'
 import { OTHER_SUBPAGES } from './other-subpages'
 import { settingSearchTargets } from './settings-manifest'
-import {
-  buildConfigSearchEntries,
-  buildCredentialSearchEntries,
-  type SettingsSearchEntry,
-  type SettingsSearchTarget,
-  settingsSearchTargetQuery
-} from './settings-search'
+import { buildConfigSearchEntries, buildCredentialSearchEntries, type SettingsSearchEntry } from './settings-search'
 import { settingsSubpages } from './subpages'
 import type { SettingsView } from './types'
 
@@ -42,13 +34,6 @@ export interface PluginSearchEntry {
   plugin: string
 }
 
-/** A search opened from an agent's page links fields and pages back to that agent, where it has them. */
-function withAgent(entry: SettingsSearchEntry, agent: SettingsSearchTarget['agent'] | null): SettingsSearchEntry {
-  const onAgentPage = resolveAgentSettingsSection(new URLSearchParams(settingsSearchTargetQuery(entry.target)))
-
-  return agent && onAgentPage ? { ...entry, target: { ...entry.target, agent } } : entry
-}
-
 /**
  * The granular settings-search catalog (appearance controls, config fields,
  * credentials) for the command palette's Settings page. Page destinations stay
@@ -58,7 +43,6 @@ function withAgent(entry: SettingsSearchEntry, agent: SettingsSearchTarget['agen
 export function useSettingsSearchCatalog(enabled: boolean) {
   const { locale, t } = useI18n()
   const portal = usePortalShell()
-  const searchAgent = useStore($settingsSearchAgent)
   const configQuery = useHermesConfigRecord()
   const schemaQuery = useQuery({
     queryKey: ['hermes-config-schema'],
@@ -137,7 +121,7 @@ export function useSettingsSearchCatalog(enabled: boolean) {
           fieldDescriptions: t.settings.fieldDescriptions,
           fieldLabels: t.settings.fieldLabels,
           sections: t.settings.sections
-        }).map(entry => withAgent(entry, searchAgent))
+        })
 
   const credentialEntries = buildCredentialSearchEntries(
     envVarsFetching || envVarsError ? null : envVars,
@@ -197,7 +181,6 @@ export function useSettingsSearchCatalog(enabled: boolean) {
       }))
     )
     .filter(entry => !settingLabels.has(`${entry.context}\u0000${entry.label}`))
-    .map(entry => withAgent(entry, searchAgent))
 
   return {
     subpageEntries,

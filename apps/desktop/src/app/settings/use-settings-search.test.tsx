@@ -15,11 +15,9 @@ import {
   loadAgentPlugins,
   toggleAgentPlugin
 } from '@/store/agent-plugins'
-import { $settingsSearchAgent } from '@/store/command-palette'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 
-import { settingsSearchTargetQuery } from './settings-search'
 import { useSettingsSearchCatalog } from './use-settings-search'
 
 const requestGateway = vi.fn()
@@ -35,9 +33,7 @@ vi.mock('@/hermes', async importOriginal => ({
 }))
 
 vi.mock('../hooks/use-config-record', () => ({
-  useHermesConfigRecord: () => ({
-    data: { terminal: { persistent_shell: true }, updates: { non_interactive_local_changes: 'stash' } }
-  })
+  useHermesConfigRecord: () => ({ data: {} })
 }))
 
 const row = (key: string, status: AgentPluginRow['status'] = 'enabled'): AgentPluginRow => ({
@@ -169,22 +165,4 @@ describe('command palette plugin inventory', () => {
     expect($agentPluginsProfile.get()).toBeUndefined()
     expect($agentPlugins.get()).toEqual([])
   })
-})
-
-it('links fields and pages back to the agent page the search was opened from', async () => {
-  requestGateway.mockResolvedValue({ plugins: [] })
-  const search = renderHook(() => useSettingsSearchCatalog(true), { wrapper: Wrapper })
-  const target = (field: string) => search.result.current.configEntries.find(entry => entry.target.field === field)?.target
-
-  await waitFor(() => expect(target('terminal.persistent_shell')).toBeTruthy())
-  expect(target('terminal.persistent_shell')?.agent).toBeUndefined()
-
-  act(() => $settingsSearchAgent.set({ connectionId: 'studio', profile: 'research' }))
-  const query = new URLSearchParams(settingsSearchTargetQuery(target('terminal.persistent_shell')!))
-  expect(Object.fromEntries(query)).toMatchObject({ agentProfile: 'research', connection: 'studio', page: 'shell' })
-  const page = search.result.current.subpageEntries.find(entry => entry.id === 'settings-page:config:browser:network')
-  expect(page?.target.agent).toEqual({ connectionId: 'studio', profile: 'research' })
-  // App updates are not one agent's setting, so that link stays global.
-  expect(target('updates.non_interactive_local_changes')?.agent).toBeUndefined()
-  act(() => $settingsSearchAgent.set(null))
 })

@@ -6,12 +6,6 @@ import { MemoryRouter, useSearchParams } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
-import {
-  $commandPaletteOpen,
-  $commandPalettePage,
-  $settingsSearchAgent,
-  closeCommandPalette
-} from '@/store/command-palette'
 import { $shellChoice } from '@/store/shell-variant'
 import type { ConfigFieldSchema } from '@/types/hermes'
 
@@ -26,6 +20,7 @@ const DEFAULTS = {
   code_execution: { mode: 'project' },
   desktop: { repo_scan_enabled: true, repo_scan_exclude_paths: [], repo_scan_roots: [] },
   file_read_max_chars: 100000,
+  timezone: '',
   terminal: { cwd: '.', env_passthrough: [], persistent_shell: true }
 }
 
@@ -52,7 +47,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  closeCommandPalette()
   $shellChoice.set(null)
   vi.clearAllMocks()
 })
@@ -60,17 +54,20 @@ afterEach(() => {
 const row = (key: string) => globalThis.document.getElementById(`setting-field-${key}`)
 
 function Page({ owner }: { owner?: { connectionId: string; profile: string } }) {
-  const [params] = useSearchParams()
+  const [params, setParams] = useSearchParams()
+  const section = params.get('section') ?? 'workspace'
 
   return (
     <SettingsOwnerContext.Provider value={owner}>
       <output data-testid="field">{params.get('field') ?? ''}</output>
       <ConfigSettings
-        activeSectionId="workspace"
+        activeSectionId={section}
         agentLayout={Boolean(owner)}
         importInputRef={createRef()}
-        subpage={owner ? undefined : (params.get('page') ?? 'projects')}
+        subpage={owner ? undefined : (params.get('page') ?? (section === 'chat' ? 'behavior' : 'projects'))}
       />
+      <button onClick={() => setParams({ section: 'chat' })}>to chat</button>
+      <button onClick={() => setParams({ section: 'workspace' })}>to workspace</button>
     </SettingsOwnerContext.Provider>
   )
 }
@@ -128,14 +125,38 @@ it('hides nothing when the defaults cannot be read, and never opens a subpage em
   await waitFor(() => expect(row('terminal.persistent_shell')).toBeTruthy())
 })
 
-it('searches the settings of the agent whose page the line is on', async () => {
+it('shows the left-out settings and tabs until the reader leaves the section', async () => {
+  open()
+  fireEvent.click(await screen.findByRole('button', { name: 'Show' }))
+
+  expect(row('desktop.repo_scan_roots')).toBe(globalThis.document.activeElement)
+  expect(globalThis.document.querySelector('[data-slot="rare-fields-note"]')).toBeNull()
+
+  // The dropped tabs are back, and it holds from one to the next.
+  fireEvent.click(screen.getByRole('tab', { name: /shell/i }))
+  await waitFor(() => expect(row('terminal.env_passthrough')).toBeTruthy())
+  fireEvent.click(screen.getByRole('tab', { name: /projects/i }))
+  await waitFor(() => expect(row('desktop.repo_scan_roots')).toBeTruthy())
+
+  fireEvent.click(screen.getByRole('button', { name: 'to chat' }))
+  await waitFor(() => expect(row('timezone')).toBeTruthy())
+  fireEvent.click(screen.getByRole('button', { name: 'to workspace' }))
+  await waitFor(() => expect(row('desktop.repo_scan_enabled')).toBeTruthy())
+  expect(row('desktop.repo_scan_roots')).toBeNull()
+})
+
+it("opens the fold an agent page keeps them in, and shows a linked subpage's settings", async () => {
   const owner = { connectionId: 'studio', profile: 'research' }
   open('', owner)
+  fireEvent.click(await screen.findByRole('button', { name: 'Show' }))
+  expect(row('terminal.persistent_shell')?.closest('details')?.open).toBe(true)
+  // The first one on the page, above the fold.
+  expect(row('code_execution.mode')).toBe(globalThis.document.activeElement)
+  cleanup()
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Search settings' }))
-  expect($commandPaletteOpen.get()).toBe(true)
-  expect($commandPalettePage.get()).toBe('settings')
-  expect($settingsSearchAgent.get()).toEqual(owner)
+  open('&page=shell', owner)
+  await waitFor(() => expect(row('terminal.persistent_shell')).toBeTruthy())
+  expect(row('file_read_max_chars')).toBeNull()
 })
 
 const BACKENDS = {
@@ -213,7 +234,7 @@ it('draws the line after a fold its fields sit in, not inside it', () => {
     <MemoryRouter>
       <RareFieldsNotePage>
         <details>
-          <RareFieldsNote count={1} />
+          <RareFieldsNote count={1} onShow={() => {}} />
         </details>
       </RareFieldsNotePage>
     </MemoryRouter>

@@ -13,14 +13,6 @@ export const $commandPalettePage = atom<string | null>(null)
  *  from a surface: the keystroke that opened the palette must not be lost). */
 export const $commandPaletteSeed = atom<string | null>(null)
 
-interface SettingsSearchAgent {
-  connectionId?: string
-  profile: string
-}
-
-/** The agent page a settings search was opened from: its hits open there, not on the global page. */
-export const $settingsSearchAgent = atom<null | SettingsSearchAgent>(null)
-
 export function openCommandPalette(): void {
   setOpen(true)
 }
@@ -34,12 +26,6 @@ export function openCommandPalettePage(page: string, seed?: string): void {
   }
 
   setOpen(true)
-}
-
-/** Settings search, from an agent's own page or (undefined) a global one. */
-export function openSettingsSearch(agent: SettingsSearchAgent | undefined): void {
-  $settingsSearchAgent.set(agent ?? null)
-  openCommandPalettePage('settings')
 }
 
 // Closing hands the keyboard back to the composer — a hotkey-opened overlay
@@ -58,7 +44,6 @@ function setOpen(open: boolean): void {
   $commandPaletteOpen.set(false)
   $commandPalettePage.set(null)
   $commandPaletteSeed.set(null)
-  $settingsSearchAgent.set(null)
 
   if (wasOpen) {
     releaseTypingFocus()

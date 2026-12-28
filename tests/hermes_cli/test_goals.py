@@ -61,6 +61,14 @@ class TestParseJudgeResponse:
         )
         assert (v, pf) == ("continue", False)
 
+    def test_step_inside_a_broken_verdict_does_not_finish_the_goal(self):
+        from hermes_cli.goals.manager import _parse_judge_response
+
+        for reply in ('{verdict: "continue", "steps": [{"done": true}, {"done": false}]}',
+                      'Steps: [{"done": true}, {"done": false}]'):
+            v, _reason, parse_failed, _wait = _parse_judge_response(reply)
+            assert (v, parse_failed) == ("continue", True), reply
+
 
 # ──────────────────────────────────────────────────────────────────────
 # judge_goal — fail-open semantics

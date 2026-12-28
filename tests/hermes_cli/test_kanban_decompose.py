@@ -70,8 +70,19 @@ def _patch_list_profiles(names: list[str]):
     ]
 
 
-def test_cut_off_reply_is_refused_not_read_as_its_first_subtask(kanban_home):
-    """A reply that ran out of tokens has complete objects inside an unfinished one. Taking one of those
+@pytest.mark.parametrize("reply", [
+    '{"fanout": true, "tasks": [{"title": "research", "body": "look it up"}, {"title": "bui',
+    '{fanout: true, tasks: [{"title": "research", "body": "x"}, {"title": "build", "body": "y"}]}',
+    "{'fanout': true, 'tasks': [{\"title\": \"research\", \"body\": \"x\"}]}",
+    '{ // plan\n"tasks": [{"title": "research", "body": "x"}, {"title": "build", "body": "y"}]}',
+    '{{ "title": "research", "body": "x" }, {"title": "build", "body": "y"}}',
+    'Tasks:\n[{"title": "research", "body": "x"}, {"title": "build", "body": "y"}]',
+    '[{"title": "research", "body": "x"}, {"title": "bui',
+    '{"title": "research", "body": "x"}\n{"title": "build", "body": "y"}',
+    '{"title": "research", "body": "x"}, "tasks": [{"title": "build", "body": "y"}]}',
+], ids=["cut_off", "bare_keys", "single_quotes", "comment", "double_brace", "array", "cut_off_array", "one_per_line", "closed_early"])
+def test_reply_holding_several_tasks_is_never_read_as_its_first(kanban_home, reply):
+    """When the whole reply is not one object, the objects inside it are only parts of the plan. Taking one
     would replace the card with its first subtask and drop the rest."""
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="ship a feature", triage=True)
@@ -79,7 +90,7 @@ def test_cut_off_reply_is_refused_not_read_as_its_first_subtask(kanban_home):
     for p in patches:
         p.start()
     try:
-        with _patch_aux_client('{"fanout": true, "tasks": [{"title": "research", "body": "look it up"}, {"title": "bui'):
+        with _patch_aux_client(reply):
             outcome = decomp.decompose_task(tid, author="me")
     finally:
         for p in patches:

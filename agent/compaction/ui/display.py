@@ -24,7 +24,7 @@ import sys
 import threading
 import uuid
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence
 
 if TYPE_CHECKING:
@@ -1131,35 +1131,55 @@ _OUTCOME_KIND_BY_RECORD: dict[Any, OutcomeKind] = {
 _FATAL_FAILURE_CLASSES = frozenset({"summary_auth_failure", "empty_transcript"})
 
 
+# Advice for a fatal failure class: retrying the same request cannot fix it, but the session is still usable.
+_FATAL_ADVICE = {
+    "summary_auth_failure": "Check the summary model's credentials, permissions and quota, then retry with /compress.",
+    "empty_transcript": "You can continue this conversation unchanged.",
+}
+
+
 def compaction_outcome_notice(outcome: CompactionOutcome) -> str:
-    """The one-line notice for ``outcome``. Only a ``failed_*`` outcome is framed as a failure."""
+    """The one-line notice for ``outcome``, formatted from its live fields (the only notice source). Only a
+    ``failed_*`` outcome is framed as a failure; a token range appears only when both counts were measured."""
     reason = f" ({outcome.reason})" if outcome.reason else ""
     if outcome.kind == "committed":
+        if outcome.before_tokens is None or outcome.after_tokens is None:
+            return f"Compressed{reason}."
         return f"Compressed{reason}: ~{outcome.before_tokens:,} → ~{outcome.after_tokens:,} tokens"
     if outcome.kind == "deferred":
         return f"Compression deferred{reason}: the conversation continues unchanged."
     if outcome.kind == "skipped":
         return f"Compression skipped{reason}: no messages were removed."
-    retry = "Run /new to start a fresh session." if outcome.kind == "failed_fatal" else "Run /compress to retry."
+    retry = "Run /compress to retry."
+    if outcome.kind == "failed_fatal":
+        retry = _FATAL_ADVICE.get(outcome.reason, "Run /new to start a fresh session.")
     return f"⚠ Compression failed{reason}. No messages were dropped. {retry}"
 
 
+def _committed_reason(payload: dict[str, Any]) -> str:
+    """The best label a committed record has: its trigger, else its trigger class (an unlabelled automatic
+    attempt records ``trigger="unknown"``, ``trigger_class="auto"``), else nothing."""
+    for key in ("trigger", "trigger_class"):
+        value = payload.get(key)
+        if isinstance(value, str) and value and value != "unknown":
+            return value
+    return ""
+
+
 def compaction_outcome(payload: dict[str, Any]) -> CompactionOutcome:
-    """The typed outcome of one ``hermes.compaction`` record (``attempt_payload`` and siblings), with its notice."""
+    """The typed outcome of one ``hermes.compaction`` record (``attempt_payload`` and siblings). A count the
+    record does not carry stays ``None``."""
     from agent.compaction.facts import CompactionOutcome
 
     failure = payload.get("failure_class")
     failure = failure if isinstance(failure, str) and failure not in ("", "none") else ""
     kind = _OUTCOME_KIND_BY_RECORD.get(payload.get("outcome")) or (
         "failed_fatal" if failure in _FATAL_FAILURE_CLASSES else "failed_transient")
-    trigger = payload.get("trigger")
-    reason = (trigger if isinstance(trigger, str) else "") if kind == "committed" else failure
-    outcome = CompactionOutcome.of(
-        kind, reason=reason, before_tokens=_int(payload.get("tokens_before")) or 0,
-        after_tokens=_int(payload.get("tokens_after")) or 0,
-        compression_count=_int(payload.get("compression_count")) or 0,
+    return CompactionOutcome.of(
+        kind, reason=_committed_reason(payload) if kind == "committed" else failure,
+        before_tokens=_int(payload.get("tokens_before")), after_tokens=_int(payload.get("tokens_after")),
+        compression_count=_int(payload.get("compression_count")),
     )
-    return replace(outcome, display_notice=compaction_outcome_notice(outcome))
 
 
 def compaction_event(outcome: CompactionOutcome, *, mode: str, timestamp: float) -> CompactionEvent:

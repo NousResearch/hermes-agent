@@ -6,8 +6,12 @@ Properties, no mocks:
   whether built directly or from a real ``hermes.compaction`` attempt record;
 * prose that merely contains ``sse`` inside a word ("processed", "assessed") is never classified as a
   stream drop, while a real drop marker still is;
-* every ``CompactionEvent`` kind maps onto the ``compacting``/``compacted`` status kinds viewers key on
-  and round-trips through the JSON display payload unchanged;
+* every ``CompactionEvent`` kind maps onto the ``compacting``/``compacted`` status kinds viewers key on,
+  its internal fact dict round-trips unchanged, and its ``status.update`` payload satisfies the gateway's
+  declared wire contract (which the internal fact dict does not);
+* a count the record does not carry stays ``None`` and the notice omits the token range; a committed
+  record keeps its best known trigger label; the notice is formatted from the live fields;
+* a fatal failure the user can recover from never recommends ``/new``;
 * importing ``agent.compaction.facts`` loads only the standard library (fresh interpreter).
 """
 
@@ -36,6 +40,8 @@ from agent.compaction.facts import (
 from agent.compaction.ui import display
 from agent.error_surface import build_error_surface_from_result
 from hermes_cli.observability.shared_metrics_contract import COMPRESSION_FAILURE_CLASSES
+from tui_gateway.contracts import registry
+from tui_gateway.contracts.events import StatusUpdatePayload
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -109,12 +115,61 @@ def test_attempt_records_become_typed_outcomes_without_misclassified_deferrals(
     assert outcome.is_error is (not benign)
     if payload["outcome"] == "blocked":
         assert outcome.kind == "deferred"
-    assert outcome.before_tokens == (payload["tokens_before"] or 0)
-    assert outcome.compression_count == (count or 0)
-    assert outcome.display_notice == display.compaction_outcome_notice(outcome)
+    # An unmeasured count stays unknown: never an invented zero.
+    assert (outcome.before_tokens, outcome.after_tokens) == (payload["tokens_before"], payload["tokens_after"])
+    assert outcome.compression_count == count
+    notice = display.compaction_outcome_notice(outcome)
+    assert ("~0 → ~0" in notice) is (outcome.kind == "committed" and outcome.before_tokens == 0
+                                      and outcome.after_tokens == 0)
+    if outcome.kind == "committed":
+        assert "unknown" not in notice
+        if record["trigger_source"] == "auto":
+            assert outcome.reason == "auto"
     if benign:
-        assert not any(word in _framing(outcome.display_notice, outcome.reason) for word in _FAILURE_FRAMING)
-        assert _surface_code(outcome.display_notice) != "stream_drop"
+        assert not any(word in _framing(notice, outcome.reason) for word in _FAILURE_FRAMING)
+        assert _surface_code(notice) != "stream_drop"
+
+
+def test_records_without_counts_keep_them_unknown_and_omit_the_token_range() -> None:
+    """``provider_native_payload`` and ``prune_payload`` are the real producers of count-less records."""
+    native = display.compaction_outcome(display.provider_native_payload(session_id="s"))
+    assert (native.before_tokens, native.after_tokens, native.compression_count) == (None, None, None)
+    assert display.compaction_outcome_notice(native) == "Compressed (provider)."
+    auto = display.compaction_outcome(display.attempt_payload(
+        {"commit_status": "committed", "trigger_source": "auto", "route": "codex_app_server"}))
+    assert (auto.reason, display.compaction_outcome_notice(auto)) == ("auto", "Compressed (auto).")
+    pruned = display.compaction_outcome(display.prune_payload(
+        session_id="s", tokens_before=9000, tokens_after=4000, messages=3, tool_results_pruned=2))
+    assert pruned.compression_count is None
+    assert display.compaction_outcome_notice(pruned) == "Compressed (proactive_prune): ~9,000 → ~4,000 tokens"
+    event = display.compaction_event(native, mode="native", timestamp=1.0)
+    assert (event.before_tokens, event.after_tokens) == (None, None)
+    assert CompactionEvent.from_fact(json.loads(json.dumps(event.to_fact()))) == event
+
+
+@given(before=_TOKENS, after=_TOKENS, new_after=_TOKENS, reason=_REASONS)
+def test_the_notice_follows_replaced_fields(before: int, after: int, new_after: int, reason: str) -> None:
+    outcome = CompactionOutcome.of("committed", reason=reason, before_tokens=before, after_tokens=after)
+    changed = dataclasses.replace(outcome, after_tokens=new_after)
+    assert display.compaction_outcome_notice(changed).endswith(f"~{before:,} → ~{new_after:,} tokens")
+    assert not hasattr(changed, "display_notice")
+
+
+@pytest.mark.parametrize(("reason", "advice"), [
+    ("summary_auth_failure", "credentials, permissions and quota, then retry with /compress."),
+    ("empty_transcript", "You can continue this conversation unchanged."),
+])
+def test_recoverable_fatal_failures_do_not_recommend_a_new_session(reason: str, advice: str) -> None:
+    payload = display.attempt_payload({"commit_status": "failed", "failure_class": reason})
+    outcome = display.compaction_outcome(payload)
+    assert outcome.kind == "failed_fatal"
+    notice = display.compaction_outcome_notice(outcome)
+    assert notice.endswith(advice) and "/new" not in notice
+    transient = display.compaction_outcome(
+        display.attempt_payload({"commit_status": "failed", "failure_class": "summary_network_failure"}))
+    assert display.compaction_outcome_notice(transient).endswith("Run /compress to retry.")
+    assert display.compaction_outcome_notice(CompactionOutcome.of("failed_fatal", reason="other")).endswith(
+        "Run /new to start a fresh session.")
 
 
 # Words that contain "sse" without naming an SSE stream, plus neutral filler.
@@ -149,16 +204,27 @@ _EVENTS = st.builds(
 )
 
 
-@given(event=_EVENTS)
-def test_event_kinds_round_trip_through_viewer_payloads(event: CompactionEvent) -> None:
-    payload = event.to_display_payload()
+@given(event=_EVENTS, text=st.text(min_size=1, max_size=40).filter(str.strip))
+def test_event_facts_round_trip_and_status_updates_meet_the_gateway_contract(
+    event: CompactionEvent, text: str,
+) -> None:
+    assert CompactionEvent.from_fact(json.loads(json.dumps(event.to_fact()))) == event
+    wire = event.status_update(text)
     # The TUI and Desktop key on exactly these two status kinds; any terminal edge closes "compacting".
-    assert payload["kind"] == ("compacting" if event.kind == "compacting" else "compacted")
-    wire = json.loads(json.dumps(payload))
-    assert CompactionEvent.from_display_payload(wire) == event
-    other = "compacted" if payload["kind"] == "compacting" else "compacting"
+    assert wire == {"kind": "compacting" if event.kind == "compacting" else "compacted", "text": text}
+    # The declared ``status.update`` contract the gateway checks every emit against (strict under test).
+    StatusUpdatePayload.model_validate(wire)
+    registry.check_payload("status.update", wire)
+    # The internal fact dict is not a wire message: the contract refuses it.
+    with pytest.raises(Exception, match="text|extra"):
+        StatusUpdatePayload.model_validate({"kind": event.status_kind, "compaction": event.to_fact()})
+
+
+@pytest.mark.parametrize("text", ["", "   ", "\n"])
+def test_status_updates_refuse_text_viewers_would_drop(text: str) -> None:
+    """The TUI returns before reading ``kind`` when ``text`` is empty, so the edge would be lost."""
     with pytest.raises(ValueError):
-        CompactionEvent.from_display_payload({**wire, "kind": other})
+        CompactionEvent("compacted", "auto", "", None, None, 0.0).status_update(text)
 
 
 @given(kind=st.sampled_from(sorted(OUTCOME_KINDS)), reason=_REASONS, ts=st.floats(0, 4e9))

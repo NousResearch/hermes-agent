@@ -113,7 +113,7 @@ interface RoomSessionEntry {
   owner: RosterRow
 }
 
-function withLegacyLocalRoute(owner: Partial<RosterRow>, memberKey: string): RosterRow {
+export function withLegacyLocalRoute(owner: Partial<RosterRow>, memberKey: string): RosterRow {
   const profile = String(owner.name || memberKey).trim() || memberKey
 
   if (

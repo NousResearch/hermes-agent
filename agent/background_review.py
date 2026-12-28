@@ -67,9 +67,13 @@ def turn_waits_for_background_work(ends_wait: Callable[[], bool] = _never) -> It
 class _BackgroundReviewRun:
     """Per-review cancellation and request-completion handshake."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, automatic: bool = False) -> None:
+        self.automatic = automatic
+        self.request_started = False
+        self.worker_thread = None
         self.cancel_requested = threading.Event()
         self.request_done = threading.Event()
+        self.worker_done = threading.Event()
         self._lock = threading.Lock()
         self._review_agent = None
         self._request_finished = self._cancel_dispatched = False
@@ -83,6 +87,7 @@ class _BackgroundReviewRun:
             if self.cancel_requested.is_set() or self._request_finished:
                 return False
             self._review_agent = review_agent
+            self.request_started = True
             return True
 
     def cancel(self) -> Any:
@@ -114,18 +119,23 @@ def _optional_lock(agent: Any, attr: str) -> Iterator[None]:
         yield
 
 
-def prepare_background_review_run(agent: Any) -> Optional[_BackgroundReviewRun]:
+def prepare_background_review_run(agent: Any, *, automatic: bool = False) -> Optional[_BackgroundReviewRun]:
     """Install a unique run token on the parent before ``Thread.start()``."""
-    run = _BackgroundReviewRun()
+    run = _BackgroundReviewRun(automatic=automatic)
+    from agent.review_summary import REVIEW_OWNER, capture_owner
+    run.receipt_owner = REVIEW_OWNER.get() or capture_owner(agent)
     try:
         lock = getattr(agent, "_background_review_lock", None)
         if lock is None:
             lock = agent._background_review_lock = threading.Lock()
         with lock:
+            if getattr(agent, "_background_review_closing", False) is True:
+                return None
             current = getattr(agent, "_background_review_run", None)
             if current is not None and not current.request_done.is_set():
                 return None
             agent._background_review_run = run
+            agent.__dict__.setdefault("_background_review_workers", set()).add(run)
     except (AttributeError, TypeError):
         return None
     return run
@@ -1276,6 +1286,7 @@ class _ReviewForkState:
     review_messages: list[dict] = field(default_factory=list)
     review_usage: dict[str, Any] = field(default_factory=dict)
     store: Any = None  # the fork's own reference on the parent's store, for its usage write
+    source_session_id: Optional[str] = None
 
 
 def _release_fork_clients(review_agent: Any) -> None:
@@ -1533,7 +1544,7 @@ def _run_review_fork(
         # still attributed. The recorder never raises.
         if st.review_agent is not None:
             st.review_usage.update(_snapshot_review_usage(st.review_agent))
-            _record_review_usage_to_parent(agent, st.review_usage, store=st.store)
+            _record_review_usage_to_parent(agent, st.review_usage, session_id=st.source_session_id, store=st.store)
         # Publish completion as soon as the provider-capable phase has returned or startup
         # cancellation has fenced it out (unregister + finish are identity-scoped and idempotent).
         _track_review_fork(agent, st.review_agent, register=False)
@@ -1543,12 +1554,9 @@ def _run_review_fork(
     st.review_agent = None
 
 
-def _publish_review_summary(agent: Any, actions: list[str]) -> None:
-    summary = " · ".join(dict.fromkeys(actions))
-    agent._safe_print(t("display.review.summary_cli", summary=summary))
-    if agent.background_review_callback:
-        with suppress(Exception):
-            agent.background_review_callback(t("display.review.summary_callback", summary=summary))
+def _publish_review_summary(agent: Any, actions: list[str], *, owner=None, store=None) -> None:
+    from agent.review_summary import publish_review_summary
+    publish_review_summary(agent, actions, owner=owner, store=store)
 
 
 def _run_review_in_thread(
@@ -1563,6 +1571,11 @@ def _run_review_in_thread(
 
     See #84423.
     """
+    from agent.review_summary import REVIEW_OWNER, capture_owner, review_owner_matches
+    owner = getattr(review_run, "receipt_owner", None) or REVIEW_OWNER.get() or capture_owner(agent)
+    if not review_owner_matches(owner, agent):
+        finish_background_review_run(agent, review_run)
+        return
     if review_run is not None and review_run.cancel_requested.is_set():
         finish_background_review_run(agent, review_run)
         return
@@ -1579,14 +1592,13 @@ def _run_review_in_thread(
         )
         _set_thread_approval_callback(None)
         return
-    st = _ReviewForkState()
+    st = _ReviewForkState(source_session_id=owner.session_id)
     # The gateway's stop may close the parent's handle while the review runs: the fork records its usage through its
     # own reference on the same store, released when the fork finishes.
     with suppress(Exception):
-        from agent.agent_init_session import agent_interface
-        if (parent_store := agent_interface(agent)) is not None:
-            from persistence_assembly import open_persistence
-            st.store = open_persistence(parent_store.scope)
+        from persistence_assembly import open_persistence
+        if owner.scope is not None:
+            st.store = open_persistence(owner.scope)
     try:
         # Silence stdout/stderr for THIS thread only: a process-global redirect would blank every
         # other thread's console for the whole review.
@@ -1625,7 +1637,7 @@ def _run_review_in_thread(
             actions = []
         _log_review_completion(st.review_usage, _classify_review_result(actions))
         if actions:
-            _publish_review_summary(agent, actions)
+            _publish_review_summary(agent, actions, owner=owner, store=st.store)
     except Exception as e:
         logger.warning("Background memory/skill review failed: %s", e)
         if st.review_usage:

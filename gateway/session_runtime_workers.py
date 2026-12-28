@@ -354,7 +354,9 @@ def owner_threads(authority):
 
 def stop_authority_work(authority):
     authority._stopping = True
+    from gateway.session_review_handoff import cancel_preserved_review
     for live in list(getattr(authority, 'sessions', {}).values()):
+        cancel_preserved_review(live)
         lock = getattr(getattr(live, 'event_stream', None), 'lock', None)
         with lock if lock is not None else nullcontext():
             timer = getattr(live, 'pending_retry_timer', None)

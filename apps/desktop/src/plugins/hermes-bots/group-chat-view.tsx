@@ -96,6 +96,7 @@ import { GroupMemberPicker } from './group-chat-view-members'
 import { compressGroupMemberHistory } from './group-compress'
 import { gatewayGroupEngine, type GatewayGroupEngine } from './group-engine'
 import { sweepExternalGroupWrites } from './group-external-writes'
+import { useGroupReviewReceipts } from './group-review-receipts'
 import { GroupHoldStatus } from './group-hold-status'
 import {
   botGroups,
@@ -850,6 +851,8 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
 
   const room: GroupChatRoom = useValue($groupChats)[group] || { log: [], running: false }
 
+  const reviewReceipts = useGroupReviewReceipts(group, members, visible)
+
   const composerKey = groupComposerDraftKey(group, room)
   const composerKeyRef = useRef(composerKey)
   const [composerDraft, setComposerDraft] = useState(() => groupComposerDraftSnapshot(composerKey))
@@ -1060,7 +1063,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
         block: 'end'
       })
     }
-  }, [room.log.length, room.running])
+  }, [room.log.length, room.running, reviewReceipts.length])
 
   // Retained-pane reopen (#89835 follow-up): a hot-mounted room pane stays
   // mounted while another workspace tab is active, so returning to it never
@@ -1595,7 +1598,17 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
   const threadEnds = new Map<string, number>()
   room.log.forEach((entry, index) => threadEnds.set(groupThreadOf(entry), index))
   const logChildren: ReactNode[] = []
+  let receiptIndex = 0
+  const pushReceiptsUntil = (at: number) => {
+    while (receiptIndex < reviewReceipts.length && reviewReceipts[receiptIndex].at <= at) {
+      const receipt = reviewReceipts[receiptIndex++]
+      logChildren.push(<div key={receipt.id} className="px-2 py-1 text-xs text-(--ui-text-tertiary)" data-review-receipt="">
+        <span className="font-medium">{receipt.member}: </span>{receipt.text}
+      </div>)
+    }
+  }
   room.log.forEach((entry, index) => {
+    pushReceiptsUntil(entry.at)
     logChildren.push(renderEntry(entry, index))
     const id = groupThreadOf(entry)
 
@@ -1653,6 +1666,8 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
     )
   })
 
+  pushReceiptsUntil(Number.POSITIVE_INFINITY)
+
   return (
     <div
       className="relative flex h-full flex-col"
@@ -1694,7 +1709,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
         {/* log scrolled sideways as a whole instead of the code block (#91878). */}
         {/* mt-auto anchors a short room on the composer, like a chat thread. */}
         <div className="mx-auto mt-auto grid w-full max-w-[var(--portal-conversation-column,48rem)] grid-cols-[minmax(0,1fr)] gap-1.5 py-5" data-room-transcript-column="">
-          {room.log.length
+          {logChildren.length
             ? logChildren
             : [
                 <div className="px-2 py-4 text-center text-xs text-(--ui-text-tertiary)" key={'empty'}>

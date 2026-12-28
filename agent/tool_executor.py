@@ -738,7 +738,8 @@ def _dispatch_authorized_once(
         if ref.name == "memory":
             agent._turns_since_memory = 0
         elif ref.name == "skill_manage":
-            agent._iters_since_skill = 0
+            from agent.review_signals import reset_skill_review_count
+            reset_skill_review_count(agent)
         _advance_start_order(lambda: _begin_tool_execution(agent, ref, display_index))
         if emit_tool_start and ref.name != "tool_call":
             emit_on_tool_start(agent, function_name=ref.name, function_args=ref.args, effective_task_id=ref.task_id, tool_call_id=ref.call_id, middleware_trace=ref.trace)

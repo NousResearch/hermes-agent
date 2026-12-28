@@ -1300,6 +1300,10 @@ class MessageRepository(Protocol):
         """Return ``author``'s not yet announced reactions on the active and compaction-archived rows of the session's resume lineage, in row order, and mark them seen in the same transaction."""
         ...
 
+    def read_review_summaries(self, session_id: SessionId, limit: int = 50) -> tuple[TranscriptRow, ...]:
+        """Recent display-only review receipts across the verified compression lineage."""
+        ...
+
     def read_transcript(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> tuple[TranscriptRow, ...]:
         """The stored rows ``request`` selects, chronological; ``DISPLAY`` pages logical messages (one per display identity, the live row preferred, then the newest)."""
         ...

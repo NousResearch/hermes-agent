@@ -130,6 +130,16 @@ export const toTranscriptMessages = (rows: unknown): Msg[] => {
       continue
     }
 
+    if (display_kind === 'review_summary') {
+      const reviewId = (row as TranscriptRow).display_metadata?.review_id
+      if (typeof reviewId !== 'string' || !out.some(message => message.reviewId === reviewId)) {
+        out.push({ role: 'system', text, ...(createdAt !== undefined && { createdAt }),
+          ...(typeof reviewId === 'string' && { reviewId }) })
+      }
+      pending = []
+      continue
+    }
+
     const notice = noticeRows(row as TranscriptRow, text)
 
     if (notice) {

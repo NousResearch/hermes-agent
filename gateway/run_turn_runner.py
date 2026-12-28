@@ -616,13 +616,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.run import _interim_metadata, _non_conversational_metadata
         ctx = self._ctx
         release_evt = threading.Event()
-        pending: list[str] = []
+        pending: list[str | dict] = []
         pending_lock = threading.Lock()
 
         owner = self._approval_owner
         local_viewer = owner is not None and getattr(ctx.source, "platform", None) == Platform.LOCAL
 
-        def deliver(message: str) -> None:
+        def deliver(message: str | dict) -> None:
             if local_viewer and owner is not None:
                 # LocalSessionAdapter.send publishes nothing, so a local viewer only sees the
                 # summary as the in-process TUI's review.summary frame. Not generation-fenced:
@@ -630,7 +630,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 authority, session_id, _generation = owner
                 live = authority.sessions.get(session_id)
                 if live is not None:
-                    live.event_stream.publish(session_id, {"text": str(message)}, event_type="review.summary")
+                    live.event_stream.publish(session_id, message if isinstance(message, dict) else {"text": str(message)}, event_type="review.summary")
                 return
             if self._status_live():
                 self._send_status_text(
@@ -647,7 +647,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             for message in queued:
                 deliver(message)
 
-        def send(message: str) -> None:
+        def send(message: str | dict) -> None:
             if local_viewer and owner is not None:
                 # The review fork reports from its own thread while the drain may still be
                 # settling this turn. Hold the row until the authority published the turn's
@@ -737,6 +737,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         arm_surface_turn(agent, runner._consume_pending_turn_sidecar_notes(ctx.session_key), voice_turn=ctx.voice_turn,
                          spoken_reply=runner._reply_will_be_spoken(ctx.source, "voice" if ctx.voice_turn else "text"))
         agent.background_review_callback, bg_release = self._make_bg_review_callbacks()
+        agent.background_review_event_callback = (
+            agent.background_review_callback
+            if self._approval_owner is not None and getattr(ctx.source, "platform", None) == Platform.LOCAL else None
+        )
         # Register the release hook on the adapter so base.py's finally block fires it after the
         # main response is delivered.
         if ctx._status_adapter and ctx.session_key:
@@ -1383,6 +1387,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     with capture_claude_code_refusal() as claude_refused:
                         result = hud_tab_result(agent, agent_history, kwargs) or agent.run_conversation(api_message, **kwargs)
                         _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())
+                    if _finite_viewer_turn() and not turn_abandoned(ctx):
+                        from agent.review_lifecycle import drain_background_reviews
+                        drain_background_reviews(agent)
                 finally:
                     agent._silence_marker_needs_reply = False
             if captured is not None:

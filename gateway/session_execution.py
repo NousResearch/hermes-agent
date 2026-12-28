@@ -163,8 +163,8 @@ class GatewaySessionAgentMixin:
             cached = cache.get(ctx.session_key)
             if not cached:
                 return out
-            if cached[1] != sig:
-                # Another route (a one-turn /moa, a refreshed credential): the fresh build replaces
+            if cached[1] != sig or getattr(cached[0], "_background_review_closing", False) is True:
+                # A fenced timed-out review owner or another route (a one-turn /moa, a refreshed credential): the fresh build replaces
                 # this entry, so release the displaced agent instead of orphaning its clients.
                 out.evicted = self._pop_cached_agent_for_eviction()
                 return out

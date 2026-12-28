@@ -1569,6 +1569,8 @@ def build_turn_context(
     Order matters: the DB session row is created only AFTER the system prompt is built
     (else it persists system_prompt=NULL and costs a cache miss) and BEFORE preflight
     compression."""
+    if conversation_history:
+        conversation_history = [m for m in conversation_history if m.get("display_kind") != "review_summary"]
     # The updater imports transcript helpers here without the full prompt builder.
     from agent.surface_switch import stage_turn_reply_surface
     from agent.compaction.turn.preflight_flow import CompactionOutcome, run_turn_start_compaction

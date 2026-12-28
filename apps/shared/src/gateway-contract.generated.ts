@@ -7002,9 +7002,14 @@ export interface SessionTitlePayload {
 export interface ReactionPayload {
   kind: string
 }
-/** ``server`` background_review_callback. */
+/** A durable display receipt or legacy live notification. */
 export interface ReviewSummaryPayload {
   text: string
+  review_id?: string | null
+  timestamp?: number | null
+  row_id?: number | null
+  stored_session_id?: string | null
+  persisted?: boolean | null
 }
 /** ``gateway.session_completion_notes`` after a plugin card's note row committed. */
 export interface PluginCardPayload {

@@ -942,7 +942,7 @@ def _archive_and_compact_on_conn(
         bound = watermark is not None
         rewind_ids += [int(row["id"]) for row in conn.execute(
             f"SELECT id FROM messages WHERE session_id = ? AND active = 1{' AND id <= ?' if bound else ''} "
-            "ORDER BY id DESC LIMIT ?",
+            "AND COALESCE(display_kind, '') != 'review_summary' ORDER BY id DESC LIMIT ?",
             (session_id, *((int(watermark),) if bound else ()),
              int(tail_below) + _uncounted_merged_rows(compacted_messages[-int(tail_count):]))).fetchall()]
     # Without a coverage proof only the pre-existing rewind targets can supply a repaired reply.
@@ -1366,6 +1366,27 @@ def get_messages(holder: StoreHolder, session_id: str, include_inactive: bool = 
     return rows
 
 
+def read_review_summaries(holder: StoreHolder, session_id: str, limit: int = 50) -> list[dict[str, Any]]:
+    """One bounded receipt-only projection. Keep the latest copy after an in-place compaction."""
+    limit = min(50, max(0, int(limit)))
+    if not limit:
+        return []
+    ids = _resume_lineage_ids(holder, session_id, display=False)
+    rows = holder._read_all(
+        f"""SELECT m.* FROM messages m
+             JOIN (
+                 SELECT MAX(id) AS id FROM messages
+                 WHERE session_id IN ({_placeholders(ids)})
+                   AND role = 'system' AND display_kind = 'review_summary'
+                   AND (active = 1 OR compacted = 1)
+                 GROUP BY COALESCE(message_uid, 'legacy:' || id)
+                 ORDER BY id DESC LIMIT ?
+             ) latest ON latest.id = m.id ORDER BY m.id ASC""",
+        [*ids, limit])
+    return [_row_to_message_dict(holder, row, warn_context="review_summaries", summary_flag=True)
+            for row in rows]
+
+
 def find_pr_url_messages(holder: StoreHolder, session_ids: list[str]) -> list[dict[str, Any]]:
     """Tool results containing ``/pull/``: a deliberately loose scan, oldest-first so the caller takes the last."""
     ids = [s for s in session_ids if s]
@@ -1512,7 +1533,7 @@ def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_a
         rows = _dedupe_display_generations(holder, rows, drop_removed=display)
     return _rows_to_conversation(holder, rows, session_id=session_id, include_ancestors=include_ancestors and (not display or len(segments) > 1),
         repair_alternation=repair_alternation, include_row_ids=include_row_ids,
-        include_summary_markers=repair_alternation)
+        include_summary_markers=repair_alternation, include_display_events=include_compacted)
 
 
 def conversation_revision(holder: StoreHolder, session_id: str, include_ancestors: bool = False) -> tuple:
@@ -1577,7 +1598,7 @@ def _restore_optional_columns(row, msg, include_summary_markers):
 
 def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include_ancestors: bool, repair_alternation: bool,  # health: allow CC -- one pass decodes, dedupes and repairs
                           include_row_ids: bool = False,
-                          include_summary_markers: bool = False) -> list[dict[str, Any]]:
+                          include_summary_markers: bool = False, include_display_events: bool = False) -> list[dict[str, Any]]:
     """Decode fetched rows (ordered by id, pre-filtered) into OpenAI format, stable key order. Every dict is
     stamped ``_DB_PERSISTED_MARKER_KEY`` (born durable) so an identity-losing handoff never re-appends the
     transcript on flush. Unaddressed live-replay projections also carry the stored-row CAS digest: if a later rewrite
@@ -1608,6 +1629,8 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
                 shape, indexable = keys, len({key.lower() for key in keys}) == len(keys)
             if indexable:
                 row = _RowIndex(row, keys)
+        if not include_display_events and row["display_kind"] == "review_summary":
+            continue
         role = row["role"]
         content = _loaded_view_content(role, _decode_content(row["content"]))
         # Underscore-prefixed like ``_row_id``: transports strip it before the wire; compression's
@@ -1676,7 +1699,7 @@ def resume_projections(holder: StoreHolder, session_id: str, *, with_ancestor_pr
     # The replay index reconciles rotation handoffs; within one segment uid projection
     # already chose each occurrence. Equal adjacent prompts need no further folding.
     display_history = _rows_to_conversation(holder, display_rows, session_id=session_id,
-        include_ancestors=len(segments) > 1, repair_alternation=False, include_row_ids=True)
+        include_ancestors=len(segments) > 1, repair_alternation=False, include_row_ids=True, include_display_events=True)
     return model_history, display_history, (_ancestor_prefix_from_rows(holder, session_id, display_rows) if with_ancestor_prefix else None)
 
 
@@ -1760,7 +1783,7 @@ def _ancestor_prefix_from_rows(holder: StoreHolder, session_id: str, rows) -> li
     if not ancestor_ids:
         return []
     lineage = _rows_to_conversation(holder,
-        rows, session_id=session_id, include_ancestors=True, repair_alternation=False, include_row_ids=True)
+        rows, session_id=session_id, include_ancestors=True, repair_alternation=False, include_row_ids=True, include_display_events=True)
     return [{k: v for k, v in message.items() if k != "_row_id"}
         for message in lineage if message.get("_row_id") in ancestor_ids]
 

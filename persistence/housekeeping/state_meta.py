@@ -45,9 +45,9 @@ class StateMetaRepository(Protocol):
         """Upsert ``key`` to ``value`` in this scope: a first write creates, a later write overwrites, and a following ``get`` reads the latest value. ``patience_s`` bounds the wait for a busy store (exhausted: ``StoreContention``, nothing written); ``None`` is the store's default. Empty ``key`` raises ``ValueError`` before any store access; a read-only assembly refuses with a typed store error and writes nothing."""
         ...
 
-    def replace(self, key: str, expected: str, value: str) -> bool:
-        """Compare-and-set: write ``value`` only when ``key`` still holds exactly ``expected``; ``True`` when it wrote,
-        ``False`` (nothing written) when the key holds anything else or was never set. The check and the write are one
+    def replace(self, key: str, expected: Optional[str], value: str, *, patience_s: Optional[float] = None) -> bool:
+        """Compare-and-set: write ``value`` only when ``key`` still holds exactly ``expected`` (None means absent);
+        ``True`` when it wrote, ``False`` otherwise. The check and the write are one
         store operation, so a writer that read ``expected`` loses cleanly to any write made since. Empty ``key`` raises
         ``ValueError`` before any store access; a read-only assembly refuses with a typed store error."""
         ...

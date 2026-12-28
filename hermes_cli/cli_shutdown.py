@@ -380,6 +380,11 @@ def _finalize_single_query(cli) -> None:
         clear_status()
     try:
         try:
+            from agent.review_lifecycle import drain_background_reviews
+            drain_background_reviews(getattr(cli, "agent", None) or cli_module._active_agent_ref)
+        except Exception:
+            logger.debug("one-shot background review wait failed", exc_info=True)
+        try:
             _flush_one_shot_session_store(cli)
         except Exception:
             logger.debug("one-shot session store flush failed", exc_info=True)

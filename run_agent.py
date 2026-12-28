@@ -181,7 +181,8 @@ def _review_should_defer(agent: Any, task_cfg: Optional[dict[str, Any]]) -> bool
 
 
 def _review_queue_key(agent: Any) -> str:
-    return str(getattr(agent, "session_id", None) or id(agent))
+    from agent.review_idle_queue import profile_queue_key
+    return profile_queue_key(str(getattr(agent, "session_id", None) or id(agent)))
 
 
 def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> None:
@@ -821,7 +822,7 @@ class AIAgent(
 
     def _spawn_background_review(self, messages_snapshot: list[dict], review_memory: bool = False,
                                  review_skills: bool = False, focus: Optional[str] = None, explicit: bool = False,
-                                 media: Optional[list[tuple[str, str]]] = None) -> None:
+                                 media: Optional[list[tuple[str, str]]] = None) -> bool:
         """Post-turn review entry point: decide WHEN, then spawn.
 
         A review whose runtime is the MANAGED LOCAL llama-server is queued for machine idle (``defer: auto``)
@@ -831,16 +832,19 @@ class AIAgent(
         """
         from tools.context import host_feature_enabled
         if not host_feature_enabled("background_review"):
-            return  # hosted: the review fork writes the profile's memory and skills on this host
+            return False  # hosted: the review fork writes the profile's memory and skills on this host
+        if getattr(self, "_background_review_closing", False) is True:
+            return False
         # Automatic-review gates run at enqueue/spawn time; the idle dispatcher re-checks `enabled` at dispatch time.
-        if not explicit and focus is None and getattr(self, "_delegate_depth", 0) > 0:
-            return
+        if not explicit and focus is None and (getattr(self, "_delegate_depth", 0) > 0
+                                                or getattr(self, "skip_background_review", False)):
+            return False
         task_cfg = None
         if not explicit and focus is None:
             from agent.background_review import load_background_review_settings
             enabled, task_cfg = load_background_review_settings()
             if not enabled:
-                return
+                return False
 
         # Structural clone at the single chokepoint: the fork sanitizes in place, and a shallow copy would
         # alias the live history's nested tool_calls/content.
@@ -857,14 +861,13 @@ class AIAgent(
         with review_reasoning_scope(self):
             if focus is None and not explicit and _review_should_defer(self, task_cfg):
                 from agent.review_idle_queue import QUEUE
-                QUEUE.enqueue(self, _review_queue_key(self), kwargs)
-                return
-            self._spawn_background_review_now(**kwargs)
+                return QUEUE.enqueue(self, _review_queue_key(self), kwargs)
+            return self._spawn_background_review_now(**kwargs)
 
     def _spawn_background_review_now(self, messages_snapshot: list[dict], review_memory: bool = False,
                                      review_skills: bool = False, focus: Optional[str] = None,
                                      task_cfg: Optional[dict[str, Any]] = None, _requeue_attempts: int = 0,
-                                     explicit: bool = False, media: Optional[list[tuple[str, str]]] = None) -> None:
+                                     explicit: bool = False, media: Optional[list[tuple[str, str]]] = None) -> bool:
         """Spawn the background memory/skill review thread.
 
         ``threading.Thread`` is constructed here so tests patching ``run_agent.threading.Thread`` keep working.
@@ -874,13 +877,16 @@ class AIAgent(
         rather than lost.
         """
         from agent.background_review import (
-            finish_background_review_run, prepare_background_review_run, spawn_background_review_thread,
+            prepare_background_review_run, spawn_background_review_thread,
         )
         from tools.context import propagate_context_to_thread
 
-        review_run = prepare_background_review_run(self)
+        from agent.review_lifecycle import finish_review_worker, publish_review_status, shutdown_timeout
+        self._review_shutdown_timeout_s = shutdown_timeout(task_cfg)
+        review_run = prepare_background_review_run(self, automatic=not explicit and focus is None)
         if review_run is None:
-            return
+            return False
+        publish_review_status(self)
         try:
             target, _prompt = spawn_background_review_thread(
                 self, messages_snapshot, review_memory=review_memory, review_skills=review_skills,
@@ -888,18 +894,29 @@ class AIAgent(
             )
 
             def _target_with_requeue() -> None:
-                target()
-                self._maybe_requeue_preempted_review(review_run, dict(
-                    messages_snapshot=messages_snapshot, review_memory=review_memory, review_skills=review_skills,
-                    focus=focus, task_cfg=task_cfg, _requeue_attempts=_requeue_attempts + 1,
-                    explicit=explicit, media=media))
+                try:
+                    target()
+                    from agent.review_summary import REVIEW_OWNER
+                    token = REVIEW_OWNER.set(review_run.receipt_owner)
+                    try:
+                        self._maybe_requeue_preempted_review(review_run, dict(
+                            messages_snapshot=messages_snapshot, review_memory=review_memory, review_skills=review_skills,
+                            focus=focus, task_cfg=task_cfg, _requeue_attempts=_requeue_attempts + 1,
+                            explicit=explicit, media=media))
+                    finally:
+                        REVIEW_OWNER.reset(token)
+                finally:
+                    finish_review_worker(self, review_run)
 
             # Carry the active profile into the review thread so MEMORY.md / skill review writes land in the
             # right profile.
-            threading.Thread(target=propagate_context_to_thread(_target_with_requeue), daemon=True, name="bg-review").start()
+            worker = threading.Thread(target=propagate_context_to_thread(_target_with_requeue), daemon=True, name="bg-review")
+            review_run.worker_thread = worker
+            worker.start()
         except Exception:
-            finish_background_review_run(self, review_run)
+            finish_review_worker(self, review_run)
             raise
+        return True
 
     _REVIEW_REQUEUE_MAX_ATTEMPTS = 3
 
@@ -913,7 +930,8 @@ class AIAgent(
             # Not cancelled == ran to completion (or was never admitted). A cancel that landed after the
             # fork's loop completed (a live turn during teardown) found the snapshot already examined:
             # replaying it would consolidate the same conversation again.
-            if (not review_run.cancel_requested.is_set() or getattr(review_run, "examined", False)
+            if (getattr(self, "_background_review_closing", False) is True
+                    or not review_run.cancel_requested.is_set() or getattr(review_run, "examined", False)
                     or kwargs.get("focus") is not None or kwargs.get("explicit")):
                 return
             if kwargs.get("_requeue_attempts", 0) > self._REVIEW_REQUEUE_MAX_ATTEMPTS:
@@ -923,6 +941,12 @@ class AIAgent(
                 return
             from agent.review_idle_queue import QUEUE
             # kwargs carries the incremented _requeue_attempts through the queue so the cap survives.
+            # Requeue a snapshot only while its original parent still owns the same session.
+            # A reused agent after /new has another runtime, prompt and credentials.
+            owner = getattr(review_run, "receipt_owner", None)
+            from agent.review_summary import review_owner_matches
+            if owner is not None and not review_owner_matches(owner, self):
+                return
             QUEUE.enqueue(self, _review_queue_key(self), dict(kwargs))
         except Exception:
             logger.debug("Preempted-review requeue failed", exc_info=True)
@@ -1031,6 +1055,8 @@ class AIAgent(
     def close(self) -> None:
         """Release every resource this agent holds (idempotent); each phase is guarded so one failure never
         blocks the rest."""
+        from agent.review_lifecycle import cancel_owned_reviews
+        _quietly(cancel_owned_reviews, self)
         session_messages = getattr(self, "_session_messages", None)
         _quietly(self.shutdown_memory_provider, session_messages if isinstance(session_messages, list) else None)
         from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming

@@ -1361,6 +1361,8 @@ class SessionAuthority:
         live, agent, parent, stopped = self.sessions[ref.session_id], None, None, False
         if handle.execution_state == 'running' and live.handed_off_generation == generation:
             raise AuthorityRefusal('runtime_draining')
+        from gateway.session_review_handoff import cancel_preserved_review
+        cancel_preserved_review(live)
         if handle.execution_state == 'running':
             # Latches are written under event_stream.lock BEFORE calling the agent so adoption consumes them.
             with live.event_stream.lock:
@@ -1840,12 +1842,16 @@ class SessionAuthority:
         from gateway.session_finite import execute_finite_admission
         from gateway.session_managed_worker import ManagedExecutionUnknown
         review = getattr(live.review, '_background_review_run', None)
+        from gateway.session_review_handoff import preserved_review
+        inherited_review = preserved_review(live)
         from gateway.session_open import settled
         try:
             try:
                 if resume is not None:
                     from gateway.session_managed_worker import resume_managed
                     return await resume_managed(self, ref, row, resume), 'completed'
+                if inherited_review is not None:
+                    await asyncio.to_thread(inherited_review.cancel_and_wait)
                 if review is not None and not review.request_done.is_set():
                     # A cold /refine's review shares the session id, as the resident agent's does:
                     # cancel it before the turn (its bounded wait runs off-loop). Inside the try: a

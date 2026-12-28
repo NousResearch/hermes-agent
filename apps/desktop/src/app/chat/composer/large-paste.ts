@@ -1,5 +1,3 @@
-import { clipUnits } from '@hermes/shared/text-clip'
-
 /**
  * Large-paste-to-attachment policy.
  *
@@ -10,6 +8,7 @@ import { clipUnits } from '@hermes/shared/text-clip'
  */
 
 import { SLASH_COMMAND_RE } from '@hermes/shared'
+import { clipUnits } from '@hermes/shared/text-clip'
 
 /** Characters beyond which a plain-text paste becomes a `.txt` attachment. */
 export const LARGE_PASTE_ATTACHMENT_THRESHOLD = 10_000

@@ -10,7 +10,7 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
 // Clusters longer than this are vanishingly rare; it bounds how far past the
 // budget a cut looks, so a multi-megabyte string is never segmented in full.
-const CLUSTER_LOOKAROUND = 64
+const CLUSTER_LOOKAHEAD = 64
 
 /** The longest prefix of whole grapheme clusters that fits in `max` UTF-16 units. */
 export function clipUnits(text: string, max: number): string {
@@ -22,19 +22,12 @@ export function clipUnits(text: string, max: number): string {
     return text
   }
 
-  let end = 0
+  // Only the cluster at the cut is looked up, so a long prefix costs nothing per character. The
+  // window runs a cluster's length past the budget: a window cut inside a cluster (a flag's second
+  // half) would otherwise make its first half look whole.
+  const atCut = graphemes.segment(text.slice(0, max + CLUSTER_LOOKAHEAD)).containing(max)
 
-  // The window runs a cluster's length past the budget: a window cut inside a cluster
-  // (a flag's second half) would otherwise make its first half look whole.
-  for (const { segment } of graphemes.segment(text.slice(0, max + CLUSTER_LOOKAROUND))) {
-    if (end + segment.length > max) {
-      break
-    }
-
-    end += segment.length
-  }
-
-  return text.slice(0, end)
+  return text.slice(0, atCut?.index ?? max)
 }
 
 /** The longest suffix of whole grapheme clusters that fits in `max` UTF-16 units. */
@@ -47,18 +40,9 @@ export function clipEndUnits(text: string, max: number): string {
     return text
   }
 
-  const windowStart = Math.max(0, text.length - max - CLUSTER_LOOKAROUND)
-  const segments = Array.from(graphemes.segment(text.slice(windowStart)), ({ segment }) => segment)
-  let start = text.length
+  // The whole text, not a window: flags pair up from the start of their run.
+  const cut = text.length - max
+  const atCut = graphemes.segment(text).containing(cut)
 
-  // The window's first segment may be the tail of a cluster that began before it.
-  for (let i = segments.length - 1; i > (windowStart > 0 ? 0 : -1); i -= 1) {
-    if (text.length - (start - segments[i]!.length) > max) {
-      break
-    }
-
-    start -= segments[i]!.length
-  }
-
-  return text.slice(start)
+  return text.slice(atCut && atCut.index < cut ? atCut.index + atCut.segment.length : cut)
 }

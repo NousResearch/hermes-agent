@@ -15,7 +15,11 @@ interface ThumbnailCapture {
   }): Promise<ScreenshotSource[]>
 }
 
-type CaptureDependencies = { hasScreenPermission(): boolean } & (
+type CaptureDependencies = {
+  hasScreenPermission(): boolean
+  /** Which step refused, for the log. Never carries a window title or contents. */
+  onFailure?(cause: string): void
+} & (
   | ThumbnailCapture
   | { captureWindow(id: number, signal?: AbortSignal): Promise<Uint8Array | null> }
 )
@@ -70,7 +74,13 @@ export function createScreenshotCapture(deps: CaptureDependencies) {
             return { ok: false, reason: 'expired' }
           }
 
-          return png?.length ? { ok: true, png } : { ok: false, reason: 'unavailable' }
+          if (!png?.length) {
+            deps.onFailure?.('no frame from the window')
+
+            return { ok: false, reason: 'unavailable' }
+          }
+
+          return { ok: true, png }
         }
 
         // Retina detail, bounded for very large windows. No display fallback:
@@ -92,11 +102,19 @@ export function createScreenshotCapture(deps: CaptureDependencies) {
         )
 
         if (!source || source.thumbnail.isEmpty()) {
+          deps.onFailure?.(source ? 'empty thumbnail' : 'the system does not offer this window for capture')
+
           return { ok: false, reason: 'unavailable' }
         }
 
         return { ok: true, png: source.thumbnail.toPNG() }
-      } catch {
+      } catch (error) {
+        if (signal?.aborted) {
+          return { ok: false, reason: 'expired' }
+        }
+
+        deps.onFailure?.(error instanceof Error ? error.message : String(error))
+
         return { ok: false, reason: hasScreenPermission() ? 'unavailable' : 'screen-permission' }
       } finally {
         busy = false

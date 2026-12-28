@@ -76,6 +76,8 @@ interface PickerDependencies {
   save(png: Uint8Array): Promise<string>
   selfPid: number
   now?: () => number
+  /** Which step refused a pick, for the log. Never a window title or contents. */
+  onFailure?(cause: string): void
 }
 
 // A listed choice stays pickable this long; a captured image waits this long
@@ -106,21 +108,33 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
     const windows = await deps.enumerate()
 
     if (!Array.isArray(windows)) {
+      deps.onFailure?.(`windows could not be listed: ${windows.reason}`)
+
       return windows.reason === 'screen-permission' ? windows.reason : 'unavailable'
     }
 
     const current = windows.find(w => w.id === expected.id)
 
-    return current &&
-      hasIdentity(current) &&
-      current.pid === expected.pid &&
-      current.x11ParentId === expected.x11ParentId &&
-      current.app === expected.app &&
-      current.title === expected.title &&
-      current.bounds.width > 0 &&
-      current.bounds.height > 0
-      ? null
-      : 'unavailable'
+    if (!current) {
+      deps.onFailure?.('window no longer listed')
+
+      return 'unavailable'
+    }
+
+    const changed = [
+      (!hasIdentity(current) || current.pid !== expected.pid || current.x11ParentId !== expected.x11ParentId) && 'owner',
+      current.app !== expected.app && 'app',
+      current.title !== expected.title && 'title',
+      (current.bounds.width <= 0 || current.bounds.height <= 0) && 'size'
+    ].filter(Boolean)
+
+    if (changed.length) {
+      deps.onFailure?.(`window changed after it was listed: ${changed.join(', ')}`)
+
+      return 'unavailable'
+    }
+
+    return null
   }
 
   const dropOwner = <T extends { owner: number }>(map: Map<string, T>, owner: number) => {
@@ -195,6 +209,8 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
       const request = deps.capture.request(owner, { windowId, width: bounds.width, height: bounds.height })
 
       if (!request) {
+        deps.onFailure?.('another capture is still running')
+
         return { ok: false, reason: 'unavailable' }
       }
 

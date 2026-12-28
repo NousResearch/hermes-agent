@@ -2460,9 +2460,10 @@ def run(args, **kw):
     ...
 ```
 
-- `action` and `reason` are shown to the user. `rule_key` names what a "session" or "always" answer covers, for your plugin only; without one, an answer covers the same `action` with the same `reason`.
+- `action` and `reason` are shown to the user next to your plugin's id. Keep `reason` short: a small terminal shows only that line. `rule_key` names what a "session" or "always" answer covers, for your plugin only and apart from `pre_tool_call` rules; without one, an answer covers the same `action` with the same `reason`.
 - It returns `False` without asking when nobody can answer (cron, a one-shot run, a hook outside a chat) and when approvals are off (`approvals.mode: off`, `/yolo`), whatever `approvals.cron_mode` says. An earlier "always" answer still counts. Have a way to go on without the permission.
-- It blocks until the user answers, the approval timeout passes, or the user stops the turn; the last two return `False`. The wait does not count against the tool's time limit.
+- It blocks until the user answers, the approval timeout passes, or the call ends (the user stops the turn, Hermes gives up on the call); the last two return `False`, and a later answer changes nothing. The wait does not count against the tool's time limit.
+- A sandbox may ask from `HostSandbox.prefix()` or `ShellBackend.exec_prefix()`. The wait does not count against the command's timeout, and Hermes does not start the command when the call ended meanwhile. `ScriptBackend.start()` launches its own process, so there an ended call is a plain `False`: start nothing that needed the permission.
 - Call it from sync code. On an event loop it returns `False` and logs why; use `await asyncio.to_thread(ctx.request_approval, ...)` there.
 - It works the same under `plugins.isolation: host`. To support older Hermes versions, check `hasattr(ctx, "request_approval")`.
 

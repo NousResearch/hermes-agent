@@ -45,7 +45,8 @@ def collect_dispatch_facts() -> Generator[Callable[[], DispatchFacts], None, Non
 
 
 def record_untrusted(name: str) -> None:
-    """No-op outside an agent dispatch (execute_code RPC, MCP serve): no message is built there."""
+    """Also called by the file tools for a page ``web_extract`` saved. No-op outside an agent dispatch (execute_code
+    RPC, MCP serve): no message is built there."""
     sink = _untrusted.get()
     if sink is not None:
         sink.append(name)

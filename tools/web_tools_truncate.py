@@ -10,6 +10,7 @@ import logging
 import re
 from typing import Any, List, Optional
 from tools.results import spill_session_text
+from tools.web_result_cache import STORED_PAGE_PREFIX, _host_slug
 
 logger = logging.getLogger("tools.web_tools")
 
@@ -70,10 +71,9 @@ def _store_full_text(url: str, content: str) -> Optional[str]:
             )
         from tools.terminal_tool import _docker_session_isolation_enabled  # health: allow PLC0415 -- defer terminal tool registration until use
         if _docker_session_isolation_enabled():
-            return spill_session_text(content)
+            return spill_session_text(content, prefix=STORED_PAGE_PREFIX)
         import hashlib
         from hermes_constants import get_hermes_dir
-        from tools.web_result_cache import _host_slug
         cache_dir = get_hermes_dir("cache/web", "web_cache")
         cache_dir.mkdir(parents=True, exist_ok=True)
         path = cache_dir / f"{_host_slug(url)}-{hashlib.sha256(url.encode('utf-8')).hexdigest()[:10]}.md"

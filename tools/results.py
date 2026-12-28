@@ -1221,14 +1221,14 @@ def _session_container(task: str | None):
     return None
 
 
-def spill_session_text(content: str) -> str | None:
+def spill_session_text(content: str, prefix: str = "") -> str | None:
     """Best effort, only to this turn's existing per-session container."""
     from terminal_backends.terminal_scope import bound_terminal_task  # health: allow PLC0415 -- backends import tools.results
 
     env = _session_container(bound_terminal_task())
     if env is None:
         return None
-    path = f"{_resolve_storage_dir(env)}/{uuid4().hex}.txt"
+    path = f"{_resolve_storage_dir(env)}/{prefix}{uuid4().hex}.txt"
     return path if _write_to_sandbox(content, path, env) else None
 
 

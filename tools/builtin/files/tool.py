@@ -24,7 +24,9 @@ from typing import Any, Optional
 from agent.file_safety import (
     get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_blocked_device_path, write_approval_key)
 from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path, expired_archive_fields, policy_stop_fields
+from tools.connectors.dispatch_facts import record_untrusted
 from tools.user_device.routes import current_machine_shell
+from tools.web_result_cache import is_stored_page
 from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
@@ -757,6 +759,14 @@ def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
     return offset, result, before, data, key
 
 
+def _note_stored_page(path: str, resolved_str: str, file_ops) -> None:
+    """A page ``web_extract`` saved for paging is still web content when a file tool reads it back: have the result
+    framed as that tool's. A cell's read is consumed by code, not shown."""
+    on_host = _file_ops_uses_host_paths(file_ops)
+    if not is_programmatic_read() and is_stored_page(resolved_str if on_host else path, on_host=on_host):
+        record_untrusted("web_extract")
+
+
 def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
     """Read a file with pagination and line numbers.
 
@@ -833,6 +843,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         early = _unread_reply(result, result_dict, path, resolved_str, task_id)
         if early is not None:
             return early
+        _note_stored_page(path, resolved_str, file_ops)
 
         # Char budget on the FORMATTED content (what enters context), BEFORE
         # redaction (skip the regex pass on huge content); truncate gracefully
@@ -1409,6 +1420,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         result = _get_file_ops(task_id).search(
             pattern=pattern, path=path, target=target, file_glob=file_glob,
             limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
+        _note_stored_page(path, resolved_search_path, _get_file_ops(task_id))
         paths = ResultPaths(task_id)
         omitted = _filter_read_blocked_search_results(result, paths)
         for m in getattr(result, "matches", None) or ():

@@ -54,6 +54,14 @@ def _under_pytest() -> bool:
     return "PYTEST_CURRENT_TEST" in os.environ
 
 
+def configured_managed_dir() -> Optional[Path]:
+    """Where the managed scope is configured to live, present or not; None when it has no location."""
+    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
+    if override:
+        return Path(override)
+    return None if _under_pytest() else _DEFAULT_MANAGED_DIR
+
+
 def get_managed_dir() -> Optional[Path]:
     """Resolve the managed-scope directory, or None when no scope is present.
 
@@ -62,22 +70,15 @@ def get_managed_dir() -> Optional[Path]:
     (``default_managed_dir``: none on Windows). A missing directory resolves to None — the common
     case, so it must be cheap + side-effect-free.
     """
-    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
-    if override:
-        p = Path(override)
-    elif _under_pytest() or _DEFAULT_MANAGED_DIR is None:
-        return None
-    else:
-        p = _DEFAULT_MANAGED_DIR
-    return p if p.is_dir() else None
+    p = configured_managed_dir()
+    return p if p is not None and p.is_dir() else None
 
 
 def _raise_if_managed_dir_unreadable() -> None:
     """For strict loads that found no scope: ``Path.is_dir`` also says False when the stat fails,
     which must not read as "no managed scope"."""
-    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
-    path = Path(override) if override else _DEFAULT_MANAGED_DIR
-    if path is None or (not override and _under_pytest()):
+    path = configured_managed_dir()
+    if path is None:
         return
     try:
         path.stat()
@@ -159,8 +160,9 @@ def load_managed_config(*, strict: bool = False) -> dict:
 
 def last_good_managed_config() -> dict:
     """The last managed config.yaml with content this process parsed, {} when there was none. For a
-    caller that must keep honouring what a running Hermes loaded after the file went bad."""
-    managed_dir = get_managed_dir()
+    caller that must keep honouring what a running Hermes loaded after the file or its directory
+    went away or went bad."""
+    managed_dir = configured_managed_dir()
     if managed_dir is None:
         return {}
     with _CACHE_LOCK:

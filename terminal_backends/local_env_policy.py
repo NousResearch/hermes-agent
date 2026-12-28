@@ -314,10 +314,10 @@ def _managed_declared_key_env() -> tuple[frozenset, frozenset]:
     ``api_key: ${VAR}``, ``key_env`` or remote MCP header is merged into every profile's config, so
     its variable is a Hermes credential in every profile. Nothing under a config backend that does
     not apply the managed file. Re-read when the file changes; a file that then yields nothing
-    (unreadable, unparseable, emptied) keeps the names it already declared withheld, and those of
+    (unreadable, unparseable, emptied, its directory gone) keeps the names it already declared withheld, and those of
     the last good version this process parsed: Hermes may have loaded its config from that file
     before any child ran. A read that failed on I/O is not recorded, so the next call reads again."""
-    managed_dir = managed_scope.get_managed_dir()
+    managed_dir = managed_scope.configured_managed_dir()  # also while it is missing: see above
     if managed_dir is None or not get_config_backend().honors_managed_config():
         return frozenset(), frozenset()
     path = managed_dir / "config.yaml"

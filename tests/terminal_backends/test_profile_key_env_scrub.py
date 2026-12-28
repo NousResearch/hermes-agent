@@ -538,3 +538,31 @@ def test_slow_load_of_an_older_managed_file_does_not_replace_the_newer_one(manag
     assert not slow.is_alive() and not newer.is_alive()
     _write_managed(managed_config, "providers: [unclosed\n", 3)
     assert not set(MANAGED_REFS[:2]) & set(local._sanitize_subprocess_env(dict(os.environ)))
+
+
+@pytest.mark.parametrize("command_ran_before", [True, False])
+def test_names_stay_withheld_while_the_managed_directory_is_gone(managed_config, monkeypatch, command_ran_before):
+    """The directory of the managed file (a mount that drops) counts like the file itself: the names
+    Hermes loaded stay withheld while it is away, and the file is read again once it is back."""
+    from hermes_cli import env_loader
+    from hermes_cli.config import load_config
+    from tools.mcp.transport import _build_safe_env
+
+    for name in MANAGED_REFS:
+        monkeypatch.setenv(name, SECRET)
+        monkeypatch.setitem(env_loader._SECRET_SOURCES, name, "vault")
+
+    def kept() -> tuple[set, set]:
+        return (set(MANAGED_REFS) & set(_build_safe_env(None)),
+                set(MANAGED_REFS) & set(local._sanitize_subprocess_env(dict(os.environ))))
+
+    _write_managed(managed_config, _MANAGED_BODY, 1)
+    load_config()
+    if command_ran_before:
+        assert kept() == (set(), set())
+    away = managed_config.parent.with_name("managed-away")
+    managed_config.parent.rename(away)
+    assert kept() == (set(), set())
+    away.rename(managed_config.parent)
+    _write_managed(managed_config, f"providers:\n  corp:\n    api_key: ${{{MANAGED_REFS[0]}}}\n", 2)
+    assert kept() == (set(MANAGED_REFS[1:]), set(MANAGED_REFS[1:]))

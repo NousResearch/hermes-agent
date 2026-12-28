@@ -343,6 +343,8 @@ def _producer_card(event: Any) -> dict:
         card = {"display_text": text}
         if metadata.get("notification_category") == "diagnostic":
             card["notification_category"] = "diagnostic"
+        if metadata.get("completion_resumes_parent") is False:
+            card["completion_resumes_parent"] = False
         return card
     return {}
 
@@ -369,10 +371,11 @@ def _presentation(event: Any) -> dict:
     producers = {identity_producer(getattr(event, "message_id", None))}
     if isinstance(identities, list):
         producers.update(identity_producer(value) for value in identities)
-    if metadata.get("notification_category") != "diagnostic" and (
-        origin == "delegation_result" or metadata.get("completion_resumes_parent") is True
-        or producers.intersection({"async_delegation", "completion"})
-    ):
+    resumes = metadata.get("completion_resumes_parent")
+    if resumes is None:
+        from gateway.session_automation import resumes_from_origin
+        resumes = resumes_from_origin(origin, producers)
+    if metadata.get("notification_category") != "diagnostic" and resumes is True:
         result["completion_resumes_parent"] = True
     return result
 

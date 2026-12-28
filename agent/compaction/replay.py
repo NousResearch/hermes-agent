@@ -164,7 +164,7 @@ def resumes_parent(row: dict) -> bool:
     metadata = row.get("display_metadata") or {}
     if not isinstance(metadata, dict) or metadata.get("notification_category") == "diagnostic":
         return False
-    return row.get("display_kind") in PRODUCER_NOTICE_DISPLAY_KINDS or metadata.get("completion_resumes_parent") is True
+    return metadata.get("completion_resumes_parent", row.get("display_kind") in PRODUCER_NOTICE_DISPLAY_KINDS) is True
 
 
 def mark_replay_source(copy: dict, source: dict, index: int, root: int, replay: bool) -> None:

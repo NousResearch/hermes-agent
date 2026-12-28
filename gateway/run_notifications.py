@@ -152,8 +152,7 @@ def _process_event_turn_origin(evt: dict) -> str:
 
 
 def _watch_notification_metadata(evt: dict, source) -> dict[str, Any]:
-    """Synthetic-event metadata for a watch/completion notification: routing pins, proof ids,
-    automation identities, and the local async-result card."""
+    """Producer routing, continuation and card metadata for a process notice."""
     metadata: dict[str, Any] = {"notification_origin": "process_registry_synthetic"}
     session_key = str(evt.get("session_key") or "").strip()
     from agent.notification_presentation import diagnostic_process_event
@@ -166,15 +165,16 @@ def _watch_notification_metadata(evt: dict, source) -> dict[str, Any]:
         metadata["gateway_session_id"] = parent_session_id
     if evt.get('_automation_identities'):
         metadata['automation_identities'] = evt['_automation_identities']
+    from agent.completion_notices.rendering import completion_resumes_parent, delegation_wakes_parent
+    # A manual cron result has the same origin and card as a delegation.
+    resumes = completion_resumes_parent(evt)
+    if "notification_category" not in metadata and (resumes or evt.get("type") == "async_delegation"):
+        metadata["completion_resumes_parent"] = resumes
     if source.platform == Platform.LOCAL:
-        # A local completion persists as the async-result card the in-process TUI wrote, and a tick
-        # carries its CLI receipt; messaging rows stay internal_notification, as on main.
+        # Only local completions carry a TUI card or tick receipt.
         metadata.update(_local_completion_card(evt))
-        from agent.completion_notices.rendering import completion_resumes_parent, delegation_wakes_parent
         if delegation_wakes_parent(evt):
             metadata["completion_wakes_parent"] = True
-        if completion_resumes_parent(evt) and "notification_category" not in metadata:
-            metadata["completion_resumes_parent"] = True
     proven_session_id = str(evt.get("proven_session_id") or "").strip()
     if proven_session_id:
         metadata["gateway_proven_session_id"] = proven_session_id

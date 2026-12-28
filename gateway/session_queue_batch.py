@@ -61,7 +61,9 @@ def _kind(live, row, authority):
         if (live.source.platform == Platform.LOCAL and not watched(live)
                 and not (descriptor.get('resumes_parent') or descriptor.get('wakes_parent'))):
             return None
-        return 'result', (row['principal_id'], descriptor.get('turn_author'), result_asker(row['payload']),
+        # A finished-text card must not supply the verdict for a resumable sibling.
+        return 'result', (descriptor.get('resumes_parent') is False,
+                          row['principal_id'], descriptor.get('turn_author'), result_asker(row['payload']),
                           row['payload'].get('native_text_v1', {}).get('source'))
     key = _viewer_key(row) if live.source.platform == Platform.LOCAL else _native_key(live, row, authority)
     return ('prompt', key) if key is not None else None

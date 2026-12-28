@@ -632,3 +632,44 @@ def test_native_grace_crossing_with_a_real_tool_result(tmp_path, monkeypatch):
     assert len(tool_rows) == 1 and "SAMPLE_389" in str(requests[1]["input"])
     assert estimate_messages_tokens_rough(tool_rows) - 400 > threshold // 10
     assert "report 15" in str(requests[1]["input"])
+
+
+@pytest.mark.parametrize("kind", ["kanban", "diagnostic", "cron_run", "delegation"])
+@pytest.mark.parametrize("local", [True, False])
+def test_admitted_wake_with_checkpoint(tmp_path, monkeypatch, kind, local):
+    import asyncio
+    from gateway.config import Platform
+    from gateway.platforms.event import MessageEvent
+    from gateway.response_filters import display_kind_for_event, display_metadata_for_event
+    from gateway.run_notifications import _watch_notification_metadata
+    from gateway.wake import deliver_wake
+
+    source = SimpleNamespace(platform=Platform.LOCAL if local else Platform.TELEGRAM)
+    events = []
+
+    async def accept(event):
+        events.append(event)
+        event._gateway_accepted = True
+
+    if kind == "kanban":
+        adapter = SimpleNamespace(supports_async_delivery=True, handle_message=accept)
+        asyncio.run(deliver_wake(adapter, text="CURRENT_EVENT", source=source))
+        event, = events
+    else:
+        result = {"type": "async_delegation", "role": kind, "task_failure_notice": kind == "diagnostic"}
+        event = MessageEvent(text="CURRENT_EVENT", source=source, internal=True,
+                             metadata=_watch_notification_metadata(result, source))
+        event.set_turn_origin("delegation_result")
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch)
+    requests = _offline_responses(monkeypatch)
+    answer = agent.run_conversation(
+        event.text, conversation_history=_checkpoint_history(agent.model),
+        persist_user_display_kind=display_kind_for_event(event),
+        persist_user_display_metadata=display_metadata_for_event(event),
+    )
+    if kind in ("kanban", "delegation"):
+        assert answer["final_response"] == "OK" and len(requests) == 1
+        assert requests[0]["input"][0]["type"] == "compaction"
+        assert str(requests[0]["input"]).count("CURRENT_EVENT") == 1
+    else:
+        assert answer["api_calls"] == 0 and not requests

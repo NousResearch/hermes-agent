@@ -594,6 +594,8 @@ def snapshot_automation(authority, adapter, event, identity):
         'automation': {'identity': identity, 'owner': owner}}
     mark_private_result(envelope, private_to)
     envelope['automation'].update(notification)
+    if event.metadata.get('completion_resumes_parent') is False:
+        envelope['automation']['resumes_parent'] = False
     if getattr(event, '_heartbeat_session_id', None):
         envelope['automation']['heartbeat'] = event._heartbeat_session_id
     identities = event.metadata.get('automation_identities')
@@ -607,6 +609,18 @@ def snapshot_automation(authority, adapter, event, identity):
 _IDENTITY_ORIGINS = {'async_delegation': 'delegation_result', 'completion': 'process_notification',
                      'watch_match': 'process_notification', 'watch_disabled': 'process_notification',
                      'heartbeat': 'process_notification', 'kanban-wake': 'kanban_wake'}
+
+
+def resumes_from_origin(origin, producers):
+    """Legacy admission fallback. A process origin alone may just be a watch match."""
+    from agent.completion_notices.rendering import completion_resumes_parent
+    from gateway.session_completion_notes import _RESUMING_PRODUCERS
+
+    return any(
+        (producer in producers or (name == origin and name != 'process_notification'))
+        and (producer in _RESUMING_PRODUCERS or completion_resumes_parent({'type': producer}))
+        for producer, name in _IDENTITY_ORIGINS.items()
+    )
 
 
 def _identity_origin(descriptor):
@@ -652,6 +666,8 @@ def restore_origin(event, descriptor):
     """Re-name a restored automation event's producer from its row (``_identity_origin``): any other
     producer's row restores as ``None``. ``internal``, execution trust, stays as it is."""
     event.set_turn_origin(_identity_origin(descriptor))
+    if 'resumes_parent' in descriptor:
+        event.metadata['completion_resumes_parent'] = descriptor['resumes_parent']
     return event
 
 
@@ -706,11 +722,9 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
             raise AuthorityRefusal('invalid_params')
         descriptor['wakes_parent'] = True
     if 'completion_resumes_parent' in event.metadata:
-        # A result the parent carries on from (a finished delegation, a process exit): a turn with no
-        # viewer attached too, as with one, unless the user closed the chat. Only ``True`` is stored.
-        if event.metadata['completion_resumes_parent'] is not True:
+        if not isinstance(event.metadata['completion_resumes_parent'], bool):
             raise AuthorityRefusal('invalid_params')
-        descriptor['resumes_parent'] = True
+        descriptor['resumes_parent'] = event.metadata['completion_resumes_parent']
     if event.metadata.get('turn_author') is not None:
         from agent.turn_author import parse_turn_author
         descriptor['turn_author'] = parse_turn_author(event.metadata['turn_author'])

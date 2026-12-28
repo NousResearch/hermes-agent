@@ -367,6 +367,27 @@ describe('graftRefreshedTailOntoBackfill', () => {
     expect(merged[2]).toMatchObject({ branchGroupId, parts: folded.parts })
   })
 
+  it('shows the newest answer when the narration the reader had open folds into it (#175927)', () => {
+    const prompt = chat('question', 1)
+    const branchGroupId = 'branch:question'
+    const previous: ChatMessage[] = [
+      prompt,
+      { id: 'old', role: 'assistant', parts: [text('Old')], branchGroupId, hidden: true },
+      { id: 'intro', role: 'assistant', parts: [text('Checking')], branchGroupId, interim: true, hidden: false },
+      { id: 'new', role: 'assistant', parts: [text('Done')], branchGroupId, hidden: true, rowId: 4 }
+    ]
+    const folded: ChatMessage = {
+      id: 'stored',
+      role: 'assistant',
+      rowId: 2,
+      parts: [text('Checking'), toolCall('one'), { ...text('Done'), sourceRowId: 4 }]
+    }
+
+    const merged = graftRefreshedTailOntoBackfill([prompt, folded], previous)
+
+    expect(merged.filter(row => row.role === 'assistant' && !row.hidden).map(row => row.id)).toEqual(['stored'])
+  })
+
   it('does not graft alternatives onto another tool run or a replacement answer (#175927)', () => {
     const prompt = chat('question', 1)
     const branchGroupId = 'branch:question'

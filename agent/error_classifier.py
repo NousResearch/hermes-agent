@@ -349,8 +349,8 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     # OpenCode Go: "Input too long: model context limit 1048576 tokens exceeded" and "This text request
     # is too large for the model's configured input limit."
     "input too long: model context limit", "configured input limit",
-    # SiliconFlow code 20015: "length of prompt_tokens (51353) must be less than max_seq_len (32768)".
-    "must be less than max_seq_len",
+    # SiliconFlow 20015 & llama-server "prompt (N) + max tokens (M) exceeds the context (C)" (#177475).
+    "must be less than max_seq_len", "exceeds the context (",
 )
 
 # Invalid-key rejections some providers return as HTTP 400 instead of 401: xAI's generic

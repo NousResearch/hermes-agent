@@ -995,6 +995,64 @@ class TestRunConversationRecovery:
         # => ~4 create calls), NOT an unbounded retry loop.
         assert agent.client.chat.completions.create.call_count <= 6
 
+    @pytest.mark.parametrize("mode", ["compression_transient_block", "compression_disabled"])
+    def test_proxy_injected_max_tokens_clamps_and_recovers_even_without_compression(self, agent, mode):
+        """Regression for #177475: when Hermes omits max_tokens and a proxy (llama-swap) injects a
+        default that overflows context_length, _clamp_output_cap must retry with an explicit clamped
+        max_tokens even when single-slot aux compression transiently fails or compression is disabled."""
+        self._setup_agent(agent)
+        agent.api_mode = "chat_completions"
+        agent.provider = "custom"
+        agent.base_url = "http://127.0.0.1:8080/v1"
+        agent.model = "basalt"
+        agent.max_tokens = None
+        agent.compression_enabled = (mode != "compression_disabled")
+        agent.context_compressor.context_length = 196_608
+        agent.context_compressor.should_compress = MagicMock(return_value=False)
+
+        error_msg = (
+            "Error code: 400 - {'error': {'type': 'invalid_request_error', 'message': "
+            "'request exceeds the context window: prompt (164300 tokens) + max tokens (32768) "
+            "exceeds the context (196608); requests are never truncated'}}"
+        )
+        exc = Exception(error_msg)
+        exc.status_code = 400
+        exc.code = 400
+
+        ok_resp = _mock_response(content="clamped reply", finish_reason="stop")
+        agent.client.chat.completions.create.side_effect = [exc, ok_resp]
+
+        compress_calls = []
+
+        def _transient_fail_compress(messages, system_message, **kwargs):
+            compress_calls.append(kwargs.get("trigger"))
+            agent._compression_blocked_transient = "summary_server_failure"
+            agent.context_compressor._last_compress_aborted = True
+            agent.context_compressor._last_summary_server_failure = True
+            return messages, system_message
+
+        with (
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+            patch.object(agent.context_compressor, "update_model"),
+            patch.object(agent, "_compress_context", side_effect=_transient_fail_compress),
+        ):
+            result = agent.run_conversation("hello")
+
+        assert result["completed"] is True
+        assert result["final_response"] == "clamped reply"
+        assert not result.get("compression_deferred")
+        assert agent.context_compressor.context_length == 196_608
+        calls = agent.client.chat.completions.create.call_args_list
+        assert len(calls) == 2
+        assert "max_tokens" not in calls[0].kwargs
+        assert calls[1].kwargs["max_tokens"] == 196_608 - 164_300 - 64
+        if mode == "compression_disabled":
+            assert compress_calls == []
+        else:
+            assert compress_calls == ["overflow"]
+
 
 class TestHookPayloadSanitizesSimpleNamespace:
     """Regression: ``_hook_jsonable`` referenced ``SimpleNamespace`` without

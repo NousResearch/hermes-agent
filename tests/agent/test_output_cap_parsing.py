@@ -233,3 +233,46 @@ class TestParseOpenAiCompletionSplit:
                "(5000 in the messages, 1000 in the completion). Please reduce the length of the messages or completion.")
         assert parse_available_output_tokens_from_error(msg) is None
         assert not is_output_cap_error(msg)
+
+
+class TestParsePromptPlusMaxTokensSplit:
+    """llama-server / proxy split: 'prompt (N tokens) + max tokens (M) exceeds the context (C)' (#177475)."""
+
+    @pytest.mark.parametrize("msg, budget", [
+        (
+            "Error code: 400 - {'error': {'type': 'invalid_request_error', 'message': "
+            "'request exceeds the context window: prompt (164300 tokens) + max tokens (32768) "
+            "exceeds the context (196608); requests are never truncated'}}",
+            196608 - 164300,
+        ),
+        (
+            "prompt (164300) + max tokens (32768) exceeds the context (196608)",
+            196608 - 164300,
+        ),
+        (
+            "prompt (164300 tokens) + max_tokens (32768 tokens) exceeds the context window (196608 tokens)",
+            196608 - 164300,
+        ),
+    ])
+    def test_prompt_plus_max_tokens_parsed_and_classified(self, msg, budget):
+        from agent.error_classifier import FailoverReason, classify_api_error
+        from agent.model_metadata import parse_context_limit_from_error
+
+        assert parse_available_output_tokens_from_error(msg) == budget
+        assert is_output_cap_error(msg) is True
+        assert parse_context_limit_from_error(msg) is None
+        exc = Exception(msg)
+        exc.status_code = 400
+        assert classify_api_error(exc).reason == FailoverReason.context_overflow
+
+    @pytest.mark.parametrize("prompt_tokens", [196608, 200000])
+    def test_prompt_alone_filling_context_stays_on_compression(self, prompt_tokens):
+        msg = (
+            f"request exceeds the context window: prompt ({prompt_tokens} tokens) + "
+            "max tokens (32768) exceeds the context (196608); requests are never truncated; n_ctx = 196608"
+        )
+        assert parse_available_output_tokens_from_error(msg) is None
+        assert is_output_cap_error(msg) is False
+
+    def test_space_separated_max_tokens_unparseable_cap_is_output_cap(self):
+        assert is_output_cap_error("max tokens must be less than or equal to the model limit") is True

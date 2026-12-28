@@ -81,6 +81,10 @@ export function machineUpdatePlanLine(version: MachineVersion | undefined, copy:
     return version.current ? `${copy.upToDate} (${copy.version(version.current)})` : copy.upToDate
   }
 
+  if (version.blocker) {
+    return copy.updateOnRemote
+  }
+
   return version.current && version.target
     ? `${copy.version(version.current)} → ${copy.version(version.target)}`
     : copy.updateAvailable
@@ -304,12 +308,20 @@ export function MachineUpdateAction({ row }: { row: DesktopRegistryConnection })
   return (
     <span className="flex items-center gap-2" data-slot="machine-update">
       <Pill tone="warn">{badge}</Pill>
-      {version.updatable && (
+      {version.blocker ? (
+        <span
+          className="text-xs text-(--ui-text-tertiary)"
+          data-slot="machine-update-hint"
+          title={version.blocker.message}
+        >
+          {copy.updateOnRemote}
+        </span>
+      ) : version.updatable ? (
         <Button disabled={busy} onClick={() => void run()} size="sm" variant="outline">
           {busy ? <Loader2 className="animate-spin" /> : null}
           {busy ? copy.updating : staged ? t.updates.restartToUpdate : copy.update}
         </Button>
-      )}
+      ) : null}
     </span>
   )
 }

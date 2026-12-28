@@ -298,6 +298,60 @@ def _delegated_brief(rows: list[dict[str, Any]], sources: list[Any]) -> Optional
     return first  # Unprefilled history starts with the brief.
 
 
+def _elide_summary_to_budget(text: str, budget_tokens: int) -> Optional[str]:
+    """Shorten only the handoff body, never the framing or a following live request."""
+    from agent.compaction.attempt import elide_keeping_skill_safety_rule
+    from session_rules.turns import (
+        LEGACY_SUMMARY_PREFIX, SUMMARY_PREFIX, _HISTORICAL_SUMMARY_PREFIXES,
+        _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER,
+        classify_summary_content,
+    )
+
+    head = text.lstrip()
+    if head.startswith(_MERGED_PRIOR_CONTEXT_HEADER):
+        # Prior context can itself contain a complete older handoff.
+        _, delimiter, head = head.rpartition(_MERGED_SUMMARY_DELIMITER)
+        if not delimiter:
+            return None
+        head = head.lstrip()
+    elif _MERGED_SUMMARY_DELIMITER in head:
+        return None  # A quoted delimiter is not a reliable boundary.
+    prefixes = (SUMMARY_PREFIX, LEGACY_SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES)
+    prefix = next((p for p in prefixes if head.startswith(p)), None)
+    if not prefix:
+        return None
+    body, marker, live_tail = head[len(prefix):].partition(_SUMMARY_END_MARKER)
+    if not marker:
+        return None
+    body = body.removeprefix("\n").rstrip()
+
+    def render(limit: int) -> str:
+        return f"{prefix}\n{elide_keeping_skill_safety_rule(body, limit)}\n\n{marker}{live_tail}"
+
+    low, high = 0, len(body)
+    # After shedding prior context the whole body may fit, even when the
+    # elision marker alone would be longer than that body.
+    if _approx_tokens(render(high)) <= budget_tokens:
+        low = high
+    elif _approx_tokens(render(0)) > budget_tokens:
+        return None
+    while low < high:
+        mid = (low + high + 1) // 2
+        if _approx_tokens(render(mid)) <= budget_tokens:
+            low = mid
+        else:
+            high = mid - 1
+    # Omitted-count digit transitions can shorten the marker (1,000 -> 999).
+    for _ in range(4):
+        if low >= len(body) or _approx_tokens(render(low + 1)) > budget_tokens:
+            break
+        low += 1
+    candidate = render(low)
+    if _approx_tokens(candidate) > budget_tokens or classify_summary_content(candidate) != "standalone":
+        return None
+    return candidate
+
+
 def prune_pre_checkpoint_items(
     items: list[dict[str, Any]],
     retained_user_token_budget: int = RETAINED_USER_MESSAGE_TOKEN_BUDGET,
@@ -317,24 +371,21 @@ def prune_pre_checkpoint_items(
       ``input_text`` parts, preserving part metadata). An oversized unsupported/mixed-content
       boundary stops older user retention rather than substituting an older ask. A recognized
       image-only user message is retained whole at one-token cost.
-    - Summaries are retained whole within ``retained_summary_token_budget``, never sliced
-      (framing would corrupt) and never duplicated.
+    - Within ``retained_summary_token_budget``, keep summaries whole when possible.
+      Until one is retained, try eliding oversized handoffs newest first (#177870,
+      #131788 parity). Drop unsafe framing and multipart items rather than blindly
+      slicing the prefix, end marker or live request (#90975). Never duplicate a summary.
     - ``item_sources`` (parallel to ``items``) is the raw chat message each item came from.
       Conversion can be lossy for summaries (merge-into-tail carrier → typed
       ``function_call_output``; assistant carrier shadowed by a stale replay), so a source
       that is itself a canonical summary carrier is read from the SOURCE and retained as a
-      synthesized ``role="assistant"`` message.
+      synthesized string message in its original user or assistant role (otherwise assistant).
     - ``enable_summary_retention`` is a test override, not a config surface.
 
     The server drops every input item that precedes a replayed ``compaction`` item (live-verified Aug 2026),
     so sending pre-checkpoint history is dead weight AND silently erases the user's plaintext asks —
     including any local-compression summary the agent already produced, which previously vanished here
     because it carries ``role="assistant"``, not ``"user"`` (#90975).
-    A summary is never byte/character-sliced: Hermes summaries carry structural framing (handoff prefix, end
-    marker, merge-into-tail delimiters) that a blind slice can corrupt, so one that doesn't fit whole is
-    dropped instead. A summary already retained once (identical text) is never duplicated, so repeated
-    checkpoints stay idempotent. - ``enable_summary_retention`` is a function-level override (used by tests
-    and callers that need the pre-#90975 behavior back); it is not wired to a user-facing config surface.
     Without ``item_sources`` (default), retention only sees what survived conversion, matching pre-#90976
     behavior (#90976).
     """
@@ -356,17 +407,41 @@ def prune_pre_checkpoint_items(
     user_remaining = max(0, int(retained_user_token_budget))
     summary_remaining = max(0, int(retained_summary_token_budget))
     seen_summary_texts: set = set()
+    elided_summaries = dropped_summaries = 0
 
-    def _retain_summary(text: Optional[str], retained_item: dict[str, Any]) -> None:
-        """Retain a summary whole when it fits the budget and is not a duplicate (never sliced)."""
-        nonlocal summary_remaining
+    def _retain_summary(text: Optional[str], retained_item: dict[str, Any], content: Any) -> None:
+        """Elide only the newest handoff that cannot fit whole, preserving prefix and end marker.
+
+        An unsafe drop lets the next newest try. Once any summary is retained
+        (whole or elided), older oversized summaries are dropped (#177870, #131788, #90975).
+        Sources pass None because their synthesized messages always carry strings.
+        """
+        nonlocal summary_remaining, elided_summaries, dropped_summaries
         if not text or summary_remaining <= 0 or text in seen_summary_texts:
             return
         cost = _approx_tokens(text)
-        if cost <= summary_remaining:
-            seen_summary_texts.add(text)
-            retained_reversed.append(retained_item)
-            summary_remaining -= cost
+        if cost > summary_remaining:
+            if seen_summary_texts:
+                return
+            if isinstance(content, list):
+                # A rewrite cannot preserve part boundaries or stale annotations.
+                if (len(content) != 1 or not isinstance(content[0], dict)
+                        or content[0].get("type") not in ("input_text", "output_text")
+                        or not isinstance(content[0].get("text"), str)):
+                    dropped_summaries += 1
+                    return
+                text = content[0]["text"]  # Preserve whitespace in a live request.
+            elided = _elide_summary_to_budget(text, summary_remaining)
+            if elided is None:
+                dropped_summaries += 1
+                return
+            replacement = [{"type": content[0]["type"], "text": elided}] if isinstance(content, list) else elided
+            retained_item = {**retained_item, "content": replacement}
+            elided_summaries += 1
+            cost = summary_remaining
+        seen_summary_texts.add(text)
+        retained_reversed.append(retained_item)
+        summary_remaining -= cost
 
     for item, source in zip(reversed(pre), reversed(pre_sources)):
         if not isinstance(item, dict):
@@ -381,7 +456,7 @@ def prune_pre_checkpoint_items(
             _src_role = source.get("role")
             _retain_summary(text if text.strip() else None,
                             {"type": "message", "role": _src_role if _src_role in ("user", "assistant") else "assistant",
-                             "content": text})
+                             "content": text}, content=None)
             continue
         # Typed non-message items never carry role=user or a summary flag.
         if "type" in item and item.get("type") != "message":
@@ -396,7 +471,7 @@ def prune_pre_checkpoint_items(
                 continue
             text = ""
         if is_summary:
-            _retain_summary(text, item)
+            _retain_summary(text, item, item.get("content"))
         elif user_remaining > 0:
             content = item.get("content")
             parts_cost = _input_text_parts_cost(content)
@@ -420,8 +495,11 @@ def prune_pre_checkpoint_items(
                 user_remaining = 0
 
     result = items[first_cp : last_cp + 1] + list(reversed(retained_reversed)) + items[last_cp + 1 :]
-    logger.debug("Pruned pre-checkpoint items: %d input -> %d retained (user_rem=%d, summary_rem=%d)",
-                 len(items), len(result), user_remaining, summary_remaining)
+    if elided_summaries or dropped_summaries:
+        logger.info("Native checkpoint retention: elided %d oversized, dropped %d unsafe",
+                    elided_summaries, dropped_summaries)
+    logger.debug("Pruned pre-checkpoint items: %d input -> %d retained (user_rem=%d, summary_rem=%d, elided=%d)",
+                 len(items), len(result), user_remaining, summary_remaining, elided_summaries)
     return result
 
 

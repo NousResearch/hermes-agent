@@ -5,8 +5,18 @@ whose ``role`` was not ``"user"`` — which silently deleted Hermes' own local
 compression summaries (``role="assistant"``) from the wire on every native
 compaction turn. These tests cover the fix's summary retention path, its
 reliance on the canonical ``agent.context_compressor`` provenance check (not
-an ad-hoc heuristic), whole-or-drop truncation, and idempotency.
+an ad-hoc heuristic), framing-preserving elision, and idempotency.
 """
+
+from copy import deepcopy
+
+import pytest
+
+from agent.compaction.attempt import SKILL_SAFETY_RULE
+from session_rules.turns import (
+    LEGACY_SUMMARY_PREFIX, _HISTORICAL_SUMMARY_PREFIXES,
+    classify_summary_content, is_compaction_summary_message,
+)
 
 from agent.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
@@ -17,6 +27,8 @@ from agent.context_compressor import (
     _SUMMARY_END_MARKER,
 )
 from agent.compaction.native_compaction import (
+    RETAINED_SUMMARY_TOKEN_BUDGET,
+    _approx_tokens,
     _extract_item_text,
     _is_summary_item,
     prune_pre_checkpoint_items,
@@ -141,21 +153,131 @@ class TestPrunePreCheckpointItemsRetainsSummaries:
 
 
 class TestPrunePreCheckpointItemsSummaryBudget:
-    def test_oversized_summary_is_dropped_whole_not_sliced(self):
-        """A summary that cannot fit the remaining budget is dropped
-        entirely rather than character-sliced (#90975 blocking review,
-        required item 3): slicing can corrupt the handoff prefix / end
-        marker that keeps the summary non-active."""
-        long_summary = _standalone_summary_content("Summary line " * 500)
-        items = [
-            {"role": "assistant", "content": long_summary, COMPRESSED_SUMMARY_METADATA_KEY: True},
-            {"type": "compaction", "encrypted_content": "blob_cp"},
-            {"role": "user", "content": "Ask"},
-        ]
+    checkpoint = {"type": "compaction", "encrypted_content": "blob_cp"}
+    budget = 600
 
-        pruned = prune_pre_checkpoint_items(items, retained_summary_token_budget=100)
+    @pytest.mark.parametrize("char", ["x", "\u0416"])
+    def test_oversized_summary_keeps_framed_head_once(self, char):
+        text = _standalone_summary_content("FIRST LINE\n" + char * 4000)
+        summary = {"role": "assistant", "content": text}
+        ask = {"role": "user", "content": "Old ask"}
+        notice = {"role": "user", "content": "Background notification"}
+        items = [summary, ask, summary, self.checkpoint, notice]
+        original = deepcopy(items)
+        result = prune_pre_checkpoint_items(items, retained_summary_token_budget=self.budget)
+        assert items == original
+        assert len(result) == 4
+        assert result == [self.checkpoint, ask, result[2], notice]
+        content = result[2]["content"]
+        assert content.startswith(SUMMARY_PREFIX)
+        assert "FIRST LINE" in content and "chars omitted here" in content
+        assert content.endswith(_SUMMARY_END_MARKER)
+        assert _approx_tokens(content) <= self.budget
+        assert classify_summary_content(content) == "standalone"
+        assert is_compaction_summary_message(result[2])
+        assert prune_pre_checkpoint_items(result, retained_summary_token_budget=self.budget) == result
 
-        assert not any(m.get(COMPRESSED_SUMMARY_METADATA_KEY) for m in pruned)
+    def test_merged_source_sheds_prior_context(self):
+        source = {"role": "tool", "content": _merged_summary_content("prior " * 1000),
+                  COMPRESSED_SUMMARY_METADATA_KEY: True}
+        result = prune_pre_checkpoint_items(
+            [{"type": "function_call_output"}, self.checkpoint],
+            item_sources=[source, None], retained_summary_token_budget=self.budget,
+        )
+        assert result[1]["content"] == _standalone_summary_content("body")
+        assert _approx_tokens(result[1]["content"]) <= self.budget
+
+    @pytest.mark.parametrize("kind", [None, "input_text", "output_text"])
+    def test_live_request_and_part_shape_survive(self, kind):
+        tail = "\n\nLIVE REQUEST  \n"
+        text = _standalone_summary_content("x" * 4000) + tail
+        part = {"type": kind, "text": text, "extra": 1}
+        item = {"role": "assistant" if kind == "output_text" else "user",
+                "content": [part] if kind else text, COMPRESSED_SUMMARY_METADATA_KEY: True}
+        original = deepcopy(item)
+        result = prune_pre_checkpoint_items([item, self.checkpoint], retained_summary_token_budget=self.budget)
+        assert item == original
+        content = result[1]["content"]
+        if kind:
+            assert content == [{"type": kind, "text": content[0]["text"]}]
+            content = content[0]["text"]
+        assert content.endswith(_SUMMARY_END_MARKER + tail)
+        assert _approx_tokens(content) <= self.budget
+
+    def _prune(self, *contents, budget=600):
+        items = [{"role": "assistant", "content": c, COMPRESSED_SUMMARY_METADATA_KEY: True} for c in contents]
+        return prune_pre_checkpoint_items([*items, self.checkpoint], retained_summary_token_budget=budget)
+
+    def test_nested_merged_carrier_uses_last_handoff(self):
+        prior = _merged_summary_content("older context")
+        text = f"{_MERGED_PRIOR_CONTEXT_HEADER}\n{prior}\n\n{_MERGED_SUMMARY_DELIMITER}"
+        text += "\n\n" + _standalone_summary_content("ACTIVE " + "x" * 4000)
+        kept = self._prune("  " + text)[1]["content"]
+        assert kept.startswith(SUMMARY_PREFIX + "\nACTIVE ") and "chars omitted here" in kept
+        assert classify_summary_content(kept) == "standalone"
+        assert _approx_tokens(kept) <= self.budget
+
+    def test_ambiguous_boundaries_are_dropped(self):
+        quoted = _standalone_summary_content("quote " + _SUMMARY_END_MARKER + "x" * 4000)
+        tail = _standalone_summary_content("x" * 4000) + "\n\nREQUEST " + _MERGED_SUMMARY_DELIMITER
+        assert self._prune(quoted) == [self.checkpoint]
+        assert self._prune(tail) == [self.checkpoint]
+
+    def test_exact_fit_after_shedding_prior(self):
+        standalone = _standalone_summary_content("body")
+        merged = _merged_summary_content("x" * 4000)
+        assert self._prune(merged, budget=_approx_tokens(standalone))[1]["content"] == standalone
+
+    @pytest.mark.parametrize("prefix", [_HISTORICAL_SUMMARY_PREFIXES[0], LEGACY_SUMMARY_PREFIX], ids=["historical", "legacy"])
+    def test_old_prefixes_survive(self, prefix):
+        text = _standalone_summary_content("x" * 4000).replace(SUMMARY_PREFIX, prefix)
+        kept = self._prune("  " + text)[1]["content"]
+        assert kept.startswith(prefix) and "chars omitted here" in kept
+        assert classify_summary_content(kept) == "standalone"
+        assert _approx_tokens(kept) <= self.budget
+
+    def test_attached_skill_safety_rule_survives(self):
+        text = _standalone_summary_content("x" * 4000 + "\n\n" + SKILL_SAFETY_RULE)
+        kept = self._prune(text, budget=800)[1]["content"]
+        assert kept.index("chars omitted here") < kept.index(SKILL_SAFETY_RULE)
+        assert _approx_tokens(kept) <= 800
+
+    @pytest.mark.parametrize("with_image", [False, True])
+    def test_chat_source_is_flattened(self, with_image):
+        parts = [{"type": "text", "text": _standalone_summary_content("x" * 4000)}]
+        if with_image:
+            parts.append({"type": "image_url", "image_url": {"url": "synthetic"}})
+        source = {"role": "user", "content": parts, COMPRESSED_SUMMARY_METADATA_KEY: True}
+        result = prune_pre_checkpoint_items(
+            [{"type": "message"}, self.checkpoint], item_sources=[source, None],
+            retained_summary_token_budget=self.budget,
+        )
+        kept = result[1]["content"]
+        assert result[1]["role"] == "user" and isinstance(kept, str)
+        assert "chars omitted here" in kept and _approx_tokens(kept) <= self.budget
+
+    def test_multipart_item_is_not_rewritten(self):
+        parts = [{"type": "output_text", "text": _standalone_summary_content("x" * 4000)},
+                 {"type": "output_text", "text": "second part"}]
+        assert self._prune(parts) == [self.checkpoint]
+
+    def test_unsafe_newest_leaves_budget_and_logs_counts_once(self, caplog):
+        text = _standalone_summary_content("x" * 4000)
+        with caplog.at_level("INFO", logger="agent.compaction.native_compaction"):
+            result = self._prune(text, "unsafe private text " * 300)
+        assert "chars omitted here" in result[1]["content"]
+        logs = [m for m in caplog.messages if m.startswith("Native checkpoint retention:")]
+        assert len(logs) == 1 and "elided 1" in logs[0] and "dropped 1" in logs[0]
+        assert "private text" not in logs[0]
+
+    def test_unsafe_elision_still_drops_summary(self):
+        text = _standalone_summary_content("x" * 4000)
+        mixed = [{"type": "input_text", "text": text}, {"type": "input_image"}]
+        for content, budget in [(text, 10), (text.split(_SUMMARY_END_MARKER)[0], self.budget),
+                                (mixed, self.budget), ("unknown" + text, self.budget)]:
+            item = {"role": "assistant", "content": content, COMPRESSED_SUMMARY_METADATA_KEY: True}
+            assert prune_pre_checkpoint_items([item, self.checkpoint], retained_summary_token_budget=budget) == [self.checkpoint]
+
 
 class TestPrunePreCheckpointItemsIdempotency:
     def test_duplicate_summary_text_is_not_retained_twice(self):
@@ -252,6 +374,27 @@ class TestChatMessagesToResponsesInputSummaryCarrierLoss:
     replayed checkpoint — not a hand-built Responses item passed straight
     to the pruner.
     """
+
+    def test_oversized_source_survives_checkpoint_replay(self):
+        from agent.codex_responses_adapter import _chat_messages_to_responses_input
+
+        text = _standalone_summary_content("x" * (5 * RETAINED_SUMMARY_TOKEN_BUDGET))
+        messages = [
+            {"role": "user", "content": "Old ask"},
+            {"role": "assistant", "content": [{"type": "text", "text": text}],
+             COMPRESSED_SUMMARY_METADATA_KEY: True},
+            _checkpoint_message(),
+            {"role": "user", "content": "Background notification"},
+        ]
+        checkpoint, ask, summary, *_, notice = _chat_messages_to_responses_input(
+            messages, native_compaction_eligible=True,
+        )
+        assert checkpoint["type"] == "compaction"
+        assert _extract_item_text(ask) == "Old ask"
+        assert _extract_item_text(notice) == "Background notification"
+        kept = summary["content"]
+        assert classify_summary_content(kept) == "standalone" and "chars omitted here" in kept
+        assert _approx_tokens(kept) <= RETAINED_SUMMARY_TOKEN_BUDGET
 
     def test_tool_result_merge_carrier_summary_survives_the_adapter(self):
         from agent.codex_responses_adapter import _chat_messages_to_responses_input

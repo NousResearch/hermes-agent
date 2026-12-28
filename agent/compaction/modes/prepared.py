@@ -317,6 +317,21 @@ def defer_for_running_prepared(
     tail_cut_fn = getattr(compressor, "_user_leading_tail_cut", None)
     if callable(tail_cut_fn) and tail_cut_fn(working, start, pending.window.compress_end) != pending.window.compress_end:
         return False
+    from agent.compaction.decision import CompactionGuard, CompactionSnapshot, evaluate_compaction_decision
+
+    # The request fits with its reserve (checked above) and a matching pass is running: the shared
+    # verdict owner decides whether that is a benign wait for it (``prepare_bg``) or a sync pass.
+    decision = evaluate_compaction_decision(
+        CompactionSnapshot(
+            prompt_tokens=request_tokens, threshold_tokens=int(getattr(compressor, "threshold_tokens", 0) or 0),
+            context_window=int(getattr(compressor, "context_length", 0) or 0), strategy="prepared",
+            prepared_enabled=True, lock_held=False, turn_fits_window=True, has_pending_prepared=True,
+            is_overflow=provider_overflow, new_messages_since_last_compaction=0,
+        ),
+        CompactionGuard(),
+    )
+    if decision.action != "prepare_bg":
+        return False
 
     agent._deferred_prepared_pass = (session_id, pending)
     return True

@@ -28,6 +28,7 @@ from agent.compaction.guard import (
     GuardSnapshot,
     Trigger,
     TriggerClass,
+    block_reason,
     evaluate_local,
     trigger_class,
 )
@@ -42,6 +43,7 @@ from agent.compaction._engine_bindings import (
 )
 
 if TYPE_CHECKING:
+    from agent.compaction.decision import CompactionDecision, CompactionSnapshot
     from agent.context_engine.contract import ContextEngine
 
 logger = logging.getLogger(__name__)
@@ -214,6 +216,19 @@ class CompactionSession:
             snap = replace(snap, ineffective_count=decision.new_ineffective_count)
         self.guard_snapshot = snap
         return decision
+
+    def evaluate(self, snapshot: CompactionSnapshot, *, now_monotonic: float) -> CompactionDecision:
+        """The automatic-compaction verdict for *snapshot* under this session's latches and policy.
+
+        Read-only: unlike ``evaluate_guard`` it applies no probation or recovery mutation. An overflow
+        snapshot reads the latches past the elective cooldown, as ``on_overflow`` admits it."""
+        from agent.compaction.decision import CompactionGuard, evaluate_compaction_decision
+
+        guard = CompactionGuard(
+            block_reason=block_reason(self.guard_snapshot, now_monotonic=now_monotonic, ignore_cooldown=snapshot.is_overflow),
+            enabled=self.policy.enabled,
+        )
+        return evaluate_compaction_decision(snapshot, guard)
 
     def before_request(
         self, request_tokens: int, *, now_monotonic: float, now_wall: float, trigger: Trigger = Trigger.PRE_API,

@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from agent import outbound_webhooks
+from agent.redact import REDACTION_UNAVAILABLE
 from hermes_cli.plugins import get_plugin_manager
 
 TOKEN = "sk-" + secrets.token_hex(24)
@@ -94,6 +95,13 @@ def test_json_tool_result_still_parses_after_masking(fire):
     assert result["exit_code"] == 0
 
 
+def test_json_result_with_an_unrepresentable_number_is_not_rewritten_to_infinity(fire):
+    _, body = fire(result=f'{{"n": 1e400, "output": "{TOKEN}"}}')
+    result = json.loads(body)["extra"]["result"]
+    assert TOKEN not in result
+    assert '"n": 1e400' in result
+
+
 def test_ordinary_content_and_identifiers_arrive_unchanged(fire):
     args = {"command": "git log --oneline -5", "path": "/tmp/notes.md", "n": 3, "flags": [True, None, 1.5]}
     extra = {
@@ -143,4 +151,5 @@ def test_a_failing_redactor_sends_no_raw_text(fire, monkeypatch):
 
     monkeypatch.setattr("agent.redact.redact_sensitive_text", broken)
     _, body = fire(args={"command": f"export K={TOKEN}"})
+    assert list(json.loads(body)["tool_input"].values()) == [REDACTION_UNAVAILABLE]
     assert TOKEN not in body.decode("utf-8")

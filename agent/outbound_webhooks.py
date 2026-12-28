@@ -12,7 +12,6 @@ when a secret is configured;
 from __future__ import annotations
 
 import atexit
-import contextvars
 import hashlib
 import hmac
 import json
@@ -34,6 +33,8 @@ from agent.redact_structured import distinct_keys
 from agent.shell_hooks.registry import _forget_home_registrations, _home_key
 from agent.shell_hooks.spec import _TOOL_EVENTS as _TOOL_SCOPED_EVENTS, _ToolMatcherMixin
 from agent.shell_hooks.wire import _payload_fields, _utc_now_iso
+from hermes_constants import get_hermes_home_override
+from hermes_scope import push_state
 
 logger = logging.getLogger(__name__)
 
@@ -238,8 +239,8 @@ def _make_callback(event: str, target: WebhookTarget):
         except Exception:  # a bad payload must not hurt the loop
             logger.warning("outbound webhook payload serialization failed (event=%s target=%s)", event, target.label, exc_info=True)
             return
-        # In the firing context: the exact secret values to mask are registered per profile.
-        build = partial(contextvars.copy_context().run, _build_delivery, event, target, body, delivery_id)
+        # The exact secret values to mask are registered per profile, and the worker serves them all.
+        build = partial(_build_delivery, event, target, body, delivery_id, get_hermes_home_override())
         _enqueue({"event": event, "label": target.label, "build": build})
 
     _callback.__name__ = f"outbound_webhook[{event}:{target.label}]"
@@ -292,10 +293,9 @@ def _redact_text(text: str, key: str) -> str:
         try:
             document = json.loads(text)
             cleaned = _redact_value(document)
-        except (ValueError, RecursionError):
+            return text if cleaned == document else json.dumps(cleaned, ensure_ascii=False, allow_nan=False)
+        except (ValueError, RecursionError):  # not JSON, or a number (1e400) that would not survive the rewrite
             pass
-        else:
-            return text if cleaned == document else json.dumps(cleaned, ensure_ascii=False)
     scrubbed = _scrub(text)
     if scrubbed == text and is_secret_field_name(key):
         # An opaque value is only recognisable next to its field name.
@@ -305,10 +305,13 @@ def _redact_text(text: str, key: str) -> str:
     return scrubbed
 
 
-def _build_delivery(event: str, target: WebhookTarget, body: bytes, delivery_id: str) -> dict[str, Any]:
-    """The masked, signed POST for one event.  Runs on the delivery worker: masking a long
-    conversation takes long enough to hold up the turn that fired the event."""
-    body = _redact_body(body)
+def _build_delivery(
+    event: str, target: WebhookTarget, body: bytes, delivery_id: str, home: Optional[str] = None,
+) -> dict[str, Any]:
+    """The masked, signed POST for one event of the profile at *home* (``None``: the process's own).
+    Runs on the delivery worker: masking a long conversation would hold up the turn that fired it."""
+    with push_state(home=home):
+        body = _redact_body(body)
     # X-Request-ID repeats the delivery id for receivers that dedupe retries on a request id: an
     # unsigned loopback route here, an older Hermes, a third party.
     headers = {

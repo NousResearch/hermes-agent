@@ -1139,6 +1139,8 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tablist'] {
   align-items: center;
   gap: 0.25rem;
+  padding-block: 0.1875rem;
+  margin-block: -0.1875rem;
 }
 
 /* Feather overflowing tab edges smoothly into the scroll buttons instead of hard-clipping text. */

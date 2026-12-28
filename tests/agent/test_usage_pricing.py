@@ -72,6 +72,34 @@ def test_direct_first_party_route_prices_models_missing_from_snapshot(models_dev
     assert (cost.status, cost.amount_usd) == expected
 
 
+_MODELS_DEV_OLLAMA = {
+    "ollama-cloud": {"models": {"deepseek-v4.1-flash:1214": {"cost": {"input": 0.15, "output": 0.6, "cache_read": 0.003}}}},
+}
+
+
+def test_ollama_cloud_direct_route_prices_from_models_dev(monkeypatch):
+    """ollama-cloud is a pay-per-token API: price it from its models.dev card on its own host
+    (or the provider default) instead of reporting every session as cost unknown."""
+    from agent import models_dev
+    import agent.usage_pricing as up
+
+    monkeypatch.setattr(models_dev, "_models_dev_cache", _MODELS_DEV_OLLAMA)
+    monkeypatch.setattr(up, "fetch_endpoint_model_metadata", lambda *_a, **_k: {})
+
+    cost = up.estimate_usage_cost(
+        "deepseek-v4.1-flash:1214", _USAGE, provider="ollama-cloud", base_url="https://ollama.com/v1",
+    )
+    assert (cost.status, cost.amount_usd) == ("estimated", Decimal("0.753"))
+    assert up.has_known_pricing("deepseek-v4.1-flash:1214", provider="ollama-cloud")
+
+    # the same provider name on a local endpoint or a relay keeps unknown — no list price inherited
+    for base_url in ("http://127.0.0.1:11434/v1", "https://relay.example.com/v1"):
+        other = up.estimate_usage_cost(
+            "deepseek-v4.1-flash:1214", _USAGE, provider="ollama-cloud", base_url=base_url,
+        )
+        assert (other.status, other.amount_usd) == ("unknown", None), base_url
+
+
 def test_normalize_usage_reads_deepseek_native_cache_hit_tokens():
     """DeepSeek's native API (api.deepseek.com) reports context-cache hits as
     top-level prompt_cache_hit_tokens / prompt_cache_miss_tokens (with

@@ -1,0 +1,41 @@
+name: hermes-antigravity-bridge
+title: Google Antigravity Bridge
+repo: https://github.com/shipley-c/hermes-antigravity-bridge
+sha: ae3c6228a30f5ada8ac0f2b2619de0406b948e45
+version: "0.1.0"
+requires_hermes: ">=1.1.1"
+description: >-
+  Embeds the official Google Antigravity (agy --hub) web UI directly inside the Hermes Agent
+  interface and bridges Antigravity to the local Hermes Kanban HTTP API on the same Linux host.
+  Intentionally embeds Google's stock agy --hub web client as-is rather than wrapping or
+  re-implementing private Antigravity APIs in order to comply with Google Antigravity's Terms
+  of Service. Ships a purpose-built 3-tool Kanban MCP (kanban_read, kanban_write, kanban_file)
+  paired with a companion hermes-kanban skill (loaded on demand for endpoint schemas and
+  workflows) instead of Hermes's built-in ~40-tool Kanban MCP, avoiding ~10k+ tokens of tool
+  schemas in every Antigravity conversation while authenticating locally via gateway.sock
+  native-http tickets. Disclosure — spawns and manages a local loopback-only agy --hub
+  subprocess, reverse-proxies HTTP/WebSocket traffic through Hermes's dashboard API, writes
+  the hermes-kanban MCP entry and skill into ~/.gemini/config, and reads Hermes's local
+  gateway.sock; no third-party telemetry, no credential-file reads, and no remote calls beyond
+  Google Antigravity's own client.
+maintainer: shipley-c
+tier: community
+category: desktop
+docs_url: https://github.com/shipley-c/hermes-antigravity-bridge#readme
+image: https://raw.githubusercontent.com/shipley-c/hermes-antigravity-bridge/ae3c6228a30f5ada8ac0f2b2619de0406b948e45/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/shipley-c/hermes-antigravity-bridge/ae3c6228a30f5ada8ac0f2b2619de0406b948e45/docs/screenshot-hub.jpg
+  - https://raw.githubusercontent.com/shipley-c/hermes-antigravity-bridge/ae3c6228a30f5ada8ac0f2b2619de0406b948e45/docs/screenshot-status-menu.png
+readme: true
+platforms:
+  - linux
+known_issues:
+  - Requires Google Antigravity CLI (agy) and Node.js installed on the same host as Hermes.
+  - >-
+    When accessing Hermes over a remote web UI, first-time Google sign-in may require clicking
+    "Trouble signing in?" inside the embedded view to finish OAuth in a local browser.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

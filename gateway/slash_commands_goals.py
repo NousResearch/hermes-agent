@@ -260,12 +260,14 @@ class GatewayGoalCommandsMixin:
         def _dispatch():
             from agent.review_engine import start_review
             from gateway.session_cold_review import cold_review_parent
+            # Whoever sent /review, never the cached agent's user: in a shared thread that is the last speaker.
+            sender = getattr(event.source, "user_id", None) or ""
             token = set_current_session_key(quick_key)
             try:
                 if cold_session_id is None:
-                    return start_review(agent, snapshot, instructions, images=images)
+                    return start_review(agent, snapshot, instructions, images=images, sender_id=sender)
                 with cold_review_parent(self, event.source, quick_key, cold_session_id) as parent:
-                    return start_review(parent, snapshot, instructions, images=images)
+                    return start_review(parent, snapshot, instructions, images=images, sender_id=sender)
             finally:
                 reset_current_session_key(token)
 

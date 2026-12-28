@@ -155,7 +155,11 @@ These hooks frame the user turn, not individual provider API attempts:
 Common `pre_llm_call` fields include `session_id`, `turn_id`,
 `user_message`, `conversation_history`, `is_first_turn`, `model`, `platform`,
 and `sender_id`. In a delegated child (`platform="subagent"`), `sender_id` is the
-sender inherited from the turn that spawned it.
+person who asked for it: the sender of the turn that spawned it, or whoever sent
+`/review`. A child routed to another profile, and every child it starts, reports
+`""`, so one profile's user ID never reaches another profile's plugins. In a chat
+several people share, an automatic turn nobody is known to have asked for (a
+`/goal` or `/loop` step, a Kanban wake, a `/review` result) also reports `""`.
 
 Common `post_llm_call` fields include `session_id`, `turn_id`,
 `user_message`, `assistant_response`, `conversation_history`, `model`, and
@@ -316,8 +320,9 @@ Subagent hooks describe delegated child-agent work:
 
 `subagent_start` fields include `parent_session_id`, `parent_turn_id`,
 `parent_subagent_id`, `child_session_id`, `child_subagent_id`, `child_role`,
-`child_goal`, and `sender_id` (the messaging user behind the spawning turn, or
-`""`).
+`child_goal`, and `sender_id` (the messaging user who asked for the child, or
+`""`). The hook fires in the launching profile, so it keeps the real sender even
+when the child runs in another profile.
 
 `subagent_stop` fields include parent/child session IDs, role/status fields,
 `child_summary`, `duration_ms`, and a metadata-only `tool_call_history`. Each

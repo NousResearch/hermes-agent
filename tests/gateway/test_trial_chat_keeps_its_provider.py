@@ -74,7 +74,7 @@ def _seed_replaced_pick(home, peer):
 
 
 def _replay(tmp_path, before, after, *, replaced_pick=False, **launch):
-    """Run the steps *before* and *after* a gateway restart: ``"default <endpoint>"``, ``"<chat> pick <endpoint>"``
+    """Run the steps *before* and *after* a gateway restart: ``"default <endpoint> [unnamed]"``, ``"<chat> pick <endpoint>"``
     or ``"<chat> <message>"``. *launch* is what every chat is created with. Returns the messages each endpoint was
     sent, in order, once it is known that each received its own key alone."""
     root, home, user = Path(__file__).resolve().parents[2], tmp_path / "state", tmp_path / "user"
@@ -83,11 +83,13 @@ def _replay(tmp_path, before, after, *, replaced_pick=False, **launch):
     (home / "auth.json").write_text(json.dumps(_guest()), encoding="utf-8")
     chats = {}
 
-    def configure(peers, default=None):
+    def configure(peers, default=None, model=None):
         # As the custom endpoint page saves them; "Use for new chats" also names one in ``model:``.
         providers = {name: {"name": name, "base_url": peer.url, "model": peer.model, "key_env": "ENDPOINT_KEY"}
                      for name, peer in peers.items() if name != "trial"}
         route = {"provider": default, "default": peers[default].model, "base_url": peers[default].url} if default else {}
+        if model == "unnamed":  # as a sign-in that names a provider and no model leaves it
+            del route["default"]
         (home / "config.yaml").write_text(json.dumps({
             "gateway": {"multiplex_profiles": False}, "auxiliary": {"title_generation": {"enabled": False}},
             "providers": providers, "model": route}), encoding="utf-8")
@@ -134,18 +136,21 @@ def _replay(tmp_path, before, after, *, replaced_pick=False, **launch):
             asyncio.run(drive(desc, peers, after))
         for name in ("private", "office", "third"):
             assert peers[name].keys <= {"Bearer endpoint-key"}, name
+            assert not peers[name].requests or peers[name].requests[-1]["model"] == peers[name].model, name
         return {name: [next(m["content"] for m in reversed(r["messages"]) if m["role"] == "user")
                        for r in peer.requests] for name, peer in peers.items()}
 
 
 def test_a_trial_chat_leaves_the_trial_once_and_a_pick_in_it_holds(tmp_path):
-    """Picking the trial's own model (``free``) is not a way off it: that chat still moves once."""
+    """Picking the trial's own model on the trial (``free``) is not a way off it: that chat still moves once. Picked
+    after a default took the chat (``back``), it holds. A default naming no model yet does not settle ``late``."""
     sent = _replay(tmp_path, [
         "plain p1", "free f1", "free pick trial", "free f2", "picked k1", "picked pick private", "picked k2",
-        "default office", "plain p2", "free f3", "picked k3", "default third", "plain p3", "free f4", "picked k4",
-    ], ["plain p5", "free f5", "picked k5"])
-    assert sent == {"trial": ["p1", "f1", "f2", "k1"], "private": ["k2", "k3", "k4", "k5"],
-                    "office": ["p2", "f3", "p3", "f4", "p5", "f5"], "third": []}
+        "back b1", "late l1", "default office", "back pick trial", "back b2", "plain p2", "free f3", "picked k3",
+        "default third", "back b3", "plain p3", "free f4", "picked k4",
+    ], ["plain p5", "free f5", "picked k5", "back b4", "default third unnamed", "late l2", "default third", "late l3"])
+    assert sent == {"trial": ["p1", "f1", "f2", "k1", "b1", "l1", "b2", "b3", "b4"], "private": ["k2", "k3", "k4", "k5"],
+                    "office": ["p2", "f3", "p3", "f4", "p5", "f5"], "third": ["l2", "l3"]}
 
 
 def test_a_pick_an_earlier_build_already_replaced_stays_replaced(tmp_path):

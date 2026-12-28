@@ -10,6 +10,7 @@ tier: community
 category: tools
 requires_hermes: ">=1.0.0"
 docs_url: https://github.com/Farid18baku/supabird-mcp/tree/main/plugins/hermes#readme
+image: https://raw.githubusercontent.com/Farid18baku/supabird-mcp/6c49dd3ab14fc056eb4bffbd0800107c51604d6f/docs/integrations/img/hermes-banner-1200x600.png
 platforms: []
 capabilities:
   provides_tools: []

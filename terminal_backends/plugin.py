@@ -71,10 +71,6 @@ class _Foreground:
         if self._closing:
             raise EnvironmentConnectionError("The terminal sandbox is closed")
 
-    def busy(self) -> bool:
-        with self._cond:
-            return self._starting > 0 or any(p.poll() is None for p in self._running)
-
     def start(self, spawn: Callable[[], subprocess.Popen], kill: Callable[[subprocess.Popen], None], *,
               track: bool = True) -> subprocess.Popen:
         """Run *spawn*, whose process must already carry what *kill* needs: a cleanup that began meanwhile
@@ -108,13 +104,51 @@ class _Foreground:
             self._cond.wait_for(lambda: self._starting == 0, timeout=_LAUNCH_WAIT_S)
 
 
+class SharedClose:
+    """The provider's ``close()`` for one shell, or for a retired one and its replacements: they may use the same
+    container, so each shell's ``close()`` waits until the last of them is done."""
+
+    def __init__(self) -> None:
+        self._lock, self._users, self._due = threading.Lock(), 1, list[Callable[[], None]]()
+
+    def join(self) -> "SharedClose":
+        with self._lock:
+            self._users += 1
+        return self
+
+    def leave_if_last(self) -> "SharedClose | None":
+        if self._users > 1:
+            return self
+        self.leave()
+        return None
+
+    def leave(self, close: Callable[[], None] | None = None) -> None:
+        with self._lock:
+            self._users -= 1
+            self._due += [close] if close else []
+            due, self._due = (self._due, []) if self._users <= 0 else ([], self._due)
+        for number, run in enumerate(due, 1):
+            try:
+                run()
+            except Exception:
+                if number == len(due):
+                    raise
+                logger.warning("Closing a replaced sandbox failed", exc_info=True)
+
+
 class _GuardedServices(LongLivedProcessMixin):
     """Long-lived processes started through the shell's ``_foreground``, so none starts once cleanup began."""
 
     _foreground: _Foreground
+    _closing: SharedClose | None  # None once this shell is cleaned up
     # _Foreground.stop already waited for starts in progress; one still stalled must not hold up close().
     _long_lived_lock_wait_s = 1.0
     _long_lived_stop_wait_s = _LAUNCH_WAIT_S
+
+    def _close_sandbox(self, close: Callable[[], None]) -> None:
+        closing, self._closing = self._closing, None  # cleanup() may run again, from __del__
+        if closing is not None:
+            closing.leave(close)
 
     def _check_launch_allowed(self) -> None:
         self._foreground.refuse_if_closing()  # the prefix calls may have outlasted the cleanup's wait
@@ -130,6 +164,7 @@ class SandboxedShell(_GuardedServices, LocalEnvironment):
     def __init__(self, sandbox: HostSandbox, cwd: str, timeout: int, scratch: str, persistent: bool) -> None:
         self._shell_policy = sandbox
         self._sandbox = sandbox
+        self._closing = SharedClose()
         self._foreground = _Foreground()
         self._initial_cwd = ""
         # Read by ProcessRegistry.spawn_via_env, the one place a background launch starts.
@@ -189,7 +224,7 @@ class SandboxedShell(_GuardedServices, LocalEnvironment):
             self._foreground.stop(self)
             super().cleanup()
         finally:
-            self._sandbox.close()
+            self._close_sandbox(self._sandbox.close)
 
 
 class TransportShell(BaseEnvironment):
@@ -261,6 +296,7 @@ class PrefixedShell(_GuardedServices, HostEnvShell):
                  persistent: bool, sudo_probe: bool) -> None:
         self._shell_policy = backend
         self._backend = backend
+        self._closing = SharedClose()
         self._foreground = _Foreground()
         self._remote_kills: list[subprocess.Popen] = []
         self._remote_kills_lock = threading.RLock()  # reentrant: an exit signal can kill on the same thread
@@ -414,7 +450,7 @@ class PrefixedShell(_GuardedServices, HostEnvShell):
                 wait_remote_kills(self._remote_kills)
                 self._remove_snapshots()
             finally:
-                self._backend.close()
+                self._close_sandbox(self._backend.close)
 
 
 @dataclass(frozen=True, slots=True)
@@ -496,11 +532,6 @@ def leave_plugin_host(env: object) -> SandboxOpening | ShellOpening:
         except Exception as exc:
             raise refusal from exc
     raise refusal
-
-
-def shell_is_busy(env: object) -> bool:
-    """Whether a command runs, or is starting, in *env*."""
-    return isinstance(env, (SandboxedShell, PrefixedShell)) and env._foreground.busy()
 
 
 def hosted_shell(opened: object) -> SandboxedShell | PrefixedShell:

@@ -273,9 +273,21 @@ def _stamp_plugin_env(env_obj, provider, cwd):
     return env_obj
 
 
-def _build_plugin_env(*, env_type, image, cwd, timeout, cc, task_id, **_):
-    from terminal_backends.lifecycle import close_retired_env  # health: allow PLC0415 -- lifecycle imports this module
-    close_retired_env(task_id)  # first: the new sandbox may resume the same container
+def _build_plugin_env(*, task_id, **options):
+    from terminal_backends.lifecycle import retire_env  # health: allow PLC0415 -- lifecycle imports this module
+    share = retire_env(task_id)  # first: the new sandbox may resume the same container
+    env_obj = None
+    try:
+        env_obj = _open_plugin_env(task_id=task_id, **options)
+        return env_obj
+    finally:
+        if share is not None and getattr(env_obj, "_closing", None) is not None:
+            env_obj._closing = share
+        elif share is not None:
+            share.leave()
+
+
+def _open_plugin_env(*, env_type, image, cwd, timeout, cc, task_id, **_):
     provider = _get_plugin_env_provider(env_type)
     if provider is not None:
         if is_hosted_object(provider) and not getattr(provider, "_hermes_host_sandbox", False):

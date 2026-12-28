@@ -12,8 +12,9 @@ import sys
 import inspect
 import threading
 import time
+import weakref
 from contextlib import contextmanager
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 from terminal_backends.backends import (
     _container_config_from_config,
     _local_config_from_config,
@@ -23,6 +24,9 @@ from terminal_backends.backends import (
 from terminal_backends.config import _quiet
 from terminal_backends.environment_foreground import kill_live_foreground_processes
 from terminal_backends.teardown_scope import owner_scope, wait_for_finalizers
+
+if TYPE_CHECKING:
+    from terminal_backends.plugin import SharedClose
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("tools.terminal_tool")
@@ -171,7 +175,6 @@ def _cleanup_inactive_envs(lifetime_seconds: int = 300):
         _last_activity,
     )
     current_time = time.time()
-    close_finished_retired_envs()
 
     # Sandboxes with active background processes stay alive (refresh activity). Match the
     # environment key or object, never the spawning owner id: the key is ``session:<id>``,
@@ -355,7 +358,8 @@ def cleanup_all_environments():
     # ...and one that already exited may have left a daemonized descendant in its scope.
     from terminal_backends.local import stop_foreground_scopes  # health: allow PLC0415 -- host-exit only; the lifecycle module must import without the local backend (a remote-only terminal loads just its own backend)
     stop_foreground_scopes()
-    close_finished_retired_envs(exiting=True)
+    for env in list(_retired_envs):
+        _teardown_env(env, "of a replaced plugin")
     cleaned = 0
     for task_id in list(_active_environments.keys()):
         try:
@@ -400,46 +404,29 @@ def cleanup_vm(task_id: str, *, force_remove: bool = False):
     )
 
 
-# Retired envs (``is_retired_env``) that left the cache while something still ran in them: (cache key, env).
-_retired_envs: list[tuple[str, Any]] = []
+# Retired envs (``is_retired_env``) out of the cache that a call, a background job or a Python cell still holds.
+_retired_envs: weakref.WeakSet[Any] = weakref.WeakSet()
 
 
-def close_retired_env(key: str) -> None:
-    """Drop the env cached under *key* when its hosted sandbox is retired (``is_retired_env``), before a new one
-    opens there. One that still runs something is closed when that ends (``close_finished_retired_envs``)."""
+def retire_env(key: str) -> "SharedClose | None":
+    """Drop the env cached under *key* when its hosted sandbox is retired (``is_retired_env``). Nobody closes it
+    under whoever holds it: it cleans itself up when the last of them lets go (``BaseEnvironment.__del__``). While
+    one does, returns a share of its ``close()`` for the env opened next, which may resume the same container."""
     from tools.terminal_tool import (  # health: allow PLC0415 -- tools.terminal_tool imports this module; the cache is read at call time
         _active_environments, _env_lock)
     with _env_lock:
         env = _active_environments.get(key)
         if env is None or not is_retired_env(env):
-            return
+            return None
         del _active_environments[key]
-        _retired_envs.append((key, env))
-    _clear_file_ops_cache(key)
+        _retired_envs.add(env)
     logger.info("The plugin behind the sandbox for task %s was reloaded or stopped; not reusing it", key[:16])
-    close_finished_retired_envs()
-
-
-def close_finished_retired_envs(*, exiting: bool = False) -> None:
-    """Close the retired envs nothing runs in any more (all of them when *exiting*). Called when a background
-    process ends, and by the idle reaper for a command or a Python cell that outlasted the reload."""
-    if not _retired_envs:
-        return
-    from terminal_backends.plugin import shell_is_busy  # health: allow PLC0415 -- only a plugin sandbox gets here
-    from terminal_backends.process_registry import process_registry  # health: allow PLC0415 -- as in _settle_env_processes
-    from tools.code_kernel_remote import cell_running_in, stop_kernels_in  # health: allow PLC0415 -- it imports the backends
-    from tools.terminal_tool import _env_lock  # health: allow PLC0415 -- tools.terminal_tool imports this module
-    for entry in list(_retired_envs):
-        key, env = entry
-        if not exiting and (shell_is_busy(env) or cell_running_in(env)
-                            or process_registry._any_running(lambda s, env=env: s.env_ref is env)):
-            continue
-        with _env_lock:  # one caller closes it
-            if not any(kept is entry for kept in _retired_envs):
-                continue
-            _retired_envs[:] = [kept for kept in _retired_envs if kept is not entry]
-        stop_kernels_in(env)  # through the env, so before it closes
-        _teardown_env(env, key)
+    from tools.code_kernel_remote import stop_idle_kernels_in  # health: allow PLC0415 -- it imports the backends
+    _clear_file_ops_cache(key)
+    stop_idle_kernels_in(env)
+    share = env._closing.join() if env._closing is not None else None
+    del env
+    return share.leave_if_last() if share is not None else None
 
 
 def _evict_environment_for_task(task_id: Optional[str]) -> None:

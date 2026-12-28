@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 
 import type { BrowserWindow, DisplayMediaRequestHandlerHandlerRequest, Session, Streams } from 'electron'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { installQuickEntryWindowPicker } from './quick-entry-window-picker-ipc'
 
@@ -22,7 +22,14 @@ vi.mock('electron', () => ({
 }))
 vi.mock('./window-below', () => ({ enumerateWindowsFrontToBack: enumerate }))
 
-describe.runIf(process.platform === 'win32')('Quick Entry selected window', () => {
+describe('Quick Entry selected window on Windows', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const log = vi.fn<(line: string) => void>()
+
+  // Electron is mocked, so every CI lane can check the Windows capture path.
+  beforeAll(() => Object.defineProperty(process, 'platform', { ...platform, value: 'win32' }))
+  afterAll(() => Object.defineProperty(process, 'platform', platform))
+
   const selected = { id: 'window:42:0' }
   const frame = {
     mainFrame: {},
@@ -45,7 +52,7 @@ describe.runIf(process.platform === 'win32')('Quick Entry selected window', () =
   async function setup() {
     const sender = Object.assign(new EventEmitter(), { id: 7, mainFrame: {} })
     const win = Object.assign(new EventEmitter(), { webContents: sender })
-    const picker = installQuickEntryWindowPicker(() => true, vi.fn())
+    const picker = installQuickEntryWindowPicker(() => true, vi.fn(), log)
     picker.bind(win as unknown as BrowserWindow)
     const invoke = (name: string, value?: string) =>
       handle.mock.calls.findLast(([key]) => key === 'hermes:quick-entry:' + name)![1](
@@ -91,6 +98,10 @@ describe.runIf(process.platform === 'win32')('Quick Entry selected window', () =
     getSources.mockResolvedValueOnce([{ id: 'screen:42:0' }, { id: 'window:420:0' }])
     expect(await first.capture()).toEqual({ ok: false, reason: 'unavailable' })
     expect(createView).not.toHaveBeenCalled()
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      '[quick-entry] window not attached: the system does not offer this window for capture'
+    )
+    log.mockClear()
 
     const { capture, hide } = await setup()
     frame.executeJavaScript.mockImplementationOnce(() => {
@@ -101,5 +112,17 @@ describe.runIf(process.platform === 'win32')('Quick Entry selected window', () =
     expect(await capture()).toEqual({ ok: false, reason: 'expired' })
     expect(frame.close).toHaveBeenCalledOnce()
     expect(frame.session.setDisplayMediaRequestHandler).toHaveBeenLastCalledWith(null)
+    // Dismissing Quick Entry is not a failed pick.
+    expect(log).not.toHaveBeenCalled()
+  })
+
+  it('logs what changed about a refused window without its title', async () => {
+    const { capture, hide } = await setup()
+    enumerate.mockResolvedValue([
+      { app: 'Test', title: 'Private Journal', id: 42, pid: process.pid + 1, bounds: { width: 800, height: 600 } }
+    ])
+    expect(await capture()).toEqual({ ok: false, reason: 'unavailable' })
+    expect(log.mock.calls).toEqual([['[quick-entry] window not attached: window changed after it was listed: title']])
+    hide()
   })
 })

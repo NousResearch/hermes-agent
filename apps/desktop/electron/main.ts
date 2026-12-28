@@ -15434,7 +15434,6 @@ ipcMain.handle('hermes:quick-entry:settings:set', async (_event, patch) => {
   }
 
   writeQuickEntrySettings(next)
-
   return applyQuickEntrySettings(next)
 })
 
@@ -15486,7 +15485,7 @@ ipcMain.handle('hermes:quick-entry:submit', async (event, payload) => {
   })
 })
 
-const windowPicker = installQuickEntryWindowPicker(sender => !!quickEntryWindow?.isVisible() && sender === quickEntryWindow.webContents, writeComposerImage)
+const windowPicker = installQuickEntryWindowPicker(sender => !!quickEntryWindow?.isVisible() && sender === quickEntryWindow.webContents, writeComposerImage, rememberLog)
 
 // Main cannot invoke the primary renderer, so the primary returns by id. Stale
 // or duplicate acknowledgements are intentionally ignored (#85590).

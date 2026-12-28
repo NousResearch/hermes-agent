@@ -50,8 +50,12 @@ export async function captureSelectedWindow(id: number, owner?: AbortSignal): Pr
     })
     const sources = await Promise.race([cancelled.promise, lookup])
     const source = sources?.find(item => item.id.startsWith(`window:${id}:`))
-    if (!source || signal.aborted) {
+    if (signal.aborted) {
       return null
+    }
+
+    if (!source) {
+      throw new Error('the system does not offer this window for capture')
     }
 
     const view = new WebContentsView({

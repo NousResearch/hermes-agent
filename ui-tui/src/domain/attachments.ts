@@ -18,8 +18,11 @@ import { PASTE_SNIPPET_RE } from '../protocol/paste.js'
 export const imageToken = (index: number) => t('libText.attachments.imageToken', index)
 
 export const imageAttachments = (value: string, tokens: ComposerToken[]): ImageAttachment[] =>
-  tokens.flatMap(token => (token.kind === 'image' || token.kind === 'media') && token.mime && value.includes(token.label)
-    ? [{ path: token.path, mime: token.mime }] : [])
+  tokens.flatMap(token =>
+    (token.kind === 'image' || token.kind === 'media') && token.mime && value.includes(token.label)
+      ? [{ path: token.path, mime: token.mime }]
+      : []
+  )
 
 /** The chip for an audio file or video the gateway queued: `[[ Audio: beeps.wav ]]`. */
 export const mediaToken = (media: 'audio' | 'video', name: string) =>

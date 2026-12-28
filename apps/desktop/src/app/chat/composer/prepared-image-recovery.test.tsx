@@ -9,20 +9,41 @@ import { PreparedImageRecovery } from './prepared-image-recovery'
 const notifyError = vi.hoisted(() => vi.fn())
 vi.mock('@/store/notifications', async original => ({ ...(await original<object>()), notifyError }))
 // Spyable: an ES module's own exports are not.
-vi.mock('@/app/session/hooks/use-prompt-actions/prepared-submissions', async original => ({ ...(await original<object>()) }))
+vi.mock('@/app/session/hooks/use-prompt-actions/prepared-submissions', async original => ({
+  ...(await original<object>())
+}))
 
 const { listPreparedImageDrafts, preparedSubmissionKey, writePreparedSubmission } = submissions
 
-afterEach(() => { localStorage.clear() })
+afterEach(() => {
+  localStorage.clear()
+})
 
 test('reopened composer offers exact image occurrence only for its original destination', async () => {
   const request = vi.fn()
   const destination = captureSubmissionDestination('original', request)
-  const attachments = [{ id: 'image', occurrenceId: 'occurrence', kind: 'image' as const, label: 'image.png', path: '/cache/images/exact.png', mime: 'image/png' }]
+  const attachments = [
+    {
+      id: 'image',
+      occurrenceId: 'occurrence',
+      kind: 'image' as const,
+      label: 'image.png',
+      path: '/cache/images/exact.png',
+      mime: 'image/png'
+    }
+  ]
   const key = preparedSubmissionKey('original', destination, '  retained image  ', attachments)
-  await writePreparedSubmission(key, { id: 'submission', owner: destination.owner, text: 'expanded wire', attachments, params: { session_id: 'original' } })
+  await writePreparedSubmission(key, {
+    id: 'submission',
+    owner: destination.owner,
+    text: 'expanded wire',
+    attachments,
+    params: { session_id: 'original' }
+  })
   const restore = vi.fn()
-  const view = render(<PreparedImageRecovery occupied={false} onRestore={restore} request={request} sessionKey="elsewhere" />)
+  const view = render(
+    <PreparedImageRecovery occupied={false} onRestore={restore} request={request} sessionKey="elsewhere" />
+  )
   await waitFor(() => expect(request).not.toHaveBeenCalled())
   expect(screen.queryByRole('button')).toBeNull()
   view.rerender(<PreparedImageRecovery occupied={false} onRestore={restore} request={request} sessionKey="original" />)
@@ -37,9 +58,17 @@ test('recovery never overwrites a newer draft or offers an ambiguous legacy send
   const attachments = [{ id: 'image', kind: 'image' as const, label: 'image.png' }]
 
   for (const legacyAttempted of [false, true]) {
-    await writePreparedSubmission(preparedSubmissionKey('original', destination, String(legacyAttempted), attachments), {
-      id: String(legacyAttempted), owner: destination.owner, text: String(legacyAttempted), attachments, params: {}, legacyAttempted
-    })
+    await writePreparedSubmission(
+      preparedSubmissionKey('original', destination, String(legacyAttempted), attachments),
+      {
+        id: String(legacyAttempted),
+        owner: destination.owner,
+        text: String(legacyAttempted),
+        attachments,
+        params: {},
+        legacyAttempted
+      }
+    )
   }
 
   const restore = vi.fn()
@@ -54,9 +83,24 @@ test('recovery never overwrites a newer draft or offers an ambiguous legacy send
 test('discarding a prepared image draft retires it without restoring the composer', async () => {
   const request = vi.fn()
   const destination = captureSubmissionDestination('original', request)
-  const attachments = [{ id: 'image', occurrenceId: 'occurrence', kind: 'image' as const, label: 'image.png', path: '/cache/images/exact.png', mime: 'image/png' }]
+  const attachments = [
+    {
+      id: 'image',
+      occurrenceId: 'occurrence',
+      kind: 'image' as const,
+      label: 'image.png',
+      path: '/cache/images/exact.png',
+      mime: 'image/png'
+    }
+  ]
   const key = preparedSubmissionKey('original', destination, 'retained image', attachments)
-  await writePreparedSubmission(key, { id: 'submission', owner: destination.owner, text: 'retained image', attachments, params: { session_id: 'original' } })
+  await writePreparedSubmission(key, {
+    id: 'submission',
+    owner: destination.owner,
+    text: 'retained image',
+    attachments,
+    params: { session_id: 'original' }
+  })
   const restore = vi.fn()
   const view = render(<PreparedImageRecovery occupied onRestore={restore} request={request} sessionKey="original" />)
 
@@ -78,13 +122,18 @@ test('a draft whose discard fails keeps its card and leaves the other drafts alo
   for (const text of ['first', 'second']) {
     const attachments = [{ id: text, kind: 'image' as const, label: `${text}.png` }]
     await writePreparedSubmission(preparedSubmissionKey('original', destination, text, attachments), {
-      id: text, owner: destination.owner, text, attachments, params: {}
+      id: text,
+      owner: destination.owner,
+      text,
+      attachments,
+      params: {}
     })
   }
 
   render(<PreparedImageRecovery occupied onRestore={vi.fn()} request={request} sessionKey="original" />)
   await screen.findByText('first')
-  const discard = (text: string) => within(screen.getByText(text).parentElement!).getByRole('button', { name: 'Discard' })
+  const discard = (text: string) =>
+    within(screen.getByText(text).parentElement!).getByRole('button', { name: 'Discard' })
 
   const retire = vi.spyOn(submissions, 'removePreparedSubmission').mockRejectedValueOnce(new Error('disk full'))
   fireEvent.click(discard('first'))

@@ -321,6 +321,51 @@ async def test_an_unexpected_error_costs_only_its_own_attachment(proxy, monkeypa
     assert "RuntimeError" in caplog.text and "s3cret" not in caplog.text
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name, value", [
+    ("ALL_PROXY", "socks4://user:hunter2@127.0.0.1:1"),
+    ("ALL_PROXY", "http://user:hunter2@127.0.0.1:port"),
+    ("HTTPS_PROXY", "socks4://user:hunter2@127.0.0.1:1"),
+    ("NO_PROXY", "bücher.de"),
+    ("NO_PROXY", "other.example:*"),
+])
+async def test_a_proxy_setting_for_other_downloads_does_not_stop_this_one(proxy, monkeypatch, caplog, name, value):
+    caplog.set_level("DEBUG")
+    monkeypatch.setenv(name, value)
+    path = await _client().download("http://cdn.example/a.png")
+    assert path and [seen for seen, _headers in proxy.seen] == ["http://cdn.example/a.png"]
+    Path(path).unlink()
+    assert "hunter2" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env, fetched", [
+    ({"ALL_PROXY": "socks4://127.0.0.1:1"}, True),  # urllib ignores ALL_PROXY
+    ({"HTTP_PROXY": "socks4://127.0.0.1:1", "NO_PROXY": "127.0.0.1"}, True),
+    ({"HTTP_PROXY": "socks4://127.0.0.1:1"}, False),  # its own proxy: failing beats going around it
+], ids=["all", "excluded", "own"])
+async def test_an_unusable_proxy_is_only_passed_by_where_it_does_not_apply(internal, monkeypatch, env, fetched):
+    monkeypatch.setattr(url_safety, "_global_allow_private_urls", lambda: True)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    path = await _client().download(f"http://127.0.0.1:{internal.server_port}/x.png")
+    assert bool(path) is fetched and len(internal.seen) == int(fetched)
+    if path:
+        Path(path).unlink()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["bücher.example", "xn--bcher-kva.example"])
+async def test_a_unicode_name_can_be_excluded_from_the_proxy(internal, proxy, monkeypatch, host):
+    monkeypatch.setattr(url_safety, "_global_allow_private_urls", lambda: True)
+    monkeypatch.setattr(url_safety, "_getaddrinfo", lambda _host, port=None: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port or 0))])
+    monkeypatch.setenv("NO_PROXY", "bücher.example")
+    path = await _client().download(f"http://{host}:{internal.server_port}/x.png")
+    assert path and len(internal.seen) == 1 and proxy.seen == []
+    Path(path).unlink()
+
+
 @pytest.fixture
 def multiplexed(tmp_path, monkeypatch, internal):
     """``build(primary, work)``: a relay adapter of a gateway serving both profiles, each with its own

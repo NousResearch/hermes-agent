@@ -98,25 +98,39 @@ def _refuse_unsafe_redirect(response: Any) -> None:
 def _environment_proxy_mounts() -> dict[str, Any]:
     """The mounts httpx builds from the proxy environment, for the spellings it refuses too
     (``socks://``, ``NO_PROXY=[::1]``). ``normalize_proxy_env_vars`` would rewrite them for the whole
-    process, and urllib, which fetches the re-hosts, needs the brackets to exclude an IPv6 connector."""
+    process, and urllib, which fetches the re-hosts, needs the brackets to exclude an IPv6 connector.
+
+    httpx refuses to build a client over one value it cannot use; here such a value costs only the
+    downloads it applies to."""
     import httpx
+
+    def unusable(_request: Any) -> Any:
+        raise httpx.ProxyError("the proxy configured for this scheme is not one httpx can use")
 
     proxies = urllib.request.getproxies()
     excluded = [entry.strip() for entry in sanitize_no_proxy_entries(proxies.get("no")).split(",")]
     if "*" in excluded:
         return {}
-    mounts: dict[str, Any] = {
-        f"{scheme}://": httpx.HTTPTransport(proxy=proxy)
-        for scheme in ("http", "https", "all") if (proxy := normalize_proxy_url(proxies.get(scheme)))
-    }
+    mounts: dict[str, Any] = {}
+    for scheme in ("http", "https", "all"):
+        if proxy := normalize_proxy_url(proxies.get(scheme)):
+            try:
+                mounts[f"{scheme}://"] = httpx.HTTPTransport(proxy=proxy)
+            except (ValueError, httpx.InvalidURL):
+                # Never the value: it can carry a password.
+                logger.debug("relay media: the %s proxy setting is not one httpx can use", scheme)
+                if scheme != "all":  # ALL_PROXY is ignored, as urllib does; the others must not become a direct dial
+                    mounts[f"{scheme}://"] = httpx.MockTransport(unusable)
     for entry in filter(None, excluded):
         try:
             ipaddress.ip_network(entry, strict=False)
-            exact = True
-        except ValueError:
-            exact = entry.lower() == "localhost"
-        host = f"[{entry}]" if exact and ":" in entry else entry
-        mounts[entry if "://" in entry else f"all://{'' if exact else '*'}{host}"] = None
+            host = f"[{entry}]" if ":" in entry else entry
+        except ValueError:  # httpx takes ``bücher.de``, not ``*bücher.de``
+            host = entry if entry.lower() == "localhost" or not entry.isascii() else f"*{entry}"
+        pattern = entry if "://" in entry else f"all://{host}"
+        with contextlib.suppress(httpx.InvalidURL):  # ``x.example:*`` excludes nothing, as in urllib
+            httpx.URL(pattern)
+            mounts[pattern] = None
     return mounts
 
 

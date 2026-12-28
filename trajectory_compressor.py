@@ -32,9 +32,9 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskPr
 from rich.console import Console
 from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home
 from agent.compaction.stubs import elide_middle
-from agent.redact import contains_secret_prefix, redact_sensitive_text
+from agent.redact import _may_start_prefixed_token, redact_sensitive_text
 from agent.retry_utils import jittered_backoff
-from agent.trajectory import redact_trajectory_value
+from agent.trajectory import _redact_json, redact_trajectory_value
 from hermes_cli.env_loader import load_hermes_dotenv
 from hermes_cli._startup_fast import project_root_str
 
@@ -42,7 +42,10 @@ from hermes_cli._startup_fast import project_root_str
 load_hermes_dotenv(hermes_home=get_hermes_home(), project_env=Path(project_root_str()) / ".env")
 
 
-_ESCAPE_THEN_WORD_RE = re.compile(r"(\\[bfnrt]|(?<![A-Za-z0-9_-]))([A-Za-z0-9][A-Za-z0-9_.+/=-]{9,})")
+# A word may start with ``_`` or ``-``, so the redactor sees that a key is glued to it (``_sk-build-scripts``).
+_ESCAPE_THEN_WORD_RE = re.compile(r"(\\[bfnrt]|)([A-Za-z0-9_-][A-Za-z0-9_.+/=%-]{9,})")
+# Key formats that do not read as the start of a folder name, and whose body can lack a long mixed run.
+_VENDOR_KEY_RE = re.compile(r"AKIA|AIza|AQ\.|SG\.|gAAAA|GR1348941|xox[a-eprs]-|xapp-\d|gl[a-z]+-")
 
 
 def _scrub_turn(value: Any) -> Any:
@@ -54,7 +57,10 @@ def _scrub_turn(value: Any) -> Any:
     tool result into the next and drop what is between.
     """
     try:
-        value = redact_trajectory_value(value)
+        if isinstance(value, (dict, list)):  # another tool's file: the same rules as for stored tool JSON
+            value = json.dumps(_redact_json(value), ensure_ascii=False)
+        else:
+            value = redact_trajectory_value(value)
     except (ValueError, RecursionError):  # tool JSON the decoder refuses (huge number, deep nesting)
         value = redact_sensitive_text(str(value), force=True)
     if not isinstance(value, str):
@@ -64,10 +70,10 @@ def _scrub_turn(value: Any) -> Any:
 
 def _scrub_word(m: re.Match[str]) -> str:
     escape, word = m.groups()
-    if not contains_secret_prefix(word):
+    if not _may_start_prefixed_token(word):
         return m[0]
-    if not escape:
-        return redact_sensitive_text(word, force=True)
+    if not escape or _VENDOR_KEY_RE.match(word):
+        return escape + redact_sensitive_text(word, force=True)
     # ``\tsk-build-scripts`` can be a Windows path as well: the ``_`` asks for the redactor's rule for a key glued
     # to other text, which wants a random-looking body.
     return escape + redact_sensitive_text(f"_{word}", force=True)[1:]

@@ -338,6 +338,49 @@ def test_a_tool_result_between_key_markers_of_its_neighbours_is_kept(monkeypatch
 @_BOTH
 @pytest.mark.parametrize("path", [
     r"C:\new\tools\readme.txt", r"C:\projects\tsk-build-scripts\README.md", r"C:\work\rsk-documentation\index.html",
-    r"C:\projects\_sk-build-scripts\README.md"])
+    r"C:\projects\_sk-build-scripts\README.md", r"C:\work\backup-sk-build-scripts\README.md",
+    r"C:\infra\tfc-infrastructure\main.tf"])
 def test_a_windows_path_is_sent_unchanged(monkeypatch, use_async, path):
     assert path in _prompt_for(monkeypatch, use_async, f"{path} {FILLER}")
+
+
+# Keys whose format allows a body without one long mixed run of letters and digits.
+SLACK_COOKIE = "xoxd-" + "Ab3dE5gH%2B" * 5 + "x9%3D"
+SHORT_HEAD_COOKIE = "xoxd-" + "Ab3d%2F" * 8 + "x9%3D"  # fewer than 10 characters before the first ``%``
+
+
+@_BOTH
+@pytest.mark.parametrize(("name", "body"), [
+    (SLACK_COOKIE, "%2BAb3dE5gH"), (SHORT_HEAD_COOKIE, "%2FAb3d"), (f"backup-{MIXED_KEY}", MIXED_KEY), (f"_{MIXED_GHP}", MIXED_GHP),
+], ids=["url-encoded-cookie", "url-encoded-cookie-short-head", "key-glued-to-a-word", "key-after-an-underscore"])
+def test_an_object_name_is_checked_for_every_key_the_redactor_knows(monkeypatch, use_async, name, body):
+    prompt = _prompt_for(monkeypatch, use_async, _tool_json("tool_response", {"content": {name: {"used_by": "first owner"}}}) + FILLER)
+    assert body not in prompt
+    assert "first owner" in prompt
+
+
+@_BOTH
+@pytest.mark.parametrize("key", [
+    "AKIA" + "QWERTYUIOPASDFGH", "AIza" + "Sy-Ab3_dE5" * 4, "xoxb-" + "123456789012-" * 2 + "aB3dE5gH7j", SLACK_COOKIE, SHORT_HEAD_COOKIE,
+    "xapp-1-" + "A0B1C2D3E4-" + "123456789012-" + "ab12cd34ef", "glpat-" + "aB3_dE5gH-" * 2,
+], ids=["aws", "google", "slack-bot", "slack-cookie", "slack-cookie-short-head", "slack-app", "gitlab"])
+def test_a_vendor_key_after_an_escape_needs_no_random_looking_body(monkeypatch, use_async, key):
+    turn = _terminal(json.dumps({"log": f"ok\n{key}\nrequest succeeded"}))
+    prompt = _prompt_for(monkeypatch, use_async, turn + FILLER)
+    assert key not in prompt and key[8:-6] not in prompt
+    assert f"\\n{key[:4]}" in prompt  # the escape in front of the masked key stays
+    assert "request succeeded" in prompt
+
+
+@_BOTH
+@pytest.mark.parametrize("wrap", [lambda value: value, lambda value: [value]], ids=["object", "list"])
+def test_a_turn_value_that_is_not_text_is_scrubbed_like_stored_tool_json(monkeypatch, use_async, wrap):
+    other = SECRET[:8] + "Z" * (len(SECRET) - 12) + SECRET[-4:]  # masks to the same text as SECRET
+    value = wrap({SECRET: {"used_by": "first owner"}, other: {"used_by": "second owner"},
+                  "api_key": "correct-horse-battery", "output": "y" * 5000})
+    before = json.dumps(value)
+    prompt = _prompt_for(monkeypatch, use_async, value)
+    assert SECRET not in prompt and other not in prompt and "correct-horse-battery" not in prompt
+    assert "first owner" in prompt and "second owner" in prompt
+    assert "y" * 2000 not in prompt  # cut like any long turn
+    assert json.dumps(value) == before

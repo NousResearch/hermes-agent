@@ -7,7 +7,13 @@ import {
   prunePendingRestartForList,
   settleAgentPluginToggleRestart
 } from '@/store/agent-plugin-restart'
-import { checkDesktopHalves, followDesktopHalves, followerFor } from '@/store/follow-desktop-halves'
+import {
+  checkDesktopHalves,
+  followDesktopHalves,
+  followerFor,
+  isActiveWindowAgentScope,
+  syncEnabledDesktopHalves
+} from '@/store/follow-desktop-halves'
 import { notifyError } from '@/store/notifications'
 
 /**
@@ -218,10 +224,15 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
       $agentPluginsError.set(null)
       prunePendingRestartForList(normalizedRows, scope, request.ownerKey)
 
+      if (isActiveWindowAgentScope(request.ownerKey, scope)) {
+        void syncEnabledDesktopHalves(normalizedRows).catch(() => undefined)
+      }
+
       // A list that named no agent may be another agent's than the window's: ask again by name.
-      void (follower || request.ownerKey || scope
-        ? followDesktopHalves(normalizedRows, follower)
-        : checkDesktopHalves(request)
+      void (
+        follower || request.ownerKey || scope
+          ? followDesktopHalves(normalizedRows, follower)
+          : checkDesktopHalves(request)
       ).catch(() => undefined)
 
       return true

@@ -37,6 +37,8 @@ export interface PluginRecord {
   packageOrigin?: PackageOrigin
   /** That package's `plugin.yaml` version when the app copied this half (the package marker). */
   packageVersion?: string
+  /** The plugin module's own `defaultEnabled` posture before a package marker's opt-in cap. */
+  pluginDefaultEnabled?: boolean
 }
 
 /** Where a disk plugin came from: a package half's marker origin, or the catalog entry a standalone plugin's
@@ -131,11 +133,34 @@ export function dropPlugin(id: string): void {
 
 /** Turn on the desktop half of unified package *packageName*. A half ships
  *  opt-in to match its inert agent half, so turning the package on (the
- *  install dialog's "Enable after install", the hub's Agent switch) turns the
- *  half on too instead of leaving a second switch to find. *keepUserChoice*
- *  leaves a half the user explicitly switched off alone. */
-export async function enablePackageDesktopHalf(packageName: string, { keepUserChoice = false } = {}): Promise<void> {
-  await enableDesktopPlugins(record => record.packageName === packageName, keepUserChoice)
+ *  install dialog's "Enable after install", the hub's Agent switch, or an
+ *  already-enabled agent half reported by `plugins.manage`) turns the half on
+ *  too instead of leaving a second switch to find. *keepUserChoice* leaves a
+ *  half the user explicitly switched off alone; *respectPluginDefault* leaves
+ *  halves whose own `plugin.defaultEnabled` is `false` opt-in. */
+export async function enablePackageDesktopHalf(
+  packageName: string,
+  { keepUserChoice = false, respectPluginDefault = false } = {}
+): Promise<void> {
+  await enableDesktopPlugins(
+    record => record.packageName === packageName && (!respectPluginDefault || record.pluginDefaultEnabled !== false),
+    keepUserChoice
+  )
+}
+
+/** True when at least one unified package's desktop half is disabled solely due
+ *  to its `.hermes-package.json` opt-in marker (no explicit user decision yet,
+ *  and the plugin module itself did not declare `defaultEnabled: false`). */
+export function hasUndecidedPackageDesktopHalves(): boolean {
+  const decisions = $pluginDecisions.get()
+
+  return Object.values($pluginRecords.get()).some(
+    record =>
+      Boolean(record.packageName) &&
+      record.status === 'disabled' &&
+      record.pluginDefaultEnabled !== false &&
+      !(record.id in decisions)
+  )
 }
 
 /** The catalog entry a STANDALONE plugin was installed from; a package's half answers for no entry here. */

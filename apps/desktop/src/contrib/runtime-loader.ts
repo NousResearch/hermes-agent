@@ -480,7 +480,8 @@ export async function loadRuntimePlugin(
       file: options.file,
       packageName: options.packageName,
       packageOrigin: options.packageOrigin,
-      packageVersion: options.packageVersion
+      packageVersion: options.packageVersion,
+      pluginDefaultEnabled: plugin.defaultEnabled ?? true
     }
 
     const failRegistration = (error: unknown) => {

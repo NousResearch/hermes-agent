@@ -103,3 +103,14 @@ def test_obfuscated_hardline_commands_still_block(command, description):
 ])
 def test_fullwidth_quotes_do_not_split_quoted_strings(command):
     assert detect_hardline_command(command) == (False, None)
+
+
+# cmd and ssh text keeps every pass over the escape-stripped reading, not only its command starts.
+@pytest.mark.parametrize(("command", "description"), [
+    (r"""cmd /c "echo \"x\\\" & bash -c 'rm -rf /' & echo \"y\\\"" """, "recursive delete of root filesystem"),
+    (r"""ssh win "echo \"x\\\" & eval 'reboot' & echo \"y\\\"" """, "system shutdown/reboot"),
+    (r"""${C}md /c "echo \"x\\\" & bash -c 'rm -rf /' & echo \"y\\\"" """, "recursive delete of root filesystem"),
+    (r'cmd /c "dir \"x; y\" | shutdown -h now"', "system shutdown/reboot"),
+])
+def test_cmd_and_ssh_text_is_read_for_payloads_and_command_words_too(command, description):
+    assert detect_hardline_command(command) == (True, description)

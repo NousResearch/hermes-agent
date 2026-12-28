@@ -6,6 +6,8 @@
 - ``shell_tokens``: the span-keeping shell word lexer.
 - ``shell_heredoc``: heredoc masking for shell-command scanners.
 - ``quoted_newlines``: quote-aware newline masking.
+- ``quote_preserving``: normalization that keeps escapes and quotes, for the quote-aware passes.
+- ``variant_passes``: payload and command-word passes, for the shell's and the escape-stripped reading.
 - ``ansi_c``: rewrites bash/zsh ANSI-C quoting into plain single quotes.
 - ``env_split``: the GNU ``env -S`` projection.
 - ``deny_projection``: the executable projections the ``approvals.deny`` matcher reads.

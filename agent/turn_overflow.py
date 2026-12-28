@@ -219,6 +219,14 @@ class _Recovery(OverflowVerdict):
                 agent, self.messages, self.conversation_history
             )
             return self.stopped(_retry)
+        from agent.compaction.turn.prefix import prefix_aborted
+        if prefix_aborted():
+            # Rollback restored the original rows. A stale route proves
+            # nothing about fit and must not authorize a gateway replay.
+            from agent.i18n import t
+
+            return self.fail_turn(t("context_recovery.no_room"), reason="context_recovery",
+                                  turn_exit_reason="context_recovery_blocked")
         # Rotation may abort with an adopted (grown, fully durable) parent: only correlated 5xx telemetry defers it.
         same, deferred = self.messages is before, None
         if same and compression_skipped_due_to_lock(agent):

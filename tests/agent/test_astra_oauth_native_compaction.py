@@ -761,7 +761,46 @@ def test_blank_checkpoint_does_not_activate_a_notice(tmp_path, monkeypatch):
     assert "awaiting" in result["final_response"]
 
 
+def _gateway_effects(result, ask):
+    import asyncio
+    from gateway.config import Platform
+    from gateway.platforms.event import MessageEvent, MessageType
+    from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
+
+    effects = []
+
+    class Sink(GatewayTurnPersistenceMixin):
+        def _hmwa_defer_exhaustion_reset(self, *args):
+            return False
+
+        async def _hmwa_rotate_exhausted_session(self, *args):
+            effects.append("rotate")
+            return SimpleNamespace(session_id="new")
+
+        def _pending_event_audio_paths(self, *args):
+            return []
+
+        def _hmwa_fresh_session_has_pending_input(self, *args):
+            return False
+
+        def _delivery_adapter_for(self, source):
+            return SimpleNamespace(_pending_messages={})
+
+        def _session_state(self, key):
+            return SimpleNamespace(persistent=SimpleNamespace(exhaustion_replayed=""))
+
+        def _requeue_event_at_front(self, key, event, adapter):
+            effects.append(event.text)
+
+    source = SimpleNamespace(platform=Platform.TELEGRAM)
+    event = MessageEvent(text=ask, source=source, message_type=MessageType.TEXT, internal=False, message_id="m1")
+    asyncio.run(Sink()._hmwa_compression_exhaustion_reset(
+        result, result.get("final_response", ""), SimpleNamespace(session_id="old"), "key", source, event))
+    return effects
+
+
 @pytest.mark.parametrize("case", [
+    "stale_url", "exhausted",
     "pressure", "overflow", "again", "bad", "timeout", "cancel", "foreign", "off", "stale", "shorter", "ambiguous",
     "late", "late_pressure", "inline", "again_pressure", "late_input", "unfit_wire", "oversized",
     "wire_retry", "relay_client", "explicit", "rejected", "bad_tool",
@@ -779,7 +818,7 @@ def test_completed_prefix_before_local(tmp_path, monkeypatch, case):
         agent.client.base_url = "https://relay.invalid/v1/"
     if case == "explicit":
         agent.codex_responses_compact_threshold = 2048
-    if case in ("again", "late", "late_pressure", "again_pressure", "unfit_wire", "wire_retry"):
+    if case in ("exhausted", "again", "late", "late_pressure", "again_pressure", "unfit_wire", "wire_retry"):
         agent.max_compression_attempts = 1
     if case == "shorter":
         agent.context_compressor.context_length = 32000
@@ -815,6 +854,8 @@ def test_completed_prefix_before_local(tmp_path, monkeypatch, case):
             events.append("compact")
             if case == "cancel":
                 agent.interrupt(hard_cancel=True)
+            if case == "stale_url":
+                agent.client.base_url = "https://changed.invalid/v1"
             if case == "stale":
                 agent._route_visit = getattr(agent, "_route_visit", 0) + 1
             if case == "timeout":
@@ -837,7 +878,7 @@ def test_completed_prefix_before_local(tmp_path, monkeypatch, case):
         if case in ("pressure", "late_pressure", "again_pressure") and not events:
             events.append("seed")
             return {"usage": {"input_tokens": 123000, "output_tokens": 2, "total_tokens": 123002}}
-        if (not events or case == "wire_retry" and events == ["compact"]
+        if (not events or case == "exhausted" or case == "wire_retry" and events == ["compact"]
                 or case in ("again", "again_pressure") and events in (["overflow", "compact"], ["seed", "compact"])):
             events.append("overflow")
             return httpx.Response(400, json={"error": {"type": "invalid_request_error",
@@ -877,6 +918,8 @@ def test_completed_prefix_before_local(tmp_path, monkeypatch, case):
         "again": ["overflow", "compact", "overflow", "local", "answer"],
         "cancel": ["overflow", "compact"],
         "stale": ["overflow", "compact"],
+        "stale_url": ["overflow", "compact"],
+        "exhausted": ["overflow", "compact", "overflow", "local", "overflow"],
         "off": ["overflow", "local", "answer"],
         "ambiguous": ["overflow", "local", "answer"],
     }.get(case, ["overflow", "compact", "local", "answer"])
@@ -890,7 +933,14 @@ def test_completed_prefix_before_local(tmp_path, monkeypatch, case):
         assert "NEW_ASK" not in str(trigger)
         assert not {"context_management", "tools", "tool_choice"}.intersection(trigger)
         assert ("report 29" in str(trigger)) == (case != "shorter")
-    if case in ("cancel", "stale"):
+    if case == "exhausted":
+        assert result["compression_exhausted"] and _gateway_effects(result, ask) == ["rotate", ask]
+        return
+    if case in ("cancel", "stale", "stale_url"):
+        assert _gateway_effects(result, ask) == []
+        assert not result.get("compression_exhausted")
+        if case != "cancel":
+            assert result["turn_exit_reason"] == "context_recovery_blocked" and not result["failure_retryable"]
         assert result.get("interrupted") or result.get("failed")
         assert "sealed" not in str(result["messages"])
         return

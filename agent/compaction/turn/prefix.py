@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import copy
 import logging
+from threading import Event
 
 from agent.compaction.turn.grace import automatic, fits
 from agent.compaction.turn.provider import capabilities
@@ -14,7 +15,14 @@ from session_rules.turns import STEER_DISPLAY_KIND, turn_row_index
 from session_rules.user_provenance import row_provenance_tag
 
 logger = logging.getLogger(__name__)
-_explicit_overflow = ContextVar("explicit_prefix_overflow", default=False)
+# A worker inherits the context, not subsequent ContextVar writes. Share a
+# cancellation receipt only with this rejection's owner, outside rollback.
+_explicit_overflow: ContextVar[Event | None] = ContextVar("explicit_prefix_overflow", default=None)
+
+
+def prefix_aborted() -> bool:
+    receipt = _explicit_overflow.get()
+    return receipt is not None and receipt.is_set()
 
 
 @contextmanager
@@ -24,7 +32,7 @@ def provider_rejection(error):
 
     body = getattr(error, "body", None)
     code = getattr(error, "code", None) or (_explicit_error_code_field(body) if isinstance(body, dict) else "")
-    handle = _explicit_overflow.set(str(code).lower() in _CONTEXT_OVERFLOW_ERROR_CODES)
+    handle = _explicit_overflow.set(Event() if str(code).lower() in _CONTEXT_OVERFLOW_ERROR_CODES else None)
     try:
         yield
     finally:
@@ -165,11 +173,16 @@ def try_prefix(agent, rows, system, seed, pressure):
     route = destination()
 
     def check():
-        _raise_if_stale_attempt(compressor)
-        if (_aux_interrupt_cancel_requested() or agent._interrupt_requested or agent.client is not client
-                or token != agent._current_turn_token or agent.context_compressor is not compressor
-                or route != destination()):
-            raise AuxiliaryExplicitCancellation()
+        try:
+            _raise_if_stale_attempt(compressor)
+            if (_aux_interrupt_cancel_requested() or agent._interrupt_requested or agent.client is not client
+                    or token != agent._current_turn_token or agent.context_compressor is not compressor
+                    or route != destination()):
+                raise AuxiliaryExplicitCancellation()
+        except AuxiliaryExplicitCancellation:
+            if (receipt := _explicit_overflow.get()) is not None:
+                receipt.set()
+            raise
 
     agent._prefix_attempt_token = token
     check()

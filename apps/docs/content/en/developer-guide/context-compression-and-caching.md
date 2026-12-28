@@ -599,9 +599,14 @@ An unusable checkpoint, timeout or repeated overflow falls back to local
 compression of plaintext without another prefix call. Cancellation or a stale
 attempt aborts recovery. A fitting ordinary turn needs no extra provider call.
 
-If neither checkpoint replay nor local recovery can preserve the active request
-within the window, Hermes stops that turn without automatically resetting the
-session. A later human message can start a separate turn. The failed request
+A stale prefix response stops recovery without authorizing a gateway reset
+or requeue. This is different from repeated provider overflows that exhaust
+the local recovery budget: eligible messaging gateways can still rotate the
+session and replay an unacted-on request in that case.
+
+If a pre-send check finds that neither checkpoint replay nor local recovery
+can preserve the active request within the window, Hermes stops that turn
+without automatically resetting the session. A later human message can start a separate turn. The failed request
 remains in the transcript: only a matching failed-turn boundary and message ID
 allow Hermes to withhold an unprocessed request on the model-facing copy.
 Very large plain assistant replies can become transcript references. Tool

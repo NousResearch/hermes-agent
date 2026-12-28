@@ -483,7 +483,17 @@ def _interactive_skill(name):
     return resolve_slash_key(name, get_interactive_skill_commands())
 
 
-def _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command):
+def _owning_chat_skill(home, name):
+    """The owning chat's interactive skill key for *name*, else None: its profile's skills and the
+    trusted project skills of the workspace its turns run in (that profile's terminal.cwd), as the
+    chat itself resolves them. Filesystem work: run off the event loop, with the profile's scope
+    entered and left on the same worker thread."""
+    from gateway.run import _profile_runtime_scope
+    with _profile_runtime_scope(home):
+        return _interactive_skill(name)
+
+
+async def _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command):
     """Authorize the session source, then refuse unsupported or nonlocal writes; True for this
     runtime's local session, None for an admitted read on a nonlocal one.
 
@@ -492,7 +502,6 @@ def _admit_command_source(connection, ref, live, verdict, canonical, arg, defini
     messaging-owned session names the owning chat; a write form names only its subcommand.
     """
     from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS, Platform
-    from gateway.run import _profile_runtime_scope
     from gateway.session_history_mount import is_history_mount, read_only
     from gateway.session_local import authorize_local_source, refuse_unless_local_command
     local = authorize_local_source(connection.authority.runner, live.source)
@@ -511,10 +520,7 @@ def _admit_command_source(connection, ref, live, verdict, canonical, arg, defini
     if verdict == 'refused' and not write_form and not chat_owned:
         _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
     if local is None and definition is None and runner_command is None:
-        # The owning chat's catalog: its profile's skills and the trusted project skills of the
-        # workspace its turns run in (that profile's terminal.cwd), as the chat itself resolves them.
-        with _profile_runtime_scope(Path(connection.authority.profile_id)):
-            skill = _interactive_skill(canonical)
+        skill = await asyncio.to_thread(_owning_chat_skill, Path(connection.authority.profile_id), canonical)
         if skill is None:
             raise AuthorityRefusal('unsupported_command')
         refuse_unless_local_command(connection.authority.runner, live.source, command=skill)
@@ -627,7 +633,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                   'session:control' if definition or runner_command else 'session:submit')
     authority.authorize(actor, ref, capability)
     live = authority.sessions[ref.session_id]
-    local = _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command)
+    local = await _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command)
     pinned = await _viewer_route_entry(authority.runner, live) if (
         local is None and canonical in _ROUTE_ENTRY_READS) else None
     if capability != 'session:read':

@@ -535,7 +535,6 @@ import {
   isAllProfilesSessionListRequest,
   isNotFoundApiError,
   isRemoteSessionRequestPath,
-  mergeRegistrySessionRows,
   ownerSessionScope,
   type RegistrySessionSource,
   remoteOwnerRoutePath,
@@ -582,6 +581,7 @@ import {
   rememberConnectionInstallId
 } from './registry-backend-identity'
 import { ensureRegistryLocalBackend, type RegistryLocalBackendDeps, registryLocalDescriptorKeys } from './registry-local-backend'
+import { mergeRegistrySessionRows } from './registry-session-merge'
 import { collectRegistrySessionSources } from './registry-session-sources'
 import { releaseHolderRetry } from './release-holder-consent'
 import { resolveRemoteLaunchTarget, waitForRemoteBackendWithCloudCascade } from './remote-launch-target'

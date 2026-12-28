@@ -977,7 +977,7 @@ export async function normalizeOrLocalPreviewTarget(
   // From a window on this computer, another machine's chat names files this disk either lacks or
   // holds a different file for: its own gateway answers for them.
   if (!isDesktopFsRemoteMode() && (isDesktopFsRemoteMode(scope) || (await chatRunsElsewhere(scope)))) {
-    const target = localPreviewTarget(rawTarget, cwd)
+    const target = remotePreviewTarget(rawTarget, cwd)
 
     if (target?.kind === 'file') {
       return enrichPreviewTarget(target, scope, true)

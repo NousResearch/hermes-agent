@@ -475,7 +475,10 @@ def _is_gateway_owned_source(source: str) -> bool:
         Platform(src)  # raises ValueError for arbitrary non-platform strings
         return True
     except Exception:
-        return False
+        # A platform that left core is a Platform only where its plugin is loaded. This backend may not have it
+        # (another profile's plugin, or not installed yet), and its chats are still the gateway's.
+        from hermes_cli.left_core_migration import LEFT_CORE
+        return any(row.platform == src for row in LEFT_CORE)
 
 
 def _lifecycle_own_sid(session: dict, sid_hint: str = "") -> str:

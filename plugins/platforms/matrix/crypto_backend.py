@@ -106,7 +106,7 @@ def select_backend() -> str:
                 "CVE-2024-45191/45192/45193). Use it only as a temporary fallback.", ENV_VAR)
         else:
             logger.warning(
-                "Matrix: vodozemac is not installed, so E2EE falls back to python-olm/libolm, "
+                "Matrix: vodozemac is unavailable, so E2EE falls back to python-olm/libolm, "
                 "which the Matrix.org Foundation deprecated in July 2024 and no longer "
                 "maintains. Install the matrix-e2ee extra to switch to vodozemac; the crypto store "
                 "is migrated automatically.")

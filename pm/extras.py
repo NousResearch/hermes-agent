@@ -600,6 +600,8 @@ def committed_generation_extras(project_root: Path) -> list[str]:
     return sorted(
         extra for extra in ANCHORS if extra not in _NEVER_CARRIED and _canonical(extra) not in held
         and extra not in refused
+        # Packages a recorded [matrix-libolm] accounts for are no sign of an older [matrix-e2ee].
+        and not (extra == "matrix-e2ee" and "matrix-libolm" in held)
         and any(_held_in(tree, extra) for tree in trees)
         and extra_supported(extra, importable=lambda _anchor: False))
 

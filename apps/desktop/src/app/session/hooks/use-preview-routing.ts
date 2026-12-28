@@ -5,7 +5,6 @@ import { gatewayEventCompletedFileDiff } from '@/lib/gateway-events'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
 import {
-  $previewTabs,
   beginPreviewServerRestart,
   closeAgentPreview,
   completePreviewServerRestart,
@@ -58,6 +57,15 @@ function previewCloserForEvent(sessionId: string | undefined): PreviewOwner {
   return sessionId
     ? { profile: previewScopeForRuntime(sessionId), runtimeId: sessionId, sessionId: previewOwnerForEvent(sessionId) }
     : previewOwnerForEvent(sessionId)
+}
+
+/** Only refresh an already-open live preview when a file changes; never open one
+ *  unprompted. (Preview links are surfaced from the tool row into the status
+ *  stack — see tool-fallback.tsx.) */
+function reloadPagesAfterFileEdit(event: GatewayEvent): void {
+  if (gatewayEventCompletedFileDiff(event)) {
+    requestPreviewReload(previewScopeForRuntime(event.session_id || $focusedRuntimeId.get() || undefined))
+  }
 }
 
 export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestGateway }: PreviewRoutingOptions) {
@@ -199,12 +207,7 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
         return
       }
 
-      // Only refresh an already-open live preview when a file changes; never
-      // open one unprompted. (Preview links are surfaced from the tool row into
-      // the status stack — see tool-fallback.tsx.)
-      if ($previewTabs.get().some(tab => tab.target.kind === 'url') && gatewayEventCompletedFileDiff(event)) {
-        requestPreviewReload()
-      }
+      reloadPagesAfterFileEdit(event)
     },
     [baseHandleGatewayEvent, currentCwd]
   )

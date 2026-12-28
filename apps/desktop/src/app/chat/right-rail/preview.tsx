@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
 import { $restartPreviewServer } from '@/app/contrib/panes'
-import { $previewReloadRequest, $previewTabs, adoptPersistedBrowserTab, previewTabInAnyProfile } from '@/store/preview'
+import { $previewReloadRequests, $previewTabs, adoptPersistedBrowserTab, previewTabInAnyProfile } from '@/store/preview'
 import { isBrowserWindow } from '@/store/windows'
 
 import { PreviewPane } from './preview-pane'
@@ -25,7 +25,7 @@ interface PreviewTilePaneProps {
  * props to thread.
  */
 export function PreviewTilePane({ onClose, tabId }: PreviewTilePaneProps) {
-  const previewReloadRequest = useStore($previewReloadRequest)
+  const reloadRequest = useStore($previewReloadRequests)[tabId]
   const previewTabs = useStore($previewTabs)
   const restartPreviewServer = useStore($restartPreviewServer)
 
@@ -56,7 +56,7 @@ export function PreviewTilePane({ onClose, tabId }: PreviewTilePaneProps) {
       embedded
       onClose={onClose}
       onRestartServer={target.kind === 'url' ? (restartPreviewServer ?? undefined) : undefined}
-      reloadRequest={previewReloadRequest}
+      reloadRequest={reloadRequest}
       sessionId={tab?.sessionId}
       tabId={tabId}
       target={target}

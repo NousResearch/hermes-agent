@@ -165,3 +165,38 @@ it("keeps the live Browser body when the next chat on screen belongs to another 
   expect(disconnected).not.toContain(aGuest)
   expect(mounts.get(aTab)).toBe(1)
 })
+
+// A chat still loading has no runtime yet. The rail must already follow the
+// chat picked, or the launch profile's pinned page comes up live beside it.
+it("keeps the launch agent's pinned page parked while another bot's chat loads", async () => {
+  const { setPreviewScope, setPreviewTabPinned } = await import('@/store/preview')
+  const { $activeSessionId, setSessionOwnerHint } = await import('@/store/session')
+  await import('@/store/session-states')
+
+  setSessionOwnerHint('chat-b', { connectionId: 'local', profile: 'bot-b' })
+  setSessionOwnerHint('chat-c', { connectionId: 'local', profile: 'bot-c' })
+  setPreviewScope('default')
+  act(() => openPreview({ kind: 'url', label: 'A', source: 'http://localhost:4322', url: 'http://localhost:4322' }))
+  const pinned = $previewTabs.get().at(-1)!.id
+  act(() => setPreviewTabPinned(pinned, true))
+
+  const { container } = render(createElement(LayoutTreeRoot))
+  const guest = container.querySelector<HTMLElement>(`preview-live-guest[data-tab="${pinned}"]`)!
+  expect(guest.closest('[inert]')).toBeNull()
+
+  act(() => {
+    $selectedStoredSessionId.set('chat-b')
+    $activeSessionId.set('runtime-b')
+    setPreviewScope('bot-b')
+  })
+  expect(guest.closest('[inert]')).not.toBeNull()
+
+  // The order a cold resume writes them in.
+  act(() => {
+    $selectedStoredSessionId.set('chat-c')
+    $activeSessionId.set(null)
+  })
+  expect(treePanesWithPrefix('preview-tile:')).toEqual([])
+  expect(guest.closest('[inert]')).not.toBeNull()
+  expect(disconnected).not.toContain(guest)
+})

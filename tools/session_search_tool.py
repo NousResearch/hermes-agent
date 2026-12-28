@@ -10,6 +10,7 @@ alone; whole session or head/tail), BROWSE (no args).
 No LLM calls — every shape returns actual DB messages.
 """
 
+import contextvars
 import heapq
 import json
 import logging
@@ -927,7 +928,8 @@ def _allows_cross_profile(home: Path) -> bool:
         if "${" in str(raw.get("session_search")):
             with bind_profile_scope(home, hydrate_secrets=False, defer_terminal=True):
                 raw = {**raw, "session_search": _expand_env_vars(raw["session_search"])}
-        section = managed_scope.apply_managed_overlay(raw, strict=True).get("session_search")
+        # No scope bound: the calling turn's profile scope would answer a managed ``${VAR}`` from that profile's .env.
+        section = contextvars.Context().run(managed_scope.apply_managed_overlay, raw, strict=True).get("session_search")
     except (Exception, ConfigBackendUnavailable):
         logging.warning("session_search: cannot read the config of %s; refusing the cross-profile read", home, exc_info=True)
         return False

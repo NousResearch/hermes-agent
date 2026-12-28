@@ -6,11 +6,13 @@ A secondary profile's turn must not read another profile's transcripts by naming
 
 import json
 import os
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
 from agent import safe_worker_policy
+from agent.runtime_scope import bind_profile_scope
 from gateway.session_policy import _ACTIVE_POLICY, SURFACES, LocalSessionPolicy
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -242,6 +244,26 @@ def test_managed_env_reference_is_not_answered_by_the_profile(two_profiles, tmp_
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(policy))
     assert _allows_cross_profile(eva) is False  # on its own: the tool stops at the calling profile's refusal
     _assert_refused(_as(root, session_id="eva/s_eva"), "eva own marker")
+
+
+@pytest.mark.parametrize("bound", [True, False], ids=["secret scope bound", "home override only"])
+@pytest.mark.parametrize("process, own, allowed", [("false", "true", False), ("true", "false", True)])
+def test_managed_env_reference_takes_the_process_value_in_a_profiles_turn(
+        two_profiles, tmp_path, monkeypatch, bound, process, own, allowed):
+    root, eva = two_profiles
+    for home in (root, eva):
+        (home / ".env").write_text(f"XPROF_TEST={own}\n", encoding="utf-8")
+    monkeypatch.setenv("XPROF_TEST", process)
+    policy = tmp_path / "managed"
+    policy.mkdir()
+    _set(policy, "session_search:\n  allow_cross_profile: ${XPROF_TEST}\n")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(policy))
+    with bind_profile_scope(eva, hydrate_secrets=False, defer_terminal=True) if bound else nullcontext():
+        result = _as(eva, launched_from="gui", session_id="default/s_owner")
+    if allowed:
+        assert result["messages"][0]["content"] == "owner secret marker"
+    else:
+        _assert_refused(result, "owner secret marker")
 
 
 def test_unknown_profile_name_is_reported_before_any_config_is_read(two_profiles, monkeypatch):

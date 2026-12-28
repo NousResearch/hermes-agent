@@ -738,6 +738,7 @@ def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional
     from agent.prompt_cache_clock import cache_window_payload
     from agent.prompt_cache_lifecycle.miss import miss_payload
     from agent.compaction.context_accounting import anchored_reading
+    from agent.compaction.route_plan import route_plan_for_agent
     from agent.system_prompt import build_system_prompt_parts
 
     parts = build_system_prompt_parts(agent)
@@ -753,7 +754,7 @@ def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional
     estimated_total = breakdown["estimated_total"]
 
     comp = getattr(agent, "context_compressor", None)
-    context_max = int(getattr(comp, "context_length", 0) or 0) if comp else 0
+    context_max = route_plan_for_agent(agent, compressor=comp).context_window if comp else 0
     # Usage-anchored figure (provider-exact tokens of a response + delta of what was
     # appended since) beats last_prompt_tokens (lags) and the heuristic. Prefer the
     # turn-base anchor: on reasoning models later same-turn responses inflate
@@ -1212,6 +1213,25 @@ def _record_codex_gpt55_autoraise_notice(autoraise: dict[str, Any]) -> None:
         marker.write_text(_codex_gpt55_autoraise_notice_state(autoraise), encoding="utf-8")
 
 
+def compaction_banner(agent: Any, *, configured_ratio: float = 0.5) -> str:
+    """The startup ``📊 Context limit`` line: window, trigger and strategy from the route plan the turn
+    runtime compacts by, so the banner never names a trigger preflight does not use."""
+    from agent.compaction.route_plan import route_plan_for_agent
+
+    cc = agent.context_compressor
+    plan = route_plan_for_agent(agent, compressor=cc)
+    if plan.strategy == "disabled":
+        return f"📊 Context limit: {plan.context_window:,} tokens (auto-compression disabled)"
+    # The active engine's own ratio: a plugin's differs from the configured one.
+    pct = getattr(cc, "threshold_percent", configured_ratio)
+    cap = getattr(cc, "threshold_tokens_cap", None)
+    # Name the cap only when it is what set the trigger; on small windows the ratio already sits below it.
+    eff_cap = getattr(cc, "_effective_threshold_cap", lambda _ctx: None)(plan.context_window)
+    cap_note = f" (capped at {cap:,} tokens)" if eff_cap is not None and plan.threshold_tokens == eff_cap else ""
+    return (f"📊 Context limit: {plan.context_window:,} tokens "
+            f"(compress at {int(pct * 100)}% = {plan.threshold_tokens:,}{cap_note})")
+
+
 def _emit_compression_summary(agent, cs):
     # Codex autoraise notice: once per profile/config state (persisted marker; the gateway
     # rebuilds the agent per message). The display gate hides the banner, not the autoraise.
@@ -1231,18 +1251,7 @@ def _emit_compression_summary(agent, cs):
         )
 
     if not agent.quiet_mode:
-        _cc = agent.context_compressor
-        if cs.enabled:
-            # The active engine's own threshold — a plugin's differs from cs.threshold.
-            _pct = getattr(_cc, "threshold_percent", cs.threshold)
-            _cap = getattr(_cc, "threshold_tokens_cap", None)
-            # Name the cap only when it is what set the trigger; on small windows the ratio already sits below it.
-            _eff_cap = getattr(_cc, "_effective_threshold_cap", lambda _ctx: None)(_cc.context_length)
-            _cap_binds = _eff_cap is not None and _cc.threshold_tokens == _eff_cap
-            _cap_note = f" (capped at {_cap:,} tokens)" if _cap_binds else ""
-            print(f"📊 Context limit: {_cc.context_length:,} tokens (compress at {int(_pct*100)}% = {_cc.threshold_tokens:,}{_cap_note})")
-        else:
-            print(f"📊 Context limit: {_cc.context_length:,} tokens (auto-compression disabled)")
+        print(compaction_banner(agent, configured_ratio=cs.threshold))
         # Gateway users get the same text via _compression_warning on turn 1.
         if _autoraise_notice:
             agent._safe_print(_autoraise_notice, diagnostic=True)

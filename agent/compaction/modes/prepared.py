@@ -741,15 +741,13 @@ class PreparedCompaction:
         return entry, None
 
     def _blocked(self, agent: Any, compressor: Any, origin: str) -> bool:
-        from agent.compaction.modes.native import native_compaction_enabled
+        from agent.compaction.route_plan import route_plan_for_agent
 
-        if not getattr(agent, "compression_enabled", False) or getattr(agent, "_persist_disabled", False):
-            return True  # compression off, or a background-review fork of the live session
-        if (
-            getattr(agent, "api_mode", None) == "codex_app_server"
-            or native_compaction_enabled(agent)
-        ):
-            return True  # another path owns compaction
+        plan = route_plan_for_agent(agent, compressor=compressor)
+        if not plan.prepared_enabled:
+            return True  # compression off, or another path (Codex app-server, server-side) owns compaction
+        if getattr(agent, "_persist_disabled", False):
+            return True  # a background-review fork of the live session
         if self._needs_provider_context or _blocked_for_platform(agent, origin):
             return True
         if (
@@ -759,9 +757,10 @@ class PreparedCompaction:
         ):
             return True  # no real usage yet, summary model benched, or rapid-refill pause active
         tokens = compressor.last_prompt_tokens
-        band_floor = int(compressor.threshold_tokens * (1 - PREPARE_BAND_RATIO))
+        threshold = plan.threshold_tokens
+        band_floor = int(threshold * (1 - PREPARE_BAND_RATIO))
         # A due pass only fills a missed band; never relaunch work declined inside it.
-        if tokens <= 0 or compressor.threshold_tokens <= 0 or (tokens < band_floor) != (origin == "post-tool"):
+        if tokens <= 0 or threshold <= 0 or (tokens < band_floor) != (origin == "post-tool"):
             return True
         now = time.monotonic()
         return now < compressor._summary_failure_cooldown_until or now < self._retry_after

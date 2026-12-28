@@ -69,6 +69,28 @@ def _error_summary(exc: Any) -> str:
     return f"{path}: {msg}" if path else msg
 
 
+def _rejection(tool: Any, models: tuple[Any, ...]) -> Optional[ValidationError]:
+    try:
+        for model in models:
+            model.model_validate(tool, by_name=False)
+    except ValidationError as exc:
+        return exc
+    return None
+
+
+def _fill_schema_types(tool: Any, rejection: ValidationError) -> bool:
+    """Add ``"type": "object"`` in place where its absence is all *rejection* complains about. A schema written
+    as a bare ``anyOf``/``oneOf`` is usable, so it is completed, not dropped."""
+    keys = [loc[0] for loc in (error["loc"] for error in rejection.errors(include_url=False))
+            if len(loc) == 2 and loc[0] in ("inputSchema", "outputSchema") and loc[1] == "type"
+            and isinstance(tool[loc[0]], dict) and tool[loc[0]].get("type") is None]
+    if len(keys) != rejection.error_count():
+        return False
+    for key in keys:
+        tool[key] = {**tool[key], "type": "object"}
+    return True
+
+
 def drop_invalid_tools(result: dict[str, Any], version: str) -> DroppedTools:
     """Remove, in place, the tools the SDK would reject; return ``[(name, reason), ...]``.
 
@@ -78,13 +100,13 @@ def drop_invalid_tools(result: dict[str, Any], version: str) -> DroppedTools:
         return []
     kept, dropped = [], []
     for index, tool in enumerate(result["tools"]):
-        try:
-            for model in models:
-                model.model_validate(tool, by_name=False)
-        except ValidationError as exc:
+        rejection = _rejection(tool, models)
+        if rejection is not None and _fill_schema_types(tool, rejection):
+            rejection = _rejection(tool, models)
+        if rejection is not None:
             name = tool.get("name") if isinstance(tool, dict) else None
             label = name if isinstance(name, str) and name else f"<tools[{index}]>"
-            dropped.append((label, _error_summary(exc)))
+            dropped.append((label, _error_summary(rejection)))
             continue
         kept.append(tool)
     if dropped:

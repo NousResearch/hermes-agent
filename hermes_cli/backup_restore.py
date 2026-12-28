@@ -16,6 +16,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
+import time
 import zipfile
 from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
@@ -1101,3 +1102,31 @@ def _count_cron_jobs(path: Path) -> Optional[int]:
     if isinstance(data, list):
         return len(data)
     return None
+
+
+def _write_zip_member(zf: zipfile.ZipFile, path: Path, arcname: str) -> None:
+    """Write one archive member, clamping a timestamp outside ZIP's 1980..2107 range.
+
+    ``ZipFile.write`` refuses such mtimes (restored browser profiles, epoch-0 checkouts) with
+    ValueError, which would fail a whole backup over a metadata quirk. The bytes are what the
+    backup exists for, so the member is archived with the nearest valid date instead.
+    """
+    try:
+        zf.write(path, arcname=arcname)
+        return
+    except ValueError as exc:
+        if "ZIP does not support timestamps" not in str(exc):
+            raise
+    st = os.stat(path)
+    mtime = time.localtime(st.st_mtime)
+    if mtime.tm_year < 1980:
+        date_time = (1980, 1, 1, 0, 0, 0)
+    elif mtime.tm_year > 2107:
+        date_time = (2107, 12, 31, 23, 59, 58)
+    else:
+        date_time = mtime[:6]
+    info = zipfile.ZipInfo(arcname, date_time=date_time)
+    info.compress_type = zf.compression
+    info.external_attr = (st.st_mode & 0xFFFF) << 16
+    with path.open("rb") as src, zf.open(info, "w") as dst:
+        shutil.copyfileobj(src, dst)

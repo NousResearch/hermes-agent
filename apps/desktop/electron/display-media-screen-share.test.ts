@@ -122,6 +122,13 @@ describe('installDisplayMediaScreenShare', () => {
     }
   })
 
+  it('accepts the Electron 44 file origin but not arbitrary file URLs', async () => {
+    const { ask, getSources } = makeHarness()
+    expect(await ask({ securityOrigin: 'file:///other.html' })).toBeNull()
+    expect(await ask({ securityOrigin: 'file:///' })).toEqual({ video: source })
+    expect(getSources).toHaveBeenCalledTimes(1)
+  })
+
   it('denies a guest frame even when it carries the trusted URL', async () => {
     const { ask, getSources } = makeHarness()
     const guest = makeFrame()

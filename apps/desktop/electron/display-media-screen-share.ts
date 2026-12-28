@@ -58,12 +58,12 @@ function isTrustedRenderer(frameUrl: string, securityOrigin: string, rendererUrl
     const actual = new URL(frameUrl)
 
     if (expected.protocol === 'file:') {
-      // Chromium serializes a file origin as file://; Node's URL.origin is "null".
+      // Electron 44 reports file:/// on Wayland. Match only the root origin, never a file prefix.
       return (
         actual.protocol === 'file:' &&
         actual.host === '' &&
         actual.pathname === expected.pathname &&
-        securityOrigin === 'file://'
+        (securityOrigin === 'file://' || securityOrigin === 'file:///')
       )
     }
 

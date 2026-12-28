@@ -181,7 +181,7 @@ async def handle_rich_media_message(adapter: Any, msg: Any, update: Any) -> bool
     # ``_build_triggered_event`` split around its await: the question typed just before is claimed
     # BEFORE the replied-to attachment downloads, else it flushes alone during that download.
     event = adapter._build_message_event(msg, MessageType.TEXT, update_id=update.update_id)
-    event.text = group_trigger_text(adapter, msg, event.text)
+    event.text = group_trigger_text(adapter, msg, event.text) or ""
     claim_pending_text(adapter, msg, adapter._apply_telegram_group_observe_attribution(event))
     try:
         await adapter._ensure_forum_commands(update.message)

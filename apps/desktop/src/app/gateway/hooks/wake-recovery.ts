@@ -59,7 +59,7 @@ export interface WakeRecoveryCoordinator {
   noteSocketClosed: () => void
   noteSocketOpen: () => void
   noteWakeWhileReconnecting: (source: WakeSignalSource) => boolean
-  probeLiveness: () => Promise<LivenessProbeOutcome>
+  probeLiveness: (source?: WakeSignalSource) => Promise<LivenessProbeOutcome>
   settleReconnectDial: (token: ReconnectAttemptToken, outcome: PrimaryDialOutcome) => void
 }
 
@@ -179,6 +179,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
   let reprobeToken: LivenessProbeToken | null = null
 
   let inFlightProbe: {
+    strongEvidence: boolean
     id: number
     promise: Promise<LivenessProbeOutcome>
     token: LivenessProbeToken
@@ -264,7 +265,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
         return
       }
 
-      void runProbe(scheduledToken).then(outcome => {
+      void runProbe(scheduledToken, true).then(outcome => {
         if (outcome.status === 'dead' && consumeForceClose(outcome.token)) {
           options.onReprobeForceClose()
         }
@@ -272,7 +273,11 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
     }, LIVENESS_REPROBE_DELAY_MS)
   }
 
-  const settleProbeFailure = (token: LivenessProbeToken, probeErr: unknown): LivenessProbeOutcome => {
+  const settleProbeFailure = (
+    token: LivenessProbeToken,
+    probeErr: unknown,
+    strongEvidence: boolean
+  ): LivenessProbeOutcome => {
     if (!isTokenCurrent(token) || !options.canProbe()) {
       return { status: 'stale', token }
     }
@@ -287,9 +292,14 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
 
     consecutiveFailures += 1
 
+    // Focus and visibility only say the user came back, so silence is as inconclusive as it is mid-turn:
+    // a gateway busy with a branch or a large resume counts no working session. They get the same one
+    // re-probe before the close, which a tab whose socket died in its sleep still needs.
+    const workingSessionCount = options.getWorkingSessionCount()
+
     const decision = decideLivenessForceClose({
       consecutiveFailures,
-      workingSessionCount: options.getWorkingSessionCount()
+      workingSessionCount: strongEvidence ? workingSessionCount : Math.max(1, workingSessionCount)
     })
 
     if (!decision.close) {
@@ -304,12 +314,16 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
     return { status: 'dead', token }
   }
 
-  const runProbe = (token: LivenessProbeToken): Promise<LivenessProbeOutcome> => {
+  const runProbe = (token: LivenessProbeToken, strongEvidence: boolean): Promise<LivenessProbeOutcome> => {
     if (!isTokenCurrent(token) || !options.canProbe()) {
       return Promise.resolve({ status: 'stale', token })
     }
 
     if (inFlightProbe && tokensMatch(inFlightProbe.token, token)) {
+      if (strongEvidence) {
+        inFlightProbe.strongEvidence = true
+      }
+
       return inFlightProbe.promise
     }
 
@@ -317,6 +331,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
     let settled = false
 
     const entry = {
+      strongEvidence,
       id: probeId,
       promise: null as unknown as Promise<LivenessProbeOutcome>,
       token
@@ -335,7 +350,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
 
         return { status: 'alive', token }
       } catch (probeErr) {
-        return settleProbeFailure(token, probeErr)
+        return settleProbeFailure(token, probeErr, entry.strongEvidence)
       } finally {
         settled = true
 
@@ -352,14 +367,19 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
     return entry.promise
   }
 
-  const probeLiveness = (): Promise<LivenessProbeOutcome> => {
+  const probeLiveness = (source: WakeSignalSource = 'manual'): Promise<LivenessProbeOutcome> => {
     const token = currentToken()
+    const strongEvidence = !isPairedTabWakeSignal(source)
 
     if (!options.canProbe()) {
       return Promise.resolve({ status: 'stale', token })
     }
 
     if (inFlightProbe && tokensMatch(inFlightProbe.token, token)) {
+      if (strongEvidence) {
+        inFlightProbe.strongEvidence = true
+      }
+
       return inFlightProbe.promise
     }
 
@@ -367,7 +387,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
       return Promise.resolve({ status: 'deferred', token })
     }
 
-    return runProbe(token)
+    return runProbe(token, strongEvidence)
   }
 
   const beginReconnectAttempt = (source: ReconnectAttemptSource = 'backoff'): null | ReconnectAttemptToken => {

@@ -70,6 +70,7 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
   const [shape, setShape] = useState(appearance.shape)
   const [color, setColor] = useState<null | string>(appearance.color)
   const [image, setImage] = useState<null | string>(appearance.image ?? null)
+  const [imagePicked, setImagePicked] = useState(false)
   // A thin row from another connection carries its backend's title on the
   // row itself; there may be no local record for it.
   const openingTitle = meta?.title || bot?.title || ''
@@ -101,6 +102,7 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
       setShape(appearance.shape)
       setColor(appearance.color)
       setImage(appearance.image ?? null)
+      setImagePicked(false)
       setTitle(openingTitle)
       setOpened(opening)
       setDescription(bot.description || '')
@@ -124,7 +126,7 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
     setDiskSoul(null)
     let advancedFailed = false
 
-    const look = editedLook(opened, { shape, color, image, title })
+    const look = editedLook(opened, { shape, color, image, title }, imagePicked)
     const persistence = look ? await saveBotMeta(bot, look) : null
 
     // Only an explicit remote failure is an error — 'unsupported' is the
@@ -150,7 +152,8 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
     if (desc !== (bot.description || '').trim()) {
       try {
         await requestForBot(bot, 'cli.exec', {
-          argv: ['profile', 'describe', bot.name, '--text', desc]
+          // Older gateways read an empty --text as "show it"; they trim a blank one to a cleared description.
+          argv: ['profile', 'describe', bot.name, '--text', desc || ' ']
         })
         queryClient.invalidateQueries({
           queryKey: ROSTER_KEY
@@ -235,7 +238,10 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
             }}
             image={image}
             onColor={setColor}
-            onImage={setImage}
+            onImage={next => {
+              setImage(next)
+              setImagePicked(true)
+            }}
             onShape={setShape}
             shape={shape}
           />

@@ -26,6 +26,9 @@ BEHAVIOUR_ENV = ('HERMES_EPHEMERAL_SYSTEM_PROMPT', 'HERMES_PREFILL_MESSAGES_FILE
                  'HERMES_ENABLE_PROJECT_PLUGINS')
 # Behaviour values that name the client's host: a path, or the opt-in that inspects the client's folder.
 HOST_BEHAVIOUR = ('HERMES_PREFILL_MESSAGES_FILE', 'HERMES_ENABLE_PROJECT_PLUGINS')
+# The scheduler's mark on a job script, which `hermes chat -q` in that script hands to its session. Only
+# the held-card check of `hermes kanban` reads it; approvals do not (that is HERMES_CRON_SESSION).
+CRON_SCRIPT_ENV = 'HERMES_CRON_SCRIPT'
 TOOL_ENV = ('PATH', 'VIRTUAL_ENV', 'GOPATH', 'GOROOT', 'CARGO_HOME', 'RUSTUP_HOME', 'JAVA_HOME')
 TOOL_ENV_PREFIXES = ('CONDA_', 'NODE_', 'NVM_', 'PYENV_')
 # ``terminal.client_env_passthrough`` names more non-secret toolchain variables for a profile.
@@ -60,7 +63,7 @@ def client_env_rules(config, *, local=True) -> dict:
     """The normalisation rules (plain data) a session's map is filtered by, frozen with it: an exact retry
     is judged by these, never by the profile's allowlist or the secret policy as they are later. A client
     not proven ``local`` keeps only the values that name nothing on this host (prompt, provider request)."""
-    return {'behaviour': [n for n in BEHAVIOUR_ENV if local or n not in HOST_BEHAVIOUR],
+    return {'behaviour': [*(n for n in BEHAVIOUR_ENV if local or n not in HOST_BEHAVIOUR), CRON_SCRIPT_ENV],
             'names': sorted(set(TOOL_ENV) | configured_names(config)) if local else [],
             'prefixes': list(TOOL_ENV_PREFIXES) if local else [], 'secret': list(_SECRET_SUBSTRINGS)}
 
@@ -137,6 +140,14 @@ def session_env(name: str, default: str = '') -> str:
     return bound[0].get(name, default)
 
 
+def cron_origin_env() -> dict[str, str]:
+    """The mark for a child process of a scheduled job, its script, or a chat that script started."""
+    from gateway.session_context import get_session_env
+    from utils import is_truthy_value
+    cron = is_truthy_value(get_session_env('HERMES_CRON_SESSION', '')) or session_env(CRON_SCRIPT_ENV)
+    return {CRON_SCRIPT_ENV: '1'} if cron else {}
+
+
 def tool_env() -> dict[str, str]:
     """The toolchain values this session's tool subprocesses start with (empty when unbound or remote)."""
     bound = _BOUND.get()
@@ -147,7 +158,8 @@ def tool_env() -> dict[str, str]:
 
 def toolchain_environ(base=None) -> dict[str, str]:
     """The environment this session's tool subprocesses start from (``base``: the gateway's). Unbound
-    (messaging, cron, Desktop): unchanged. Every client's session drops the gateway's own behaviour
+    (messaging, cron, Desktop): unchanged. The scheduled-job mark (:func:`cron_origin_env`) is always the
+    session's own, never the gateway's. Every client's session drops the gateway's own behaviour
     values it reads from its client (:func:`session_env`), so tools never see the daemon's ephemeral
     prompt or provider request in place of the session's. A client not attached locally keeps the
     host values (``HOST_BEHAVIOUR``) and the rest of the gateway's environment. A local shell client's
@@ -156,6 +168,8 @@ def toolchain_environ(base=None) -> dict[str, str]:
     client's venv or GEM_HOME never reaches another's session through the daemon it started. PATH is
     the exception: a client that sent none runs with the gateway's."""
     env = dict(os.environ if base is None else base)
+    env.pop(CRON_SCRIPT_ENV, None)
+    env |= cron_origin_env()
     bound = _BOUND.get()
     if bound is None:
         return env

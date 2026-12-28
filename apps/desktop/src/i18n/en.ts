@@ -1676,6 +1676,9 @@ export const en: Translations = {
       authenticatedTitle: 'Authenticated',
       authenticatedMessage: (server, count) => `${server}: ${count} ${count === 1 ? 'tool' : 'tools'}`,
       authenticate: 'Authenticate',
+      signInKept: server => `Your previous sign-in to ${server} is still in use.`,
+      keepSignIn: 'Keep',
+      signedOut: server => `Signed out of ${server}.`,
       noOutput: 'No output yet.',
       deepLinkTitle: 'Add MCP server?',
       deepLinkDescription:
@@ -1997,6 +2000,7 @@ export const en: Translations = {
     },
     providers: {
       connectAccount: 'Connect an account',
+      signInCheckFailed: "Couldn't check this sign-in",
       haveApiKey: 'Have an API key instead?',
       intro:
         'Sign in with a subscription — no API key to copy. Hermes runs the browser sign-in for you, right here in the app.',
@@ -3608,6 +3612,7 @@ export const en: Translations = {
     switchProfileFailed: profile => `Couldn’t switch to ${profile}`,
     willSendTo: profile => `Will send to ${profile}`,
     placeholderStarting: 'Starting Hermes...',
+    placeholderPreparingPlugins: 'Preparing plugins after an update (a few minutes)…',
     placeholderReconnecting: 'Reconnecting to Hermes…',
     placeholderFollowUp: 'Send follow-up',
     useSuggestion: 'Use suggestion',
@@ -4073,7 +4078,12 @@ export const en: Translations = {
       revert: 'Revert',
       revertAll: 'Revert all',
       revertConfirm: 'Discard changes to this file and restore it to the committed state? This cannot be undone.',
+      revertFolderConfirm: 'This whole folder is new. Delete it and everything inside? This cannot be undone.',
       revertAllConfirm: 'Discard every change and restore files to the committed state? This cannot be undone.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `Discards ${count} change${count === 1 ? '' : 's'}${newFolders > 0 ? `, including ${newFolders} new folder${newFolders === 1 ? '' : 's'} and everything inside` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `Showing ${shown} of ${total} changes. Stage all, Revert all and Commit also reach the ones not shown.`,
       staged: 'Staged',
       noChanges: 'No changes',
       notRepo: 'Not a git repository',

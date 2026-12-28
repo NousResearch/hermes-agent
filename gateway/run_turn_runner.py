@@ -24,7 +24,7 @@ from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
 from agent.compaction.assembly import canonicalize_replay_history
 from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
-from agent.turn_facade_lease import STOPPED_BEFORE_START
+from agent.turn_facade_lease import STOPPED_BEFORE_START, STOPPED_BEFORE_START_EXIT
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
@@ -174,7 +174,7 @@ class _ExecApprovalDeclined(RuntimeError):
 
 
 from gateway.run_turn_progress import GatewayTurnProgressMixin
-from gateway.session_execution import GatewaySessionAgentMixin, wait_for_mcp_servers
+from gateway.session_execution import GatewaySessionAgentMixin, ready_to_build_agent
 
 
 def _settle_api_runtime_lock(agent, result, captured):
@@ -1597,9 +1597,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.session_terminal_cwd import persist_turn_cwd, restore_turn_cwd
                 cwd_owner = restore_turn_cwd(self._runner, self._ctx.session_key, policy)
                 try:
-                    result = self._run_sync_scoped() if wait_for_mcp_servers(self) else {
+                    result = self._run_sync_scoped() if ready_to_build_agent(self) else {
                         "final_response": STOPPED_BEFORE_START, "messages": [], "api_calls": 0, "tools": [],
-                        "completed": False, "interrupted": True, "agent_persisted": False}
+                        "completed": False, "interrupted": True, "agent_persisted": False,
+                        "turn_exit_reason": STOPPED_BEFORE_START_EXIT}
                 finally:
                     persist_turn_cwd(self._runner, self._ctx.session_key, cwd_owner)
             # Every return of a built agent says who wrote the turn. A result without the flag ended

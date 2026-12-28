@@ -2113,6 +2113,9 @@ export const deOverrides = {
       authenticatedTitle: 'Authentifiziert',
       authenticatedMessage: (server, count) => `${server}: ${count} Tools`,
       authenticate: 'Authentifizieren',
+      signInKept: server => `Ihre bisherige Anmeldung bei ${server} wird weiter verwendet.`,
+      keepSignIn: 'Behalten',
+      signedOut: server => `Von ${server} abgemeldet.`,
       noOutput: 'Noch keine Ausgabe.',
       deepLinkTitle: 'MCP-Server hinzufügen?',
       deepLinkDescription:
@@ -2443,6 +2446,7 @@ export const deOverrides = {
     },
     providers: {
       connectAccount: 'Ein Konto verbinden',
+      signInCheckFailed: 'Diese Anmeldung konnte nicht geprüft werden',
       haveApiKey: 'Haben Sie stattdessen einen API-Key?',
       intro:
         'Melden Sie sich mit einem Abo an – kein API-Key zum Kopieren. Hermes übernimmt die Browser-Anmeldung für Sie, direkt hier in der App.',
@@ -4152,6 +4156,7 @@ export const deOverrides = {
     switchProfileFailed: profile => `Wechsel zu ${profile} fehlgeschlagen`,
     willSendTo: profile => `Wird an ${profile} gesendet`,
     placeholderStarting: 'Hermes wird gestartet…',
+    placeholderPreparingPlugins: 'Plugins werden nach dem Update vorbereitet (Minuten)…',
     placeholderReconnecting: 'Verbindung zu Hermes wird wiederhergestellt…',
     placeholderFollowUp: 'Folge senden',
     useSuggestion: 'Vorschlag übernehmen',
@@ -4578,8 +4583,14 @@ export const deOverrides = {
       revertAll: 'Alles zurücksetzen',
       revertConfirm:
         'Änderungen an dieser Datei verwerfen und sie in den committeten Zustand zurücksetzen? Das kann nicht rückgängig gemacht werden.',
+      revertFolderConfirm:
+        'Dieser ganze Ordner ist neu. Mit seinem gesamten Inhalt löschen? Das kann nicht rückgängig gemacht werden.',
       revertAllConfirm:
         'Alle Änderungen verwerfen und alle Dateien in den committeten Zustand zurücksetzen? Das kann nicht rückgängig gemacht werden.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `Verworfene Änderungen: ${count}${newFolders > 0 ? `, darunter neue Ordner samt Inhalt: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `${shown} von ${total} Änderungen werden angezeigt. „Alles stagen“, „Alles zurücksetzen“ und „Commit“ erfassen auch die übrigen.`,
       staged: 'Gestaged',
       noChanges: 'Keine Änderungen',
       notRepo: 'Kein git-Repository',

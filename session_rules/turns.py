@@ -750,7 +750,7 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
 def _is_real_user_turn(message: dict[str, Any]) -> bool:
     """Actionable user turn that is not synthetic scaffolding — the row test both index scans share.
 
-    Weaker than ``agent.conversation_compression._is_real_user_message``, which also rejects
+    Weaker than ``agent.compaction.conversation_compression._is_real_user_message``, which also rejects
     metadata-flagged scaffolding this pair cannot see; use that one when the question is
     "is this a genuine inbound user message".
     """

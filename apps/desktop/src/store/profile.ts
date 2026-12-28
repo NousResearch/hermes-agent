@@ -77,17 +77,29 @@ export function defaultAgentDisplayName(name: string, machineName?: null | strin
   return agentDisplayName(name, machineName)
 }
 
+// New agent keeps ASCII ids, so a name like 小助手 becomes `u5c0f-u52a9-u624b` (slugifyProfileName).
+const ESCAPED_ID = /(?:^|-)u[0-9a-f]{2,6}(?:-|$)/
+
+/** The title standing in for an escaped id nobody can read, else ''. Any readable id shows as itself: a
+ *  rename changes the id and leaves the title behind, so a title in front would hide the new name. */
+export function escapedIdTitle(profile: Pick<ProfileInfo, 'bot_title' | 'name'>): string {
+  return ESCAPED_ID.test(profile.name) ? (profile.bot_title ?? '').trim() : ''
+}
+
 // Presentation-only label: the display_name from profile.yaml when set (e.g. a
-// renamed default profile), else the canonical name — with the untouched
+// renamed default profile), else the typed name behind an escaped id (#174558),
+// else the canonical name — with the untouched
 // default profile reading as the machine's real name, or "Hermes" on a
 // generic one (`"This device"`, an address). *machineName* is the label of the
 // gateway serving that profile. Never used for comparison or routing — canonical
 // `name` remains the identity everywhere.
 export function profileLabel(
-  profile: Pick<ProfileInfo, 'display_name' | 'name'>,
+  profile: Pick<ProfileInfo, 'bot_title' | 'display_name' | 'name'>,
   machineName?: null | string
 ): string {
-  return (profile.display_name ?? '').trim() || defaultAgentDisplayName(profile.name, machineName)
+  return (
+    (profile.display_name ?? '').trim() || escapedIdTitle(profile) || defaultAgentDisplayName(profile.name, machineName)
+  )
 }
 
 // The profile the running local backend is actually scoped to (mirrors

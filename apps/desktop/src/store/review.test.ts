@@ -17,6 +17,7 @@ import {
   $reviewIsRepo,
   $reviewLoading,
   $reviewMaxChurn,
+  $reviewNewFolders,
   $reviewOpen,
   $reviewRevertTarget,
   $reviewScope,
@@ -26,6 +27,7 @@ import {
   $reviewSelectedPath,
   $reviewShipBusy,
   $reviewShipInfo,
+  $reviewTotal,
   $reviewTurnBase,
   $reviewTurnFiles,
   $reviewTurnRoots,
@@ -185,13 +187,30 @@ describe('refreshReview', () => {
     expect($reviewLoading.get()).toBe(false)
   })
 
-  it('filters excluded paths (node_modules et al.) out of the list', async () => {
-    stubReview({ list: vi.fn(async () => ({ files: [file('src/a.ts'), file('node_modules/x/index.js')] })) })
+  it('lists changes in folders the file tree hides, because Revert all and Commit act on them too', async () => {
+    const changed = ['node_modules/', 'scripts/build/desktop.mjs', 'src/a.ts', 'vendor/parser/lexer.c']
+    stubReview({ list: vi.fn(async () => ({ files: changed.map(path => file(path)) })) })
     $reviewOpen.set(true)
 
     await refreshReview()
 
-    expect($reviewFiles.get().map(f => f.path)).toEqual(['src/a.ts'])
+    expect($reviewFiles.get().map(f => f.path)).toEqual(changed)
+  })
+
+  it('lists and counts every change when opened from the changed-files card too', async () => {
+    stubReview({
+      list: vi.fn(async () => ({
+        base: null,
+        files: [file('src/a.ts'), file('build/out.ts'), file('env/', { status: '?' })],
+        newFolders: 4,
+        total: 2011
+      }))
+    })
+
+    await openReviewForPath('src/a.ts')
+
+    expect($reviewFiles.get().map(f => f.path)).toEqual(['src/a.ts', 'build/out.ts', 'env/'])
+    expect([$reviewTotal.get(), $reviewNewFolders.get()]).toEqual([2011, 4])
   })
 
   it('drops a selection whose file vanished from the new list', async () => {

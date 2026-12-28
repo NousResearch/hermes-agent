@@ -218,7 +218,7 @@ class TestWarningSurvivesNoiseFilter:
     """
 
     def _emitted_warning(self, reason: str) -> str:
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE,
         )
 

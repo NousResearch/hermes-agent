@@ -115,3 +115,51 @@ async def test_acp_load_with_no_servers_keeps_them_and_direct_editor_mcp_empty_r
             await async_wait_until(lambda: not _peers_running(daemon[1]['pid']), timeout=20,
                                    what='held editor server closed by the direct empty editor_mcp')
         assert _policies(daemon[0], sid) == [None]
+
+
+def _gate(tmp_path):
+    """The peer does not answer while the returned file exists; every start appends to ``starts``."""
+    slow = tmp_path / 'slow'
+    (tmp_path / 'peer.py').write_text(
+        f"import time\nfrom pathlib import Path\nopen({str(tmp_path / 'starts')!r}, 'a').write('x')\n"
+        f"while Path({str(slow)!r}).exists(): time.sleep(.05)\n" + PEER)
+    return slow
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.asyncio
+async def test_the_next_turn_retries_a_server_that_was_too_slow_a_moment_ago(daemon, spec, tmp_path):
+    """#166580: the failed connect's cooldown refused every turn for 30 s without starting the server."""
+    slow, frames, log = _gate(tmp_path), [], tmp_path / 'gateway.log'
+    async with viewer(daemon) as ws:
+        created = await ws.rpc('session.create', request_id='slow-owner', source='acp', cwd=str(tmp_path),
+                               editor={'mcp_servers': [spec], 'edit_approval_policy': 'ask'})
+        sid = created['session_id']
+        await ws.rpc('session.resume', session_id=sid)
+        slow.touch()
+        await ws.rpc('prompt.submit', session_id=sid, input_id='cold', text='Use owned echo')
+        await async_wait_until(lambda: 'acp_mcp_discovery_failed' in log.read_text(), timeout=40, what='cold turn refused')
+        slow.unlink()
+        await ws.rpc('prompt.submit', session_id=sid, input_id='warm', text='Use owned echo')
+        await async_wait_until(_completed(ws, frames, 'OWNED_RESULT_owned_echo'), timeout=20, what='next turn connects')
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.asyncio
+async def test_a_server_too_slow_at_session_creation_joins_at_the_next_turn(daemon, spec, tmp_path):
+    """#166580: the empty selection was frozen for the session's whole life. The turn start freezes the
+    connection it waited for; starting the server a second time could lose it again."""
+    slow, frames = _gate(tmp_path), []
+    slow.touch()
+    async with viewer(daemon) as ws:
+        created = await ws.rpc('session.create', request_id='late-owner', source='acp', cwd=str(tmp_path),
+                               editor={'mcp_servers': [spec], 'edit_approval_policy': 'ask'})
+        sid = created['session_id']
+        await ws.rpc('session.resume', session_id=sid)
+        (frozen,) = _policies(daemon[0], sid)
+        assert frozen['names'] == {}
+        slow.unlink()
+        await ws.rpc('prompt.submit', session_id=sid, input_id='first', text='Use owned echo')
+        await async_wait_until(_completed(ws, frames, 'OWNED_RESULT_owned_echo'), timeout=30, what='server joined')
+    (frozen,) = _policies(daemon[0], sid)
+    assert len(frozen['schemas']) == 1 and (tmp_path / 'starts').read_text() == 'xx'

@@ -150,7 +150,7 @@ def test_old_user_turn_anchor_path_resolves_through_the_finder() -> None:
 def test_freshly_loaded_callers_work_with_stale_destinations_cached() -> None:
     """Callers first loaded after the update import the moved helpers from their own modules."""
     _run("""
-        from agent.conversation_compression import _ensure_compressed_keeps_last_assistant_reply
+        from agent.compaction.conversation_compression import _ensure_compressed_keeps_last_assistant_reply
         from agent.model_metadata import estimate_messages_tokens_rough
         import agent.compaction.assembly, agent.turn_usage, agent.agent_runtime_helpers
         import gateway.session_mutation_model, gateway.session_tui_reads, gateway.run_turn_hygiene

@@ -16,6 +16,9 @@ from agent.account_usage import fetch_account_usage, render_account_usage_lines
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
+from gateway.session_info_reads import (
+    current_pinned_session_entry, read_session_entry, transcript_estimate as _transcript_estimate,
+)
 from gateway.slash_access import is_private_chat, policy_for_runner_source
 from gateway.session_transcript import TranscriptReadError
 from hermes_cli.status_report import STATUS_STAMP, build_status_fields
@@ -69,13 +72,6 @@ def _pct(used, total) -> float:  # clamped occupancy percentage; 0 for an unknow
 
 def _clip(text: str, limit: int) -> str:
     return text[: limit - 3] + "..." if len(text) > limit else text
-
-
-def _transcript_estimate(history) -> tuple[int, int]:
-    """``(approx_tokens, message_count)`` over the user/assistant messages of a transcript."""
-    from agent.model_metadata import estimate_messages_tokens_rough
-    msgs = [m for m in history if m.get("role") in {"user", "assistant"} and m.get("content")]
-    return estimate_messages_tokens_rough(msgs), len(msgs)
 
 
 def _lookup_failure_reply(result) -> str | None:
@@ -220,7 +216,7 @@ def _context_compressor_lines(agent, ctx, used: int) -> list[str]:
     """/context full view: auto-compression threshold/headroom, compression count + last savings,
     and cumulative throughput (labelled as throughput, NOT context size)."""
     lines: list[str] = []
-    from agent.compaction.context_breakdown import context_display_source
+    from agent.compaction.ui.display import context_display_source
     mark = "~" if context_display_source(ctx) != "provider_usage" else ""
     threshold = _n(ctx, "threshold_tokens")
     threshold_pct = f"{_n(ctx, 'threshold_percent') * 100:.0f}"
@@ -295,7 +291,7 @@ def _usage_agent_stats_lines(agent, *, include_rate_limits: bool = True) -> list
     ctx = agent.context_compressor
     if ctx.last_prompt_tokens > 0:
         pct = _pct(ctx.last_prompt_tokens, ctx.context_length)
-        from agent.compaction.context_breakdown import context_display_source
+        from agent.compaction.ui.display import context_display_source
         from agent.compaction.context_accounting import agent_context_suffix
         mark = "~" if context_display_source(ctx) != "provider_usage" else ""
         lines.append(t("gateway.usage.label_context", used=mark + _fmt(ctx.last_prompt_tokens),
@@ -323,6 +319,9 @@ class GatewayStatusCommandsMixin:
     """Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights, /topup."""
 
     if TYPE_CHECKING:
+        async_session_store: Any
+        def _adapters_for_profile(self, profile: str | None) -> dict: ...
+        def _delivery_adapter_for(self, source: SessionSource | None) -> Any: ...
         def _profile_scope_for_source(self, source: SessionSource) -> AbstractContextManager: ...
 
     async def _handle_status_command(self, event: MessageEvent) -> str:
@@ -332,14 +331,14 @@ class GatewayStatusCommandsMixin:
         source = event.source
         if self._check_slash_access(source, "status") and not self._check_slash_access(source, "status-egress"):
             return await asyncio.to_thread(self._egress_status_text, source)
-        session_entry = await self.async_session_store.get_or_create_session(source)
+        session_entry = await read_session_entry(self.async_session_store, source)
         session_key = session_entry.session_key
         # Keep the sentinel distinct: a starting/pending run is not a usable agent for
         # model/context display, but it still occupies the session slot.
         agent = self._running_agents.get(session_key)
         is_running = agent is not None and agent is not _AGENT_PENDING_SENTINEL
-        # Pending /queue follow-ups (slot + overflow).
-        adapter = self.adapters.get(source.platform) if source else None
+        # Pending /queue follow-ups (slot + overflow) live on the adapter answering this source.
+        adapter = self._delivery_adapter_for(source) if source else None
         queue_depth = self._queue_depth(session_key, adapter=adapter)
         title, session_row, db_total_tokens, persisted_route = await self._status_session_db_facts(
             session_entry.session_id
@@ -382,7 +381,7 @@ class GatewayStatusCommandsMixin:
             lines.append(t("gateway.status.model_provider", model=fields["model"], provider=fields["provider"]) + fallback)
         elif fields["model"]:
             lines.append(t("gateway.status.model", model=fields["model"]) + fallback)
-        from agent.compaction.context_breakdown import context_display_source
+        from agent.compaction.ui.display import context_display_source
         mark = "~" if context_display_source(getattr(status_agent, "context_compressor", None)) != "provider_usage" else ""
         if context_total:
             pct = min(100, round((context_used / context_total) * 100))
@@ -401,7 +400,7 @@ class GatewayStatusCommandsMixin:
         if source.platform == Platform.TELEGRAM:  # the only platform whose turns record a network wait
             lines += await asyncio.to_thread(self._status_wait_lines, session_entry.session_id)
         if source.platform == Platform.MATRIX:
-            scope = getattr(self.adapters.get(Platform.MATRIX), "_matrix_session_scope",
+            scope = getattr(self._delivery_adapter_for(source), "_matrix_session_scope",
                             os.getenv("MATRIX_SESSION_SCOPE", "auto"))
             lines += [
                 "",
@@ -413,7 +412,8 @@ class GatewayStatusCommandsMixin:
                 t("gateway.status.matrix_scope_key",
                   session_key=self._redact_matrix_session_key(session_key)),
             ]
-        lines += ["", t("gateway.status.platforms", platforms=', '.join(p.value for p in self.adapters))]
+        lines += ["", t("gateway.status.platforms", platforms=', '.join(
+            p.value for p in self._adapters_for_profile(source.profile)))]
         lines += await asyncio.to_thread(self._status_account_usage_lines, source, fields["provider"])
         lines += await asyncio.to_thread(self._status_egress_lines, source)
         return "\n".join(lines)
@@ -538,7 +538,7 @@ class GatewayStatusCommandsMixin:
         agent -> SessionStore/SessionDB metadata -> transcript estimate. ``all`` adds listings.
         """
         source = event.source
-        session_entry = await self.async_session_store.get_or_create_session(source)
+        session_entry = await read_session_entry(self.async_session_store, source)
         expanded = event.get_command_args().strip().lower() in {"all", "full", "details"}
         # Running agent first (mid-turn), then cached agent (between turns).
         agent = self._resident_agent_for(self._session_key_for_source(source)) or None
@@ -546,7 +546,7 @@ class GatewayStatusCommandsMixin:
         used, context_length, model_name, window_suffix = await self._resolve_context_figures(
             agent, ctx, session_entry, source
         )
-        from agent.compaction.context_breakdown import context_display_source
+        from agent.compaction.ui.display import context_display_source
         mark = "~" if context_display_source(ctx) != "provider_usage" else ""
         # Gauge path: preserve the provenance of the selected occupancy figure.
         if used > 0 and context_length > 0:
@@ -725,7 +725,7 @@ class GatewayStatusCommandsMixin:
         """/context per-category block (plain text, chars/4 estimate, same engine as /usage).
         Runs in a thread; returns [] and never raises."""
         try:
-            from agent.compaction.context_breakdown import compute_context_details, render_context_breakdown_lines
+            from agent.compaction.ui.display import compute_context_details, render_context_breakdown_lines
             try:
                 payload = self._session_context_breakdown(agent, source)
             except TranscriptReadError:
@@ -742,10 +742,11 @@ class GatewayStatusCommandsMixin:
     def _session_context_breakdown(self, agent, source) -> dict:
         """Per-category context estimate (chars/4) for *agent* over the session transcript (sync).
         Raises ``TranscriptReadError`` (unreadable rows must not pass as an empty transcript)."""
-        from agent.compaction.context_breakdown import compute_session_context_breakdown
+        from agent.compaction.ui.display import compute_session_context_breakdown
         store = self.session_store
         try:
-            history = store.load_transcript(store.get_or_create_session(source).session_id) or []
+            entry = current_pinned_session_entry() or store.get_or_create_session(source)
+            history = store.load_transcript(entry.session_id) or []
         except TranscriptReadError:
             raise
         except Exception:
@@ -825,7 +826,7 @@ class GatewayStatusCommandsMixin:
             return _with_account_blocks(lines)
 
         # No agent at all -- rough count from session history
-        session_entry = await self.async_session_store.get_or_create_session(source)
+        session_entry = await read_session_entry(self.async_session_store, source)
         try:
             history = await self.async_session_store.load_transcript(session_entry.session_id)
         except TranscriptReadError:
@@ -949,7 +950,7 @@ class GatewayStatusCommandsMixin:
     async def _persisted_billing_route(self, source):
         """``(provider, base_url)`` from the SessionDB row / most recent route when no agent is resident."""
         async def _rows():
-            entry = await self.async_session_store.get_or_create_session(source)
+            entry = await read_session_entry(self.async_session_store, source)
             store = self.persistence
             return await store.aio.sessions.get(entry.session_id), await store.aio.usage.recent_route(entry.session_id)
         persisted, recent = await _quiet(_rows, (None, None))

@@ -239,8 +239,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "gateway_startup_restore_drain_timeout": 30,
         # Max seconds the boot turn-machinery warm-up (run_agent import graph, tool schemas +
         # availability probes, context-file tier) may hold the inbound gate shut, so an early
-        # message isn't served with a skeleton system prompt. On timeout the gate opens and warm-up
-        # finishes in the background. 0 = disable warm-up (lazy init).
+        # message isn't served with a skeleton system prompt. READY does not wait for it. On timeout the
+        # gate opens and warm-up finishes in the background. 0 = disable warm-up (lazy init).
         "gateway_startup_warmup_timeout": 20,
         # Stale-stream ceiling (s) for local providers (Ollama, oMLX, llama-cpp) when the base stale
         # timeout is at its 180s default, so a wedged local server eventually trips the detector
@@ -638,7 +638,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # triggers thread/compact/start; off = never auto-trigger.
         "codex_app_server_auto": "native",
         # auto: official Codex subscription only. True also opts in on other eligible
-        # Responses routes. False keeps Hermes summaries; see agent.compaction.native_compaction.
+        # Responses routes. False keeps Hermes summaries; see agent.compaction.modes.native.
         "codex_responses_native": "auto",
         # Absolute server compaction trigger (input tokens). None follows the local trigger with a
         # safety margin; explicit values only clamp downward so the server goes first.
@@ -2410,13 +2410,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "override_existing": True,
         },
     },
-    # Paste collapse thresholds (TUI + CLI); 0 disables each. threshold: bracketed pastes with this
-    # many newlines collapse to a file reference. fallback: same test for terminals without
-    # bracketed paste, gated by chars/newlines-added heuristics. char_threshold: single-line pastes
-    # this long collapse too.
-    "paste_collapse_threshold": 5,
-    "paste_collapse_threshold_fallback": 5,
-    "paste_collapse_char_threshold": 2000,
+    # Paste collapse thresholds (TUI + CLI); 0 disables each. A paste below both stays ordinary text in
+    # the input; one reaching either becomes a file reference. threshold: lines. fallback: lines, in
+    # terminals without bracketed paste. char_threshold: characters. At these defaults a paste that
+    # would run as a command still collapses from 5 lines / 2,000 characters.
+    "paste_collapse_threshold": 50,
+    "paste_collapse_threshold_fallback": 50,
+    "paste_collapse_char_threshold": 10_000,
 
     # Bot Desktop: a headless Xfce screen per profile on the gateway host (Linux), streamed to Hermes
     # Desktop where a human can watch, take over (logins, 2FA, CAPTCHAs) and hand back. `hermes computer-use screen`.
@@ -2624,7 +2624,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080).
         "detect_ports": [],
     },
-    "_config_version": 62,  # Config schema version - bump this when adding new required fields
+    "_config_version": 63,  # Config schema version - bump this when adding new required fields
 }
 
 

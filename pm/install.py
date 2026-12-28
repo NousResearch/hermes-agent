@@ -22,7 +22,7 @@ from pm.lock import Facts, Lockfile
 from pm.lookup import shared
 from pm.nix_admission import REMEDY as NIX_REMEDY, NixPackage, nix_package
 from pm.package import (
-    InstallError, Package, Runner, StatePackage, application_control_remedy, compose_env,
+    InstallBusy, InstallError, Package, Runner, StatePackage, application_control_remedy, compose_env,
     denied_entry_remedy, denied_store_entry,
 )
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection, StagedUpdate
@@ -887,7 +887,7 @@ def _venv_install_lock(*, patient: bool):
     # a sibling profile's backend off its port behind a rebuild it did not request.
     with runtime_lock(paths.repo_root(), timeout=None if patient else INSTALL_LOCK_TIMEOUT_SECONDS) as held:
         if not held:
-            error = InstallError(
+            error = InstallBusy(
                 "venv",
                 f"another Hermes process is installing dependencies (waited {INSTALL_LOCK_TIMEOUT_SECONDS:.0f}s)",
                 "retry in a moment, or run `hermes pm install` to install explicitly",

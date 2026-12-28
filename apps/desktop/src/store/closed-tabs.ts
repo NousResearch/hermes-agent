@@ -54,7 +54,8 @@ export const CLOSED_TAB_LIMIT = 50
 
 let seq = 0
 let paneStack: StampedPane[] = []
-const tileStacks: Record<string, Stamped[]> = {}
+// No prototype: a scope is a profile name, and one named `constructor` must miss (#170894).
+const tileStacks: Record<string, Stamped[]> = Object.create(null)
 let currentScope = (): string => ''
 
 const sameEntry = (a: ClosedTab, b: ClosedTab) =>

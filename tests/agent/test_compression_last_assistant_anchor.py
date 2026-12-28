@@ -146,7 +146,7 @@ def _seed(tmp_path, tail_rows, fold, follower):
 
 
 def _compress(agent, messages):
-    from agent.conversation_compression import CompressionCommitFence
+    from agent.compaction.conversation_compression import CompressionCommitFence
 
     agent._persist_user_message_idx = len(messages) - 1
     out_messages, _ = agent._compress_context(

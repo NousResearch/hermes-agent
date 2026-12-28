@@ -158,6 +158,30 @@ def test_server_name_with_slash_can_be_switched_filtered_and_removed(mcp_webapp)
     assert saved() == {"other": {"command": "b"}}
 
 
+def test_sign_out_after_a_failed_sign_in_reaches_only_the_named_profile(mcp_webapp):
+    """The page asks whether an earlier sign-in is still stored, and may then delete that one."""
+    from tools.mcp.auth import HermesTokenStorage
+
+    _write_mcp_config(mcp_webapp.home, {"org/reports": {"auth": "oauth", "url": "https://mcp.example/reports"}})
+    _write_mcp_config(mcp_webapp.work_home, {"org/reports": {"auth": "oauth", "url": "https://mcp.example/reports"}})
+    one = "/api/mcp/servers/org%2Freports"
+
+    def stored(**params):
+        return mcp_webapp.browser.get(f"{one}/auth", params=params).json()["stored"]
+
+    assert not stored() and not stored(profile="work")
+    for home in (mcp_webapp.home, mcp_webapp.work_home):
+        tokens = HermesTokenStorage("org/reports", hermes_home=home)._tokens_path()
+        tokens.parent.mkdir(parents=True, exist_ok=True)
+        tokens.write_text(json.dumps({"access_token": "a", "token_type": "Bearer"}), encoding="utf-8")
+    assert stored() and stored(profile="work")
+
+    assert mcp_webapp.anon.post(f"{one}/sign-out").status_code == 401
+    assert mcp_webapp.browser.post(f"{one}/sign-out", params={"profile": "work"}).status_code == 200
+    assert stored() and not stored(profile="work")
+    assert "org/reports" in mcp_webapp.browser.get("/api/config").json()["mcp_servers"]
+
+
 def test_a_saved_entry_never_blocks_a_change_to_another_server(mcp_webapp):
     """One name is also a plugin's, one is refused by the safety check: both are already in config.yaml."""
     from hermes_cli.agent_plugins import MCP_SCHEMA_V1, PLUGIN_SCHEMA_V1

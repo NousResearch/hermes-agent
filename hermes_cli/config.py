@@ -690,6 +690,7 @@ def _set_nested(config, dotted_key: str, value):
     so ``models.grok-4.6.supports_vision`` lands on the real ``grok-4.6`` entry. And when a write WOULD
     create a new intermediate mapping that shadows an existing dotted sibling (``grok-4`` beside
     ``grok-4.5``), it raises ``ValueError`` instead of silently writing a phantom the runtime never reads.
+    So does a path that names no existing list entry.
     """
     parts = _split_key_path(dotted_key)
     current = config
@@ -698,16 +699,12 @@ def _set_nested(config, dotted_key: str, value):
         remaining = parts[i:]
         at_leaf = len(remaining) == 1
         if isinstance(current, list):
-            part = remaining[0]
+            from hermes_cli.config_store import checked_list_index
+            index = checked_list_index(current, remaining[0], dotted_key)
             if at_leaf:
-                current[int(part)] = value
+                current[index] = value
                 return
-            try:
-                current = current[int(part)]
-            except (TypeError, ValueError):
-                raise TypeError(
-                    f"Cannot navigate into list at key {dotted_key!r}: "
-                    f"segment {part!r} is not a numeric index")
+            current = current[index]
             i += 1
         elif isinstance(current, dict):
             match = _greedy_literal_match(current, remaining)
@@ -736,7 +733,7 @@ def _set_nested(config, dotted_key: str, value):
             current = current.setdefault(part, {})
             i += 1
         else:
-            raise TypeError(f"Cannot navigate into {type(current).__name__} at key {dotted_key!r}")
+            raise ValueError(f"Cannot set {dotted_key!r}: {remaining[0]!r} is inside a plain value, not a section or list.")
 
 
 def clear_model_endpoint_credentials(

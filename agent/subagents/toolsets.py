@@ -7,6 +7,7 @@ from typing import List, Optional
 
 from tools.toolsets import RETIRED_CORE_BUNDLES, TOOLSETS, get_toolset, resolve_toolset
 from agent.subagents.config import _get_inherit_mcp_toolsets
+from agent.subagents.skill_writes import child_skill_write_disabled_toolsets
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -83,14 +84,15 @@ def _blocked_toolsets_for_role(role: str) -> list[str]:
     )
 
 def _resolve_child_toolsets(
-    parent_agent, toolsets: Optional[list[str]], effective_role: str
+    parent_agent, toolsets: Optional[list[str]], effective_role: str, *, skill_writes: bool = False,
 ) -> tuple[list[str], list[str]]:
     """``(enabled_toolsets, disabled_toolsets)`` for a child. Children never gain tools the parent lacks: explicit
     ``toolsets`` are intersected with the parent's (composite-expanded) set, else the parent's enabled set is
     inherited. Blocked tools are stripped twice — whole blocked toolsets here, and exact one-tool deny toolsets via
     ``disabled_toolsets`` so blocked names inside mixed bundles (hermes-cli) are subtracted AFTER composite
     expansion and survive registry refreshes. Orchestrators get ``delegation`` re-added unconditionally
-    (role-granted, not inherited)."""
+    (role-granted, not inherited). ``skill_manage`` is denied the same way unless the trusted caller granted this
+    child skill writes (``skill_writes`` is True); a grant only skips the deny, it never adds the tool."""
     # enabled_toolsets=None means "all tools", so derive from loaded tool names.
     parent_enabled = getattr(parent_agent, "enabled_toolsets", None)
     if parent_enabled is not None:
@@ -125,9 +127,10 @@ def _resolve_child_toolsets(
         inherited_disabled = [name for name in inherited_disabled if name != "delegation"]
         if "delegation" not in child_toolsets:
             child_toolsets.append("delegation")
-    child_disabled_toolsets = list(
-        dict.fromkeys(inherited_disabled + _blocked_toolsets_for_role(effective_role) + ["kanban"])
-    )
+    child_disabled_toolsets = list(dict.fromkeys(
+        inherited_disabled + _blocked_toolsets_for_role(effective_role) + ["kanban"]
+        + child_skill_write_disabled_toolsets(skill_writes)
+    ))
     return child_toolsets, child_disabled_toolsets
 
 
@@ -140,16 +143,17 @@ def child_role(tool_list: Optional[list[str]], *, orchestrator_enabled: bool, ch
     return "orchestrator" if orchestrator_enabled and child_depth < max_spawn else "leaf"
 
 
-def route_cap_error(parent_agent, cap: list[str]) -> Optional[str]:
+def route_cap_error(parent_agent, cap: list[str], *, skill_writes: bool = False) -> Optional[str]:
     """Why a route's toolset cap leaves a child of ``parent_agent`` no tool (None when it keeps one): the same
     narrowing and deny subtraction the child gets, so a cap naming only toolsets the parent lacks or disables
-    is refused before any child is built."""
+    is refused before any child is built. ``skill_writes`` is the child's trusted grant: construction keeps
+    ``skill_manage`` only under it, so a ``skill_writes``-only cap passes only for a granted task."""
     from agent.subagents.config import _get_max_spawn_depth, _get_orchestrator_enabled
     from tools.registry import registry
     from tools.toolsets import _select_tool_names
     role = child_role(cap, orchestrator_enabled=_get_orchestrator_enabled(),
                       child_depth=getattr(parent_agent, "_delegate_depth", 0) + 1, max_spawn=_get_max_spawn_depth())
-    enabled, disabled = _resolve_child_toolsets(parent_agent, cap, role)
+    enabled, disabled = _resolve_child_toolsets(parent_agent, cap, role, skill_writes=skill_writes)
     # Judge the cap's own toolsets: parent MCP toolsets appended by inherit_mcp_toolsets would otherwise let a cap
     # naming only absent or disabled toolsets pass while the child gets none of what it asked for. Same selection
     # and availability filter the child's tool list is built with (tools/schemas.py).

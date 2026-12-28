@@ -35,7 +35,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 ## Sections
 
-1021 settings in 101 sections, plus [58 without a default](#settings-without-a-default).
+1021 settings in 101 sections, plus [79 without a default](#settings-without-a-default).
 
 [agent](#agent) · [approvals](#approvals) · [attachments](#attachments) · [auth](#auth) · [auxiliary](#auxiliary) · [bedrock](#bedrock) · [bot_desktop](#bot_desktop) · [bot_mode](#bot_mode) · [browser](#browser) · [checkpoints](#checkpoints) · [code_execution](#code_execution) · [command_allowlist](#command_allowlist) · [compression](#compression) · [computer_use](#computer_use) · [context](#context) · [context_file_max_chars](#context_file_max_chars) · [context_file_read_timeout](#context_file_read_timeout) · [credential_pool_strategies](#credential_pool_strategies) · [cron](#cron) · [curator](#curator) · [dashboard](#dashboard) · [database](#database) · [delegation](#delegation) · [desktop](#desktop) · [discord](#discord) · [display](#display) · [doctor](#doctor) · [fallback](#fallback) · [fallback_providers](#fallback_providers) · [file_read_max_chars](#file_read_max_chars) · [gateway](#gateway) · [goals](#goals) · [hooks](#hooks) · [hooks_auto_accept](#hooks_auto_accept) · [hosted_rooms](#hosted_rooms) · [human_delay](#human_delay) · [kanban](#kanban) · [local_runtime](#local_runtime) · [logging](#logging) · [loops](#loops) · [lsp](#lsp) · [matrix](#matrix) · [mattermost](#mattermost) · [max_concurrent_sessions](#max_concurrent_sessions) · [max_live_sessions](#max_live_sessions) · [mcp](#mcp) · [mcp_discovery_timeout](#mcp_discovery_timeout) · [mcp_single_query_discovery_timeout](#mcp_single_query_discovery_timeout) · [memory](#memory) · [moa](#moa) · [model](#model) · [model_catalog](#model_catalog) · [model_overrides](#model_overrides) · [models_dev](#models_dev) · [monitoring](#monitoring) · [network](#network) · [nous](#nous) · [onboarding](#onboarding) · [openrouter](#openrouter) · [paste_collapse_char_threshold](#paste_collapse_char_threshold) · [paste_collapse_threshold](#paste_collapse_threshold) · [paste_collapse_threshold_fallback](#paste_collapse_threshold_fallback) · [personalities](#personalities) · [platform_hints](#platform_hints) · [plugins](#plugins) · [prefill_messages_file](#prefill_messages_file) · [privacy](#privacy) · [prompt_caching](#prompt_caching) · [providers](#providers) · [proxy](#proxy) · [quick_commands](#quick_commands) · [runtime](#runtime) · [secrets](#secrets) · [security](#security) · [session](#session) · [sessions](#sessions) · [skills](#skills) · [slack](#slack) · [streaming](#streaming) · [stt](#stt) · [telegram](#telegram) · [telemetry](#telemetry) · [terminal](#terminal) · [timezone](#timezone) · [tool_loop_guardrails](#tool_loop_guardrails) · [tool_output](#tool_output) · [tools](#tools) · [toolsets](#toolsets) · [tts](#tts) · [updates](#updates) · [vault](#vault) · [vertex](#vertex) · [vision](#vision) · [voice](#voice) · [wake_word](#wake_word) · [web](#web) · [webapp](#webapp) · [whatsapp](#whatsapp) · [worktree_min_free_gb](#worktree_min_free_gb) · [worktrees](#worktrees) · [x_search](#x_search)
 
@@ -932,7 +932,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `model` | empty |  | `--model`, `--provider` | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `model` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 
 ## model_catalog [#model_catalog]
 
@@ -1595,6 +1595,27 @@ Hermes also reads these. No value ships for them: each part of Hermes that uses 
 | `known_builtin_toolsets` | no default |  |  |  |
 | `known_plugin_toolsets` | no default |  |  |  |
 | `mcp_servers` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `model.aliases` | no default |  |  | [Configuring Models](../user-guide/configuring-models.md) |
+| `model.api_key` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `model.api_mode` | no default |  |  | [CLI Commands Reference](./cli-commands.md) |
+| `model.auth_mode` | no default |  |  | [Environment Variables](./environment-variables.md) |
+| `model.base_url` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `model.codex_bin` | no default |  |  | [Codex App-Server Runtime (optional)](../user-guide/features/codex-app-server-runtime.md) |
+| `model.context_length` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `model.default` | no default |  | `--model` | [Configuring Models](../user-guide/configuring-models.md) |
+| `model.default_headers` | no default |  |  | [Model provider profile](../developer-guide/plugins/sdk/provider-profile.md) |
+| `model.entra` | no default |  |  | [Microsoft Foundry](../guides/azure-foundry.md) |
+| `model.extra_headers` | no default |  |  |  |
+| `model.key_env` | no default |  |  | [Microsoft Foundry](../guides/azure-foundry.md) |
+| `model.lmstudio_load_mode` | no default |  |  | [LLM and Model Providers](../integrations/providers.md) |
+| `model.ollama_num_ctx` | no default |  |  | [LLM and Model Providers](../integrations/providers.md) |
+| `model.openai_runtime` | no default |  |  | [Codex App-Server Runtime (optional)](../user-guide/features/codex-app-server-runtime.md) |
+| `model.persist_switch_by_default` | no default |  |  | [Hermes Desktop](../user-guide/desktop.md) |
+| `model.provider` | no default | `HERMES_INFERENCE_PROVIDER` | `--provider` | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `model.reasoning_efforts` | no default |  |  |  |
+| `model.streaming` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `model.supports_vision` | no default |  |  | [LLM and Model Providers](../integrations/providers.md) |
+| `model.switch_context_confirm_tokens` | no default |  |  | [Configuring Models](../user-guide/configuring-models.md) |
 | `multiplex_profiles` | no default |  |  | [Running Many Gateways at Once](../user-guide/multi-profile-gateways.md) |
 | `platform_toolsets` | no default |  | `--toolsets` | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `platforms` | no default |  |  | [Event Hooks](../user-guide/features/hooks.md) |

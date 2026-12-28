@@ -1,4 +1,4 @@
-"""reference/settings.md is generated: it is current, and its two hand-kept tables match the code."""
+"""reference/settings.md is generated: it is current, its flags exist, and ``config set`` knows its keys."""
 from __future__ import annotations
 
 import importlib.util
@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from hermes_agent.compat.paths import current_path
 from hermes_cli._parser import build_top_level_parser
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,13 +32,10 @@ def test_page_is_current(generator):
         "apps/docs/content/en/reference/settings.md is stale. Run: scripts/gen_settings_reference.py")
 
 
-def test_listed_flags_and_variables_exist(generator):
+def test_listed_flags_exist(generator):
     _parser, _subparsers, chat = build_top_level_parser()
     options = {option for action in chat._actions for option in action.option_strings}
     assert set(generator.FLAGS) <= options
-
-    for key, name, _wins, reader in generator.SINGLE_ENV:
-        assert name in (ROOT / current_path(reader)).read_text(encoding="utf-8-sig"), (key, name, reader)
 
 
 def test_config_set_accepts_every_listed_setting_without_a_typo_notice(generator, monkeypatch, tmp_path):

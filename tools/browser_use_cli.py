@@ -763,12 +763,13 @@ def _daemon_lock(daemon: tuple[str, ...]) -> threading.Lock:
     return _DAEMON_LOCKS[hash(daemon) % len(_DAEMON_LOCKS)]
 
 
-def register_driven_daemon(daemon: tuple[str, ...], owner: str) -> None:
+def register_driven_daemon(daemon: tuple[str, ...], owner: Optional[str]) -> None:
     """Track ``daemon`` for the call about to drive it; waits out a teardown stopping it (the call's CLI then
     starts a fresh one)."""
     with _daemon_lock(daemon), _driven_daemons_lock:
         _driven_daemons[daemon] = hermes_home_key()
-        _daemon_owners.setdefault(daemon, set()).add(owner)
+        if owner:
+            _daemon_owners.setdefault(daemon, set()).add(owner)
         _daemon_calls_in_flight[daemon] = _daemon_calls_in_flight.get(daemon, 0) + 1
         _daemon_last_use[daemon] = time.monotonic()
 
@@ -1178,7 +1179,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             return {"error_result": tool_error(
                 f"Nothing was run: {exc}. Retry the same call in a few seconds.", retryable=True)}
         try:  # from here on the lease and this call's registration are released however setup ends
-            register_driven_daemon(daemon, harness_owner(env))
+            # Only a named session's teardown reads the owners; the shared daemon would collect one per conversation.
+            register_driven_daemon(daemon, harness_owner(env) if session else None)
             if daemon[-1] not in _UNEXPIRED_DAEMON_NAMES:  # its idle expiry runs on the janitor, on every route
                 session_lifecycle.start_cleanup_thread()
             targets_log = _create_targets_log()

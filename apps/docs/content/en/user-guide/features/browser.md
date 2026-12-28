@@ -75,16 +75,18 @@ messaging platforms you can ask the agent to send you a screenshot — it arrive
 as a native photo attachment.
 
 **Parameters.** Besides `code`, the tool takes `timeout_s` (default 300, max
-1800) and `session`. Each `session` name gets its own driver process and its
-own browser (a separate Chromium locally, a separate cloud browser on cloud
-providers), so parallel subagents or simultaneous chats don't clobber one
-shared browser. Calls without `session` share one driver process, and each
-conversation (a chat, a subagent, a cron run) drives its own tab there, so on one
-shared browser (`/browser connect`, `browser.cdp_url`) none of them continues on
-another's page. To continue on the same page across conversations, for example in
-a subagent, pass the same `session` name in both. On a browser you connected
-yourself, each conversation leaves its tab open when it ends. When [real-profile browsing](#real-profile-browsing-use-your-own-logins)
-is on, the tool also exposes a `local` flag (see that section).
+1800) and `session`. Each `session` name gets its own driver process and its own
+browser (a separate Chromium locally, a separate cloud browser on cloud
+providers), or its own tab on a browser you connected, so parallel subagents or
+simultaneous chats don't clobber one shared browser. Calls without `session`
+share one driver process, and each conversation (a chat, a subagent, a cron run)
+drives its own tab there, so on one shared browser (`/browser connect`,
+`browser.cdp_url`) none of them continues on another's page. To continue on the
+same page across conversations, for example in a subagent, pass the same
+`session` name in both. On a browser you connected yourself, each conversation
+leaves its tab open when it ends. When [real-profile
+browsing](#real-profile-browsing-use-your-own-logins) is on, the tool also
+exposes a `local` flag (see that section).
 
 :::note
 `browser_exec` executes model-written Python on your machine, so it is only

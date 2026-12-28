@@ -653,6 +653,14 @@ class TestUnnamedCallTabOwner:
     def test_a_caller_without_a_session_id_is_told_apart_by_task(self, call):
         assert call(task_id="a") != call(task_id="b")
 
+    def test_a_long_lived_process_keeps_no_record_per_finished_conversation(self, call, monkeypatch):
+        """The shared daemon is never stopped by the idle sweep, so whatever is kept beside it is kept for good."""
+        monkeypatch.setattr(bu_cli, "_driven_daemons", {})
+        for n in range(5):
+            call(session_id=f"chat-{n}")
+        (daemon,) = bu_cli.named_harness_daemons("default")
+        assert len(bu_cli.driven_daemon_owners(daemon)) <= 1
+
     def test_one_session_name_is_one_tab_for_every_conversation(self, call):
         """How a parent hands its page to a subagent: both pass the same ``session``."""
         assert call(session="shop", session_id="parent") == call(session="shop", session_id="child")

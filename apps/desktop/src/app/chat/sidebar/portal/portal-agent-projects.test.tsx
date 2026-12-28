@@ -251,6 +251,10 @@ describe('PortalAgentProjects New worktree', () => {
 
     const row = screen.getByRole('button', { name: /^Alpha/ })
     const actions = within(row.closest('.portal-project-item') as HTMLElement)
+    // Reaching for a row is what asks Git: a sidebar full of projects probes none of them on its own.
+    expect(repoStatus).not.toHaveBeenCalled()
+    fireEvent.pointerEnter(row.closest('.portal-project-item') as HTMLElement)
+    fireEvent.focus(screen.getByRole('button', { name: /^Plain/ }))
     const worktree = await actions.findByRole('button', { name: 'New worktree' })
     expect(actions.getAllByRole('button')).toEqual([
       row,
@@ -263,7 +267,7 @@ describe('PortalAgentProjects New worktree', () => {
 
     expect(worktree.tabIndex).toBe(0)
     act(() => worktree.focus())
-    expect(document.activeElement).toBe(worktree)
+    expect(worktree.ownerDocument.activeElement).toBe(worktree)
     fireEvent.click(worktree)
 
     expect($worktreeDialog.get()).toMatchObject({
@@ -303,6 +307,11 @@ describe('PortalAgentProjects New worktree', () => {
     $selectedStoredSessionId.set('chat-on-another-agent')
     const list = renderProjectList({ agent: { ...remoteAgent, ...owner }, owner })
     render(<WorktreeDialog />)
+    fireEvent.pointerEnter(
+      within(list.container)
+        .getByRole('button', { name: /^Alpha/ })
+        .closest('.portal-project-item') as HTMLElement
+    )
     const worktree = await within(list.container).findByRole('button', { name: 'New worktree' })
     const adds = () => api.mock.calls.filter(([request]) => request.path === '/api/git/worktree/add')
 
@@ -483,9 +492,30 @@ describe('PortalAgentProjects (HADESK-230)', () => {
 
   it('draws the default folder for a stored icon it cannot render (HADESK-811)', () => {
     mergeBackendPortalProjects(remoteOwner, [
-      { created_at: 1, folders: [{ path: '/srv/t' }], icon: '🎯', id: 'p_emoji', name: 'Target', primary_path: '/srv/t' },
-      { created_at: 2, folders: [{ path: '/srv/u' }], icon: 'not-a-codicon', id: 'p_unknown', name: 'Unknown', primary_path: '/srv/u' },
-      { created_at: 3, folders: [{ path: '/srv/s' }], icon: 'squirrel', id: 'p_cli', name: 'Squirrel', primary_path: '/srv/s' }
+      {
+        created_at: 1,
+        folders: [{ path: '/srv/t' }],
+        icon: '🎯',
+        id: 'p_emoji',
+        name: 'Target',
+        primary_path: '/srv/t'
+      },
+      {
+        created_at: 2,
+        folders: [{ path: '/srv/u' }],
+        icon: 'not-a-codicon',
+        id: 'p_unknown',
+        name: 'Unknown',
+        primary_path: '/srv/u'
+      },
+      {
+        created_at: 3,
+        folders: [{ path: '/srv/s' }],
+        icon: 'squirrel',
+        id: 'p_cli',
+        name: 'Squirrel',
+        primary_path: '/srv/s'
+      }
     ])
 
     renderProjectList({})

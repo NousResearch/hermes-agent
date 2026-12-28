@@ -81,7 +81,7 @@ function pressNewWorktree() {
     key: 'B',
     shiftKey: true
   })
-  document.body.dispatchEvent(event)
+  window.dispatchEvent(event)
   expect(event.defaultPrevented).toBe(true)
 }
 
@@ -99,15 +99,12 @@ it('uses a valid live cwd over the selected workspace and shares its Windows cac
   expect(probe.mock.calls).toEqual([['D:/Projects/ActualRepo']])
 })
 
-it('does not use an unrelated entered Git project from a non-Git chat', async () => {
+it('falls back to the entered project from a non-Git chat', async () => {
   $projectTree.set([{ id: 'other', label: 'Other', path: '/other-repo', repos: [], sessionCount: 0 }])
   $projectScope.set('other')
   startedChat('/plain-folder', '/plain-folder')
-  await refreshRepoStatus('/plain-folder')
   pressNewWorktree()
-  await new Promise<void>(resolve => queueMicrotask(resolve))
-  expect($worktreeDialog.get()).toBeNull()
-  expect(probe).not.toHaveBeenCalledWith('/other-repo')
+  await waitFor(() => expect($worktreeDialog.get()?.repoPath).toBe('/other-repo'))
 })
 
 it('still opens for an unsent chat with a selected Git workspace', async () => {

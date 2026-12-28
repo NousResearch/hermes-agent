@@ -257,11 +257,7 @@ function PortalProjectMenuItems({
         </>
       )}
       <kit.Separator />
-      <kit.Item
-        className="text-destructive focus:text-destructive"
-        onSelect={onRequestDelete}
-        variant="destructive"
-      >
+      <kit.Item className="text-destructive focus:text-destructive" onSelect={onRequestDelete} variant="destructive">
         <Trash2 aria-hidden className="size-3.5" />
         {copy.deleteProject}
       </kit.Item>
@@ -361,6 +357,42 @@ function ProjectWorktreeButton({
         <GitBranch aria-hidden />
       </Button>
     </Tip>
+  )
+}
+
+/** New worktree on a project's row: the new chat goes to the row's agent, Git runs on the machine holding the folder. */
+function ProjectWorktreeAction({
+  agent,
+  owner,
+  ownerReady,
+  repoPath
+}: {
+  agent: SimplifiedAgent
+  owner: AgentSidebarOwner
+  ownerReady: boolean
+  repoPath: string
+}) {
+  const here = activeGatewayConnectionId() ?? 'local'
+
+  const sessionOwner: AgentProfileRoute = {
+    connectionId: owner.connectionId ?? here,
+    profile: agent.profile,
+    ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
+  }
+
+  const foreign = sessionOwner.connectionId !== here
+
+  if (foreign && !ownerReady) {
+    return null
+  }
+
+  return (
+    <ProjectWorktreeButton
+      foreign={foreign}
+      key={JSON.stringify([repoPath, here, sessionOwner])}
+      repoPath={repoPath}
+      sessionOwner={sessionOwner}
+    />
   )
 }
 
@@ -487,12 +519,7 @@ function ProjectRowHeader({
       )}
       {sharedLabel ? (
         <Tip label={sharedLabel} placement="row">
-          <span
-            aria-label={sharedLabel}
-            className="portal-project-shared"
-            data-slot="portal-project-shared"
-            role="img"
-          >
+          <span aria-label={sharedLabel} className="portal-project-shared" data-slot="portal-project-shared" role="img">
             <Codicon aria-hidden name="organization" size="0.75rem" />
             <span aria-hidden>{project.agents?.length}</span>
           </span>
@@ -680,14 +707,8 @@ function PortalProjectRow({
     Boolean(owner.connectionId && ids.has(owner.connectionId))
   )
 
-  const here = activeGatewayConnectionId() ?? 'local'
-  const projectSessionOwner: AgentProfileRoute = {
-    connectionId: owner.connectionId ?? here,
-    profile: agent.profile,
-    ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
-  }
-  const foreign = projectSessionOwner.connectionId !== here
-
+  // The row's actions show on hover or focus: only then is its folder worth a Git probe.
+  const [engaged, setEngaged] = useState(false)
   useEffect(() => {
     if (open && !project.backend && !searching && gatewayOpen && !ownerConnecting) {
       void fetchLocalPortalProjectSessions(owner, project.id)
@@ -837,6 +858,8 @@ function PortalProjectRow({
           data-slot="portal-project-item"
           draggable={Boolean(onDragStart) && !renaming}
           onContextMenu={renaming ? undefined : event => event.stopPropagation()}
+          onFocus={() => setEngaged(true)}
+          onPointerEnter={() => setEngaged(true)}
           {...dragHandlers}
         >
           <ProjectRowHeader
@@ -873,12 +896,12 @@ function PortalProjectRow({
                   <Plus aria-hidden />
                 </Button>
               </Tip>
-              {project.path && (!foreign || (gatewayOpen && !ownerConnecting)) && (
-                <ProjectWorktreeButton
-                  foreign={foreign}
-                  key={JSON.stringify([project.path, here, projectSessionOwner])}
+              {engaged && project.path && (
+                <ProjectWorktreeAction
+                  agent={agent}
+                  owner={owner}
+                  ownerReady={gatewayOpen && !ownerConnecting}
                   repoPath={project.path}
-                  sessionOwner={projectSessionOwner}
                 />
               )}
               <PortalProjectMenu {...menuProps} />
@@ -886,7 +909,6 @@ function PortalProjectRow({
           )}
         </div>
       </ActionsContextMenu>
-
 
       <ProjectChats
         hasDraftHere={hasDraftHere}
@@ -1029,9 +1051,7 @@ export function PortalAgentProjects({
   const isImporting = useStoreSelector($portalProjectImporting, importing => Boolean(importing[ownerKey]))
   const showsAdvancedChrome = useStore($showsAdvancedChrome)
   const projectTrees = useStoreSelector($portalProjectTrees, trees => trees[ownerKey])
-  const ownerProjectTree = Object.values(projectTrees ?? {}).map(
-    snapshot => snapshot.node
-  )
+  const ownerProjectTree = Object.values(projectTrees ?? {}).map(snapshot => snapshot.node)
   const copy = usePortalProjectsCopy()
   const resultsView = useResultsViewCollapse(searching)
   const [dragProject, setDragProject] = useState<null | string>(null)

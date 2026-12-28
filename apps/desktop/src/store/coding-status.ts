@@ -557,14 +557,16 @@ function focusedWorktreeGitOwner(): GitOwnerRoute | undefined {
     : undefined
 }
 
-// Try the focused chat's live cwd, then its chosen workspace. Don't fall
-// through to the sidebar's project when a chat names a non-Git folder: the
-// sidebar scope can survive navigation to a completely different chat.
+// The focused chat's live cwd, then its chosen workspace, then the root of the
+// project the user entered. All are things the user points at: never some other
+// project's repo. Each candidate is validated, because a folder is not proof of
+// a repo. '' means that no repo is in reach, which is a no-op and not an error.
 async function resolveWorktreeRepoPath(owner?: GitOwnerRoute): Promise<string> {
   const runtimeId = $focusedRuntimeId.get()
   const storedId = $focusedStoredSessionId.get()
   const workspace = $focusedWorkspaceCwd.get()
-  const scope = !owner && !runtimeId && !storedId && !workspace ? $projectScope.get() : ALL_PROJECTS
+  // The entered project is the window's: never a path on another gateway.
+  const scope = owner ? ALL_PROJECTS : $projectScope.get()
 
   const candidates = [
     runtimeId ? ($sessionStates.get()[runtimeId]?.cwd ?? '') : '',

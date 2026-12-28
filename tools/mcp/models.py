@@ -443,6 +443,10 @@ class _AdmissionLapsed(Exception):
 _UNGUARDED = object()
 _call_admission: contextvars.ContextVar = contextvars.ContextVar("mcp_call_admission", default=_UNGUARDED)
 
+# Set in a tool call's captured context when that call ended without a result (``handlers._tool_call_scope``).
+call_ended_without_result: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "mcp_call_ended_without_result", default=False)
+
 
 def _check_call_admission(server) -> None:
     admitted = _call_admission.get()

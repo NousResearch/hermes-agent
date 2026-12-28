@@ -28,7 +28,7 @@ from tools.clean_truncation import truncate_middle
 from tools.registry import invalidate_check_fn_cache, registry, tool_error
 from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
-from tools.mcp.models import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field
+from tools.mcp.models import _exc_str, _sanitize_error, call_ended_without_result, exact_mcp_identifier, mcp_field
 from tools.mcp import runtime as _loop
 from tools.mcp.models import (
     _AdmissionLapsed, _call_admission, _caller_policy_key, _check_call_admission, _foreign_admission,
@@ -768,10 +768,13 @@ async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple):
                   and server._config.get("transport") != "sse" and not server._sse_fallback
                   and server._elicitation is None and server._sampling is None)
         if not shared:
-            server._pending_call_context = contextvars.copy_context()
+            server._pending_call_context = call = contextvars.copy_context()
             server._pending_call_callbacks = turn_callbacks
             try:
                 yield
+            except BaseException:  # timed out, cancelled or failed: nobody waits for a form it still has open
+                call.run(call_ended_without_result.set, True)
+                raise
             finally:
                 server._pending_call_context = None
                 server._pending_call_callbacks = ()

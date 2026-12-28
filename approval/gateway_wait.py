@@ -15,6 +15,7 @@ import logging
 import threading
 import time
 import uuid
+from collections.abc import Callable
 
 from tools.context import get_interrupt_reason, is_interrupted
 from approval import context as _ctx
@@ -79,9 +80,10 @@ def _same_answerers(leader: dict, follower: dict) -> bool:
 
 
 def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
-                timeout_s: int | None = None) -> str:
+                timeout_s: int | None = None, ended: Callable[[], bool] | None = None) -> str:
     """Wait on *event* until it fires, the turn is interrupted, or approvals.timeout
-    elapses; returns ``"set"`` | ``"interrupted"`` | ``"timeout"``. Polls in ~1s
+    elapses (or *ended* says nobody waits for the answer any more, which expires it early);
+    returns ``"set"`` | ``"interrupted"`` | ``"timeout"``. Polls in ~1s
     slices so activity heartbeats reach the agent's inactivity tracker every ~10s —
     otherwise the gateway watchdog kills the agent while the user is still
     responding (mirrors ``_wait_for_process()`` cadence). The loop is recorded as
@@ -103,7 +105,7 @@ def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
                 logger.info(interrupt_log, session_key)
                 return "interrupted"
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining <= 0 or (ended is not None and ended()):
                 return "timeout"
             if event.wait(timeout=min(1.0, remaining)):
                 return "set"
@@ -171,7 +173,8 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
 
 
 def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *, surface: str = "gateway",
-                            identity: str | None = None, coalesce: bool = True) -> dict:
+                            identity: str | None = None, coalesce: bool = True,
+                            ended: Callable[[], bool] | None = None) -> dict:
     """Enqueue *approval_data*, notify the user, and block until resolved or timed
     out. Shared by the terminal command guard, the execute_code guard, the plugin
     escalation gate, and MCP elicitation. Returns ``{"resolved", "choice",
@@ -187,7 +190,11 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
 
     ``coalesce=False`` keeps this request its own prompt: a once-only action (a connector send the
     card could not fully name) is consent for this one call, so neither a parallel call nor any
-    answer to another prompt may decide it."""
+    answer to another prompt may decide it.
+
+    *ended* turns true when whoever asked stopped waiting: the prompt then expires at once, so a later
+    bare ``/approve`` answers a live request. Pass it only with ``coalesce=False``: a follower's own
+    request may outlive the leader's."""
     from approval import gate as _approval
     from agent.terminal_approval_batch import approval_published, preparing_terminal_approval, register_prepared_approval
 
@@ -302,7 +309,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             human.outcome = "notify_failed"
             return {"resolved": False, "choice": None, "notify_failed": True}
 
-        state = _poll_event(entry.event, session_key, timeout_s=timeout_s,
+        state = _poll_event(entry.event, session_key, timeout_s=timeout_s, ended=ended,
                             interrupt_log="Approval wait interrupted — returning deny for session %s")
         cancelled = _cancel_cause(state, entry)
         if state == "interrupted":

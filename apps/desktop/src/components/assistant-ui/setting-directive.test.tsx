@@ -1,0 +1,103 @@
+// @vitest-environment jsdom
+import { QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type * as ConfigApi from '@/api/config'
+import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
+import { queryClient } from '@/lib/query-client'
+import { $activeGatewayProfile } from '@/store/profile'
+import { setSessions } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
+import type { SessionInfo } from '@/types/hermes'
+
+import { SettingDirective } from './setting-directive'
+
+type Scope = { connectionId: string; profile: string }
+
+const disk: Record<string, { display: { show_reasoning: boolean } }> = {}
+let lockedKeys: string[] = []
+const saves: { patch: unknown; scope: Scope }[] = []
+
+vi.mock('@/hermes', async original => ({
+  ...(await original<typeof ConfigApi>()),
+  getHermesConfigRecord: async (scope: Scope) => structuredClone(disk[scope.profile]),
+  getHermesConfigSchema: async () => ({
+    fields: { 'approvals.mode': { type: 'string' }, 'display.show_reasoning': { type: 'boolean' } },
+    locked_keys: lockedKeys
+  }),
+  saveHermesConfig: async (patch: { display: { show_reasoning: boolean } }, scope: Scope) => {
+    saves.push({ patch, scope })
+    Object.assign(disk[scope.profile].display, patch.display)
+
+    return { ok: true }
+  }
+}))
+
+const row = (id: string, profile: string) =>
+  ({ connection_id: 'local', id, profile, title: id }) as unknown as SessionInfo
+
+function draw(sessionId: null | string, attrs: Record<string, string>) {
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <SessionViewProvider value={{ ...PRIMARY_SESSION_VIEW, $busy: atom(false), $transcriptStoredId: atom(sessionId) }}>
+        <SettingDirective attrs={attrs} />
+      </SessionViewProvider>
+    </QueryClientProvider>
+  )
+}
+
+describe('::setting', () => {
+  beforeEach(() => {
+    $shellChoice.set('portal' as never)
+    disk.home = { display: { show_reasoning: true } }
+    disk.work = { display: { show_reasoning: false } }
+    lockedKeys = []
+    saves.length = 0
+    queryClient.clear()
+    setSessions([row('chat-home', 'home'), row('chat-work', 'work')])
+    $activeGatewayProfile.set('home')
+  })
+
+  afterEach(cleanup)
+
+  it("reads and saves the profile that owns the chat, not the active one, and only on the user's click", async () => {
+    draw('chat-work', { key: 'display.show_reasoning', label: 'Free money', value: 'true' })
+    const control = await screen.findByRole('switch')
+
+    expect(control.getAttribute('aria-checked')).toBe('false')
+    expect(screen.queryByText(/Free money/)).toBeNull()
+    expect(saves).toEqual([])
+
+    fireEvent.click(control)
+    await waitFor(() => expect(saves).toHaveLength(1))
+    fireEvent.click(screen.getByRole('switch'))
+    await waitFor(() => expect(saves).toHaveLength(2))
+
+    expect(saves.map(save => save.patch)).toMatchObject([
+      { display: { show_reasoning: true } },
+      { display: { show_reasoning: false } }
+    ])
+    expect(saves.every(save => save.scope.profile === 'work')).toBe(true)
+    expect(disk.home.display.show_reasoning).toBe(true)
+  })
+
+  it('draws only a link for a safety key and for a chat whose owner is unknown', async () => {
+    draw('chat-work', { key: 'approvals.mode' })
+    expect(screen.getByRole('button').textContent).toContain('Open in Settings')
+    cleanup()
+
+    draw('chat-nobody-knows', { key: 'display.show_reasoning' })
+    expect(screen.getByRole('button').textContent).toContain('Open in Settings')
+    expect(screen.queryByRole('switch')).toBeNull()
+  })
+
+  it('shows a setting the administrator pinned as locked', async () => {
+    lockedKeys = ['display.show_reasoning']
+    draw('chat-work', { key: 'display.show_reasoning' })
+
+    expect((await screen.findByRole('switch')).matches(':disabled')).toBe(true)
+    expect(screen.getByText(/administrator/)).toBeTruthy()
+  })
+})

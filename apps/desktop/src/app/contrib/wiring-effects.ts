@@ -4,6 +4,7 @@ import type { NavigateFunction } from 'react-router'
 
 import { syncBrowserNewChatUrl } from '@/lib/browser-session-url'
 import { warnIfConfigIssues } from '@/store/config-issues-warning'
+import { $configSaved } from '@/store/config-saved'
 import { $committedDraftOwner, $freshSessionServed, clearPendingDraftPick } from '@/store/draft-url-sync'
 import {
   $activeGatewayProfile,
@@ -155,6 +156,11 @@ export function useFreshSessionSync(
 ) {
   useFreshSessionRequest(startFreshSessionDraft)
   useBrowserDraftUrlSync(navigate, locationPathname, selectedStoredSessionId, activeSessionId)
+}
+
+/** A setting changed from a chat reply reaches the live stores the way a Settings save does. */
+export function useConfigSavedRefresh(refreshHermesConfig: () => Promise<unknown>) {
+  useEffect(() => $configSaved.listen(() => void refreshHermesConfig()), [refreshHermesConfig])
 }
 
 // Swapping the live gateway to another source or profile must re-pull that

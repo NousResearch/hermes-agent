@@ -1332,7 +1332,7 @@ Rules the host enforces so the surface stays safe:
 - First registration wins on a name collision; namespace adventurous names
   with your slug (`myplugin-board`, not `board`).
 
-Core ships one directive as the reference consumer: `::preview{file="…"}`
+Core ships `::preview` as the reference consumer: `::preview{file="…"}`
 renders the workspace HTML file **live inside the message** — a sandboxed
 `srcdoc` iframe with an opaque origin (scripts run and the widget is fully
 interactive; no reach into the app, its storage, or the bridge). The frame
@@ -1345,6 +1345,15 @@ its own design. Non-HTML targets and files outside the session's working
 directory fall back to the classic preview card, which
 opens the file only when the user clicks it. Tell the agent about your directive in a skill (that's
 how it learns to emit it).
+
+Core also ships `::setting{key="display.show_reasoning"}`: the Settings row for
+one `config.yaml` key, live in the reply. The directive carries only the key. The
+label, description, control and current value come from the app, read from the
+machine and profile that own that chat, and nothing changes until the user clicks.
+Only everyday switches, choices and numbers become a control. Approvals, security,
+credentials, URLs, paths and anything that gets run show as a link to their Settings
+page, a key Settings does not have shows as plain text, and an administrator-pinned
+key shows locked.
 
 Previewed widgets can also **talk back**. Inside the frame,
 `window.hermes.send('get-price eth')` (or a declarative

@@ -72,8 +72,9 @@ _DELETING_COMMANDS = frozenset({
 _DIRECTORY_CHANGE_COMMANDS = frozenset({"cd", "pushd"})
 _DIRECTORY_POP_COMMANDS = frozenset({"popd"})
 
-# `<<EOF`, `<<-'EOF'`, not `<<<`.
-_HEREDOC_RE = re.compile(r"""(?<!<)<<(?!<)-?[ \t]*\\?(['"]?)([\w.-]+)\1""")
+# `<<EOF`, `<<-'EOF'`, `<<E"O"F`, not `<<<` or `${x#<<}`: the `-` and the end word as spelled.
+_HEREDOC_RE = re.compile(r"""(?<!<)<<(?!<)(-?)[ \t]*((?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|()<>{}$`'"\\])+)""")
+_MAX_ENDLESS_HEREDOCS = 50  # each one is looked for up to the end of the command
 
 # `find <roots...> -delete` (or `-exec rm ...`) deletes its search roots.
 _FIND_DELETE_RE = re.compile(r"(?:^|\s)-(?:delete|exec\s+rm\b)", re.IGNORECASE)
@@ -240,7 +241,8 @@ def _background_operators(command: str) -> tuple[list[int], str]:
     found, kept, copied, index = [], [], 0, 0
     quote, in_word = "", False  # `a#b`, `a\ #b` and `$(x)#b` are words, not comments
     opened, quoted = [], 0  # per open parenthesis the quote around a `$(`, None for a group
-    heredocs, unclosed = [], False
+    arithmetic = 0  # how many parentheses were open at a `((`: a `<<` in there is a shift
+    heredocs, endless = [], set()  # patterns of the end lines; those that no later line matches
     while index < len(command):
         char, blank_to = command[index], index
         if char == "\\" and quote != "'":  # `"..."` and `$'...'` honour a backslash
@@ -262,12 +264,18 @@ def _background_operators(command: str) -> tuple[list[int], str]:
         elif char == "(":
             opened.append(None)
             in_word = False
+            if not arithmetic and command[index - 1:index] == "(":
+                arithmetic = len(opened)
         elif char == ")":
             around = opened.pop() if opened else None
             quote, in_word = around or "", around is not None
             quoted -= bool(around)
-        elif char == "<" and (heredoc := _HEREDOC_RE.match(command, index)):
-            heredocs.append(heredoc[2])
+            arithmetic = arithmetic if len(opened) >= arithmetic else 0
+        elif char == "<" and not arithmetic and (heredoc := _HEREDOC_RE.match(command, index)):
+            # Only `<<-` takes tabs before the end word, only a substitution a `)` after it.
+            closing = r"(?=\)|$)" if opened and opened[-1] is not None else "$"
+            tabs = r"\t*" if heredoc[1] else ""
+            heredocs.append(f"^{tabs}{re.escape(_split_words(heredoc[2])[0])}{closing}")
             index, in_word = heredoc.end() - 1, True
         else:
             if (char == "&" and not quoted and command[index - 1:index] not in ("<", ">")
@@ -275,13 +283,14 @@ def _background_operators(command: str) -> tuple[list[int], str]:
                 found.append(index)
             in_word = char not in " \t\n;&|"
             if char == "\n":
-                for word in heredocs:
-                    ending = re.compile(rf"^\t*{re.escape(word)}$", re.MULTILINE)
-                    close = None if unclosed else ending.search(command, max(blank_to, index + 1))
-                    if close is None:  # not a here-document (`1<<n`), or one without an end
-                        unclosed = True
-                        break
-                    blank_to = close.end()
+                for ending in heredocs:
+                    if ending in endless or len(endless) >= _MAX_ENDLESS_HEREDOCS:
+                        continue
+                    close = re.compile(ending, re.MULTILINE).search(command, max(blank_to, index + 1))
+                    if close is None:  # not a here-document (`a[1<<n]`), or one without an end
+                        endless.add(ending)
+                    else:
+                        blank_to = close.end()
                 heredocs = []
         if blank_to > index:
             kept += [command[copied:index], " " * (blank_to - index)]

@@ -578,9 +578,43 @@ def test_a_substitution_or_here_document_does_not_mislead_the_comment_scan(fake_
         assert rsp.command_deletes_runtime(command) is None, command
 
 
+def test_a_shift_is_not_read_as_a_here_document(fake_runtime):
+    venv = fake_runtime["venv"]
+    body = "cat > notes <<EOF\ndon't\nEOF\n"
+    for command in (
+        f"echo $((1<<2))\ntrue & rm -rf {venv}\ncat <<EOF\n2\nEOF",  # the operand is a later line of its own
+        f"((mask = (1<<EOF)))\n(rm -rf {venv})\n{body}",
+        f"echo $((1<<n))\n{body}true & rm -rf {venv}",  # nor does a shift stop the real one from being skipped
+        f"echo $(((1)<<2))\ntrue & rm -rf {venv}\n{body}2",
+        f"a[1<<n]=x\n{body}true & rm -rf {venv}",
+        f"strip() {{\nbody=${{1#*<<}}\ntrue & rm -rf {venv}\n}}",
+    ):
+        assert rsp.command_deletes_runtime(command) is not None, command
+    for command in (f"echo $((1<<n))\n{body}if true; then rm -f /tmp/x # keep {venv}\nfi",
+                    f"a[1<<n]=x\n{body}if true; then rm -f /tmp/x # keep {venv}\nfi"):
+        assert rsp.command_deletes_runtime(command) is None, command
+
+
+def test_a_here_document_ends_at_the_line_the_shell_ends_it_at(fake_runtime):
+    venv = fake_runtime["venv"]
+    for word, end in (("'END OF'", "END OF"), ("EOF!", "EOF!"), ("E'O'F", "EOF"), ('E"O"F', "EOF"), ("E\\OF", "EOF"),
+                      ("-EOF", "\tEOF")):
+        command = f"cat <<{word}\ndon't\n{end}\ntrue & rm -rf {venv}"
+        assert rsp.command_deletes_runtime(command) is not None, command
+        command = f"cat > clean.sh <<{word}\nif true; then rm -rf {venv}; fi\n{end}\nchmod +x clean.sh"
+        assert rsp.command_deletes_runtime(command) is None, command
+    for command in (f"x=$(cat <<EOF\ndon't\nEOF)\ntrue & rm -rf {venv}",  # a substitution may close on that line
+                    f'x="$(cat <<EOF\ndon\'t\nEOF)" & rm -rf {venv}'):
+        assert rsp.command_deletes_runtime(command) is not None, command
+    for not_the_end in ("\tEOF", "EOF)"):
+        command = f"cat <<EOF\n{not_the_end}\nif true; then rm -rf {venv}; fi\nEOF"
+        assert rsp.command_deletes_runtime(command) is None, command
+
+
 def test_a_long_word_is_read_in_linear_time(fake_runtime):
     started = time.monotonic()
-    for command in (f"printf %s {'a' * 100_000} | base64 -d > /tmp/x", "<<a\n" * 40_000, "$(" * 50_000):
+    for command in (f"printf %s {'a' * 100_000} | base64 -d > /tmp/x", "<<a\n" * 40_000, "$(" * 50_000,
+                    "".join(f"<<a{n}\n" for n in range(40_000))):
         assert rsp.command_deletes_runtime(command) is None
     assert time.monotonic() - started < 10  # about a minute when every letter starts a new scan
 

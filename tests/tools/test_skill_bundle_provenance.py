@@ -239,6 +239,63 @@ def test_github_source_rejects_symlink_in_referenced_directory(monkeypatch):
     assert source.fetch("owner/repo/skill") is None
 
 
+def test_github_source_fetch_allows_linked_plain_directory(monkeypatch):
+    """A SKILL.md link to an ordinary directory (git type='tree', mode='040000')
+    must not be rejected as a non-regular symlink entry (#170964)."""
+    source = GitHubSource(GitHubAuth())
+    skill_md = (
+        "---\nname: dir-link\ndescription: d\n---\n"
+        "Browse [examples](assets/examples/) or `assets/templates/` for starters.\n"
+    )
+    monkeypatch.setattr(source, "_fetch_file_content", lambda _repo, path, ref=None: skill_md)
+    monkeypatch.setattr(source, "_fetch_file_bytes", lambda _repo, path, ref=None: b"sample")
+    source._tree_cache["owner/repo"] = (
+        "main",
+        [
+            {"path": "skill/SKILL.md", "type": "blob", "mode": "100644"},
+            {"path": "skill/assets", "type": "tree", "mode": "040000"},
+            {"path": "skill/assets/examples", "type": "tree", "mode": "040000"},
+            {"path": "skill/assets/examples/sample.md", "type": "blob", "mode": "100644"},
+            {"path": "skill/assets/templates", "type": "tree", "mode": "040000"},
+            {"path": "skill/assets/templates/base.txt", "type": "blob", "mode": "100644"},
+        ],
+    )
+
+    bundle = source.fetch("owner/repo/skill")
+
+    assert bundle is not None
+    assert "assets/examples/sample.md" in bundle.files
+    assert "assets/templates/base.txt" in bundle.files
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"path": "skill/assets/examples", "type": "blob", "mode": "120000"},
+        {"path": "skill/assets/examples", "type": "commit", "mode": "160000"},
+    ],
+)
+def test_github_source_fetch_still_rejects_linked_symlink_or_submodule(monkeypatch, entry):
+    """Mode-120000 symlinks and commit (submodule) entries linked from SKILL.md
+    remain hard rejections even when plain tree directories are allowed."""
+    source = GitHubSource(GitHubAuth())
+    skill_md = (
+        "---\nname: non-regular\ndescription: d\n---\n"
+        "See [examples](assets/examples/).\n"
+    )
+    monkeypatch.setattr(source, "_fetch_file_content", lambda _repo, path, ref=None: skill_md)
+    monkeypatch.setattr(source, "_fetch_file_bytes", lambda _repo, path, ref=None: b"x")
+    source._tree_cache["owner/repo"] = (
+        "main",
+        [
+            {"path": "skill/SKILL.md", "type": "blob", "mode": "100644"},
+            entry,
+        ],
+    )
+
+    assert source.fetch("owner/repo/skill") is None
+
+
 def test_github_source_fetch_downloads_full_skill_directory(monkeypatch):
     """Support files a skill keeps outside SKILL.md-linked paths still install.
 

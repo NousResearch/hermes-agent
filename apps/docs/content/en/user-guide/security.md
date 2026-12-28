@@ -469,7 +469,7 @@ approvals:
 With `approvers` narrowed from `["*"]`, only these people can approve or deny a command:
 
 - the user whose message started the turn that raised it;
-- the user ids listed in `approvers`, using each platform's own id form (Slack `U…`, Telegram numeric id, Matrix `@user:server`);
+- the user ids listed in `approvers`, using each platform's own id form (Slack `U…`, Telegram numeric id, Matrix `@user:server`, or the IRC nick, which identifies a person only on a network that [enforces nick registration](./messaging/irc.md#access-control));
 - the platform's admins of the chat the approval came from: `allow_admin_from` in a DM, `group_allow_admin_from` in a group (the same scopes slash commands use; a DM admin is not a group admin), from the agent whose bot received the chat.
 
 In a group, channel or shared thread (not a DM), a narrowed `approvers` (or `approvers_only: true`) also changes the card itself:

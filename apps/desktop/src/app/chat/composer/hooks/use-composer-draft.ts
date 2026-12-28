@@ -82,6 +82,8 @@ interface SavedDraft {
   text: string
 }
 
+const canPlaceDraftCaret = (editor: HTMLElement) => !isTouchInteraction() || editor.contains(document.activeElement)
+
 const attachmentOccurrence = (attachment: ComposerAttachment) => attachment.occurrenceId ?? attachment.id
 
 const savedDraft = (text: string, attachments: ComposerAttachment[]): SavedDraft => ({
@@ -140,7 +142,7 @@ export function useComposerDraft({
   visibleRef.current = paneVisible
   const floating = useStoreSelector($composerPopout, state => state.poppedOut)
   // Which composer this is on the focus bus + which attachment set it owns.
-  const { attachments: attachmentScope, target, sessionKey } = useComposerScope()
+  const { $messages, attachments: attachmentScope, target, sessionKey } = useComposerScope()
 
   // Coarse edges only — these flip rarely (empty↔non-empty, the `?` help sigil,
   // steerable-vs-slash), so typing within a line costs no render.
@@ -272,7 +274,12 @@ export function useComposerDraft({
 
           if (caretOffset !== null) {
             placeCaretAtOffset(editor, Math.min(caretOffset, composerPlainText(editor).length))
-          } else if (visibleRef.current && getActiveComposer('caret') === target && !isElementInHiddenPane(editor)) {
+          } else if (
+            visibleRef.current &&
+            getActiveComposer('caret') === target &&
+            !isElementInHiddenPane(editor) &&
+            canPlaceDraftCaret(editor)
+          ) {
             // Selection is document-global: a keep-alive composer in a hidden tab
             // may repaint when its background session updates, but moving its caret
             // here steals the selection from the visible composer without changing
@@ -530,7 +537,12 @@ export function useComposerDraft({
     }
 
     attachmentScope.$attachments.set(cloneAttachments(attachments))
-    paintDraft(text, false, preserveFocusedCaret)
+    const focusFreshDraft =
+      preserveFocusedCaret &&
+      isFreshDraftScope(draftScopeRef.current) &&
+      isTouchInteraction() &&
+      !$messages.get().length
+    paintDraft(text, focusFreshDraft, preserveFocusedCaret)
   }
 
   const clearDraft = useCallback(() => {

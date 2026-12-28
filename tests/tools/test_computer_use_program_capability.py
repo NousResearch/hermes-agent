@@ -48,3 +48,20 @@ def test_capability_default_is_off_and_cua_opts_in():
 
     assert ComputerUseProvider.supports_program is False
     assert CuaDriverProvider.supports_program is True
+
+
+def test_capable_provider_without_runtime_keeps_run_steps_but_not_program(monkeypatch):
+    monkeypatch.setattr(schema, "available", lambda: False)
+    monkeypatch.setattr(schema, "get_active_provider", lambda: _Provider(True))
+    out = schema.program_schema()
+    # no compact schema: fall back to the single-action schema, which still declares run_steps
+    props = schema.COMPUTER_USE_SCHEMA["parameters"]["properties"] if out == {} else out["parameters"]["properties"]
+    assert "run_steps" in props["action"]["enum"]
+    assert "program" not in props["action"]["enum"]
+    assert "code" not in props
+
+
+def test_provider_without_the_attribute_is_not_capable(monkeypatch):
+    monkeypatch.setattr(schema, "get_active_provider", lambda: object())
+    props = schema.program_schema()["parameters"]["properties"]
+    assert "run_steps" not in props["action"]["enum"] and "code" not in props

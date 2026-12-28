@@ -196,10 +196,11 @@ class ComputerUseProvider(ProviderBase):
     an action the driver cannot perform returns ``ActionResult(ok=False, code="unsupported_action", message=...)``
     rather than changing the schema."""
 
-    # Opt-in capability flag: the provider's backend serves the notebook ``program`` action and
+    # Opt-in schema capability: the provider's backend serves the notebook ``program`` action and
     # ``run_steps`` (see :func:`tools.computer_use.schema.program_schema`). Declared on the provider
-    # because the tool schema is built before any backend is started; a provider whose driver cannot
-    # run that workflow (e.g. a transport that cannot bound inputs to a captured window) leaves it off.
+    # because the tool schema is built before any backend is started. It selects the offered schema
+    # only -- it is not an execution authorization boundary; approvals and the dispatcher still
+    # govern every input. A provider whose driver cannot run that workflow leaves it off.
     supports_program: bool = False
 
     @abstractmethod

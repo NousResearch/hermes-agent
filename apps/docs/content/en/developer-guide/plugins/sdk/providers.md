@@ -991,11 +991,12 @@ ComputerUseProvider.display_name: str
 
 ### ComputerUseProvider.supports_program [#computer-use-provider-supports-program]
 
-Opt-in capability flag (`bool`, default `False`): the provider's backend serves the notebook
+Opt-in schema capability (`bool`, default `False`): the provider's backend serves the notebook
 `program` action and `run_steps`. When `True` the tool schema leads with `program` (JavaScript plans
 queued over a captured window) alongside the single actions; when `False` those two actions are
 omitted from the schema. The schema is built before any backend starts, so the flag is declared on
-the provider. The built-in `cua` provider sets it.
+the provider. The built-in `cua` provider sets it. The flag only selects the offered schema — it is
+not an execution authorization boundary.
 
 ```python
 ComputerUseProvider.supports_program: bool = False

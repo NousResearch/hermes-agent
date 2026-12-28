@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from terminal_backends.environment_output import _finalize_wait_result, _new_output_collector
+from tools.builtin.files.tool import read_file_tool
 from tools.mcp import handlers, manager
 from tools.terminal_tool_result import finalize_foreground_result
 
@@ -56,13 +57,14 @@ def test_foreground_overflow(backend, tmp_path, monkeypatch):
         env_type=backend if backend in ('local', 'ssh') else 'docker', effective_task_id='session',
         task_id='session', session_id='session', session_key='k', workdir=None, command_cwd=None, approval_note=None))
     assert 'start' in obj['output'] and 'end' in obj['output'] and obj['output_total_chars'] == len(output)
-    path, = tmp_path.rglob('out-*.log')
-    assert path.read_text() == output
-    if backend == 'session':
-        assert 'full_output_path' not in obj and path.name not in str(obj)
-        assert 'unavailable in this sandbox' in obj['truncation_note'] and 'read_file' not in obj['truncation_note']
-    else:
-        assert obj['full_output_path'] == str(path) and 'page it with read_file' in obj['truncation_note']
+    stored, = (tmp_path / 'cache' / 'artifacts' / 'terminal-output').glob('*.txt')
+    assert stored.read_text() == output
+    assert 'full_output_path' not in obj and str(stored) not in str(obj)
+    artifact = obj['output_artifact']
+    assert artifact['uri'].startswith('hermes-artifact://terminal-output/')
+    assert artifact['uri'] in obj['truncation_note'] and 'read_file' in obj['truncation_note']
+    page = json.loads(read_file_tool(artifact['uri'], offset=1, limit=2, task_id='session'))
+    assert page['content'] == '1|start\n2|abcdefg' and page['artifact_ref'] == artifact['uri']
 
 
 def test_manual_job_completion(backend, monkeypatch):

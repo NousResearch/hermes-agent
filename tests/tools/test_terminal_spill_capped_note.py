@@ -1,11 +1,8 @@
 """A capped spill must be advertised as partial, not full output (#109757).
 
-The terminal collector tees overflow to a spill file with a hard cap (``_SPILL_CAP_CHARS``);
-execute_code spills stdout with its own cap (``MAX_SPILLED_STDOUT_BYTES``). When a cap is hit,
-or a spill write/close fails, the saved file holds only a prefix of the stream, so the
-structured result and the model-facing note must not claim complete recovery. The terminal
-test drives the real collector, native finalizer and foreground result formatter; nothing is
-patched except the cap/close itself. The kernel test runs a real session kernel past its cap.
+Terminal overflow is buffered privately, then published as a redacted artifact.
+A capped capture must be labeled partial. A failed write must not advertise
+any artifact. The kernel tests exercise the separate stdout file path.
 """
 
 import json
@@ -18,6 +15,7 @@ from terminal_backends.environment_output import (
     _BoundedOutputCollector,
     _finalize_wait_result,
 )
+from tools.terminal_output_artifacts import read_terminal_output
 from tools.terminal_tool_result import finalize_foreground_result
 
 
@@ -40,37 +38,42 @@ def _finalize_collector_output(collector, tmp_path):
     )
 
 
-def _hit_cap(collector):
+def test_partial_terminal_spill_is_not_advertised_as_full_output(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    directory = tmp_path / "cache" / "terminal-output"
+    collector = _BoundedOutputCollector(100, directory)
     collector._SPILL_CAP_CHARS = 500
     collector.append("abc " * 1000)
-    return "[spill capped"
-
-
-def _fail_close(collector):
-    collector.append("abc " * 100)
-    collector._spill_fh.close = lambda: (_ for _ in ()).throw(OSError("disk gone"))
-
-
-@pytest.mark.parametrize("make_partial", [_hit_cap, _fail_close], ids=["cap-hit", "close-failed"])
-def test_partial_terminal_spill_is_not_advertised_as_full_output(tmp_path, make_partial):
-    collector = _BoundedOutputCollector(100, tmp_path / "partial.log")
-    marker = make_partial(collector)
     result = _finalize_collector_output(collector, tmp_path)
 
     assert result["full_output_capped"] is True
+    assert result["output_artifact"]["capture_capped"] is True
     note = result["truncation_note"].lower()
     assert "full output" not in note and "capped" in note
-    if marker:
-        assert marker in Path(result["full_output_path"]).read_text(encoding="utf-8")
+    content = read_terminal_output(result["output_artifact"]["uri"])
+    assert content.startswith(b"abc " * 125) and b"remaining output unavailable" in content
 
-    # Control: an uncapped spill holds the whole stream and keeps the full-output note.
-    full = _BoundedOutputCollector(100, tmp_path / "full.log")
+    full = _BoundedOutputCollector(100, directory)
     source = "abc " * 100
     full.append(source)
     full_result = _finalize_collector_output(full, tmp_path)
-    assert Path(full_result["full_output_path"]).read_text(encoding="utf-8") == source
+    assert read_terminal_output(full_result["output_artifact"]["uri"]).decode() == source
     assert "full_output_capped" not in full_result
-    assert "Full output" in full_result["truncation_note"]
+    assert full_result["output_artifact"]["capture_capped"] is False
+
+
+def test_failed_terminal_artifact_write_keeps_preview_without_a_handle(tmp_path, monkeypatch):
+    def fail_write(*args, **kwargs):
+        raise OSError("disk gone")
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("tools.terminal_output_artifacts.atomic_write_bytes", fail_write)
+    collector = _BoundedOutputCollector(100, tmp_path / "cache" / "terminal-output")
+    collector.append("start" + "abc " * 100 + "end")
+    result = _finalize_collector_output(collector, tmp_path)
+    assert "start" in result["output"] and "end" in result["output"]
+    assert "output_artifact" not in result and "full_output_path" not in result
+    assert "could not be saved" in result["truncation_note"]
 
 
 def test_capped_execute_code_stdout_spill_is_flagged_incomplete(tmp_path, monkeypatch):

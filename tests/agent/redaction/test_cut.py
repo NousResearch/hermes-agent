@@ -38,15 +38,21 @@ def terminal(text: str, monkeypatch, tmp_path) -> dict:
     from tools import terminal_tool_result
 
     monkeypatch.setattr(terminal_tool_result, "_verification_evidence", lambda *a, **k: None)
-    (tmp_path / "spill.txt").unlink(missing_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     collector = environment_output._BoundedOutputCollector(
-        2000, scrubber=ExactValueStreamScrubber(), spill_path=tmp_path / "spill.txt")
+        2000, scrubber=ExactValueStreamScrubber(), spill_path=tmp_path / "cache" / "terminal-output")
     for i in range(0, len(text), 700):
         collector.append(text[i:i + 700])
     raw = environment_output._finalize_wait_result(collector, collector.render(), 0)
     return json.loads(terminal_tool_result.finalize_foreground_result(
         command="make", result=raw, env=None, env_type="local", effective_task_id="t", task_id="t", session_id="t",
         session_key="", workdir="/", command_cwd="/", approval_note=None))
+
+
+def saved_output(shown: dict) -> str:
+    from tools.terminal_output_artifacts import read_terminal_output
+
+    return read_terminal_output(shown["output_artifact"]["uri"]).decode("utf-8")
 
 
 @pytest.mark.parametrize("side", ["head", "tail"])
@@ -71,10 +77,9 @@ def test_saved_terminal_output_at_its_size_limit(monkeypatch, tmp_path):
 
     monkeypatch.setattr(_BoundedOutputCollector, "_SPILL_CAP_CHARS", 4000)
     for offset in OFFSETS:
-        terminal(with_token(4000 - offset, 3000), monkeypatch, tmp_path)
-        saved = (tmp_path / "spill.txt").read_text()
+        saved = saved_output(terminal(with_token(4000 - offset, 3000), monkeypatch, tmp_path))
         assert_no_part(saved)
-        assert saved.endswith("\n... [spill capped at 5,000,000 chars] ...\n")
+        assert saved.endswith("\n... [capture limit reached, remaining output unavailable] ...\n")
 
 
 @pytest.mark.parametrize("tool", ["terminal", "execute_code"])
@@ -84,12 +89,11 @@ def test_saved_output_ends_at_its_limit_whatever_the_line_ends(tool, monkeypatch
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(_BoundedOutputCollector, "_SPILL_CAP_CHARS", 4000)
-    limit, mark = (4000, "\n... [spill capped") if tool == "terminal" else (5_000_000, "\n\n[... spill capped")
+    limit, mark = (4000, "\n... [capture limit reached") if tool == "terminal" else (5_000_000, "\n\n[... spill capped")
 
     def saved(text: str) -> str:
         if tool == "terminal":
-            terminal(text, monkeypatch, tmp_path)
-            return (tmp_path / "spill.txt").read_text(encoding="utf-8")
+            return saved_output(terminal(text, monkeypatch, tmp_path))
         (tmp_path / "in.txt").write_bytes(text.encode())
         reply = json.loads(code_kernel.execute_in_session_kernel(
             f"import sys; _ = sys.stdout.write(open({str(tmp_path / 'in.txt')!r}, encoding='utf-8', newline='').read())",
@@ -100,7 +104,9 @@ def test_saved_output_ends_at_its_limit_whatever_the_line_ends(tool, monkeypatch
     try:
         for row in ("abcdefg\r\n", "abcdefgh\r", "\u00e9\u6f22\U0001f642bc\r\n"):
             text = row * (limit // len(row) + 2000)
-            as_saved = text[:limit].replace("\r\n", "\n").replace("\r", "\n")
+            as_saved = text[:limit].replace("\r\n", "\n")
+            if tool == "execute_code":
+                as_saved = as_saved.replace("\r", "\n")  # read back as a text file; the artifact keeps a bare \\r
             assert saved(text).split(mark)[0] == as_saved
             secret = saved(text[:limit - 20] + "\r\n" + TOKEN + "\r\n" + text[limit:])
             assert_no_part(secret)

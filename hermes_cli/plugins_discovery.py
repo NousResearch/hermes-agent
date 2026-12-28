@@ -1,7 +1,7 @@
 """Plugin discovery: directory scanning, entry-point manifests, and the enable/disable gate.
 
-Split out of :mod:`hermes_cli.plugins`. Names that tests patch on the origin
-(``get_bundled_plugins_dir``, ``_env_enabled``) are looked up lazily through it.
+Split out of :mod:`hermes_cli.plugins`. ``get_bundled_plugins_dir``, which tests patch on the origin, is
+looked up lazily through it.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from hermes_cli.plugins_manifest import (
 )
 from hermes_cli.plugin_identity import BUNDLED_OWN_DISCOVERY, is_skipped_plugin_dir, keyed_identity, plugin_listed
 from hermes_cli.relay_plugin_cutover import LEGACY_RELAY_PLUGIN_KEYS, RELAY_PLUGINS_CONFIG_ENV
+from utils import env_var_enabled
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -186,8 +187,7 @@ def scan_directory(
 
 def project_plugins_dir() -> Optional[Path]:
     """``./.hermes/plugins`` of the current folder when ``HERMES_ENABLE_PROJECT_PLUGINS`` opts in, else None."""
-    from hermes_cli import plugins as _origin  # patched names resolve through the origin
-    return Path.cwd() / ".hermes" / "plugins" if _origin._env_enabled("HERMES_ENABLE_PROJECT_PLUGINS") else None
+    return Path.cwd() / ".hermes" / "plugins" if env_var_enabled("HERMES_ENABLE_PROJECT_PLUGINS") else None
 
 
 def collect_directory_manifests(user_home: Optional[Path] = None) -> list[PluginManifest]:

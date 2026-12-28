@@ -9,6 +9,7 @@ import pytest
 
 import agent.auxiliary_client as aux
 from agent.credential_pool import load_pool
+from agent.runtime_scope import bind_profile_scope
 from hermes_cli.auth import DEFAULT_CODEX_BASE_URL
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tests.agent.test_credential_pool_codex_singleton_isolation import _iso, _jwt, _write_store
@@ -128,3 +129,28 @@ def test_auto_route_leaves_a_login_that_reached_its_limit(turns, monkeypatch, tm
     del sent[:]
     summarize()
     assert not spent & set(sent), "a later call went back to the spent login"
+
+
+@pytest.mark.parametrize("eviction", ["same-route", "other-provider", "other-profile"])
+def test_late_build_cannot_undo_route_eviction(eviction, monkeypatch, tmp_path):
+    """Evict after a cache miss has picked its client but before it can publish it."""
+    monkeypatch.setattr(aux, "_client_cache", {})
+    first, fresh = MagicMock(), MagicMock()
+    clients = iter((first, fresh))
+
+    def build(*args, **kwargs):
+        client = next(clients)
+        if client is first:  # deterministic interleaving, no sleeps or racing threads
+            if eviction == "other-profile":
+                with bind_profile_scope(tmp_path / "profiles" / "b", hydrate_secrets=False):
+                    aux._evict_cached_clients("auto")
+            else:
+                aux._evict_cached_clients("anthropic" if eviction == "other-provider" else "auto")
+        return client, "test-model"
+
+    monkeypatch.setattr(aux, "resolve_provider_client", build)
+    assert aux._get_cached_client("auto", task="compression")[0] is first
+    expected = fresh if eviction == "same-route" else first
+    for _ in range(2):  # the next lookup and a warm hit
+        assert aux._get_cached_client("auto", task="compression")[0] is expected
+    first.close.assert_not_called()

@@ -14,6 +14,15 @@ def _fmt_state(subsystem: str) -> str:
     return f"{subsystem}.write_approval = {'on' if on else 'off'}"
 
 
+def _consolidation_target(record: dict) -> str:
+    """Only replayed background deletions forward scheduled job references."""
+    payload = record.get("payload")
+    if record.get("origin") != "background_review" or not isinstance(payload, dict):
+        return ""
+    target = payload.get("absorbed_into") if payload.get("action") == "delete" else None
+    return target.strip() if isinstance(target, str) else ""
+
+
 def _fmt_pending_list(subsystem: str) -> str:
     records = wa.list_pending(subsystem)
     if not records:
@@ -22,7 +31,10 @@ def _fmt_pending_list(subsystem: str) -> str:
     for r in records:
         origin = r.get("origin", "foreground")
         tag = " [auto]" if origin == "background_review" else ""
-        lines.append(f"  {r['id']}{tag}  {r.get('summary', '')}")
+        summary = r.get("summary", "")
+        if subsystem == wa.SKILLS and (target := _consolidation_target(r)):
+            summary += f" (consolidation target {target!r})"
+        lines.append(f"  {r['id']}{tag}  {summary}")
         if subsystem == wa.MEMORY:
             lines.extend(f"      {line}" for line in _matched_entries(r["payload"]))
     lines.append("")
@@ -228,7 +240,11 @@ def _diff(rest: list[str]) -> str:
     rec = wa.get_pending(wa.SKILLS, rest[0])
     if not rec:
         return f"No pending skill write with id '{rest[0]}'."
-    return f"# Pending skill write {rec['id']}: {rec.get('summary', '')}\n\n" + wa.skill_pending_diff(rec)
+    preview = wa.skill_pending_diff(rec)
+    if target := _consolidation_target(rec):
+        preview += (f"\nConsolidation target {target!r}. If applied, Hermes will try to redirect "
+                    "scheduled job references that match the old skill name exactly.")
+    return f"# Pending skill write {rec['id']}: {rec.get('summary', '')}\n\n" + preview
 
 
 _APPROVAL_VALUES = {

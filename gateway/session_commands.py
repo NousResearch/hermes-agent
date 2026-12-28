@@ -24,6 +24,10 @@ _READ_COMMANDS = frozenset({'help', 'status', 'context', 'version', 'whoami',
                             'suggestions', 'bundles', 'skills'})
 # Reads that need the session's own workspace, which only a local session binds.
 _NONLOCAL_UNREADABLE = frozenset({'diff'})
+# Session commands refused on a viewer (they run where the session's turns run): on a
+# messaging-owned session the refusal names the chat that can run them.
+_OWNING_CHAT_COMMANDS = frozenset({'new', 'stop', 'compress', 'retry', 'undo', 'model', 'branch',
+                                   'queue', 'steer', 'resume'})
 _CONTROL_COMMANDS = frozenset({'title'})
 # Authoring/workflow commands whose messaging handler (``_command_handler_table``) runs as-is for a
 # local session: goal/loop/heartbeat state on the session's row, the review/refine forks of its
@@ -510,7 +514,7 @@ def _admit_command_source(connection, ref, live, verdict, canonical, arg, defini
     and unknown commands keep their own hints. A real write or interactive skill on a
     messaging-owned session names the owning chat; a write form names only its subcommand.
     """
-    from gateway.config import Platform
+    from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS, Platform
     from gateway.run import _profile_runtime_scope
     from gateway.session_history_mount import is_history_mount, read_only
     from gateway.session_local import authorize_local_source, refuse_unless_local_command
@@ -525,7 +529,9 @@ def _admit_command_source(connection, ref, live, verdict, canonical, arg, defini
     if live.source is None or live.source.platform == Platform.LOCAL:
         raise AuthorityRefusal('permission_denied')
     write_form = _read_command_write_form(canonical, arg, verdict)
-    if verdict == 'refused' and not write_form:
+    chat_owned = (canonical in _OWNING_CHAT_COMMANDS
+                  and live.source.platform.value not in PLATFORMS_WITHOUT_MESSAGING_INGRESS)
+    if verdict == 'refused' and not write_form and not chat_owned:
         _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
     if local is None and definition is None and runner_command is None:
         with (_profile_runtime_scope(Path(connection.authority.profile_id)),

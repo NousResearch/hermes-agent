@@ -161,7 +161,12 @@ it('guards held-only, empty, missing-key, reordered, unheld-lost, local, and loa
     { admission_id: 'head', status: 'unknown', user: 'running', detached_hold: EXPIRED_HOLD },
     { admission_id: 'sibling', status: 'unknown', user: 'also running', detached_hold: EXPIRED_HOLD }
   ])
-  heldOnly.rerender({ busy: false, drainNextQueued, gateway: { request } as unknown as HermesGateway, queueParked: true })
+  heldOnly.rerender({
+    busy: false,
+    drainNextQueued,
+    gateway: { request } as unknown as HermesGateway,
+    queueParked: true
+  })
   expect(screen.getByRole('button', { name: en.composer.workerCheckAgain })).toBeTruthy()
   expect(screen.getByRole('button', { name: en.composer.queuedPaused(1) })).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: en.composer.queueResume }))
@@ -316,13 +321,19 @@ it.each([
   ['needs_confirmation', en.composer.steerUnansweredTitle],
   ['unknown', en.composer.steerUnknownTitle],
   [undefined, en.composer.steerUnknownTitle]
-])('a lost steer acknowledgement with %s evidence is reported from the receipt, never resent', async (evidence, title) => {
-  const notice = await steerWithLostAck(params => ({
-    admission_id: params.admission_id, status: 'terminal', outcome: 'interrupted', steer_evidence: evidence
-  }))
+])(
+  'a lost steer acknowledgement with %s evidence is reported from the receipt, never resent',
+  async (evidence, title) => {
+    const notice = await steerWithLostAck(params => ({
+      admission_id: params.admission_id,
+      status: 'terminal',
+      outcome: 'interrupted',
+      steer_evidence: evidence
+    }))
 
-  expect(notice).toMatchObject({ kind: 'warning', title })
-})
+    expect(notice).toMatchObject({ kind: 'warning', title })
+  }
+)
 
 // The steer never reached the turn, but the queue then ran the message as its own turn: it was
 // delivered, so it is never reported "not sent" (which invites a duplicate), and never resent.
@@ -346,7 +357,7 @@ it.each([
   expect(notice).toMatchObject({ kind: 'warning', title: en.composer.steerUnknownTitle })
 })
 
-it('a lost steer acknowledgement whose chat changed owner meanwhile is unknown, not the old owner\'s evidence', async () => {
+it("a lost steer acknowledgement whose chat changed owner meanwhile is unknown, not the old owner's evidence", async () => {
   const notice = await steerWithLostAck(params => {
     $sessions.set([{ id: 'stored', connection_id: 'elsewhere', profile: 'other' }] as never)
 
@@ -439,7 +450,9 @@ it('a lost ack still queued is not reported not sent from the local turn state, 
   expect($notifications.get()).toEqual([])
 
   // The card then leaves the queue withdrawn: now the owner shows it never reached any turn.
-  reconcilePendingSubmissions('stored', [{ admission_id: 'adm-1', status: 'started', user: 'later please', controls: [] }])
+  reconcilePendingSubmissions('stored', [
+    { admission_id: 'adm-1', status: 'started', user: 'later please', controls: [] }
+  ])
   await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
   expect($notifications.get()[0]).toMatchObject({ kind: 'error', title: en.composer.queueStuckTitle })
   expect(methods(request)).toEqual(['prompt.steer_queued', 'prompt.receipt', 'prompt.receipt', 'prompt.receipt'])

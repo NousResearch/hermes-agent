@@ -9,7 +9,7 @@ is indistinguishable from "every engine that could have matched was down".
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 from plugins.web._common import BaseWebSearchProvider, http_get_json, provider_env, search_fail, search_ok, setup_schema, titled_rows
 
@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 _MAX_ENGINES_NAMED = 10
 
 
-def _unresponsive_engines(data: Dict[str, Any]) -> List[Dict[str, str]]:
+def _unresponsive_engines(data: dict[str, Any]) -> list[dict[str, str]]:
     """SearXNG's ``unresponsive_engines`` is a list of ``[engine, reason]`` pairs
     (searx/webutils.py ``get_translated_errors``). Anything that is not a >=2-item
     list/tuple with a truthy first element is ignored, so a future shape change

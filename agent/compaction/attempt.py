@@ -101,13 +101,20 @@ def _extract_tool_call_name_and_args(tool_call: Any) -> tuple[str, str]:
 
 def _tool_calls_by_id(messages: list[dict[str, Any]]) -> dict[str, tuple]:
     """Map ``tool_call_id -> (tool_name, raw_arguments)`` over every assistant tool call."""
+    from agent.compaction.web_stubs import is_web_stub_tool
+
     out: dict[str, tuple] = {}
     for msg in messages:
         if msg.get("role") != "assistant":
             continue
         for tc in msg.get("tool_calls") or []:
             fn = _tc_get(tc, "function", {})
-            out[_tc_get(tc, "id") or ""] = (_tc_get(fn, "name", "unknown"), _tc_get(fn, "arguments"))
+            call_id, name = _tc_get(tc, "id"), _tc_get(fn, "name", "unknown")
+            if isinstance(call_id, str) and call_id:
+                previous = out.get(call_id)
+                out[call_id] = ("unknown", "") if previous and (
+                    is_web_stub_tool(name) or is_web_stub_tool(previous[0]) or previous == ("unknown", "")
+                ) else (name, _tc_get(fn, "arguments"))
     return out
 
 

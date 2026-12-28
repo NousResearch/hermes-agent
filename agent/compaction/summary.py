@@ -36,7 +36,7 @@ from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
 from agent.compaction.attempt import (
     _bullets, _collect_path_mentions, _collect_paths_from_jsonish, _compact_fallback_turn,
     _extract_tool_call_name_and_args, _last_index_with_role, _memory_provider_section, _redact_compaction_text,
-    _tc_get, demote_stale_tail_tools, elide_keeping_skill_safety_rule,
+    _tc_get, _tool_calls_by_id, demote_stale_tail_tools, elide_keeping_skill_safety_rule,
 )
 from agent.compaction.assembly import (
     AFTER_SUMMARY_LABEL,
@@ -66,6 +66,7 @@ from agent.compaction.stubs import (
     fallback_tool_action,
     unfinished_outcome,
 )
+from agent.compaction.web_stubs import fallback_summary_turns, fallback_web_result, is_web_stub_tool
 from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
@@ -873,17 +874,27 @@ class SummaryGenerationMixin:
                 call_id = str(_tc_get(tc, "id") or "")
                 if call_id:
                     call_id_to_tool[call_id] = (name, args)
-                if args:
+                if args and not is_web_stub_tool(name):
                     try:
                         parsed = json.loads(args)
                     except Exception:
                         parsed = args
                     _collect_paths_from_jsonish(parsed, relevant_files)
+        web_calls = _tool_calls_by_id(turns_to_summarize)
         for msg in turns_to_summarize:
             role = msg.get("role", "unknown")
             source = _turns.user_row_provenance(msg, for_task=True) if role == "user" else None
             synthetic_user = source is not None and source.is_synthetic
             content = msg.get("content")
+            if web_result := fallback_web_result(msg, web_calls):
+                stub, outcome = web_result
+                tool_actions.append(stub)
+                if outcome:
+                    blockers.append(stub)
+                age = f"{OLD_QUOTE_LABEL} " if is_before_summary(msg) else ""
+                last_dropped_turns.append(f"{age}TOOL: {stub}")
+                del last_dropped_turns[:-8]
+                continue
             if source is not None and not synthetic_user:
                 content = _voice_transcripts.user_row_content(msg, _typed_user_text(source.human_text))
             # Keep results as internal evidence, but do not recursively embed old summaries.
@@ -980,13 +991,14 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # routinely cuts [SKILL_PRUNED: ...] markers out of the compacted turns. Re-derive the ghosted
         # skills from the raw turn contents and re-inject deterministically, exactly like the LLM-summary
         # path.
-        _pruned_names = _collect_ghosted_skill_names(turns_to_summarize)
+        safe_turns = fallback_summary_turns(turns_to_summarize, _tool_calls_by_id(turns_to_summarize))
+        _pruned_names = _collect_ghosted_skill_names(safe_turns)
         del _pruned_names[_MAX_PRUNED_SKILL_MARKERS:]
         summary = self._with_summary_prefix(_redact_compaction_text(body.strip()))
         summary = elide(summary, _FALLBACK_SUMMARY_MAX_CHARS)
         # Re-inject AFTER the size cap: markers live at the end, where truncation cuts.
         summary = _reinject_pruned_skill_markers(summary, _pruned_names)
-        return self._augment_summary_lean(summary, turns_to_summarize)
+        return self._augment_summary_lean(summary, safe_turns)
 
     def _demote_stale_tail_tools(self, messages: list[dict[str, Any]], tail_start: int) -> list[dict[str, Any]]:
         """Lean mode: demote stale tail tool results to recovery stubs (``demote_stale_tail_tools``)."""

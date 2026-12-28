@@ -21,6 +21,7 @@ from agent.compaction.stubs import (
     _summarize_tool_result, _summarize_tool_result_unguarded, _json_dict, _result_failure_suffix, ProactivePruneMixin,
     unfinished_outcome, fallback_tool_action, tool_output_text,
 )
+from agent.compaction.web_stubs import fallback_web_result
 from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
 from agent.auxiliary_client import (
     CODEX_STREAM_STALL_MARKER,
@@ -1243,10 +1244,12 @@ class ContextCompressor(
             return new_msg is not None
         if not _is_demotable_text(content, min_prune_chars):
             return False
-        tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
+        call_id = msg.get("tool_call_id")
+        tool_name, tool_args = call_id_to_tool.get(call_id if isinstance(call_id, str) else "", ("unknown", ""))
         if _is_protected_skill_row(tool_name, tool_args, protected_skills):
             return False
-        result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content, msg.get("effect_disposition"))}
+        web = fallback_web_result(msg, call_id_to_tool)
+        result[idx] = {**msg, "content": web[0] if web else _summarize_tool_result(tool_name, tool_args, content, msg.get("effect_disposition"))}
         return True
 
     def _tail_soft_ceiling(self, token_budget: int) -> int:

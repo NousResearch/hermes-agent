@@ -227,7 +227,7 @@ class TestSummarizeToolResultOutcome:
         ("read_file", {"path": "gone.py", "offset": 1}, {"error": "File not found: gone.py"},
          "[read_file] read gone.py from line 1 (36 chars) FAILED: File not found: gone.py"),
         ("web_search", {"query": "hermes"}, {"error": "rate limited"},
-         "[web_search] query='hermes' (25 chars result) FAILED: rate limited"),
+         "[web_search] query='hermes' (25 chars result) FAILED"),
         ("memory", {"action": "add", "target": "a note"}, {"error": "unknown action"},
          "[memory] add on a note FAILED: unknown action"),
         ("text_to_speech", {}, {"error": "no voice available"},

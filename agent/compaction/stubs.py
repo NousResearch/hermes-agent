@@ -26,6 +26,7 @@ from functools import cache
 from typing import Any, Callable, Optional
 
 from agent.compaction.attempt import is_demoted_stub, without_skill_safety_rule
+from agent.compaction.web_stubs import WEB_STUB_TOOLS, is_web_stub_tool, summarize_web_result, web_result_stub
 
 # The elision-marker half is imported by light, widely used modules (tools/calls.py, the LSP reporter,
 # platform adapters, CLI helpers), so the heavy dependencies (message metadata, tool-result archives,
@@ -134,15 +135,19 @@ def _json_dict(text: Any) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _result_dict(content: str) -> dict:
-    """Read a result followed by failure guidance, not arbitrary bracketed text."""
+def _without_failure_guidance(content: str) -> str:
     body, marker, note = content.partition("\n\n[Tool loop ")
     if marker and re.fullmatch(
         r"(?:warning: (?:repeated_exact_failure_warning|same_tool_failure_warning)|hard stop: same_tool_failure_halt)"
         r"; count=[0-9]+; .+\]", note.partition("\n\n")[0],
     ):
-        return _json_dict(body)
-    return _json_dict(content)
+        return body
+    return content
+
+
+def _result_dict(content: str) -> dict:
+    """Read a result followed by failure guidance, not arbitrary bracketed text."""
+    return _json_dict(_without_failure_guidance(content))
 
 
 def _failure_suffix(reason: Any, label: str = "FAILED") -> str:
@@ -801,7 +806,8 @@ class ProactivePruneMixin:
         if is_unread_excerpt(msg):
             return False
         content = msg.get("content", "")
-        tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
+        call_id = msg.get("tool_call_id")
+        tool_name, tool_args = call_id_to_tool.get(call_id if isinstance(call_id, str) else "", ("unknown", ""))
         if (
             msg.get("role") == "tool" and cc._is_demotable_text(content, min_prune_chars)
             and not cc._is_protected_skill_row(tool_name, tool_args, protected_skills)
@@ -1004,24 +1010,6 @@ def _sum_search_files(name, args, content, content_len, line_count):
     return search_stub(args, content)
 
 
-def _sum_browser(name, args, content, content_len, line_count):
-    url, ref = args.get("url", ""), args.get("ref", "")
-    detail = f" {url}" if url else (f" ref={ref}" if ref else "")
-    return f"[{name}]{detail} ({content_len:,} chars)" + _result_failure_suffix(content)
-
-
-def _sum_web_extract(name, args, content, content_len, line_count):
-    urls = args.get("urls", [])
-    first = urls[0] if isinstance(urls, list) and urls else "?"
-    if isinstance(first, dict):
-        first = first.get("url") or first.get("href") or "?"
-    elif not isinstance(first, str):
-        first = "?"
-    if isinstance(urls, list) and len(urls) > 1:
-        first += f" (+{len(urls) - 1} more)"
-    return f"[web_extract] {first} ({content_len:,} chars)" + _result_failure_suffix(content)
-
-
 def _sum_delegate_task(name, args, content, content_len, line_count):
     return delegate_stub(args, content, content_len)
 
@@ -1210,12 +1198,7 @@ _TOOL_RESULT_SUMMARIZERS = {
     "search_files": _sum_search_files,
     "patch": lambda name, args, *rest, _sum=_sum_template("[patch] {shape} in {path} ({content_len:,} chars result)", path="?"):
         _sum(name, {**args, "shape": getattr(_patch_shape(args), "value", "replace")}, *rest),
-    **dict.fromkeys(
-        ("browser_navigate", "browser_click", "browser_snapshot", "browser_type", "browser_scroll", "browser_vision"),
-        _sum_browser,
-    ),
-    "web_search": _sum_template("[web_search] query='{query}' ({content_len:,} chars result)", query="?"),
-    "web_extract": _sum_web_extract,
+    **dict.fromkeys(WEB_STUB_TOOLS, web_result_stub),
     "delegate_task": _sum_delegate_task,
     "execute_code": _sum_execute_code,
     "skill_view": _sum_skill_view,
@@ -1264,7 +1247,9 @@ def _summarize_tool_result_unguarded(
     """Build the summary line (unguarded; see ``_summarize_tool_result``)."""
     args = _json_dict(tool_args)
     content = without_loop_text(tool_name, tool_content or "")
-    if (refused := _summarize_refused_tool_result(tool_name, args, content, disposition)) is not None:
+    if disposition is not None and is_web_stub_tool(tool_name):
+        return summarize_web_result(tool_name, args, content, disposition)[0]
+    if not is_web_stub_tool(tool_name) and (refused := _summarize_refused_tool_result(tool_name, args, content, disposition)) is not None:
         return refused
     content_len = len(content)
     output_text = tool_output_text(tool_name, content)

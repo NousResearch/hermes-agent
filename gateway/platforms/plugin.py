@@ -217,6 +217,7 @@ class PluginAdapter(BasePlatformAdapter):
             release_retired_object(self.transport)  # a reconnect builds a new adapter
             self._release_platform_lock()
             self._mark_disconnected()
+            release_retired_object(self.transport)  # a reconnect builds a new adapter
 
     def _admits(self, user_id: str, chat_type: str, chat_id: str) -> bool:
         """Whether the platform's own policy lets a message in. The gateway's allowlists run after it."""

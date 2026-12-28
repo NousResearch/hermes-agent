@@ -1,5 +1,6 @@
 name: skill-layers
 repo: https://github.com/asimons81/hermes-skill-layers
+image: https://raw.githubusercontent.com/asimons81/hermes-skill-layers/8f63b7d48ef62f21bd1c8d9c7a1ee479c110b7b9/docs/banner.png
 sha: 4ae841ab0c6a4b3506b561ed328ecc998774361c
 description: "Preserve source skills, create writable derivatives, and review three-way source updates. Disclosure — publishing (only from the Desktop page, the dashboard or the `hermes skill-layers` CLI; the three agent tools are read-only) writes a new `sl-*` skill folder into the active profile's skills directory and never replaces an existing one; three-way source updates run the local `git merge-file` with a scrubbed environment; history is kept under the profile's plugin data and is not removed on uninstall."
 maintainer: asimons81

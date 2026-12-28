@@ -2,25 +2,7 @@ name: wechat-native
 repo: https://github.com/Linteresting/hermes-agent-wechat
 sha: "9661cd7304a30e7d17c2bcce69a0b843c36fe695"
 subdir: hermes_wechat
-description: >-
-  Non-interactive, allowlisted personal WeChat text and opt-in media bridge for Hermes Agent
-  over a local Agent WeChat Native daemon (loopback HTTP, single-account scoped
-  token, native @ / own-reply quote group triggers, SQLite idempotent delivery
-  ledger, zero extra Python dependencies). Disclosure — connects only to your
-  own local Agent WeChat Native loopback HTTP service (http://127.0.0.1:PORT)
-  using a single-account scoped WECHAT_NATIVE_TOKEN stored in Hermes .env;
-  Agent WeChat Native is an unofficial third-party WeChat client you run
-  separately. Stores cursor, hashed message/room identifiers, and delivery
-  states (never message bodies) in <HERMES_HOME>/plugin-data/wechat-native/state.db,
-  and optionally reads operator-curated media from <HERMES_HOME>/plugin-data/wechat-native/outbox
-  (overrideable via optional HERMES_WECHAT_OUTBOX). Also honors optional
-  WECHAT_NATIVE_ALLOWED_USERS for Hermes gateway allowlist integration and
-  optional WECHAT_NATIVE_HOME_CHANNEL for opt-in owner-only proactive/cron
-  delivery (disabled by default, rate-limited and audited in state.db).
-  Gateway setup writes the four required values to profile secrets (.env).
-  With --apply, groups, friends and proactive update plugin settings in config.yaml,
-  while rebase advances the local SQLite cursor and can skip pending events.
-  Opt-in media features use your configured Hermes vision, STT, and TTS backends.
+description: "Non-interactive, allowlisted personal WeChat text and opt-in media bridge for Hermes Agent over a local Agent WeChat Native daemon (loopback HTTP, single-account scoped token, native @ / own-reply quote group triggers, SQLite idempotent delivery ledger, zero extra Python dependencies). Disclosure — Connects to an unofficial WeChat client you run on the same machine. The owner, and any friends or group members you allow, can use Hermes's default tools, including terminal and files, unless you set `platform_toolsets.wechat_native: [no_mcp]`. Their messages, quoted text and up to 12 recent messages from allowed group members go to your model provider. Approvals and questions cannot be answered from WeChat. Setup writes the connection values to the profile's .env."
 maintainer: Linteresting
 tier: community
 category: platform

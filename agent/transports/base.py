@@ -40,6 +40,9 @@ class ProviderTransport(ABC):
     def normalize_response(self, response: Any, **kwargs) -> NormalizedResponse:
         """Normalize a raw provider response to NormalizedResponse (the only transport-layer return type)."""
 
+    def automatic_compaction(self, agent: Any):
+        """Optional current-route capabilities; never infer from API compatibility."""
+
     def validate_response(self, response: Any) -> bool:
         """Optional structural validity check; default accepts everything."""
         return True

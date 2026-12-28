@@ -594,6 +594,178 @@ def _build_compacted_messages(
     return compacted
 
 
+def _run_compaction_trigger(agent, resp_kwargs, issuer_kind, issuer_model, timeout, *, strict=False):
+    """Consume only a completed checkpoint; no tool or model-reply dispatch."""
+    from agent.codex_runtime import _consume_codex_event_stream
+    from agent.memory_provider import spawn_context_thread
+    from agent.sdk_transform_bypass import bypass_sdk_request_transform
+    from agent.auxiliary_client import (
+        AuxiliaryExplicitCancellation,
+        _close_quietly,
+        _CodexStreamGuard,
+    )
+
+    guard: Optional[_CodexStreamGuard] = None
+    done = threading.Event()
+    watcher: Optional[threading.Thread] = None
+    try:
+        total_timeout = float(timeout) if isinstance(timeout, (int, float)) and timeout > 0 else None
+        # Pass client=None so a timeout closes only this attempt's stream, never agent.client.
+        guard = _CodexStreamGuard(None, total_timeout)
+        if guard.cancel_requested():
+            raise AuxiliaryExplicitCancellation()
+
+        def _watch_cancel() -> None:
+            while not done.wait(0.05):
+                if guard is not None and guard.cancel_requested():
+                    guard.close_attempt_stream("cancelled native manual compaction stream close failed")
+                    return
+
+        watcher = spawn_context_thread(_watch_cancel, name="native-manual-compaction-cancel", daemon=True)
+        watcher.start()
+        guard.start()
+        stream_kwargs = bypass_sdk_request_transform({**resp_kwargs, "stream": True})
+        client = agent.client.with_options(max_retries=0) if strict else agent.client
+        event_stream = client.responses.create(**stream_kwargs)
+        guard.adopt_stream(event_stream)
+        if guard.cancel_requested():
+            guard.close_attempt_stream("late cancelled native manual compaction stream close failed")
+            raise AuxiliaryExplicitCancellation()
+        saw_completed = False
+        terminal = None
+
+        def _on_event(ev: Any) -> None:
+            nonlocal saw_completed, terminal
+            ev_type = getattr(ev, "type", None) or (ev.get("type") if isinstance(ev, dict) else None)
+            if ev_type == "response.completed":
+                saw_completed = True
+                terminal = getattr(ev, "response", None)
+            if guard is not None:
+                guard.on_event(ev)
+
+        try:
+            if hasattr(event_stream, "output"):
+                final_response = terminal = event_stream
+                saw_completed = True
+            else:
+                final_response = _consume_codex_event_stream(
+                    event_stream, model=str(issuer_model or agent.model), on_event=_on_event,
+                )
+        finally:
+            guard.release_stream(event_stream)
+            _close_quietly(event_stream, "native manual compaction stream close failed")
+        if guard.cancel_requested():
+            raise AuxiliaryExplicitCancellation()
+        if not saw_completed:
+            logger.warning(
+                "Native manual compaction stream ended before response.completed; falling back to local summarizer",
+            )
+            return None
+        if strict and guard.timed_out.is_set():
+            return None
+        if strict:
+            from agent.codex_responses_adapter import _wire_model_identity
+
+            # The stream assembler supplies the requested model. Verify the
+            # issuer against the actual terminal frame, not that default.
+            if (_wire_model_identity(getattr(terminal, "model", None)) != issuer_model
+                    or getattr(terminal, "status", None) != "completed"
+                    or any(getattr(item, "type", None) != "compaction" for item in final_response.output)):
+                return None
+        return _extract_compaction_items(final_response, issuer_kind=issuer_kind, issuer_model=issuer_model)
+    except Exception as exc:
+        if guard is not None and guard.cancel_requested():
+            raise AuxiliaryExplicitCancellation() from exc
+        raise
+    finally:
+        done.set()
+        if guard is not None:
+            guard.finish()
+        if watcher is not None:
+            watcher.join(timeout=0.5)
+
+
+def _prefix_wire(agent, rows, system, route, *, trigger):
+    from agent.fast_mode import effective_request_overrides
+    from agent.message_sanitization import sanitize_outbound_kwargs
+    from agent.transports.codex import ResponsesApiTransport
+    from agent.turn_context import substitute_api_content
+    from agent.turn_surface_tools import request_tools
+
+    # Never change the main decoder's issuer/alias state on a failed attempt.
+    transport = ResponsesApiTransport()
+    messages = [dict(row) for row in rows]
+    for row in messages:
+        substitute_api_content(row)
+    is_codex, xai, endpoint, management = route
+    kwargs = transport.build_kwargs(
+        model=agent.model, messages=messages, instructions=system or agent._cached_system_prompt or "",
+        tools=None if trigger else request_tools(agent, agent.tools),
+        session_id=agent.session_id, cache_scope_id=getattr(agent, "_prompt_cache_scope", None),
+        base_url=agent.base_url, provider=agent.provider, timeout=agent._resolved_api_call_timeout(),
+        context_length=agent.context_compressor.context_length, max_tokens=agent.max_tokens,
+        is_codex_backend=is_codex, is_xai_responses=xai, context_management=management,
+        replay_encrypted_reasoning=True, request_overrides={} if trigger else effective_request_overrides(agent),
+    )
+    sanitize_outbound_kwargs(agent, kwargs)
+    wire = transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=is_codex,
+                                      drop_replay_item_ids=not endpoint.replay_item_ids)
+    if trigger:
+        for key in ("context_management", "tools", "tool_choice", "parallel_tool_calls"):
+            wire.pop(key, None)
+        wire["input"].append({"type": "compaction_trigger"})
+    return wire
+
+
+def responses_prefix_adapter(agent, system):
+    from agent.codex_responses_adapter import _classify_responses_issuer, _wire_model_identity
+    from agent.compaction.turn.provider import PrefixAdapter
+    from agent.compaction.turn.replay import original_rows
+    from agent.fast_mode import effective_request_overrides
+
+    route = _resolve_native_manual_route(agent, force=True, focus_topic=None)
+    if route is None:
+        return None
+    is_codex, xai, endpoint, management = route
+    issuer = _classify_responses_issuer(is_xai_responses=xai, is_codex_backend=is_codex,
+                                        base_url=agent.base_url, endpoint=endpoint)
+    model = _wire_model_identity(agent.model)
+    overrides = effective_request_overrides(agent) or {}
+    for layer in (overrides, overrides.get("extra_body") or {}):
+        if (layer.get("model", model) != model or "input" in layer or "context_management" in layer
+                or "previous_response_id" in layer or "conversation" in layer):
+            return None
+
+    def build(rows, trigger):
+        return _prefix_wire(agent, rows, system, route, trigger=trigger)
+
+    def compact(prefix, wire):
+        items = _run_compaction_trigger(agent, wire, issuer, model, agent._resolved_api_call_timeout(), strict=True)
+        if not items:
+            return None
+        replacement = _build_compacted_messages(prefix, items)
+        return replacement if has_new_native_compaction_checkpoint(prefix, replacement) else None
+
+    def verifies(replacement, body):
+        expected = _checkpoint_payloads(replacement)
+        return (body.get("model") == model and body.get("context_management") == management
+                and bool(expected) and expected == {item.get("encrypted_content") for item in body["input"]
+                                               if item.get("type") == "compaction"})
+
+    reserve = agent.context_compressor.context_length // 4
+
+    def wire_reserve(wire):
+        from agent.model_metadata import estimate_tokens_rough
+
+        # Opaque blobs have no known plaintext price. Keep ReplayBudget's
+        # allowance, but also bound the actual bytes we would send.
+        opaque = sum(estimate_tokens_rough(item["encrypted_content"])
+                     for item in wire["input"] if item.get("encrypted_content"))
+        return max(reserve, opaque) if opaque else 0
+
+    return PrefixAdapter(build, compact, verifies, original_rows, reserve, wire_reserve)
+
+
 def try_native_manual_compaction(
     agent: Any,
     messages: list[dict[str, Any]],
@@ -608,17 +780,8 @@ def try_native_manual_compaction(
     if not messages:
         return None
 
-    # Keep heavy runtime imports lazy so importing conversation_compression never pulls
-    # Codex/memory/transport modules into minimal bootstrap/updater environments.
-    from agent.auxiliary_client import (
-        AuxiliaryExplicitCancellation,
-        _close_quietly,
-        _CodexStreamGuard,
-    )
+    from agent.auxiliary_client import AuxiliaryExplicitCancellation
 
-    guard: Optional[_CodexStreamGuard] = None
-    done = threading.Event()
-    watcher: Optional[threading.Thread] = None
     try:
         route = _resolve_native_manual_route(agent, force=force, focus_topic=focus_topic)
         if route is None:
@@ -626,9 +789,6 @@ def try_native_manual_compaction(
 
         is_codex_backend, is_xai_responses, endpoint, context_management = route
         from agent.codex_responses_adapter import _classify_responses_issuer, _wire_model_identity
-        from agent.codex_runtime import _consume_codex_event_stream
-        from agent.memory_provider import spawn_context_thread
-        from agent.sdk_transform_bypass import bypass_sdk_request_transform
         from agent.transports.codex import ResponsesApiTransport
         from agent.turn_surface_tools import request_tools
 
@@ -669,58 +829,7 @@ def try_native_manual_compaction(
             endpoint=endpoint,
         )
         issuer_model = _wire_model_identity(resp_kwargs.get("model") or agent.model)
-        total_timeout = float(timeout) if isinstance(timeout, (int, float)) and timeout > 0 else None
-        # Pass client=None so a timeout closes only this attempt's stream, never agent.client.
-        guard = _CodexStreamGuard(None, total_timeout)
-        if guard.cancel_requested():
-            raise AuxiliaryExplicitCancellation()
-
-        def _watch_cancel() -> None:
-            while not done.wait(0.05):
-                if guard is not None and guard.cancel_requested():
-                    guard.close_attempt_stream("cancelled native manual compaction stream close failed")
-                    return
-
-        watcher = spawn_context_thread(_watch_cancel, name="native-manual-compaction-cancel", daemon=True)
-        watcher.start()
-        guard.start()
-        stream_kwargs = bypass_sdk_request_transform({**resp_kwargs, "stream": True})
-        event_stream = agent.client.responses.create(**stream_kwargs)
-        guard.adopt_stream(event_stream)
-        if guard.cancel_requested():
-            guard.close_attempt_stream("late cancelled native manual compaction stream close failed")
-            raise AuxiliaryExplicitCancellation()
-        saw_completed = False
-
-        def _on_event(ev: Any) -> None:
-            nonlocal saw_completed
-            ev_type = getattr(ev, "type", None) or (ev.get("type") if isinstance(ev, dict) else None)
-            if ev_type == "response.completed":
-                saw_completed = True
-            if guard is not None:
-                guard.on_event(ev)
-
-        try:
-            if hasattr(event_stream, "output"):
-                final_response = event_stream
-                saw_completed = True
-            else:
-                final_response = _consume_codex_event_stream(
-                    event_stream, model=str(issuer_model or agent.model), on_event=_on_event,
-                )
-        finally:
-            guard.release_stream(event_stream)
-            _close_quietly(event_stream, "native manual compaction stream close failed")
-        if guard.cancel_requested():
-            raise AuxiliaryExplicitCancellation()
-        if not saw_completed:
-            logger.warning(
-                "Native manual compaction stream ended before response.completed; falling back to local summarizer",
-            )
-            return None
-        compaction_items = _extract_compaction_items(
-            final_response, issuer_kind=issuer_kind, issuer_model=issuer_model,
-        )
+        compaction_items = _run_compaction_trigger(agent, resp_kwargs, issuer_kind, issuer_model, timeout)
         if not compaction_items:
             logger.warning(
                 "Native manual compaction via compaction_trigger returned no checkpoint item; falling back to local summarizer",
@@ -731,13 +840,9 @@ def try_native_manual_compaction(
         compressor = agent.context_compressor
         if callable(check_stale):
             check_stale(compressor)
-        compressor._last_compression_made_progress = True
-        compressor._last_compress_aborted = False
-        compressor._last_compress_refused_would_grow = False
-        compressor._last_summary_fallback_used = False
-        compressor._last_feasibility_skip = False
-        compressor._last_summary_error = None
-        compressor.note_native_compaction_checkpoint()
+        from agent.compaction.turn.provider import mark_checkpoint
+
+        mark_checkpoint(compressor)
         logger.info(
             "Native manual compaction succeeded via compaction_trigger: %d messages with %d checkpoint item(s)",
             len(compacted), len(compaction_items),
@@ -746,19 +851,11 @@ def try_native_manual_compaction(
     except AuxiliaryExplicitCancellation:
         raise
     except Exception as exc:
-        if guard is not None and guard.cancel_requested():
-            raise AuxiliaryExplicitCancellation() from exc
         logger.warning(
             "Native manual compaction via compaction_trigger failed (%s: %s); falling back to local summarizer",
             type(exc).__name__, exc, exc_info=True,
         )
         return None
-    finally:
-        done.set()
-        if guard is not None:
-            guard.finish()
-        if watcher is not None:
-            watcher.join(timeout=0.5)
 
 
 def wrap_compress_with_native_manual(

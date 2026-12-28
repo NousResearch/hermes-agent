@@ -69,6 +69,7 @@ class ReplayGuard:
     # Remember a checkpoint across error recovery, which may remove the last
     # sidecar before the inner retry loop builds the new route's payload.
     grace: NativeGrace | None = None
+    prefix_checked: bool = False
     tracked: bool = False
     recovery_only: bool = False
     plaintext: bool = False
@@ -107,12 +108,15 @@ class ReplayGuard:
 
         if self.grace is not None:
             if not self.grace.admits(agent, body, reserve):
-                raise PlaintextPressure(max(self.grace.pressure, wire_tokens(body)))
-        elif agent.api_mode == "codex_responses":
+                tokens = max(self.grace.pressure, wire_tokens(body))
+                if not fits(agent, tokens, reserve):
+                    tokens += max(reserve, 4096) + 1024
+                raise PlaintextPressure(tokens)
+        else:
             # A local no-op must not turn a failed fit check into an unsafe send.
             tokens = wire_tokens(body)
             if not tokens:
-                raise replay.ReplayBlocked("missing Responses input")
+                raise replay.ReplayBlocked("missing provider input")
             if getattr(agent, "_request_pressure_anchored", False):
                 tokens = max(tokens, pressure)
             if not fits(agent, tokens, reserve):
@@ -171,6 +175,16 @@ def handle_blocked_replay(agent, s, exc):
         return _finalize_from_state(agent, s)
     if isinstance(exc, PlaintextPressure):
         logger.info("Checkpoint replay: reason=plaintext_pressure tokens=%d", exc.tokens)
+        from agent.compaction.turn.prefix import prefix_result
+        if prefix_result(agent) and not s.replay_guard.prefix_checked:
+            # A changed final body invalidated a dry-run success. Spend the
+            # local fallback exactly once, even after turn-start compaction.
+            s.replay_guard.prefix_checked = True
+            s._preflight_compression_blocked = False
+            s._last_preflight_pressure = None
+            s.replay_guard.pressure = exc.tokens
+            s._retry.restart_with_rebuilt_messages = True
+            return None
         if not (s.replay_guard.attempted or s.compression_attempts) and agent.compression_enabled:
             s.replay_guard.pressure = exc.tokens
             s._retry.restart_with_rebuilt_messages = True

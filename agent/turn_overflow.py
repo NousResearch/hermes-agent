@@ -251,8 +251,10 @@ class _Recovery(OverflowVerdict):
         the array length. Returns ``(deferred_verdict, shrank, new_tokens)``."""
         from agent.model_metadata import estimate_messages_tokens_rough
 
-        original_len = len(self.messages)
-        original_tokens = estimate_messages_tokens_rough(self.messages)
+        previous_prefix = getattr(self.agent, "_prefix_result_token", None)
+        before = self.messages
+        original_len = len(before)
+        original_tokens = estimate_messages_tokens_rough(before)
         deferred = self.compress(request_tokens, _retry, fail_on_timeout=fail_on_timeout)
         if deferred is not None:
             return deferred, False, original_tokens
@@ -271,7 +273,14 @@ class _Recovery(OverflowVerdict):
             self.agent._buffer_diagnostic_status(COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE.format(before=original_len, after=len(messages)))
         elif shrank_tokens:
             self.agent._buffer_diagnostic_status(COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE.format(before=original_tokens, after=new_tokens))
-        return None, len(messages) < original_len or shrank_tokens, new_tokens
+        # Checkpointed plaintext stays intact. The adapter verified the
+        # smaller replay; the next iteration checks the actual request again.
+        from agent.compaction.turn.prefix import checkpoint_credit
+
+        checkpointed = checkpoint_credit(self.agent, previous_prefix, before, messages)
+        self.compression_attempts -= checkpointed
+        reduced = len(messages) < original_len or shrank_tokens or bool(checkpointed)
+        return None, reduced, new_tokens
 
     def request_tokens(self) -> int:
         """Overhead-aware request size (msgs + tools + system) so LCM forced-overflow
@@ -698,5 +707,8 @@ def recover_from_overflow(
         or wrapped_output_cap_budget is not None
     )
     if st.is_context_length_error:
-        return _recover_context_length(st, _retry, error_msg)
+        from agent.compaction.turn.prefix import provider_rejection
+
+        with provider_rejection(api_error):
+            return _recover_context_length(st, _retry, error_msg)
     return st.done("fallthrough")

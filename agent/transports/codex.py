@@ -833,6 +833,28 @@ class ResponsesApiTransport(ProviderTransport):
     _all_turns_rejected: frozenset = frozenset()
     _last_sent_all_turns: bool = False
 
+    def automatic_compaction(self, agent: Any):
+        from agent.codex_responses_adapter import classify_responses_route, _wire_model_identity
+        from agent.compaction.modes.native import (
+            responses_prefix_adapter, is_codex_compaction_route, native_compaction_context_management,
+        )
+        from agent.compaction.turn.provider import ProviderCompaction
+
+        client_url = getattr(getattr(agent, "client", None), "base_url", None)
+        if (not client_url or str(client_url).rstrip("/") != str(agent.base_url).rstrip("/")
+                or getattr(agent, "codex_responses_compact_threshold", None)
+                or not getattr(agent, "_codex_reasoning_replay_enabled", True)):
+            return None
+        management = native_compaction_context_management(agent, **classify_responses_route(agent)._asdict())
+        if not management:
+            return None
+        model = _wire_model_identity(agent.model)
+        return ProviderCompaction(
+            threshold=management[0]["compact_threshold"],
+            accepts=lambda body: body.get("model") == model and body.get("context_management") == management,
+            prefix=responses_prefix_adapter if is_codex_compaction_route(agent) else None,
+        )
+
     def reject_all_turns(self, error: Any) -> bool:
         """400 naming ``reasoning.context``/``all_turns`` on a request that carried the opt-in: omit it for that
         model for the rest of the session. False otherwise, so it buys at most one retry per model."""

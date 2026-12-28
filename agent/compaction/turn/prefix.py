@@ -1,0 +1,225 @@
+"""One compaction-only attempt inside the normal summary lease and cancellation scope."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+import copy
+import logging
+
+from agent.compaction.turn.grace import automatic, fits
+from agent.compaction.turn.provider import capabilities
+from agent.message_metadata import current_turn_token
+from agent.route_verdicts import route_visit
+from session_rules.turns import STEER_DISPLAY_KIND, turn_row_index
+from session_rules.user_provenance import row_provenance_tag
+
+logger = logging.getLogger(__name__)
+_explicit_overflow = ContextVar("explicit_prefix_overflow", default=False)
+
+
+@contextmanager
+def provider_rejection(error):
+    """The classifier also routes heuristic disconnects into local recovery."""
+    from agent.error_classifier import _CONTEXT_OVERFLOW_ERROR_CODES, _explicit_error_code_field
+
+    body = getattr(error, "body", None)
+    code = getattr(error, "code", None) or (_explicit_error_code_field(body) if isinstance(body, dict) else "")
+    handle = _explicit_overflow.set(str(code).lower() in _CONTEXT_OVERFLOW_ERROR_CODES)
+    try:
+        yield
+    finally:
+        _explicit_overflow.reset(handle)
+
+
+def _closed_boundaries(rows: list, root: int) -> list[int]:
+    from agent.compaction.assembly import _closes_turn
+
+    cuts = []
+    pending = set()
+    for i, row in enumerate(rows[:root]):
+        role = row.get("role")
+        if role == "tool":
+            key = row.get("tool_call_id")
+            if key not in pending:
+                return []
+            pending.remove(key)
+        elif pending:
+            return []
+        elif role == "assistant":
+            if calls := row.get("tool_calls"):
+                pending = {call.get("id") for call in calls}
+                if not all(pending) or len(pending) != len(calls):
+                    return []
+            elif (_closes_turn(row) and rows[i + 1].get("role") == "user"
+                  and rows[i + 1].get("display_kind") != STEER_DISPLAY_KIND):
+                cuts.append(i + 1)
+    return cuts if not pending else []
+
+
+def _eligible(agent, seed, pressure):
+    from agent.compaction.context_accounting import is_fallback_context_length
+    from hermes_cli.middleware import llm_execution_middleware_active
+
+    compressor = agent.context_compressor
+    if not automatic(agent, compressor) or not agent.session_id:
+        return False
+    reason = seed.get("trigger_source")
+    if reason == "overflow":
+        if (seed.get("overflow_reason") != "context_overflow" or not _explicit_overflow.get()
+                or getattr(agent, "_current_streamed_assistant_text", "")):
+            return False
+    elif (reason not in ("turn_start_threshold", "pre_api", "post_tool")
+          or type(pressure) is not int or pressure <= 0 or fits(agent, pressure)):
+        return False
+    window = compressor.context_length
+    return (type(window) is int and window > 0 and not llm_execution_middleware_active()
+            and not is_fallback_context_length(window, model=agent.model, base_url=agent.base_url))
+
+
+def _fit(agent, adapter, wire, *, replay=False):
+    from agent.compaction.turn.grace import wire_tokens
+    from agent.prompt_cache_lifecycle.miss import sent_body
+    from agent.turn_api_request import _output_reserve
+
+    body = sent_body(wire)
+    cost = wire_tokens(body)
+    opaque = adapter.wire_reserve(body) if adapter.wire_reserve else 0
+    if replay:
+        opaque = max(opaque, adapter.opaque_reserve)
+    return cost > 0 and fits(agent, cost + opaque, _output_reserve(agent, wire))
+
+
+def _select(agent, adapter, rows, cuts):
+    # Try the whole history first, then binary-search completed turns.
+    # The operation itself is never used as a size probe.
+    lo, hi, best = 0, len(cuts), None
+    index = hi - 1
+    while lo < hi:
+        cut = cuts[index]
+        wire = adapter.build(rows[:cut], True)
+        if _fit(agent, adapter, wire):
+            best = cut, wire
+            lo = index + 1
+        else:
+            hi = index
+        index = (lo + hi) // 2
+    return best
+
+
+def _attempt(agent, rows, root, factory, system, check):
+    from agent.compaction.turn.replay import recovery_projection
+    from agent.prompt_cache_lifecycle.miss import sent_body
+
+    adapter = factory(agent, system)
+    cuts = _closed_boundaries(rows, root)
+    if not adapter or not cuts:
+        return None
+    projected = recovery_projection(agent, rows)
+    selected = _select(agent, adapter, projected, cuts)
+    if selected is None:
+        return None
+    cut, wire = selected
+    if not _fit(agent, adapter, adapter.build(projected[cut:], False), replay=True):
+        return None  # even the unchanged suffix alone would not fit
+    check()
+    replacement = adapter.compact(copy.deepcopy(rows[:cut]), wire)
+    check()
+    if not replacement or len(replacement) != cut:
+        return None
+    # A checkpoint is metadata, never a replacement for the durable text.
+    protected = ("role", "content", "message_uid", "tool_calls", "tool_call_id", "display_kind", "api_content")
+    for original, updated in zip(rows, replacement):
+        if any(original.get(k) != updated.get(k) for k in protected):
+            return None
+    candidate = replacement + rows[cut:]
+    replay = adapter.build(recovery_projection(agent, candidate), False)
+    if not _fit(agent, adapter, replay, replay=True) or not adapter.verifies(replacement, sent_body(replay)):
+        return None
+    return candidate, adapter.discard
+
+
+def try_prefix(agent, rows, system, seed, pressure):
+    from agent.auxiliary_client import AuxiliaryExplicitCancellation, _aux_interrupt_cancel_requested
+    from agent.compaction.attempt import _raise_if_stale_attempt
+    from agent.compaction.replay import carrier
+
+    token = current_turn_token()
+    if (not token or token != getattr(agent, "_current_turn_token", None)
+            or token == getattr(agent, "_prefix_attempt_token", None) or not _eligible(agent, seed, pressure)):
+        return None
+    compact = capabilities(agent).prefix
+    if compact is None:
+        return None
+    root = turn_row_index(rows, agent._current_turn_message_uid)
+    if root <= 0 or row_provenance_tag(rows[root]) != "user" or carrier(rows[root]):
+        return None
+    if seed["trigger_source"] == "overflow" and any(row.get("role") != "user" for row in rows[root + 1:]):
+        return None  # never retry a turn with possible tool effects
+    compressor = agent.context_compressor
+    client = agent.client
+
+    def destination():
+        return (agent.session_id, route_visit(agent), agent.model, agent.base_url, agent.provider,
+                agent.api_mode, str(getattr(client, "base_url", "")), agent._current_turn_message_uid)
+
+    route = destination()
+
+    def check():
+        _raise_if_stale_attempt(compressor)
+        if (_aux_interrupt_cancel_requested() or agent._interrupt_requested or agent.client is not client
+                or token != agent._current_turn_token or agent.context_compressor is not compressor
+                or route != destination()):
+            raise AuxiliaryExplicitCancellation()
+
+    agent._prefix_attempt_token = token
+    check()
+    try:
+        result = _attempt(agent, rows, root, compact, system, check)
+    except AuxiliaryExplicitCancellation:
+        raise
+    except Exception as exc:  # health: allow BLE001 -- SDK errors can embed private request bodies; log type only
+        logger.info("Prefix compaction unavailable: %s", type(exc).__name__)
+        return None
+    finally:
+        check()
+    if result is None:
+        return None
+    from agent.compaction.turn.provider import mark_checkpoint
+
+    mark_checkpoint(compressor)
+    candidate, agent._prefix_discard = result
+    agent._prefix_result_token = token
+    return candidate
+
+
+def prefix_result(agent):
+    token = current_turn_token()
+    return bool(token and token == getattr(agent, "_prefix_result_token", None))
+
+
+def checkpoint_credit(agent, previous_token, before, after) -> int:
+    """Refund one local pass only when a new provider checkpoint committed."""
+    return int(before is not after and prefix_result(agent)
+               and agent._prefix_result_token != previous_token)
+
+
+def check_rebuilt(agent, rows, kwargs, original):
+    """Revalidate the actual request including reattached steers and middleware."""
+    from agent.compaction.turn.replay import PlaintextPressure
+    from agent.prompt_cache_lifecycle.miss import sent_body
+
+    factory = capabilities(agent).prefix
+    adapter = factory(agent, "") if factory else None
+    body = sent_body(kwargs)
+    before = sent_body(original)
+    if (not adapter or any(body.get(k) != before.get(k) for k in ("messages", "input"))
+            or not _fit(agent, adapter, kwargs, replay=True) or not adapter.verifies(rows, body)):
+        raise PlaintextPressure(agent.context_compressor.context_length)
+
+
+def local_source(agent, rows):
+    """A retry after failed checkpoint replay must summarize the plaintext."""
+    if prefix_result(agent):
+        agent._prefix_result_token = None
+        return agent._prefix_discard(rows)
+    return rows

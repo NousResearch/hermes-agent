@@ -582,6 +582,23 @@ back through local preflight. Explicit token caps, an explicit native threshold,
 manual compression, provider overflow recovery and app-server threads do not
 use this allowance.
 
+`ProviderTransport.automatic_compaction` advertises inline and completed-prefix
+support independently for the selected route. Both default to off: Hermes does
+not probe unknown endpoints. Only the supported Codex OAuth route currently
+opts into automatic prefix compaction. When the request cannot fit, or the
+provider explicitly rejects its length before side effects, Hermes can make
+one compaction-only call per turn under the normal compression lease and
+cancellation fence. It sends completed history ending at an assistant boundary
+with a `compaction_trigger` on the same Responses route, never the new turn,
+active tools, or a request to `/responses/compact`.
+
+The adapter prices the prefix and the unchanged suffix separately, checks the
+checkpoint issuer and model, then prices the rebuilt request again before
+sending. The checkpoint is metadata, not a replacement for transcript text.
+An unusable checkpoint, timeout or repeated overflow falls back to local
+compression of plaintext without another prefix call. Cancellation or a stale
+attempt aborts recovery. A fitting ordinary turn needs no extra provider call.
+
 If neither checkpoint replay nor local recovery can preserve the active request
 within the window, Hermes stops that turn without automatically resetting the
 session. A later human message can start a separate turn. The failed request

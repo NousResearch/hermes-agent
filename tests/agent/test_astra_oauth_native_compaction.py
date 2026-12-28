@@ -510,6 +510,11 @@ def test_native_grace_requires_real_growth_and_final_wire_room(tmp_path, monkeyp
         assert not priced.admits(agent, body, 254000)
         assert not priced.admits(agent, {**body, "extra_body": {"schema": "中" * 950000}}, 4096)
         assert proposal(agent, 645001, rows) is None
+        agent._usage_anchor = None
+        assert not priced.admits(agent, body, 32000)
+    agent._usage_anchor = capture_usage_anchor(525000, 120000, rows)
+    del agent._usage_anchor["prompt_tokens"]
+    assert proposal(agent, 645000, rows) is None
     agent._usage_anchor = capture_usage_anchor(525000, 400000, rows)
     assert proposal(agent, 925000, rows) is None
     agent._usage_anchor = capture_usage_anchor(535000, 70000, rows)
@@ -754,3 +759,156 @@ def test_blank_checkpoint_does_not_activate_a_notice(tmp_path, monkeypatch):
                                     persist_user_display_kind="internal_notification")
     assert not requests and result["api_calls"] == 0
     assert "awaiting" in result["final_response"]
+
+
+@pytest.mark.parametrize("case", [
+    "pressure", "overflow", "again", "bad", "timeout", "cancel", "foreign", "off", "stale", "shorter", "ambiguous",
+    "late", "late_pressure", "inline", "again_pressure", "late_input", "unfit_wire", "oversized",
+    "wire_retry", "relay_client", "explicit", "rejected", "bad_tool",
+])
+def test_completed_prefix_before_local(tmp_path, monkeypatch, case):
+    import httpx
+    from agent import context_compressor
+
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch)
+    agent.codex_responses_compact_threshold = None
+    agent.context_compressor.context_length = 128000
+    if case == "off":
+        agent.codex_responses_native_compaction = False
+    if case == "relay_client":
+        agent.client.base_url = "https://relay.invalid/v1/"
+    if case == "explicit":
+        agent.codex_responses_compact_threshold = 2048
+    if case in ("again", "late", "late_pressure", "again_pressure", "unfit_wire", "wire_retry"):
+        agent.max_compression_attempts = 1
+    if case == "shorter":
+        agent.context_compressor.context_length = 32000
+    if case == "inline":
+        agent.context_compressor.context_length = 900000
+        agent.context_compressor.threshold_tokens = 540000
+    if case in ("late", "late_pressure", "late_input", "unfit_wire", "wire_retry"):
+        from hermes_cli import middleware
+
+        def increase_reserve(body, **kwargs):
+            changed = dict(body)
+            if body["input"][0].get("type") == "compaction":
+                if case == "late_input":
+                    changed["input"] = body["input"][:-1]
+                elif case not in ("unfit_wire", "wire_retry"):
+                    changed["max_output_tokens"] = 127000
+            elif case in ("unfit_wire", "wire_retry") and not events:
+                changed["max_output_tokens"] = 127000
+            return SimpleNamespace(payload=changed, original_payload=body, trace=[])
+
+        monkeypatch.setattr(middleware, "apply_llm_request_middleware", increase_reserve)
+    events = []
+    local_inputs = []
+
+    def summarize(**kwargs):
+        events.append("local")
+        local_inputs.append(str(kwargs["messages"]))
+        msg = SimpleNamespace(content="## Completed Actions\nArchived the earlier review. " * 10)
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="stop")])
+
+    def respond(body):
+        if body["input"][-1].get("type") == "compaction_trigger":
+            events.append("compact")
+            if case == "cancel":
+                agent.interrupt(hard_cancel=True)
+            if case == "stale":
+                agent._route_visit = getattr(agent, "_route_visit", 0) + 1
+            if case == "timeout":
+                raise httpx.ReadTimeout("compact stalled")
+            if case == "bad":
+                return {}
+            if case == "rejected":
+                return httpx.Response(400, json={"error": {"code": "unknown_parameter", "message": "bad trigger"}})
+            if case == "bad_tool":
+                return {"output": [{"type": "function_call", "call_id": "call_no", "name": "read_file", "arguments": "{}"},
+                                   {"type": "compaction", "id": "cmp_new", "encrypted_content": "sealed"}]}
+            if case == "oversized":
+                return {"model": body["model"], "output": [{"type": "compaction", "id": "cmp_new",
+                        "encrypted_content": "sealed" * 200000}]}
+            return {"model": "other" if case == "foreign" else body["model"],
+                    "output": [{"type": "compaction", "id": "cmp_new", "encrypted_content": "sealed"}]}
+        if case == "inline" and not events:
+            events.append("seed")
+            return {"usage": {"input_tokens": 600000, "output_tokens": 2, "total_tokens": 600002}}
+        if case in ("pressure", "late_pressure", "again_pressure") and not events:
+            events.append("seed")
+            return {"usage": {"input_tokens": 123000, "output_tokens": 2, "total_tokens": 123002}}
+        if (not events or case == "wire_retry" and events == ["compact"]
+                or case in ("again", "again_pressure") and events in (["overflow", "compact"], ["seed", "compact"])):
+            events.append("overflow")
+            return httpx.Response(400, json={"error": {"type": "invalid_request_error",
+                "code": None if case == "ambiguous" else "context_length_exceeded",
+                "message": "This model's maximum context length was exceeded."}})
+        events.append("answer")
+        return {}
+
+    monkeypatch.setattr(context_compressor, "call_llm", summarize)
+    requests = _offline_responses(monkeypatch, on_request=respond)
+    history = [m for i in range(30) for m in (
+        {"role": "user", "content": f"review {i}" + ("; never publish" if i == 0 else "")},
+        {"role": "assistant", "content": f"report {i}" + " abc" * 900},
+    )]
+    if case == "overflow":
+        history[-1:-1] = [
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "call_archive", "type": "function",
+                "function": {"name": "read_file", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "call_archive", "content": "OLD_TOOL"},
+            {"role": "user", "display_kind": "steer", "content": "STEER_ONLY: do not upload"},
+        ]
+    if case in ("pressure", "late_pressure", "inline", "again_pressure"):
+        history = agent.run_conversation("SEED", conversation_history=history)["messages"]
+    ask = "NEW_ASK" + " abc" * (45000 if case == "inline" else 2500)
+    result = agent.run_conversation(ask, conversation_history=history)
+    expected = {
+        "late_pressure": ["seed", "compact", "local", "answer"],
+        "again_pressure": ["seed", "compact", "overflow", "local", "answer"],
+        "unfit_wire": ["compact", "answer"],
+        "wire_retry": ["compact", "overflow", "local", "answer"],
+        "relay_client": ["overflow", "local", "answer"],
+        "explicit": ["overflow", "local", "answer"],
+        "inline": ["seed", "answer"],
+        "pressure": ["seed", "compact", "answer"],
+        "shorter": ["compact", "answer"],
+        "overflow": ["overflow", "compact", "answer"],
+        "again": ["overflow", "compact", "overflow", "local", "answer"],
+        "cancel": ["overflow", "compact"],
+        "stale": ["overflow", "compact"],
+        "off": ["overflow", "local", "answer"],
+        "ambiguous": ["overflow", "local", "answer"],
+    }.get(case, ["overflow", "compact", "local", "answer"])
+    assert events == expected, (events, result.get("error"))
+    if "compact" in events:
+        from agent.compaction.turn.grace import fits, wire_tokens
+
+        index = events.index("compact")
+        trigger = requests[index]
+        assert fits(agent, wire_tokens(trigger))
+        assert "NEW_ASK" not in str(trigger)
+        assert not {"context_management", "tools", "tool_choice"}.intersection(trigger)
+        assert ("report 29" in str(trigger)) == (case != "shorter")
+    if case in ("cancel", "stale"):
+        assert result.get("interrupted") or result.get("failed")
+        assert "sealed" not in str(result["messages"])
+        return
+    assert result["final_response"] == "OK"
+    if case in ("pressure", "overflow", "again", "shorter"):
+        replay = requests[index + 1]["input"]
+        assert replay[0]["encrypted_content"] == "sealed"
+        assert str(replay).count(ask) == 1 and str(replay).count("never publish") == 1
+        assert "report 0" not in str(replay)
+        if case == "overflow":
+            assert str(trigger).count("call_archive") == 2 and "OLD_TOOL" in str(trigger)
+            assert str(replay).count("STEER_ONLY: do not upload") == 1
+        if case == "shorter":
+            assert "report 29" in str(replay)
+        if case != "again":
+            assert "report 0" in str(result["messages"])
+    if "local" in expected:
+        assert "sealed" not in str(requests[-1])
+        # Local compaction keeps the head and tail verbatim. Its summary
+        # request must still receive the original middle, not the checkpoint.
+        assert "report 10" in local_inputs[0] and "sealed" not in local_inputs[0]

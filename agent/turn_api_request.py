@@ -210,16 +210,24 @@ def build_request_payload(
             note_output_reserve(agent, max(planned_reserve, _output_reserve(agent, api_kwargs)))
         if _deferred_marker_active(agent) and not deferred_request_fits(agent, api_kwargs, deferred_pressure):
             raise RequestDeferred(agent.session_id)
-    from agent.compaction.turn.grace import spent
-    if replay_guard is not None and (replay_guard.grace is not None or spent(agent)):
+    if replay_guard is not None:
+        from agent.compaction.turn.grace import guard_wire, spent
+        from agent.compaction.turn.prefix import prefix_result, check_rebuilt
+
         try:
-            replay_guard.check_grace(agent, sent_body(api_kwargs), _output_reserve(agent, api_kwargs),
-                                     deferred_pressure or 0)
+            rebuilt = not replay_guard.prefix_checked and prefix_result(agent)
+            if rebuilt:
+                check_rebuilt(agent, api_messages, api_kwargs, _original_api_kwargs)
+            if replay_guard.grace is not None or spent(agent) or guard_wire(agent):
+                replay_guard.check_grace(agent, sent_body(api_kwargs), _output_reserve(agent, api_kwargs),
+                                         deferred_pressure or 0)
+            if replay_guard.tracked:
+                replay_guard.check(agent, sent_body(api_kwargs), _output_reserve(agent, api_kwargs))
+            if rebuilt:
+                replay_guard.prefix_checked = True
         except PlaintextPressure:
             agent._ephemeral_max_output_tokens = one_shot_cap
             raise
-    if replay_guard is not None and replay_guard.tracked:
-        replay_guard.check(agent, sent_body(api_kwargs), _output_reserve(agent, api_kwargs))
     from agent.prompt_cache_clock import record_attempt_sent
     record_attempt_sent(agent, api_kwargs)
     return ApiRequestBuild(

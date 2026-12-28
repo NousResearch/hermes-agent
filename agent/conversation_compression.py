@@ -1221,8 +1221,18 @@ def _run_summary_phase(
         lifecycle.engine_attempt = start_engine_attempt(
             agent, messages, attempt_id=attempt.seed["attempt_id"], trigger=attempt.seed["trigger_source"],
             approx_tokens=approx_tokens, focus_topic=focus_topic)
+        from agent.compaction.turn.prefix import local_source, try_prefix
+
+        def dispatch(rows, **kwargs):
+            if not force and not focus_topic and not checkpoint_required:
+                candidate = try_prefix(agent, rows, system_message, attempt.seed, approx_tokens)
+                if candidate is not None:
+                    return candidate
+                rows = local_source(agent, rows)
+            return compress_fn(rows, **kwargs)
+
         compressed = _run_summary_dispatch(
-            agent, messages, wrap_compress_with_native_manual(agent, compress_fn, system_message=system_message, force=force, focus_topic=focus_topic, check_stale=_raise_if_stale_attempt),
+            agent, messages, wrap_compress_with_native_manual(agent, dispatch, system_message=system_message, force=force, focus_topic=focus_topic, check_stale=_raise_if_stale_attempt),
             compress_kwargs, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event, snapshot=messages_before_compression, attempt=attempt)
     except AuxiliaryExplicitCancellation:
         try:

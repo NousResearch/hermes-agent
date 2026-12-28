@@ -1042,6 +1042,9 @@ def run_preflight_compression(
         if _pre_api_status:
             agent._emit_status(_pre_api_status)
         v._last_preflight_pressure = request_pressure_tokens
+        from agent.compaction.turn.prefix import checkpoint_credit
+
+        previous_prefix = getattr(agent, "_prefix_result_token", None)
         _pre_api_input = v.messages
         from agent.interrupt_control import (
             detach_undispatched_steer_rows,
@@ -1090,6 +1093,7 @@ def run_preflight_compression(
                 if v.pending_moa_prepared_request is moa_prepared_request:
                     v.pending_moa_prepared_request = None
             else:
+                v.compression_attempts -= checkpoint_credit(agent, previous_prefix, _pre_api_input, v.messages)
                 _reset_retry_state_after_compaction(agent)
                 turn_compaction_guard.note_compaction(
                     agent,
@@ -1269,6 +1273,9 @@ def compress_after_tool_results(
         # future blocked turn can warn again.
         _clear_overflow_warn(agent)
         agent._safe_print("  ⟳ compacting context…")
+        from agent.compaction.turn.prefix import checkpoint_credit
+
+        previous_prefix = getattr(agent, "_prefix_result_token", None)
         _post_tool_input = messages
         # Pass overhead-aware _real_tokens, not last_prompt_tokens (0 in the
         # no-usage fallback), so the overflow guard sees the true size.
@@ -1285,6 +1292,7 @@ def compress_after_tool_results(
             if messages is _post_tool_input and compression_skipped_due_to_lock(agent):
                 compression_attempts -= 1
             else:
+                compression_attempts -= checkpoint_credit(agent, previous_prefix, _post_tool_input, messages)
                 # Re-baseline BEFORE reattaching unpersisted staged steer rows so in-place
                 # compaction does not treat them as already durable in SQLite.
                 conversation_history = conversation_history_after_compression(

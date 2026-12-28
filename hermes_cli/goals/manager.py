@@ -1006,11 +1006,9 @@ def judge_goal(
         logger.debug("goal judge: auxiliary client import failed: %s", exc)
         return "continue", "auxiliary client unavailable", False, None, False
 
-    # Prompt priority: contract > subgoals > plain. With both, subgoals fold into the contract
-    # block as extra criteria so the judge sees a single source of truth.
+    # Prompt priority: contract > subgoals > plain; with both, subgoals fold into the contract block. All
+    # criteria go in whole, unlike the excerpted report: one dropped here would never be judged.
     clean_subgoals = [s.strip() for s in (subgoals or []) if s and s.strip()]
-    # Criteria are authoritative, unlike the bounded response preview. Silently
-    # dropping later requirements makes the judge evaluate a different goal.
     common = dict(
         goal=goal,
         response=report_excerpt(last_response, _JUDGE_RESPONSE_SNIPPET_CHARS),
@@ -1159,7 +1157,7 @@ def draft_contract(objective: str, *, timeout: Optional[float] = None) -> Option
         return None
 
     try:
-        raw = _call_goal_judge_llm(call_llm, DRAFT_CONTRACT_SYSTEM_PROMPT, f"Objective:\n{_truncate(objective, 4000)}", timeout)
+        raw = _call_goal_judge_llm(call_llm, DRAFT_CONTRACT_SYSTEM_PROMPT, f"Objective:\n{objective}", timeout)
     except Exception as exc:
         logger.info("goal draft: API call failed (%s)", exc)
         return None

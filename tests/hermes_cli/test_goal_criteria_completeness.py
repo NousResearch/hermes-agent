@@ -44,3 +44,11 @@ def test_response_preview_remains_bounded(monkeypatch):
     goals.judge_goal("Finish the work", response, timeout=1)
     assert response not in captured[0]
     assert "X" * (goals._JUDGE_RESPONSE_SNIPPET_CHARS // 3) in captured[0]
+
+
+def test_drafted_contract_is_based_on_the_complete_objective(monkeypatch):
+    captured = []
+    monkeypatch.setattr(goals, "_call_goal_judge_llm", lambda _call, _system, prompt, _timeout: captured.append(prompt) or "{}")
+    objective = "A required acceptance condition. " * 170 + "MANDATORY_FINAL_ACCEPTANCE_CRITERION"
+    goals.draft_contract(objective, timeout=1)
+    assert objective in captured[0]

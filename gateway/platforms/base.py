@@ -3102,7 +3102,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             r'(?<![/:\w.])(?:~/|/|[A-Za-z]:[/\\])(?:[\w.\-]+[/\\])*[\w.\-]+\.(?:' + ext_part + r')\b',
             re.IGNORECASE)
         code_spans = _code_spans(content)
-        unique: dict = {}  # expanded_path -> raw_match_text, deduped in discovery order
+        unique: dict[str, None] = {}  # expanded paths, deduped in discovery order
         for match in path_re.finditer(content):
             if any(s <= match.start() < e for s, e in code_spans):
                 continue
@@ -3114,12 +3114,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             elif (resolved := _resolve_path(Path(expanded), strict=True)) and _delivery_verdict(resolved) is False:
                 logger.warning("Not attaching credential path named in reply: %s", _log_safe_path(raw))
             else:
-                unique.setdefault(expanded, raw)
+                unique[expanded] = None
         if not unique:
             return [], content
-        cleaned = content
-        for expanded, raw in unique.items():
-            cleaned = cleaned if expanded in keep else cleaned.replace(raw, '')
+        gone = unique.keys() - set(keep)  # whole matches only: report.pdf is also the start of report.pdf.zip
+        cleaned = path_re.sub(lambda m: '' if os.path.expanduser(m.group(0)) in gone else m.group(0), content)
         return list(unique), re.sub(r'\n{3,}', '\n\n', cleaned).strip()
 
     async def _keep_typing(self, chat_id: str, interval: float = 2.0, metadata=None,
@@ -3961,14 +3960,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         ``send_multiple_images`` unless ``[[as_document]]``; otherwise audio → send_voice (MEDIA
         tags only, never bare local files), video → send_video, else send_document. Every failure is
         reported. Each send feeds ``record_delivery`` so media-only turns report SUCCESS; the version of
-        each bare file that arrived is kept, so naming it again does not attach it again."""
+        each file that arrived is kept, so naming it again does not attach it again."""
         from urllib.parse import quote as _quote
         from gateway.run_media_append import file_version  # lazy: it imports us
-        versions = {p: file_version(p) for p in local_files}
+        versions = {p: file_version(p) for p in [*local_files, *(p for p, _ in media_files)]}
 
         def _remember_sent(path: str) -> None:
-            if path in versions:
-                bounded_put(self._sent_file_versions, f"{session_key}\n{path}", versions[path], 1000)
+            bounded_put(self._sent_file_versions, f"{session_key}\n{path}", versions[path], 1000)
 
         def _as_image(path: str) -> bool:
             return Path(path).suffix.lower() in _IMAGE_EXTS and not force_document_attachments

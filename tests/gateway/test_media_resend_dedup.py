@@ -37,6 +37,7 @@ from gateway.platforms.base import (
     SendResult,
 )
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.helpers import carry_inbound_dedup
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource, build_session_key
 
@@ -561,3 +562,41 @@ async def test_rewritten_file_is_attached_once(tmp_path, monkeypatch, name, uplo
     assert len(attempts) == uploads
     if uploads == 1:
         assert str(file) in adapter.sent[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_sent_file_edited_in_the_same_turn_is_not_attached_again(tmp_path, monkeypatch):
+    """"Working on it", the file is written, "MEDIA:file": the stored turn can carry the time of its first line,
+    which is older than the file. Naming the file later, also after a reconnect, does not send it again."""
+    file, archive = tmp_path / "report.pdf", tmp_path / "report.pdf.zip"
+    file.write_bytes(b"v1")
+    archive.write_bytes(b"zip")
+    monkeypatch.setattr("gateway.platforms.base.validate_media_delivery_path", lambda path, **_: str(path))
+    store = _StubStore([str(file)])
+    for message in store._transcript:
+        message["timestamp"] = file.stat().st_mtime - 60
+    event = _make_event()
+
+    async def reply(adapter, text):
+        async def handler(_event):
+            return text
+        adapter._keep_typing = _hold_typing
+        adapter.set_session_store(store)
+        adapter.set_message_handler(handler)
+        await adapter._process_message_background(event, build_session_key(event.source))
+
+    first, reconnected = _DummyAdapter(), _DummyAdapter()
+    await reply(first, f"Done MEDIA:{file}")
+    await reply(first, f"It is at {file}")
+    carry_inbound_dedup(first, reconnected)
+    await reply(reconnected, f"It is at {file}, packed: {archive}")
+
+    assert first.documents == [str(file)] and str(file) in first.sent[-1]["content"]
+    assert reconnected.documents == [str(archive)] and f"It is at {file}, packed:" in reconnected.sent[-1]["content"]
+
+
+def test_attached_path_is_not_cut_out_of_a_longer_one(tmp_path):
+    new, old = tmp_path / "report.pdf", tmp_path / "report.pdf.zip"
+    new.write_bytes(b"1")
+    old.write_bytes(b"2")
+    assert BasePlatformAdapter.extract_local_files(f"New {new}, old {old}", keep=[str(old)])[1] == f"New , old {old}"

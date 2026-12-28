@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, forgetStaleDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
+import { createBackendConnectionState } from './backend-connection-state'
+import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, forgetStaleDescriptor, retireFailedDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
 import { backendScopeKey } from './connection-registry'
+import { registryLocalDescriptorKeys } from './registry-local-backend'
 import { resolveSharedSshProfileBackend } from './ssh-shared-profile-backend'
 
 // The descriptor cache never owns a process: an entry is a promise for a
@@ -126,5 +128,45 @@ describe('retiring a named profile that rides an SSH connection\'s default backe
     expect(await forgetStaleConnectionDescriptor(cache, scope, 'work', { ...shared, gatewayEndpoint: { ...endpoint } })).toBeNull()
     expect(await forgetStaleConnectionDescriptor(cache, scope, 'work')).toBeNull()
     expect(cache.has(scope('default'))).toBe(true)
+  })
+})
+
+describe('retiring a failed This device descriptor by identity', () => {
+  const entry = (descriptor: unknown) => ({ connectionPromise: Promise.resolve(descriptor) })
+
+  const primaryHolding = (descriptor: unknown) => {
+    const state = createBackendConnectionState<unknown, unknown>()
+    state.setPromise(state.startAttempt(), Promise.resolve(descriptor))
+
+    return state
+  }
+
+  it('retires the forced-local child that failed and keeps a primary still caching another host', async () => {
+    // Booted with a remote registry primary, then Make primary -> This device: the cached primary is
+    // the remote, the This device delete dialed the forced-local child, and that child failed.
+    const remote = { baseUrl: 'https://remote.example', mode: 'remote' }
+    const failed = { baseUrl: 'http://127.0.0.1:9', gatewayEndpoint: { instance_id: 'local-1' }, mode: 'local' }
+    const cache = new Map([['conn:local::default', entry(failed)]])
+    const primary = primaryHolding(remote)
+    const cached = primary.getPromise()
+
+    await expect(retireFailedDescriptor(cache, registryLocalDescriptorKeys('default', 'default'), failed, primary)).resolves.toBe('conn:local::default')
+    expect(cache.has('conn:local::default')).toBe(false)
+    expect(primary.getPromise()).toBe(cached)
+  })
+
+  it('retires the primary only when it is the descriptor that failed', async () => {
+    const failed = { baseUrl: 'http://127.0.0.1:9', gatewayEndpoint: { instance_id: 'local-1' }, mode: 'local' }
+    const other = { baseUrl: 'http://127.0.0.1:10', gatewayEndpoint: { instance_id: 'local-2' }, mode: 'local' }
+    const keys = registryLocalDescriptorKeys('default', 'work')
+
+    const unrelated = primaryHolding(other)
+    const unrelatedPromise = unrelated.getPromise()
+    await expect(retireFailedDescriptor(new Map(), keys, failed, unrelated)).resolves.toBeNull()
+    expect(unrelated.getPromise()).toBe(unrelatedPromise)
+
+    const stale = primaryHolding({ ...failed, connectionId: 'local' })
+    await expect(retireFailedDescriptor(new Map(), keys, failed, stale)).resolves.toBe('primary')
+    expect(stale.getPromise()).toBeNull()
   })
 })

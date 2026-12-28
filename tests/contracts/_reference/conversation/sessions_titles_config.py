@@ -133,7 +133,7 @@ class SessionTitlesConfigMixin:
         raise TitleConflict(title, SessionId(holder_id))
 
     def _write_title(self, scope: ProfileScope, session_id: SessionId, title: Optional[str], source: TitleSource) -> list[str]:
-        """Write a title under provenance precedence: a user write always lands, an automatic one only over an untitled row or strictly lower authority; nothing moves the hidden canonical Bot Chat off its title. Returns the ids written: the row the uniqueness rule freed the name from, then the row itself (empty when nothing landed)."""
+        """Write a title under provenance precedence: a user write always lands, an automatic one only over an untitled row or strictly lower authority, or a nonempty derived one over another derived one; nothing moves the hidden canonical Bot Chat off its title. Returns the ids written: the row the uniqueness rule freed the name from, then the row itself (empty when nothing landed)."""
         clean = sanitize_title(title)
         table = self._table(scope)
         row = table.get(session_id)
@@ -145,7 +145,8 @@ class SessionTitlesConfigMixin:
                 raise CanonicalTitleLocked(session_id)
             return []
         if not is_user and row["title"] is not None and _TITLE_RANK[row["title_source"]] >= _TITLE_RANK[source]:
-            return []
+            if not (clean and source is row["title_source"] is TitleSource.DERIVED):
+                return []
         freed = self._resolve_title_conflict(scope, table, str(session_id), clean) if clean else None
         row["title"] = clean
         row["title_source"] = source if clean else None
@@ -502,6 +503,8 @@ class SessionTitlesConfigMixin:
 
     def unarchive_recoverable(self, session_id: SessionId) -> bool:
         scope = self._backend.scope
+        from .._authority import authority_state
+        from ..authority.admissions_rows import reopen_row
         from .lineage import compression_tip
 
         if not session_id:
@@ -517,8 +520,7 @@ class SessionTitlesConfigMixin:
                 return False
             if not self.set_archived(session_id, False).changed:
                 return False
-            tip["ended_at"] = None
-            tip["end_reason"] = None
+            reopen_row(authority_state(self._backend, scope).snapshot, table, tip)
         except Exception:
             return False
         return True

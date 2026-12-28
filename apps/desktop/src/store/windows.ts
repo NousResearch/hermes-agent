@@ -134,6 +134,10 @@ export function isPeerInstanceWindow(search = typeof window === 'undefined' ? ''
 // renderer, not a full peer (⌘⇧N) and not a subagent watcher.
 export const isMainWindow = (): boolean => !isAuxiliaryWindow() && !isPeerInstanceWindow() && !isWatchWindow()
 
+/** The app's own window, launched onto this machine: what it kept from the last launch is its own
+ *  (`localProfile`, from the main process), so it can show that before a gateway answers. */
+export const launchesOnThisMachine = (): boolean => isMainWindow() && Boolean(window.hermesDesktop?.localProfile)
+
 // Set by Electron only for an explicit "Open profile in new window". An
 // ordinary ⌘⇧N peer also carries profile/connectionId (its boot seed) but not
 // this marker, so a later device/profile selection stays the New-session

@@ -2,15 +2,18 @@
 prepared-compaction pass is still running, reusing #175172's full-wire fit guard."""
 from __future__ import annotations
 
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from agent import prepared_compaction as pc
+import pytest
+
+from agent.compaction import prepared_compaction as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
-from agent.prepared_compaction import (
+from agent.compaction.prepared_compaction import (
     PreparedCompaction,
     PreparedSummary,
     _PendingPass,
@@ -18,9 +21,10 @@ from agent.prepared_compaction import (
     defer_for_running_prepared,
     has_deferred_prepared_guard,
     is_deferred_prepared_active,
+    note_output_reserve,
     prefix_identities,
 )
-from agent.turn_preflight import compress_after_tool_results
+from agent.compaction.turn.preflight_flow import compress_after_tool_results
 from run_agent import AIAgent
 from tests.waiting import wait_until
 
@@ -348,6 +352,7 @@ def test_head_moved_owner_changed_cancelled_overflow_and_unknown_window_fail_clo
     )
     cc._session_id = "sess-1"
     agent.session_id = "sess-1"
+    note_output_reserve(agent, 1024)
     release = threading.Event()
     pending, thread = _make_pending(cc, base_msgs, "sess-1", release=release)
     try:
@@ -392,6 +397,60 @@ def test_head_moved_owner_changed_cancelled_overflow_and_unknown_window_fail_clo
         thread.join(timeout=5.0)
 
 
+@pytest.mark.parametrize(("warm", "read", "guard", "expect"), [
+    (True, 8000, "", True),
+    (True, 7875, "", True),  # exactly 75% of the projected 10,500 tokens
+    (True, 7874, "", False),
+    (False, 8000, "", False),
+    (True, None, "", False),
+    (True, 8000, "window", False),
+    (True, 8000, "checkpoint", False),
+    (True, 8000, "stop", False),
+    (True, 8000, "staged", False),
+    (True, 8000, "projection", False),
+])
+def test_tool_jump_prepares_only_after_local_relief_and_with_headroom(tmp_path, monkeypatch, warm, read, guard, expect):
+    agent, cc = _new_real_agent(tmp_path, monkeypatch, context_length=30000, threshold_tokens=10000)
+    cc._session_id = agent.session_id = "jump"
+    cc.last_prompt_tokens = 8200
+    agent._last_turn_usage = {"prompt_tokens": 8200, "cache_read_tokens": read}
+    agent.compression_checkpoint_required = guard == "checkpoint"
+    agent._interrupt_requested = guard == "stop"
+    note_output_reserve(agent, 20000 if guard == "window" else 1024)
+    msgs = _messages(36)
+    if guard == "staged":
+        agent._steer_undispatched_rows = [(1, msgs[-1], [])]
+    release = threading.Event()
+    started = threading.Event()
+
+    def generate(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return cc._with_summary_prefix("prepared jump")
+
+    monkeypatch.setattr(cc, "_generate_summary", generate)
+    monkeypatch.setattr("agent.prompt_cache_clock.cache_window", lambda _: {"guaranteed_until": 1e12 if warm else 0})
+    monkeypatch.setattr("agent.compaction.context_accounting.anchored_context_tokens", lambda *_: 10500)
+    monkeypatch.setattr("agent.compaction.turn.preflight_flow._project_instead_of_summary",
+                        lambda *_a, **_kw: list(msgs) if guard == "projection" else msgs)
+    inline = MagicMock(return_value=(msgs, "sys"))
+    agent._compress_context = inline
+    try:
+        verdict = compress_after_tool_results(
+            agent, messages=msgs, system_message="sys", user_message="run tool", active_system_prompt="sys",
+            conversation_history=list(msgs), compression_attempts=0, max_compression_attempts=3,
+            final_response=None, turn_exit_reason="", current_turn_user_idx=35,
+            effective_task_id="jump", turn_compaction_guard=TurnCompactionGuard(),
+        )
+        assert is_deferred_prepared_active(agent) is expect
+        assert inline.call_count == int(not expect and guard != "projection")
+        assert verdict.compression_attempts == inline.call_count
+        assert (started.wait(2) if expect else started.is_set()) is expect
+    finally:
+        release.set()
+        wait_until(lambda: cc.prepared_compaction._pending is None, what="jump worker cleanup")
+
+
 def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch):
     """compress_after_tool_results defers synchronous compression while a matching pass runs."""
     base_msgs = _messages(24)
@@ -401,6 +460,7 @@ def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch)
     )
     cc._session_id = "sess-pt"
     agent.session_id = "sess-pt"
+    note_output_reserve(agent, 1024)
     release = threading.Event()
     _pending, thread = _make_pending(cc, base_msgs, "sess-pt", release=release)
     compress_calls = 0
@@ -414,7 +474,7 @@ def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch)
     try:
         with (
             patch.object(agent, "_warn_context_overflow_blocked") as warn_blocked,
-            patch("agent.turn_preflight._proactive_tool_result_prune") as proactive_prune,
+            patch("agent.compaction.turn.preflight_flow._proactive_tool_result_prune") as proactive_prune,
         ):
             verdict = compress_after_tool_results(
                 agent,
@@ -428,7 +488,7 @@ def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch)
                 final_response=None,
                 turn_exit_reason="",
                 current_turn_user_idx=1,
-                effective_task_id="t1",
+                effective_task_id="t1", turn_compaction_guard=TurnCompactionGuard(),
             )
         assert not verdict.end_turn
         assert verdict.compression_attempts == 0
@@ -453,6 +513,7 @@ def test_expired_deferred_pass_keeps_retry_guard_until_next_preflight(tmp_path, 
     )
     cc._session_id = "sess-exp"
     agent.session_id = "sess-exp"
+    note_output_reserve(agent, 1024)
     release = threading.Event()
     _pending, thread = _make_pending(cc, base_msgs, "sess-exp", release=release)
     assert defer_for_running_prepared(agent, base_msgs, threshold + 200)
@@ -524,6 +585,7 @@ def test_no_duplicate_billing_while_pass_running_with_control(tmp_path, monkeypa
     )
     cc._session_id = "sess-dup"
     agent.session_id = "sess-dup"
+    note_output_reserve(agent, 1024)
     cc.last_prompt_tokens = threshold - 100
     worker_started = threading.Event()
     allow_finish = threading.Event()
@@ -556,3 +618,143 @@ def test_no_duplicate_billing_while_pass_running_with_control(tmp_path, monkeypa
         t1.join(timeout=5.0)
 
     assert calls == 1
+
+
+def _agent_on_route_with_default_cap(tmp_path, monkeypatch, *, threshold: int, room: int):
+    """No configured ``max_tokens``: the provider profile fills in its own cap, as native routes do.
+    The window holds the threshold, that cap and ``room`` more tokens."""
+    from providers import get_provider_profile
+
+    cap = get_provider_profile("nvidia").get_max_tokens("nvidia/test-model")
+    agent, cc = _new_real_agent(
+        tmp_path, monkeypatch, context_length=threshold + cap + room, threshold_tokens=threshold,
+    )
+    agent.provider, agent.model, agent.max_tokens = "nvidia", "nvidia/test-model", None
+    agent._compression_feasibility_checked = True  # the window is smaller than any real summary model's
+    return agent, cc
+
+
+def _run_turn(agent, message: str, history: list[dict]) -> dict:
+    with (
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        return agent.run_conversation(message, conversation_history=history)
+
+
+def test_default_output_cap_that_leaves_no_room_waits_for_the_pass(tmp_path, monkeypatch):
+    """A route's own output cap counts before the wait is skipped: the turn takes the summary and
+    completes, instead of being refused at send time and ending mid-task."""
+    base_msgs = _messages(24)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
+    agent, cc = _agent_on_route_with_default_cap(tmp_path, monkeypatch, threshold=threshold, room=0)
+    res0, allow_finish, summaries = _seed_running_worker(agent, cc, base_msgs, prompt_tokens=threshold + 200)
+
+    waited_for = PreparedCompaction._await
+
+    def _release_then_wait(self, *args, **kwargs):
+        allow_finish.set()
+        return waited_for(self, *args, **kwargs)
+
+    sent: list[bool] = []
+
+    def _provider(**kwargs):
+        sent.append(any("REAL-PREPARED-SUMMARY" in str(m.get("content", "")) for m in kwargs["messages"]))
+        return _loop_response(prompt_tokens=2000, content="turn1-done")
+
+    agent.client.chat.completions.create.side_effect = _provider
+    try:
+        with patch.object(PreparedCompaction, "_await", _release_then_wait):
+            res1 = _run_turn(agent, "turn 1", res0["messages"])
+    finally:
+        allow_finish.set()
+        wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
+
+    assert not res1.get("compression_deferred"), "the turn ended because its own compaction was still running"
+    assert res1["completed"] and sent == [True]
+    assert summaries == [True], "the running pass was reused, not written again"
+
+
+def test_default_output_cap_that_fits_still_skips_the_wait(tmp_path, monkeypatch):
+    base_msgs = _messages(24)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
+    agent, cc = _agent_on_route_with_default_cap(tmp_path, monkeypatch, threshold=threshold, room=threshold * 2)
+    res0, allow_finish, _summaries = _seed_running_worker(agent, cc, base_msgs, prompt_tokens=threshold + 200)
+    blocked_when_sent: list[bool] = []
+
+    def _provider(**_kwargs):
+        blocked_when_sent.append(not allow_finish.is_set())
+        return _loop_response(prompt_tokens=threshold + 500, content="turn1-done")
+
+    agent.client.chat.completions.create.side_effect = _provider
+    try:
+        assert _run_turn(agent, "turn 1", res0["messages"])["completed"]
+        assert blocked_when_sent == [True]
+    finally:
+        allow_finish.set()
+        wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
+
+
+def test_output_cap_is_reused_only_for_the_settings_it_was_sent_with(tmp_path, monkeypatch):
+    """The cap comes from the last request on the route in use. After a model switch or a changed override,
+    around a one-shot retry cap, or before any request, the next cap is unknown and compaction waits."""
+    base_msgs = _messages(24)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
+    agent, cc = _new_real_agent(tmp_path, monkeypatch, context_length=threshold * 3, threshold_tokens=threshold)
+    cc._session_id = agent.session_id = "sess-route"
+    release = threading.Event()
+    _pending, thread = _make_pending(cc, base_msgs, "sess-route", release=release)
+    agent.client.chat.completions.create.side_effect = lambda **_kw: _loop_response(prompt_tokens=100)
+
+    def _defers() -> bool:
+        return defer_for_running_prepared(agent, base_msgs, threshold + 200)
+
+    def _send_one_request() -> None:
+        with patch.object(cc, "should_compress", return_value=False):
+            assert _run_turn(agent, "hello", [])["completed"]
+        cc._session_id = agent.session_id = "sess-route"
+
+    try:
+        assert not _defers(), "nothing sent yet: the cap is unknown"
+        _send_one_request()
+        assert _defers()
+
+        first_model, agent.model = agent.model, "another/model"
+        assert not _defers()
+        agent.model = first_model
+        assert _defers()
+
+        agent.request_overrides["extra_body"] = {"max_tokens": 4096}
+        assert not _defers(), "an override can raise the cap without a route change"
+        _send_one_request()
+        assert _defers()
+        agent.request_overrides["extra_body"]["max_tokens"] = 8192
+        assert not _defers()
+        agent.request_overrides.clear()
+        _send_one_request()
+        assert _defers()
+
+        agent._ephemeral_max_output_tokens = 4096
+        assert not _defers(), "a truncated reply is retried with a larger cap"
+        agent._ephemeral_max_output_tokens = None
+        assert _defers()
+
+        def _lower_the_cap(payload, **_kw):
+            return SimpleNamespace(payload={**payload, "max_tokens": 16}, original_payload=payload, trace=[])
+
+        agent.max_tokens = threshold * 2
+        with patch("hermes_cli.middleware.apply_llm_request_middleware", side_effect=_lower_the_cap):
+            _send_one_request()
+        assert not _defers(), "a plugin lowered the cap for that request only"
+        agent.max_tokens = 1024
+
+        agent.model = "another/model"
+        agent._ephemeral_max_output_tokens = 16
+        _send_one_request()
+        assert not _defers()
+        _send_one_request()
+        assert _defers()
+    finally:
+        release.set()
+        thread.join(timeout=5.0)

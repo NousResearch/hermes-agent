@@ -345,6 +345,8 @@ export const zhHantAssistant = {
     approval: {
       gatewayDisconnected: 'Hermes 閘道未連線',
       sendFailed: '無法傳送核准回應',
+      alreadyAnswered: '此要求已有回覆，無法確認這次的選擇是否生效。',
+      permanentUnconfirmed: '此要求已有回覆，無法確認永久授權是否生效。',
       run: '執行',
       command: '指令',
       moreOptions: '更多核准選項',
@@ -384,6 +386,10 @@ export const zhHantAssistant = {
         allow: '允許',
         deny: '不允許',
         askFailed: '無法儲存你的選擇'
+      },
+      fileEdit: {
+        title: '允許此檔案變更？',
+        partial: '此變更過長，無法完整顯示：中間部分已省略。'
       },
       schedule: {
         title: '排定此工作？',
@@ -435,6 +441,7 @@ export const zhHantAssistant = {
       notReady: '澄清請求尚未就緒',
       gatewayDisconnected: 'Hermes 閘道未連線',
       sendFailed: '無法傳送澄清回應',
+      alreadyClosed: '此問題已關閉，Hermes 可能沒有使用您的回答。如果仍然需要，請以訊息傳送。',
       loadingQuestion: '正在載入問題…',
       other: '其他（輸入您的答案）',
       placeholder: '輸入您的答案…',
@@ -482,6 +489,10 @@ export const zhHantAssistant = {
       failedOne: '1 個步驟失敗',
       failedMany: count => `${count} 個步驟失敗`,
       statusRunning: '執行中',
+      delegateDone: (done, total) => `已完成 ${done}/${total}`,
+      delegateRunning: count => `${count} 個執行中`,
+      delegateWaiting: count => `${count} 個等待中`,
+      delegateCancelled: count => `${count} 個已取消`,
       statusError: '錯誤',
       statusRecovered: '已復原',
       statusDone: '完成',

@@ -1118,6 +1118,23 @@ def pending_lsp_defaults(doc: dict[str, Any]) -> dict[str, Any]:
     return {key: new for key, old, new, *_ in _LSP_DEFAULTS if lsp.get(key) == old}
 
 
+#: The seeded pre-62 tts.gemini.model; Google shuts it down on 2027-01-30.
+LEGACY_GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
+
+
+def _migrate_to_62(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 61 → 62: Google shuts down gemini-2.5-flash-preview-tts on 2027-01-30 (Gemini deprecations
+    # page; replacement gemini-3.8-flash-tts). The seeded copy of that old default is dropped so the
+    # file follows the new default.
+    gemini = _dict_at(_dict_at(config, "tts"), "gemini")
+    if gemini.get("model") != LEGACY_GEMINI_TTS_MODEL:
+        return
+    del gemini["model"]
+    _record(results, quiet, f"tts.gemini.model unset (was {LEGACY_GEMINI_TTS_MODEL}, retired 2027-01-30)",
+            f"  ✓ tts.gemini.model: was the old default {LEGACY_GEMINI_TTS_MODEL}, which Google shuts "
+            "down on 2027-01-30; now follows the default (gemini-3.8-flash-tts)")
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
     (12, _migrate_to_12),
     (13, _migrate_to_13),
@@ -1285,6 +1302,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (60, functools.partial(_rewrite_stale_defaults, section="lsp", rows=_LSP_DEFAULTS)),
     # 60 → 61: a saved GPT-Live default model follows the credential's default (see _migrate_to_61).
     (61, _migrate_to_61),
+    # 61 → 62: the seeded Gemini TTS model retires 2027-01-30; follow the 3.8 default (see _migrate_to_62).
+    (62, _migrate_to_62),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or

@@ -54,7 +54,7 @@ class TestInterimMergePreservesCheckpoints:
     drop checkpoints when overwriting a visually-duplicate interim message."""
 
     def test_prior_checkpoint_survives_overwrite(self):
-        from agent.native_compaction import merge_interim_reasoning_items
+        from agent.compaction.native_compaction import merge_interim_reasoning_items
 
         prior = [_compaction(), _reasoning("rs_old")]
         newer = [_reasoning("rs_new")]
@@ -64,7 +64,7 @@ class TestInterimMergePreservesCheckpoints:
         assert _reasoning("rs_old") not in merged  # newer reasoning wins
 
     def test_newer_checkpoint_wins_outright(self):
-        from agent.native_compaction import merge_interim_reasoning_items
+        from agent.compaction.native_compaction import merge_interim_reasoning_items
 
         prior = [{"type": "compaction", "encrypted_content": "old-ckpt"}]
         newer = [{"type": "compaction", "encrypted_content": "new-ckpt"}, _reasoning("rs_new")]
@@ -72,14 +72,14 @@ class TestInterimMergePreservesCheckpoints:
         assert merged == newer
 
     def test_no_prior_checkpoint_is_plain_overwrite(self):
-        from agent.native_compaction import merge_interim_reasoning_items
+        from agent.compaction.native_compaction import merge_interim_reasoning_items
 
         assert merge_interim_reasoning_items(
             [_reasoning("rs_old")], [_reasoning("rs_new")]
         ) == [_reasoning("rs_new")]
 
     def test_non_list_inputs_are_safe(self):
-        from agent.native_compaction import merge_interim_reasoning_items
+        from agent.compaction.native_compaction import merge_interim_reasoning_items
 
         assert merge_interim_reasoning_items(None, None) == []
         assert merge_interim_reasoning_items(None, [_reasoning("r")]) == [_reasoning("r")]
@@ -140,7 +140,7 @@ class TestShadowedCheckpointsArePruned:
         """Through the production entry point: ``ContextCompressor.compress()`` hands back a
         transcript whose checkpoints are exactly those ``prune_pre_checkpoint_items`` would keep."""
         from agent.context_compressor import ContextCompressor
-        from agent.native_compaction import prune_pre_checkpoint_items
+        from agent.compaction.native_compaction import prune_pre_checkpoint_items
 
         cc = ContextCompressor(
             model="test-model", threshold_percent=0.75, protect_first_n=1, protect_last_n=12,

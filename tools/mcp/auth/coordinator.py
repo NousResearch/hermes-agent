@@ -20,6 +20,8 @@ from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlun
 
 import anyio
 
+from agent.redaction.cut import hidden_head
+from hermes_cli.version_info import hermes_user_agent
 from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
@@ -43,6 +45,8 @@ _DISCOVERY_CONTEXT_LEAD = "Could not read authorization-server metadata"
 # A set-aside grant is re-checked this long before its access token expires: the check runs before the
 # request waits for the context lock, and the token may expire while it waits.
 _SET_ASIDE_RECHECK_MARGIN_SECONDS = 60.0
+# Longest a token endpoint's Retry-After is honored: a bogus one must not disable refresh for a day.
+_MAX_REFRESH_WAIT_SECONDS = 3600.0
 
 # A concrete Entra tenant endpoint as it appears in an RFC 9207 ``iss``: same front door and ``/v2.0``
 # path shape as the ``{tenantid}`` template, with the tenant spelled out (a GUID on the tenant-specific
@@ -82,11 +86,14 @@ def interactive_login() -> Generator[None, None, None]:
 def _default_auth_request_user_agent() -> str:
     """``Hermes-Agent/<version>`` for SDK-built OAuth requests that would otherwise carry no User-Agent at
     all; versioned so an operator debugging a WAF block can tell which client they are looking at."""
-    from hermes_cli.version_info import get_version_info
-    return f"Hermes-Agent/{get_version_info().base_version}"
+    return hermes_user_agent("Hermes-Agent")
 
 
-DEFAULT_AUTH_REQUEST_USER_AGENT = _default_auth_request_user_agent()
+def __getattr__(name: str) -> str:
+    """``DEFAULT_AUTH_REQUEST_USER_AGENT``, resolved when read: a source checkout asks git for the version."""
+    if name == "DEFAULT_AUTH_REQUEST_USER_AGENT":
+        return _default_auth_request_user_agent()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def stamp_default_user_agent(request):
@@ -100,7 +107,7 @@ def stamp_default_user_agent(request):
     user sees ``Registration failed: 404`` (#113771). Only an absent header is filled, so a
     configured ``oauth.user_agent`` (token requests) still wins."""
     if "user-agent" not in request.headers:
-        request.headers["User-Agent"] = DEFAULT_AUTH_REQUEST_USER_AGENT
+        request.headers["User-Agent"] = _default_auth_request_user_agent()
     return request
 
 
@@ -496,6 +503,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         self.context.lock = anyio.Semaphore(1, max_value=1)  # ty: ignore[invalid-assignment]  # intentional Semaphore drop-in for task-owned anyio.Lock across cross-task HTTPX close
         self._hermes_oauth_flow = oauth_flow
         self._hermes_token_user_agent = token_user_agent
+        # The refresh token the token endpoint answered 429/5xx for, and the monotonic time before which
+        # it is not presented again.
+        self._hermes_refresh_wait: tuple[str | None, float] = (None, 0.0)
         self._hermes_configured_scope = getattr(self.context.client_metadata, "scope", None) or None
         self._hermes_challenge_scope: str | None = None
         self._hermes_server_name = server_name
@@ -915,6 +925,10 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         aborted) by one task, and async_auth_flow cannot interleave two
         refreshes inside one process.
         """
+        waiting, until = self._hermes_refresh_wait
+        if (waiting == getattr(self.context.current_tokens, "refresh_token", None) and time.monotonic() < until
+                and await self._hermes_rotated_candidate() is None):  # another grant on disk does not wait
+            raise ConnectionError("MCP OAuth refresh deferred until the retry deadline")
         self._coerce_client_secret_post()
         await self._hermes_acquire_refresh_fence()
         try:
@@ -1015,8 +1029,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         tag-stripped, redacted excerpt rides along with the status."""
         from mcp.client.auth.oauth2 import OAuthTokenError
         if not (200 <= response.status_code < 300):
-            excerpt = " ".join(re.sub(r"<[^>]+>", " ", response.text).split())[:200]
-            raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {_sanitize_error(excerpt)}".rstrip(": "))
+            excerpt = hidden_head(" ".join(re.sub(r"<[^>]+>", " ", response.text).split()), 200, _sanitize_error)
+            raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {excerpt}".rstrip(": "))
         from httpx import HTTPError
         from mcp.client.auth.utils import handle_token_response_scopes
         try:
@@ -1072,6 +1086,17 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     "Recovered a peer-rotated refresh token instead of clearing the session"
                 )
                 return True
+            if response.status_code == 429 or 500 <= response.status_code <= 599:
+                from agent.retry_utils import parse_retry_after_seconds  # health: allow PLC0415 -- only on a failed refresh
+
+                delay = parse_retry_after_seconds(response.headers)
+                self._hermes_refresh_wait = (  # 0 also means a negative or past value
+                    getattr(self.context.current_tokens, "refresh_token", None),
+                    time.monotonic() + min(delay or 1.0, _MAX_REFRESH_WAIT_SECONDS))
+                # False would make the SDK send an anonymous resource request and enter full
+                # authorization; an auth error would park the server until a new sign-in.
+                raise ConnectionError(
+                    f"MCP OAuth refresh temporarily unavailable (HTTP {response.status_code})")
             self.context.clear_tokens()
             return False
         from httpx import HTTPError
@@ -1116,7 +1141,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # context rather than taking a token argument, so the candidate has
         # to be installed to be tested; a losing probe must leave the context
         # exactly as it found it.
-        previous_tokens = self.context.current_tokens
+        previous_tokens, previous_expiry = self.context.current_tokens, self.context.token_expiry_time
         if (
             self._hermes_install_disk_pair(candidate)
             and self._hermes_live_ttl()
@@ -1124,8 +1149,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         ):
             return True
         self.context.current_tokens = previous_tokens
-        if previous_tokens is not None:
-            self.context.update_token_expiry(previous_tokens)
+        self.context.token_expiry_time = previous_expiry
         return False
 
 

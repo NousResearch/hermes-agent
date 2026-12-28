@@ -346,6 +346,9 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     # DashScope / Model Studio: "Range of input length should be [1, 129024]" — `max_tokens` range errors
     # share the "Range of … should be" frame, so the pattern names `input length`.
     "range of input length should be",
+    # OpenCode Go: "Input too long: model context limit 1048576 tokens exceeded" and "This text request
+    # is too large for the model's configured input limit."
+    "input too long: model context limit", "configured input limit",
     # SiliconFlow code 20015: "length of prompt_tokens (51353) must be less than max_seq_len (32768)".
     "must be less than max_seq_len",
 )
@@ -1479,7 +1482,8 @@ def _classify_402(error_msg: str, result_fn: Callable[..., Any], code: str = "",
         context: dict[str, Any] = {"usage_window": True}
         if display := _usage_window_display_message(body):
             context["display_message"] = display
-        # No fallback: another model is the user's call (the limit card offers it), never automatic.
+        # No fallback: another model is the user's call (the limit card offers it), never automatic unless
+        # they opted in with ``fallback.on_usage_window`` (read where the fallback walk starts).
         return result_fn(**{**_V_BILLING, "should_fallback": False}, error_context=context)
     transient = any(p in error_msg for p in _USAGE_LIMIT_PATTERNS) and any(
         p in error_msg for p in _USAGE_LIMIT_TRANSIENT_SIGNALS
@@ -1501,8 +1505,8 @@ def _usage_window_display_message(body: Any) -> str:
 
 def _has_large_inline_image(content: Any) -> bool:
     """True when a rejected ``content`` list carries a ``data:image/`` part the shrink pass would rewrite
-    (over ``conversation_compression_image_shrink._IMAGE_SHRINK_TARGET_BYTES``; below it a shrink retry is a no-op)."""
-    from agent.conversation_compression_image_shrink import _IMAGE_SHRINK_TARGET_BYTES
+    (over ``agent.compaction.media._IMAGE_SHRINK_TARGET_BYTES``; below it a shrink retry is a no-op)."""
+    from agent.compaction.media import _IMAGE_SHRINK_TARGET_BYTES
 
     for part in content if isinstance(content, list) else ():
         image = part.get("image_url") if isinstance(part, dict) else None
@@ -1639,20 +1643,14 @@ def _classify_image_tool_422(c: _Ctx) -> Verdict:
 
 # A self-hosted proxy that cannot reach its upstream relays the TCP connect failure with a
 # *client*-auth status. Observed verbatim from a LiteLLM proxy whose deployment was down:
-#   401 {"error": {"message": "Authentication Error, All connection attempts failed",
-#                  "type": "auth_error", "code": "401"}}
-# The credential was never evaluated here, but the 401 status handler looks only at the status,
-# so this reads as a rejected credential: the key gets rotated/benched and the caller is told to
-# sign in again, while the same outage reported as a plain connect error retries.
-# A genuine bad credential from the SAME proxy is worded differently ("Invalid proxy server
-# token passed", "No api key passed in.", "Malformed API Key passed in."), so the wording below
-# is narrow on purpose: it is the only evidence that the refusal is a route failure. Socket-level
-# connect wording only — the broad _CONNECTION_MESSAGE_PATTERNS family includes DNS and
-# "fetch failed" wording a credential refusal can legitimately echo.
+#   401 {"error": {"message": "Authentication Error, All connection attempts failed", ...}}
+# The key was never evaluated, yet a status-only reading rotates it and says "sign in again". The
+# same proxy words a bad key differently ("No api key passed in."), so socket-level wording only (plus
+# Envoy's "upstream connect error"); _CONNECTION_MESSAGE_PATTERNS has DNS wording a refusal can echo.
 _CONNECT_REFUSAL_PATTERNS = (
     "all connection attempts failed", "connection refused", "connectionrefused", "econnrefused",
     "connection aborted", "connection reset by peer", "no route to host",
-    "network is unreachable", "network unreachable",
+    "network is unreachable", "network unreachable", "upstream connect error",
 )
 # A bare "unable/failed to connect" is also how a credential refusal can read ("unable to connect
 # with the supplied credentials", "failed to connect your account"), so the generic verb counts only
@@ -1668,29 +1666,35 @@ def _is_connect_flavored_refusal(msg: str) -> bool:
     return any(p in msg for p in _CONNECT_REFUSAL_PATTERNS) or bool(_CONNECT_TO_UPSTREAM_RE.search(msg))
 
 
-# Connection wording inside a 401 means the proxy never reached its upstream, so the credential
-# was never judged: retrying is right, rotating/benching on a blip would not be.
+# An auth edge relaying its OWN upstream failure inside a 401 never judged the credential either.
+# openai-codex under load: `401: authentication failed (status=503): {"error":"Too many concurrent
+# requests"}`; the same login succeeds seconds later. The wrapped status picks the verdict; revoked/
+# invalid-key wording beside the wrapper keeps the auth reading.
+_WRAPPED_STATUS_RE = re.compile(
+    r"\b(?:authentication failed|failed to authenticate)\s*\(\s*(?:http\s+)?(?:status\s*[:=]\s*)?(429|5\d\d)\s*\)")
+_WRAPPED_STATUS_VERDICTS = {"429": _V_RATE_LIMIT, "503": _V_OVERLOADED, "529": _V_OVERLOADED,
+                            "504": _V_TIMEOUT, "522": _V_TIMEOUT, "524": _V_TIMEOUT}
+_CREDENTIAL_VERDICT_WORDS = ("revoked", "invalid api key", "invalid_api_key", "invalid token", "expired", "deactivated")
+
+
 def _status_401(c: _Ctx) -> Verdict:
     if _is_connect_flavored_refusal(c.msg):
-        # No credential rotation and no bench: the key was never tested. ``timeout`` is retryable
-        # and in turn_recovery._TRANSPORT_FAILURE_REASONS, so the loop backs off on the jittered
-        # ladder and defers to the fallback chain like any transport failure. ``status_code``
-        # stays 401 on the ClassifiedError, so credential_auth_recovery (which backs off only on
-        # Nous 401s) still refuses to bench this route's pool entry.
-        logger.info(
-            "401 with connect wording from %s is a relayed upstream connection failure, not an "
-            "auth refusal — classifying as timeout (retryable)",
-            c.provider_slug or c.base_url or "provider",
-        )
+        # Never tested, so no rotation and no bench: ``timeout`` takes the transport retry ladder and
+        # defers to the fallback chain (credential_auth_recovery.key_was_judged skips the refresh).
+        logger.info("401 with connect wording from %s is a relayed upstream connection failure, "
+                    "not an auth refusal — classifying as timeout (retryable)", c.provider_slug or c.base_url or "provider")
         return _V_TIMEOUT
-    return _V_AUTH_ROTATE
+    if any(w in c.msg for w in _CREDENTIAL_VERDICT_WORDS):
+        return _V_AUTH_ROTATE
+    wrapped = _WRAPPED_STATUS_RE.search(c.msg)
+    if wrapped:
+        return _WRAPPED_STATUS_VERDICTS.get(wrapped.group(1), _V_SERVER_ERROR)
+    return _V_OVERLOADED if "too many concurrent requests" in c.msg else _V_AUTH_ROTATE
 
 
-# 401 not retryable on its own: rotation/refresh run before the retryability check, then the
-# client-error abort path (fallback first) is correct — EXCEPT when the body's wording names a
-# TCP connect failure (see ``_status_401``): that is a proxy that could not reach its upstream,
-# and it takes the transport retry ladder instead. 408 is retry-safe (RFC 9110 §15.5.9; proxies
-# emit it when generation outruns the read window). Unlisted 4xx → format_error, 5xx → server_error.
+# 401 not retryable on its own (rotation/refresh run first, then the client-error abort path) EXCEPT
+# the never-judged shapes in ``_status_401``. 408 is retry-safe (RFC 9110 §15.5.9; proxies emit it when
+# generation outruns the read window). Unlisted 4xx → format_error, 5xx → server_error.
 _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
     400: _classify_400, 401: _status_401,
     402: lambda c: _classify_402(c.msg, dict, c.code if _is_nous_route(c) else "", c.body),

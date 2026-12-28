@@ -1,18 +1,31 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import type { App } from 'electron'
 import type { AppUpdater } from 'electron-updater'
 
+import {
+  formatStateCompatBlockSummary,
+  type StateCompatCheckResult,
+  unverifiedStateCompat
+} from '../state-compat-guard'
+
 import { applyPackagedHandoff } from './packaged-handoff'
+import { consumePendingRelaunch, writePendingRelaunch } from './relaunch'
 
 import type { UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
 
 export interface MacStrategyDeps {
   updater: Pick<AppUpdater, 'checkForUpdates' | 'downloadUpdate' | 'quitAndInstall' | 'on' | 'removeListener'>
   channel: string
+  /** Light (remote-only) builds carry no local agent payload or state.db. */
+  light?: boolean
   expectedVersion?: string
   verifyDownload?: (files: string[]) => Promise<void>
+  /** Fail-closed D7b saved-state compatibility check on downloaded bundled ZIP before teardown/install. */
+  verifyStateCompat?: (files: readonly string[]) => Promise<StateCompatCheckResult>
   appVersion: string
+  relaunchApp?: Pick<App, 'getPath'>
   /** Squirrel verifies the signed app before any backend is stopped. */
   prepareInstall: () => Promise<void>
   beforeInstall: () => Promise<void>
@@ -59,7 +72,7 @@ export class MacStrategy implements UpdaterStrategy {
   readonly mechanism = 'electron-updater' as const
   readonly canPrestage: boolean
   private applying = false
-  private prepared: { version: string } | null = null
+  private prepared: { version: string; files: string[]; nativePrepared: boolean } | null = null
   private preparing: Promise<{ version: string } | null> | null = null
 
   constructor(private readonly deps: MacStrategyDeps) {
@@ -106,7 +119,9 @@ export class MacStrategy implements UpdaterStrategy {
 
   private async prepareRelease(
     emitProgress: boolean
-  ): Promise<{ kind: 'ready'; version: string } | { kind: 'up-to-date' } | { kind: 'read-only'; reason: string }> {
+  ): Promise<
+    { kind: 'ready'; version: string; files: string[] } | { kind: 'up-to-date' } | { kind: 'read-only'; reason: string }
+  > {
     const readOnly = this.deps.bundlePath ? macReadOnlyBundleReason(this.deps.bundlePath, this.deps.access) : null
 
     if (readOnly) {
@@ -126,15 +141,21 @@ export class MacStrategy implements UpdaterStrategy {
       const files = await this.deps.updater.downloadUpdate()
       await this.deps.verifyDownload?.(files)
 
-      if (emitProgress) {
-        this.deps.emitProgress({ stage: 'prepare', message: 'Verifying the signed macOS update.', percent: null })
-      }
+      if (this.deps.light) {
+        if (emitProgress) {
+          this.deps.emitProgress({ stage: 'prepare', message: 'Verifying the signed macOS update.', percent: null })
+        }
 
-      await this.deps.prepareInstall()
-      this.prepared = { version }
+        await this.deps.prepareInstall()
+        this.prepared = { version, files, nativePrepared: true }
+      } else {
+        // Defer nativeUpdater.checkForUpdates() until apply() after D7b passes so an incompatible
+        // update is never handed to Squirrel.Mac for installation on ordinary app exit.
+        this.prepared = { version, files, nativePrepared: false }
+      }
     }
 
-    return { kind: 'ready', version }
+    return { kind: 'ready', version, files: this.prepared.files }
   }
 
   private async checkRelease(): Promise<{ status: UpdaterStatusWire; version: string }> {
@@ -207,13 +228,78 @@ export class MacStrategy implements UpdaterStrategy {
             return { ok: true, mechanism: this.mechanism }
           }
 
+          if (!this.deps.light) {
+            this.deps.emitProgress({
+              stage: 'prepare',
+              message: 'Checking saved-state compatibility.',
+              percent: null
+            })
+
+            let compat: StateCompatCheckResult
+
+            try {
+              compat = this.deps.verifyStateCompat
+                ? await this.deps.verifyStateCompat(outcome.files)
+                : unverifiedStateCompat('saved-state compatibility check is not configured')
+            } catch (error) {
+              compat = unverifiedStateCompat(
+                `saved-state compatibility check failed: ${error instanceof Error ? error.message : String(error)}`
+              )
+            }
+
+            if (!compat.ok) {
+              if (
+                compat.stopClass === 'state_compat_unverified' &&
+                outcome.files.length > 0 &&
+                outcome.files.some(file => !fs.existsSync(file))
+              ) {
+                this.prepared = null
+              }
+
+              return {
+                ok: false,
+                mechanism: this.mechanism,
+                error: compat.stopClass,
+                stopClass: compat.stopClass,
+                message: formatStateCompatBlockSummary(compat)
+              }
+            }
+          }
+
+          if (!this.prepared?.nativePrepared) {
+            this.deps.emitProgress({ stage: 'prepare', message: 'Verifying the signed macOS update.', percent: null })
+
+            try {
+              await this.deps.prepareInstall()
+            } catch (error) {
+              this.prepared = null
+              throw error
+            }
+
+            if (this.prepared?.version === outcome.version) {
+              this.prepared.nativePrepared = true
+            }
+          }
+
           await stop()
           this.deps.emitProgress({
             stage: 'restart',
             message: 'Restarting Hermes to install the update.',
             percent: 100
           })
-          this.deps.updater.quitAndInstall()
+          // Only a verified, explicit install counts. Background staging alone must never warn.
+          const { relaunchApp, appVersion } = this.deps
+          const marked = relaunchApp && writePendingRelaunch(relaunchApp, appVersion, undefined, outcome.version)
+
+          try {
+            this.deps.updater.quitAndInstall()
+          } catch (error) {
+            if (relaunchApp && marked) {
+              consumePendingRelaunch(relaunchApp, appVersion)
+            }
+
+            throw error
+          }
 
           return { ok: true, bundled: true, handedOff: true, mechanism: this.mechanism }
         }

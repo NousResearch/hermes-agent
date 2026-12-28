@@ -17,6 +17,7 @@ import { test } from 'vitest'
 import { httpStatusError } from './api-transport'
 import {
   apiRequestRegistryConnectionId,
+  authModeFromStatus,
   buildGatewayWsUrl,
   buildGatewayWsUrlWithTicket,
   cookiesHaveLiveSession,
@@ -431,6 +432,42 @@ const ROUTES = [
       profileRemoteOverride: false,
       requestMethod: 'POST',
       requestPath: '/api/memory/reset'
+    },
+    expected: { backend: 'primary', descriptorProfile: 'coder', scopePath: true }
+  },
+  {
+    name: 'GET /api/memory/pending scopes on the shared host backend for primary and secondary profiles',
+    profile: 'coder',
+    opts: {
+      primaryProfile: 'coder',
+      globalRemote: false,
+      profileRemoteOverride: false,
+      requestMethod: 'GET',
+      requestPath: '/api/memory/pending'
+    },
+    expected: { backend: 'primary', descriptorProfile: 'coder', scopePath: true }
+  },
+  {
+    name: 'POST /api/memory/pending/{id}/approve shares the host backend with ?profile= scoping',
+    profile: 'coder',
+    opts: {
+      primaryProfile: 'default',
+      globalRemote: false,
+      profileRemoteOverride: false,
+      requestMethod: 'POST',
+      requestPath: '/api/memory/pending/2d143d90/approve'
+    },
+    expected: { backend: 'primary', descriptorProfile: 'coder', scopePath: true }
+  },
+  {
+    name: 'POST /api/memory/pending/{id}/discard shares the host backend with ?profile= scoping',
+    profile: 'coder',
+    opts: {
+      primaryProfile: 'default',
+      globalRemote: false,
+      profileRemoteOverride: false,
+      requestMethod: 'POST',
+      requestPath: '/api/memory/pending/2d143d90/discard'
     },
     expected: { backend: 'primary', descriptorProfile: 'coder', scopePath: true }
   },
@@ -1207,6 +1244,43 @@ test('buildGatewayWsUrlWithTicket uses ?ticket= not ?token=', () => {
 
 test('buildGatewayWsUrlWithTicket url-encodes the ticket', () => {
   assert.equal(buildGatewayWsUrlWithTicket('https://host', 'a+b/c'), 'wss://host/api/ws?ticket=a%2Bb%2Fc')
+})
+
+// --- authModeFromStatus ---
+
+test('authModeFromStatus: a gate with only a session token is token auth (#167625)', () => {
+  // A gated gateway whose registered provider is a provisioned credential
+  // (session-token) advertises no interactive sign-in flow: its only usable
+  // credential is a session token, so callers must not mint an OAuth ticket
+  // against it.
+  assert.equal(
+    authModeFromStatus({ auth_required: true, auth_flows: ['cookie'], auth_providers: ['session-token'] }),
+    'token'
+  )
+  assert.equal(
+    authModeFromStatus({
+      auth_required: true,
+      auth_flows: ['cookie'],
+      auth_providers: ['drain-secret', 'session-token']
+    }),
+    'token'
+  )
+})
+
+test('authModeFromStatus: interactive flows and legacy bodies stay oauth', () => {
+  assert.equal(
+    authModeFromStatus({ auth_required: true, auth_flows: ['cookie', 'native_pkce'], auth_providers: ['nous'] }),
+    'oauth'
+  )
+  // v0.19.1 to v0.20.1 omit native_pkce for a username/password gateway.
+  assert.equal(authModeFromStatus({ auth_required: true, auth_flows: ['cookie'], auth_providers: ['basic'] }), 'oauth')
+  // Older gateways did not advertise flows; keep the strict mapping.
+  assert.equal(authModeFromStatus({ auth_required: true, auth_providers: ['nous'] }), 'oauth')
+  // Malformed (non-array) flows also keep the strict mapping.
+  assert.equal(
+    authModeFromStatus({ auth_required: true, auth_flows: 'cookie', auth_providers: ['session-token'] }),
+    'oauth'
+  )
 })
 
 // --- resolveAuthMode ---

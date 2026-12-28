@@ -3,11 +3,12 @@ value-setter methods (mixed into ``CuaDriverBackend``)."""
 
 from __future__ import annotations
 
+from math import isfinite
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from tools.computer_use.backend import ActionResult, UIElement
 from tools.computer_use.cua_backend_capture import _BTF_UNSUPPORTED_MSG, _window_elements
-from tools.computer_use.cua_backend_parse import _parse_key_combo
+from tools.computer_use.cua_backend_parse import _KEY_ALIASES, _parse_key_combo
 
 _NO_TARGET_MSG = "No active window — call capture() first."
 _FOREGROUND_UNSUPPORTED_MSG = ("The connected cua-driver action schema does not accept delivery_mode, so foreground "
@@ -43,6 +44,69 @@ def _matching_rows(original: dict[int, UIElement], fresh: dict[int, UIElement], 
     return verified
 
 
+# Driver roles that only show or group things, spelled as each OS's driver spells them (AT-SPI "text" is an editable
+# field, UIA "Text" a label). An unlisted role counts as a control: pressing it by mistake is worse than a refusal.
+_PASSIVE_ROLES = frozenset((
+    "label", "static", "static text", "image", "icon", "separator", "paragraph", "heading", "panel", "section", "filler",
+    "grouping", "list", "list item", "table", "table row", "table cell", "scroll pane", "viewport", "frame", "document web",
+    "Text", "Image", "Separator", "Group", "Pane", "List", "ListItem", "Table", "DataItem", "Document", "Window",
+    "AXStaticText", "AXImage", "AXHeading", "AXGroup", "AXList", "AXTable", "AXRow", "AXCell", "AXScrollArea",
+    "AXWebArea", "AXWindow",
+))
+
+
+def _ancestors(index: int, rows: dict[int, UIElement]) -> list[int]:
+    chain: list[int] = []
+    while (parent := rows[index].attributes.get("parent_index")) in rows and parent not in chain:
+        chain.append(index := parent)
+    return chain
+
+
+def _drag_point(index: int, rows: dict[int, UIElement], size: tuple[Any, Any],
+                overlays: list[dict[str, Any]]) -> tuple[int, int] | str:
+    """The element's centre in screenshot pixels, the driver's own frame for ``drag``, or why there is no safe one.
+    *overlays*: the app's own menus, popups and dialogs open over the window, which are not rows of its tree."""
+    def frame(e: UIElement) -> Optional[tuple[float, float, float, float]]:
+        raw = e.attributes.get("screenshot_frame")
+        box = [raw.get(k) for k in "xywh"] if isinstance(raw, dict) else []
+        if len(box) != 4 or not all(isinstance(v, (int, float)) and isfinite(v) for v in box) or min(box[2:]) <= 0:
+            return None
+        return box[0], box[1], box[0] + box[2], box[1] + box[3]
+
+    def inside(a: tuple[float, ...], b: tuple[float, ...]) -> bool:
+        return b[0] <= a[0] and b[1] <= a[1] and a[2] <= b[2] and a[3] <= b[3]
+
+    box = frame(rows[index])
+    if box is None or not all(isinstance(v, int) and v > 0 for v in size):
+        return f"The driver gave no screenshot position for element {index}."
+    x, y = round((box[0] + box[2]) / 2), round((box[1] + box[3]) / 2)
+    if not (0 <= x < size[0] and 0 <= y < size[1]):
+        return f"The middle of element {index} is outside the window."
+    left, top, width, height = rows[index].bounds  # on the screen, like the overlays' bounds
+    for overlay in overlays:
+        area: list[Any] = [(overlay.get("bounds") or {}).get(k) for k in ("x", "y", "width", "height")]
+        # 4 px: the screenshot may be scaled down, so the point sent can be a little off the exact middle.
+        if not all(isinstance(v, (int, float)) for v in area) or (
+                area[0] - 4 <= left + width / 2 <= area[0] + area[2] + 4
+                and area[1] - 4 <= top + height / 2 <= area[1] + area[3] + 4):
+            return f"An open menu, popup or dialog covers the middle of element {index}."
+    above, linked = _ancestors(index, rows), "depth" in rows[index].attributes
+    for other, e in rows.items():
+        if other == index or not (b := frame(e)) or not (b[0] <= x < b[2] and b[1] <= y < b[3]):
+            continue
+        # A half-scrolled row still reports its full frame, so its middle can sit on the control below the list.
+        if not inside(box, b) and not inside(b, box):
+            return f"The middle of element {index} is also on element {other}."
+        # The element's own container is behind it. Its content is safe to press only when passive. A row that is
+        # neither lies over or under it: harmless only as a passive backdrop. Drivers without tree links: go by frames.
+        encloses, stranger = inside(box, b), linked and index not in _ancestors(other, rows)
+        if other in above or (encloses and b != box and not linked):
+            continue
+        if e.role not in _PASSIVE_ROLES or (stranger and not encloses):
+            return f"The middle of element {index} is on another control, element {other} ({e.role})."
+    return x, y
+
+
 class _InputMixin:
     """Pointer / keyboard / value-setter actions against the sticky target."""
 
@@ -55,11 +119,14 @@ class _InputMixin:
         _invalidated_indices: set[int]
         _write_only_indices: set[int]
         _snapshot_read: Optional[tuple[dict[str, Any], Any]]
+        _read_incomplete: bool
+        _verified_read: tuple[dict[int, UIElement], tuple[Any, Any], list[dict[str, Any]]]
 
         def _clear_active_target(self) -> None: ...
 
         def bring_to_front(self, *, pid: int, window_id: Optional[int] = None) -> ActionResult: ...
         def _action(self, *args: Any, **kwargs: Any) -> ActionResult: ...
+        def _changed_refusal(self, name: str, args: dict[str, Any]) -> Optional[ActionResult]: ...
         def _gws_args(self) -> dict[str, Any]: ...
         def _call_capture_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]: ...
 
@@ -84,6 +151,25 @@ class _InputMixin:
                 args["window_id"] = self._active_window_id
                 return None
         return _refuse(tool, missing_msg) if missing_msg else None
+
+    def _gesture_args(self, tool: str, args: dict[str, Any], button: Optional[str],
+                      modifiers: Optional[list[str]]) -> Optional[ActionResult]:
+        """Add the button and held keys, or refuse. A strict driver rejects the whole action over a property its schema
+        lacks, so an implied left button is left out; anything else it cannot do must never arrive as a plain left one."""
+        button_norm = (button or "left").lower()
+        if button_norm not in {"left", "right", "middle"}:
+            return _refuse(tool, f"unknown button {button!r} — expected left, right, middle.")
+        wanted: dict[str, Any] = {"button": button_norm} if tool == "click" or button_norm != "left" else {}
+        if modifiers:
+            wanted["modifier"] = [_KEY_ALIASES.get(m, m) for m in modifiers]
+        supports = self._session.supports_input_property
+        # Windows' double_click lists `modifier` alone, for parity, and drops it. One that lists `button` too is believed.
+        ignored = {"modifier"} if tool == "double_click" and not supports(tool, "button") else set()
+        for name, value in wanted.items():
+            if tool != "click" and (name in ignored or not supports(tool, name)):
+                return _refuse(tool, f"This driver's {tool} cannot use {name} {value!r}. No input was sent.")
+        args.update(wanted)
+        return None
 
     def _apply_delivery(self, action: str, args: dict[str, Any], delivery_mode: Optional[str]) -> Optional[ActionResult]:
         """Attach delivery_mode to an input-action args dict. Background is the default and needs no flag.
@@ -128,15 +214,41 @@ class _InputMixin:
             fence()
             if not focused.ok:
                 return focused
-        # Verified last, after any focus change (raising a window can relayout it), immediately before input.
-        if delivery_mode == "foreground" and (refusal := self._verify_addressed(action, args, fence)) is not None:
-            self._clear_active_target()  # the capture no longer describes the window: no index or point survives
+        # Verified last, after any focus change (raising a window can relayout it), immediately before input. A drag that
+        # must be sent as points carries no token for the driver to check, so it is verified in the background too.
+        as_points = "from_element" in args and not self._session.supports_input_property(action, "from_element")
+        if as_points and (refusal := self._changed_refusal(action, args)) is not None:
             return refusal
+        if delivery_mode == "foreground" or as_points:
+            refusal = self._verify_addressed(action, args, fence)
+            if refusal is None and as_points:
+                refusal = self._place_drag(args)
+            if refusal is not None:
+                self._clear_active_target()  # the capture no longer describes the window: no index or point survives
+                return refusal
         fence()
         result = self._action(action, args)
         if bring_to_front:
             result.meta["foreground_focus"] = {"invoked": True, "tool": "bring_to_front"}
         return result
+
+    def _place_drag(self, args: dict[str, Any]) -> Optional[ActionResult]:
+        """Swap both element endpoints for points, only from the re-read that just verified them. Never the caller's
+        coordinates: the approval named the elements."""
+        if self._read_incomplete:
+            return _refuse("drag", "This window has more elements than one read returns, so another control or menu could "
+                           "cover either end unseen. No input was sent. Capture again, then drag by visible coordinates.",
+                           code="element_not_visible")
+        points = [_drag_point(args.pop(k), *self._verified_read) for k in ("from_element", "to_element")]
+        for point in points:
+            if isinstance(point, str):
+                return _refuse("drag", f"{point} No input was sent. Capture again before dragging by visible coordinates.",
+                               code="element_not_visible")
+        if points[0] == points[1]:
+            return _refuse("drag", "Both elements have the same middle, so this would be a click. No input was sent.",
+                           code="element_not_visible")
+        (args["from_x"], args["from_y"]), (args["to_x"], args["to_y"]) = points
+        return None
 
     def _verify_addressed(self, action: str, args: dict[str, Any], fence: Callable[[], None]) -> Optional[ActionResult]:
         """The one rule for foreground element input: it lands where the capture saw the element, so it only carries
@@ -191,6 +303,9 @@ class _InputMixin:
                 return stale(f"Element {i} moved or changed since the capture.")
         self._snapshot_tokens = {i: e.element_token for i, e in verified.items()
                                  if e.element_token and i not in self._invalidated_indices}
+        self._read_incomplete = sc.get("truncated") is True
+        self._verified_read = (fresh, (sc.get("screenshot_width"), sc.get("screenshot_height")),
+                               [*(sc.get("popups") or ()), *(sc.get("dialogs") or ())])
         return None
 
     def click(self, *, element: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None,
@@ -205,16 +320,13 @@ class _InputMixin:
         # `button` enum (Surface 5 of NousResearch/hermes-agent#47072). cua-driver-rs gained an explicit
         # `button: "left"|"right"|"middle"` arg on `click` in trycua/cua#1961 which rejects unknown buttons;
         # before that, `middle` was silently mapped to a left-click via name-routing through `right_click`.
-        button_norm = (button or "left").lower()
-        if button_norm not in {"left", "right", "middle"}:
-            return _refuse("click", f"unknown button {button!r} — expected left, right, middle.")
-        tool, args["button"] = ("double_click" if click_count == 2 else "click"), button_norm
+        tool = "double_click" if click_count == 2 else "click"
+        if (refusal := self._gesture_args(tool, args, button, modifiers)) is not None:
+            return refusal
         refusal = self._pointer_args(tool, args, (
             ("element_index click", {"element_index": element} if element is not None else None),
             ("coordinate click", {"x": x, "y": y} if x is not None and y is not None else None),
         ), "click requires element= or x/y.")
-        if modifiers:
-            args["modifier"] = modifiers
         return refusal if refusal is not None else self._run_input_action(tool, args, delivery_mode, bring_to_front)
 
     def _gesture_supported(self, name: str, *fields: str) -> bool:
@@ -274,6 +386,8 @@ class _InputMixin:
              button: str = "left", modifiers: Optional[list[str]] = None,
              delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
         refusal, args = self._target_args("drag")
+        if refusal is None:
+            refusal = self._gesture_args("drag", args, button, modifiers)
         if refusal is None:
             refusal = self._pointer_args("drag", args, (
                 ("element-based drag", {"from_element": from_element, "to_element": to_element}

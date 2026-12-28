@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const frApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: "La Gateway Hermes n'est pas connectée",
   sendFailed: "Impossible d'envoyer la réponse d'approbation",
+  alreadyAnswered: 'Cette demande a déjà reçu une réponse. Votre choix n’a pas été confirmé.',
+  permanentUnconfirmed: 'Cette demande a déjà reçu une réponse. L’accès permanent n’a pas été confirmé.',
   reconnect: 'Se reconnecter',
   timedOutSystemLine:
     "Le délai d'approbation a expiré — la commande n'a pas été exécutée. Demandez à Hermes de réessayer ou augmentez la limite dans Paramètres → Sécurité → Délai d'approbation.",
@@ -48,6 +50,10 @@ export const frApproval: Partial<ApprovalCopy> = {
     allow: 'Autoriser',
     deny: 'Ne pas autoriser',
     askFailed: 'Impossible d’enregistrer votre réponse'
+  },
+  fileEdit: {
+    title: 'Autoriser cette modification du fichier ?',
+    partial: 'Cette modification est trop longue pour être affichée en entier : la partie centrale est omise.'
   },
   schedule: {
     title: 'Planifier cette tâche ?',

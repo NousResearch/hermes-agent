@@ -63,7 +63,7 @@ export function resolveManualSessionOrderIds(currentIds: string[], orderIds: str
  * of everything the order knows stays on top, an older page that just loaded
  * sinks below the hand-picked list instead of jumping it.
  */
-export function orderByIds<T>(items: T[], getId: (item: T) => string, orderIds: string[]): T[] {
+export function orderByIds<T>(items: T[], getId: (item: T) => string, orderIds: readonly string[]): T[] {
   if (!orderIds.length) {
     return items
   }
@@ -119,7 +119,7 @@ export function orderByIds<T>(items: T[], getId: (item: T) => string, orderIds: 
  * them in the order they came in when nothing is ranked. Grouped views call
  * this on their own lane so a sort key reaches rows the flat list never renders.
  */
-export function rankSessions<T extends { id: string }>(sessions: T[], rankIds?: string[]): T[] {
+export function rankSessions<T extends { id: string }>(sessions: T[], rankIds?: readonly string[]): T[] {
   return rankIds?.length ? orderByIds(sessions, session => session.id, rankIds) : sessions
 }
 
@@ -157,7 +157,7 @@ export function sameIds(left: string[], right: string[]): boolean {
  * saved order doesn't know about keep the slot recency gave them — only the
  * ones it names are re-slotted, into the positions they already occupied.
  */
-export function orderRowsWithinGroups(rows: SidebarListRow[], orderIds: string[]): SidebarListRow[] {
+export function orderRowsWithinGroups(rows: SidebarListRow[], orderIds: readonly string[]): SidebarListRow[] {
   if (!orderIds.length || !rows.length) {
     return rows
   }

@@ -4472,9 +4472,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                        self._text_debounce_store()):
             bucket.clear()
 
-    def has_pending_interrupt(self, session_key: str) -> bool:
-        """Check if there's a pending interrupt for a session."""
-        return session_key in self._active_sessions and self._active_sessions[session_key].is_set()
+    def has_pending_interrupt(self, session_key: str, *, current_run: bool = False) -> bool:
+        from gateway.platforms.base_session_command import interrupts_turn
+        return interrupts_turn(self._active_sessions.get(session_key), current_run)
 
     def get_pending_message(self, session_key: str) -> Optional[MessageEvent]:
         """Get and clear any pending message for a session."""

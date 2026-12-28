@@ -741,9 +741,10 @@ function escapeLoneTildes(text: string): string {
 }
 
 // Windows paths in prose: a drive, `%VAR%`, `$env:VAR` or `~` root, then its
-// segments. Stops at a link label's end and skips link targets (`](C:\…)`),
-// which the file router reads.
-const WINDOWS_PATH_RE = /(?<![\w\\/]|\]\(<?)(?:[a-z]:|%\w+%|\$env:\w+|~)\\(?:<(?!br\b|\/)[^<>\n]*>|(?!\][[(])[^\s<>"'`|*?])*/gi
+// segments. A space belongs to the path only when a few words on lead to another
+// separator (`Jane Doe\`). Stops at a link label's end and skips link targets
+// (`](C:\…)`), which the file router reads.
+const WINDOWS_PATH_RE = /(?<![\w\\/]|\]\(<?)(?:[a-z]:|%\w+%|\$env:\w+|~)\\(?:<(?!br\b|\/)[^<>\n]*>|(?!\][[(])[^\s<>"'`|*?]|(?<![.,;:!?)]) (?=(?:[^\s\\<>"'`|*?:%$~[\],;]+ ){0,3}[^\s\\<>"'`|*?:%$~[\],;]+\\))*/gi
 
 /** Keep a Windows path as written. Markdown reads the separator before `.` or
  *  `<` as an escape, so `C:\Users\me\.hermes` lost it, and the entity a

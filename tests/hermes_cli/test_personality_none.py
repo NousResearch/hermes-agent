@@ -43,6 +43,17 @@ class TestCLIPersonalityNone:
         assert cli.system_prompt == "You are helpful."
         assert ("display.personality", "helpful") in saves
 
+    def test_switch_personality_keeps_manual_prompt_and_explicit_override(self, monkeypatch):
+        cli = self._make_cli()
+        cli.config["agent"]["system_prompt"] = "manual forever"
+        monkeypatch.delenv("HERMES_EPHEMERAL_SYSTEM_PROMPT", raising=False)
+        with patch("hermes_cli.personality.persist_personality", return_value=True):
+            cli._handle_personality_command("/personality helpful")
+            assert cli.system_prompt == "manual forever\n\nYou are helpful."
+            monkeypatch.setenv("HERMES_EPHEMERAL_SYSTEM_PROMPT", "explicit override")
+            cli._handle_personality_command("/personality concise")
+            assert cli.system_prompt == "explicit override"
+
     def test_neutral_restores_manual_system_prompt_without_wiping_config(self):
         cli = self._make_cli()
         saves = []
@@ -145,7 +156,7 @@ class TestGatewayPersonalityNone:
         assert saved["agent"]["system_prompt"] == "manual forever"
         assert saved["display"]["personality"] == "helpful"
         with p1, p2:
-            assert runner._get_system_prompt_for_channel(None, "c") == "You are helpful."
+            assert runner._get_system_prompt_for_channel(None, "c") == "manual forever\n\nYou are helpful."
         assert "helpful" in result.lower()
 
 

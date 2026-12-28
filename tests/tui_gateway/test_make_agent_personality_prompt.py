@@ -58,7 +58,7 @@ def test_make_agent_uses_display_personality_when_set():
         },
     }
     kwargs = _call_make_agent(cfg)
-    assert kwargs["ephemeral_system_prompt"] == "You are helpful."
+    assert kwargs["ephemeral_system_prompt"] == "manual forever\n\nYou are helpful."
 
 
 def test_make_agent_preserves_manual_prompt_without_personality():

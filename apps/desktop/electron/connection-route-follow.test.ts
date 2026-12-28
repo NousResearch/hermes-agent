@@ -127,9 +127,14 @@ it('editing one header keeps those only the route has, whatever their case', asy
 })
 
 it('adding a gateway that signs in keeps the headers only the route has', () => {
-  const plain = (value: string) => ({ 'X-Proxy': { encoding: 'plain', value } })
-  const config = { mode: 'remote', remote: { url: URL, authMode: 'oauth', headers: plain('proxy') } }
-  expect(routeAfterEdit(config, undefined, row(list(signIn)), same)).toBeNull()
+  const plain = (value: string) => ({ encoding: 'plain', value })
+  const config = { mode: 'remote', remote: { url: URL, authMode: 'oauth', headers: { 'X-Proxy': plain('proxy') } } }
+  const added = row(list({ ...signIn, headers: { 'X-Team': plain('team') } }))
+  expect(routeAfterEdit(config, undefined, added, same)?.remote).toEqual({
+    url: URL,
+    authMode: 'oauth',
+    headers: { 'X-Proxy': plain('proxy'), 'X-Team': plain('team') }
+  })
 })
 
 it('a token the Webapp saved that cannot be read leaves a working sign-in alone', () => {

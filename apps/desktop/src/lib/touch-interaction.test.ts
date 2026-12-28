@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { isTouchInteraction } from './touch-interaction'
+import { isContextGestureOwnerHold, isTouchInteraction } from './touch-interaction'
 
 const coarsePointer = (matches: boolean) =>
   vi.fn().mockReturnValue({ addEventListener: vi.fn(), matches, removeEventListener: vi.fn() })
@@ -68,5 +68,30 @@ describe('native Desktop on a coarse-pointer device', () => {
     const { $touchPointer } = await import('./touch-interaction')
 
     expect($touchPointer.get()).toBe(false)
+  })
+})
+
+describe('context-gesture owners', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  function pressOn(target: Element, pointerType: string) {
+    const event = Object.assign(new Event('pointerdown', { bubbles: true }), { pointerType })
+    Object.defineProperty(event, 'target', { value: target })
+
+    return event
+  }
+
+  it('gives a touch or pen hold inside an owner to that owner, on any host', () => {
+    document.body.innerHTML = '<div data-context-menu-skip><canvas></canvas></div><p>chrome</p>'
+    const inside = document.querySelector('canvas')!
+    const outside = document.querySelector('p')!
+
+    expect(isContextGestureOwnerHold(pressOn(inside, 'touch'))).toBe(true)
+    expect(isContextGestureOwnerHold(pressOn(inside, 'pen'))).toBe(true)
+    // A mouse's right-click is the owner's own business (it prevents the menu itself).
+    expect(isContextGestureOwnerHold(pressOn(inside, 'mouse'))).toBe(false)
+    expect(isContextGestureOwnerHold(pressOn(outside, 'touch'))).toBe(false)
   })
 })

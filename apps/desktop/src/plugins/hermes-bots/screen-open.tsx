@@ -42,7 +42,7 @@ export function openBotScreen(bot: RosterRow, meta?: BotMeta | null): void {
     minWidth: '22rem',
     surface: 'tool-panel',
     tabLead: () => <Codicon name="hubot" size="0.8125rem" />,
-    render: () => <BotScreenPane bot={bot} />,
+    render: () => <BotScreenPane bot={bot} paneId={screenPaneId(bot)} />,
     onClose: () => {
       openTabs.delete(key)
       noteScreenTabClosed(bot)

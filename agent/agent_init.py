@@ -1200,11 +1200,9 @@ def _apply_agent_section(agent, _agent_cfg):
             _agent_section.get("run_budget_seconds")
         )
 
-    # Empty-response guard: a malformed section falls back to schema defaults (on, $0.25).
-    from agent.empty_response_guard import resolve_guard_settings
-    (
-        agent._empty_guard_enabled, agent._empty_guard_cost_threshold_usd
-    ) = resolve_guard_settings(_agent_section.get("empty_response_guard"))
+    # Empty-response guard: a malformed section falls back to the schema default (on).
+    from agent.empty_response_guard import resolve_guard_enabled
+    agent._empty_guard_enabled = resolve_guard_enabled(_agent_section.get("empty_response_guard"))
 
     # "auto" (codex_responses only), true (all api_modes), false, or model substrings.
     agent._intent_ack_continuation = _agent_section.get("intent_ack_continuation", "auto")

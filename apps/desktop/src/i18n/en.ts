@@ -2620,7 +2620,7 @@ export const en: Translations = {
     sectionEntries: {
       sessions: { title: 'Sessions panel', detail: 'Search, pin, and manage sessions' },
       system: { title: 'System panel', detail: 'Gateway status, logs, and diagnostics' },
-      usage: { title: 'Usage panel', detail: 'Token, cost, and skill activity' }
+      usage: { title: 'Usage panel', detail: 'Token and skill activity' }
     },
     providerNavigate: 'Navigate',
     providerSessions: 'Sessions',
@@ -2656,8 +2656,6 @@ export const en: Translations = {
     statSessions: 'Sessions',
     statApiCalls: 'API calls',
     statTokens: 'Tokens in/out',
-    statCost: 'Est. cost',
-    actualCost: cost => `actual ${cost}`,
     loadingUsage: 'Loading usage...',
     noUsage: period => `No usage in the last ${period} days.`,
     retry: 'Retry',
@@ -3448,7 +3446,6 @@ export const en: Translations = {
       updated: 'Updated',
       created: 'Created',
       tokens: 'Tokens',
-      cost: 'Cost',
       manual: 'Manual',
       preview: 'Preview',
       pr: 'PR',

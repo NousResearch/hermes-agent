@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import sys
-import time
 
 import pytest
 
@@ -12,6 +11,7 @@ from hermes_cli import bundled_app, main_desktop
 from terminal_backends import local
 from tests.tools._child_env_fixtures import child_env as child_env  # noqa: PLC0414 -- pytest fixture import
 from tests.tools._child_env_fixtures import observe_terminal
+from tests.waiting import wait_until
 
 
 @pytest.mark.parametrize("node_mode", ["1", "0", ""])
@@ -48,10 +48,7 @@ def test_detached_app_launch_cleans_inherited_and_explicit_env(monkeypatch, tmp_
     )
     pid = bundled_app.launch_detached([sys.executable, "-c", script], env=supplied, cwd=tmp_path)
     assert pid > 0
-    deadline = time.monotonic() + 10
-    while not marker.exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert marker.exists(), "the detached child did not publish its environment"
+    wait_until(marker.exists, timeout=10, what="the detached child publishing its environment")
     observed = json.loads(marker.read_text(encoding="utf-8-sig"))
     assert observed == {"node_mode": None, "desktop_cwd": str(tmp_path), "cwd": str(tmp_path)}
     assert os.environ["ELECTRON_RUN_AS_NODE"] == "1"

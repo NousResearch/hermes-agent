@@ -726,10 +726,7 @@ def _kill_stale_dashboard_processes(
     killed: list[int] = []
     failed: list[tuple[int, str]] = []
     (_kill_pids_windows if sys.platform == "win32" else _kill_pids_posix)(pids, killed, failed)
-    for pid in killed:
-        print(f"    ✓ stopped PID {pid}")
-    for pid, err_msg in failed:
-        print(f"    ✗ failed to stop PID {pid}: {err_msg}")
+    _report_stop_results(killed, failed)
     if killed and restart_managed:
         unrecovered = _restart_killed_backends(
             killed, pid_service, pid_cgroup, pid_cmdline, pid_home, pid_launchd=pid_launchd)
@@ -819,6 +816,13 @@ def _spare_unrestartable_sibling_backends(
             targets.append(pid)
     _report_spared_sibling_backends(spared)
     return targets, spared
+
+
+def _report_stop_results(killed: list[int], failed: list[tuple[int, str]]) -> None:
+    for pid in killed:
+        print(f"    ✓ stopped PID {pid}")
+    for pid, err_msg in failed:
+        print(f"    ✗ failed to stop PID {pid}: {err_msg}")
 
 
 def _report_spared_sibling_backends(spared: list[tuple[int, str]]) -> None:

@@ -18,6 +18,8 @@ type Scope = { connectionId: string; profile: string }
 
 const disk: Record<string, { display: { show_reasoning: boolean } }> = {}
 let lockedKeys: string[] = []
+let skipsWrites = false
+const notifyError = vi.hoisted(() => vi.fn())
 const saves: { patch: unknown; scope: Scope }[] = []
 
 vi.mock('@/hermes', async original => ({
@@ -29,11 +31,16 @@ vi.mock('@/hermes', async original => ({
   }),
   saveHermesConfig: async (patch: { display: { show_reasoning: boolean } }, scope: Scope) => {
     saves.push({ patch, scope })
-    Object.assign(disk[scope.profile].display, patch.display)
+
+    if (!skipsWrites) {
+      Object.assign(disk[scope.profile].display, patch.display)
+    }
 
     return { ok: true }
   }
 }))
+
+vi.mock('@/store/notifications', async original => ({ ...(await original<object>()), notifyError }))
 
 const row = (id: string, profile: string) =>
   ({ connection_id: 'local', id, profile, title: id }) as unknown as SessionInfo
@@ -54,6 +61,8 @@ describe('::setting', () => {
     disk.home = { display: { show_reasoning: true } }
     disk.work = { display: { show_reasoning: false } }
     lockedKeys = []
+    skipsWrites = false
+    notifyError.mockClear()
     saves.length = 0
     queryClient.clear()
     setSessions([row('chat-home', 'home'), row('chat-work', 'work')])
@@ -81,6 +90,15 @@ describe('::setting', () => {
     ])
     expect(saves.every(save => save.scope.profile === 'work')).toBe(true)
     expect(disk.home.display.show_reasoning).toBe(true)
+  })
+
+  it('ends on the real value with an error when the machine skips the write and answers ok', async () => {
+    skipsWrites = true
+    draw('chat-work', { key: 'display.show_reasoning' })
+    fireEvent.click(await screen.findByRole('switch'))
+
+    await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false'))
   })
 
   it('draws only a link for a safety key and for a chat whose owner is unknown', async () => {

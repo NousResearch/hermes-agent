@@ -10,6 +10,7 @@ from persistence.sqlite._state.errors import classify_persistence_error
 from persistence import (
     CooldownRestoreRefused, PersistenceError, RewindRefused, RowVisibility, SessionRowMissing,
 )
+from persistence.conversation.checkpoint_reads import CheckpointReads
 from persistence.conversation.messages import (
     AnchoredView, AnchoredWindow, BatchAppendProgress, BatchAppendResult, CompactionResult, CompressionCooldown, ConversationMessage,
     ConversationPeer, ConversationRequest, ConversationRevision, CooldownSnapshot, DelegationDelivery,
@@ -309,6 +310,7 @@ class SQLiteMessageRepository:
 
     def __init__(self, store: SQLiteStore) -> None:
         self._store = store
+        self._checkpoint_reads = CheckpointReads()
 
     # ── writes ──
 
@@ -465,6 +467,9 @@ class SQLiteMessageRepository:
                 held_for_cas=None if held_for_cas is None else [_held_dict(m) for m in held_for_cas],
                 system_prompt=system_prompt)
         return CompactionResult(active_count=active, rows=tuple(_stamp(m, {}) for m in dicts))
+
+    def checkpoint_read_matches(self, session_id: SessionId, message_uid: str, generation: int, items: object) -> bool:
+        return self._checkpoint_reads.matches(session_id, message_uid, generation, items)
 
     def retire_checkpoint(self, session_id: SessionId, message_uid: str, expected_items: list[JsonValue],
                           revision: ConversationRevision, *, turn_lease_holder: str) -> bool:
@@ -677,7 +682,8 @@ class SQLiteMessageRepository:
             messages = get_messages_as_conversation(holder,
                 session_id, include_ancestors=request.include_lineage,
                 include_inactive=request.view is TranscriptView.ALL, repair_alternation=request.repair_alternation,
-                include_row_ids=request.include_row_ids, include_compacted=request.view is TranscriptView.DISPLAY)
+                include_row_ids=request.include_row_ids, include_compacted=request.view is TranscriptView.DISPLAY,
+                checkpoint_reads=None if self._store.read_only else self._checkpoint_reads)
         return _conversation(messages)
 
     def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:

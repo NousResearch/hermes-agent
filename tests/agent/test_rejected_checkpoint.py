@@ -15,6 +15,7 @@ from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
 @pytest.mark.parametrize("case", [
+    "early", "preflight", "detached", "explicit", "contradict",
     "rejected", "replacement", "aba", "parameter", "ambiguous", "route", "absent", "nested", "conflicting", "timeout",
 ])
 def test_checkpoint_after_reopen(tmp_path, monkeypatch, case):
@@ -32,7 +33,7 @@ def test_checkpoint_after_reopen(tmp_path, monkeypatch, case):
                        enabled_toolsets=[], session_id="S", persistence=store)
 
     def replace(other, value):
-        before = conversation(other, "S", ConversationRequest(include_row_ids=True))[-2]
+        before = conversation(other, "S", ConversationRequest(include_row_ids=True))[3]
         after = deepcopy(before)
         after["codex_reasoning_items"][0]["encrypted_content"] = value
         change = PrunedRowChange(held_message(before), NewMessage.from_live(after), NewMessage.from_live(before))
@@ -53,6 +54,10 @@ def test_checkpoint_after_reopen(tmp_path, monkeypatch, case):
                 agent._route_visit = getattr(agent, "_route_visit", 0) + 1
             error = dict(code="invalid_encrypted_content", type="invalid_request_error",
                          message="The encrypted content could not be verified.")
+            if case == "explicit":
+                error.update(message="Invalid encrypted content in input[1].encrypted_content")
+            if case == "contradict":
+                error.update(type="server_error", message="Internal server error")
             if case == "parameter":
                 error.update(code="invalid_request_error", message="Unknown parameter: 'context_management'")
             if case == "conflicting":
@@ -86,7 +91,28 @@ def test_checkpoint_after_reopen(tmp_path, monkeypatch, case):
         seed_messages(db, "other", *_checkpoint_history(model))
         other_history = conversation(db, "other")
         with closing(make(db)) as agent:
-            assert agent.run_conversation("first", conversation_history=conversation(db, "S"))["final_response"] == "DONE"
+            loaded = conversation(db, "S")
+            if case == "detached":
+                loaded = json.loads(json.dumps(loaded))
+            if case == "early":
+                with closing(open_persistence(scope)) as other:
+                    replace(other, "new")
+                    replace(other, "sealed")
+                assert loaded == conversation(db, "S")  # a new read cannot bless the earlier one
+            if case == "preflight":
+                from agent import checkpoint_rejection
+
+                capture = checkpoint_rejection.capture_replay
+
+                def rewrite_before_pin(*args):
+                    if not sent:
+                        with closing(open_persistence(scope)) as other:
+                            replace(other, "new")
+                            replace(other, "sealed")
+                    return capture(*args)
+
+                monkeypatch.setattr(checkpoint_rejection, "capture_replay", rewrite_before_pin)
+            assert agent.run_conversation("first", conversation_history=loaded)["final_response"] == "DONE"
         assert len(sent) == 2 and sent[0][0] == {"type": "compaction", "encrypted_content": "sealed"}
         if case == "ambiguous":
             assert any(i.get("encrypted_content") == "other" for i in sent[0])

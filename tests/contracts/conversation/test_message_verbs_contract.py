@@ -316,6 +316,24 @@ def _tool_turn(backend, scope) -> tuple[MessageId, MessageId]:
     return call, result
 
 
+def test_checkpoint_origin_is_local_to_one_read_not_its_serialized_value(backend, scope_a):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(session_id=S, source="cli"))
+    repo = store.messages
+    items = [{"type": "compaction", "encrypted_content": "A"}]
+    repo.append(S, msg("answer", role="assistant", codex_reasoning_items=items))
+    row = repo.read_conversation(S)[0].as_openai_message()
+    uid, loaded = row["message_uid"], row["codex_reasoning_items"]
+    generation = repo.conversation_revision(S).transcript_revision
+    assert json.dumps(loaded) == json.dumps(items)
+    assert set(row) == {"role", "content", "message_uid", "timestamp", "_db_persisted", "codex_reasoning_items"}
+    assert repo.checkpoint_read_matches(S, uid, generation, loaded)
+    assert not repo.checkpoint_read_matches(S, uid, generation + 1, loaded)
+    assert not repo.checkpoint_read_matches(OTHER, uid, generation, loaded)
+    assert not repo.checkpoint_read_matches(S, "other", generation, loaded)
+    assert not repo.checkpoint_read_matches(S, uid, generation, json.loads(json.dumps(loaded)))
+
+
 def test_retire_checkpoint_fences_owner_uid_sidecar_and_generation(backend, scope_a):
     store = backend.open(scope_a)
     store.sessions.create(NewSession(session_id=S, source="cli"))

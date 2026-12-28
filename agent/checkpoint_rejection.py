@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 import json
 import logging
+import re
 from typing import Any, NamedTuple
 
 from agent.agent_init_session import agent_interface
@@ -80,11 +81,23 @@ def capture_replay(agent, messages, request):
             return None
         store = agent_interface(agent)
         if store is not None:
-            return _Replay(owner, store, store.messages.conversation_revision(owner.session_id), uid,
-                           deepcopy(row["codex_reasoning_items"]), deepcopy(checkpoint))
+            # The turn's own append moves count/high id, but not the rewrite generation.
+            # Never grant the current generation to a stale or detached history.
+            revision = store.messages.conversation_revision(owner.session_id)
+            items = row["codex_reasoning_items"]
+            if store.messages.checkpoint_read_matches(owner.session_id, uid, revision.transcript_revision, items):
+                return _Replay(owner, store, revision, uid, deepcopy(items), deepcopy(checkpoint))
     except Exception:  # health: allow BLE001 -- optional persistence cannot block dispatch
         logger.debug("Checkpoint replay could not be pinned")
     return None
+
+
+# Only unqualified encryption failures. In particular, do not infer that a
+# provider naming some other path actually meant the sole encrypted input.
+_REJECTION = re.compile(
+    r"(?:the )?(?:invalid encrypted (?:input|content)|encrypted (?:input|content) "
+    r"(?:(?:was )?rejected|could not be verified|is invalid))\.?", re.IGNORECASE,
+)
 
 
 def retire_rejected_replay(agent, replay, error):
@@ -98,8 +111,11 @@ def retire_rejected_replay(agent, replay, error):
         if response.status_code != 400 or response.request is not error.request:
             return
         refusal = response.json()["error"]
+        # Be stricter than the retry classifier. A conflicting field, item index or
+        # unrelated server error cannot authorize a durable change.
         if (refusal.get("code") != "invalid_encrypted_content" or refusal.get("param") is not None
-                or "context_management" in str(refusal.get("message")).lower()):
+                or refusal.get("type") != "invalid_request_error"
+                or not _REJECTION.fullmatch(str(refusal.get("message")).strip())):
             return
         request = response.request
         if request.method != "POST" or str(request.url) != DEFAULT_CODEX_BASE_URL + "/responses":

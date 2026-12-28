@@ -1232,6 +1232,11 @@ class MessageRepository(Protocol):
         """
         ...
 
+    def checkpoint_read_matches(self, session_id: SessionId, message_uid: str, generation: int, items: object) -> bool:
+        """Whether this exact replay list came from this handle's active, single-session read_conversation
+        at this transcript_revision. A copy or an untracked projection never proves ownership."""
+        ...
+
     def retire_checkpoint(self, session_id: SessionId, message_uid: str, expected_items: list[JsonValue],
                           revision: ConversationRevision, *, turn_lease_holder: str) -> bool:
         """Remove only the sole usable compaction item from one active assistant's exact replay sidecar.

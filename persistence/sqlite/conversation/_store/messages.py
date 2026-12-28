@@ -1458,12 +1458,16 @@ def resolve_resume_session_id(holder: ReadHolder, session_id: str) -> str:
 
 
 def _fetch_conversation_rows(holder: StoreHolder, session_ids: list[str], active_clause: str, *, with_session_id: bool,
-                             with_compacted: bool = False):
+                             with_compacted: bool = False, with_generation: bool = False):
     """``_CONVERSATION_ROW_COLUMNS`` rows for *session_ids* ORDER BY id (timestamps are not monotonic
     and would break tool-call adjacency). ``with_compacted``: the display set (``active_clause`` is
     ignored) with the ``compacted`` column, plus the removed rows' identities for ``drop_removed``."""
     columns = (f"{'session_id, ' if with_session_id or with_compacted else ''}{'compacted, display_order, ' if with_compacted else ''}"
                f"{_CONVERSATION_ROW_COLUMNS}")
+    if with_generation:
+        # Same statement as the sidecar, never a second read which could observe a later ABA.
+        columns += ", (SELECT transcript_revision FROM sessions WHERE id = ?) AS checkpoint_generation"
+        return holder._read_all(_lineage_rows_sql(columns, session_ids, active_clause), (session_ids[0], *session_ids))
     sql = _lineage_rows_sql(columns, session_ids, _DISPLAY_ACTIVE_CLAUSE if with_compacted else active_clause)
     return _display_set(holder, sql, session_ids) if with_compacted else holder._read_all(sql, tuple(session_ids))
 
@@ -1498,7 +1502,7 @@ def _display_set(holder: StoreHolder, sql: str, session_ids: list[str]) -> list[
 def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_ancestors: bool = False,
                                  include_inactive: bool = False, repair_alternation: bool = False,
                                  include_row_ids: bool = False,
-                                 include_compacted: bool = False) -> list[dict[str, Any]]:
+                                 include_compacted: bool = False, checkpoint_reads=None) -> list[dict[str, Any]]:
     """Load messages in OpenAI format. ``include_compacted`` (deduped display history) is for DISPLAY reads
     only: the model-fed restore must not regrow what compaction summarized away. ``repair_alternation``
     repairs the loaded list for LIVE REPLAY callers (a durable ``user;user`` pair would re-trigger the
@@ -1506,13 +1510,17 @@ def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_a
     cannot merge with an original user turn; the stored transcript is never mutated."""
     display = include_compacted and not include_inactive  # removed rows too: see drop_removed
     segments = _resume_lineage_ids(holder, session_id, display=display) if include_ancestors else [session_id]
+    pin = checkpoint_reads is not None and not (include_ancestors or include_inactive or include_compacted)
     rows = _fetch_conversation_rows(holder, segments,
-        _active_clause(include_inactive, include_compacted), with_session_id=False, with_compacted=display)
+        _active_clause(include_inactive, include_compacted), with_session_id=False, with_compacted=display, with_generation=pin)
     if include_compacted:
         rows = _dedupe_display_generations(holder, rows, drop_removed=display)
-    return _rows_to_conversation(holder, rows, session_id=session_id, include_ancestors=include_ancestors and (not display or len(segments) > 1),
+    messages = _rows_to_conversation(holder, rows, session_id=session_id, include_ancestors=include_ancestors and (not display or len(segments) > 1),
         repair_alternation=repair_alternation, include_row_ids=include_row_ids,
         include_summary_markers=repair_alternation)
+    if pin and rows:
+        checkpoint_reads.remember(session_id, rows[0]["checkpoint_generation"], messages)
+    return messages
 
 
 def conversation_revision(holder: StoreHolder, session_id: str, include_ancestors: bool = False) -> tuple:

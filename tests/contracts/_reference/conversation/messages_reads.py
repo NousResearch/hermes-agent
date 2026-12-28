@@ -6,10 +6,12 @@ import json
 from typing import Any, Iterator, Optional, Sequence
 
 from dataclasses import replace
+from functools import cached_property
 
 from persistence import ProfileScope, RowVisibility
 from session_rules.media import ARCHIVE_POINTER_MARKERS
 from session_rules.turns import STEER_DISPLAY_KIND, describe_skill_invocation, steer_display_text
+from persistence.conversation.checkpoint_reads import CheckpointReads
 from persistence.conversation.messages import (
     CONTENT_JSON_PREFIX,
     AnchoredView,
@@ -229,11 +231,22 @@ class MessageReadsMixin(MessageBase):
             return [row for _sid, row in dedupe_display(pairs)]
         return [row for _sid, row in pairs if _IN_VIEW[view](row)]
 
+    @cached_property
+    def _checkpoint_reads(self):
+        return CheckpointReads()
+
+    def checkpoint_read_matches(self, session_id: SessionId, message_uid: str, generation: int, items: object) -> bool:
+        return self._checkpoint_reads.matches(session_id, message_uid, generation, items)
+
     def read_conversation(self, session_id: SessionId, request: ConversationRequest = ConversationRequest()) -> tuple[ConversationMessage, ...]:
         scope = self._backend.scope
         rows = self._conversation_rows(scope, session_id, request.view, request.include_lineage)
-        return _messages(conversation_dicts(rows, include_lineage=request.include_lineage, repair_alternation=request.repair_alternation,
-                                            include_row_ids=request.include_row_ids, include_summary_markers=request.repair_alternation))
+        messages = conversation_dicts(rows, include_lineage=request.include_lineage, repair_alternation=request.repair_alternation,
+                                      include_row_ids=request.include_row_ids, include_summary_markers=request.repair_alternation)
+        if request.view is TranscriptView.ACTIVE and not request.include_lineage:
+            generation = self.conversation_revision(session_id).transcript_revision
+            self._checkpoint_reads.remember(session_id, generation, messages)
+        return _messages(messages)
 
     def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:
         return self._read_resume(session_id, with_ancestor_prefix=False)

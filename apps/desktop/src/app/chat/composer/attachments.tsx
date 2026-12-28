@@ -3,6 +3,7 @@ import { useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { ImageLightbox } from '@/components/chat/zoomable-image'
+import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useImageDownload } from '@/hooks/use-image-download'
@@ -18,10 +19,12 @@ import { openPreview } from '@/store/preview'
 export function AttachmentList({
   attachments,
   onRemove,
+  onRestorePastedText,
   portal = false
 }: {
   attachments: ComposerAttachment[]
   onRemove?: (id: string) => void
+  onRestorePastedText?: (attachment: ComposerAttachment) => Promise<void>
   /** The redesign's chip: filename + extension only; size/type only when the upload failed. */
   portal?: boolean
 }) {
@@ -35,6 +38,7 @@ export function AttachmentList({
           attachment={attachment}
           key={attachment.occurrenceId ? `occ:${attachment.occurrenceId}` : attachment.id}
           onRemove={onRemove}
+          onRestorePastedText={onRestorePastedText}
           portal={portal}
         />
       ))}
@@ -92,10 +96,12 @@ function AttachmentThumb({ attachment }: { attachment: ComposerAttachment }) {
 function AttachmentPill({
   attachment,
   onRemove,
+  onRestorePastedText,
   portal = false
 }: {
   attachment: ComposerAttachment
   onRemove?: (id: string) => void
+  onRestorePastedText?: (attachment: ComposerAttachment) => Promise<void>
   portal?: boolean
 }) {
   const { t } = useI18n()
@@ -106,6 +112,7 @@ function AttachmentPill({
   const cwd = useStore(useSessionView().$cwd)
   const isUploading = attachment.uploadState === 'uploading'
   const hasUploadError = attachment.uploadState === 'error'
+  const [restoringText, setRestoringText] = useState(false)
 
   const canPreview = attachment.kind !== 'folder' && attachment.kind !== 'terminal' && !isUploading
 
@@ -232,6 +239,21 @@ function AttachmentPill({
               )}
             </span>
           </button>
+          {attachment.kind === 'file' && attachment.pastedTextPath && onRestorePastedText && (
+            <Button
+              disabled={isUploading || restoringText}
+              loading={restoringText}
+              onClick={() => {
+                setRestoringText(true)
+                void onRestorePastedText(attachment).finally(() => setRestoringText(false))
+              }}
+              size="xs"
+              type="button"
+              variant="text"
+            >
+              {c.insertAsText}
+            </Button>
+          )}
           {onRemove && (
             <button
               aria-label={c.removeAttachment(attachment.label)}

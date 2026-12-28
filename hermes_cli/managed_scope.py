@@ -45,6 +45,7 @@ _CONFIG_CACHE: dict[str, tuple] = {}
 _ENV_CACHE: dict[str, tuple] = {}
 # path_key -> the newest non-empty mapping config.yaml parsed to; a malformed file never replaces it
 _LAST_GOOD_CONFIG: dict[str, dict] = {}
+_CONFIG_PARSE_LOCK = threading.Lock()  # one read+parse at a time: a slow older read must not be recorded last
 
 
 def _under_pytest() -> bool:
@@ -167,10 +168,11 @@ def last_good_managed_config() -> dict:
 
 
 def _parse_managed_config(path: Path):
-    doc = fast_safe_load(path.read_text(encoding="utf-8-sig"))
-    if doc and isinstance(doc, dict):
-        with _CACHE_LOCK:
-            _LAST_GOOD_CONFIG[str(path)] = copy.deepcopy(doc)
+    with _CONFIG_PARSE_LOCK:
+        doc = fast_safe_load(path.read_text(encoding="utf-8-sig"))
+        if doc and isinstance(doc, dict):
+            with _CACHE_LOCK:
+                _LAST_GOOD_CONFIG[str(path)] = copy.deepcopy(doc)
     return {} if doc is None else doc  # an empty file is an empty layer; `[]` or `false` is malformed
 
 

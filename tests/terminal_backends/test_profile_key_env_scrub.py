@@ -503,3 +503,38 @@ def test_first_child_after_the_managed_file_broke_withholds_the_names_hermes_loa
     assert load_config()["providers"]["corp"]["api_key"] == SECRET
     _write_managed(managed_config, broken, 2)
     assert not set(MANAGED_REFS) & set(local._sanitize_subprocess_env(dict(os.environ)))
+
+
+def test_slow_load_of_an_older_managed_file_does_not_replace_the_newer_one(managed_config, monkeypatch):
+    """Two config loads overlap an edit and the one that read the older file finishes last: when the
+    file then breaks before any command ran, the names of the newer version are still withheld."""
+    import threading
+
+    from hermes_cli import managed_scope
+
+    for name in MANAGED_REFS[:2]:
+        monkeypatch.setenv(name, SECRET)
+    one = f"providers:\n  corp:\n    api_key: ${{{MANAGED_REFS[0]}}}\n"
+    _write_managed(managed_config, one, 1)
+    real_parse, has_read, release = managed_scope.fast_safe_load, threading.Event(), threading.Event()
+
+    def slow_first_parse(text):
+        if not has_read.is_set():
+            has_read.set()
+            release.wait(10)
+        return real_parse(text)
+
+    monkeypatch.setattr(managed_scope, "fast_safe_load", slow_first_parse)
+    slow = threading.Thread(target=managed_scope.load_managed_config)
+    slow.start()
+    assert has_read.wait(10)
+    _write_managed(managed_config, one + f"    key_env: {MANAGED_REFS[1]}\n", 2)
+    newer = threading.Thread(target=managed_scope.load_managed_config)
+    newer.start()
+    newer.join(0.5)  # finishes here only if it did not wait for the older load
+    release.set()
+    slow.join(10)
+    newer.join(10)
+    assert not slow.is_alive() and not newer.is_alive()
+    _write_managed(managed_config, "providers: [unclosed\n", 3)
+    assert not set(MANAGED_REFS[:2]) & set(local._sanitize_subprocess_env(dict(os.environ)))

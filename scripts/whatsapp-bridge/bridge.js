@@ -33,7 +33,7 @@ import qrcode from 'qrcode-terminal';
 import { createInterface } from 'node:readline/promises';
 import { attachPasskeyFlow, loadPasskeySigner } from './passkey_socket.js';
 import { matchesAllowedUser, matchesInboundWhatsAppGroup, parseAllowedUsers } from './allowlist.js';
-import { createLidSenderCheck } from './lid_sender.js';
+import { createChatQueues, createLidSenderCheck } from './lid_sender.js';
 import { createOutboundIdTracker } from './outbound_ids.js';
 import { classifyOwnerMessageGate } from './owner_message_gate.js';
 import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
@@ -293,6 +293,7 @@ let lidToPhone = buildLidMap();
 const checkSender = createLidSenderCheck({
   allowedUsers: ALLOWED_USERS, sessionDir: SESSION_DIR, getLidMapping: () => sock.signalRepository.lidMapping,
 });
+const inChatOrder = createChatQueues();
 
 const logger = pino({ level: 'warn' });
 
@@ -676,10 +677,7 @@ async function startSocket() {
       normalizeWhatsAppId(sock.user?.lid),
     ].filter(Boolean)));
 
-    for (const msg of messages) {
-      decryptHealth.observe(msg);
-      if (!msg.message) continue;
-
+    const handleMessage = async (msg) => {
       const chatId = msg.key.remoteJid;
       const senderId = msg.key.participant || chatId;
       // Baileys v7 carries the other form of the sender here (group: key.participantAlt,
@@ -706,7 +704,7 @@ async function startSocket() {
             reason: isGroup ? 'from_me_group' : 'from_me_status',
             chatId: redactWhatsAppId(chatId),
           });
-          continue;
+          return;
         }
 
         if (WHATSAPP_MODE === 'bot') {
@@ -729,8 +727,8 @@ async function startSocket() {
             messageId: msg.key.id,
             chatId,
           });
-          if (decision.action === 'drop_echo') continue;
-          if (decision.action === 'drop_disabled') continue;
+          if (decision.action === 'drop_echo') return;
+          if (decision.action === 'drop_disabled') return;
           if (decision.action === 'drop_allowlist') {
             try {
               writeJsonLine({
@@ -740,7 +738,7 @@ async function startSocket() {
                 senderId,
               });
             } catch {}
-            continue;
+            return;
           }
           fromOwner = true;
         } else {
@@ -766,7 +764,7 @@ async function startSocket() {
               chatId: redactWhatsAppId(chatId),
               senderId: redactWhatsAppId(senderId),
             });
-            continue;
+            return;
           }
         }
       }
@@ -788,7 +786,7 @@ async function startSocket() {
               senderId: redactWhatsAppId(senderId),
             });
           } catch {}
-          continue;
+          return;
         }
         let intakeAllowed = isGroup
           ? matchesInboundWhatsAppGroup({
@@ -813,7 +811,7 @@ async function startSocket() {
               senderAltId,
             });
           } catch {}
-          continue;
+          return;
         }
       }
 
@@ -877,7 +875,7 @@ async function startSocket() {
           selectedOptions,
           aggregation,
         });
-        continue;
+        return;
       }
 
       const event = await extractBridgeEvent({
@@ -907,7 +905,7 @@ async function startSocket() {
             messageId: msg.key.id,
           });
         }
-        continue;
+        return;
       }
 
       // Skip empty messages (but not a bare quote-reply whose own text/media
@@ -919,7 +917,7 @@ async function startSocket() {
           chatId: redactWhatsAppId(chatId),
           messageKeys: Object.keys(msg.message || {}),
         });
-        continue;
+        return;
       }
 
       messageStore.remember(msg);
@@ -946,6 +944,14 @@ async function startSocket() {
       if (messageQueue.length > MAX_QUEUE_SIZE) {
         messageQueue.shift();
       }
+    };
+
+    for (const msg of messages) {
+      decryptHealth.observe(msg);
+      if (!msg.message) continue;
+      const { remoteJid, participant, participantAlt, remoteJidAlt, fromMe } = msg.key;
+      const mustAsk = !fromMe && checkSender.mustAsk(participant || remoteJid, participantAlt || remoteJidAlt);
+      await inChatOrder(remoteJid, mustAsk, () => handleMessage(msg));
     }
   });
 }

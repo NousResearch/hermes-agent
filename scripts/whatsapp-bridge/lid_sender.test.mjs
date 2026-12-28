@@ -8,7 +8,7 @@ import { useMultiFileAuthState } from '@whiskeysockets/baileys';
 import { LIDMappingStore } from '@whiskeysockets/baileys/lib/Signal/lid-mapping.js';
 
 import { parseAllowedUsers } from './allowlist.js';
-import { createLidSenderCheck } from './lid_sender.js';
+import { createChatQueues, createLidSenderCheck } from './lid_sender.js';
 
 const ALLOWED = '15551234567';
 const quiet = { trace() {}, debug() {}, warn() {} };
@@ -81,5 +81,28 @@ test('nothing is asked for phone senders, supplied phone ids or an allow-all lis
   });
   await withCheck({ answer: async () => [], allowed: '999888777' }, async ({ checkSender }) => {
     assert.equal((await checkSender('999888777@lid', '')).allowed, true);
+  });
+});
+
+test('a lookup holds up only its own chat, which stays in order', async () => {
+  let reply;
+  const answer = () => new Promise((resolve) => { reply = resolve; });
+  await withCheck({ answer }, async ({ checkSender }) => {
+    const inChatOrder = createChatQueues();
+    const done = [];
+    const receive = (chat, sender, alt, text) => inChatOrder(chat, checkSender.mustAsk(sender, alt), async () => {
+      await checkSender(sender, alt);
+      done.push(text);
+    });
+    const phone = `${ALLOWED}@s.whatsapp.net`;
+    await receive('111@lid', '111@lid', '', 'stranger');
+    await receive('team@g.us', '222@lid', '', 'team 1');
+    await receive('team@g.us', '999888777@lid', phone, 'team 2');
+    await receive(phone, phone, '', 'known');
+    assert.deepEqual(done, ['known']);
+    while (!reply) await new Promise(setImmediate);
+    reply([]);
+    while (done.length < 4) await new Promise(setImmediate);
+    assert.deepEqual(done.filter((text) => text.startsWith('team')), ['team 1', 'team 2']);
   });
 });

@@ -43,13 +43,17 @@ export function createLidSenderCheck({ allowedUsers, sessionDir, getLidMapping, 
     }
   }
 
+  /** True when this sender's check has to wait for WhatsApp's answer. */
+  const mustAsk = (senderId, senderAltId) => senderId.endsWith('@lid') && !senderAltId && phoneJids.length > 0
+    && now() >= askAgainAt && !storedPhoneForLid(senderId, sessionDir);
+
   /** `{ allowed, phoneJid }`; `phoneJid` is set when this lookup found the phone behind a bare LID. */
-  return async function checkSender(senderId, senderAltId) {
+  async function checkSender(senderId, senderAltId) {
     const allowed = matchesAllowedSender(senderId, senderAltId, allowedUsers, sessionDir);
     if (!senderId.endsWith('@lid') || senderAltId || !phoneJids.length || storedPhoneForLid(senderId, sessionDir)) {
       return { allowed, phoneJid: '' };
     }
-    if (now() >= askAgainAt) await (pending ??= ask());
+    if (mustAsk(senderId, senderAltId)) await (pending ??= ask());
     const phone = storedPhoneForLid(senderId, sessionDir);
     if (phone) return { allowed: allowedUsers.has(phone), phoneJid: `${phone}@s.whatsapp.net` };
     if (allowed && !storedLidForPhone(senderId, sessionDir)) return { allowed, phoneJid: '' };
@@ -60,5 +64,21 @@ export function createLidSenderCheck({ allowedUsers, sessionDir, getLidMapping, 
         + '; treated as not on WHATSAPP_ALLOWED_USERS.');
     }
     return { allowed: false, phoneJid: '' };
+  }
+  return Object.assign(checkSender, { mustAsk });
+}
+
+/**
+ * Runs `work` at once for the caller to await. When it `mustAsk` WhatsApp first, or its chat already has such
+ * a message waiting, it joins that chat's queue instead: other chats go on, the chat's own order stays.
+ */
+export function createChatQueues() {
+  const queues = new Map();
+  return (chatId, mustAsk, work) => {
+    if (!mustAsk && !queues.has(chatId)) return work();
+    const tail = (queues.get(chatId) ?? Promise.resolve()).then(work)
+      .catch((err) => console.warn('[bridge] failed to handle an inbound message:', err?.message || err))
+      .finally(() => { if (queues.get(chatId) === tail) queues.delete(chatId); });
+    queues.set(chatId, tail);
   };
 }

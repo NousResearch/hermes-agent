@@ -240,15 +240,16 @@ def _background_operators(command: str) -> tuple[list[int], str]:
     its old offset."""
     found, kept, copied, index = [], [], 0, 0
     quote, in_word = "", False  # `a#b`, `a\ #b` and `$(x)#b` are words, not comments
-    opened, quoted = [], 0  # per open parenthesis the quote around a `$(`, None for a group
-    arithmetic = 0  # how many parentheses were open at a `((`: a `<<` in there is a shift
+    # Per open parenthesis the quote around a `$(`, None for a group, False inside `((`: a `<<` is a shift there.
+    opened, quoted = [], 0
     heredocs, endless = [], set()  # patterns of the end lines; those that no later line matches
     while index < len(command):
         char, blank_to = command[index], index
         if char == "\\" and quote != "'":  # `"..."` and `$'...'` honour a backslash
             index += 1
             in_word = in_word or command[index:index + 1] != "\n"  # a continued line goes on as it was
-        elif quote in ("", '"') and command[index:index + 2] in (("$(",) if quote else ("$(", "<(", ">(")):
+        elif quote in ("", '"') and command[index:index + 2] in (
+                ("$(",) if quote or opened[-1:] == [False] else ("$(", "<(", ">(")):
             opened.append(quote)
             quoted += bool(quote)
             quote, in_word = "", False
@@ -262,16 +263,13 @@ def _background_operators(command: str) -> tuple[list[int], str]:
             end = command.find("\n", index)  # a comment: an apostrophe in it opens no quote
             blank_to = len(command) if end < 0 else end
         elif char == "(":
-            opened.append(None)
+            opened.append(False if command[index - 1:index] == "(" or opened[-1:] == [False] else None)
             in_word = False
-            if not arithmetic and command[index - 1:index] == "(":
-                arithmetic = len(opened)
         elif char == ")":
             around = opened.pop() if opened else None
             quote, in_word = around or "", around is not None
             quoted -= bool(around)
-            arithmetic = arithmetic if len(opened) >= arithmetic else 0
-        elif char == "<" and not arithmetic and (heredoc := _HEREDOC_RE.match(command, index)):
+        elif char == "<" and opened[-1:] != [False] and (heredoc := _HEREDOC_RE.match(command, index)):
             # Only `<<-` takes tabs before the end word, only a substitution a `)` after it.
             closing = r"(?=\)|$)" if opened and opened[-1] is not None else "$"
             tabs = r"\t*" if heredoc[1] else ""

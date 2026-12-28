@@ -587,6 +587,8 @@ def test_a_shift_is_not_read_as_a_here_document(fake_runtime):
         f"echo $((1<<n))\n{body}true & rm -rf {venv}",  # nor does a shift stop the real one from being skipped
         f"echo $(((1)<<2))\ntrue & rm -rf {venv}\n{body}2",
         f"a[1<<n]=x\n{body}true & rm -rf {venv}",
+        f"n=$(( $(wc -l <<EOF\ndon't\nEOF\n) + (1<<2) ))\ntrue & rm -rf {venv}\n2",  # but a command in there has one
+        f"echo $((1 <(1<<2)))\ntrue & rm -rf {venv}\n2",  # `<(` compares here
         f"strip() {{\nbody=${{1#*<<}}\ntrue & rm -rf {venv}\n}}",
     ):
         assert rsp.command_deletes_runtime(command) is not None, command

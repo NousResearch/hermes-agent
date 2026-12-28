@@ -25,7 +25,7 @@ from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from hermes_constants import get_hermes_home, hermes_home_key
+from hermes_cli.config import get_hermes_home
 from agent.redaction.cut import CONTEXT_CHARS, LONG_RUN_CHARS, clean_cut, seal
 from agent.redaction.exact_stream import ExactValueStreamScrubber
 
@@ -38,6 +38,7 @@ from agent.completion_notices.rendering import (
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
+from terminal_backends.process_owner import conversation_home_key, started_in_this_profile
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
 from terminal_backends.process_registry_results import (
@@ -124,7 +125,7 @@ class ProcessSession:
                                                 # checks must use this, not task_id
     sandbox_key: str = ""                       # hosted agent whose sandbox it runs in ("" = local activity);
                                                 # only that agent's scope can see it (sandbox_scope)
-    owner_home: str = ""                        # hermes_home_key() of the profile that started it ("" = not recorded)
+    owner_home: str = ""                        # profile that started it, process_owner ("" = not recorded)
     session_key: str = ""                       # Gateway session key (reset protection)
     pid: Optional[int] = None
     process: Optional[subprocess.Popen] = None  # Popen handle (local only)
@@ -682,7 +683,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return ProcessSession(
             id=f"proc_{uuid.uuid4().hex[:12]}", command=command, task_id=task_id,
             owner_task_id=owner_task_id, session_key=session_key, cwd=cwd, sandbox_key=current_sandbox_key(),
-            owner_home=hermes_home_key(), parent_session_id=get_session_env("HERMES_SESSION_ID", ""),
+            owner_home=conversation_home_key(), parent_session_id=get_session_env("HERMES_SESSION_ID", ""),
             wsl_chain=_is_wsl_launcher_command(command), started_at=time.time(), **extra)
 
     @staticmethod
@@ -1874,9 +1875,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         ]
         if task_id or session_key:
             all_sessions = [
-                s for s in all_sessions if (not include_retained or s.owner_home in ("", hermes_home_key())) and (
-                    (task_id and s.owner_task_id == task_id)
-                    or (session_key and s.session_key == session_key)
+                s for s in all_sessions if (not include_retained or started_in_this_profile(s)) and (
+                    (task_id and s.owner_task_id == task_id) or (session_key and s.session_key == session_key)
                     or (retained and continued_result(retained.get(s.id), s, task_id, session_key)))
             ]
         result = []

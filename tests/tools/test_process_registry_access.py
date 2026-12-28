@@ -292,3 +292,53 @@ def test_recovered_process_keeps_the_profile_its_checkpoint_recorded(reg, monkey
             assert _call(monkeypatch, "poll", "main", "main", session_id=sess.id)["status"] == "running"
     finally:
         reg.kill_process(sess.id)
+
+
+def test_job_of_a_child_routed_to_another_profile_stays_the_conversations(reg, monkeypatch, two_profiles):
+    """A subagent routed to another profile shares the delegating conversation's session key: the parent
+    lists and controls its job without a handoff and after one, and so does the child until then."""
+    from agent.subagents.routes import delegated_profile_scope
+
+    with two_profiles("other") as other, two_profiles("third") as third:
+        pass
+    with two_profiles("parent"):
+        with delegated_profile_scope(other), delegated_profile_scope(third):  # nested: a child of the child
+            sess = reg.spawn_local(_WAITS, task_id="child", session_key="conv")
+            assert _call(monkeypatch, "poll", "child", "conv", session_id=sess.id)["status"] == "running"
+        try:
+            assert [p["session_id"] for p in _call(monkeypatch, "list", "conv", "conv")["processes"]] == [sess.id]
+            assert reg.transfer_ownership(sess.id, from_owner="child", to_owner="conv", to_task_id="conv",
+                                          to_session_key="conv") is sess
+            assert _call(monkeypatch, "poll", "conv", "", session_id=sess.id)["status"] == "running"
+            with two_profiles("other"):
+                assert _call(monkeypatch, "poll", "conv", "conv", session_id=sess.id) == pr._not_found(sess.id)
+            assert _call(monkeypatch, "kill", "conv", "conv", session_id=sess.id)["status"] == "killed"
+        finally:
+            reg.kill_process(sess.id)
+
+
+def test_a_renamed_profile_keeps_its_running_jobs(reg, monkeypatch, two_profiles):
+    with two_profiles("old") as old:
+        sess = reg.spawn_local(_WAITS, task_id="conv", session_key="conv")
+    try:
+        old.rename(old.with_name("new"))
+        with two_profiles("new"):
+            assert _call(monkeypatch, "poll", "conv", "conv", session_id=sess.id)["status"] == "running"
+            assert [p["session_id"] for p in _call(monkeypatch, "list", "conv", "conv")["processes"]] == [sess.id]
+    finally:
+        reg.kill_process(sess.id)
+
+
+def test_internal_callers_and_plain_lists_still_see_every_profile(reg, monkeypatch, two_profiles):
+    """Calls without an identity and the lists behind status bars and liveness scans are not a model's."""
+    with two_profiles("alice"):
+        sess = reg.spawn_local(_WAITS, task_id="main", session_key="main")
+    try:
+        with two_profiles("bob"):
+            assert _call(monkeypatch, "poll", "", "", session_id=sess.id)["status"] == "running"
+            assert [p["session_id"] for p in reg.list_sessions(session_key="main")] == [sess.id]
+            del sess.owner_home  # an object made before the field existed (gateway updated in place)
+            monkeypatch.delattr(ProcessSession, "owner_home")
+            assert _call(monkeypatch, "poll", "main", "main", session_id=sess.id)["status"] == "running"
+    finally:
+        reg.kill_process(sess.id)

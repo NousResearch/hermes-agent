@@ -181,7 +181,6 @@ def needs_chromium_sandbox_bypass() -> bool:
 
 
 _SANDBOX_PROBE_TIMEOUT_S = 30
-_UNUSABLE_SANDBOX = b"No usable sandbox"
 # Per process, keyed by the path as given: a snap's realpath is /usr/bin/snap, shared by every snap app. The
 # probe lock is held across the probe: launches on two keys must not probe one binary in one dir at once.
 _sandbox_verdicts: dict[str, bool] = {}
@@ -190,12 +189,15 @@ _sandbox_probe_lock = threading.Lock()
 
 def sandbox_bypass_for(executable: str, env: Optional[dict] = None) -> bool:
     """Whether ``executable`` gets ``CHROMIUM_SANDBOX_BYPASS_ARGS`` on this host: always as root, in Docker or
-    where the kernel refuses every binary the namespaces. Under the AppArmor userns restriction only a binary without a ``userns`` grant (the PM/Playwright build)
-    cannot sandbox; one with a grant (the chromium snap, Google Chrome under Ubuntu's ``/etc/apparmor.d/chrome``)
-    keeps its sandbox, so that arm asks the binary (:func:`chromium_sandbox_works`)."""
+    where the kernel refuses every binary the namespaces. Under the AppArmor userns restriction only a binary
+    without a ``userns`` grant (the PM/Playwright build) cannot sandbox; one with a grant (the chromium snap, Google
+    Chrome under Ubuntu's ``/etc/apparmor.d/chrome``) keeps its sandbox, so that arm asks the binary
+    (:func:`chromium_sandbox_works`)."""
     if not needs_chromium_sandbox_bypass():
         return False
     if _host_forces_sandbox_bypass() or not apparmor_restricts_unprivileged_userns():
+        return True
+    if "--no-sandbox" in _configured_chromium_args():  # the operator already decided: nothing to ask the binary
         return True
     return not chromium_sandbox_works(executable, env)
 
@@ -216,28 +218,20 @@ def _probe_sandbox(executable: str, env: Optional[dict]) -> bool:
     if not os.access(executable, os.X_OK):
         return False
     from hermes_constants import hermes_home_key
-    if env is None:
-        from browser.process_env import browser_process_env
-        env = browser_process_env()
-    # A throwaway profile where real launches put theirs (a snap browser can write there; the reaper owns it),
-    # one per binary so two probes never share a dir.
-    udd = _default_user_data_dir(f"sandbox-probe:{os.path.abspath(executable)}", hermes_home_key())
-    argv = [executable, f"--user-data-dir={udd}", *_BASE_FLAGS, *_PACKAGED_ONLY_FLAGS, "--headless=new",
-            "--dump-dom", "about:blank"]
-    try:
-        _prepare_dir(udd, ephemeral=True)
-        done = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.PIPE, timeout=_SANDBOX_PROBE_TIMEOUT_S, check=False)
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.info("browser: sandbox probe of %s failed (%s); starting it with %s", executable, exc,
-                    " ".join(CHROMIUM_SANDBOX_BYPASS_ARGS))
-        return False
-    finally:
-        shutil.rmtree(udd, ignore_errors=True)
-    works = done.returncode == 0 and _UNUSABLE_SANDBOX not in done.stderr
-    logger.info("browser: %s %s", executable, "starts with its sandbox on this host" if works else
-                f"cannot start its sandbox on this host; starting it with {' '.join(CHROMIUM_SANDBOX_BYPASS_ARGS)}")
-    return works
+    # Started the way a real launch is (a DevTools endpoint means it is up), on a throwaway profile, one per binary.
+    # Not ``--dump-dom``: some builds never exit from it, sandboxed or not.
+    key, home_key = f"sandbox-probe:{os.path.abspath(executable)}", hermes_home_key()
+    started, err = _launch_owned(key, executable, _default_user_data_dir(key, home_key), ephemeral=True, packaged=True,
+                                 headed=False, extra_args=(), env=env, timeout=_SANDBOX_PROBE_TIMEOUT_S,
+                                 home_key=home_key, sandbox_bypass=False)
+    if started is not None:
+        stop_browser(key)
+        logger.info("browser: %s starts with its sandbox on this host", executable)
+        return True
+    logger.info("browser: %s did not start with its sandbox on this host; starting it with %s", executable,
+                " ".join(CHROMIUM_SANDBOX_BYPASS_ARGS))
+    logger.debug("browser: that sandboxed start said: %s", err)
+    return False
 
 
 def _chromium_missing_hint() -> str:

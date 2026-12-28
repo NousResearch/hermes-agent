@@ -4,6 +4,7 @@
 older flat ``agent/redact_*.py`` siblings stay until touched. New redaction topics live here:
 
 - ``array_params``: masks ``token[]=v`` query parameters in the strict URL pass.
+- ``cli_flags``: keeps separate commands visible when masking quoted flags.
 - ``cdp_path``: masks the session token a Chrome DevTools URL carries in its path.
 - ``field_dumps``: masks ``field password = "…"`` style labelled dumps and YAML config fields.
 - ``exact_stream``: masks registered exact secret values (vault, secret sources, the sudo

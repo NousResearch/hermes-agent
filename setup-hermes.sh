@@ -157,8 +157,15 @@ else
   else
     mv "$tmp/tree" "$tmp/entry"
   fi
-  rm -rf "$entry"
-  mv "$tmp/entry" "$entry"
+  if [ -e "$entry" ] || [ -L "$entry" ]; then
+    mv "$entry" "$tmp/prev"
+  fi
+  if ! mv "$tmp/entry" "$entry"; then
+    if [ -e "$tmp/prev" ] || [ -L "$tmp/prev" ]; then
+      mv "$tmp/prev" "$entry" || true
+    fi
+    exit 1
+  fi
   echo -e "${GREEN}✓${NC} uv installed ($("$uv" --version 2>/dev/null))"
 fi
 

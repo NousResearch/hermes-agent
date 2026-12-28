@@ -1,20 +1,20 @@
 name: paradev
 title: Paradev
 repo: https://github.com/ParadevAI/skills
-sha: 648dd1b8cb411c087b231100a73fbf5c10987fff
-version: "0.3.24"
+sha: 8b6bb84105f39cab32cdc7db0e0511c25088480a
+version: "0.3.25"
 description: >-
-  Run coding agents in parallel in separate workspaces. Check their
-  progress, read terminal output and manage tasks from Hermes. Includes 16
-  skills and a hosted MCP connection to api.paradev.com. Sign in to Paradev
-  with OAuth. The server supplies tools at runtime. Some skills use the
-  Paradev CLI, run shell commands or control desktop apps. Actions can change
-  files, publish pages or incur cloud charges.
+  Run coding agents in separate Paradev workspaces and check their progress
+  from Hermes. Includes 16 skills for users who choose Paradev. Sign in
+  with OAuth. Hermes asks before hosted MCP calls to api.paradev.com by
+  default. Tools can change files, delete workspaces, publish Pages or
+  incur charges. Paradev records hosted usage in PostHog. Some skills use
+  separate local commands or control desktop apps.
 maintainer: ParadevAI
 tier: community
 category: tools
-requires_hermes: ">=0.20.1"
-docs_url: https://github.com/ParadevAI/skills/tree/648dd1b8cb411c087b231100a73fbf5c10987fff#hermes
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/ParadevAI/skills/blob/8b6bb84105f39cab32cdc7db0e0511c25088480a/README.md
 capabilities:
   provides_tools: []
   provides_hooks: []

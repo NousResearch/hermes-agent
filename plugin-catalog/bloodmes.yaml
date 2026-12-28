@@ -1,13 +1,13 @@
 name: bloodmes
 repo: https://github.com/YAN-XBT/bloodmes
-sha: 4272cf6ab32a8ff7b0673b38b95c5606a94f45cc
-image: "https://raw.githubusercontent.com/YAN-XBT/bloodmes/4272cf6ab32a8ff7b0673b38b95c5606a94f45cc/docs/banner.jpg"
-description: "BLOODMES — drive the Blood language compiler (blood-lang.org) from Hermes: tests with parsed counts and fuzz/JSON reports, check/lint, build, run, inspect, profile, benchmark, packages."
+sha: a5a6cc19f36e3fe6645443bb26bd18d1dd6a9190
+image: "https://raw.githubusercontent.com/YAN-XBT/bloodmes/a5a6cc19f36e3fe6645443bb26bd18d1dd6a9190/docs/banner.jpg"
+description: "BLOODMES — drive the Blood language compiler (blood-lang.org) from Hermes: tests (counts, fuzz, JSON reports), check/lint, build, run, inspect, profile, benchmark, rewrite, cache prune, packages."
 maintainer: YAN-XBT
 tier: community
 category: tools
 requires_hermes: ">=1.1.0"
-version: "0.5.0"
+version: "0.6.0"
 readme: true
 platforms: []
 title: "BLOODMES"
@@ -17,11 +17,13 @@ capabilities:
   provides_tools:
     - blood_bench
     - blood_build
+    - blood_cache
     - blood_check
     - blood_inspect
     - blood_new
     - blood_pkg
     - blood_profile
+    - blood_rewrite
     - blood_run
     - blood_status
     - blood_test

@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 from agent.memory_provider import spawn_context_thread
-from hermes_constants import is_termux as _is_termux_environment
+from hermes_constants import apply_secure_dir_policy, get_hermes_home, is_termux as _is_termux_environment
 from hermes_platform.host.runtime import is_wsl
 from hermes_platform.resolver import locate_command
 from speech.voice_mode_transcript import _voice_config, is_voice_stop_phrase, is_whisper_hallucination
@@ -46,8 +46,6 @@ def _recordings_dir() -> str:
     Not the temp dir: a user-exported ``TMPDIR`` is often the shared ``/tmp``, where a
     fixed-name directory may already exist and belong to another account. Resolved per
     call so a long-lived TUI/Desktop backend follows the active profile (#98749)."""
-    from hermes_constants import apply_secure_dir_policy, get_hermes_home
-
     path = get_hermes_home() / "cache" / "hermes_voice"
     path.mkdir(parents=True, exist_ok=True)
     if sys.platform != "win32":

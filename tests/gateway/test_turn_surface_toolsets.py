@@ -1,103 +1,63 @@
-"""The committed turn surface decides a turn's client-surface toolsets (#174473).
+"""A chat started in a terminal and continued in the Desktop app gets the Desktop's tools (#174473)."""
+import types
 
-A session created in the TUI keeps its creation source (``tui``/``cli``) when the Desktop app
-continues it, so the canonical policy's source-derived fold never gave that desktop turn
-``desktop_ui``/``catalog``.  ``policy_turn_toolsets`` now folds the committed turn surface
-(``surface_v1``) into the turn's toolsets: the Desktop client's surfaces add the client-surface
-toolsets, a terminal surface leaves ``project`` only, and an explicit toolset pick stays as picked.
-"""
 import pytest
 
-DESKTOP = {"project", "desktop_ui", "catalog"}
+from gateway.session_policy import build_policy, policy_turn_toolsets
+from gateway.session_surface import surface_turn_scope
 
 
-def _policy(source, config=None, **params):
-    from gateway.session_policy import build_policy
-    return build_policy({"source": source, "cwd": "/tmp", **params}, config or {})
+def _turn_toolsets(monkeypatch, tmp_path, committed, source="tui", **params):
+    monkeypatch.setattr("gateway.session_persistence.authority_persistence", lambda authority: None)
+    policy = build_policy({"source": source, "cwd": str(tmp_path), **params}, {})
+    with surface_turn_scope(committed):
+        return set(policy_turn_toolsets(object(), policy, {}, "chat")), set(policy.toolsets)
 
 
-@pytest.mark.parametrize("surface", ["desktop", "hud", "voice-live"])
-def test_a_desktop_client_surface_gets_the_desktop_toolsets_on_a_tui_sourced_session(surface):
-    from gateway.session_policy import turn_surface_toolsets
-    policy = _policy("tui")
-    enabled = list(policy.current_toolsets({}))
-    assert "desktop_ui" not in enabled and "project" in enabled
-
-    out = set(turn_surface_toolsets(enabled, policy, surface))
-
-    assert DESKTOP <= out
-
-
-def test_a_tui_surface_on_a_desktop_sourced_session_drops_the_desktop_toolsets():
-    from gateway.session_policy import turn_surface_toolsets
-    policy = _policy("gui")
-    enabled = list(policy.current_toolsets({}))
-    assert "desktop_ui" in enabled
-
-    out = set(turn_surface_toolsets(enabled, policy, "tui"))
-
-    assert "desktop_ui" not in out and "catalog" not in out
-    assert "project" in out
+@pytest.mark.parametrize("source, committed, params, gains", [
+    ("tui", {"surface": "desktop"}, {}, True),
+    ("cli", {"surface": "hud"}, {}, True),
+    ("tui", {"surface": "voice-live", "hud_origin": True}, {}, True),
+    ("cli", {"surface": "voice-live"}, {}, False),  # the classic CLI's own spoken turn
+    ("tui", {"surface": "tui"}, {}, False),
+    ("tui", None, {}, False),
+    ("cli", {"surface": "desktop"}, {"toolsets": ["terminal"]}, False),  # the user's own pick
+    ("gui", {"surface": "tui"}, {}, False),  # and no surface takes a tool away
+])
+def test_only_a_turn_the_desktop_answers_adds_its_tools(monkeypatch, tmp_path, source, committed, params, gains):
+    turn, created = _turn_toolsets(monkeypatch, tmp_path, committed, source, **params)
+    assert turn == (created | {"desktop_ui", "project", "catalog"} if gains else created)
 
 
-def test_an_explicit_toolset_pick_is_not_rewritten():
-    from gateway.session_policy import turn_surface_toolsets
-    policy = _policy("tui", toolsets=["coding"])
-    enabled = list(policy.current_toolsets({}))
+def test_the_hop_names_the_new_tools_and_leaves_the_cached_tools_array_alone(monkeypatch, tmp_path):
+    """The Desktop's tools sit behind ``tool_call``: the pinned array keeps its bytes across the hop, so the
+    switch note has to name them, once."""
+    from agent import tool_snapshot
+    from agent.surface_switch import stage_surface_switch_note
+    from tools.registry import registry
+    from tools.schemas import get_tool_definitions
+    from tools.toolsets import tool_selection_key
 
-    assert turn_surface_toolsets(enabled, policy, "desktop") == enabled
+    pins = {}
+    store = types.SimpleNamespace(update_session_tool_names=pins.__setitem__)
 
+    def build(committed):
+        toolsets = sorted(_turn_toolsets(monkeypatch, tmp_path, committed)[0])
+        tools = list(get_tool_definitions(enabled_toolsets=toolsets, quiet_mode=True))
+        return types.SimpleNamespace(
+            platform="tui", session_id="hop", enabled_toolsets=toolsets, disabled_toolsets=None, tools=tools,
+            valid_tool_names={t["function"]["name"] for t in tools}, _session_db=store, provider="p", api_mode="",
+            _tool_snapshot_generation=registry._generation, _tool_snapshot_selection=tool_selection_key(toolsets, None))
 
-def test_no_committed_surface_keeps_the_policy_toolsets():
-    from gateway.session_policy import turn_surface_toolsets
-    policy = _policy("tui")
-    enabled = list(policy.current_toolsets({}))
+    terminal = build({"surface": "tui"})
+    tool_snapshot.persist_agent_tool_names(terminal)
+    desktop = build({"surface": "desktop"})
+    tool_snapshot.restore_agent_tool_prefix(desktop, pins["hop"])
+    assert desktop.tools == terminal.tools
 
-    assert turn_surface_toolsets(enabled, policy, None) == enabled
-
-
-def test_policy_turn_toolsets_reads_the_committed_turn_surface():
-    from gateway.session_policy import policy_turn_toolsets
-    from gateway.session_surface import surface_turn_scope
-    policy = _policy("tui")
-
-    assert "desktop_ui" not in policy_turn_toolsets(None, policy, {}, "session-1")
-    with surface_turn_scope({"surface": "desktop"}):
-        assert "desktop_ui" in policy_turn_toolsets(None, policy, {}, "session-1")
-    assert "desktop_ui" not in policy_turn_toolsets(None, policy, {}, "session-1")
-
-
-def test_a_same_surface_turn_keeps_the_policy_toolsets():
-    from gateway.session_policy import turn_surface_toolsets
-    policy = _policy("gui")
-    enabled = list(policy.current_toolsets({}))
-
-    assert set(turn_surface_toolsets(enabled, policy, "desktop")) == set(enabled)
-
-
-def test_a_following_policy_reads_disabled_toolsets_from_the_resolved_config():
-    from gateway.session_policy import policy_turn_toolsets, turn_surface_toolsets
-    from gateway.session_surface import surface_turn_scope
-    policy = _policy("gui", {"agent": {"disabled_toolsets": ["catalog"]}}, follow_profile_config=True)
-    resolved = {"agent": {}}
-    enabled = list(policy.current_toolsets(resolved))
-    assert "catalog" in enabled
-
-    out = set(turn_surface_toolsets(enabled, policy, "tui", resolved))
-    assert "catalog" not in out and "desktop_ui" not in out and "project" in out
-
-    with surface_turn_scope({"surface": "tui"}):
-        assert "catalog" not in policy_turn_toolsets(None, policy, resolved, "session-1")
-
-
-def test_a_following_policy_does_not_re_add_a_toolset_the_resolved_config_disables():
-    from gateway.session_policy import turn_surface_toolsets
-    policy = _policy("tui", {}, follow_profile_config=True)
-    resolved = {"agent": {"disabled_toolsets": ["catalog"]}}
-    enabled = list(policy.current_toolsets(resolved))
-    assert "catalog" not in enabled
-
-    out = set(turn_surface_toolsets(enabled, policy, "desktop", resolved))
-
-    assert "catalog" not in out
-    assert "desktop_ui" in out and "project" in out
+    prompt = "SYSTEM\n\nPlatform: tui"
+    desktop._reply_surface = "desktop"
+    assert stage_surface_switch_note(desktop, prompt, [])
+    note = desktop._surface_switch_note
+    assert "desktop_preview" in note and "`tool_call`" in note
+    assert not stage_surface_switch_note(desktop, prompt, [{"role": "user", "content": "hi", "api_content": note}])

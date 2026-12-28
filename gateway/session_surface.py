@@ -19,9 +19,6 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.voice_transcripts import VOICE_CONTEXT_LIMIT as _VOICE_CONTEXT_LIMIT
 
 SURFACES = REPLY_SURFACES | {'hud', 'voice-live'}
-# The Desktop client's reply surfaces: its app window, the floating HUD and a live-voice turn.
-# A session continued from another client still gets the desktop client-surface toolsets on these.
-DESKTOP_CLIENT_SURFACES = frozenset({'desktop', 'hud', 'voice-live'})
 _SUBMIT_FIELDS = ('surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside', 'hud_origin')
 _surface_turn = ContextVar('surface_turn', default=None)
 
@@ -163,9 +160,11 @@ def agent_surface_note(committed, agent):
     return surface_note(committed, direct, deferred)
 
 
-def committed_turn_surface():
-    """The committed reply surface of the executing admission (``surface_v1['surface']``), or None."""
-    return (_surface_turn.get() or {}).get('surface')
+def desktop_answers_turn():
+    """Whether the executing admission came from the Desktop app: its window or its HUD. ``voice-live``
+    alone does not say so, the classic CLI submits it too; ``hud_origin`` does."""
+    committed = _surface_turn.get() or {}
+    return committed.get('surface') in {'desktop', 'hud'} or bool(committed.get('hud_origin'))
 
 
 def surface_turn_note(agent):
@@ -181,7 +180,8 @@ def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     that ride the current user message (never the system prompt). Assigned unconditionally so a
     reused agent never replays a stale note or route."""
     # An attached viewer can change how a local reply is rendered, not the session's
-    # platform, tools or delivery policy. A legacy submit returns to the launch format.
+    # platform or delivery policy; the Desktop's own tools join the turn in
+    # session_policy.turn_surface_toolsets. A legacy submit returns to the launch format.
     surface = (_surface_turn.get() or {}).get('surface')
     launch = getattr(agent, 'platform', None)
     agent._reply_surface = None

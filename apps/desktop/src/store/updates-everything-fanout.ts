@@ -4,9 +4,8 @@
  * It follows Settings' Update all rule (`updateAllPlan`): each machine is asked for its version
  * right now, only the ones behind are updated (an up-to-date one is skipped), and one that could
  * not be checked is left as is, said with the confirm's own words. Each machine is dispatched as
- * soon as its own answer lands; a URL machine's row then follows it and any other outcome is its own
- * toast, so one dead box neither holds up
- * nor hides the others.
+ * soon as its own answer lands; a URL machine's row then follows it, and any other outcome is its own
+ * toast, so one dead box neither holds up nor hides the others.
  */
 
 import { isAgentToolsOnlyConnection } from '@hermes/shared'

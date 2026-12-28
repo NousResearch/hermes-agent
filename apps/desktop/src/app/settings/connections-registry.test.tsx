@@ -1189,7 +1189,7 @@ describe('the button of a machine being updated', () => {
     button.focus()
     act(() => void beginMachineUpdate(homelab))
 
-    expect(document.activeElement).toBe(button)
+    expect(button.ownerDocument.activeElement).toBe(button)
     expect(button.textContent).toBe('Updating')
   })
 
@@ -1207,7 +1207,7 @@ describe('the button of a machine being updated', () => {
     act(() => followMachineUpdate(beginMachineUpdate(homelab), { actionId: 'a1' }))
     await screen.findByText(/^Updated/)
 
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('Manage: Homelab')
+    expect(button.ownerDocument.activeElement?.getAttribute('aria-label')).toBe('Manage: Homelab')
   })
 
   it('leaves the machine under way out of Update all', async () => {
@@ -1220,5 +1220,16 @@ describe('the button of a machine being updated', () => {
 
     expect(updateAll).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('still names the machines Update all could not check', async () => {
+    Object.assign(window.hermesDesktop.connections!, { updateAll: vi.fn() })
+    await showBehind()
+    act(() => void beginMachineUpdate(homelab))
+    $notifications.set([])
+    checkHermesUpdate.mockRejectedValue(new Error('ECONNREFUSED'))
+    fireEvent.click(screen.getByRole('button', { name: en.settings.connections.updateAll }))
+
+    await waitFor(() => expect($notifications.get().map(({ title }) => title)).toEqual(['This device']))
   })
 })

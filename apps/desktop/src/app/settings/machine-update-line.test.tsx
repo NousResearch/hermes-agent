@@ -82,6 +82,7 @@ it('shows one spinner while it runs and none after', () => {
 })
 
 it('keeps counting from the start of the update', () => {
+  // eslint-disable-next-line no-restricted-globals -- the clock runs only while the live document has focus
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   render(<MachineUpdateLine facts={{}} run={run()} />)
   act(() => void vi.advanceTimersByTime(2_000))

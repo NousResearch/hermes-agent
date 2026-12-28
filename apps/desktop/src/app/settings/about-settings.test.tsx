@@ -507,7 +507,7 @@ describe('AboutSettings', (): void => {
 
         const row = (await screen.findByText('Mac mini')).closest('[data-slot=settings-row]') as HTMLElement
         expect(within(row).getByText(machineCopy.updateAvailableMove('1.0.2', '1.0.3'))).toBeTruthy()
-        expect(within(row).queryByRole('button', { name: machineCopy.update })).toBeNull()
+        expect(within(row).queryByRole('button', { name: `${machineCopy.update}: Mac mini` })).toBeNull()
         expect(within(row).getByText(machineCopy.updateOnRemote)).toBeTruthy()
 
         fireEvent.click(screen.getByRole('button', { name: machineCopy.updateAll }))
@@ -525,7 +525,7 @@ describe('AboutSettings', (): void => {
         cleanup()
         $connection.set({ ...connection('remote'), connectionId: 'mac-mini' })
         render(<MachineUpdateAction row={mac as DesktopRegistryConnection} />)
-        expect(screen.getByRole('button', { name: machineCopy.update })).toBeTruthy()
+        expect(screen.getByRole('button', { name: `${machineCopy.update}: Mac mini` })).toBeTruthy()
         expect(screen.queryByText(machineCopy.updateOnRemote)).toBeNull()
       } finally {
         vi.unstubAllGlobals()

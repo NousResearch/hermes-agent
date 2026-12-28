@@ -260,12 +260,10 @@ export function useUpdateAllMachines(connections: readonly DesktopRegistryConnec
     const planCopy = machinePlanCopy(locale, redesign, s)
 
     if (plan.run.length === 0) {
-      // The machines still updating say so on their own rows.
-      if (idle.length < connections.length) {
-        return
+      // The machines still updating say so on their own rows: nothing else to say means silence.
+      if (idle.length === connections.length || uncheckedMachines(plan).length || blockedMachines(plan).length) {
+        notifyNothingToUpdate(plan, planCopy, s.updateAll)
       }
-
-      notifyNothingToUpdate(plan, planCopy, s.updateAll)
 
       return
     }
@@ -327,6 +325,24 @@ function runButton(run: MachineUpdateRun | undefined, copy: MachineUpdateCopy): 
         : null
 }
 
+/** What a row offers while no update of it runs. */
+function useUpdateOffer(row: DesktopRegistryConnection, version: MachineVersion | undefined, copy: MachineVersionCopy) {
+  const { t } = useI18n()
+  const known = version?.state === 'known' ? version : null
+  // This device's update is the app's: a release already staged in the background installs on restart.
+  const staged = Boolean(useStore($updateStatus)?.preparedVersion) && known?.viaApp
+  // The window's own machine updates through its own gateway, which the SSH updater's refusal is not about.
+  const thisWindow = useWindowMachineId() === row.id
+  const blocked = Boolean(known?.blocker) && !thisWindow
+
+  return {
+    badge: machineUpdateBadge(version, copy),
+    blocked,
+    label: staged ? t.updates.restartToUpdate : copy.update,
+    updatable: Boolean(known?.updatable) && !blocked
+  }
+}
+
 /** A row's waiting update: its badge and, when the app may update that machine, its Update action.
  *  While an update of it runs (or ended badly) the button is that run's. */
 export function MachineUpdateAction({ row }: { row: DesktopRegistryConnection }) {
@@ -338,18 +354,12 @@ export function MachineUpdateAction({ row }: { row: DesktopRegistryConnection })
   const [busy, setBusy] = useState(false)
   const live = updateRun !== undefined && isLive(updateRun)
   const ofRun = runButton(updateRun, updateCopy)
-  const badge = ofRun ? null : machineUpdateBadge(version, copy)
-  // The window's own machine updates through its own gateway, which the SSH updater's refusal is not about.
-  const thisWindow = useWindowMachineId() === row.id
-  // This device's update is the app's: a release already staged in the background installs on restart.
-  const staged = Boolean(useStore($updateStatus)?.preparedVersion) && version?.state === 'known' && version.viaApp
+  const offer = useUpdateOffer(row, version, copy)
 
   // A finished update has nothing left to offer, whatever the version read before it still says.
-  if (updateRun?.phase === 'done' || (!ofRun && !badge)) {
+  if (updateRun?.phase === 'done' || (!ofRun && !offer.badge)) {
     return null
   }
-
-  const blocked = !ofRun && version?.state === 'known' && Boolean(version.blocker) && !thisWindow
 
   const run = async () => {
     if (busy || live) {
@@ -371,18 +381,18 @@ export function MachineUpdateAction({ row }: { row: DesktopRegistryConnection })
     }
   }
 
-  const label = ofRun ?? (staged ? t.updates.restartToUpdate : copy.update)
+  const label = ofRun ?? offer.label
   const asking = busy && !live
 
   return (
     <span className="flex items-center gap-2" data-slot="machine-update">
-      {badge && <Pill tone="warn">{badge}</Pill>}
-      {blocked && (
+      {!ofRun && <Pill tone="warn">{offer.badge}</Pill>}
+      {!ofRun && offer.blocked && (
         <span className="text-xs text-(--ui-text-tertiary)" data-slot="machine-update-hint">
           {copy.updateOnRemote}
         </span>
       )}
-      {(ofRun || (version?.state === 'known' && version.updatable && !blocked)) && (
+      {(ofRun || offer.updatable) && (
         // Disabled in name only: a disabled button would drop the keyboard's place in the list.
         <Button
           aria-disabled={busy || live}

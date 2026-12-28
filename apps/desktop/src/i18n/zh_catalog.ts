@@ -66,8 +66,7 @@ export const zhCatalog = {
   snapshotHint: '内容来自 Hermes 目录。浏览时不会连接来源代码仓库。',
   installHint: '安装前请检查源代码。更改将在新会话中生效。',
   results: (count: number) => `${count.toLocaleString('zh')} 个结果`,
-  back: '返回结果'
-,
+  back: '返回结果',
   provider: {
     review: (action: string) => `审查${action}`,
     confirm: (action: string) => `确认${action}`,
@@ -87,9 +86,15 @@ export const zhCatalog = {
     verdicts: { safe: '安全', caution: '注意', dangerous: '危险', unknown: '未知' },
     preview: '技能预览',
     status: {
-      not_installed: '未安装', installed: '已安装', removed: '已在此来源之外移除',
-      unmanaged_local: '未托管的本地副本', pending: '操作待处理', unavailable: '来源不可用',
-      unknown: '结果未知', completed: '已完成', failed: '操作被拒绝'
+      not_installed: '未安装',
+      installed: '已安装',
+      removed: '已在此来源之外移除',
+      unmanaged_local: '未托管的本地副本',
+      pending: '操作待处理',
+      unavailable: '来源不可用',
+      unknown: '结果未知',
+      completed: '已完成',
+      failed: '操作被拒绝'
     }
   }
 } satisfies TranslationOverrides['catalog']

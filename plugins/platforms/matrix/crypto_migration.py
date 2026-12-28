@@ -74,6 +74,18 @@ def _create_private_file(path: Path) -> Path:
     raise FileExistsError(f"no free backup name next to {path}")
 
 
+def holds_libolm_account(db_path: Path, account_id: str, pickle_keys: Iterable[str]) -> bool:
+    """Is *account_id*'s Olm account in this store a libolm pickle, i.e. is it not converted yet?"""
+    import vodozemac
+    with closing(sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True)) as conn:
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='crypto_account'").fetchone()
+        row = conn.execute("SELECT account FROM crypto_account WHERE account_id=?",
+                           (account_id,)).fetchone() if has_table else None
+    return row is not None and row[0] is not None and _load_libolm(
+        vodozemac.Account, row[0], pickle_keys) is not None
+
+
 def backup_if_libolm_store(db_path: Path, account_id: str, pickle_keys: Iterable[str]) -> Path | None:
     """Copy *db_path* aside if *account_id*'s Olm account in it is a libolm pickle.
 
@@ -93,13 +105,7 @@ def backup_if_libolm_store(db_path: Path, account_id: str, pickle_keys: Iterable
         return None
     backup: Path | None = None
     try:
-        import vodozemac
-        with closing(sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True)) as conn:
-            has_table = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='crypto_account'").fetchone()
-            row = conn.execute("SELECT account FROM crypto_account WHERE account_id=?",
-                               (account_id,)).fetchone() if has_table else None
-        if row is None or row[0] is None or _load_libolm(vodozemac.Account, row[0], pickle_keys) is None:
+        if not holds_libolm_account(db_path, account_id, pickle_keys):
             return None
         backup = _create_private_file(db_path.with_name(
             f"{db_path.name}{BACKUP_INFIX}{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"))

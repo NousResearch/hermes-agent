@@ -4,14 +4,45 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Sequence
 
 from plugins.platforms.matrix import crypto_backend
 from plugins.platforms.matrix.crypto_migration import (
-    backup_if_libolm_store, libolm_store_problem, migrate_store_to_vodozemac)
+    backup_if_libolm_store, holds_libolm_account, libolm_store_problem, migrate_store_to_vodozemac)
 
 logger = logging.getLogger(__name__)
+
+
+async def _back_up(db_path: Path, account_id: str, pickle_keys: Sequence[str]) -> Path | None:
+    """The rollback copy, made off the event loop because a store can be large.
+
+    Cancelling the connect does not stop the thread, so a copy it still finishes is removed then.
+    """
+    copying = asyncio.ensure_future(asyncio.to_thread(backup_if_libolm_store, db_path, account_id, pickle_keys))
+    try:
+        return await asyncio.shield(copying)
+    except asyncio.CancelledError:
+        copying.add_done_callback(_discard_copy)
+        raise
+
+
+def _discard_copy(copying: asyncio.Future[Path | None]) -> None:
+    if not copying.cancelled() and copying.exception() is None and (copy := copying.result()) is not None:
+        copy.unlink(missing_ok=True)
+
+
+def _is_redundant(db_path: Path, account_id: str, pickle_keys: Sequence[str]) -> bool:
+    """Is a rollback copy pointless because the store itself is still libolm?
+
+    Read from the closed store, not inferred from the error: a cancelled conversion can still have
+    committed, and then the copy is the only way back.
+    """
+    try:
+        return holds_libolm_account(db_path, account_id, pickle_keys)
+    except (ImportError, OSError, sqlite3.Error):
+        return False
 
 
 async def open_crypto_store(
@@ -22,8 +53,8 @@ async def open_crypto_store(
 
     ``device_id`` is the token's real device ("" when unknown); ``pickle_device`` names it in the
     pickle key, or the account is stored under a key that can never be looked up. On any error the
-    database is closed, and a rollback copy goes unless the store was converted: while it still is
-    libolm the copy is redundant, and a retry would write another set of private keys.
+    database is closed, and the rollback copy goes if the store was not converted: a retry would
+    write another set of private keys.
     """
     from mautrix.crypto.store.asyncpg import PgCryptoStore
     from mautrix.util.async_db import Database
@@ -33,10 +64,9 @@ async def open_crypto_store(
     backup = None
     if crypto_backend.selected_backend() == crypto_backend.VODOZEMAC:
         # Raises when a needed copy cannot be written: the store is then never opened, because the
-        # first vodozemac save would make it unreadable to libolm. Off the event loop: it can be large.
-        backup = await asyncio.to_thread(backup_if_libolm_store, db_path, account_id, pickle_keys)
+        # first vodozemac save would make it unreadable to libolm.
+        backup = await _back_up(db_path, account_id, pickle_keys)
     db = None
-    converted = False
     try:
         db = Database.create(f"sqlite:///{db_path}", upgrade_table=PgCryptoStore.upgrade_table)
         await db.start()
@@ -45,7 +75,6 @@ async def open_crypto_store(
         was_reset = bool(device_id) and await reset_if_device_changed(store, device_id)
         if backup and not was_reset:  # before anything loads (and could save) the libolm account
             await migrate_store_to_vodozemac(db, account_id, pickle_keys)
-        converted = True
         if device_id:  # after the conversion: a failed one leaves the store exactly as it was
             await store.put_device_id(device_id)
         if was_reset:  # a just-deleted store has no account to check
@@ -58,8 +87,8 @@ async def open_crypto_store(
                 raise RuntimeError(problem)
         return db, store
     except BaseException:
-        if backup and not converted:
-            backup.unlink(missing_ok=True)
         if db is not None:
             await db.stop()
+        if backup and _is_redundant(db_path, account_id, pickle_keys):
+            backup.unlink(missing_ok=True)
         raise

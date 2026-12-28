@@ -329,6 +329,61 @@ def test_a_failed_connect_leaves_the_libolm_store_and_no_backup(tmp_path, monkey
     assert copied_on and copied_on[0] is not threading.main_thread()
 
 
+@pytest.mark.parametrize("cancelled_during", ["copy", "commit"])
+def test_a_cancelled_connect_keeps_only_a_backup_it_needs(tmp_path, monkeypatch, cancelled_during):
+    """The gateway cancels a slow connect, but neither the copying thread nor a queued commit stops."""
+    pytest.importorskip("mautrix")
+    pytest.importorskip("aiosqlite")
+    import threading
+    from unittest.mock import AsyncMock
+
+    from plugins.platforms.matrix import crypto_backend, crypto_migration, crypto_store
+
+    vz.install()
+    monkeypatch.setattr(crypto_backend, "_selected", crypto_backend.VODOZEMAC)
+    db_path = tmp_path / "crypto.db"
+    _seed_libolm_store(db_path, "@hermes:example.org")
+    copying, release, copied = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_backup(*args):
+        copying.set()
+        release.wait(30)
+        try:
+            return crypto_migration.backup_if_libolm_store(*args)
+        finally:
+            copied.set()
+
+    async def committed_then_cancelled(*args):
+        await crypto_migration.migrate_store_to_vodozemac(*args)
+        raise asyncio.CancelledError
+
+    async def connect():
+        opening = asyncio.ensure_future(crypto_store.open_crypto_store(
+            db_path, "@hermes:example.org", "HERMESDEV", "HERMESDEV",
+            reset_if_device_changed=AsyncMock(return_value=False), repickle_legacy_account=AsyncMock()))
+        if cancelled_during == "copy":
+            await asyncio.to_thread(copying.wait, 30)
+            opening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+        release.set()
+        await asyncio.to_thread(copied.wait, 30)
+        for _ in range(200):  # the discard runs on the loop once the thread's result arrives
+            if cancelled_during == "commit" or not list(tmp_path.glob("*backup*")):
+                break
+            await asyncio.sleep(0.01)
+
+    if cancelled_during == "copy":
+        monkeypatch.setattr(crypto_store, "backup_if_libolm_store", slow_backup)
+    else:
+        copied.set()
+        monkeypatch.setattr(crypto_store, "migrate_store_to_vodozemac", committed_then_cancelled)
+    asyncio.run(connect())
+    converted = not crypto_migration.holds_libolm_account(db_path, "@hermes:example.org", (PASS,))
+    assert converted is (cancelled_during == "commit")
+    assert len(list(tmp_path.glob("*backup*"))) == int(converted)
+
+
 def test_accounts_that_cannot_migrate_write_no_backup(tmp_path):
     """Another user's leftover account, or one no key opens, made every start write a new key copy."""
     pytest.importorskip("mautrix")

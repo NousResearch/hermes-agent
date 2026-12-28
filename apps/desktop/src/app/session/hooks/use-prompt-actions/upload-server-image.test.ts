@@ -4,8 +4,9 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { ComposerAttachment } from '@/store/composer'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $profiles } from '@/store/profile'
+import { $connection, $sessions } from '@/store/session'
 
-import { captureSubmissionDestination, type SubmissionDestination } from './submission-destination'
+import { captureSubmissionDestination, destinationAfterCreate, type SubmissionDestination } from './submission-destination'
 import { uploadServerOwnedImage } from './upload-server-image'
 
 const STORED = { mime_type: 'image/png', path: '/gateway/images/a.png' }
@@ -53,6 +54,25 @@ test.each([
 
   for (const unused of [api, readFileDataUrl, readFileDataUrlForAttach]) {
     expect(unused).not.toHaveBeenCalled()
+  }
+})
+
+test('a profile published during resume does not move the upload source to another connection', () => {
+  const connection = $connection.get()
+  const sessions = $sessions.get()
+
+  try {
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    const request = vi.fn()
+    const entry = captureSubmissionDestination('resuming', request, undefined, { ambient: true })
+    $sessions.set([{ id: 'resuming', profile: 'work' }] as never)
+    $connection.set({ connectionId: 'homelab', mode: 'remote' } as never)
+
+    expect(destinationAfterCreate(entry, 'resuming', request)).toBe(entry)
+    expect(entry.source.connectionId).toBe('local')
+  } finally {
+    $sessions.set(sessions)
+    $connection.set(connection)
   }
 })
 

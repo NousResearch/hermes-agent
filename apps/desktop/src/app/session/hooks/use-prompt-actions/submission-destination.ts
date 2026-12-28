@@ -10,7 +10,7 @@ import {
   type SessionOwnerScope,
   sessionRpcNeedsProfileRoute
 } from '@/store/session-request-router'
-import { knownOwnerForSession } from '@/store/session-states'
+import { knownOwnerForSession, runtimeSessionOwner, storedSessionIdForRuntimeId } from '@/store/session-states'
 
 import { resolveSessionOwner } from '../use-session-actions/utils'
 
@@ -108,12 +108,18 @@ export function captureSubmissionDestination(
   // event may have published the exact route since capture. This must stay
   // synchronous for a known (or sole-backend) owner so an ordinary send still
   // reaches the wire in the Enter task.
-  const currentOwner = (): SessionOwnerScope => {
+  const currentOwner = (runtimeId?: unknown): SessionOwnerScope => {
     if (sessionOwnerIsKnown(pinnedOwner)) {
       return pinnedOwner
     }
 
-    const hinted = knownOwnerForSession(routingSessionId)
+    // Match the dispatcher: an event can name only the bound runtime, not its
+    // stored id. Never borrow an owner from a runtime that is not this session.
+    const hinted =
+      knownOwnerForSession(routingSessionId) ??
+      (routingSessionId && typeof runtimeId === 'string' && storedSessionIdForRuntimeId(runtimeId) === routingSessionId
+        ? runtimeSessionOwner(runtimeId)
+        : undefined)
 
     if (sessionOwnerIsKnown(hinted)) {
       pinnedOwner = hinted
@@ -149,40 +155,48 @@ export function captureSubmissionDestination(
     return timeoutMs === undefined ? request(method, params) : request(method, params, timeoutMs)
   }
 
+  // Resolve the owner, or throw the same refusal the RPC gate would. Shared by
+  // the lazy RPC path and the side channels that cannot read an RPC target.
+  const assertOwner = async (method: string): Promise<SessionOwnerScope> => {
+    const resolved = await probeOwner()
+    const refusal = unresolvedSessionOwnerError(resolved, { method, sessionId: routingSessionId })
+
+    if (refusal) {
+      throw refusal
+    }
+
+    return resolved
+  }
+
+  // An exact route pins its own socket. A bare profile — or no owner — keeps
+  // the ambient dispatcher's own profile routing (its callers' contract).
+  const dispatch = <T>(
+    resolvedOwner: SubmissionDestination['owner'],
+    method: string,
+    params?: Record<string, unknown>,
+    timeoutMs?: number
+  ): Promise<T> =>
+    typeof resolvedOwner === 'object' && resolvedOwner !== null
+      ? requestForSessionProfile<T>(resolvedOwner, guardedRequest, method, params, timeoutMs)
+      : guardedRequest<T>(method, params, timeoutMs)
+
   // An AMBIENT request re-resolves lazily per method. A routed caller gateway is
   // used as it is (or pinned to the owner captured with it); resolution here
   // would substitute our routing for the caller's.
-  const requestGateway = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T> => {
+  const requestGateway: GatewayRequest = (method, params, timeoutMs) => {
     if (!ambient) {
-      return typeof owner === 'object' && owner !== null
-        ? requestForSessionProfile<T>(owner, guardedRequest, method, params, timeoutMs)
-        : guardedRequest<T>(method, params, timeoutMs)
+      return dispatch(owner, method, params, timeoutMs)
     }
 
     // A known owner (or the one provable sole backend) dispatches in the same
     // task. Only an unresolved owner pays for the async cross-profile probe.
-    const known = currentOwner()
+    const known = currentOwner(params?.session_id)
 
     if (sessionOwnerIsKnown(known) || !routingSessionId || ambientGatewayOwnsEverySession()) {
-      // A bare profile keeps the ambient dispatcher's own profile routing
-      // (its callers' contract); only an exact route pins a socket here.
-      return typeof known === 'object' && known !== null
-        ? requestForSessionProfile<T>(known, guardedRequest, method, params, timeoutMs)
-        : guardedRequest<T>(method, params, timeoutMs)
+      return dispatch(known, method, params, timeoutMs)
     }
 
-    return (async () => {
-      const resolved = await probeOwner()
-      const lateRefusal = unresolvedSessionOwnerError(resolved, { method, sessionId: routingSessionId })
-
-      if (lateRefusal) {
-        throw lateRefusal
-      }
-
-      return typeof resolved === 'object' && resolved !== null
-        ? requestForSessionProfile<T>(resolved, guardedRequest, method, params, timeoutMs)
-        : guardedRequest<T>(method, params, timeoutMs)
-    })()
+    return assertOwner(method).then(resolved => dispatch(resolved, method, params, timeoutMs))
   }
 
   const connection = $connection.get()
@@ -207,16 +221,7 @@ export function captureSubmissionDestination(
     connectionAuthority,
     connectionMode: connection?.mode,
     requestGateway,
-    assertResolved: async (method: string) => {
-      const resolved = await probeOwner()
-      const refusal = unresolvedSessionOwnerError(resolved, { method, sessionId: routingSessionId })
-
-      if (refusal) {
-        throw refusal
-      }
-
-      return resolved
-    }
+    assertResolved: assertOwner
   })
 
   capturedRequests.set(destination.requestGateway, destination)
@@ -234,6 +239,13 @@ export function destinationAfterCreate(
   request: GatewayRequest
 ): SubmissionDestination {
   const owner = destination.owner ? undefined : knownOwnerForSession(sessionId)
+
+  // A resume can publish a profile without identifying a new connection.
+  // Preserve the entry source and its drift guard until an exact route exists;
+  // a fresh draft (different session) still adopts what its create published.
+  if (destination.sessionId === sessionId && typeof owner === 'string') {
+    return destination
+  }
 
   return sessionRpcNeedsProfileRoute(owner)
     ? captureSubmissionDestination(sessionId, request, { owner }, { ambient: true })

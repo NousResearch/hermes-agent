@@ -48,6 +48,7 @@ import { refreshServedAgent } from '@/store/served-agent-refresh'
 import {
   $activeSessionId,
   $connection,
+  $gatewayState,
   $selectedStoredSessionId,
   clearComposerSelectionOwner,
   setComposerSelectionOwner,
@@ -606,6 +607,17 @@ function unsettledPrimaryConnectionId(): null | string {
   // Explicit launch overrides own the route: a secondary pop-out, a peer's
   // connectionId, or a profile-pinned window must not inherit the primary.
   if (secondaryWindowOwnerRoute(search) || windowConnectionOverride() || isProfilePinnedWindow(search)) {
+    return null
+  }
+
+  // A live, already-connected backend with no registry id is a RESOLVED legacy
+  // route, not an unsettled startup: startup restore deliberately keeps it when
+  // an explicit default has no connectionId, or an existing remote backend has
+  // no registry match. Only an absent or still-dialing route is still waiting
+  // for the registry primary.
+  const active = $connection.get()
+
+  if (active && $gatewayState.get() === 'open' && !active.connectionId) {
     return null
   }
 

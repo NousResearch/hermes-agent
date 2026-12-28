@@ -51,7 +51,7 @@ import {
   newSessionInAgent,
   resolveNewChatOwnerRoute
 } from './profile'
-import { setConnection } from './session'
+import { $gatewayState, setConnection, setGatewayState } from './session'
 
 const registry: DesktopConnectionsRegistry = {
   version: 2,
@@ -212,6 +212,38 @@ it('does not let a superseded dial clear a newer explicit draft', async () => {
   await first
   expect($newChatRoute.get()).toEqual(route)
   expect(resolveNewChatOwnerRoute()).toEqual(route)
+})
+
+it('keeps an already-connected unnamed legacy backend instead of the saved remote primary', () => {
+  // Main resolves a legacy backend itself (an explicit default with no
+  // connectionId, or a remote the registry cannot name) and startup restore
+  // keeps it. New chat belongs on that source, not on the saved registry primary.
+  const gatewayState = $gatewayState.get()
+
+  try {
+    setPrimaryGatewayConnection(null)
+    setConnection({ ...descriptor('local'), connectionId: undefined, mode: 'remote' } as never)
+    setGatewayState('open')
+    $newChatRoute.set(null)
+    $newChatProfile.set(null)
+    $newChatConnectionId.set(null)
+
+    expect(activeGatewayConnectionId()).toBeNull()
+    expect(resolveNewChatOwnerRoute()).toBeNull()
+  } finally {
+    setGatewayState(gatewayState)
+  }
+})
+
+it('routes a genuine startup to the saved remote primary before a connection resolves', () => {
+  setPrimaryGatewayConnection(null)
+  setConnection(null)
+  $newChatRoute.set(null)
+  $newChatProfile.set(null)
+  $newChatConnectionId.set(null)
+
+  expect(activeGatewayConnectionId()).toBeNull()
+  expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'homelab', profile: 'default' })
 })
 
 it('pins a fresh draft to the registry source while the window route has not settled', () => {

@@ -1,12 +1,14 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { createSessionRpcDispatcher } from '@/app/contrib/session-rpc-dispatcher'
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $connectionWires, recordConnectionWire } from '@/store/connection-wire'
 import type * as Gateway from '@/store/gateway'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
 import { $connection, $sessions, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
+import { deleteRuntimeSessionOwner, recordRuntimeSessionEventScope } from '@/store/session-runtime-owners'
 import { $sessionStates } from '@/store/session-states'
 
 import { clearAllButStoredJournal, storedJournal } from './prepared-submissions-test-utils'
@@ -908,6 +910,36 @@ describe('an SSH-owned chat never falls back to the local host', () => {
 
     expect(requestGateway.mock.calls.some(([method]) => method === 'prompt.submit')).toBe(false)
     expect(wire.request).not.toHaveBeenCalled()
+  })
+
+  it('keeps the SSH owner proven only by an event on the bound runtime', async () => {
+    const { deps, requestGateway } = setup()
+    Object.assign(window, { hermesDesktop: { connections: { list: vi.fn() } } })
+    $sessionStates.set({ 'runtime-a': { ...createClientSessionState(), storedSessionId: 'stored-a' } })
+    recordRuntimeSessionEventScope({ connectionId: 'ssh-homelab', profile: 'work', session_id: 'runtime-a' })
+
+    try {
+      const dispatch = createSessionRpcDispatcher({
+        ambientRequest: requestGateway as GatewayRequest,
+        runtimeIdByStoredSessionIdRef: deps.runtimeIdByStoredSessionIdRef,
+        selectedStoredSessionIdRef: deps.selectedStoredSessionIdRef,
+        sessionStateByRuntimeIdRef: { current: new Map() }
+      })
+      const { result } = renderHook(() => useSubmitPrompt({ ...deps, requestGateway: dispatch }))
+
+      await act(async () => {
+        expect(await result.current('follow up')).toBe(true)
+      })
+
+      expect(wire.request.mock.calls.find(([, , method]) => method === 'prompt.submit')?.slice(0, 3)).toEqual([
+        'ssh-homelab',
+        'work',
+        'prompt.submit'
+      ])
+      expect(requestGateway).not.toHaveBeenCalled()
+    } finally {
+      deleteRuntimeSessionOwner('runtime-a')
+    }
   })
 
   it('probes resolveSessionOwner lazily when synchronous hints miss and routes on hit', async () => {

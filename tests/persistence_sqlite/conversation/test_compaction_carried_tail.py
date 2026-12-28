@@ -16,6 +16,8 @@ from persistence.conversation.messages import (
     ConversationRequest, HeldCoverage, NewMessage, TranscriptRead, TranscriptView, stamp_live,
 )
 from persistence.conversation.sessions import NewSession
+from persistence.core.conventions import RowVisibility
+from session_rules.turns import repair_message_sequence
 from tests.persistence_sqlite.conftest import store_for
 
 SID = "sess1"
@@ -242,3 +244,51 @@ def test_repair_keeps_a_model_only_reply_out_of_display(backend, scope_a):
         assert _display(store) == "ping\nalpha\nbravo"
         assert not store.search.search_messages("silent")
         assert _live(store) == ["ping", "alpha\nsilent\nbravo"]
+
+
+def test_a_reply_merged_into_the_same_live_history_between_compactions_stays_separate(backend, scope_a):
+    """The live dict still lists the reply ids the first compaction retired when a third reply is merged into it."""
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(SID, "test"))
+    messages = store.messages
+    for role, text, ts in [("user", "ping", 100.), ("assistant", "alpha", 101.), ("assistant", "bravo", 3701.)]:
+        messages.append(SID, NewMessage(role, text, timestamp=ts))
+
+    def carry(live):
+        tail = [NewMessage.from_live(m) for m in live]
+        ids = tuple(i for m in tail for i in (m.repair_target, *m.absorbed_row_ids))
+        count = sum(messages.message_role(SID, i) is not None for i in ids)
+        result = messages.compact(SID, tail, carried_tail_count=count, coverage=HeldCoverage(covered_ids=ids))
+        stamp_live(live, result)
+
+    request = ConversationRequest(repair_alternation=True, include_row_ids=True)
+    live = [m.as_openai_message() for m in messages.read_conversation(SID, request)]
+    carry(live)
+    messages.append(SID, NewMessage("assistant", "charlie", timestamp=7301.))
+    live.append(messages.read_conversation(SID, ConversationRequest(include_row_ids=True))[-1].as_openai_message())
+    assert repair_message_sequence(None, live) == 1
+    for _ in range(2):
+        carry(live)
+        assert _live(store) == ["ping", "alpha\nbravo\ncharlie"]
+        rows = messages.read_transcript(SID, TranscriptRead(view=TranscriptView.DISPLAY))
+        assert [(row.content, row.timestamp) for row in rows] == [
+            ("ping", 100.), ("alpha", 101.), ("bravo", 3701.), ("charlie", 7301.)]
+
+
+@pytest.mark.parametrize("preview", [None, 80])
+def test_a_timeline_jump_shows_the_replies_of_a_live_join_as_live(backend, scope_a, preview):
+    """The Desktop offers Branch only on a live row, on the page a timeline jump opens too."""
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(SID, "test"))
+    messages = store.messages
+    for role, text in [("user", "ping"), ("assistant", "alpha"), ("assistant", "bravo")]:
+        messages.append(SID, NewMessage(role, text))
+    request = ConversationRequest(repair_alternation=True, include_row_ids=True)
+    tail = [NewMessage.from_live(m.as_openai_message()) for m in messages.read_conversation(SID, request)]
+    ids = tuple(i for m in tail for i in (m.repair_target, *m.absorbed_row_ids))
+    messages.compact(SID, tail, carried_tail_count=len(ids), coverage=HeldCoverage(covered_ids=ids))
+    shown = messages.read_transcript(SID, TranscriptRead(view=TranscriptView.DISPLAY))
+    prompt = next(row.id for row in shown if row.content == "ping")
+    page = messages.read_prompt_page(SID, prompt, tool_preview_chars=preview)
+    assert [(row.content, row.visibility) for row in page.messages] == [
+        (text, RowVisibility.ACTIVE) for text in ("ping", "alpha", "bravo")]

@@ -736,8 +736,9 @@ class SQLiteMessageRepository:
             result = timeline.get_session_messages_around(
                 holder, session_id, row_id, limit=limit,
                 tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
-        if result is None:
-            return None
+            if result is None:
+                return None
+            mark_live_replies(holder, result["messages"])
         page = result["pagination"]
         return PromptPage(messages=tuple(_transcript_row(r) for r in result["messages"]), row_id=MessageId(page["row_id"]),
                           limit=page["limit"], returned=page["returned"], offset=page["offset"], total=page["total"],

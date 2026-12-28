@@ -180,6 +180,7 @@ import { UpdatesOverlay } from '../updates-overlay'
 import { archiveSessionActions } from './archive-session-actions'
 import { ContribWiringContext } from './context'
 import { submitToFrontChat } from './front-chat'
+import { useAskHermesRun } from './hooks/use-ask-hermes-run'
 import {
   hydrateStoredSessionTranscript,
   profileScopeForTranscriptSession,
@@ -684,6 +685,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     branchCurrentSession,
     branchLoadedSession,
     branchStoredSession,
+    closeSettings,
     createBackendSessionForSend,
     openNewSessionTile,
     removeSession,
@@ -801,6 +803,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   useWakeWordAutoArm(gatewayState)
   useFollowDesktopHalves()
   useNewProjectSessionRequest(openNewSessionTile)
+  useAskHermesRun(openNewSessionTile, closeSettings)
 
   const composer = useComposerActions({ activeSessionId, currentCwd, requestGateway })
 
@@ -875,9 +878,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // The popped-out pet overlay's bridge back into the app.
   usePetBridge({ requestGateway, resumeSession, submitText: submitToFrontChat(submitText) })
 
-  // The Quick Entry window's captured text, and a message held until sign up (held-prompt-run.ts),
-  // ride the SAME submit machinery the normal composer uses (current chat / picked session / new
-  // session), hearing gateway truth from this window.
+  // Quick Entry text and a message held until sign up ride the same submit path the composer uses.
   useQuickEntryBridge({ submitText: submitToFrontChat(submitText), submitTextToNewSession })
   useHeldPromptRun(submitTextToNewSession)
 

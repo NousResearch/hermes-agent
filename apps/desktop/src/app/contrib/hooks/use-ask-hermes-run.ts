@@ -1,0 +1,130 @@
+import { useStore } from '@nanostores/react'
+import { useEffect } from 'react'
+
+import { requestComposerInsertAcked } from '@/app/chat/composer/focus'
+import { listTileSessionRow } from '@/app/chat/session-tile-actions'
+import { type AskHermesCopy, useAskHermesCopy } from '@/app/command-palette/ask-hermes-copy'
+import { useRouteOverlayActive } from '@/app/hooks/use-route-overlay-active'
+import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
+import { translateNow } from '@/i18n'
+import { textPart } from '@/lib/chat-messages'
+import { $hermesQuestions, askHermes, type HermesQuestion } from '@/store/ask-hermes'
+import { stashSessionDraft } from '@/store/composer'
+import { dismissNotification, notify, notifyError } from '@/store/notifications'
+import { $gatewayState, $sessions } from '@/store/session'
+import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
+
+import type { useSessionActions } from '../../session/hooks/use-session-actions'
+
+type OpenNewSessionTile = ReturnType<typeof useSessionActions>['openNewSessionTile']
+
+const WAITING_NOTICE = 'ask-hermes-waiting'
+
+/** A message that starts with a slash runs as a command, here or in the gateway. The row offered a
+ *  question, so such text goes in quotes. */
+const asQuestion = (text: string) => (text.startsWith('/') ? `“${text}”` : text)
+
+/** Opens the chat as its own tab, so neither the chat on screen nor an unsent draft is touched, and
+ *  sends to exactly that chat. */
+async function run(question: HermesQuestion, open: OpenNewSessionTile, copy: AskHermesCopy): Promise<void> {
+  const { owner } = question
+  const text = asQuestion(question.text)
+  setWorkspaceScope('sessions')
+
+  const chat = await open('center', { listed: false, ...(owner?.connectionId ? { profile: owner.profile, route: owner } : {}) })
+  const delegate = sessionTileDelegate()
+
+  if (!chat || !delegate) {
+    // The chat's own error says why; this keeps the words.
+    notify({
+      action: { label: translateNow('common.retry'), onClick: () => askHermes(question.text, owner) },
+      kind: 'warning',
+      message: copy.notSent,
+      persistent: true,
+      title: copy.row(question.text)
+    })
+
+    return
+  }
+
+  const { runtimeId, storedSessionId } = chat
+  const state = $sessionStates.get()[runtimeId]
+  const messageId = `user-${runtimeId}`
+
+  listTileSessionRow({
+    cwd: state?.cwd,
+    model: state?.model,
+    preview: text,
+    runtimeId,
+    sessions: $sessions.get(),
+    storedSessionId
+  })
+  delegate.updateSession(runtimeId, current => ({
+    ...current,
+    awaitingResponse: true,
+    busy: true,
+    messages: [
+      ...current.messages,
+      { id: messageId, parts: [textPart(text)], role: 'user', timestamp: Date.now() / 1000 }
+    ],
+    turnStartedAt: current.turnStartedAt ?? Date.now()
+  }))
+
+  try {
+    await delegate.submitToSession(runtimeId, text)
+  } catch (error) {
+    delegate.updateSession(runtimeId, current => ({
+      ...current,
+      awaitingResponse: false,
+      busy: false,
+      messages: current.messages.filter(message => message.id !== messageId),
+      turnStartedAt: null
+    }))
+
+    if (!(await requestComposerInsertAcked(text, { target: `tile:${storedSessionId}` }))) {
+      stashSessionDraft(storedSessionId, text, [])
+    }
+
+    notifyError(error, copy.keptInChat)
+  }
+}
+
+/** Sends the questions asked from a search box, once the connection is open. Each is taken off the
+ *  list before it is sent, so it goes once. `showChats` leaves Settings, or another page that covers the
+ *  chats, for the one being opened. */
+export function useAskHermesRun(openNewSessionTile: OpenNewSessionTile, showChats: () => void): void {
+  const covered = useRouteOverlayActive()
+  const copy = useAskHermesCopy()
+  const questions = useStore($hermesQuestions)
+  const connected = useStore($gatewayState) === 'open'
+
+  useEffect(() => {
+    if (!questions.length) {
+      return
+    }
+
+    if (!connected) {
+      notify({
+        durationMs: 0,
+        id: WAITING_NOTICE,
+        kind: 'info',
+        message: copy.waiting,
+        persistent: true,
+        title: copy.row(questions[questions.length - 1]!.text)
+      })
+
+      return
+    }
+
+    $hermesQuestions.set([])
+    dismissNotification(WAITING_NOTICE)
+
+    if (covered) {
+      showChats()
+    }
+
+    for (const question of questions) {
+      void run(question, openNewSessionTile, copy)
+    }
+  }, [connected, copy, covered, openNewSessionTile, questions, showChats])
+}

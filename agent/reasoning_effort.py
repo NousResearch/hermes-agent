@@ -477,8 +477,15 @@ def route_effort(
     base_url: Optional[str] = None,
 ) -> Optional[str]:
     """The level the (provider, model) route is sent for a requested one."""
-    return clamp_effort(effort, route_supported_efforts(provider, model, api_mode, base_url),
-                        route_effort_overrides(provider, model, base_url))
+    level = clamp_effort(effort, route_supported_efforts(provider, model, api_mode, base_url),
+                         route_effort_overrides(provider, model, base_url))
+    if level:
+        # The host rewrite the transport applies last (Z.AI refuses ``medium`` for GLM-5.3) belongs
+        # here too: the Desktop's pill and session.info.reasoning_effort_wire must name the level the
+        # wire carries, not the one it was rewritten from.
+        clamped = clamp_glm53_effort(model, {"effort": level}, base_url)
+        level = (clamped or {}).get("effort") or level
+    return level
 
 
 # The accepted-level list llama-server's chat-template check names ('reasoning_effort "medium" is

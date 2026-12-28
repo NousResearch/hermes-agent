@@ -42,3 +42,20 @@ def test_other_hosts_keep_the_requested_level(path, base_url):
     if path == "auxiliary" and base_url is None:
         pytest.skip("aux calls always carry an endpoint")
     assert _sent_effort(path, "glm-5.3", base_url) == "medium"
+
+
+@pytest.mark.parametrize("base_url", FIRST_PARTY)
+def test_route_effort_reports_the_wire_level(base_url):
+    """The Desktop pill and session.info.reasoning_effort_wire read route_effort, so the host
+    rewrite the transport applies last has to be visible there too."""
+    from agent.reasoning_effort import route_effort
+
+    assert route_effort("medium", "zai", "glm-5.3", "chat_completions", base_url) == "high"
+    assert route_effort("low", "zai", "glm-5.3", "chat_completions", base_url) == "low"
+
+
+def test_route_effort_keeps_medium_for_a_reseller():
+    from agent.reasoning_effort import route_effort
+
+    assert route_effort("medium", "nous", "z-ai/glm-5.3-prime", "chat_completions",
+                        "https://inference-api.nousresearch.com/v1") == "medium"

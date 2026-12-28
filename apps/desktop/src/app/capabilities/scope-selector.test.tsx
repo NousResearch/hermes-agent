@@ -41,7 +41,7 @@ it('shows rich single-connection agent names while capability scopes keep canoni
 
   const profiles = [
     profile('default'),
-    profile('research-agent', { bot_title: '  中文研究助手  ', display_name: 'Research' }),
+    profile('u4e2d-u6587', { bot_title: '  中文研究助手  ' }),
     profile('writing-agent', { display_name: '  Writer  ' }),
     profile('legacy-agent', { bot_title: ' \t ', display_name: '  ' })
   ]
@@ -62,16 +62,16 @@ it('shows rich single-connection agent names while capability scopes keep canoni
 
     expect(result.current.options).toEqual([
       { key: 'default', label: 'Hermes (default)', value: 'default' },
-      { key: 'research-agent', label: '中文研究助手', value: 'research-agent' },
+      { key: 'u4e2d-u6587', label: '中文研究助手', value: 'u4e2d-u6587' },
       { key: 'writing-agent', label: 'Writer', value: 'writing-agent' },
       { key: 'legacy-agent', label: 'legacy-agent', value: 'legacy-agent' }
     ])
-    act(() => result.current.onChange('research-agent'))
-    expect(result.current.value).toBe('research-agent')
-    expect(result.current.profile).toBe('research-agent')
-    expect(result.current.key).toBe('research-agent')
+    act(() => result.current.onChange('u4e2d-u6587'))
+    expect(result.current.value).toBe('u4e2d-u6587')
+    expect(result.current.profile).toBe('u4e2d-u6587')
+    expect(result.current.key).toBe('u4e2d-u6587')
     expect(result.current.label).toBe('中文研究助手')
-    expect(profiles[1].name).toBe('research-agent')
+    expect(profiles[1].name).toBe('u4e2d-u6587')
   } finally {
     client.clear()
   }

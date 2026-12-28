@@ -9,7 +9,7 @@ import { getProfiles, type ProfileScope, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { activeGatewayConnectionId } from '@/store/gateway'
-import { $activeGatewayProfile, normalizeProfileKey, profileLabel } from '@/store/profile'
+import { $activeGatewayProfile, escapedIdTitle, normalizeProfileKey, profileLabel } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 import type { ProfileInfo } from '@/types/hermes'
 
@@ -26,7 +26,7 @@ interface ScopeOption {
 
 /** A name the user gave the agent; the host's own machine name is not one. */
 const configuredName = (profile: ProfileInfo) =>
-  Boolean(profile.bot_title?.trim() || (!profile.display_name_from_machine && profile.display_name?.trim()))
+  Boolean(!profile.display_name_from_machine && profile.display_name?.trim())
 
 export interface CapabilityScope {
   /** Which profile's Skills/Tools/MCP config every tab reads and writes — and
@@ -162,7 +162,7 @@ export function useCapabilityScope({
       const activeId = activeGatewayConnectionId() ?? 'local'
 
       return rosterData.agents.map((agent: DesktopRosterAgent) => {
-        const name = agent.profileMetadata?.title?.trim() || agent.profile
+        const name = escapedIdTitle({ bot_title: agent.profileMetadata?.title, name: agent.profile }) || agent.profile
 
         return {
           key: `${agent.connectionId}::${agent.profile}`,

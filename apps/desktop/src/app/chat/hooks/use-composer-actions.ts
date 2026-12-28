@@ -368,7 +368,10 @@ export function pasteClipboardFiles(clipboard: DataTransfer, attach: (files: Dro
   }
 
   // File managers can also expose a path as text. Preserve prose for image pastes only.
-  return files.length && files.every(({ file }) => file?.type.startsWith('image/')) ? clipboard.getData('text').trim() : ''
+  const imagesOnly = files.every(({ file, path, isDirectory }) =>
+    file && (file.type.startsWith('image/') || isDroppedImage(file, path, isDirectory))
+  )
+  return files.length && imagesOnly ? clipboard.getData('text').trim() : ''
 }
 
 /** `http(s)` links from a `text/uri-list` payload (one per line, `#` comments

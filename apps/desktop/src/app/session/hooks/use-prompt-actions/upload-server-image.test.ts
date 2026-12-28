@@ -53,6 +53,16 @@ test.each([
   }
 })
 
+test.each(['avif', 'heic', 'heif'])('sends a cached untyped %s preview as an image', async ext => {
+  const name = `photo.${ext}`
+  const previewUrl = 'data:application/octet-stream;base64,AAAAHGZ0eXA='
+  await uploadServerOwnedImage({ ...attachment, previewUrl }, destination, '/local/' + name, name, 's1')
+  expect(api).toHaveBeenCalledWith(expect.objectContaining({
+    body: { data_url: `data:image/${ext};base64,AAAAHGZ0eXA=`, filename: name },
+    path: '/api/chat/image-upload'
+  }))
+})
+
 test('an image already in hand is sent as its bytes', async () => {
   await send({ previewUrl: JPEG })
   expect(uploadLocalFile).not.toHaveBeenCalled()

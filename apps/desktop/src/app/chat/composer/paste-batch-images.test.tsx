@@ -220,7 +220,12 @@ describe('clipboard file paste', () => {
     expect($notifications.get()).toContainEqual(expect.objectContaining({ kind: 'warning', message: expect.stringContaining('Files') }))
   })
 
-  it.each(['editor', 'transcript'])('keeps a file-routed image and its caption from the %s', async target => {
+  it.each([
+    ['editor', 'plan.svg', 'image/svg+xml'],
+    ['transcript', 'plan.svg', 'image/svg+xml'],
+    ['editor', 'photo.png', ''],
+    ['transcript', 'photo.heic', '']
+  ])('keeps the caption from the %s for %s', async (target, name, type) => {
     const attach = vi.fn<NonNullable<ChatBarProps['onAttachDroppedItems']>>().mockResolvedValue(true)
     const images = vi.fn()
     const { container } = render(
@@ -233,9 +238,10 @@ describe('clipboard file paste', () => {
     const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
     window.addEventListener('paste', handleWindowPaste)
     try {
-      const drawing = new File(['<svg/>'], 'plan.svg', { type: 'image/svg+xml' })
-      pasteFiles(editor, [drawing], target === 'editor', 'my plan')
-      await vi.waitFor(() => expect(editor.textContent).toContain('my plan'))
+      const drawing = new File(['image data'], name, { type })
+      const caption = `describe ${name} from the ${target}`
+      pasteFiles(editor, [drawing], target === 'editor', caption)
+      await vi.waitFor(() => expect(editor.textContent).toContain(caption))
       expect(attach.mock.calls[0]?.[0][0]?.file).toBe(drawing)
       expect(images).not.toHaveBeenCalled()
     } finally {

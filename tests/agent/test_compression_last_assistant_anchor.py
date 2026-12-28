@@ -306,6 +306,33 @@ class TestEngineDropsReplyEndToEnd:
         assert _count_reply(display) == 1
         assert [m.get("content") for m in display].count(request) == 1
 
+    @pytest.mark.parametrize(("old_turn", "tool_round"), [(False, True), (True, True), (True, False)],
+                             ids=["tool-round", "old-turn-and-tool-round", "old-turn"])
+    def test_idle_compress_restores_the_request_before_its_answer(self, tmp_path, old_turn, tool_round):
+        """An idle /compress ends on the finished reply itself. When only the handoff survives, the
+        restored request goes before the replayed turn, never between its rounds or after its answer."""
+        from session_rules.turns import SUMMARY_PREFIX
+
+        call, report = _tool_chain("previous")
+        call["content"], report["content"] = "Reading the report.", "x" * 9000
+        request = "Summarize the report. " + "r" * 400
+        tail = [
+            *([("user", "o" * 40000), ("assistant", "Old answer.")] if old_turn else []),
+            ("user", request), *([call, report] if tool_round else []),
+        ]
+        db, sid, messages, agent = _seed(tmp_path, tail, [], FOLLOWER)
+        messages = messages[:-1]  # nothing typed yet: the transcript ends on the delivered reply
+        agent.context_compressor.compress.return_value = [{"role": "user", "content": SUMMARY_PREFIX + "Report"}]
+        agent.context_compressor.threshold_tokens = 5500
+        agent._cached_system_prompt, agent.tools = "sys", []
+
+        out = _compress(agent, messages)
+        for rows in (out, conversation(db, sid)):
+            contents = [m.get("content") for m in rows]
+            assert contents.count(request) == 1 and _count_reply(rows) == 1
+            assert rows[-1]["content"].strip() == REPLY.strip()
+            assert all(m["role"] != "tool" for m in rows[:contents.index(request)])
+
     def test_older_assistant_at_slot_is_not_displaced(self, tmp_path):
         """The engine kept an older assistant row ("noted") right where the reply would go,
         with "ok" twins around it: reinsertion would either create assistant;assistant or

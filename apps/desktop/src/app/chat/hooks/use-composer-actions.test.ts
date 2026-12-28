@@ -63,23 +63,23 @@ describe('partitionDroppedFiles', () => {
     expect(osDrops).toEqual([b, d])
   })
 
-  it('routes a local non-image OS drop to inline refs; keeps images, remote, and cross-filesystem drops staged', () => {
-    // #52427: when the gateway shares this machine's filesystem, an OS drop's
-    // original path resolves on the backend as-is, so it stays an inline
-    // @file: ref — no staged copy, no lost path semantics. Only drops the
-    // backend cannot resolve keep the upload pipeline.
+  it('keeps workspace drops inline and stages files outside the session workspace', () => {
     const finderPdf = osDrop('/Users/mahmoud/Downloads/DEVIS_signed.pdf')
     const screenshot = osDrop('/var/folders/shot.png')
     const pathless = { file: new File(['x'], 'notes.txt'), path: '' }
-
-    const local = partitionDroppedFiles([finderPdf, screenshot, pathless], {
+    const score = osDrop('/Users/mahmoud/projects/app/demo.mid', 'audio/midi')
+    const sibling = osDrop('/Users/mahmoud/projects/app-old/song.mid', 'audio/midi')
+    const local = partitionDroppedFiles([finderPdf, screenshot, pathless, score, sibling], {
       backendCwd: '/Users/mahmoud/projects/app',
       remote: false,
       terminalBackend: 'local'
     })
 
-    expect(local.inAppRefs).toEqual([finderPdf])
-    expect(local.osDrops).toEqual([screenshot, pathless])
+    expect(local.inAppRefs).toEqual([score])
+    expect(local.osDrops).toEqual([finderPdf, screenshot, pathless, sibling])
+    expect(partitionDroppedFiles([score], { remote: false }).osDrops).toEqual([score])
+    const windows = osDrop('C:/Work/files/demo.mid')
+    expect(partitionDroppedFiles([windows], { backendCwd: 'c:\\work' }).inAppRefs).toEqual([windows])
 
     // Remote gateway: this machine's paths never resolve there.
     const remote = partitionDroppedFiles([finderPdf], {
@@ -444,14 +444,14 @@ describe('useComposerActions audio and video clips', () => {
     vi.clearAllMocks()
   })
 
-  it('stages local clips by path and keeps unsupported extensions as inline refs', () => {
+  it('stages local clips by path and keeps workspace files as inline refs', () => {
     const song = osDrop('/Users/me/Music/beeps.wav')
     const movie = osDrop('/Users/me/Movies/clip.mp4')
     const mp2 = osDrop('/Users/me/Music/take.mp2', 'audio/mpeg')
     const score = osDrop('/Users/me/Music/song.mid', 'audio/midi')
 
     const { inAppRefs, osDrops } = partitionDroppedFiles([song, movie, mp2, score], {
-      backendCwd: '/Users/me/project',
+      backendCwd: '/Users/me/Music',
       remote: false,
       terminalBackend: 'local'
     })

@@ -18,6 +18,7 @@ import {
   type MediaAttachmentKind,
   mediaAttachmentKind
 } from '@/lib/media-attachments'
+import { isContainedPath } from '@/lib/path-compare'
 import { fileExtension } from '@/lib/preview-file-target'
 import { isMessagingSource } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
@@ -394,23 +395,7 @@ function droppedLinkUrls(transfer: DataTransfer): string[] {
   return urls
 }
 
-/**
- * Split dropped entries by origin. OS/Finder drops carry a native `File`
- * handle; in-app drags (project tree, gutter line refs) are path-only.
- *
- * The distinction is load-bearing: an in-app path is workspace-relative and
- * resolves on the gateway as-is, so it stays an inline `@file:`/`@line:` ref.
- * An OS drop is an absolute path on *this* machine — the gateway can't read it
- * in remote mode, and an image needs its bytes uploaded to get vision either
- * way. So OS drops must go through the attachment/upload pipeline rather than
- * leaking a local path into the prompt text.
- *
- * `staging` narrows that: when the session's backend resolves this machine's
- * paths as-is (a local connection on a shared filesystem — #52427), a
- * non-image OS drop keeps its original-path inline `@file:` ref instead of
- * being copied into the gateway's staging dir. Without it (legacy callers)
- * every OS drop is staged, as before.
- */
+/** Outside files need file.attach even when the gateway shares the local filesystem. */
 export interface OsDropStagingContext {
   /** The session's backend cwd — cross-filesystem detection (Windows host → POSIX backend). */
   backendCwd?: null | string
@@ -421,7 +406,7 @@ export interface OsDropStagingContext {
 }
 
 function osDropNeedsStaging(file: File, path: string, staging?: OsDropStagingContext): boolean {
-  if (!staging || !path || staging.remote) {
+  if (!staging?.backendCwd || !path || staging.remote || !isContainedPath(staging.backendCwd, path)) {
     return true
   }
 

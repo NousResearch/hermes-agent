@@ -11,7 +11,7 @@ import type { SessionMessage } from '@/types/hermes'
 
 import type { ClientSessionState } from '../../../types'
 
-import { asSnapshotRow, readFullStoredRows, readLatestStoredRows, readWithLegacyResumeFallback } from './stored-history'
+import { readFullStoredRows, readLatestStoredRows, readWithLegacyResumeFallback } from './stored-history'
 import type { GatewayRequest } from './utils'
 
 // T11 (#134889): /rollback, /agents (/tasks), /config and /history on the session owner's existing
@@ -303,7 +303,7 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
   const { owner, requestGateway, updateSessionState } = env
 
   // A REST route the backend lacks falls back to the legacy sidecar's own resume snapshot, never on a
-  // canonical gateway (a bare resume there inlines the whole transcript, refused with 4130).
+  // canonical gateway (a bare resume there inlines the whole transcript).
   const legacyFallback = (out: SlashOutput) => ({
     canonical: serverOwnsComposerQueue(out.storedSessionId ?? out.sessionId),
     requestGateway,
@@ -546,7 +546,7 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
           ? await readWithLegacyResumeFallback(() => readFullStoredRows(storedId, owner), legacyFallback(out))
           : []
 
-        out.render(formatHistory(rows.map(asSnapshotRow)))
+        out.render(formatHistory(rows))
       } catch (err) {
         out.render(errorText(err))
       }

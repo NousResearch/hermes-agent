@@ -1106,7 +1106,7 @@ export class TranscriptTooLargeError extends Error {
 export async function getAllSessionMessages(
   id: string,
   profile?: ProfileScope,
-  options: { maxJsonChars?: number; passive?: boolean } = {}
+  options: { maxJsonChars?: number; passive?: boolean; toolPreviewChars?: number } = {}
 ): Promise<SessionMessagesResponse> {
   const messages: SessionMessage[] = []
   const pageSize = 500
@@ -1123,7 +1123,8 @@ export async function getAllSessionMessages(
         limit: pageSize,
         offset,
         order: 'oldest',
-        includeCompacted: true
+        includeCompacted: true,
+        toolPreviewChars: options.toolPreviewChars
       },
       { passive: options.passive }
     )

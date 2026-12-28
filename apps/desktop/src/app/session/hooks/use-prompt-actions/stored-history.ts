@@ -13,7 +13,7 @@ import type { SessionMessage } from '@/types/hermes'
 import type { GatewayRequest } from './utils'
 
 // History-only reads for the typed slash commands (#173070). A bare `session.resume` inlines the whole
-// transcript (and is refused with 4130 past `sessions.max_resume_messages`) and attaches a live session
+// transcript (tens of MB in a long chat; an older gateway refuses it with 4130) and attaches a live session
 // the caller only wanted to read. These go through the paginated REST transcript instead, routed to the
 // session owner's connection + profile exactly like a session tile's read.
 
@@ -29,16 +29,8 @@ export function ownerRestScope(owner: SessionOwnerScope): ProfileScope {
 
 /** A REST transcript row in the shape the gateway's `session.resume` snapshot used (`row_id`, `archived`):
  *  REST ships the durable id as `id` and marks compaction-archived rows `compacted && !active`. */
-export function asSnapshotRow(
-  row: SessionMessage,
-  _index?: number,
-  all?: readonly SessionMessage[]
-): SessionMessage & { archived?: boolean } {
-  // A compression rotation leaves the parent's rows `active=1` under their own `session_id`; the live tip
-  // segment is the newest row's (ids only grow along a lineage), and the owner refuses an older one.
-  const tip = all ? tipSessionId(all) : undefined
-  const ancestor = Boolean(tip && row.session_id && row.session_id !== tip)
-  const archived = Boolean(row.archived) || ancestor || (Boolean(row.compacted) && !row.active)
+export function asSnapshotRow(row: SessionMessage): SessionMessage {
+  const archived = Boolean(row.archived) || (Boolean(row.compacted) && !row.active)
 
   return {
     ...row,
@@ -95,10 +87,8 @@ function tipSessionId(rows: readonly SessionMessage[]): string | undefined {
 /** Mark rows of a rotated ancestor segment `archived`: a compression rotation leaves the parent's rows
  *  `active=1` under their own `session_id`, but only the live tip segment (the newest row's) is
  *  a valid rewind target; the owner refuses anything older. */
-function markAncestorSegments(rows: SessionMessage[], tipSessionId: string | undefined): SessionMessage[] {
-  return tipSessionId
-    ? rows.map(row => (row.session_id && row.session_id !== tipSessionId ? { ...row, archived: true } : row))
-    : rows
+function markAncestorSegments(rows: SessionMessage[], tip = tipSessionId(rows)): SessionMessage[] {
+  return tip ? rows.map(row => (row.session_id && row.session_id !== tip ? { ...row, archived: true } : row)) : rows
 }
 
 /** The live transcript a rewind derives its target from, newest page first, widened page by page only
@@ -126,13 +116,15 @@ export async function readRecentStoredRows(
   // No pagination at all (the pre-paging generation) is the complete transcript; a backend that ignored
   // `order` served the OLDEST page, so a full one means the complete read is the only honoured contract.
   if (!page.pagination) {
-    return page.messages ?? []
+    return markAncestorSegments(page.messages ?? [])
   }
 
   if (page.pagination.order !== 'latest') {
-    return page.messages.length < page.pagination.limit
-      ? page.messages
-      : ((await getAllSessionMessages(storedSessionId, scope)).messages ?? [])
+    return markAncestorSegments(
+      page.messages.length < page.pagination.limit
+        ? page.messages
+        : ((await getAllSessionMessages(storedSessionId, scope)).messages ?? [])
+    )
   }
 
   const newest = page.messages ?? []
@@ -173,7 +165,7 @@ export async function readRecentStoredRows(
 
 /** Read stored history, falling back to the legacy sidecar's own `session.resume` snapshot only when
  *  the REST route is missing AND the connection is not canonical (never a bare resume on a canonical
- *  gateway: it inlines the whole transcript and is refused with 4130 past the guard). */
+ *  gateway: it inlines the whole transcript). */
 export async function readWithLegacyResumeFallback(
   read: () => Promise<SessionMessage[]>,
   fallback: { canonical: boolean; requestGateway: GatewayRequest; sessionId: string }
@@ -197,9 +189,10 @@ export async function readWithLegacyResumeFallback(
   }
 }
 
-/** The complete transcript, read page by page. */
+/** The complete transcript, read page by page, with tool outputs cut to nothing: `/history` prints none, and
+ *  they put a very long chat past the safe-load limit. */
 export async function readFullStoredRows(storedSessionId: string, owner: SessionOwnerScope): Promise<SessionMessage[]> {
-  return (await getAllSessionMessages(storedSessionId, ownerRestScope(owner))).messages ?? []
+  return (await getAllSessionMessages(storedSessionId, ownerRestScope(owner), { toolPreviewChars: 1 })).messages ?? []
 }
 
 /** The newest page, for repainting a view. */

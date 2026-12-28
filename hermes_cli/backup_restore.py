@@ -13,7 +13,6 @@ import os
 import shlex
 import shutil
 import sqlite3
-import stat
 import sys
 import tempfile
 import zipfile
@@ -33,7 +32,7 @@ drop_stale_root_modules()
 
 from agent.redact_approval_display import sanitize_command_for_display
 from hermes_cli.archive_safe import normalize_archive_parts
-from hermes_cli.backup_members import sandbox_location
+from hermes_cli.backup_members import restored_file_mode, sandbox_location
 from hermes_cli.home_data_layout import external_lands_on_proxy_token
 from hermes_cli.import_record import protected_destination
 from hermes_constants import get_default_hermes_root, get_hermes_home, profile_name_for_home
@@ -857,26 +856,7 @@ def _restored_file_metadata(
     # ``preserve_file_mode`` returns None when the target does not exist (or
     # cannot be stat'd), in which case the umask-derived create-mode applies —
     # the same shape as ``atomic_yaml_write``'s ``create_mode`` fallback.
-    mode = preserve_file_mode(target)
-    owner = preserve_file_owner(target)
-    if mode is None:
-        if new_file_mode is None:
-            return owner, None
-        # A fresh home would otherwise lose +x on every script (systemd units
-        # then fail 203/EXEC).  Only the execute bits come from the archive,
-        # and only where the umask lets the matching read bit through; never
-        # setuid/setgid/sticky, for the reason below.
-        return owner, new_file_mode | (archive_mode & 0o111 & (new_file_mode >> 2))
-    # Deliberately NOT a faithful mode copy: setuid/setgid are dropped.
-    # ``preserve_file_mode`` returns ``stat.S_IMODE``, i.e. all twelve
-    # bits, and the content replacing this file comes from the archive.
-    # Carrying the elevated bits across would let archive-controlled bytes
-    # take over an existing setuid/setgid file, so ``hermes import`` would
-    # hand whoever produced the zip the identity that file runs as.  Nothing
-    # constrains that to Hermes' own state either: the ``_external/`` branch
-    # of ``run_import`` publishes members under ``$HOME`` (provider paths).  The
-    # sticky bit is kept — it is inert on a regular file.
-    return owner, mode & ~(stat.S_ISUID | stat.S_ISGID)
+    return preserve_file_owner(target), restored_file_mode(preserve_file_mode(target), new_file_mode, archive_mode)
 
 
 def _apply_restored_file_metadata(path: Path, owner: Optional[tuple[int, int]], mode: Optional[int]) -> None:

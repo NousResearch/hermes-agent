@@ -18,6 +18,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import NamedTuple
 
+from hermes_cli.backup_members.file_mode import restored_file_mode
 from hermes_cli.backup_members.folder import HeldFolder, held_folder
 from hermes_cli.backup_staging import staged_backup_file
 from hermes_cli.home_data_layout import profile_root_entry
@@ -139,13 +140,9 @@ def restore_sandbox_member(zf: zipfile.ZipFile, member: str, location: SandboxLo
         kept = folder.stat(name)
         if kept is not None and not stat.S_ISREG(kept.st_mode):
             kept = None
-        if private:
-            mode = 0o600
-        elif kept is not None:
-            mode = stat.S_IMODE(kept.st_mode) & ~(stat.S_ISUID | stat.S_ISGID)
-        else:
-            execute = info.external_attr >> 16 & 0o111 if info.create_system == 3 else 0
-            mode = new_file_mode and new_file_mode | (execute & (new_file_mode >> 2))
+        archive_mode = info.external_attr >> 16 if info.create_system == 3 else 0
+        mode = 0o600 if private else restored_file_mode(
+            kept and stat.S_IMODE(kept.st_mode), new_file_mode, archive_mode)
         try:
             with folder.create(staged) as dst:
                 folder.check()

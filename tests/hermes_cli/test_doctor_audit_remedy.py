@@ -33,7 +33,7 @@ def _audit_json(critical=0, high=0, moderate=0):
 def _run_audit_one(capsys, audit_extra, audit_stdout):
     issues: list[str] = []
     completed = subprocess.CompletedProcess([], 0, stdout=audit_stdout, stderr="")
-    with patch.object(doctor_tools.subprocess, "run", return_value=completed):
+    with patch.object(doctor_tools, "bounded_probe_run", return_value=completed):
         doctor_tools._audit_one("pnpm", "C:/fake/root", "Root npm package",
                                 audit_extra, issues)
     return capsys.readouterr().out, issues
@@ -93,7 +93,7 @@ def test_root_audit_row_is_not_mislabeled_as_agent_browser(monkeypatch, tmp_path
     monkeypatch.setattr(doctor_tools, "_pm_tool_path", lambda name: f"/usr/bin/{name}" if name == "pnpm" else None)
 
     completed = subprocess.CompletedProcess([], 0, stdout=_audit_json(), stderr="")
-    monkeypatch.setattr(doctor_tools.subprocess, "run", lambda *a, **kw: completed)
+    monkeypatch.setattr(doctor_tools, "bounded_probe_run", lambda *a, **kw: completed)
 
     doctor_tools._check_npm_audit(False)
 
@@ -177,7 +177,7 @@ def test_doctor_npm_audit_audits_existing_hermes_home_mirror_on_sealed_bundle(mo
         audited_cwds.append(str(kwargs.get("cwd", "")))
         return completed
 
-    monkeypatch.setattr(doctor_tools.subprocess, "run", _fake_run)
+    monkeypatch.setattr(doctor_tools, "bounded_probe_run", _fake_run)
 
     doctor_tools._check_npm_audit(False)
 
@@ -208,7 +208,7 @@ def test_doctor_npm_audit_audits_the_checkout_bridge_over_a_leftover_mirror(monk
         audited_cwds.append(str(kwargs.get("cwd", "")))
         return completed
 
-    monkeypatch.setattr(doctor_tools.subprocess, "run", _fake_run)
+    monkeypatch.setattr(doctor_tools, "bounded_probe_run", _fake_run)
 
     doctor_tools._check_npm_audit(False)
 
@@ -240,7 +240,7 @@ def test_doctor_npm_audit_audits_the_mirror_of_a_read_only_install(monkeypatch, 
         audited_cwds.append(str(kwargs.get("cwd", "")))
         return completed
 
-    monkeypatch.setattr(doctor_tools.subprocess, "run", _fake_run)
+    monkeypatch.setattr(doctor_tools, "bounded_probe_run", _fake_run)
 
     try:
         doctor_tools._check_npm_audit(False)

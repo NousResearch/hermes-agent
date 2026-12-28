@@ -20,10 +20,10 @@ def test_workspace_runtime_findings_are_not_dismissed_as_build_tooling(tmp_path,
     result = subprocess.CompletedProcess(audit_args, 1, stdout=audit_output)
     issues = []
 
-    with patch.object(doctor_tools.subprocess, "run", return_value=result) as run:
+    with patch.object(doctor_tools, "bounded_probe_run", return_value=result) as probe:
         doctor_tools._audit_one("pnpm", tmp_path, f"{workspace} workspace", audit_args[3:], issues)
 
-    assert run.call_args.args[0] == audit_args
+    assert probe.call_args.args[0] == audit_args
     output = capsys.readouterr().out
     assert "runtime and build dependencies" in output
     assert "not runtime" not in output

@@ -349,7 +349,7 @@ def _rollback(snapshots, results, folders, claims):
     return ("; ".join(notes) if notes else "all touched skills rolled back"), bool(notes)
 
 
-_ADVISORY_KEYS = ("lint_warnings", "lint_hint")
+_ADVISORY_KEYS = ("lint_warnings", "lint_hint", "syntax_error")
 
 
 def _skill_manage_batch(operations, default_name: str | None = None, task_id: str | None = None,
@@ -414,6 +414,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
             return tool_error(snap_err, success=False)
         # Single-op path with the gate bypassed (the batch already cleared/staged it).
         results = []
+        latest = {}  # (skill, file) -> its newest row
         pending = []  # (folder, publish) per applied op: history and usage are written only on commit
         rollback_failed = False
         token = _smt._skill_gate_bypass.set(True)
@@ -447,6 +448,10 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 # Advisory payloads (linter findings, org-sharing note) ride on the op result; the
                 # compact success row otherwise hides them and the model never sees a finding.
                 entry.update({k: parsed[k] for k in _ADVISORY_KEYS if parsed.get(k) is not None})
+                # Report the file the batch leaves behind, not a break a later op already repaired.
+                target = (names[i], Path(op.get("file_path") or "SKILL.md"))
+                latest.get(target, {}).pop("syntax_error", None)
+                latest[target] = entry
                 results.append(entry)
         finally:
             _batch_history.reset(history_token)

@@ -488,6 +488,29 @@ def rate_limit_hold(
     return "rate_limit_cooldown" if (now - ended_at) < hold else None
 
 
+# Run-metadata marker on the ``blocked`` run the prev-worker guard's own escalation records.
+RESPAWN_GUARD_ESCALATION_KEY = "respawn_guard_escalation"
+
+
+def latest_ended_worker_run(conn: sqlite3.Connection, task_id: str) -> Optional[sqlite3.Row]:
+    """Newest ended run that can speak for the previous worker, or None.
+
+    The prev-worker guard's escalation blocks the card, and that records a run of its own. No
+    worker ever ran in it, so it says nothing about the worker that caused the hold: reading it as
+    the latest attempt would drop the hold on a plain unblock and put a takeover ack on the wrong
+    run. Only that marked, never-claimed run is skipped; every other ended run counts.
+    """
+    for row in conn.execute(
+        "SELECT id, metadata, started_at, outcome, claim_lock, worker_pid FROM task_runs "
+        "WHERE task_id = ? AND ended_at IS NOT NULL ORDER BY id DESC",
+        (task_id,),
+    ):
+        never_ran = row["claim_lock"] is None and row["worker_pid"] is None
+        if not (never_ran and _kb._json_dict(row["metadata"]).get(RESPAWN_GUARD_ESCALATION_KEY)):
+            return row
+    return None
+
+
 def check_respawn_guard(
     conn: sqlite3.Connection, task_id: str, *, lane: str = "ready",
     board: Optional[str] = None,
@@ -495,8 +518,17 @@ def check_respawn_guard(
     """Return a guard reason if ``task_id`` should NOT be re-spawned, else None.
 
     Called per ready/review row before any claim attempt. Priority order:
-    ``"infrastructure_cooldown"`` (latest run is a ``spawn_failed`` the host
-    refused — no restart-safe scope — within the cooldown; never counted),
+    ``"prev_worker_alive"`` (defence in depth: the just-closed run's worker
+    pid is still alive on this host, regardless of why the run was closed)
+    / ``"prev_worker_cross_host_unknown"`` (the run was recorded on a
+    different host AND closed with an outcome where a live remote worker is
+    plausible — crash/timeout/reclaim/stale, see
+    :data:`_CROSS_HOST_HOLD_OUTCOMES` — so this host cannot verify its
+    liveness; a cross-host run that closed cleanly is NOT held) — see
+    :func:`_prev_worker_alive_guard_info`; applies to BOTH lanes, unlike the
+    two duplicate-*work* guards below), then ``"infrastructure_cooldown"``
+    (latest run is a ``spawn_failed`` the host refused — no restart-safe
+    scope — within the cooldown; never counted),
     ``"rate_limit_cooldown"`` (latest run ``rate_limited`` within the cooldown;
     checked BEFORE ``blocker_auth`` because the run's own recorded error is
     quota-flavored and would otherwise park the task forever — that path never
@@ -511,7 +543,9 @@ def check_respawn_guard(
     handoff event followed the comment: the named profile must work on that
     PR). The review lane skips the last two: they are the *inputs* to a review
     handoff. Stale / dead claim locks are NOT a guard reason — the reclaim
-    passes own those.
+    passes own those; the prev-worker reasons fire only while the pid is
+    genuinely still running (same host) or its host cannot be ruled out
+    (cross-host).
     """
     row = conn.execute(
         "SELECT last_failure_error FROM tasks WHERE id = ?",
@@ -519,6 +553,19 @@ def check_respawn_guard(
     ).fetchone()
     if row is None:
         return None
+
+    # 0. Defence in depth: a still-alive previous worker must never be joined
+    #    by a second writer, independent of lane and independent of whether
+    #    the prior run's classification (crashed/timed_out/etc.) was correct.
+    #    Cross-host: unverifiable liveness fails CLOSED rather than silently
+    #    spawning beside a worker that may still be running elsewhere.
+    #    ``kanban_db_dispatch`` owns the helper; import late (it re-imports
+    #    this module at its bottom, so a top-level import would be a cycle).
+    from hermes_cli import kanban_db_dispatch as _dispatch
+
+    prev_worker_info = _dispatch._prev_worker_alive_guard_info(conn, task_id)
+    if prev_worker_info is not None:
+        return prev_worker_info["reason"]
 
     now = int(time.time())
 

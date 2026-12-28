@@ -605,6 +605,25 @@ async def test_mattermost_top_level_channel_post_is_thread_root():
     assert msg_event.message_id == "top_post_123"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel_type, expected", [("D", None), ("O", "root_post_1")])
+async def test_mattermost_flat_mode_keeps_dm_thread_reply_in_dm_session(channel_type, expected):
+    adapter = _make_adapter()
+    adapter._reply_mode = "off"
+    adapter._bot_user_id = "bot_user_id"
+    adapter._bot_username = "hermes-bot"
+    adapter.handle_message = AsyncMock()
+    post_data = {"id": "reply_2", "user_id": "user_123", "channel_id": "chan_456",
+                 "message": "@hermes-bot and now?", "root_id": "root_post_1"}
+
+    await adapter._handle_ws_event({
+        "event": "posted",
+        "data": {"post": json.dumps(post_data), "channel_type": channel_type, "sender_name": "@alice"},
+    })
+
+    assert adapter.handle_message.call_args[0][0].source.thread_id == expected
+
+
 # ---------------------------------------------------------------------------
 # Multiplex secondary-profile scope
 # ---------------------------------------------------------------------------

@@ -7,19 +7,29 @@ Desktop's ``hermes gateway ensure``, ``hermes chat``), so ensure replaces that o
 ``hermes gateway stop`` would stop it (a planned-stop marker in the owner's home, then SIGTERM; a
 bounded wait; a start-time-guarded force kill), and then starts the current one the normal way.
 
+A gateway older than the control socket (releases up to v2026.8.19) answers nothing at all;
+``gateway_runtime_presocket`` reads the same facts from the records beside the runtime lock it holds.
+
 Refused, never stopped:
 - a gateway that speaks a NEWER runtime protocol than this client (a downgrade must not kill it);
 - a gateway of another install: its home resolves outside this install's root (a profile symlinked
   into another HERMES root), or the process serves another home than the socket that answered;
 - anything whose ``identify`` cannot be pinned to one live process (pid/start time disagree, our
-  own process, not a gateway).
+  own process, not a gateway);
+- a gateway that is working: ``hermes gateway stop`` asks before it ends live work, and nobody can be
+  asked here;
+- one without a control socket that nothing of this version would replace (``presocket_refusal``).
 """
 from __future__ import annotations
 
+from contextlib import closing
 import os
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
+
+from hermes_cli.sqlite_safe_read import connect_tracked
 
 # Graceful drain before the guarded force kill; an idle old gateway exits in well under a second.
 _GRACEFUL_STOP_SECONDS = 10.0
@@ -30,6 +40,10 @@ REFUSAL_DETAIL = {
     "owner_newer": "a newer Hermes's gateway owns this profile; update Hermes or run: hermes gateway stop",
     "foreign_install": "another Hermes install's gateway owns this profile; stop it there: hermes gateway stop",
     "owner_unverified": "an older Hermes gateway owns this profile and was not verified; run: hermes gateway stop",
+    "owner_working": "an older Hermes gateway is still working; retry once it is done, or run: hermes gateway stop",
+    "owner_not_folded": "an older Hermes gateway serves only this profile; update Hermes and run: "
+                        "hermes gateway migrate --multiplex",
+    "owner_service_older": "an older Hermes gateway's service would start it again; run: hermes gateway uninstall",
     "owner_did_not_exit": "an older Hermes gateway owns this profile and did not stop; run: hermes gateway stop",
     "owner_unreachable": "an older Hermes gateway owns this profile; run: hermes gateway stop",
 }
@@ -42,16 +56,19 @@ def _install_root() -> Path:
 
 def _identify(home: Path, timeout: float) -> tuple[Path, dict] | None:
     """``(control_home, identify payload)`` of the process answering for *home*: its own socket, or
-    the default multiplexer's for a served named profile (the same order discovery uses)."""
+    the default multiplexer's for a served named profile (the same order discovery uses). An owner
+    without a socket is described by its records."""
     from hermes_cli.gateway_runtime_discovery import query_identify
     from hermes_cli.gateway_runtime_multiplex import multiplexer_root_for
+    from hermes_cli.gateway_runtime_presocket import presocket_owner
     for control in (home, multiplexer_root_for(home)):
         if control is None:
             continue
         try:
             return control, query_identify(control, timeout=timeout)
         except (FileNotFoundError, ConnectionRefusedError):
-            continue
+            if (payload := presocket_owner(control)) is not None:
+                return control, payload
     return None
 
 
@@ -85,6 +102,55 @@ def _verified_owner(control: Path, payload: dict) -> tuple[int, Any] | str:
     except (TypeError, ValueError):
         return "owner_unverified"
     return pid, current
+
+
+# The run ledger of releases since v2026.7.20 names the process of each cron run.
+_RUNS_NOW = "SELECT COUNT(*) FROM executions WHERE pid = ? AND status IN ('claimed', 'running')"
+_RAN_AT = """SELECT COUNT(*) FROM executions
+             WHERE pid = ? AND julianday(?) BETWEEN julianday(claimed_at) AND julianday(finished_at)"""
+# An older one shows only the runs that have an agent: the session is open, and gets its title as the run ends.
+_OPEN_CRON_SESSIONS = r"""SELECT COUNT(*) FROM sessions
+                          WHERE started_at > ? AND id LIKE 'cron\_%' ESCAPE '\' AND ended_at IS NULL AND title IS NULL"""
+
+
+def _count(db: Path, query: str, *values: Any) -> int:
+    try:
+        with closing(connect_tracked(f"{db.as_uri()}?mode=ro", tracking_path=db, uri=True, timeout=1.0)) as conn:
+            return conn.execute(query, values).fetchone()[0]
+    except sqlite3.Error:
+        return 0  # no such file or table
+
+
+def _count_cron_runs(control: Path, query: str, *values: Any) -> int:
+    """Over the ledgers of the gateway's own home and of the agents it serves."""
+    ledgers = control / "cron/executions.db", *control.glob("profiles/*/cron/executions.db")
+    return sum(_count(ledger, query, *values) for ledger in ledgers)
+
+
+def _open_cron_sessions(control: Path) -> int:
+    try:
+        booted = (control / "gateway.pid").stat().st_mtime
+    except OSError:
+        return 0
+    return _count(control / "state.db", _OPEN_CRON_SESSIONS, booted)  # one opened earlier is a crash's
+
+
+def _working(control: Path, pid: int) -> bool:
+    """Whether the verified owner *pid* runs live work. Releases before v0.23.0 cannot be asked, so their records
+    answer. The count in the status record is written only when a chat turn starts or ends: its age says nothing,
+    and the cron jobs of that moment are in it (since v2026.7.20) while later ones are not."""
+    from gateway.control_socket import query_gateway_control
+    from gateway.status import parse_active_agents, read_runtime_status
+    work = query_gateway_control(control, "active-work")
+    if work is not None:
+        return bool(parse_active_agents(work.get("active_agents")) or work.get("active_work"))
+    if _count_cron_runs(control, _RUNS_NOW, pid) or _open_cron_sessions(control):
+        return True
+    status = read_runtime_status(control / "gateway_state.json") or {}
+    if status.get("pid") != pid:
+        return False
+    over = _count_cron_runs(control, _RAN_AT, pid, status.get("updated_at"))
+    return parse_active_agents(status.get("active_agents")) > over or bool(status.get("active_work"))
 
 
 def _write_planned_stop(control: Path, pid: int, start_time: Any) -> None:
@@ -138,8 +204,10 @@ def retire_sessions_only_owner(home: Path | None = None, pid: int | None = None,
 
 def replace_incompatible_owner(home: Path, *, deadline: float) -> str | None:
     """Stop the older-Hermes gateway answering for *home*; None once it is gone, else a refusal code
-    (see :data:`REFUSAL_DETAIL`). Never starts anything: the caller's ensure loop does that."""
+    (see :data:`REFUSAL_DETAIL`). Never starts anything: the caller's ensure loop does that. Raises
+    ``RuntimeStartError`` when the service of an owner without a control socket would refuse that start."""
     from gateway.status import terminate_pid
+    from hermes_cli.gateway_runtime_presocket import older_launchd_job, presocket_refusal, unload_launchd_job
     budget = deadline - time.monotonic()
     if budget <= 0:
         return "owner_unreachable"
@@ -154,10 +222,22 @@ def replace_incompatible_owner(home: Path, *, deadline: float) -> str | None:
     if isinstance(verdict, str):
         return verdict
     pid, start_time = verdict
-    _write_planned_stop(control, pid, start_time)
+    if _working(control, pid):
+        return "owner_working"
+    marked = start_time
+    if payload.get("presocket"):
+        if refusal := presocket_refusal(control, payload, deadline=deadline):
+            return refusal
+        # It compares the marker's start time with its own reading exactly, and on macOS that reading moves
+        # when the wall clock is stepped: a mismatch turns the planned stop into a crash (exit 1). Without
+        # one, the PID and the marker's short TTL decide (releases since v2026.6.5).
+        marked = None
+    job = older_launchd_job(control, deadline=deadline)
+    _write_planned_stop(control, pid, marked)
     graceful = min(_GRACEFUL_STOP_SECONDS, max(deadline - time.monotonic() - _FORCED_STOP_SECONDS, 1.0))
     try:
-        if os.name != "nt":
+        # One SIGTERM, right after the marker: an owner that has taken the marker reads a later one as unplanned.
+        if not unload_launchd_job(job, pid, deadline=deadline) and os.name != "nt":
             # Windows has no SIGTERM for an asyncio loop: the marker watcher IS its graceful stop.
             terminate_pid(pid, expected_start_time=start_time)
         if _wait_gone(pid, graceful):

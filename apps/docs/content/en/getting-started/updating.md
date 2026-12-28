@@ -245,6 +245,11 @@ API, ACP, cron, agent chat). What an existing install sees on its first update:
   with `/discard <admission_id>` in `hermes chat` (or the Desktop/TUI equivalent), or from a
   script with `hermes sessions discard <session> --yes`, before later inputs run. A cron delivery a gateway had claimed but not finished is likewise
   fenced `unknown` and recorded `delivery_failed`.
+- **An older login service on macOS still starts the older gateway.** `hermes update` renews that
+  LaunchAgent. The Desktop app, installed beside an older source install, leaves it as it is: the
+  older gateway starts at login and runs until you open the app, which replaces it. To start the
+  current gateway at login, turn **Settings → System → Startup → Run Hermes in the background at
+  login** off and on again, or run the current version's `hermes gateway install --no-start-now`.
 - **Rolling back is unsupported once the new gateway has written `state.db`.** See
   [Rolling back to an older release](#rolling-back-to-an-older-release).
 

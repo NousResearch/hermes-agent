@@ -19,6 +19,7 @@ from xml.parsers.expat import ExpatError
 
 from gateway.runtime_contract import RuntimeState
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli.gateway_runtime_presocket import OlderLaunchdJob
 from hermes_platform.resolver import system_tool
 
 
@@ -71,6 +72,7 @@ class ExistingService:
     backend: str
     start_argv: tuple[str, ...]
     running: bool = False
+    older: bool = False  # written by an installer before v2026.8.31, for a checkout that may still be as old
 
 
 def _run(argv: list[str] | tuple[str, ...], deadline: float, *, encoding: str | None = "utf-8",
@@ -84,6 +86,8 @@ def _run(argv: list[str] | tuple[str, ...], deadline: float, *, encoding: str | 
 def _verify_binding(verify, *args, **kwargs):
     try:
         return verify(*args, **kwargs)
+    except OlderLaunchdJob:
+        raise
     except (ValueError, TypeError, KeyError, AttributeError, ExpatError) as exc:
         reason = str(exc)
         if reason in {"profile_mismatch", "service_account_mismatch", "service_disabled"}:
@@ -163,7 +167,7 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
                 raise RuntimeStartError(reason) from None
             raise RuntimeStartError("service_identity_unverified", detail=_unverified_detail(exc)) from None
         found.append(ExistingService("systemd", tuple([*command, "--no-ask-password", "start", unit]),
-                                     state != "inactive"))
+                                     state != "inactive", "HERMES_SUPERVISED_CHILD=" not in props["Environment"]))
     if len(found) > 1:
         raise RuntimeStartError("service_scope_conflict", "conflict")
     return found[0] if found else None
@@ -336,6 +340,10 @@ def discover_existing_gateway_service(home: Path, *, deadline: float) -> Existin
         raise RuntimeStartError("unsupported_supervisor_platform")
     try:
         return backend(home, deadline)
+    except OlderLaunchdJob:
+        # Left for the next login. Moving it to this version is `hermes gateway start` / `install`, never
+        # client startup; ``unload_login_job`` keeps it out of the unmanaged start's way.
+        return None
     except subprocess.TimeoutExpired:
         raise TimeoutError from None
     except (OSError, ValueError) as exc:

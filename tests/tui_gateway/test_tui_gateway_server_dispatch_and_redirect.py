@@ -157,7 +157,7 @@ def test_session_compress_reports_aborted_summary_without_success(monkeypatch):
 
 def test_session_compress_syncs_session_key_after_rotation(monkeypatch):
     """LCM notification follows the TUI's final session-key transition."""
-    from agent.conversation_compression import (
+    from agent.compaction.conversation_compression import (
         _queue_context_engine_compression_notification,
     )
 
@@ -208,7 +208,7 @@ def test_session_compress_syncs_session_key_after_rotation(monkeypatch):
 
 
 def test_session_compress_sync_failure_discards_lcm_notification(monkeypatch):
-    from agent.conversation_compression import (
+    from agent.compaction.conversation_compression import (
         _queue_context_engine_compression_notification,
     )
 

@@ -443,7 +443,7 @@ def _idle_compaction(
     ``_last_activity_ts`` only as a fallback); a cheap gap check gates the estimate.
     Returns True when a compaction pass ran and an interrupt is pending after it."""
     from agent.context_engine import automatic_compaction_status_message
-    from agent.conversation_compression import conversation_history_after_compression, IDLE_COMPACTION_STATUS_TEMPLATE
+    from agent.compaction.conversation_compression import conversation_history_after_compression, IDLE_COMPACTION_STATUS_TEMPLATE
     from agent.turn_interrupt_exit import is_interrupt_requested
     messages = out.messages
     _idle_after = getattr(agent, "compression_idle_compact_after_seconds", 0)
@@ -639,7 +639,7 @@ def _run_preflight_passes(
     the loop's sites, default 3), after the recoverable projection when it alone fits."""
     from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.context_engine import automatic_compaction_status_message
-    from agent.conversation_compression import (
+    from agent.compaction.conversation_compression import (
         compression_skipped_due_to_lock, conversation_history_after_compression, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
     )
     from agent.turn_interrupt_exit import is_interrupt_requested
@@ -771,7 +771,7 @@ def _engine_preflight_maintenance(
     """Engine-driven sub-threshold preflight maintenance: engines overriding
     ``should_compress_preflight()`` get exactly ONE ``compress()`` pass; a no-op never
     touches ``blocked``."""
-    from agent.conversation_compression import conversation_history_after_compression
+    from agent.compaction.conversation_compression import conversation_history_after_compression
     _engine_preflight = getattr(_compressor, "should_compress_preflight", None)
     if not callable(_engine_preflight):
         return
@@ -952,7 +952,7 @@ def run_preflight_compression(
     from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
     from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.turn_interrupt_exit import is_interrupt_requested
-    from agent.conversation_compression import (
+    from agent.compaction.conversation_compression import (
         compression_blocked_transiently, compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression, PRE_API_COMPRESSION_STATUS_TEMPLATE,
     )
     from agent.compaction.summary import accepts_keyword_argument
@@ -1186,7 +1186,7 @@ def compress_after_tool_results(
     can pause it for the rest of the turn (#163542)."""
     from agent.compaction._feasibility import ensure_compression_feasibility_checked
     from agent.compaction.modes.prepared import defer_for_running_prepared
-    from agent.conversation_compression import compression_skipped_due_to_lock, conversation_history_after_compression
+    from agent.compaction.conversation_compression import compression_skipped_due_to_lock, conversation_history_after_compression
     from agent.conversation_loop import (
         _HANDOFF_SKIP_FINAL_RESPONSE, _midturn_request_pressure_tokens,
         _should_skip_model_call_for_reference_handoff,
@@ -1481,7 +1481,7 @@ def _session_compression_lock(agent: Any) -> Iterator[bool]:
     while another holder has it or the lock lookup/acquire fails; ``True`` without a lock only where the
     summary path also runs unlocked (no store or session, or a store without the lock API)."""
     from agent.agent_init_session import agent_interface
-    from agent.conversation_compression import _compression_lock_holder, _resolve_lock_api
+    from agent.compaction.conversation_compression import _compression_lock_holder, _resolve_lock_api
 
     db, sid, store = agent._session_db, agent.session_id or "", agent_interface(agent)
     try_acquire, lookup_error = _resolve_lock_api(db, store)
@@ -1534,7 +1534,7 @@ def _proactive_tool_result_prune(
     tool iteration); the material stays in context for the checkpointed threshold compaction.
     """
     from agent.compaction.summary import accepts_keyword_argument
-    from agent.conversation_compression import _reset_read_dedup_caches
+    from agent.compaction.conversation_compression import _reset_read_dedup_caches
     if getattr(agent, "compression_checkpoint_required", False) is True:
         from agent.compaction.persistence.store import (
             _prune_would_have_run, _record_checkpoint_gate_suppression,

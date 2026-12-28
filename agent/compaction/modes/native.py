@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 # Codex app-server compaction logs under the facade's logger name so log consumers keep one source.
-_codex_logger = logging.getLogger("agent.conversation_compression")
+_codex_logger = logging.getLogger("agent.compaction.conversation_compression")
 
 # Names releases imported through ``agent.native_compaction`` / ``agent.compaction.native_compaction``
 # that this module only re-exports from their owner; resolved on first read (``__getattr__``).
@@ -849,7 +849,7 @@ def wrap_compress_with_native_manual(
 
 
 # --- Codex app-server compaction ---------------------------------------------------------------------------
-# The route ``compress_context`` takes for Codex-owned threads. ``agent.conversation_compression`` imports it at
+# The route ``compress_context`` takes for Codex-owned threads. ``agent.compaction.conversation_compression`` imports it at
 # module level, so nothing here imports the facade at module level (import cycle): its shared helpers are
 # imported inside the functions that use them.
 
@@ -876,7 +876,7 @@ def _record_codex_compaction_failure(agent: Any, error: str) -> None:
     The codex path returns the transcript unchanged, so without a cooldown the still-over-threshold session
     would retry every turn."""
     from agent.context_compressor import _SUMMARY_FAILURE_COOLDOWN_SECONDS
-    from agent.conversation_compression import _swallow
+    from agent.compaction.conversation_compression import _swallow
     compressor = getattr(agent, "context_compressor", None)
     recorder = getattr(compressor, "_record_compression_failure_cooldown", None)
     if not callable(recorder):
@@ -893,7 +893,7 @@ def _compress_context_via_codex_app_server(
     Rewriting the local transcript would not shrink the Codex thread, so Codex compacts its own thread and
     Hermes' transcript is left unchanged. Every exit, raising ones included, logs one attempt record."""
     from agent.compaction.ui.telemetry import _emit_bypassed_attempt_telemetry
-    from agent.conversation_compression import (
+    from agent.compaction.conversation_compression import (
         COMPACTION_STATUS, _CompressionActivityHeartbeat, _emit_compaction_done, _existing_system_prompt,
         _reset_read_dedup_caches, _swallow,
     )

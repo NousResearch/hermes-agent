@@ -20,10 +20,10 @@ from unittest.mock import patch
 
 import pytest
 
-import agent.conversation_compression as cc
+import agent.compaction.conversation_compression as cc
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.context_compressor import SUMMARY_PREFIX, pin_summary_route
-from agent.conversation_compression import CompressionCommitFence, run_compress_context_with_progress_timeout
+from agent.compaction.conversation_compression import CompressionCommitFence, run_compress_context_with_progress_timeout
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 

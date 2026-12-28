@@ -637,7 +637,7 @@ class GatewayModelCommandsMixin:
         session_key = self._session_key_for_source(source)
         ctx = _ModelSwitchContext(
             # Gateway routing columns — forward ALL of them at CREATE time, same fix as the
-            # compression-rotation bug in agent/conversation_compression.py. Without these, the branched
+            # compression-rotation bug in agent/compaction/conversation_compression.py. Without these, the branched
             # child row has NULL routing columns until switch_session() below calls
             # _record_gateway_session_peer() — a crash/kill anywhere between here and there (most plausibly
             # mid-history-copy, since each append_message call a few lines down is independently

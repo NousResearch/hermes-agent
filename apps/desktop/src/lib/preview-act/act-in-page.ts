@@ -69,7 +69,7 @@ export function buildActKit(doc: Document): ActKit {
   const naming = namingKit(doc, secrets)
 
   return {
-    dropdown: dropdownKit(secrets),
+    dropdown: dropdownKit(doc, secrets),
     identity: identityKit(naming),
     naming,
     visibility: visibilityKit(doc, doc.defaultView)
@@ -718,7 +718,7 @@ export function actEngineSource(): string {
   var secrets = (${secretKit.toString()})();
   var naming = (${namingKit.toString()})(doc, secrets);
   var kit = {
-    dropdown: (${dropdownKit.toString()})(secrets),
+    dropdown: (${dropdownKit.toString()})(doc, secrets),
     naming: naming,
     identity: (${identityKit.toString()})(naming),
     visibility: (${visibilityKit.toString()})(doc, doc.defaultView)

@@ -38,7 +38,8 @@ function responseAfter(stored: ChatMessagePart[], after: number): ChatMessagePar
   return stored.slice(after + 1, next < 0 ? undefined : next)
 }
 
-function holdsProse(response: ChatMessagePart[], part: ChatMessagePart): boolean {
+/** `shown` is the prose the screen already drew for this response: one stored line covers one shown line. */
+function holdsProse(response: ChatMessagePart[], shown: ChatMessagePart[], part: ChatMessagePart): boolean {
   if (part.type !== 'text' && part.type !== 'reasoning') {
     return false
   }
@@ -46,7 +47,10 @@ function holdsProse(response: ChatMessagePart[], part: ChatMessagePart): boolean
   const text = normalizeWs(part.text)
 
   // The store can be a few words ahead of the screen. The reverse is text only the screen has.
-  return response.some(other => other.type === part.type && normalizeWs(other.text).startsWith(text))
+  const holding = (parts: ChatMessagePart[]) =>
+    parts.filter(other => other.type === part.type && normalizeWs(other.text).startsWith(text)).length
+
+  return holding(response) > holding(shown)
 }
 
 const samePrompt = (left: ChatMessage | undefined, right: ChatMessage | undefined): boolean =>
@@ -100,28 +104,31 @@ function storedCallAt({ parts, prompts }: StoredSteps, call: ToolCall, above: Ch
     : -1
 }
 
-/** The parts of a live bubble no stored row draws. */
-function unstoredParts(live: ChatMessage, above: ChatMessage[], steps: StoredSteps): ChatMessagePart[] {
+/** The parts of a live bubble that stored rows draw. */
+function storedParts(live: ChatMessage, above: ChatMessage[], steps: StoredSteps): ChatMessagePart[] {
   const stored = steps.parts
 
   const positions = new Map<ChatMessagePart, number>(
     callsOf(live).map(call => [call, storedCallAt(steps, call, above)])
   )
 
-  const lastAbove = above
-    .slice(above.findLastIndex(isTurnPrompt) + 1)
-    .flatMap(callsOf)
-    .at(-1)
+  const partsAbove = above.slice(above.findLastIndex(isTurnPrompt) + 1).flatMap(message => message.parts)
+  const lastAbove = partsAbove.findLast(part => part.type === 'tool-call')
 
   // The stored call the prose being looked at follows.
   let after = lastAbove ? stored.findLastIndex(part => sameToolCall(part, lastAbove)) : -1
+  let shown = responseAfter(partsAbove, lastAbove ? partsAbove.lastIndexOf(lastAbove) : -1)
 
   return live.parts.filter((part, index) => {
     if (part.type === 'tool-call') {
       after = positions.get(part) ?? -1
+      shown = []
 
-      return after < 0
+      return after >= 0
     }
+
+    const earlier = shown
+    shown = [...shown, part]
 
     const following = live.parts.slice(index).find(other => other.type === 'tool-call')
     const before = following ? (positions.get(following) ?? -1) : -1
@@ -129,7 +136,7 @@ function unstoredParts(live: ChatMessage, above: ChatMessage[], steps: StoredSte
     // Prose ahead of a stored call sits in that call's own row.
     const from = before >= 0 ? stored.findLastIndex((other, at) => at < before && other.type === 'tool-call') : after
 
-    return !((before >= 0 || after >= 0) && holdsProse(responseAfter(stored, from), part))
+    return (before >= 0 || after >= 0) && holdsProse(responseAfter(stored, from), earlier, part)
   })
 }
 
@@ -186,6 +193,10 @@ function withShownResults(messages: ChatMessage[], previous: ChatMessage[]): Cha
  * the stored step twice; dropping it whole lost text that has no row yet. The
  * call id is the proof: prose counts as stored only in the response next to a
  * stored call, so a line the model repeats at every step survives.
+ *
+ * The bubble is judged as the screen held it (`previous`), with every call it
+ * had: a caller may already have taken a stored call off its front, or put the
+ * owner's unsaved text in its place, and neither is a second copy of a step.
  */
 export function withoutStoredLiveSteps(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   const steps = storedSteps(messages)
@@ -198,7 +209,8 @@ export function withoutStoredLiveSteps(messages: ChatMessage[], previous: ChatMe
 
   const next = messages.flatMap(message => {
     const index = isLiveBubble(message) ? previous.findIndex(row => row.id === message.id) : -1
-    const parts = index < 0 ? message.parts : unstoredParts(message, previous.slice(0, index), steps)
+    const drawn = index < 0 ? [] : storedParts(previous[index], previous.slice(0, index), steps)
+    const parts = message.parts.filter(part => !drawn.some(other => other === part || sameToolCall(other, part)))
 
     if (parts.length === message.parts.length) {
       return [message]

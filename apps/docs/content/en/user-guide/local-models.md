@@ -208,6 +208,36 @@ in PM's store; `runtimes/llamacpp/` holds mutable presets and server state.
 Selecting a local model as your main model uses the standard
 `model.provider: llamacpp` + `model.default` settings.
 
+### Reuse a shared GGUF library on macOS or Linux
+
+To avoid downloading the same weights in each OS account, have a trusted
+administrator curate one directory of completed GGUFs, including every split
+shard. Put projectors and drafts in its `assets/` directory. Only share models
+whose licenses permit this use. Clients need read access, not write access.
+Keep the library and its parent path under trusted control. Never use another
+person's private Hermes home as the library.
+
+From a source checkout in the Hermes Python environment, run these commands
+as the **receiving user**. This example assumes a root-owned library. For a
+non-root publisher, specify their independently verified numeric UID instead.
+
+```sh
+python -m hermes_cli.local_runtime.shared_gguf /opt/gguf --owner-uid 0 --audit
+python -m hermes_cli.local_runtime.shared_gguf /opt/gguf --owner-uid 0 --apply
+```
+
+Without `--apply` the helper previews links. `--audit` optionally compares
+same-size regular files with SHA-256, counting each inode once. Logical
+duplicate bytes are not guaranteed savings, particularly with APFS clones.
+Nothing is deleted. The helper checks file type, owner, basic mode bits and
+shard naming, not ACLs, model contents or publisher authenticity.
+
+`--apply` creates missing symlinks in this account's model directory. It
+rejects conflicts up front and never replaces files. Run while both folders
+are idle; if interrupted, review and rerun. Rerun for new models. To roll back,
+remove only the new links after verifying their targets. This shares storage,
+not inference processes. Clients using only a shared API need no links.
+
 ## Requirements and limits
 
 - **Windows:** CUDA on supported NVIDIA targets, Vulkan on x64, or CPU.

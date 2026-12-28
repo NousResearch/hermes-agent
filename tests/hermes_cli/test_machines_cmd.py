@@ -175,6 +175,28 @@ def test_notes_survive_an_older_apps_save_and_never_reach_the_next_machine_of_th
     assert "description" not in row and "facts" not in row
 
 
+def test_a_probed_machine_without_hermes_is_tools_only_until_hermes_moves_in(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("hermes_cli.machines_cmd.resolve_ssh_binary", lambda **_kw: "/usr/bin/ssh")
+    answers = [SshResult(0, _SPARK_PROBE + "HERMES_ABSENT\n", ""), SshResult(255, "", "Connection refused"),
+               SshResult(0, _SPARK_PROBE + "HERMES_PRESENT\n", "")]
+    monkeypatch.setattr("hermes_cli.machines_cmd.run_ssh", lambda *_a, **_kw: answers.pop(0))
+
+    def tools_only() -> bool:
+        rows = json.loads(_run_cli(["list", "--json"], capsys)[1])["machines"]
+        return next(row for row in rows if row["id"] == "hass")["agent_tools_only"]
+
+    assert _run_cli(["add", "hass", "me@hass.lan"], capsys)[0] == 0
+    assert tools_only()
+    assert _run_cli(["test", "hass"], capsys)[0] == 1  # unreachable says nothing about Hermes
+    assert tools_only()
+    store.save_connection({"id": "hass", "kind": "ssh", "label": "hass", "host": "me@other.lan"})
+    assert not tools_only()  # another machine was never looked at
+    store.save_connection({"id": "hass", "kind": "ssh", "label": "hass", "host": "me@hass.lan"})
+    assert _run_cli(["test", "hass"], capsys)[0] == 0
+    assert not tools_only()
+
+
 def test_cli_entrypoint_saves_remote_profile_without_global_profile_collision(monkeypatch, tmp_path, capsys):
     from hermes_cli import main as cli_main
 

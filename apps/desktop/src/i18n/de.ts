@@ -2113,6 +2113,9 @@ export const deOverrides = {
       authenticatedTitle: 'Authentifiziert',
       authenticatedMessage: (server, count) => `${server}: ${count} Tools`,
       authenticate: 'Authentifizieren',
+      signInKept: server => `Ihre bisherige Anmeldung bei ${server} wird weiter verwendet.`,
+      keepSignIn: 'Behalten',
+      signedOut: server => `Von ${server} abgemeldet.`,
       noOutput: 'Noch keine Ausgabe.',
       deepLinkTitle: 'MCP-Server hinzufügen?',
       deepLinkDescription:
@@ -4152,6 +4155,7 @@ export const deOverrides = {
     switchProfileFailed: profile => `Wechsel zu ${profile} fehlgeschlagen`,
     willSendTo: profile => `Wird an ${profile} gesendet`,
     placeholderStarting: 'Hermes wird gestartet…',
+    placeholderPreparingPlugins: 'Plugins werden nach dem Update vorbereitet (Minuten)…',
     placeholderReconnecting: 'Verbindung zu Hermes wird wiederhergestellt…',
     placeholderFollowUp: 'Folge senden',
     useSuggestion: 'Vorschlag übernehmen',
@@ -4389,6 +4393,9 @@ export const deOverrides = {
     queueStuckTitle: 'Eingereihte Nachricht nicht gesendet',
     queueStuckBody:
       'Ein eingereihter Turn konnte nicht gesendet werden. Er ist noch in der Warteschlange — versuchen Sie, ihn erneut zu senden.',
+    queueUnsavedTitle: 'Eingereihte Nachricht nicht gespeichert',
+    queueUnsavedBody:
+      'Hermes konnte Ihre eingereihte Nachricht auf diesem Gerät nicht speichern. Sie wird trotzdem gesendet, aber lassen Sie Hermes bis dahin geöffnet, sonst geht die Nachricht verloren.',
     queueDroppedTitle: 'Eingereihte Eingabe verworfen',
     queueDroppedBody:
       'Dieser Hintergrund-Eintrag wurde verworfen, da seine Sitzung nach wiederholten Versuchen nicht fortgesetzt werden konnte. Die übrige Warteschlange ist unverändert.',

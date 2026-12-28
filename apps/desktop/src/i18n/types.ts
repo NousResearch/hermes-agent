@@ -1447,6 +1447,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       authenticatedTitle: string
       authenticatedMessage: (server: string, count: number) => string
       authenticate: string
+      signInKept: (server: string) => string
+      keepSignIn: string
+      signedOut: (server: string) => string
       noOutput: string
       deepLinkTitle: string
       deepLinkDescription: string
@@ -3198,6 +3201,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     switchProfileFailed: (profile: string) => string
     willSendTo: (profile: string) => string
     placeholderStarting: string
+    placeholderPreparingPlugins: string
     placeholderReconnecting: string
     placeholderFollowUp: string
     /** The key hint after a next-prompt suggestion: accepting fills the draft, never sends. */
@@ -3350,6 +3354,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     queueResumeTip: string
     queueStuckTitle: string
     queueStuckBody: string
+    queueUnsavedTitle: string
+    queueUnsavedBody: string
     queueDroppedTitle: string
     queueDroppedBody: string
     imageAttachmentLimit: (limit: number) => string

@@ -9,6 +9,7 @@ import { $gatewayState } from '@/store/session'
 import { SettingsOwnerContext } from '../settings/profile-scope'
 
 import { useConnectorsCount, useMessagingCount, usePluginsCount } from './capability-counts'
+import { ConnectorRpcError } from './connectors/data/rpc'
 
 const { request, connectors, config, pluginServers, messaging } = vi.hoisted(() => ({
   request: vi.fn(),
@@ -119,6 +120,20 @@ it('connectors settle as failed when either read fails, not as an endless skelet
 
   connectors.current = { data: { available: true, connectors: [{ connected: true }, { connected: false }] }, isError: false, refetch: vi.fn() }
   rerender()
+  expect(result.current).toMatchObject({ failed: false, value: 1 })
+})
+
+it('a signed-out account still counts the local connections instead of failing', () => {
+  connectors.current = {
+    data: undefined,
+    error: new ConnectorRpcError('Sign in to use connectors.', 4032, 'NEEDS_NOUS_AUTH'),
+    failureCount: 1,
+    isError: true,
+    refetch: vi.fn()
+  }
+  config.current = { data: { mcp_servers: { local: { command: 'npx' } } }, isError: false, refetch: vi.fn() }
+  const { result } = renderHook(() => useConnectorsCount('ops'))
+
   expect(result.current).toMatchObject({ failed: false, value: 1 })
 })
 

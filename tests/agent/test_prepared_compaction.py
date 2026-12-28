@@ -1,4 +1,4 @@
-"""Opt-in prepared compaction (``compression.prepare_ahead``, agent/compaction/prepared_compaction.py).
+"""Opt-in prepared compaction (``compression.prepare_ahead``, agent/compaction/modes/prepared.py).
 
 Behaviour contracts, with the summariser stubbed at its model boundary:
 
@@ -26,10 +26,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.compaction import prepared_compaction as pc
+from agent.compaction.modes import prepared as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
-from agent.compaction.prepared_compaction import PreparedCompaction
+from agent.compaction.modes.prepared import PreparedCompaction
 from hermes_cli.cli_session_mixin import CLISessionMixin
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -461,15 +461,14 @@ def test_compaction_waits_for_a_running_pass_and_forwards_its_progress():
 @pytest.mark.parametrize("host, idle", [("127.0.0.1", 10), ("192.168.1.2", 3610)])
 def test_join_counts_only_loopback_sleep_during_silent_prefill(monkeypatch, host, idle):
     from agent import conversation_compression, sleep_clock
-    from agent.compaction import conversation_compression_fence
-    from agent.compaction.conversation_compression_fence import CompressionCommitFence
-    from agent.compaction.conversation_compression_deadline import compression_call_clock, compression_deadline_scope
+    from agent.compaction.persistence import locks
+    from agent.compaction.persistence.locks import CompressionCommitFence, compression_call_clock, compression_deadline_scope
 
     now, awake = 1000.0, 1000.0
     fake = SimpleNamespace(monotonic=lambda: now)
     monkeypatch.setattr(pc, "time", fake)
     monkeypatch.setattr(conversation_compression, "time", fake)
-    monkeypatch.setattr(conversation_compression_fence, "time", fake)
+    monkeypatch.setattr(locks, "time", fake)
     monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: awake)
     cc, msgs = _compressor(), _messages(30)
     cc.gate = threading.Event()
@@ -512,14 +511,17 @@ def test_join_counts_only_loopback_sleep_during_silent_prefill(monkeypatch, host
 def test_join_shares_clock_key_across_pre_update_deadline_module(monkeypatch, host, idle):
     """A host started before hermes update already loaded the old deadline module; a prepared
     worker imported after the update must reuse its ContextVar key so loopback sleep still
-    counts only awake time and remote calls still count the full interval."""
+    counts only awake time and remote calls still count the full interval.
+
+    Reloading ``locks`` rebinds every class and process-wide object it holds (the commit fence, the
+    attestation table), so its namespace is restored afterwards: later tests keep the objects the
+    rest of the process imported."""
     import importlib
     import importlib.util
     import sys
 
     from agent import conversation_compression, sleep_clock
-    from agent.compaction import conversation_compression_deadline as new_mod
-
+    from agent.compaction.persistence import locks as new_mod
     old_spec = importlib.util.spec_from_file_location(
         "agent.conversation_compression_deadline", new_mod.__file__,
     )
@@ -528,19 +530,18 @@ def test_join_shares_clock_key_across_pre_update_deadline_module(monkeypatch, ho
     monkeypatch.setitem(sys.modules, "agent.conversation_compression_deadline", old_mod)
     old_spec.loader.exec_module(old_mod)
 
+    namespace = dict(vars(new_mod))
     reloaded = importlib.reload(new_mod)
     try:
         assert reloaded._fence_clock is old_mod._fence_clock
 
         now, awake = 1000.0, 1000.0
         fake = SimpleNamespace(monotonic=lambda: now)
-        from agent.compaction import conversation_compression_fence
         monkeypatch.setattr(pc, "time", fake)
-        monkeypatch.setattr(pc, "CompressionClock", reloaded.CompressionClock)
         monkeypatch.setattr(conversation_compression, "time", fake)
         monkeypatch.setattr(conversation_compression, "CompressionClock", old_mod.CompressionClock)
-        monkeypatch.setattr(conversation_compression_fence, "time", fake)
-        monkeypatch.setattr(conversation_compression_fence, "CompressionClock", old_mod.CompressionClock)
+        monkeypatch.setattr(reloaded, "time", fake)
+        monkeypatch.setattr(reloaded, "CompressionClock", old_mod.CompressionClock)
         monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: awake)
         cc, msgs = _compressor(), _messages(30)
         cc.gate = threading.Event()
@@ -578,8 +579,9 @@ def test_join_shares_clock_key_across_pre_update_deadline_module(monkeypatch, ho
         assert [call["worker"] for call in cc.calls] == [True]
         assert fence.deadline_monotonic == pytest.approx(now + 600 - idle)
     finally:
-        monkeypatch.delitem(sys.modules, "agent.conversation_compression_deadline", raising=False)
-        importlib.reload(new_mod)
+        monkeypatch.undo()  # before the restore, so it cannot write the reloaded objects back
+        vars(new_mod).clear()
+        vars(new_mod).update(namespace)
 
 
 def test_wait_ends_at_the_host_deadline_then_summarises_inline_and_the_pass_cannot_publish():

@@ -24,7 +24,7 @@ from agent.native_video import recover_video_refused
 from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
-from agent.compaction.native_compaction import is_native_compaction_rejection, native_compaction_enabled
+from agent.compaction.modes.native import is_native_compaction_rejection, native_compaction_enabled
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
 from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error
 from agent.error_surface import auth_kind
@@ -1945,7 +1945,8 @@ def route_classified_error(
         # Fixes #11314.
         _is_upstream = classified.reason == FailoverReason.upstream_rate_limit
         pool_may_recover = (
-            False if _is_upstream else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool)
+            False if _is_upstream
+            else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool, model=agent.model)
         )
         if not pool_may_recover:
             agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))

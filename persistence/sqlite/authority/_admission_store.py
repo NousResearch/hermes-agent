@@ -477,6 +477,28 @@ def revert_steer_input(holder, *, epoch: int, admission_id: str, generation: int
     return holder._execute_write(write)
 
 
+def send_session_input_next(holder, *, epoch: int, admission_id: str) -> tuple[dict, bool]:
+    """Give a still-queued admission the priority ``claim_session_input`` reads (``intent='redirect'``) and
+    resume the queue a Stop held, in one write: ``(row, kept)``, ``kept`` as ``resume_hold`` answers it. The
+    latest pick outranks every earlier redirect: it takes the first of their ``seq`` places and they move back
+    one. The digest stays the submission's own, so an exact retry of that submit still replays this row."""
+    def write(conn):
+        _epoch(conn, epoch)
+        row = _admission(conn, admission_id)
+        if row['status'] != 'queued':
+            raise AuthorityRefusal('admission_started')
+        conn.execute("UPDATE session_admissions SET intent='redirect' WHERE admission_id=?", (admission_id,))
+        places = conn.execute("SELECT seq, admission_id FROM session_admissions WHERE target_session_id=? "
+                              "AND status='queued' AND intent='redirect' ORDER BY seq", (row['target_session_id'],)).fetchall()
+        order = [admission_id, *(other for _, other in places if other != admission_id)]
+        moves = [(place[0], moved) for place, moved in zip(places, order) if place[1] != moved]
+        # ``seq`` is the primary key: free every place that changes hands before filling it.
+        conn.executemany('UPDATE session_admissions SET seq=-seq WHERE admission_id=?', [(moved,) for _, moved in moves])
+        conn.executemany('UPDATE session_admissions SET seq=? WHERE admission_id=?', moves)
+        return _row(_admission(conn, admission_id)), resume_hold(conn, row['target_session_id'])
+    return holder._execute_write(write)
+
+
 def rehome_queued_inputs(holder, *, epoch: int, old_session_id: str, new_session_id: str,
                          principal_prefix: str) -> list[str]:
     """Re-target the old owner's still-queued ``principal_prefix*`` admissions onto

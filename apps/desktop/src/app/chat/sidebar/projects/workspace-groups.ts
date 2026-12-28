@@ -1457,12 +1457,15 @@ export function mergePagedProjectHead(
   const keptOlderTail = mergedLoadedCount > freshIds.size
   const sessionIds = Array.from(new Set([...(freshHead.sessionIds ?? []), ...(existing.sessionIds ?? [])]))
 
-  const hasMore = keptOlderTail ? (existing.hasMore ?? false) : freshHead.hasMore
+  // An unpaged list has no cursor: where it ends short of the total, only the fresh page can load the rest.
+  const endsShort = existing.hasMore === undefined && mergedLoadedCount < freshHead.sessionCount
+  const paging = keptOlderTail && !endsShort ? existing : freshHead
+  const hasMore = paging.hasMore ?? false
 
   return {
     ...freshHead,
     hasMore,
-    nextCursor: keptOlderTail ? (existing.nextCursor ?? null) : (freshHead.nextCursor ?? null),
+    nextCursor: paging.nextCursor ?? null,
     pageTail: hasMore ? computeProjectPageTail({ repos }) : null,
     repos,
     sessionIds

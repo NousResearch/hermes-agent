@@ -9,6 +9,7 @@ import { $hermesStarting } from '@/store/boot'
 import { $remoteLaunchActive } from '@/store/remote-launch'
 import { $gatewayState } from '@/store/session'
 
+import { useStartingText } from './hooks/use-starting-text'
 import { SLOW_START_MS } from './portal/portal-placeholder'
 
 /**
@@ -67,6 +68,7 @@ export function ComposerConnectionNotice({
  */
 export function ComposerStartingNotice({ visible }: { visible: boolean }) {
   const { t } = useI18n()
+  const startingText = useStartingText()
   const remoteActive = useStore($remoteLaunchActive)
   const gatewayState = useStore($gatewayState)
   const remoteLaunchActive = remoteActive && gatewayState !== 'open'
@@ -79,7 +81,7 @@ export function ComposerStartingNotice({ visible }: { visible: boolean }) {
   return (
     <ComposerConnectionNotice
       machine={null}
-      message={remoteLaunchActive ? t.shell.gatewayMenu.connecting : t.composer.placeholderStarting}
+      message={remoteLaunchActive ? t.shell.gatewayMenu.connecting : startingText}
       reconnecting
     />
   )

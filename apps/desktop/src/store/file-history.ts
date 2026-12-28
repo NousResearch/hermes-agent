@@ -164,7 +164,7 @@ export function hasUnsavedEdits(
   dirty: Record<string, true> = $dirtyPreviewUrls.get(),
   tabs = $previewTabs.get()
 ): boolean {
-  return tabs.some(({ target }) => dirty[target.url] && isSamePath(target.path || target.source, path))
+  return tabs.some(({ id, target }) => dirty[id] && isSamePath(target.path || target.source, path))
 }
 
 export type RestoreOutcome = { kind: 'failed'; reason: string } | { kind: 'restored' } | { kind: 'unsaved' }

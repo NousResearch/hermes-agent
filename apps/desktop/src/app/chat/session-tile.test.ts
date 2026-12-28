@@ -76,7 +76,9 @@ describe('shouldResumeSessionTile', () => {
 
   it('reloads a bound tab on screen whose history was dropped to save memory', () => {
     expect(shouldResumeSessionTile({ ...live, runtimeId: 'rt-1', transcriptReleased: true })).toBe(true)
-    expect(shouldResumeSessionTile({ ...live, runtimeId: 'rt-1', transcriptReleased: true, resuming: true })).toBe(false)
+    expect(shouldResumeSessionTile({ ...live, runtimeId: 'rt-1', transcriptReleased: true, resuming: true })).toBe(
+      false
+    )
   })
 })
 
@@ -344,7 +346,6 @@ describe('requestCloseSessionTile', () => {
     expect($sessionTiles.get()).toEqual([{ runtimeId: 'rt-1', storedSessionId: 'stored-1' }])
   })
 })
-
 
 describe('sessionTileContent', () => {
   it('keeps an already-painted chat mounted after its runtime binding is cleared', () => {

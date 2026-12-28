@@ -129,10 +129,12 @@ it('only opens the chat when the link is stale, reused or made up, and never ans
 })
 
 // Windows' own toast parser is the judge of the XML: needs a Windows host.
-it.runIf(process.platform === 'win32')('Windows accepts the toast and reads back its text and links', async () => {
-  const { body, buttons, xml } = await packagedApp().show(approval)
+it.runIf(process.platform === 'win32')(
+  'Windows accepts the toast and reads back its text and links',
+  async () => {
+    const { body, buttons, xml } = await packagedApp().show(approval)
 
-  const script = `
+    const script = `
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $null = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime]
@@ -147,19 +149,21 @@ $root = $doc.DocumentElement
    icon = @($doc.GetElementsByTagName('image') | ForEach-Object { $_.GetAttribute('src') })
    buttons = @($doc.GetElementsByTagName('action') | ForEach-Object { $_.GetAttribute('arguments') }) } | ConvertTo-Json -Compress`
 
-  const run = spawnSync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    { encoding: 'utf8', timeout: 60_000, windowsHide: true }
-  )
+    const run = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { encoding: 'utf8', timeout: 60_000, windowsHide: true }
+    )
 
-  expect(run.status, run.stderr).toBe(0)
-  expect(JSON.parse(run.stdout)).toEqual({
-    app: 'NousResearch.HermesBundled_e60prshbsznhj',
-    buttons,
-    icon: ['file:///C:/Hermes%20art/icon.png'],
-    launch: body,
-    text: ['A & B', '<rm> "x" \u{1F389}'],
-    type: 'protocol'
-  })
-}, 90_000)
+    expect(run.status, run.stderr).toBe(0)
+    expect(JSON.parse(run.stdout)).toEqual({
+      app: 'NousResearch.HermesBundled_e60prshbsznhj',
+      buttons,
+      icon: ['file:///C:/Hermes%20art/icon.png'],
+      launch: body,
+      text: ['A & B', '<rm> "x" \u{1F389}'],
+      type: 'protocol'
+    })
+  },
+  90_000
+)

@@ -58,9 +58,7 @@ describe('resolveRemoteLaunchTarget', () => {
       ...baseDeps,
       decryptSecret,
       registry: {
-        connections: [
-          { authMode: 'token', id: 'tok-1', kind: 'remote', token: envelope, url: 'https://gw.example/' }
-        ],
+        connections: [{ authMode: 'token', id: 'tok-1', kind: 'remote', token: envelope, url: 'https://gw.example/' }],
         primary: 'tok-1',
         revision: 1,
         version: 2
@@ -186,11 +184,23 @@ describe('resolveRemoteLaunchTarget', () => {
   })
 
   it('includes per-profile HTTP remoteProfile in fingerprint so a changed mapping rejects the old picture (IeVZi)', () => {
-    const mk = (remoteProfile: string) => resolveRemoteLaunchTarget({
-      ...baseDeps,
-      config: { mode: 'local', profiles: { work: { authMode: 'token', mode: 'remote', remoteProfile, token: { encoding: 'plain', value: 'tok' }, url: 'https://gw.example' } } },
-      profile: 'work'
-    })
+    const mk = (remoteProfile: string) =>
+      resolveRemoteLaunchTarget({
+        ...baseDeps,
+        config: {
+          mode: 'local',
+          profiles: {
+            work: {
+              authMode: 'token',
+              mode: 'remote',
+              remoteProfile,
+              token: { encoding: 'plain', value: 'tok' },
+              url: 'https://gw.example'
+            }
+          }
+        },
+        profile: 'work'
+      })
     const a = mk('alpha')
     const b = mk('beta')
     expect(a?.remoteProfile).toBe('alpha')

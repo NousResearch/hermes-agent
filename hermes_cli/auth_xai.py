@@ -362,9 +362,13 @@ def _xai_oauth_discovery(timeout_seconds: float = 15.0) -> dict[str, str]:
     try:
         response = httpx.get(XAI_OAUTH_DISCOVERY_URL, headers={"Accept": "application/json"}, timeout=timeout_seconds)
     except Exception as exc:
-        raise _xai_err(f"xAI OIDC discovery failed: {exc}", "xai_discovery_failed") from exc
+        error = _xai_err(f"xAI OIDC discovery failed: {exc}", "xai_discovery_failed")
+        error.retryable = isinstance(exc, httpx.TransportError)  # no answer at all: nothing was said about the grant
+        raise error from exc
     if response.status_code != 200:
-        raise _xai_err(f"xAI OIDC discovery returned status {response.status_code}.", "xai_discovery_failed")
+        error = _xai_err(f"xAI OIDC discovery returned status {response.status_code}.", "xai_discovery_failed")
+        error.retryable = response.status_code >= 500
+        raise error
     try:
         payload = response.json()
     except Exception as exc:

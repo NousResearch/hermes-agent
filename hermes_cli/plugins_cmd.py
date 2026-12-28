@@ -1197,14 +1197,22 @@ def _project_plugins() -> _PluginInventory:
     """Rows of the project plugins the loader reads in this folder. Kept out of :func:`_discover_all_plugins`:
     nothing installed them and sessions never load them, so only list, show, enable and disable may see them;
     every other verb and the dashboard / TUI act on installs."""
+    from hermes_cli.plugin_identity import is_skipped_plugin_dir
     from hermes_cli.plugins_discovery import collect_directory_manifests, project_plugins_dir, resolve_manifest_winners
     from hermes_cli.plugins_manifest import manifest_key
     inventory = _PluginInventory()
-    root = project_plugins_dir()
-    if root is None or root.resolve() == _plugins_dir().resolve():  # the folder that holds the Hermes home
+    try:
+        root = project_plugins_dir()
+        if root is None or not root.is_dir() or root.samefile(_plugins_dir()):  # the folder that holds the Hermes home
+            return inventory
+    except OSError as exc:  # a deleted current folder, an unreadable .hermes
+        logger.warning("Skipping unreachable project plugin directory: %s", exc)
         return inventory
     broken: dict = {}
     _scan_level(root, "project", set(), "", 0, {}, broken, inventory.errors)
+    for directory in [d for d in inventory.errors if any(map(is_skipped_plugin_dir, d.relative_to(root).parts))]:
+        del inventory.errors[directory]
+    broken = {key: row for key, row in broken.items() if row[4] in inventory.errors}
     seen = {manifest_key(m): (m.name, m.version, m.description, "project", Path(m.path), manifest_key(m))
             for m in resolve_manifest_winners(collect_directory_manifests()).values() if m.source == "project" and m.path}
     inventory.extend(_with_diagnostics(seen, broken, for_maintenance=False))

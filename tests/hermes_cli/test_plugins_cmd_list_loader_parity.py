@@ -270,6 +270,42 @@ def test_project_plugin_never_switches_an_installed_plugin(project_plugins, fold
     assert plugins_cmd._get_enabled_set() == {"other"}
 
 
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("case", ["deleted folder", "unreadable .hermes", "looping link"])
+def test_unreachable_project_folder_does_not_hide_installed_plugins(project_plugins, capsys, case):
+    home, root, _enable = project_plugins
+    _write_plugin(home / "plugins", "healthy", "name: healthy\n")
+    project = root.parents[1]
+    if case == "deleted folder":
+        project.rmdir()
+    else:
+        root.parent.mkdir()
+        if case == "looping link":
+            root.symlink_to(root)
+        else:
+            root.parent.chmod(0)
+    try:
+        assert _listed(capsys)["healthy"]["source"] == "user"
+        plugins_cmd.cmd_show("healthy")
+        with pytest.raises(SystemExit):
+            plugins_cmd.cmd_enable("nope")
+        assert "No plugin named 'nope'" in capsys.readouterr().out
+    finally:
+        if root.parent.exists():
+            root.parent.chmod(0o700)
+
+
+def test_broken_manifest_in_a_folder_the_loader_ignores_is_not_listed(project_plugins, capsys):
+    _home, root, _enable = project_plugins
+    _write_plugin(root, "healthy", "name: healthy\n")
+    _write_plugin(root, ".install-abc", "name: [\n")
+    _write_plugin(root, "team/__cache__", "name: [\n")
+    _write_plugin(root, "__cache__/team", "name: [\n")
+    plugins_cmd.cmd_list(_args(json=True))
+    captured = capsys.readouterr()
+    assert [row["name"] for row in json.loads(captured.out)] == ["healthy"] and "does not load" not in captured.err
+
+
 def test_installed_plugin_keeps_its_name_beside_a_project_plugin(project_plugins, capsys):
     home, root, _enable = project_plugins
     _write_plugin(home / "plugins", "tools/one", "name: shared\n")

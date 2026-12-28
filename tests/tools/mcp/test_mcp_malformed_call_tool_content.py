@@ -43,6 +43,10 @@ def _call_with_raw_result(content: Any) -> dict[str, Any]:
     ({"type": "resource", "resource": {"mimeType": "text/csv", "text": "id,name\n1,alpha"}}, "id,name\n1,alpha"),
     ({"type": "tool_result", "content": [{"type": "image"}, {"type": "text", "text": "inner"}]},
      "[MCP content dropped: invalid image block]\ninner"),
+    ({"type": "tool_result", "content": []}, "[MCP content dropped: invalid tool_result block]"),
+    ({"type": "tool_result", "text": "job completed", "content": []}, "job completed"),
+    ({"type": "tool_result", "text": "summary", "content": [{"type": "text", "text": "inner"}]}, "summary\ninner"),
+    ({"type": "tool_result", "content": "as a string"}, "as a string"),
 ])
 def test_an_invalid_block_costs_neither_its_text_nor_the_blocks_beside_it(block: dict[str, Any], served: str) -> None:
     out = _call_with_raw_result([block, {"type": "text", "text": "row_1=alpha"}])

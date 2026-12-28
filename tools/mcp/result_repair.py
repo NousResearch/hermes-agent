@@ -54,21 +54,23 @@ def _repair_block(block: Any, is_valid: Callable[[Any], bool]) -> list:
     """The valid blocks to serve in place of *block*."""
     if is_valid(block):
         return [block]
-    if isinstance(block, str):
+    if isinstance(block, str) and block.strip():
         return [_text(block)]
     if not isinstance(block, dict):
         return [_dropped_notice(block)]
     bare = {key: value for key, value in block.items() if key not in ("annotations", "_meta")}
     if is_valid(bare):
         return [bare]
-    if block.get("type") not in _CONTENT_TYPES and isinstance(block.get("content"), list):
-        # A wrapper MCP does not have, e.g. {"type": "tool_result", "content": [...]}: serve its children.
-        return [kept for child in block["content"] for kept in _repair_block(child, is_valid)]
     resource = block.get("resource")
     body = resource if isinstance(resource, dict) else block
-    if isinstance(body.get("text"), str):
-        return [_text(body["text"])]
-    return [_dropped_notice({**body, "type": block.get("type")})]
+    text = body.get("text")
+    kept = [_text(text)] if isinstance(text, str) and text.strip() else []
+    if block.get("type") not in _CONTENT_TYPES:
+        # A wrapper MCP does not have, e.g. {"type": "tool_result", "content": [...]}: serve its children too.
+        inner = block.get("content")
+        for child in inner if isinstance(inner, list) else [inner] if isinstance(inner, str) and inner else []:
+            kept += _repair_block(child, is_valid)
+    return kept or [_dropped_notice({**body, "type": block.get("type")})]
 
 
 def repair_call_tool_result(raw: Any, version: str) -> Optional[dict]:

@@ -17,7 +17,7 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any, Iterator, MutableMapping, Optional
+from typing import Any, Callable, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
 from gateway.platforms.event import MessageEvent
@@ -355,21 +355,36 @@ def typing_pause_key(chat_id: Any, metadata: Optional[dict]) -> tuple:
     return chat_id, (metadata or {}).get("thread_id")
 
 
-# Inline markdown-stripping rules, applied in order: bold, italic, bold/italic
-# underscore, code fence markers, inline code, headings. Links and the newline
-# squeeze run after these, in that order (see ``strip_markdown``).
-_STRIP_RULES = (
-    (re.compile(r"\*\*(.+?)\*\*", re.DOTALL), r"\1"),
-    (re.compile(r"\*(.+?)\*", re.DOTALL), r"\1"),
-    (re.compile(r"\b__(?![\s_])(.+?)(?<![\s_])__\b", re.DOTALL), r"\1"),
-    (re.compile(r"\b_(?![\s_])(.+?)(?<![\s_])_\b", re.DOTALL), r"\1"),
+# Emphasis markers, in order: bold, italic, then the underscore forms. A marker next to
+# whitespace on its inside edge is a bullet or literal (``2 * 3 * 4``), and so is a star that
+# follows a letter or digit in ASCII text (``5*3``, ``x**2``); ``GPT**模型**`` is still bold.
+# A star span never runs into the next paragraph or list item (``- *.png`` / ``- 1920*1080``).
+_STAR_SPAN = r"(?![\s*])((?:[^\n]|(?=\n)(?!\n\s*(?:\n|[-*+>#|]|\d+[.)])).)+?)(?<![\s*])"
+STAR_EMPHASIS_RULES = (
+    (re.compile(r"(?:(?<![A-Za-z0-9])|(?=\*\*[^\x00-\x7f]))\*\*" + _STAR_SPAN + r"\*\*"), r"\1"),
+    (re.compile(r"(?:(?<![A-Za-z0-9*])|(?<!\*)(?=\*[^\x00-\x7f]))\*" + _STAR_SPAN + r"\*(?!\*)"), r"\1"),
+)
+EMPHASIS_RULES = STAR_EMPHASIS_RULES + (
+    (re.compile(r"\b__(?![\s_])(.+?)(?<![\s_])__\b"), r"\1"),
+    (re.compile(r"\b_(?![\s_])(.+?)(?<![\s_])_\b"), r"\1"),
+)
+# Here emphasis may wrap onto the next line. Then stray fence markers and headings; links and the
+# newline squeeze run after these (see ``strip_markdown``).
+_STRIP_RULES = tuple((re.compile(rule.pattern, re.DOTALL), repl) for rule, repl in EMPHASIS_RULES) + (
     (re.compile(r"```[a-zA-Z0-9_+-]*\n?"), ""),
-    (re.compile(r"`(.+?)`"), r"\1"),
     (re.compile(r"^#{1,6}\s+", re.MULTILINE), ""),
 )
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^\)]+)\)")
 _HTTP_TARGET_RE = re.compile(r"https?://", re.IGNORECASE)
 _NEWLINE_SQUEEZE_RE = re.compile(r"\n{3,}")
+# A fenced block (``` or ~~~, closed by a fence at least as long that ends its line; unclosed runs to
+# the end) or a one-line code span. A backtick fence may also open mid-line, but only if it is closed.
+_CODE_RE = re.compile(
+    r"(?P<bol>^[ \t]*)?(?P<fence>(?P<mark>`|(?(bol)~|(?!)))(?P=mark){2,})[^`\n]*\n(?P<block>.*?)"
+    r"(?:\r?\n?[ \t]*(?P=fence)(?P=mark)*[ \t]*\r?$|(?(bol)\s*\Z|(?!)))"
+    r"|(?<!`)(?P<ticks>`+)(?!`)(?P<span>[^\n]+?)(?<!`)(?P=ticks)(?!`)",
+    re.MULTILINE | re.DOTALL,
+)
 
 
 def _keep_link_target(match: re.Match[str]) -> str:
@@ -386,16 +401,35 @@ def _keep_link_target(match: re.Match[str]) -> str:
     return target if label == target else f"{label}\n{target}"
 
 
+def strip_prose_markdown(text: str, strip: Callable[[str], str]) -> str:
+    """Run ``strip`` over the prose of *text*; code loses its delimiters and keeps every character inside."""
+    prefix = "\x00HERMESCODE"
+    while prefix in text:
+        prefix += "X"
+    code: list[str] = []
+
+    def protect(match: re.Match[str]) -> str:
+        code.append(match["span"] or match["block"] or "")
+        return f"{prefix}{len(code) - 1}\x00"
+
+    prose = strip(_CODE_RE.sub(protect, text))
+    return re.sub(re.escape(prefix) + r"(\d+)\x00", lambda m: code[int(m[1])], prose)
+
+
 def strip_markdown(text: str, *, keep_link_targets: bool = False) -> str:
     r"""Strip markdown formatting for plain-text platforms (SMS, iMessage, etc.).
 
     ``keep_link_targets`` rewrites ``[label](https://url)`` as ``label\nurl``
     instead of discarding the URL; pass it on platforms that auto-link bare URLs.
     """
-    for pattern, repl in _STRIP_RULES:
-        text = pattern.sub(repl, text)
-    text = _MD_LINK_RE.sub(_keep_link_target if keep_link_targets else r"\1", text)
-    return _NEWLINE_SQUEEZE_RE.sub("\n\n", text).strip()
+
+    def strip(prose: str) -> str:
+        for pattern, repl in _STRIP_RULES:
+            prose = pattern.sub(repl, prose)
+        prose = _MD_LINK_RE.sub(_keep_link_target if keep_link_targets else r"\1", prose)
+        return _NEWLINE_SQUEEZE_RE.sub("\n\n", prose).strip()
+
+    return strip_prose_markdown(text, strip)
 
 
 class ThreadParticipationTracker:

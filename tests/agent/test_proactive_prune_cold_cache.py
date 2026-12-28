@@ -21,7 +21,7 @@ _WITH_ROW_IDS = ConversationRequest(include_row_ids=True)
 
 def _shipped(**kw):
     with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
-        return ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=4, **kw)
+        return ContextCompressor(model="test", quiet_mode=True, protect_first_n=0, protect_last_n=4, **kw)
 
 
 def _warm_on():

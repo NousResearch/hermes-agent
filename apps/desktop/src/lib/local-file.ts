@@ -15,6 +15,7 @@ import { ranOnUserDevice } from '@/components/assistant-ui/tool/user-device-badg
 import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
 import { deferNetworkPreview, filePathFromMediaPath, isInlineMediaSrc } from '@/lib/media'
+import { chatRunsElsewhere } from '@/lib/profile-override'
 import {
   callFailed,
   callNamesPath,
@@ -38,6 +39,8 @@ export interface FileOrigin {
   cwd?: null | string
   /** The chat's messages, read when the file is looked up. */
   messages?: () => readonly ToolCallHolder[]
+  /** Known to run on another gateway through its profile's own override (`settledOrigin`). */
+  elsewhere?: boolean
   /** Already known to be on this computer (the Library's index read the tool calls). */
   onUserDevice?: boolean
   sessionId?: null | string
@@ -53,15 +56,35 @@ const PATH_TOOLS = new Set(['patch', 'read_file', 'search_files', 'write_file'])
 const FILE_TOOLS = new Set([...PATH_TOOLS, 'execute_code', 'terminal'])
 
 /** Whether the chat's agent runs on this computer. False in a browser tab, where `local` is the gateway. */
-export function agentIsHere({ connectionId, sessionId }: Pick<FileOrigin, 'connectionId' | 'sessionId'>): boolean {
-  if (!hostHas('nativeHostFiles')) {
+export function agentIsHere({
+  connectionId,
+  elsewhere,
+  sessionId
+}: Pick<FileOrigin, 'connectionId' | 'elsewhere' | 'sessionId'>): boolean {
+  if (elsewhere || !hostHas('nativeHostFiles')) {
     return false
   }
 
-  const owner = connectionId?.trim() || (sessionId && sessionFileOwnerScope(sessionId)?.connectionId) || ''
+  const chat = sessionId ? sessionFileOwnerScope(sessionId) : null
+  const owner = connectionId?.trim() || chat?.connectionId || ''
+  const shown = $connection.get()
 
-  // The window's own connection answers with its live mode: a `local` profile can be routed to SSH.
-  return owner && owner !== $connection.get()?.connectionId ? owner === LOCAL_CONNECTION_ID : !isDesktopFsRemoteMode()
+  // The window's own connection answers with its live mode: a `local` profile can be routed to SSH,
+  // or by its own saved override to another gateway, whose connection is not the `local` one (#174620).
+  const overridden = shown?.source === 'profile' && (!chat || chat.profile === shown.profile)
+  const windowOwns = !owner || owner === shown?.connectionId || (owner === LOCAL_CONNECTION_ID && overridden)
+
+  return windowOwns ? !isDesktopFsRemoteMode() : owner === LOCAL_CONNECTION_ID
+}
+
+/** `origin` with its profile's own saved override looked up: only the saved setting tells such a chat
+ *  from one that runs here when the window is on this computer. */
+export async function settledOrigin(origin: FileOrigin): Promise<FileOrigin> {
+  const { connectionId, sessionId } = origin
+
+  return agentIsHere(origin) && (!connectionId || connectionId === LOCAL_CONNECTION_ID) && (await chatRunsElsewhere({ sessionId }))
+    ? { ...origin, elsewhere: true }
+    : origin
 }
 
 /** `path` as this computer opens it: a Windows shell writes `/c/Users/a` for `C:/Users/a`. */
@@ -185,10 +208,16 @@ export function fileBelongsHere(path: string, origin: FileOrigin): boolean {
 }
 
 /** The file on this computer's disk, or null: not here, a network share (never dialled unasked), or gone. */
-export async function findLocalFile(path: string, origin: FileOrigin): Promise<LocalFile | null> {
+export async function findLocalFile(path: string, from: FileOrigin): Promise<LocalFile | null> {
   const normalize = window.hermesDesktop?.normalizePreviewTarget
 
-  if (!normalize || !fileBelongsHere(path, origin) || deferNetworkPreview(path)) {
+  if (!normalize || !path || deferNetworkPreview(path)) {
+    return null
+  }
+
+  const origin = await settledOrigin(from)
+
+  if (!fileBelongsHere(path, origin)) {
     return null
   }
 

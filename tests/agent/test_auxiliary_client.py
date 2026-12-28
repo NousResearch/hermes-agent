@@ -4539,7 +4539,7 @@ class TestCompressionFallbackContextFilter:
     def test_compression_task_uses_minimum_context_constant(self):
         """The task minimum for compression must equal MINIMUM_CONTEXT_LENGTH
         so the runtime fallback stays consistent with the startup feasibility
-        check in agent/conversation_compression.py."""
+        check in agent/compaction/conversation_compression.py."""
         from agent.auxiliary_client import _task_minimum_context_length
         from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
 

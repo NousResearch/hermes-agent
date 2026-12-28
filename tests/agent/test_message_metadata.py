@@ -78,13 +78,6 @@ def _repair_assistants(first, second):
     return _merge_consecutive_assistants([{"role": "user", "content": "u"}, first, second])[0][-1:]
 
 
-def _micro(first, second):
-    from types import SimpleNamespace
-    from agent.compaction.micro_compaction import MicroCompactionMixin
-    return MicroCompactionMixin._merge_adjacent_user_turns(
-        SimpleNamespace(_flush_scan_cursor_invalidated=False), [first, second, {"role": "assistant", "content": "x"}])[:1]
-
-
 def _carrier_fold(role):
     def fold(carrier_turn, inflight):  # a wrapped stamped turn becomes the carrier and absorbs the next ask
         compressor, carrier = _carrier(role, carrier_turn)
@@ -101,7 +94,6 @@ _FOLDS = {
     "repair-stamped-then-text": (_repair_users, lambda: _stamped("IMAGE ASK"), _NEXT),
     "repair-both-stamped": (_repair_users, lambda: _stamped("FIRST ASK"), lambda: _stamped("SECOND ASK")),
     "repair-assistants": (_repair_assistants, lambda: _stamped("IMAGE ASK", "assistant"), lambda: {"role": "assistant", "content": "OTHER TEXT"}),
-    "micro": (_micro, lambda: _stamped("IMAGE ASK"), _NEXT),
     "carrier-user": (_carrier_fold("user"), lambda: _stamped("IMAGE ASK"), _NEXT),
     "carrier-assistant": (_carrier_fold("assistant"), lambda: _stamped("IMAGE ASK", "assistant"), _NEXT),
 }

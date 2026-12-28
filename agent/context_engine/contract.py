@@ -352,10 +352,10 @@ class ContextEngine(ABC):
     @property
     def compaction_session(self) -> "CompactionSession":
         """Host-owned ``CompactionSession`` for this engine: its window follows ``context_length`` and
-        ``threshold_tokens`` (``agent.compaction.session_host.engine_policy``); the host reads it for
+        ``threshold_tokens`` (``agent.compaction.turn.runtime_bridge.engine_policy``); the host reads it for
         provider-stated window clamping and resets it at session boundaries. Engines need not touch it."""
         from agent.compaction.session import CompactionSession
-        from agent.compaction.session_host import engine_policy
+        from agent.compaction.turn.runtime_bridge import engine_policy
 
         policy = engine_policy(self)
         session = self._compaction_session

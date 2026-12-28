@@ -11,7 +11,7 @@ import type { UpdaterStrategy } from './index'
  * What main.ts gives both platform clients. The macOS channel-build options (feed, expectedVersion, verifyDownload)
  * are filled in by createChannelMacStrategy, so they never reach the AppImage client.
  */
-export type ElectronUpdaterClientDeps = AppImageClientDeps & Pick<MacClientDeps, 'light'>
+export type ElectronUpdaterClientDeps = AppImageClientDeps & Pick<MacClientDeps, 'light' | 'relaunchApp'>
 
 export interface ElectronUpdaterHost {
   platform: NodeJS.Platform

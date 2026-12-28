@@ -16,7 +16,7 @@ import unicodedata
 from agent.file_safety import SHELL_RC_FILES
 from approval.detection import parser_budget as _parser_budget
 from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
-from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes
+from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes, escape_bytes_as_text
 from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
 from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY
 from approval.detection.env_split import _env_split_payload
@@ -29,6 +29,7 @@ from approval.detection.fetch_exec import (
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
+from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
@@ -66,6 +67,13 @@ _SECRET_FILE = (
     rf'|{_HOME_PREFIX}\.(?:aws/credentials|git-credentials|config/gh/hosts\.yml|docker/config\.json|kube/config)\b'
     r'|/etc/(?:shadow|passwd)\b|\bid_(?:rsa|ed25519|ecdsa|dsa)\b)'
 )
+# The same set where the text before it is already free (a search start, or a run that takes any path character):
+# `.env` alone then matches exactly when `<dir>/.../.env` does, without walking the rest of a long word from every
+# position in it (one search over a 48 KB base64 word held the GIL for 3-19 s, stalling every chat).
+_ENV_FILE_ANYWHERE = r'\.env(?:\.[^/\s"\'`]+)?'
+_SECRET_FILE_ANYWHERE = _SECRET_FILE.replace(_PROJECT_ENV_PATH, _ENV_FILE_ANYWHERE)
+# `$([^)]*` stops at the first `)`, which a directory name may hold (`$(pwd)x/.env`): that path starts there.
+_SECRET_FILE_IN_SUBST = rf'(?:{_SECRET_FILE_ANYWHERE}|\)[^\s/"\'`]*/(?:[^\s/"\'`]+/)*{_ENV_FILE_ANYWHERE}(?![\w-]))'
 _SECRET_VAR = r'\$\{?\w*(?:key|token|secret|passwd|password|credential)\w*\}?'
 # Flags whose argument becomes a request body / uploaded file. Case-sensitive: curl -D dumps headers, -f fails.
 _UPLOAD_FLAG = (r'(?<!\S)(?:(?-i:-[a-zA-Z]*[dFT])|--data(?:-binary|-raw|-urlencode|-ascii)?|--form(?:-string)?'
@@ -105,6 +113,16 @@ _COMMAND_TAIL = r'(?:\s*(?:&&|\|\||;).*)?$'
 # shell word boundary (_COMMAND_TAIL let `echo x > .env extra` / `echo x > .env # note` slip past).
 # `#` is deliberately NOT a boundary: a glued `#` is part of the filename (`.env#backup`).
 _WRITE_TARGET_BOUNDARY = r'(?=[\s;&|<>"\']|$)'
+# A whole shell word an output option writes (see approval/detection/output_options.py): the files the
+# redirect rule gates, matched to the end of the word so `-o ~/.bashrc.bak` (a sibling) stays out; and the
+# directories an unpack/download-into option fills (`tar -x -C ~/.ssh`, `unzip -d /etc`, `wget -P ~/.hermes`).
+_SENSITIVE_OUTPUT_FILE_RE = re.compile(
+    rf'(?:{_SSH_SENSITIVE_PATH}.*|{_SYSTEM_CONFIG_PATH}.*|/dev/sd.*|{_HERMES_ENV_PATH}|{_HERMES_CONFIG_PATH}'
+    rf'|{_SHELL_RC_FILES}|{_CREDENTIAL_FILES})', re.DOTALL)
+_SENSITIVE_OUTPUT_DIR_RE = re.compile(
+    r'(?:(?:~|\$home|\$\{home\})/\.ssh(?:/.*)?|(?:/private)?/etc(?:/.*)?'
+    r'|(?:(?:~|\$home|\$\{home\})/\.hermes|\$hermes_home|\$\{hermes_home\})(?:/profiles/[^/]+)?/?)', re.DOTALL)
+_OUTPUT_OPTION_WRITE_DESCRIPTION = "overwrite sensitive file via a tool's output or extract-to option"
 
 # ---- Hardline (unconditional) blocklist ---------------------------------------------------
 # Commands that NEVER run via the agent, regardless of --yolo, approvals.mode=off, or cron approve
@@ -696,10 +714,10 @@ DANGEROUS_PATTERNS = [
     # Credential exfiltration: a curl/wget request BODY (not a header — `-H "Authorization: Bearer $KEY"` is
     # ordinary API use) carrying a secret-named variable or a credential file, or a credential file piped into
     # an uploading curl/wget. Flag letters are case-sensitive (-d/-F/-T upload; -D/-f/-t do not).
-    (rf'{_UPLOAD_FLAG}(?:[\s=]+|(?=[@"\'$]))(?:"[^"]*(?:{_SECRET_VAR}|{_SECRET_FILE})|\'[^\']*{_SECRET_FILE}'
-     rf'|\$\([^)]*{_SECRET_FILE}|\S*?(?:{_SECRET_VAR}|{_SECRET_FILE}))',
+    (rf'{_UPLOAD_FLAG}(?:[\s=]+|(?=[@"\'$]))(?:"[^"]*(?:{_SECRET_VAR}|{_SECRET_FILE_ANYWHERE})|\'[^\']*{_SECRET_FILE_ANYWHERE}'
+     rf'|\$\([^)]*{_SECRET_FILE_IN_SUBST}|\S*?(?:{_SECRET_VAR}|{_SECRET_FILE_ANYWHERE}))',
      _CREDENTIAL_UPLOAD_DESCRIPTION),
-    (rf'{_SECRET_FILE}[^|;&\n]*\|[^;&|\n]*\b(?:curl|wget)\b[^;&|\n]*{_UPLOAD_FLAG}',
+    (rf'{_SECRET_FILE_ANYWHERE}[^|;&\n]*\|[^;&|\n]*\b(?:curl|wget)\b[^;&|\n]*{_UPLOAD_FLAG}',
      "pipe a credential file into a curl/wget upload (possible exfiltration)"),
     # Invisible / bidirectional Unicode controls make the command the user approves differ from what runs.
     # ZWJ between emoji (family/flag sequences) is ordinary text; variation selectors are checked on the
@@ -1593,10 +1611,11 @@ def _command_detection_variants(
     """
     seen: set[str] = set()
     for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=floors):
-        for variant in _single_command_detection_variants(source, eval_depth, capped, floors=floors):
-            if variant not in seen:
-                seen.add(variant)
-                yield variant
+        for text in dict.fromkeys((source, escape_bytes_as_text(source))):
+            for variant in _single_command_detection_variants(text, eval_depth, capped, floors=floors):
+                if variant not in seen:
+                    seen.add(variant)
+                    yield variant
 
 
 def _single_command_detection_variants(
@@ -1831,6 +1850,30 @@ def _quoted_text_is_executed(variant: str, pattern_re: "re.Pattern[str] | _PipeR
     return False
 
 
+def _output_option_write_findings(command: str):
+    """Yield the output-option rule when a command's own output option names a sensitive target:
+    `curl -o ~/.ssh/authorized_keys URL` is the same write as `curl URL > ~/.ssh/...`."""
+    for start, _, word in _iter_shell_command_word_spans(command):
+        name = os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower()
+        if name not in OUTPUT_OPTION_TOOLS:
+            continue
+        # Redirections stay in as inert operands: a quoted `sort -t '>'` separator looks the same here.
+        args = (_shell_segment_tokens(_shell_command_segment(command, start), 0) or [])[1:]
+        for path, is_dir in output_operands(name, args):
+            # Fold again: a home glued to its option letter (`-C/root/.ssh`) had no boundary to fold at.
+            path = _rewrite_resolved_user_home(_rewrite_resolved_hermes_home(path))
+            target_re = _SENSITIVE_OUTPUT_DIR_RE if is_dir else _SENSITIVE_OUTPUT_FILE_RE
+            if target_re.fullmatch(path.lower()):
+                yield _OUTPUT_OPTION_WRITE_DESCRIPTION
+                return
+
+
+def _execution_flag_findings_both_reads(command: str):
+    """Execution-flag findings for *command* read normally and with its terminal escapes as text."""
+    for text in dict.fromkeys((command, escape_bytes_as_text(command))):
+        yield from _execution_flag_findings(_normalize_command_for_detection(text))
+
+
 def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None):
     """Yield the description (= pattern key) of every dangerous match, in detection order; may repeat.
     *only* restricts the scan to those pattern rules and skips the parser-limit, execution-flag and
@@ -1870,6 +1913,8 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                     yield description
             elif pattern_re.search(command_lower):
                 yield description
+        if only is None:
+            yield from _output_option_write_findings(command_variant)
     if capped and only is None:
         yield _PARSER_LIMIT_DESCRIPTION
     if only is not None:
@@ -1877,8 +1922,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         if _INVISIBLE_UNICODE_DESCRIPTION in only and _HIDDEN_VARIATION_SELECTOR_RE.search(command):
             yield _INVISIBLE_UNICODE_DESCRIPTION
         return
-    normalized = _normalize_command_for_detection(command)
-    for description, _ in _execution_flag_findings(normalized):
+    for description, _ in _execution_flag_findings_both_reads(command):
         yield description
     if _is_shell_token_spliced_gateway_lifecycle(command):
         yield _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION

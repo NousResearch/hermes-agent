@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE, COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
     COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, compression_blocked_transiently,
     compression_skipped_due_to_lock, context_compression_timed_out,
@@ -36,6 +36,7 @@ from agent.turn_interrupt_exit import (
     end_turn_on_compression_interrupt, is_interrupt_requested, restart_after_compression,
 )
 from agent.turn_retry_state import TurnRetryState
+from agent.turn_surface_tools import request_tools
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -203,7 +204,7 @@ class _Recovery(OverflowVerdict):
         ``fail_on_timeout`` a host timeout (recovery spent its wait budget with no
         committed summary) ends the turn failed, since re-sending would hit the same
         overflow. A Stop that arrived during the pass wins over every verdict here."""
-        from agent.conversation_compression import conversation_history_after_compression
+        from agent.compaction.conversation_compression import conversation_history_after_compression
         from agent.conversation_loop import _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _compression_deferred_result
 
         agent = self.agent
@@ -277,7 +278,7 @@ class _Recovery(OverflowVerdict):
         recovery arms on the TRUE request, not the tool-blind message count."""
         from agent.model_metadata import estimate_request_tokens_rough
 
-        return estimate_request_tokens_rough(self.api_messages, tools=self.agent.tools or None)
+        return estimate_request_tokens_rough(self.api_messages, tools=request_tools(self.agent, self.agent.tools) or None)
 
 
 _MAX_413_IMAGE_SHRINK_ATTEMPTS = 2
@@ -499,7 +500,7 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
 
     The agent's ``CompactionSession`` decides: ``on_overflow`` reads the stated window and
     clamps (never grows) the session policy; the engine then adopts the clamped window."""
-    from agent.compaction.session_host import agent_compaction_session
+    from agent.compaction.turn.runtime_bridge import agent_compaction_session
     from agent.model_metadata import save_provider_context_length
 
     agent = st.agent

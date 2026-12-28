@@ -235,6 +235,21 @@ def _task_dict(task: kanban_db.Task, *, latest_summary: Optional[str] = None,
     return d
 
 
+# What a board card draws. Everything else about a task comes from ``GET /tasks/{id}``.
+_COMPACT_CARD_FIELDS = (
+    "id", "title", "status", "assignee", "priority", "tenant", "created_at", "started_at", "last_heartbeat_at",
+    "block_kind")
+
+
+def _compact_card(task: kanban_db.Task, latest_summary: Optional[str], **rollups: Any) -> dict[str, Any]:
+    """The drawn part of one card, empty fields left out. ``body`` is a preview, sent only when it is the
+    text the card shows (no run summary yet)."""
+    card = {name: getattr(task, name) for name in _COMPACT_CARD_FIELDS}
+    text = "latest_summary" if latest_summary else "body"
+    card[text] = (latest_summary or task.body or "").strip()[:_CARD_SUMMARY_PREVIEW_CHARS]
+    return {k: v for k, v in {**card, **rollups}.items() if v}
+
+
 def _attachment_dict(a: kanban_db.Attachment) -> dict[str, Any]:
     """``stored_path`` is the absolute on-disk path workers read; UI downloads by ``id``."""
     return {
@@ -332,14 +347,20 @@ def _link_tasks(conn: sqlite3.Connection, links: dict[str, list[str]]) -> list[d
 
 # --- GET /board -------------------------------------------------------------
 
+_CARDS_Q = Query(None, description="'compact': only what a card draws; anything else: every task field")
+
+
 def get_board(
     tenant: Optional[str] = Query(None, description="Filter to a single tenant"),
     include_archived: bool = Query(False),
     board: Optional[str] = _BOARD_Q,
     workflow_template_id: Optional[str] = Query(None, description="Restrict to tasks using this workflow template id"),
-    current_step_key: Optional[str] = Query(None, description="Restrict to tasks at this workflow step key")):
+    current_step_key: Optional[str] = Query(None, description="Restrict to tasks at this workflow step key"),
+    cards: Optional[str] = _CARDS_Q):
     """Full board grouped by status column; omitting ``board`` uses the active board
-    (``HERMES_KANBAN_BOARD`` env → on-disk ``current`` pointer → ``default``)."""
+    (``HERMES_KANBAN_BOARD`` env → on-disk ``current`` pointer → ``default``).
+    ``cards=compact`` is opt-in and echoed back, so a client can tell it from an older gateway's full answer."""
+    compact = cards == "compact"
     with _board_conn(board) as (board, conn):
         tasks = kanban_db.list_tasks(
             conn, tenant=tenant, include_archived=include_archived,
@@ -370,6 +391,12 @@ def get_board(
         run_start_map = kanban_db.current_run_started_ats(conn, [t.id for t in tasks])
         for t in tasks:
             full = summary_map.get(t.id)
+            if compact:
+                columns[t.status if t.status in columns else "todo"].append(_compact_card(
+                    t, full, current_run_started_at=run_start_map.get(t.id), link_counts=link_counts.get(t.id),
+                    comment_count=comment_counts.get(t.id), progress=progress.get(t.id),
+                    warnings=_warnings_summary_from_diagnostics(diagnostics_per_task.get(t.id) or [])))
+                continue
             d = _task_dict(t, latest_summary=(full[:_CARD_SUMMARY_PREVIEW_CHARS] if full else None),
                            current_run_started_at=run_start_map.get(t.id))
             d["link_counts"] = link_counts.get(t.id, {"parents": 0, "children": 0})
@@ -382,7 +409,8 @@ def get_board(
         # history, so order it newest-completed-first. Two stable sorts compose
         # into the "completed_at DESC NULLS LAST, id DESC" SQL key.
         columns["done"].sort(key=lambda d: d["id"], reverse=True)
-        columns["done"].sort(key=lambda d: (d["completed_at"] is None, -(d["completed_at"] or 0)))
+        completed = {t.id: t.completed_at for t in tasks}
+        columns["done"].sort(key=lambda d: (completed[d["id"]] is None, -(completed[d["id"]] or 0)))
 
         # Queue columns keep list_tasks' dispatch order (priority DESC, created_at ASC).
         tenants = [r["tenant"] for r in conn.execute("SELECT DISTINCT tenant FROM tasks WHERE tenant IS NOT NULL ORDER BY tenant")]
@@ -395,7 +423,8 @@ def get_board(
         assignees = [entry["name"] for entry in kanban_db.known_assignees(conn)]
         return {
             "columns": [{"name": name, "tasks": columns[name]} for name in columns], "tenants": tenants,
-            "assignees": assignees, "latest_event_id": int(latest_event_id), "now": int(time.time())}
+            "assignees": assignees, "latest_event_id": int(latest_event_id), "now": int(time.time()),
+            **({"cards": "compact"} if compact else {})}
 
 
 _read_board = coalesced_read(get_board)
@@ -408,6 +437,7 @@ async def get_board_endpoint(
     board: Optional[str] = _BOARD_Q,
     workflow_template_id: Optional[str] = Query(None, description="Restrict to tasks using this workflow template id"),
     current_step_key: Optional[str] = Query(None, description="Restrict to tasks at this workflow step key"),
+    cards: Optional[str] = _CARDS_Q,
 ):
     # Resolve selection before keying so a board switch cannot join an older read.
     return await _read_board(
@@ -416,6 +446,7 @@ async def get_board_endpoint(
         board=board or kanban_db.get_current_board(),
         workflow_template_id=workflow_template_id,
         current_step_key=current_step_key,
+        cards=cards,
     )
 
 
@@ -695,7 +726,7 @@ def _patch_status(conn, task_id: str, payload: UpdateTaskBody, review_assignee_d
     if s == "archived":
         ok = kanban_db.archive_task(conn, task_id)
     else:
-        with _map_errors(400, _StatusRejected, ValueError):
+        with _map_errors(400, _StatusRejected, ValueError, kanban_db.ArtifactPreservationError):
             ok = _apply_status(conn, task_id, s, payload, f"unknown status: {s}")
         if s == "review" and ok and review_assignee_deferred and not payload.assignee:
             ok = kanban_db.assign_task(conn, task_id, None)

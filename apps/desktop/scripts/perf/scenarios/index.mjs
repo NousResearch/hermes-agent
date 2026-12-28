@@ -3,6 +3,7 @@
 
 import coldStart from './cold-start.mjs'
 import firstToken from './first-token.mjs'
+import idleBurn from './idle-burn.mjs'
 import idleCost from './idle-cost.mjs'
 import idlePoll from './idle-poll.mjs'
 import keystroke from './keystroke.mjs'
@@ -33,6 +34,7 @@ export const SCENARIOS = {
   [idleCost.name]: idleCost,
   [idlePoll.name]: idlePoll,
   [scroll.name]: scroll,
+  [idleBurn.name]: idleBurn,
   [coldStart.name]: coldStart,
   [firstToken.name]: firstToken,
   [submit.name]: submit,

@@ -16,10 +16,9 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.context_engine.contract import ContextEngine
-from agent.compaction.image_token_cost import calibrate_from_usage
+from agent.compaction.context_accounting import calibrate_from_usage, capture_usage_anchor, set_usage_anchor
 from agent.moa_accounting import has_moa_accounting, has_token_usage, positive_finite_usd
 from agent.stream_diag import api_timing_field
-from agent.compaction.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import (
     CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier,
 )

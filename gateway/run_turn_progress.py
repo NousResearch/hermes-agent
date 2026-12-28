@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
-from agent.compaction.replay_cleanup import strip_stale_dangerous_confirmations
+from agent.compaction.assembly import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
@@ -1282,7 +1282,7 @@ class GatewayTurnProgressMixin:
 
         def present():
             if local_viewer_turn(self):
-                from agent.conversation_compression import compaction_status_kind
+                from agent.compaction.conversation_compression import compaction_status_kind
                 self._publish_execution("status.update", {"kind": compaction_status_kind(event_type, message),
                                                           "text": prepared})
                 return

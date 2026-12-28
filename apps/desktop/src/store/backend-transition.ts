@@ -27,7 +27,13 @@ export interface BackendTransition {
 /** The longest a planned transition may hide a dead backend. */
 export const BACKEND_TRANSITION_MAX_MS = 180_000
 
-export const $backendTransitions = atom<Readonly<Record<string, BackendTransition>>>({})
+type Transitions = Readonly<Record<string, BackendTransition>>
+
+/** No prototype: keyed by profile name, so an agent named `constructor` must read as "none" in every
+ *  consumer, or its composer and queue wait forever for a switch that never started (#170894). */
+const transitionRecord = (from?: Transitions): Transitions => Object.assign(Object.create(null) as Transitions, from)
+
+export const $backendTransitions = atom<Transitions>(transitionRecord())
 
 type Waiter = (ended: boolean) => void
 
@@ -60,7 +66,7 @@ function clear(key: string, ended: boolean) {
 
   if (key in $backendTransitions.get()) {
     const { [key]: _gone, ...rest } = $backendTransitions.get()
-    $backendTransitions.set(rest)
+    $backendTransitions.set(transitionRecord(rest))
   }
 
   const pending = waiters.get(key)
@@ -81,10 +87,12 @@ export function beginBackendTransition(
     return
   }
 
-  $backendTransitions.set({
-    ...$backendTransitions.get(),
-    [key]: { kind, profile: key, since: current?.since ?? Date.now(), source: options.source }
-  })
+  $backendTransitions.set(
+    transitionRecord({
+      ...$backendTransitions.get(),
+      [key]: { kind, profile: key, since: current?.since ?? Date.now(), source: options.source }
+    })
+  )
 
   // Another kind or another source is a new transition, with a deadline of its own.
   clearTimeout(deadlines.get(key))
@@ -153,5 +161,5 @@ export function resetBackendTransitionsForTests(): void {
     clear(key, false)
   }
 
-  $backendTransitions.set({})
+  $backendTransitions.set(transitionRecord())
 }

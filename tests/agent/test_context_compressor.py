@@ -3219,7 +3219,7 @@ class TestPreLlmFeasibilityCheck:
                 compressor.compress(list(msgs), force=False)
             mock_gen.assert_not_called()
             # Mirror the boundary wrapper's bookkeeping
-            # (agent/conversation_compression.py: record_completed_compaction
+            # (agent/compaction/conversation_compression.py: record_completed_compaction
             # call after a made-progress boundary).
             assert compressor._last_compression_made_progress is True
             compressor.record_completed_compaction(

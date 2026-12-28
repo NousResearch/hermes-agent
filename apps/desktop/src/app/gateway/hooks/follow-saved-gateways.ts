@@ -9,6 +9,7 @@ import {
   refreshConnectionsRegistry
 } from '@/store/connections'
 import { $gateway, activeGatewayConnectionId } from '@/store/gateway'
+import { $dirtyPreviewUrls } from '@/store/preview-edit'
 import { isMainWindow, isPeerInstanceWindow, reloadWithoutLaunchRoute, restartOnConnection } from '@/store/windows'
 
 function restartOnSaved(registry: DesktopConnectionsRegistry): void {
@@ -68,16 +69,18 @@ function isGone(registry: DesktopConnectionsRegistry | null): boolean {
 /** Light: a window never stays on a gateway that is no longer saved, whoever removed it and however the
  *  window came to it. It restarts on a saved one. A switch in place would leave the removed gateway
  *  usable until the next one answers. Full Desktop falls back to its own agent instead, and a pop-out
- *  keeps its chat. */
+ *  keeps its chat. Unsaved file edits hold the restart until they are saved or discarded. */
 export function followSavedGateways(): () => void {
   if (!window.hermesDesktop?.remoteOnlyBackend || !(isMainWindow() || isPeerInstanceWindow())) {
     return () => undefined
   }
 
   let checking = false
+  const hasUnsavedEdits = () => Object.keys($dirtyPreviewUrls.get()).length > 0
 
   const check = async () => {
-    if (checking || !isGone($connectionsRegistry.get())) {
+    // The restart asks about unsaved edits, and staying would leave this window split between two gateways.
+    if (checking || !isGone($connectionsRegistry.get()) || hasUnsavedEdits()) {
       return
     }
 
@@ -87,7 +90,8 @@ export function followSavedGateways(): () => void {
       // A gateway that was just added can be in front before this window has read the new list.
       const registry = await refreshConnectionsRegistry()
 
-      if (registry && isGone(registry)) {
+      // An edit may have begun during that read; saving or discarding it checks again.
+      if (registry && isGone(registry) && !hasUnsavedEdits()) {
         // The page is on its way out. A second navigation on top of this one can crash it.
         stop()
         restartOnSaved(registry)
@@ -104,7 +108,7 @@ export function followSavedGateways(): () => void {
     $opening.set(null)
   })
 
-  const stops = [$gateway, $activeConnectionId, $connectionsRegistry, $opening].map(store =>
+  const stops = [$gateway, $activeConnectionId, $connectionsRegistry, $opening, $dirtyPreviewUrls].map(store =>
     store.listen(() => void check())
   )
   const stop = () => [offShown, ...stops].forEach(off => off())

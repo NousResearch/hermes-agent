@@ -31,7 +31,7 @@ export function usePreviewFileWatch(
 
     if (
       target.kind !== 'file' ||
-      (!serverBacked && isDesktopFsRemoteMode()) ||
+      (!serverBacked && isDesktopFsRemoteMode({ sessionId })) ||
       !window.hermesDesktop?.watchPreviewFile ||
       !window.hermesDesktop?.onPreviewFileChanged
     ) {

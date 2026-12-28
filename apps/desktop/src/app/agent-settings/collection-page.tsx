@@ -525,6 +525,7 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
   const importInputRef = useRef<HTMLInputElement | null>(null)
   const [setupName, setSetupName] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // Read the row from the live list, so the open sheet follows key changes.
   const setup = setupName === null ? null : (tools.data?.find(row => row.name === setupName) ?? null)
   useRootAttribute('data-agent-sheet', setup !== null)
 

@@ -59,6 +59,18 @@ def test_every_unread_result_at_the_default_summary_cap_stays_in_the_tail(compre
     assert head_end < cut  # the older conversation still compacts
 
 
+def test_results_the_gateway_joined_into_one_row_stay_in_the_tail(compressor):
+    # Results that finish separately arrive as one untyped row under the gateway's own header.
+    msgs, first_result = _transcript(6, 23_000)
+    joined = "\n\n".join([
+        "[IMPORTANT: 6 background subagent delegations completed for this session. Treat these results as one "
+        "completion batch.]", *(row["content"] for row in msgs[first_result:-1])])
+    msgs[first_result:-1] = [{"role": "user", "content": joined}, {"role": "user", "content": "context " * 9_000}]
+    head_end = compressor._align_boundary_forward(msgs, compressor._protect_head_size(msgs))
+
+    assert head_end < compressor._find_tail_cut_by_tokens(msgs, head_end) <= first_result
+
+
 def test_unread_results_past_the_tail_share_of_the_trigger_are_not_all_pinned(compressor):
     # A pile larger than the tail's share of the trigger keeps the newest results; pinning all of them
     # would leave a tail that alone overflows the threshold and compaction could never make progress.

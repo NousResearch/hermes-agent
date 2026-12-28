@@ -109,9 +109,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          newer="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&per_page=50" \
-            --jq "[.workflow_runs[] | select(.id > $GITHUB_RUN_ID and .conclusion != \"cancelled\" and
-              (.event == \"push\" or .event == \"workflow_dispatch\"))][0].id // empty")"
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&per_page=100"
+          pick="select(.id > $GITHUB_RUN_ID and (.event == \"push\" or .event == \"workflow_dispatch\"))"
+          newer="$(gh api "$runs" --jq "[.workflow_runs[] | $pick | select(.status != \"completed\")][0].id // empty")"
+          # Only a re-run gets here with newer runs finished: one of those counts if it deployed.
+          if [ -z "$newer" ]; then
+            for id in $(gh api "$runs" --jq ".workflow_runs[] | $pick | .id"); do
+              deployed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+                --jq '.jobs[] | select(.name == "deploy-docs" and .conclusion == "success") | .id')"
+              if [ -n "$deployed" ]; then newer="$id"; break; fi
+            done
+          fi
           if [ -n "$newer" ]; then
             echo "newer=$newer" >> "$GITHUB_OUTPUT"
             echo "::notice::Deploy Site run $newer is newer and publishes this push too; skipping this deploy."
@@ -392,7 +400,7 @@ jobs:
           name: catalog-feeds
           path: apps/docs/.cache/catalogs/*.json
           if-no-files-found: error
-          # Long enough to re-run a failed mirror job alone (while it is still the newest run).
+          # Long enough to re-run a failed mirror job alone (until a newer run has mirrored).
           retention-days: 7
 
   # Mirrors the catalog feeds (scripts/releases/catalog_feeds.py FEEDS) to the public assets bucket
@@ -431,13 +439,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          newer="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&status=success&per_page=50" \
-            --jq "[.workflow_runs[] | select(.id > $GITHUB_RUN_ID and
-              (.event == \"push\" or .event == \"workflow_dispatch\"))][0].id // empty")"
+          newer=''
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&status=completed&per_page=100" \
+            --jq ".workflow_runs[] | select(.id > $GITHUB_RUN_ID and
+              (.event == \"push\" or .event == \"workflow_dispatch\")) | .id"); do
+            mirrored="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+              --jq '.jobs[] | select(.name == "publish-catalog-feeds" and .conclusion == "success") | .id')"
+            if [ -n "$mirrored" ]; then newer="$id"; break; fi
+          done
           if [ -z "$newer" ]; then
             echo 'newest=true' >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::Deploy Site run $newer is newer and already finished; this run does not overwrite its feeds."
+            echo "::notice::Deploy Site run $newer is newer and already mirrored its feeds; this run does not overwrite them."
           fi
       # Runner Python: scripts.releases is stdlib-only. A job-level `if` cannot read `secrets`;
       # an unprovisioned release-signing environment skips the mirror instead of failing main.

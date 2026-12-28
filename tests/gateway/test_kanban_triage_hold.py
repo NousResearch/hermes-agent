@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +12,7 @@ from gateway import kanban_watchers_dispatcher as kwd
 from hermes_cli import kanban as cli
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
+from hermes_cli.kanban_triage.hold import is_loop_parked
 from plugins.kanban.dashboard import plugin_api as board_ui
 
 REPLIES = {
@@ -23,7 +25,7 @@ REPLIES = {
 def board(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path / "home"))
-    for name in ("HERMES_KANBAN_TASK", "HERMES_CRON_SESSION"):
+    for name in ("HERMES_KANBAN_TASK", "HERMES_CRON_SESSION", "HERMES_CRON_SCRIPT"):
         monkeypatch.delenv(name, raising=False)
     kb.init_db()
     state = SimpleNamespace(billed=0, reply=REPLIES["single"], during_call=lambda: None)
@@ -110,3 +112,30 @@ def test_a_person_releases_a_held_card_by_naming_it(board, release):
     assert kb.get_task(board.conn, held).status == "ready"
     _block(board.conn, held)  # nothing changed: the card waits again (a rewrite only resets its block count)
     assert board.tick() == 0 and kb.get_task(board.conn, held).status in ("triage", "blocked")
+
+def test_moving_many_cards_leaves_the_held_one(board):
+    for status in ("triage", "todo", "ready"):
+        held, fresh = _held(board.conn), kb.create_task(board.conn, title="fresh", assignee="default")
+        moved = board_ui.bulk_update(board_ui.BulkTaskBody(ids=[held, fresh], status=status), board=None)["results"]
+        assert [row["ok"] for row in moved] == [False, True]
+        assert is_loop_parked(board.conn, held) and kb.get_task(board.conn, held).status == "triage"
+    done = board_ui.bulk_update(board_ui.BulkTaskBody(ids=[held], archive=True), board=None)["results"]
+    assert done[0]["ok"] and kb.get_task(board.conn, held).status == "archived"
+
+
+@pytest.mark.parametrize("kind", ["script-only", "pre-run"])
+def test_a_scheduled_script_cannot_release_a_held_card(board, tmp_path, kind):
+    from cron.scheduler import run_job
+    from cron.scheduler_prompt import _build_job_prompt
+
+    held = _held(board.conn)
+    scripts = tmp_path / "home" / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    (scripts / "retry.py").write_text(
+        f"import sys\nsys.path.insert(0, {str(Path(cli.__file__).parents[1])!r})\n"
+        "from hermes_cli import kanban\n"
+        f"print(kanban.run_slash('unblock {held}'))\n", encoding="utf-8")
+    job = {"id": "retry", "name": "retry", "script": "retry.py", "prompt": "report", "deliver": "local"}
+    said = run_job({**job, "no_agent": True})[2] if kind == "script-only" else _build_job_prompt(job)
+    assert f"cannot unblock {held}" in said
+    assert kb.get_task(board.conn, held).status == "triage"

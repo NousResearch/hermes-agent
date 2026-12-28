@@ -423,6 +423,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
             # exact retry parks nobody, since the user may have reopened the chat meanwhile.
             from gateway.session_viewer_close import park_viewers, unpark_viewers
             if params['payload']['archived']:
+                from gateway.session_review_handoff import cancel_preserved_review
+                cancel_preserved_review(authority.sessions.get((owner or ref).session_id))
                 park_viewers(authority, (owner or ref).session_id, announce=owner not in (None, ref))
             else:
                 unpark_viewers(authority, (owner or ref).session_id)
@@ -592,6 +594,9 @@ def retire_live_sessions(authority, session_ids, *, require_fence=False):
                 strip(session_ids)
             except Exception:
                 logger.warning('could not strip retired routes from sessions.json', exc_info=True)
+    from gateway.session_review_handoff import cancel_preserved_review
+    for sid in session_ids:
+        cancel_preserved_review(authority.sessions.get(sid))
     from gateway.session_policy import release_launch_secrets, release_session_workspaces
     release_launch_secrets(authority, session_ids)
     release_session_workspaces(authority, session_ids)

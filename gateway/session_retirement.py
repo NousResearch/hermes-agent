@@ -39,7 +39,10 @@ def _reviewing(live):
     """A cold ``/refine`` review still running: its run token lives on this ``LiveSession``, so a
     second /refine joins it and the next turn cancels it (``_execute_claimed``)."""
     run = getattr(live.review, '_background_review_run', None)
-    return run is not None and not run.request_done.is_set()
+    from gateway.session_review_handoff import preserved_review
+    lease = preserved_review(live)
+    return ((run is not None and not run.request_done.is_set())
+            or (lease is not None and not lease.done.is_set()))
 
 
 def retire_idle(authority, session_id, live, target):

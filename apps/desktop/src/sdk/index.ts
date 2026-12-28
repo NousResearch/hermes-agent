@@ -1373,6 +1373,23 @@ export const host = {
     })
   },
 
+  /** Read only review receipts from the captured owning source; no profile gateway dial. */
+  listReviewSummaries: async (
+    route: PluginProfileRoute,
+    sessionId: string
+  ): Promise<{ session_id: string; messages: unknown[] }> => {
+    if (!route.connectionId.trim() || !route.profile.trim() || !route.targetProfile.trim() || !sessionId.trim()) {
+      throw new Error('Review reads require the exact owning source and session id')
+    }
+    const query = new URLSearchParams({ profile: route.targetProfile })
+    return hermesApi<{ session_id: string; messages: unknown[] }>({
+      connectionId: route.connectionId,
+      ...(route.mode === 'remote' ? { passive: true } : {}),
+      path: `/api/sessions/${encodeURIComponent(sessionId)}/review-summaries?${query.toString()}`,
+      timeoutMs: 15_000
+    })
+  },
+
   /** Mutate the durable hidden flag through the source primary. Keeping the
    *  owner profile in the body (not request.profile) prevents Electron from
    *  starting a profile backend merely to reconcile persisted visibility. */

@@ -402,7 +402,7 @@ async def settle_viewer_close(authority, session_id):
     platform = (row.source if row is not None else None) or (live.source.platform.value if live.source else '')
     from gateway.session_vault_prompt import release_unlocks
     release_unlocks(session_id)
-    await _run_close_lifecycle(authority, live, target, platform, close.reason, close.reset_to)
+    await _run_close_lifecycle(authority, live, target, platform, close.reason, close.reset_to, session_id=session_id)
     if not live.subscribers:  # ended: no viewer is left to replay to; a resume refetches history
         live.event_stream.release()
     from gateway.session_retirement import retire_closed
@@ -458,14 +458,25 @@ async def _requeue_if_busy(authority, session_id, live, target, close):
     await settle_viewer_close(authority, session_id)
 
 
-async def _run_close_lifecycle(authority, live, target, platform, reason, reset_to=None):
+async def _run_close_lifecycle(authority, live, target, platform, reason, reset_to=None, *, session_id=None):
     """What main's client ran at exit and ``/new``, in the process that owns the session: the
     memory providers' end-of-session commit (the cached agent is evicted at a boundary, as a
     gateway ``/new`` does) and the finalize hooks under the owning profile's scope."""
     runner = authority.runner
     evict = getattr(runner, '_evict_cached_agent_at_boundary', None)
     if evict is not None:
-        evict(live.route)
+        # Only a validated /new boundary can preserve an already-admitted resident
+        # review; ordinary close, Stop and active reset keep their native fencing.
+        lease = None
+        if reason in _RESET_REASONS or reset_to:
+            from gateway.session_review_handoff import preserve_resident_review
+            # The close owns the exact logical session, not the replacement route.
+            if session_id is not None:
+                lease = preserve_resident_review(authority, session_id, live, target)
+        if lease is None:
+            evict(live.route)
+        else:
+            evict(live.route, review_handoff=lease)
     # Cache eviction is soft because a message session can resume. A viewer's explicit close is
     # different: its finished, unobserved session must release the cua-driver immediately, not
     # keep a process pair alive for the default 30-minute idle window (#146772). It runs under

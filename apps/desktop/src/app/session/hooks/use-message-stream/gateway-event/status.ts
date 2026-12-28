@@ -32,6 +32,7 @@ import { requestDesktopOnboarding } from '@/store/onboarding'
 import { flashPetActivity, setPetActivity } from '@/store/pet'
 import { clearAllPrompts } from '@/store/prompts'
 import { setTurnStartedAt } from '@/store/session'
+import { markSessionUnreadFinished } from '@/store/session-unread'
 import { clearActiveSessionTodos } from '@/store/todos'
 
 import type { GatewayEventContext, GatewayEventDeps } from './types'
@@ -185,13 +186,13 @@ function noticeRowId(messages: ChatMessage[], id: string, text: string): null | 
 function appendNoticeOnce(
   deps: GatewayEventDeps,
   sessionId: string,
-  row: { at: number; entrance?: boolean; id: string; text: string }
-): void {
+  row: { at: number; entrance?: boolean; id: string; text: string; rowId?: number }
+): boolean {
   const { at, text } = row
   const id = noticeRowId(deps.sessionStateByRuntimeIdRef.current.get(sessionId)?.messages ?? [], row.id, text)
 
   if (!id) {
-    return
+    return false
   }
 
   markLiveReviewArrival(id, !row.entrance)
@@ -199,8 +200,9 @@ function appendNoticeOnce(
   deps.updateSessionState(sessionId, state =>
     noticeRowId(state.messages, row.id, text) === null
       ? state
-      : { ...state, messages: [...state.messages, { id, role: 'system', parts: [textPart(text, at)], timestamp: at }] }
+      : { ...state, messages: [...state.messages, { id, role: 'system', parts: [textPart(text, at)], timestamp: at, ...(row.rowId !== undefined ? { rowId: row.rowId } : {}) }] }
   )
+  return true
 }
 
 function appendStatusNotice(ctx: GatewayEventContext, sessionId: string): void {
@@ -354,11 +356,44 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
 
     if (text && sessionId) {
       // Keyed by the frame, not the clock: a second copy of this event keeps its one row.
-      const id = noticeId('review-summary', event)
+      const storedId = typeof payload?.stored_session_id === 'string' && payload.stored_session_id ? payload.stored_session_id : undefined
+      const structured = typeof payload?.review_id === 'string' && !!payload.review_id
+      // An older text-only status follows its original routing contract. A new
+      // structured receipt without an owner must never attach to a guessed chat.
+      if (structured && !storedId) return true
+      const state = sessionStateByRuntimeIdRef.current.get(sessionId)
+      const owner = state?.owner
+      const provenance = state?.transcriptProvenance
+      const stateConnection = (typeof owner === 'object' && owner?.connectionId) || provenance?.connectionId
+      const stateProfile = (typeof owner === 'string' ? owner : owner?.targetProfile ?? owner?.profile) || provenance?.profile
+      const fromOtherSource = !!(
+        (event.connectionId && stateConnection && event.connectionId !== stateConnection) ||
+        (event.profile && stateProfile && event.profile !== stateProfile) ||
+        (isActiveEvent && !ctx.fromActiveSource())
+      )
+      const markOwnerUnread = () => {
+        // Only exact backend owners can acquire an out-of-band unread marker.
+        // Never infer a foreign profile from whichever chat is focused.
+        if (!event.replayed && payload?.persisted !== false && storedId && event.connectionId && event.profile) {
+          markSessionUnreadFinished(storedId, event.profile, event.connectionId)
+        }
+      }
+      // A late receipt can belong to a durable predecessor after this runtime moved on.
+      // Let the owning transcript hydration recover it, never draw it in the successor.
+      if (fromOtherSource || (storedId && state?.storedSessionId && storedId !== state.storedSessionId)) {
+        markOwnerUnread()
+        return true
+      }
+      const id = typeof payload?.review_id === 'string' && payload.review_id ? `review-summary-${payload.review_id}` : noticeId('review-summary', event)
+      const rowId = typeof payload?.row_id === 'number' && Number.isSafeInteger(payload.row_id) && payload.row_id > 0 ? payload.row_id : undefined
+      const at = typeof payload?.timestamp === 'number' && Number.isFinite(payload.timestamp) ? payload.timestamp : occurredAt
 
       // Only this live arrival earns the row's one-shot entrance (HADESK-590);
       // reconnect replays, remounts, chat switches and reloads render it settled.
-      appendNoticeOnce(deps, sessionId, { at: occurredAt, entrance: !event.replayed, id, text: `review:${text}` })
+      const added = appendNoticeOnce(deps, sessionId, { at, entrance: !event.replayed, id, rowId, text: `review:${text}` })
+      if (added && !isActiveEvent) {
+        markOwnerUnread()
+      }
     }
 
     return true

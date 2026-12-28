@@ -1341,7 +1341,24 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       const text = String((ev.payload as { text?: unknown } | undefined)?.text ?? '').trim()
 
       if (text) {
-        sys(text)
+        const receipt = ev.type === 'review.summary'
+          ? ev.payload as { review_id?: unknown; timestamp?: unknown; stored_session_id?: unknown }
+          : undefined
+        const reviewId = receipt?.review_id
+        const storedId = getUiState().storedSid
+        if (typeof reviewId === 'string' && reviewId &&
+            (typeof receipt?.stored_session_id !== 'string' || !receipt.stored_session_id ||
+             (storedId && receipt.stored_session_id !== storedId))) {
+          return // a structured receipt needs a proven stored owner
+        }
+        if (typeof reviewId === 'string' && reviewId) {
+          const ts = receipt?.timestamp
+          setHistoryItems(previous => previous.some(message => message.reviewId === reviewId) ? previous :
+            [...previous, { role: 'system', text, reviewId,
+              ...(typeof ts === 'number' && Number.isFinite(ts) && ts > 0 && { createdAt: ts }) }])
+        } else {
+          sys(text)
+        }
       }
 
       return

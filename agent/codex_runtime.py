@@ -19,7 +19,7 @@ from agent.display import redact_tool_args_for_display
 from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
-from agent.review_signals import restart_skill_review_count
+from agent.review_signals import claim_skill_review, admit_claimed_review
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
@@ -838,13 +838,11 @@ def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_
     adjudicate = _measured_thread(turn) or getattr(turn, "context_window_exceeded", False) or confirmed_usage_less
     usage_result = _record_codex_app_server_usage(agent, turn, messages=messages, adjudicate=adjudicate)
     # Skill nudge check AFTER iters were incremented (same as chat_completions).
-    should_review_skills = (0 < agent._skill_nudge_interval <= agent._iters_since_skill
-                            and "skill_manage" in agent.valid_tool_names)
+    should_review_skills, skill_claim_refund = claim_skill_review(
+        agent, eligible=bool(turn.final_text and not turn.interrupted and turn.error is None))
     if not turn.interrupted:  # an interrupted turn keeps its reviews due, as in turn_finalizer
         if should_review_memory:
             agent._turns_since_memory = 0
-        if should_review_skills:
-            restart_skill_review_count(agent)
     # External memory sync skipped on interrupt/error (no partial transcripts).
     if not turn.interrupted and turn.error is None:
         _call_guarded(getattr(agent, "_sync_external_memory_for_turn", None), "external memory sync raised", kwargs=dict(
@@ -856,9 +854,10 @@ def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_
     settle_title_from_answer(agent, final_response, stopped=turn.interrupted or turn.error is not None)
     # Background review fork: only when a trigger tripped AND a real final response exists.
     if turn.final_text and not turn.interrupted and (should_review_memory or should_review_skills):
-        _call_guarded(getattr(agent, "_spawn_background_review", None), "background review spawn raised", kwargs=dict(
-            messages_snapshot=list(messages), review_memory=should_review_memory, review_skills=should_review_skills,
-        ))
+        admit_claimed_review(agent, dict(messages_snapshot=list(messages), review_memory=should_review_memory,
+                                         review_skills=should_review_skills), skill_claim_refund)
+    elif skill_claim_refund is not None:
+        skill_claim_refund()
     return usage_result
 
 

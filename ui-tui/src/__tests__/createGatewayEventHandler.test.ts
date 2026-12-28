@@ -489,6 +489,21 @@ describe('createGatewayEventHandler', () => {
     expect(ctx.system.sys).toHaveBeenCalledWith("💾 Self-improvement review: Skill 'hermes-release' patched")
   })
 
+  it('deduplicates durable review receipt live events by identity, not text', () => {
+    const appended: Msg[] = []
+    const ctx = buildCtx(appended)
+    let history: Msg[] = []
+    ctx.transcript.setHistoryItems = (update: (previous: Msg[]) => Msg[]) => { history = update(history) }
+    const onEvent = createGatewayEventHandler(ctx)
+    const payload = { text: 'Skill updated', review_id: 'a', timestamp: 123, stored_session_id: 'review-session' }
+    onEvent({ payload, type: 'review.summary' } as any)
+    onEvent({ payload, type: 'review.summary' } as any)
+    onEvent({ payload: { ...payload, review_id: 'b' }, type: 'review.summary' } as any)
+    onEvent({ payload: { text: 'Unowned receipt', review_id: 'unowned' }, type: 'review.summary' } as any)
+    expect(history.map(message => message.reviewId)).toEqual(['a', 'b'])
+    expect(history[0].createdAt).toBe(123)
+  })
+
   it('ignores review.summary events with empty or missing text', () => {
     const appended: Msg[] = []
     const ctx = buildCtx(appended)

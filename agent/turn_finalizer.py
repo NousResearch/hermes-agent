@@ -21,7 +21,7 @@ from session_rules.recovery import trailing_tool_run_has_receipt
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
-from agent.review_signals import build_review_signals, restart_skill_review_count, skill_review_due
+from agent.review_signals import build_review_signals, claim_skill_review, admit_claimed_review
 from agent.served_model import result_model_fields
 
 # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
@@ -589,10 +589,13 @@ def public_pre_transform(agent, pre_transform: Optional[Any]) -> Optional[Any]:
 
 def _mirror_turn_to_memory(
     agent, *, original_user_message, final_response, interrupted, messages, review_memory, review_skills, vetoed,
+    skill_claim_refund=None,
 ) -> None:
     """External-memory sync (+ next prefetch), then the background memory/skill review. A prompt a
     ``pre_llm_call`` hook vetoed never leaves the host, so neither runs for that turn."""
     if vetoed:
+        if skill_claim_refund is not None:
+            skill_claim_refund()
         return
     agent._sync_external_memory_for_turn(
         original_user_message=original_user_message, final_response=final_response,
@@ -608,11 +611,10 @@ def _mirror_turn_to_memory(
         and not getattr(agent, "skip_background_review", False)
         and (review_memory or review_skills)
     ):
-        with suppress(Exception):
-            agent._spawn_background_review(
-                messages_snapshot=list(messages), review_memory=review_memory,
-                review_skills=review_skills,
-            )
+        admit_claimed_review(agent, dict(messages_snapshot=list(messages), review_memory=review_memory,
+                                         review_skills=review_skills), skill_claim_refund)
+    elif skill_claim_refund is not None:
+        skill_claim_refund()
 
 
 def _settle_leftover_steer(agent, result) -> bool:
@@ -789,7 +791,8 @@ def finalize_turn(
 
     # Skill trigger: decided ONCE, from the tool iterations THIS turn used, before post_llm_call so
     # the hook's review_signals and the review spawn below agree.
-    _should_review_skills = skill_review_due(agent)
+    _should_review_skills, skill_claim_refund = claim_skill_review(
+        agent, eligible=bool(final_response and not interrupted and not vetoed))
     if _should_review_memory and not interrupted:  # an interrupted turn keeps its review due
         agent._turns_since_memory = 0
     _platform = getattr(agent, "platform", None) or ""
@@ -905,13 +908,10 @@ def finalize_turn(
     from agent.voice_turn_route import end_voice_turn_route
     end_voice_turn_route(agent)
 
-    if _should_review_skills and not interrupted:
-        restart_skill_review_count(agent)
-
     _mirror_turn_to_memory(
         agent, original_user_message=original_user_message, final_response=final_response,
         interrupted=interrupted, messages=messages, review_memory=_should_review_memory,
-        review_skills=_should_review_skills, vetoed=vetoed,
+        review_skills=_should_review_skills, vetoed=vetoed, skill_claim_refund=skill_claim_refund,
     )
     from agent.title_generator import settle_title_from_answer
     settle_title_from_answer(

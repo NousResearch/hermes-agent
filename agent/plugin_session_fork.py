@@ -298,9 +298,9 @@ def _should_defer(parent: Any, task_cfg: dict) -> bool:
 
 
 def _defer(job: _ForkJob, parent: Any) -> None:
-    from agent.review_idle_queue import QUEUE
+    from agent.review_idle_queue import QUEUE, profile_queue_key
 
-    key = f"{getattr(parent, 'session_id', None) or id(parent)}:{job.origin}"
+    key = job.capture.context.copy().run(profile_queue_key, job.capture.session_id, job.origin)
 
     def _dispatch() -> None:
         with _lock:

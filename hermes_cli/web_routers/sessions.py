@@ -890,6 +890,30 @@ async def get_session_mutation_snapshot(session_id: str, request: Request, profi
             'project_id': row['project_id'] if row else None}
 
 
+@manage_router.get("/api/sessions/{session_id}/review-summaries")
+async def get_session_review_summaries(session_id: str, profile: Optional[str] = None):
+    """Read display-only receipts in the exact profile and session, without starting an agent."""
+    def _read(store):
+        sid = _resolve_session_id(store, session_id)
+        if not sid or sid != session_id:
+            return None
+        tip = store.lineage.resolve_resume_target(sid)
+        # Canonical hosted rooms project hidden member rows through their room
+        # authority; direct session receipt reads cannot become an alternate
+        # route into that timeline. Legacy Desktop-owned rooms use ordinary
+        # profile sessions and retain the established per-session read.
+        for candidate in {sid, tip}:
+            record = store.sessions.get(candidate) if candidate else None
+            if (record is None or record.source == "bot_room" or
+                    not store.sessions.owns_session(candidate)):
+                return None
+        return {"session_id": sid, "messages": [row.as_wire_row() for row in store.messages.read_review_summaries(tip)]}
+    result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
+    if result is None:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    return result
+
+
 @manage_router.get("/api/sessions/{session_id}/latest-descendant")
 async def get_session_latest_descendant(session_id: str, profile: Optional[str] = None):
     latest, path = await asyncio.to_thread(

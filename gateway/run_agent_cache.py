@@ -932,7 +932,7 @@ class GatewayAgentCacheMixin:
         return hashlib.sha256(repr(key_tuple).encode("utf-8")).hexdigest()
 
     def _evict_cached_agent(self, session_key: str, *, commit_memory: bool = False,
-                            release_after_turn: bool = False) -> None:
+                            release_after_turn: bool = False, review_handoff=None) -> None:
         """Remove a cached agent (/new, /model, ...) and soft-release its LLM client pool (AIAgent
         holds reference cycles; without it RSS grows across /new). Soft = frees clients and child
         subagents but PRESERVES terminal sandbox / browser / bg processes since the session may
@@ -969,8 +969,15 @@ class GatewayAgentCacheMixin:
         agent = _first_agent(evicted)
         # Never tear down an agent that's mid-turn — its client, sandbox and child subagents are in use.
         if agent is None or agent is _AGENT_PENDING_SENTINEL:
+            if review_handoff is not None:
+                review_handoff.abandon()
             return
+        if review_handoff is not None and review_handoff.agent is not agent:
+            review_handoff.abandon()
+            review_handoff = None
         if id(agent) in self._running_agent_ids():
+            if review_handoff is not None:
+                review_handoff.abandon()
             if release_after_turn and state is not None:
                 state.turn.retired_agents.append(agent)
             return
@@ -978,13 +985,19 @@ class GatewayAgentCacheMixin:
             target, args = self._commit_then_release_soft, (agent, session_key, True)
         else:
             target, args = self._release_evicted_agent_soft, (agent,)
+        if review_handoff is not None:
+            try:
+                review_handoff.launch_release(self, target, args, session_key)
+                return
+            except Exception:
+                logger.warning("Resident review handoff failed; releasing old owner normally", exc_info=True)
         self._spawn_release_thread(target, args, f"agent-evict-{str(session_key)[:24]}", inline_fallback=True,
                                    session_key=session_key)
 
-    def _evict_cached_agent_at_boundary(self, session_key: str) -> None:
+    def _evict_cached_agent_at_boundary(self, session_key: str, *, review_handoff=None) -> None:
         """Reset and compress end the conversation the provider was tracking, so the old agent's
         transcript is committed (``on_session_end``) before its clients go; a plain evict is not."""
-        self._evict_cached_agent(session_key, commit_memory=True)
+        self._evict_cached_agent(session_key, commit_memory=True, review_handoff=review_handoff)
 
     def _spawn_release_thread(self, target, args: tuple, name: str, *, inline_fallback: bool,
                               session_key: Optional[str] = None) -> None:

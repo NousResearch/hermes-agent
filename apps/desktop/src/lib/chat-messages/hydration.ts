@@ -918,6 +918,24 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         ? message.display_content
         : message.content || message.text || message.context || message.name
 
+    if (message.display_kind === 'review_summary') {
+      flushPendingTools(index)
+      activeAssistantIndex = null
+      const metadata = parseDisplayMetadata(message.display_metadata)
+      const rowId = storedRowId(message)
+      const reviewId = typeof metadata?.review_id === 'string' ? metadata.review_id : undefined
+      const raw = typeof message.content === 'string' ? message.content : ''
+      const text = raw.trim().replace(/^[^\p{L}\p{N}]+/u, '')
+      if (text && reviewId) {
+        const id = `review-summary-${reviewId}`
+        if (!result.some(row => row.id === id)) {
+          result.push({ id, role: 'system', parts: [textPart(`review:${text}`, message.timestamp)],
+            timestamp: message.timestamp, ...(rowId !== undefined ? { rowId } : {}) })
+        }
+      }
+      return
+    }
+
     const rawDisplayContent = transcriptContent(
       message.display_kind,
       message.role,

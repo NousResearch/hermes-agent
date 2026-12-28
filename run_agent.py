@@ -184,6 +184,12 @@ def _review_queue_key(agent: Any) -> str:
     return str(getattr(agent, "session_id", None) or id(agent))
 
 
+def _flush_memory_manager_session(agent: Any, messages: Optional[list]) -> None:
+    """End-of-segment memory extraction for the memory providers only; the context engine is not told."""
+    if agent._memory_manager:
+        _quietly(lambda: agent._memory_manager.on_session_end(messages or []))
+
+
 def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> None:
     """Tell the context engine the session ended (flush DAG, close DBs) at the same lifecycle moment as the
     memory manager, so per-session engine state never leaks into the next session."""
@@ -961,11 +967,18 @@ class AIAgent(
         _notify_context_engine_session_end(self, messages)
 
     def commit_memory_session(self, messages: list | None = None) -> None:
-        """Flush end-of-session extraction on session_id rotation (/new, compression) without tearing providers
-        down."""
-        if self._memory_manager:
-            _quietly(lambda: self._memory_manager.on_session_end(messages or []))
+        """End the session for memory and the context engine at a real boundary (/new, session switch,
+        eviction) without tearing providers down."""
+        self.flush_memory_session(messages)
         _notify_context_engine_session_end(self, messages)
+
+    def flush_memory_session(self, messages: list | None = None) -> None:
+        """Flush end-of-segment memory extraction while the session continues (an in-place compaction).
+
+        The context engine is not told the session ended: its per-session state (the anti-thrash and
+        rapid-refill latches among it) must survive a compaction, or every commit erases the evidence
+        the next decision needs (#175334)."""
+        _flush_memory_manager_session(self, messages)
 
     def _sync_external_memory_for_turn(self, *, original_user_message: Any, final_response: Any, interrupted: bool,
                                        messages: list | None = None) -> None:

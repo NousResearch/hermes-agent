@@ -1596,6 +1596,8 @@ slash:
     help-pages: "Brabhsáil gach ordú agus scil (ar leathanaigh)"
     reload-mcp: "Athlódáil freastalaithe MCP ón gcumraíocht"
     reload-skills: "Athscan {home}/skills/ le haghaidh scileanna nua nó bainte"
+    memory approval: "Taispeáin nó scoránaigh ceadú scríobhanna cuimhne"
+    skills approval: "Taispeáin nó scoránaigh ceadú scríobhanna scileanna"
   rewind:
     description: "Athchas go leid níos luaithe chun í a chur in eagar & a athsheoladh, nó gabhlaigh as sin (Esc Esc)"
   approve:

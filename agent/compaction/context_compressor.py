@@ -11,7 +11,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from agent.image_eviction_policy import outbound_image_retire_count, outbound_retired_image_ids
 from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens, strip_stale_audio_and_video
@@ -433,12 +433,20 @@ class ContextCompressor(
         self.last_real_prompt_tokens = self.last_compression_rough_tokens = 0
         self.awaiting_real_usage_after_compression = self._provider_omits_usage = False
 
+    def forget_transcript_summary(self) -> None:
+        """Drop the cached previous summary and its user-turn provenance so the next pass re-reads both from
+        the transcript's handoff. Called at a session reset and after every in-place commit: another writer
+        may compact the same session before this compressor's next pass, and a cached copy would win over
+        that newer handoff (``_scan_window_handoffs`` only reads the transcript when the cache is empty)."""
+        # A handoff may carry role="user" only for alternation, so role alone can't prove a human turn existed.
+        self._previous_summary = self._summary_has_user_turn = None
+
     def _reset_session_compaction_state(self) -> None:
         """Shared per-session reset for /new, /reset and session end."""
         if self._compaction_session is not None:
             self._compaction_session.reset()
-        # A handoff may carry role="user" only for alternation, so role alone can't prove a human turn existed.
-        self._previous_summary = self._summary_has_user_turn = self._last_summary_error = None
+        self.forget_transcript_summary()
+        self._last_summary_error = None
         self._last_aux_model_failure_error = self._last_aux_model_failure_model = None
         # The model the aux lane actually resolved for the most recent summary call (an ``auto`` route
         # may differ from ``summary_model``/``model``). Recorded so a failed auto-resolved model is
@@ -802,6 +810,48 @@ class ContextCompressor(
         """The trigger ``update_model`` would install, without mutating state."""
         return self._derive_trigger(model, context_length, provider)[2]
 
+    def apply_config(
+        self, *, threshold_percent: float = 0.50, model_thresholds: Mapping[str, float] | None = None,
+        threshold_tokens_cap: Any = None, summary_target_ratio: float = 0.20, protect_last_n: int = 20,
+        min_tail_user_messages: int = 1, proactive_prune_tokens: int = 0,
+        proactive_prune_min_result_chars: int = 8000, proactive_prune_min_reclaim_tokens: int = 4096,
+        tail_mode: str = "lean",
+    ) -> None:
+        """Install the config-derived knobs, normalised as construction does; ``__init__`` calls this too.
+
+        The defaults are the constructor's, so an omitted keyword restores what a fresh compressor would
+        hold: a live config edit that removed a key gets the construction value without reading
+        ``__init__``'s signature. The model, route, window and session state are left alone; the cached
+        trigger and tail budget are dropped so the next read re-derives them from the new percent and cap.
+        """
+        # "lean" = small clamped tail + verbatim-user summary section; "legacy" = 0.20*window tail.
+        self.tail_mode = tail_mode if tail_mode in ("legacy", "lean") else "lean"
+        # Per-model overrides (longest substring match wins); floor applied on top.
+        self.model_thresholds = dict(model_thresholds or {})
+        # Raw config value, before override/floor; fallback when switching to a model with no override.
+        self._config_threshold_percent = threshold_percent
+        self._base_threshold_percent = resolve_model_threshold(
+            self.model, self.model_thresholds, threshold_percent, self.provider)
+        self._configured_threshold_percent = self._base_threshold_percent
+        # The raise-only small-context floor needs the window; before it resolves, the base percent stands
+        # (_resolve_context_length applies the floor on first resolution).
+        resolved = self._resolved_context_length
+        self.threshold_percent = (self._base_threshold_percent if resolved is None
+                                  else self._effective_threshold_percent(resolved, self._base_threshold_percent))
+        # Effective trigger = min(ratio threshold, cap); re-applied in update_model().
+        self.threshold_tokens_cap = self._coerce_threshold_tokens_cap(threshold_tokens_cap)
+        self.protect_last_n = protect_last_n
+        # Proactive prune runs independently of the full-compression trigger. 0 = disabled.
+        self.proactive_prune_tokens = int(proactive_prune_tokens or 0)
+        # Floor at 200 chars: below that a summary can exceed what it replaces and pass 2 re-summarizes
+        # its own output every turn. Configured 0 keeps the 8000 default via `or`.
+        self.proactive_prune_min_result_chars = max(_PRUNE_MIN_CHARS, int(proactive_prune_min_result_chars or 8000))
+        # Every commit breaks the prompt-cache prefix; require a meaningful reclaim batch so fires are episodic.
+        self.proactive_prune_min_reclaim_tokens = max(0, int(proactive_prune_min_reclaim_tokens or 0))
+        self.min_tail_user_messages = min_tail_user_messages
+        self.summary_target_ratio = max(0.10, min(summary_target_ratio, 0.80))
+        self._threshold_tokens = self._tail_token_budget = None
+
     def update_model(
         self, model: str, context_length: int, base_url: str = "", api_key: Any = "", provider: str = "",
         api_mode: str = "", max_tokens: int | None = None,
@@ -910,43 +960,35 @@ class ContextCompressor(
         summary_target_ratio: float = 0.20, quiet_mode: bool = False, summary_model_override: str | None = None,
         base_url: str = "", api_key: str = "", config_context_length: int | None = None, provider: str = "",
         api_mode: str = "", abort_on_summary_failure: bool = False, max_tokens: int | None = None,
-        model_thresholds: dict[str, float] | None = None, threshold_tokens_cap: Any = None,
+        model_thresholds: Mapping[str, float] | None = None, threshold_tokens_cap: Any = None,
         proactive_prune_tokens: int = 0, proactive_prune_min_result_chars: int = 8000,
         proactive_prune_min_reclaim_tokens: int = 4096, min_tail_user_messages: int = 1, tail_mode: str = "lean",
         custom_providers: list | None = None,
     ):
         self.model, self.base_url, self.api_key, self.provider, self.api_mode = model, base_url, api_key, provider, api_mode
-        # "lean" = small clamped tail + verbatim-user summary section; "legacy" = 0.20*window tail.
-        self.tail_mode = tail_mode if tail_mode in ("legacy", "lean") else "lean"
         # Per-model context_length overrides live in custom_providers; without them deferred
         # resolution falls back to the hardcoded family catalog (#83324).
         self.custom_providers = custom_providers or None
-        # Per-model overrides (longest substring match wins); floor applied on top.
-        self.model_thresholds = model_thresholds or {}
-        # Raw config value, before override/floor; fallback when switching to a model with no override.
-        self._config_threshold_percent = threshold_percent
-        self._base_threshold_percent = resolve_model_threshold(model, self.model_thresholds, threshold_percent, provider)
-        self.threshold_percent = self._base_threshold_percent
-        # Effective trigger = min(ratio threshold, cap); re-applied in update_model().
-        self.threshold_tokens_cap = self._coerce_threshold_tokens_cap(threshold_tokens_cap)
+        # Not resolved yet: apply_config() keeps the base percent until the window is known.
+        self._resolved_context_length: int | None = None
+        # The config-derived knobs, through the one normalisation a live config edit also uses.
+        self.apply_config(
+            threshold_percent=threshold_percent, model_thresholds=model_thresholds,
+            threshold_tokens_cap=threshold_tokens_cap, summary_target_ratio=summary_target_ratio,
+            protect_last_n=protect_last_n, min_tail_user_messages=min_tail_user_messages,
+            proactive_prune_tokens=proactive_prune_tokens,
+            proactive_prune_min_result_chars=proactive_prune_min_result_chars,
+            proactive_prune_min_reclaim_tokens=proactive_prune_min_reclaim_tokens, tail_mode=tail_mode,
+        )
         # Aux summariser window installed by the feasibility probe; None until it runs.
         self._aux_context_ceiling: int | None = None
-        self.protect_first_n, self.protect_last_n = protect_first_n, protect_last_n
-        # Proactive prune runs independently of the full-compression trigger. 0 = disabled.
-        self.proactive_prune_tokens = int(proactive_prune_tokens or 0)
-        # Floor at 200 chars: below that a summary can exceed what it replaces and pass 2 re-summarizes
-        # its own output every turn. Configured 0 keeps the 8000 default via `or`.
-        self.proactive_prune_min_result_chars = max(_PRUNE_MIN_CHARS, int(proactive_prune_min_result_chars or 8000))
-        # Every commit breaks the prompt-cache prefix; require a meaningful reclaim batch so fires are episodic.
-        self.proactive_prune_min_reclaim_tokens = max(0, int(proactive_prune_min_reclaim_tokens or 0))
+        self.protect_first_n = protect_first_n
         # Rearm after a committed prune only once the prompt regrows; cold prunes credit the next warm gate.
         self._proactive_prune_rearm_tokens = self._proactive_prune_cold_credit = 0
         # Dedup key for the over-threshold "reclamation no-oped" warning
         # (#101889) so a tool loop riding above the threshold warns once per
         # distinct reason + rearm snapshot instead of every iteration.
         self._last_reclaim_block_warn: tuple[str, int] | None = None
-        self.min_tail_user_messages = min_tail_user_messages
-        self.summary_target_ratio = max(0.10, min(summary_target_ratio, 0.80))
         self.quiet_mode = quiet_mode
         # Usable input = context_length - max_tokens; only a positive int counts as a reservation.
         self.max_tokens = self._coerce_max_tokens(max_tokens)
@@ -965,8 +1007,6 @@ class ContextCompressor(
         # _config_threshold_percent (the raw config value snapshotted above), so switching small -> large
         # correctly drops back to the configured value. See #32221.
         self._config_context_length = config_context_length
-        self._configured_threshold_percent = self.threshold_percent
-        self._resolved_context_length: int | None = None
         self._threshold_tokens = self._tail_token_budget = self._max_summary_tokens = None
         self.compression_count = 0
         # The "initialized" log reports resolved token budgets, which would force the deferred
@@ -1096,7 +1136,7 @@ class ContextCompressor(
         tokens = prompt_tokens if prompt_tokens is not None else self.last_prompt_tokens
         if tokens < self.threshold_tokens:
             return False, None
-        self._refill_watch.note_over_threshold(tokens, self.threshold_tokens)
+        self._refill_watch.note_over_threshold(tokens, self.threshold_tokens, self.context_length)
         if self._automatic_compression_blocked(ignore_cooldown=ignore_cooldown):
             # The reason is read after the verdict; a latch that lapsed in between (a backoff expiring now)
             # names no reason, and no latch blocks any more. Admit instead of reporting an unrecognised

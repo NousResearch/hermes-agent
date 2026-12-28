@@ -1016,8 +1016,8 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
 
     async def _localize_inbound_media(self, event) -> None:
         """Download connector attachments, retaining metadata for each surviving file."""
-        from gateway.relay.adapter_inbound_media import localize_inbound_media
-        await localize_inbound_media(event, self._get_media_client)
+        from gateway.relay.adapter_inbound_media import localize_for_route
+        await localize_for_route(self, event)
 
     def prime_routing_cache(self, event) -> None:
         """Fill cold scope/user egress caches for a restored turn; preserve newer live routing."""

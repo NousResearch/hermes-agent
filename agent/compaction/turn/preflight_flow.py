@@ -1178,6 +1178,7 @@ def compress_after_tool_results(
     can pause it for the rest of the turn (#163542)."""
     from agent.compaction._feasibility import ensure_compression_feasibility_checked
     from agent.compaction.modes.prepared import defer_for_running_prepared
+    from agent.compaction.route_plan import route_plan_for_agent
     from agent.compaction.conversation_compression import compression_skipped_due_to_lock, conversation_history_after_compression
     from agent.conversation_loop import (
         _HANDOFF_SKIP_FINAL_RESPONSE, _midturn_request_pressure_tokens,
@@ -1224,6 +1225,9 @@ def compress_after_tool_results(
 
     if agent.compression_enabled and compression_attempts < max_compression_attempts:
         ensure_compression_feasibility_checked(agent, _real_tokens)
+        # A mid-turn model switch or fallback re-derives a plugin engine's trigger: resolving the plan has
+        # an over-window one adopt the plan's again before ``should_compress`` below.
+        route_plan_for_agent(agent, compressor=_compressor)
     if (
         agent.compression_enabled
         and compression_attempts < max_compression_attempts

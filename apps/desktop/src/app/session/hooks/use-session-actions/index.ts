@@ -1666,11 +1666,8 @@ export function useSessionActions({
                 pendingConnection
               )
 
-              const visibleActivatedMessages = resumedViewMessages(activatedMessages, running, [
-                pendingConnectionProjection,
-                pendingClarifyProjection,
-                clearedClarifyProjection
-              ])
+              const projections = [pendingConnectionProjection, pendingClarifyProjection, clearedClarifyProjection]
+              const visibleActivatedMessages = resumedViewMessages(activatedMessages, running, projections)
 
               if (!running) {
                 restoreSessionTodosFromHistory(cachedRuntimeId, visibleActivatedMessages)
@@ -1696,11 +1693,9 @@ export function useSessionActions({
                       ? (expectedProvenance ?? undefined)
                       : undefined,
                   ...livePromptStreamId(pendingConnectionProjection, pendingClarifyProjection),
-                  ...(clearedClarifyProjection
-                    ? {
-                        streamId: state.busy ? (clearedClarifyProjection.streamId ?? state.streamId) : null
-                      }
-                    : {})
+                  streamId: state.busy
+                    ? resumedStreamTarget(messages, cachedRuntimeId, [...projections, state])
+                    : clearedClarifyProjection ? null : state.streamId
                 }
               }
 
@@ -2102,21 +2097,11 @@ export function useSessionActions({
               Boolean(pendingConnection) ||
               (clarifyAuthoritativelyAbsent ? false : state.needsInput),
             adoptedRunningTurn: resumedRunning ? state.adoptedRunningTurn || resumedRunning : false,
-            ...(resumedRunning ? {} : { streamId: null }),
             ...recoveredTurnFields(inFlightRecovery, resumed, resumedRunning, state, statesAtResumeStart),
             ...livePromptStreamId(pendingConnectionProjection, pendingClarifyProjection),
-            ...(clearedClarifyProjection
-              ? {
-                  streamId: resumedRunning
-                    ? resumedStreamTarget(visibleMessagesForView, resumed.session_id, [
-                        clearedClarifyProjection.streamId,
-                        pendingConnectionProjection?.streamId,
-                        state.streamId,
-                        inFlightRecovery.streamId
-                      ])
-                    : null
-                }
-              : {})
+            streamId: resumedRunning
+              ? resumedStreamTarget(visibleMessagesForView, resumed.session_id, [...projections, state, inFlightRecovery])
+              : null
           }),
           storedSessionId
         )

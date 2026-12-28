@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Optional, TypeAlias
+from typing import TYPE_CHECKING, Any, ClassVar, Optional, TypeAlias
 
 from agent.compaction.stubs import elide_middle
 from agent.redact import redact_sensitive_text
@@ -348,6 +348,9 @@ class ContextEngine(ABC):
 
     # Host-owned: the session behind ``compaction_session``, built on first read.
     _compaction_session: "CompactionSession | None" = None
+    # Members that stay on the Hermes side of a plugin-host proxy (``plugins.isolation: host``): the session
+    # is Hermes state that cannot cross back from the plugin host, so the proxy runs these itself (#176903).
+    _host_owned_members: ClassVar[frozenset[str]] = frozenset({"compaction_session", "reset_compaction_session"})
 
     @property
     def compaction_session(self) -> "CompactionSession":

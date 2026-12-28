@@ -418,8 +418,10 @@ def idle_compaction_admission(
     # Route-aware pressure: on compacted native-Codex sessions the durable figure
     # overstates the wire, so reuse the preflight estimator.
     tokens = _tc._preflight_request_tokens(agent, messages, system_prompt)
-    # Don't summarise a thread already below the post-compression target size.
-    floor = int(_compressor.threshold_tokens * _compressor.summary_target_ratio)
+    # Don't summarise a thread already below the post-compression target size (0 for an engine
+    # without the built-in compressor's ratio).
+    from agent.compaction.route_plan import summary_floor_tokens
+    floor = summary_floor_tokens(_compressor)
     cooldown = getattr(_compressor, "get_active_compression_failure_cooldown", lambda: None)()
     # What the previous pass actually produced — the honest floor versus the theoretical
     # ``floor``. Type pin: compressor doubles expose truthy non-ints here; only a real

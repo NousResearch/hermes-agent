@@ -172,10 +172,9 @@ def test_short_cjk_text_matches_any_word_as_a_substring_newest_first(backend, sc
     store_a = backend.open(scope_a)
     rows = seed_rows(backend, scope_a, "cjk", CJK)
     cases = {"西": [0], "桂林": [7, 6, 2], "广西 桂林": [7, 6, 2, 0], "广西 OR 桂林": [7, 6, 2, 0], "桂林*": [7, 6, 2],
-             "漓江水 NOT 今天": [5, 4], "桂林abc": [7, 6], "𠀀": [8], "夏天 OR 风景": [9, 0], "桂林 山水": [2, 7, 6]}
+             "漓江水 NOT 今天": [5, 4], "桂林abc": [7, 6], "𠀀": [8], "夏天 OR 风景": [9, 0]}
     for query, expected in cases.items():
-        # CONTRACT: any one word, operators ignored, tool rows included; rows matching more of the
-        # words first, then newest first, whatever the sort.
+        # CONTRACT: any one word, operators ignored, tool rows included; newest first whatever the sort.
         for sort in (SearchSort.RELEVANCE, OLDEST):
             assert ids(backend, scope_a, query, sort=sort) == [rows[i] for i in expected], query
     (hit,) = store_a.search.search_messages("西")
@@ -202,6 +201,23 @@ def test_long_cjk_text_matches_substrings_of_indexed_rows(backend, scope_a):
     assert ids(backend, scope_a, "桂林山水", exclude_sources=["telegram"]) == [rows[2]]
     assert ids(backend, scope_a, "桂林山水", source_filter=["cron"]) == [seeded["cron"]]
     assert set(ids(backend, scope_a, "桂林")) == {rows[2], rows[6], rows[7], child, *seeded.values()}
+
+
+def test_cjk_search_prefers_rows_with_every_word_and_finds_words_that_are_apart(backend, scope_a):
+    rows = seed_rows(backend, scope_a, "cjk-words", [
+        ("user", "我们讨论了项目的预算问题"), ("user", "项目今天开会"), ("user", "这个项目延期"), ("user", "数据库的迁移方案"),
+        ("user", "数据整理"), ("user", "新しいＡＰＩキー"), ("tool", "数据库的迁移日志", "terminal"),
+    ])
+    found = lambda query, **kwargs: [rows.index(i) for i in ids(backend, scope_a, query, **kwargs)]
+    # CONTRACT: several short words rank rows by how many they hold, once per word; a date sort stays newest first.
+    assert found("项目 预算") == found("项目 项目 预算") == [0, 2, 1]
+    assert found("项目 NOT 预算") == [2, 1, 0]
+    assert found("项目 预算", limit=1) == [0] and found("项目 预算", sort=SearchSort.NEWEST, limit=1) == [2]
+    # CONTRACT: text that matches nothing as written is retried by its character pairs over indexed rows; quoted text is not.
+    assert found("数据库迁移") == [3] and found("项目预算", sort=OLDEST) == [0]
+    assert found('"数据库迁移"') == found("数据库迁移 OR 会议记录") == found("数据分析") == found("数据库迁移v2") == []
+    # CONTRACT: full-width letters match in either case.
+    assert found("ａｐｉキー") == found("ＡＰＩキー") == [5]
 
 
 # ── search_messages: filters, order and paging ────────────────────────────────

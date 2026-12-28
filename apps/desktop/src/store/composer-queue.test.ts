@@ -229,6 +229,24 @@ describe('a queue the app could not save (#168442)', () => {
     expect(getQueuedPrompts('other-chat').map(e => e.id)).toEqual(['other-1', 'other-2'])
   })
 
+  it('follows the other window in the same chat, and deleting the unsaved message deletes only that', () => {
+    whileFull(() => enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'at risk' }))
+    otherWindowStores({ [SESSION_KEY]: [other, { ...other, id: 'other-2' }] })
+    expect(getQueuedPrompts(SESSION_KEY).map(e => e.text)).toEqual(['at risk', 'other window', 'other window'])
+
+    // The other window sent one of its own: it must not come back from this window's copy.
+    otherWindowStores({ [SESSION_KEY]: [other] })
+    const [unsaved, ...rest] = getQueuedPrompts(SESSION_KEY)
+    expect(rest.map(e => e.id)).toEqual(['other-1'])
+
+    // A delete that cannot be stored either still holds here, and the next save keeps the rest.
+    whileFull(() => removeQueuedPrompt(SESSION_KEY, unsaved!.id))
+    expect(getQueuedPrompts(SESSION_KEY).map(e => e.id)).toEqual(['other-1'])
+    enqueueQueuedPrompt('elsewhere', { attachments: [], text: 'room again' })
+    simulateComposerQueueReloadForTests()
+    expect(getQueuedPrompts(SESSION_KEY).map(e => e.id)).toEqual(['other-1'])
+  })
+
   it('stays quiet for a message the gateway holds', () => {
     whileFull(() => writeSessionQueue(SESSION_KEY, [{ ...other, serverStatus: 'queued' }]))
     expect($notifications.get()).toEqual([])

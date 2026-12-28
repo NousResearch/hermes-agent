@@ -336,10 +336,39 @@ const load = (): QueueState => {
   }
 }
 
-// Sessions whose queue the last save could not store (quota, unavailable storage). Until a save
-// succeeds this window's atom is the only copy of theirs; every other session is still read from
-// storage, so another window's entries are neither hidden nor overwritten.
-const unsavedSessions = new Set<string>()
+// Sessions whose queue the last save could not store (quota, unavailable storage), each with the
+// stored queue this window's atom was last built on. The atom's differences from it are the only
+// copy of this window's changes; everything else is still read from storage (see `current`).
+const unsavedSessions = new Map<string, QueuedPromptEntry[]>()
+
+/** `stored` with this window's unsaved changes (`mine` against `base`) applied entry by entry: its
+ *  additions, edits, deletions and order hold, and so do another window's additions and removals. */
+const mergeUnsaved = (base: QueuedPromptEntry[], mine: QueuedPromptEntry[], stored: QueuedPromptEntry[]) => {
+  const baseById = new Map(base.map(entry => [entry.id, JSON.stringify(entry)]))
+  const storedById = new Map(stored.map(entry => [entry.id, entry]))
+  const mineIds = new Set(mine.map(entry => entry.id))
+
+  const kept = mine.flatMap(entry => {
+    const changedHere = baseById.get(entry.id) !== JSON.stringify(toPersistedEntry(entry))
+
+    return changedHere ? [entry] : (storedById.get(entry.id) ?? [])
+  })
+
+  return [...kept, ...stored.filter(entry => !baseById.has(entry.id) && !mineIds.has(entry.id))]
+}
+
+/** Publish a map built by `current`; what is stored now is the base of its unsaved sessions. */
+const publish = (state: QueueState) => {
+  if (unsavedSessions.size > 0) {
+    const stored = load()
+
+    for (const sid of unsavedSessions.keys()) {
+      unsavedSessions.set(sid, stored[sid] ?? [])
+    }
+  }
+
+  $queuedPromptsBySession.set(state)
+}
 
 const persistableState = (state: QueueState): QueueState => {
   const out: QueueState = {}
@@ -388,11 +417,11 @@ const commit = (state: QueueState, ...changed: string[]) => {
       dismissNotification(UNSAVED_NOTICE_ID)
     }
   } catch {
-    changed.forEach(sid => unsavedSessions.add(sid))
+    changed.forEach(sid => unsavedSessions.set(sid, []))
     warnUnsaved(state, changed)
   }
 
-  $queuedPromptsBySession.set(state)
+  publish(state)
 }
 
 /** A lost (`unknown`) owner card: the turn a restart lost, holding the owner FIFO until Discard. */
@@ -438,7 +467,7 @@ const setParked = (sid: string, parked: boolean) => {
   $parkedQueueSessions.set(next)
 }
 
-/** The stored queues, with this window's own copy of the sessions it could not store. */
+/** The stored queues, with the changes this window could not store merged in. */
 const current = (): QueueState => {
   const memory = $queuedPromptsBySession.get()
 
@@ -448,9 +477,11 @@ const current = (): QueueState => {
 
   const state = load()
 
-  for (const sid of unsavedSessions) {
-    if (memory[sid]) {
-      state[sid] = memory[sid]
+  for (const [sid, base] of unsavedSessions) {
+    const queue = mergeUnsaved(base, memory[sid] ?? [], state[sid] ?? [])
+
+    if (queue.length > 0) {
+      state[sid] = queue
     } else {
       delete state[sid]
     }
@@ -510,7 +541,7 @@ if (typeof window !== 'undefined') {
       return
     }
 
-    $queuedPromptsBySession.set(current())
+    publish(current())
   })
 }
 

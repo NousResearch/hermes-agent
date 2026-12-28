@@ -1,3 +1,5 @@
+import { useState } from 'react'
+
 import { brandFor } from '@/lib/mcp-brands'
 import { cn } from '@/lib/utils'
 
@@ -84,10 +86,20 @@ export function ConnectorLogo({ className, connector }: { className?: string; co
       title={connector.title}
     >
       {icon ? (
-        <img alt="" aria-hidden className="size-full object-contain" src={icon} />
+        <VendorIcon key={icon} label={label} src={icon} />
       ) : site ? (
         <Favicon fallback={monogramFor(label)} url={site} />
       ) : undefined}
     </AvatarChip>
   )
+}
+
+function VendorIcon({ label, src }: { label: string; src: string }) {
+  const [failed, setFailed] = useState(false)
+
+  if (failed) {
+    return monogramFor(label)
+  }
+
+  return <img alt="" aria-hidden className="size-full object-contain" onError={() => setFailed(true)} src={src} />
 }

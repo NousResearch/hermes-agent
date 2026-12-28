@@ -77,17 +77,18 @@ export function defaultAgentDisplayName(name: string, machineName?: null | strin
   return agentDisplayName(name, machineName)
 }
 
-// Presentation-only label: the display_name from profile.yaml when set (e.g. a
-// renamed default profile), else the canonical name — with the untouched
+// Presentation-only label: the Bot Mode title (the name typed in New agent; a
+// non-ASCII one survives only there, #174558), else the display_name from
+// profile.yaml (e.g. a renamed default profile), else the canonical name — with the untouched
 // default profile reading as the machine's real name, or "Hermes" on a
 // generic one (`"This device"`, an address). *machineName* is the label of the
 // gateway serving that profile. Never used for comparison or routing — canonical
 // `name` remains the identity everywhere.
 export function profileLabel(
-  profile: Pick<ProfileInfo, 'display_name' | 'name'>,
+  profile: Pick<ProfileInfo, 'bot_title' | 'display_name' | 'name'>,
   machineName?: null | string
 ): string {
-  return (profile.display_name ?? '').trim() || defaultAgentDisplayName(profile.name, machineName)
+  return (profile.bot_title ?? '').trim() || (profile.display_name ?? '').trim() || defaultAgentDisplayName(profile.name, machineName)
 }
 
 // The profile the running local backend is actually scoped to (mirrors

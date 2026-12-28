@@ -41,12 +41,9 @@ export function settingsScopeProfile<T extends null | string | undefined>(scope:
   return typeof scope === 'object' && scope ? scope.profile : (scope as T)
 }
 
-// Settings-chip label: the Bot Mode title the Bots roster shows when set
-// (ui_meta['hermes-bots'].title), else the app-wide profileLabel
-// (display_name → slug). Scoped to this selector on purpose — the profile
-// rail and Profiles page keep naming profiles by display_name.
+// Settings and every other profile surface name an agent the same way.
 export function settingsScopeLabel(profile: Pick<ProfileInfo, 'bot_title' | 'display_name' | 'name'>): string {
-  return (profile.bot_title ?? '').trim() || profileLabel(profile)
+  return profileLabel(profile)
 }
 
 // One chip per profile; every chip is a concrete profile whose config the page edits.

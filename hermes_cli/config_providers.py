@@ -634,6 +634,48 @@ def get_custom_provider_model_capability(
     return None
 
 
+# Wires whose request body carries ``service_tier``; an Anthropic-wire request has nowhere to put it.
+_SERVICE_TIER_API_MODES = frozenset({"chat_completions", "codex_responses"})
+
+
+def get_custom_provider_service_tiers(
+    model: Optional[str],
+    base_url: Optional[str],
+    provider_name: Optional[str] = None,
+    custom_providers: Optional[list[dict[str, Any]]] = None) -> frozenset[str]:
+    """Static speed tiers (wire words) the user declared as ``models.<model>.service_tiers`` on this route.
+
+    Two named routes on one URL are two accounts: *provider_name* picks its own entry, and the bare
+    ``custom`` runtime, which names neither, gets only what every entry listing the model declares."""
+    from agent.fast_mode import STATIC_TIERS, parse_service_tier
+    from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+    from hermes_cli.runtime_provider import _detect_api_mode_for_url
+    if not model or not (base_url or provider_name):
+        return frozenset()
+    if custom_providers is None:
+        try:
+            custom_providers = get_compatible_custom_providers(load_config_readonly())
+        except Exception:  # an unreadable config declares nothing; the built-in routes still answer
+            logger.debug("service_tiers lookup failed for %s", model, exc_info=True)
+            return frozenset()
+    entries = list(_entries_for_route(base_url, custom_providers, None)) if base_url else custom_providers
+    owner = _named_route_entry(entries, provider_name)
+    if owner is None and not base_url:
+        return frozenset()
+    declared: list[frozenset[str]] = []  # one set per entry that lists the model
+    for entry in [owner] if owner is not None else entries:
+        model_cfg = _route_model_cfg(entry, model)
+        if model_cfg is None:
+            continue
+        mode = entry.get("api_mode") or _detect_api_mode_for_url(entry.get("base_url") or "") or "chat_completions"
+        words = model_cfg.get("service_tiers")
+        fixed = "service_tier" in (entry.get("extra_body") or {})  # wins on the wire: nothing left to choose
+        if fixed or not isinstance(words, list) or mode not in _SERVICE_TIER_API_MODES:
+            words = []
+        declared.append(frozenset(tier for word in words if (tier := parse_service_tier(word)) in STATIC_TIERS))
+    return frozenset.intersection(*declared) if declared else frozenset()
+
+
 def is_provider_enabled(provider_cfg: Optional[dict[str, Any]]) -> bool:
     """Whether a ``providers.<name>`` block is enabled: default True; only an explicit
     ``enabled: false`` hides it from the picker, ``/models``, runtime resolver and doctor."""

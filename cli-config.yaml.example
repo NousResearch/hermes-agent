@@ -219,12 +219,16 @@ model:
 #     # (the bundled meta-ai provider covers this — a named custom provider is
 #     # only needed for a non-default Meta-compatible endpoint)
 # Fast/priority tier behind an OpenAI-compatible gateway or proxy: agent.service_tier
-# (`/fast`) only reaches first-party endpoints; ask a gateway for its own tier via
-# extra_body, which is merged into every request routed to that provider.
+# (`/fast`) reaches first-party endpoints, and a gateway's models that declare service_tiers.
 # providers:
 #   my-gateway:
 #     base_url: https://gateway.example.com/v1
 #     api_key: ${MY_GATEWAY_KEY}
+#     models:
+#       gpt-6.2-sol:
+#         service_tiers: [fast, ultrafast]   # offered by /fast and the model picker
+# To send one tier with every request instead, set it in extra_body, which is merged into
+# every request routed to that provider. It wins, so /fast is then unavailable there.
 #     extra_body:
 #       service_tier: priority   # whatever tier value your gateway documents
 # providers:

@@ -1489,6 +1489,23 @@ providers:
 
 The legacy form `custom_providers: [{name: ..., models: {<id>: {reasoning_efforts: [...]}}}]` works the same way. Allowed values are `minimal`, `low`, `medium`, `high`, `xhigh` and `max`; anything else is ignored, so a typo never reaches the wire. `none` (Thinking off) always stays available. A requested level the model does not list is sent as the nearest weaker declared level (`medium` → `low`, `max` → `xhigh`), or the weakest declared level when nothing weaker exists. The declaration is looked up for the endpoint the request goes to, so two endpoints serving the same model id can declare different lists. The Desktop effort menu and its step shortcut, `/reasoning` in the CLI and in messaging chats offer only the declared levels. A model you do not declare keeps the full ladder.
 
+**Speed tiers a custom endpoint serves.** Hermes sends a speed tier only to endpoints it knows offer one, so `/fast` is unavailable on a custom endpoint. If yours accepts OpenAI's `service_tier` for a model (a gateway in front of an OpenAI account, for example), declare the tiers:
+
+```yaml
+providers:
+  my-gateway:
+    base_url: http://localhost:8317/v1
+    models:
+      gpt-6.2-sol:
+        service_tiers: [fast, ultrafast]
+```
+
+`fast` turns on `/fast`, its `auto` and `cold` windows and the speed control in the model picker; `ultrafast` adds that choice beside it, so list both. Anything else is ignored. The declaration only makes the choice available: requests stay at normal speed until you pick one. Fast is sent as `service_tier: priority` and Ultrafast as `service_tier: ultrafast`, and Hermes never swaps one for the other. Faster tiers usually cost more, and the endpoint decides whether your account may use them.
+
+To use one tier for every request instead, set `extra_body: {service_tier: ...}` on the provider. That value wins on every request, so `/fast` is not offered there even if you also declare `service_tiers`.
+
+The declaration covers that model on that endpoint only. If two entries share a URL and Hermes cannot tell which one a chat uses, it offers only the tiers both declare. Endpoints that use the Anthropic Messages format cannot carry the field, so a declaration there has no effect. The legacy `custom_providers` form works the same way.
+
 A `model_overrides` entry that only corrects metadata (for example `context_window`) for a model the catalog does not know leaves vision and reasoning capability and the output-token limit **unknown** — `vision_analyze`, `video_analyze` and the reasoning-effort picker stay available. Only an explicit `supports_vision: false` / `supports_reasoning: false` in the override marks the model as text-only or non-reasoning.
 
 **Chat request compatibility overrides.** Set these fields for an exact provider/model under

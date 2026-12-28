@@ -722,6 +722,39 @@ def _effort_entries_reader(config: dict | None):
     return read
 
 
+def _service_tier_entries(config: dict | None) -> list[dict] | None:
+    """The config's provider entries when any declares ``service_tiers``, else []: normalized once for all
+    rows. None (each model reads the config itself) where the gates predate an update of this process."""
+    try:
+        from hermes_cli.config import get_compatible_custom_providers, get_custom_provider_service_tiers
+    except ImportError:
+        return None
+    try:
+        entries = get_compatible_custom_providers(config)
+    except Exception:
+        logging.getLogger(__name__).debug("provider config lookup failed", exc_info=True)
+        return []
+    declares = any(isinstance(cfg, dict) and cfg.get("service_tiers")
+                   for entry in entries for cfg in (entry.get("models") or {}).values())
+    return entries if declares else []
+
+
+def _speed_capabilities(model: str, slug: str, base_url: str | None, entries: list[dict] | None) -> dict[str, bool]:
+    """The row's speed controls: ``fast`` always, ``ultrafast`` only when the route offers it."""
+    from agent.codex_service_tiers import ultrafast_offered
+    from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
+    known: dict[str, Any] = {} if entries is None else {"custom_providers": entries}
+    if resolve_fast_mode_overrides(model, provider=slug, base_url=base_url, **known) is None:
+        return {"fast": False}
+    listed = model_supports_ultrafast(model)
+    if not listed and entries:
+        from hermes_cli.config import get_custom_provider_service_tiers
+        listed = "ultrafast" in get_custom_provider_service_tiers(model, base_url, slug, entries)
+    if listed and ultrafast_offered(model, provider=slug, base_url=base_url, **known):
+        return {"fast": True, "ultrafast": True}
+    return {"fast": True}
+
+
 def _picker_provider_facts(slug: str, config: dict | None):
     """:func:`agent.models_dev.provider_facts`, or None (each model then looks its provider up itself)."""
     try:
@@ -738,13 +771,12 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
     is deliberately NOT forwarded — it under-reports levels that work. ``reasoning_efforts`` is the
     model's explicit declaration (config ``reasoning_efforts`` or the managed catalog), present only then."""
-    from agent.codex_service_tiers import (
-        daybreak_offered, extended_context_window, persistent_offered, ultrafast_offered,
-    )
+    from agent.codex_service_tiers import daybreak_offered, extended_context_window, persistent_offered
     from agent.reasoning_effort import explicit_route_efforts
-    from hermes_cli.models import model_supports_ultrafast, normalize_provider, resolve_fast_mode_overrides
+    from hermes_cli.models import normalize_provider
 
     effort_entries_for = _effort_entries_reader(metadata_config)
+    tier_entries = _service_tier_entries(metadata_config)
 
     def _explicit_efforts(slug: str, model: str, base_url: str | None, entries: list[dict] | None) -> tuple[str, ...]:
         known = {} if entries is None else {"entries": entries}
@@ -787,12 +819,8 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 except Exception:
                     reasoning = True
 
-            fast = resolve_fast_mode_overrides(
-                model, provider=slug, base_url=row.get("api_url")) is not None
-            entry: dict[str, Any] = {"fast": fast, "reasoning": reasoning}
-            if fast and model_supports_ultrafast(model) and ultrafast_offered(
-                    model, provider=slug, base_url=row.get("api_url")):
-                entry["ultrafast"] = True
+            entry: dict[str, Any] = {
+                **_speed_capabilities(model, slug, row.get("api_url"), tier_entries), "reasoning": reasoning}
             if codex_row and not _app_server and daybreak_offered(model, provider=slug, base_url=row.get("api_url")):
                 entry["daybreak"] = True
             if codex_row and (window := extended_context_window(model, provider=slug, base_url=row.get("api_url"))):

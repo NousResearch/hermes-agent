@@ -368,7 +368,9 @@ def extended_context_window(model: Any, *, provider: Any = None, base_url: Any =
     return ctx if source in {"live", "memory"} and ctx and base_ctx and ctx > base_ctx else None
 
 
-def ultrafast_offered(model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None) -> bool:
+def ultrafast_offered(
+    model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None, custom_providers: Any = None,
+) -> bool:
     """Whether ``/fast ultrafast`` (and the Ultrafast picker row) is offered on this route: the route
     gate plus, on the ChatGPT/Codex subscription, the account's own Codex catalog. That backend accepts
     ``service_tier: "ultrafast"`` from a plan without the entitlement and silently serves the default
@@ -377,7 +379,8 @@ def ultrafast_offered(model: Any, *, provider: Any = None, base_url: Any = None,
     from urllib.parse import urlparse
 
     from hermes_cli.models import normalize_provider, resolve_fast_mode_overrides
-    if resolve_fast_mode_overrides(model, provider=provider, base_url=base_url, tier="ultrafast") is None:
+    if resolve_fast_mode_overrides(
+            model, provider=provider, base_url=base_url, tier="ultrafast", custom_providers=custom_providers) is None:
         return False
     on_codex_sub = (provider and normalize_provider(provider) == "openai-codex") or (
         (urlparse(str(base_url or "")).hostname or "").lower() == "chatgpt.com")

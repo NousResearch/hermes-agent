@@ -1447,6 +1447,13 @@ gateway:
   # isn't running). Explicit per-platform vars like DISCORD_PROXY still apply.
   # trust_env: true
 
+  # Plugin or MCP tools that return a deliverable MEDIA:<path>. When the model leaves
+  # the tag out of its reply, the gateway attaches the file anyway, as it already does
+  # for the built-in speech, image and video tools. List only tools you trust to name
+  # files that should be sent. Off (empty) by default.
+  # auto_append_media_tools:
+  #   - mcp__charts__render_chart
+
   # Debug guard: flag SessionDB (state.db) calls made on the gateway event loop,
   # where slow storage blocks every platform. "warn" logs each call site once with
   # its stack; "raise" fails the call (CI / development). Off by default.

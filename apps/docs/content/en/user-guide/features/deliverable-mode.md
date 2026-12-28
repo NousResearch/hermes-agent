@@ -53,6 +53,28 @@ Three pieces fit together:
 the agent doesn't auto-ship arbitrary source files; if you want to send code
 to the user, use a code block.
 
+## Files from plugin and MCP tools
+
+When a built-in speech, image or video tool makes a file and the model forgets
+to mention it, the gateway attaches the file anyway. Plugin and MCP tools can
+have the same behavior if you name them in `~/.hermes/config.yaml`:
+
+```yaml
+gateway:
+  auto_append_media_tools:
+    - mcp__charts__render_chart
+```
+
+The tool must return `MEDIA:/absolute/path.png` in its result. Use the exact
+tool name; MCP tools are named `mcp__<server>__<tool>`. The gateway attaches
+only files from the current turn, and only when the reply contains no `MEDIA:`
+tag of its own.
+
+`gateway.auto_append_media_tools` is empty by default because ordinary tool
+output, such as docs or logs, can quote example `MEDIA:` paths. List only tools
+you trust to name files that should be sent to the chat. In a multi-profile
+gateway, each profile uses its own list.
+
 ## Encouraging the agent to produce artifacts
 
 The agent doesn't reach for artifacts by default — it has to know to.

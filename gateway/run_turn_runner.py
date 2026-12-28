@@ -30,6 +30,8 @@ from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import (
     approval_kind_scope, card_reason_with_why, ea_default_reason_text, with_approval_kind)
+from gateway.run_media_append import (
+    _collect_auto_append_media_tags, _collect_history_media_paths, configured_media_producers)
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
@@ -1095,7 +1097,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
     def _load_turn_history(self, agent, reused_cached_agent):
         from gateway.run import _build_gateway_agent_history, _message_timestamps_enabled, _select_cached_agent_history
-        from gateway.run_media_append import _collect_history_media_paths
         ctx = self._ctx
         from gateway.session_api_turn import api_execution
         api = api_execution.get()
@@ -1526,12 +1527,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 combined = (combined + "\n\n" + extra).strip()
         return combined
 
-    def _append_auto_media_tags(self, final_response: str, result, agent_history, history_media_paths) -> str:
+    def _append_auto_media_tags(self, final_response: str, result, agent_history, history_media_paths,
+                                extra_producers: frozenset[str] = frozenset()) -> str:
         """Append MEDIA:<path> tags from tool results (e.g. TTS) that the model's final text omits, so
         extract_media() delivers each file once. Scoped to THIS turn (slice at len(agent_history)) so
         a stale MEDIA: path from an earlier turn never rides a later reply; the history-path dedup is
         the secondary guard — and the sole one when mid-run compression shrank the list."""
-        from gateway.run_media_append import _collect_auto_append_media_tags
         if "MEDIA:" in final_response:
             # The model restated its own MEDIA: tag, so no tag is appended (that would send the file
             # twice), but when it restated THIS turn's undelivered TTS file the [[audio_as_voice]]
@@ -1540,7 +1541,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 return final_response
             tags, has_voice_directive = _collect_auto_append_media_tags(
                 result.get("messages", []), history_offset=len(agent_history),
-                history_media_paths=history_media_paths)
+                history_media_paths=history_media_paths, extra_producers=extra_producers)
             # Compare parsed paths, not raw tag text: extract_media() accepts spaced and quoted forms.
             restated = {os.path.expanduser(path) for path, _ in BasePlatformAdapter.extract_media(final_response)[0]}
             tts_audio = {os.path.expanduser(tag[len("MEDIA:"):]) for tag in tags
@@ -1562,6 +1563,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # history length, preserving the compression-safe behaviour of #160.
         media_tags, has_voice_directive = _collect_auto_append_media_tags(
             result.get("messages", []), history_offset=len(agent_history), history_media_paths=history_media_paths,
+            extra_producers=extra_producers,
         )
         if not media_tags:
             return final_response
@@ -1878,7 +1880,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 }
             return {"final_response": final_response, **common,
                     "agent_persisted": _agent_persisted_flag(result, agent)}
-        final_response = self._append_auto_media_tags(final_response, result, agent_history, history_media_paths)
+        final_response = self._append_auto_media_tags(
+            final_response, result, agent_history, history_media_paths, configured_media_producers(ctx.user_config))
         # Auto-titling runs at TURN START (agent/turn_context.py) from the user's message alone, so a
         # failed/interrupted turn is still titled.
         return {

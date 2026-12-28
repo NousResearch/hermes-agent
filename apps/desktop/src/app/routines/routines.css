@@ -664,6 +664,22 @@
   gap: 0.25rem 0.75rem;
 }
 
+.routines-review-row {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 0.25rem 0;
+  font-size: var(--portal-type-body-size);
+}
+
+.routines-review-row > dt {
+  color: var(--ui-text-tertiary);
+}
+
+.routines-review-row > dd {
+  overflow-wrap: anywhere;
+}
+
 .routines-field-note {
   color: var(--ui-text-tertiary);
   font-size: var(--portal-type-meta-size);

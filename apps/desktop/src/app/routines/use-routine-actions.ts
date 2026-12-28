@@ -1,6 +1,14 @@
 import { useEffect, useState } from 'react'
 
-import { cancelCronJobRun, type CronJob, pauseCronJob, resumeCronJob, triggerCronJob } from '@/hermes'
+import {
+  cancelCronJobRun,
+  type CronJob,
+  type CronRunPreview,
+  getCronRunPreview,
+  pauseCronJob,
+  resumeCronJob,
+  triggerCronJob
+} from '@/hermes'
 import { useI18n } from '@/i18n'
 import { notify, notifyError } from '@/store/notifications'
 
@@ -11,14 +19,27 @@ import { useCronTriggerController } from '../cron/use-cron-trigger-controller'
 import { routinePaused, routineTitle } from './routine-model'
 import type { RoutineSource } from './routine-source'
 import { routineKey } from './routines-store'
+import { needsRunReview, rememberReviewed, reviewedDigest, reviewKey } from './run-review'
 
 // A cancel lands at the run's next cancel check; poll this fast while a run is live so its row and
 // buttons settle without a manual refresh (the classic page's cadence).
 const LIVE_RUN_POLL_MS = 1500
 
+/** A Run now waiting on the person: what the run will do, shown before anything starts. */
+export interface RunReview {
+  job: CronJob
+  preview: CronRunPreview
+}
+
 export interface RoutineActions {
-  /** Run now, and Retry on a failed routine: one action, the backend's synchronous trigger. */
+  /** Run now, and Retry on a failed routine: one action, the backend's synchronous trigger. When the
+   *  run's setup has not been seen yet (or the routine is paused) it first opens `review` instead. */
   runNow: (job: CronJob) => Promise<void>
+  review: null | RunReview
+  /** Start the reviewed run (a paused routine runs once and stays paused). */
+  confirmReview: () => void
+  /** Close the review; nothing runs. */
+  cancelReview: () => void
   pauseResume: (job: CronJob) => Promise<void>
   stop: (job: CronJob) => Promise<void>
   /** A run is in flight (ledger) or this window's Run now is still waiting on it. */
@@ -60,9 +81,45 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
   const { triggerControllerRef, triggeringJobKeys: triggering } = useCronTriggerController()
   const [busy, setBusy] = useKeySet()
   const [stopping, setStopping] = useKeySet()
-  const { mutate, refresh, scopeFor } = source
+  const [review, setReview] = useState<null | RunReview>(null)
+  const { connectionId, mutate, refresh, scopeFor } = source
 
   async function runNow(job: CronJob) {
+    let preview: CronRunPreview
+
+    try {
+      preview = await getCronRunPreview(job.id, scopeFor(job))
+    } catch {
+      // An older backend has no preview to show: Run now behaves as it always did there.
+      return fire(job, false)
+    }
+
+    const key = reviewKey(connectionId, job)
+
+    if (needsRunReview(preview, reviewedDigest(key))) {
+      setReview({ job, preview })
+
+      return
+    }
+
+    return fire(job, preview.paused)
+  }
+
+  function confirmReview() {
+    if (!review) {
+      return
+    }
+
+    setReview(null)
+
+    if (review.preview.manifest) {
+      rememberReviewed(reviewKey(connectionId, review.job), review.preview.manifest.digest)
+    }
+
+    void fire(review.job, review.preview.paused)
+  }
+
+  async function fire(job: CronJob, keepPaused: boolean) {
     const controller = triggerControllerRef.current
 
     if (!controller) {
@@ -72,7 +129,10 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
     try {
       const run = await controller.run(
         routineKey(job),
-        () => mutate(() => triggerCronJob(job.id, scopeFor(job))),
+        () =>
+          mutate(() =>
+            keepPaused ? triggerCronJob(job.id, scopeFor(job), { keepPaused }) : triggerCronJob(job.id, scopeFor(job))
+          ),
         () => notify({ kind: 'info', title: c.triggerNow, message: title(job) })
       )
 
@@ -148,10 +208,13 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
   }, [anyLive, refresh])
 
   return {
+    cancelReview: () => setReview(null),
+    confirmReview,
     isBusy: job => busy.has(routineKey(job)) || triggering.has(routineKey(job)),
     isLive,
     isStopping: job => stopping.has(routineKey(job)),
     pauseResume,
+    review,
     runNow,
     stop
   }

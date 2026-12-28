@@ -106,6 +106,7 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
     add_column_if_missing(conn, "executions", "delivery_outcome", "delivery_outcome TEXT")
     add_column_if_missing(conn, "executions", "scheduled_instant", "scheduled_instant TEXT")
     add_column_if_missing(conn, "executions", "progress_at", "progress_at TEXT")
+    add_column_if_missing(conn, "executions", "manifest_digest", "manifest_digest TEXT")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_executions_occurrence "
         "ON executions(job_id, scheduled_instant) WHERE status='completed'"
@@ -288,6 +289,38 @@ def set_execution_occurrence(execution_id: str, instant: Optional[str]) -> None:
         )
         if cur.rowcount != 1:
             raise RuntimeError("Cron occurrence could not be bound before dispatch")
+
+
+def set_execution_manifest(execution_id: str, digest: str) -> bool:
+    """Record the setup this attempt actually ran with (``cron/run_manifest.py`` digest).
+
+    Written by whichever process runs the agent, so a scheduled and a manual attempt of one job
+    can be compared afterwards; False when the row is gone (pruned) or no longer in flight."""
+    with _transaction() as conn:
+        cur = conn.execute(
+            "UPDATE executions SET manifest_digest=? WHERE id=? AND status IN ('claimed','running')",
+            (str(digest), str(execution_id)),
+        )
+    return cur.rowcount == 1
+
+
+def latest_manifest_digests(job_id: str) -> dict[str, Optional[str]]:
+    """The newest recorded digest of a scheduled attempt and of a manual one.
+
+    A scheduled attempt carries the occurrence it ran (``scheduled_instant``); a manual or
+    unclassified one carries none (see ``create_execution``)."""
+    with _transaction() as conn:
+        rows = conn.execute(
+            """SELECT scheduled_instant IS NOT NULL AS scheduled, manifest_digest FROM executions
+               WHERE job_id=? AND manifest_digest IS NOT NULL
+               ORDER BY julianday(claimed_at) DESC, claimed_at DESC, id DESC""",
+            (str(job_id),),
+        ).fetchall()
+    found: dict[str, Optional[str]] = {"scheduled": None, "manual": None}
+    for row in rows:
+        key = "scheduled" if row["scheduled"] else "manual"
+        found[key] = found[key] or row["manifest_digest"]
+    return found
 
 
 def mark_execution_handoff_pending(execution_id: str) -> Optional[dict[str, Any]]:

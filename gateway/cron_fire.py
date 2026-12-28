@@ -219,6 +219,11 @@ def _run_now(runner: Any, loop: Any, params: dict, profile: Optional[str], recei
                                       "does not support atomic forced firing of paused jobs")
         # Off-tick: never stamp next_run_at as the occurrence (#104790).
         claim = {"force": True} if force else {"manual": True} if provider_fire_due_accepts(provider, "manual") else {}
+        if force and params.get("keep_paused") is True:
+            if not provider_fire_due_accepts(provider, "keep_paused"):
+                return _answer(409, error=f"Cron provider '{getattr(provider, 'name', 'custom')}' "
+                                          "cannot run a paused job without resuming it")
+            claim["keep_paused"] = True
         run_kwargs = {"adapters": _delivery_adapters(runner, profile), "loop": loop}
         if not provider_supports_split_fire(provider):
             _run_detached(job_id, _ADMISSIONS.release, provider.fire_due, job_id, **claim, **run_kwargs)
@@ -241,6 +246,7 @@ def cron_run_now_verb(runner: Any, loop: Any) -> Callable[[dict], dict]:
     whose chats the session relay hands to this gateway (``dashboard.sessions: gateway``), so the run
     and its delivery live here, with the live adapters. Owner-only like the socket's other private
     verbs; no fire token, since no external scheduler is calling. Params: ``job_id``, ``home`` (the
-    job's profile home) and ``force`` (a paused job: resume and claim atomically). Answers once the
+    job's profile home), ``force`` (a paused job: resume and claim atomically) and ``keep_paused``
+    (with ``force``: run it once and leave it paused). Answers once the
     claim is decided: ``claimed`` true (202) or false (200, another scheduler holds it)."""
     return _profile_verb(runner, loop, _run_now)

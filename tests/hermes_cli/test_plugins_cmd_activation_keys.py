@@ -7,6 +7,7 @@ the command just wrote.
 
 from __future__ import annotations
 
+import argparse
 import json
 
 import pytest
@@ -222,6 +223,35 @@ def test_status_reports_bundled_defaults_and_the_live_memory_provider(home):
     # An explicit disable still wins over both defaults.
     assert plugins_cmd._plugin_status("fakemem", enabled, {"fakemem"}, key="fakemem", source="user",
                                       active=active) == "disabled"
+
+
+def test_status_finds_the_live_memory_provider_by_its_directory(home, capsys):
+    """``memory.provider`` names a directory, the listing a manifest: when they differ the running provider
+    was "not enabled" (#177924). A nested plugin in a directory of the same name is not the provider."""
+    from plugins.memory import load_memory_provider
+
+    provider = _write_plugin(home / "plugins", "notes", "hermes-notes")
+    (provider / "__init__.py").write_text(
+        "from agent.memory_provider import MemoryProvider\n\n\n"
+        "class Notes(MemoryProvider):\n"
+        "    name = 'notes'\n"
+        "    def is_available(self): return True\n"
+        "    def initialize(self, session_id, **kwargs): pass\n"
+        "    def get_tool_schemas(self): return []\n\n\n"
+        "def register(ctx):\n    ctx.register_memory_provider(Notes())\n", encoding="utf-8")
+    _write_plugin(home / "plugins", "custom/notes", "nested-notes")
+    _write_plugin(home / "plugins", "other", "hermes-other")
+
+    def statuses(plugins):
+        save_config({**load_config(), "memory": {"provider": "notes"}, "plugins": plugins})
+        plugins_cmd.cmd_list(argparse.Namespace(user=True, json=True))
+        return {row["name"]: row["status"] for row in json.loads(capsys.readouterr().out)}
+
+    inactive = {"nested-notes": "not enabled", "hermes-other": "not enabled"}
+    assert statuses({"enabled": [], "disabled": []}) == {"hermes-notes": "enabled", **inactive}
+    assert load_memory_provider("notes") is not None
+    # Parked under its manifest name: discovery skips it, and status says so.
+    assert statuses({"enabled": [], "disabled": ["hermes-notes"]}) == {"hermes-notes": "disabled", **inactive}
 
 
 def test_status_matches_the_loader_for_a_user_installed_model_provider(home):

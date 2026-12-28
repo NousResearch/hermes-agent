@@ -85,7 +85,7 @@ def _mint_handoff_ticket(state, ttl: float, *, launch: bool, login_uid: int | No
 
 def mint_launch_ticket(state, login_uid: int | None = None) -> str:
     """Ticket for the browser the server opens itself: a launcher's argv carries this, not the token.
-    *login_uid* (``webapp_launcher.login_session_uid``) is the one other OS user who may spend it."""
+    *login_uid* (``gateway_runtime_discovery.login_session_uid``) is the one other OS user who may spend it."""
     return _mint_handoff_ticket(state, LAUNCH_TICKET_TTL_SECONDS, launch=True, login_uid=login_uid)
 
 

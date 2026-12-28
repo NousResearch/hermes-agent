@@ -283,15 +283,16 @@ def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool
 
     from agent.memory_provider import spawn_context_thread
     from gateway.webapp_listener import _one_use_links_work
+    from hermes_cli.gateway_runtime_discovery import login_session_uid
     from hermes_cli.url_utils import format_url_host
     from hermes_cli.web_routers.webapp import LAUNCH_TICKET_TTL_SECONDS, launch_url
-    from hermes_cli.webapp_launcher import _open, _open_privately, login_session_uid
+    from hermes_cli.webapp_launcher import _open, _open_privately
     from hermes_constants import get_hermes_home
 
     origin = f"http://{format_url_host(host if host not in ('0.0.0.0', '::') else '127.0.0.1')}:{actual_port}"
     query = f"?profile={quote(initial_profile)}" if initial_profile else ""
     checked = _one_use_links_work()
-    login_uid = login_session_uid()
+    login_uid = login_session_uid(os.getpid())
     out = _terminal_stdout()
     # Optional output: a closed or failing stream never aborts the start.
     with contextlib.suppress(OSError, ValueError):

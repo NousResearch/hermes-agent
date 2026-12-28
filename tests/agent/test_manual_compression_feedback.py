@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 from agent.compaction.manual_compression_feedback import (
+    CompressionOutcome,
     summarize_manual_compression,
 )
 
@@ -59,5 +60,45 @@ def test_fallback_compression_reports_dropped_message_count():
     assert "12" in feedback["headline"] and "4" in feedback["headline"]
     assert "8" in feedback["note"]
     assert "invalid response" in feedback["note"]
+
+
+def test_native_checkpoint_feedback_does_not_report_transcript_estimate_as_request_size():
+    before = _messages(8)
+    after = [dict(message) for message in before]
+    after[-1]["codex_reasoning_items"] = [{"type": "compaction", "encrypted_content": "checkpoint"}]
+
+    feedback = summarize_manual_compression(
+        before,
+        after,
+        1_391_810,
+        1_391_817,
+        outcome=CompressionOutcome.committed(
+            SimpleNamespace(), SimpleNamespace(messages_before_compression=before, messages=before, compressed=after),
+        ),
+    )
+
+    assert feedback["noop"] is False
+    assert feedback["headline"] == "Native compaction succeeded: checkpoint saved"
+    assert "Plaintext history was retained" in feedback["note"]
+    assert feedback["token_line"] == "Effective request size will be available after the next provider response."
+    assert "1,391,810" not in feedback["token_line"]
+    assert "1,391,817" not in feedback["token_line"]
+
+
+def test_unadopted_native_checkpoint_keeps_current_request_estimate():
+    before = _messages(8)
+    after = [dict(message) for message in before]
+    after[-1]["codex_reasoning_items"] = [{"type": "compaction", "encrypted_content": "checkpoint"}]
+
+    feedback = summarize_manual_compression(
+        before,
+        after,
+        1_391_810,
+        1_391_817,
+        outcome=CompressionOutcome("committed", saved_not_adopted=True, native_checkpoint=True),
+    )
+
+    assert feedback["headline"] == "Compressed and saved"
+    assert feedback["token_line"] == "Approx request size: ~1,391,817 tokens (unchanged)"
 
 

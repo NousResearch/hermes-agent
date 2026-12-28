@@ -459,7 +459,8 @@ async def test_a_durably_admitted_message_keeps_the_origins_it_had(event, expect
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("callback", [False, True], ids=["direct", "new-provenance"])
-async def test_telegram_redelivery_across_origin_upgrade(tmp_path, monkeypatch, callback):
+@pytest.mark.parametrize("legacy_dm", [False, True], ids=["without-origins", "source-only-sender"])
+async def test_telegram_redelivery_across_origin_upgrade(tmp_path, monkeypatch, callback, legacy_dm):
     """An old queued row, its restored event and a fresh provider delivery share one admission."""
     from gateway.run import GatewayRunner
     from gateway.session_authority import initialize_session_authority
@@ -496,6 +497,8 @@ async def test_telegram_redelivery_across_origin_upgrade(tmp_path, monkeypatch, 
         # Before the upgrade Telegram already supplied platform_update_id, but not origins.
         old = build()
         old.source_origins, old.source_origins_complete = (), False
+        if legacy_dm:  # The original base stored Alice on the source only, before the DM reply default.
+            old.user_id = old.user_name = old.reply_expected = None
         first = await authority.admit_native(old)
         sid = first.ref.session_id
         [row] = authority.persistence.admissions.list(session_id=sid, pending_only=False)
@@ -517,6 +520,10 @@ async def test_telegram_redelivery_across_origin_upgrade(tmp_path, monkeypatch, 
         changed_update.platform_update_id = 8
         with pytest.raises(AuthorityRefusal, match="admission_conflict"):
             await redeliver(changed_update)
+        changed_sender = build()
+        changed_sender.user_id = "another sender"
+        with pytest.raises(AuthorityRefusal, match="admission_conflict"):
+            await redeliver(changed_sender)
         [after] = authority.persistence.admissions.list(session_id=sid, pending_only=False)
         assert (after.admission_id, after.status, after.payload) == (first.admission_id, "queued", row.payload)
     finally:

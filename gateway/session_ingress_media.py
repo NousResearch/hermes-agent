@@ -289,6 +289,17 @@ def _committed_event(envelope, retained, fields):
     event = {key: value for key, value in envelope.get('event', {}).items() if key not in fields}
     committed = retained.get('event', {})
     event.update({key: committed[key] for key in fields if key in committed})
+    # Older Telegram DMs stored the sender only on the source, without the explicit DM reply
+    # default. Accept only the new mirrors of that exact source, never a changed event author.
+    source = envelope.get('source', {})
+    if (source.get('platform') == 'telegram' and source.get('chat_type') == 'dm'
+            and source == retained.get('source') and 'relay' not in envelope.get('provenance', {})
+            and 'source_origins' not in committed and 'reply_expected' not in committed
+            and committed.get('user_id') is None and committed.get('user_name') is None
+            and source.get('user_id') and event.get('user_id') == source['user_id']
+            and event.get('user_name') == source.get('user_name') and event.get('reply_expected') is True):
+        event['user_id'] = event['user_name'] = None
+        del event['reply_expected']
     return event
 
 

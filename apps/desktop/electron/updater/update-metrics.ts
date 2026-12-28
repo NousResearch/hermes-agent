@@ -9,6 +9,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { type UpdateFailureClass, updateFailureClass } from './update-failure'
+
 import type { UpdaterApplyResultWire } from './index'
 
 export type UpdateRunOutcome = 'success' | 'failed' | 'noop' | 'refused'
@@ -28,6 +30,9 @@ const FAILED_STAGE_BY_PROGRESS: Readonly<Record<string, UpdateFailedStage>> = {
   restart: 'apply'
 }
 
+/** The progress stage every strategy announces as it starts the installer. */
+const INSTALL_STAGE = 'restart'
+
 /** A run that has no `outcome` yet was handed to the installer; the next launch decides it. */
 export interface PendingUpdateRun {
   v: 1
@@ -35,8 +40,11 @@ export interface PendingUpdateRun {
   startedAt: number
   fromVersion: string
   fromCommitDate?: number
+  /** Last progress stage reached (`start` before the first), so a run the app never finished says how far it got. */
+  stage?: string
   outcome?: UpdateRunOutcome
   failedStage?: UpdateFailedStage
+  failureClass?: UpdateFailureClass
   durationMs?: number
 }
 
@@ -46,6 +54,7 @@ export interface UpdateRunReport {
   mechanism: string
   duration_ms: number
   failed_stage?: UpdateFailedStage
+  failure_class?: UpdateFailureClass
   from_commit_date?: number
 }
 
@@ -118,14 +127,15 @@ export class UpdateRunRecorder {
 
       return result
     } catch (error) {
-      this.finish('failed')
+      this.finish('failed', updateFailureClass(error))
       throw error
     }
   }
 
   noteProgress(stage: string): void {
-    if (this.active && Object.hasOwn(FAILED_STAGE_BY_PROGRESS, stage)) {
+    if (this.active && this.active.stage !== stage && Object.hasOwn(FAILED_STAGE_BY_PROGRESS, stage)) {
       this.active.stage = stage
+      this.write({ ...this.active.run, stage })
     }
   }
 
@@ -135,6 +145,7 @@ export class UpdateRunRecorder {
       mechanism,
       startedAt: this.now(),
       fromVersion: this.deps.appVersion(),
+      stage: 'start',
       ...(typeof fromCommitDate === 'number' ? { fromCommitDate } : {})
     }
 
@@ -143,7 +154,7 @@ export class UpdateRunRecorder {
     this.write(run)
   }
 
-  private finish(outcome: UpdateRunOutcome | null): void {
+  private finish(outcome: UpdateRunOutcome | null, failureClass: UpdateFailureClass = 'unknown'): void {
     const active = this.active
     this.active = null
 
@@ -161,7 +172,7 @@ export class UpdateRunRecorder {
       ...active.run,
       outcome,
       durationMs: this.now() - active.run.startedAt,
-      ...(outcome === 'failed' ? { failedStage: failedStageForProgress(active.stage) } : {})
+      ...(outcome === 'failed' ? { failedStage: failedStageForProgress(active.stage), failureClass } : {})
     })
     this.deps.onRecorded?.()
   }
@@ -237,13 +248,23 @@ export class UpdateRunRecorder {
   private report(run: PendingUpdateRun): UpdateRunReport {
     // A hand-off record is decided here: a new version means the installer finished.
     const outcome = run.outcome ?? (this.deps.appVersion() !== run.fromVersion ? 'success' : 'failed')
-    const failedStage = run.outcome ? run.failedStage : 'apply'
+    // Records from builds that saved no stage read as before: stage `apply`, class unknown.
+    const failedStage = run.outcome ? run.failedStage : run.stage ? failedStageForProgress(run.stage) : 'apply'
+
+    const failureClass: UpdateFailureClass | undefined =
+      run.outcome || !run.stage
+        ? run.failureClass
+        : run.stage === INSTALL_STAGE
+          ? 'install_not_applied'
+          : 'closed_before_install'
 
     return {
       outcome,
       mechanism: run.mechanism,
       duration_ms: run.durationMs ?? Math.max(0, this.now() - run.startedAt),
-      ...(outcome === 'failed' ? { failed_stage: failedStage ?? 'other' } : {}),
+      ...(outcome === 'failed'
+        ? { failed_stage: failedStage ?? 'other', failure_class: failureClass ?? 'unknown' }
+        : {}),
       ...(run.fromCommitDate !== undefined ? { from_commit_date: run.fromCommitDate } : {})
     }
   }

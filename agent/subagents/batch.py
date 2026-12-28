@@ -29,6 +29,7 @@ from agent.subagents.progress import (
 )
 from agent.subagents.registry import _capture_gateway_steer_authority, _forget_queued_subagent
 from agent.subagents.results import _finalize_child_results
+from agent.tool_result_carriers import delivery_modes
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -56,6 +57,7 @@ class _Batch:
     overall_start: float
     # Set on per-group units carved out by ``_dispatch_background``; None for the whole batch / ungrouped units.
     group: Optional[str] = None
+    result_delivery: str = "after_turn"
     unit_id: Optional[str] = None  # the async registry id this unit runs under (``<call_id>-k`` for split calls)
     live_home: Any = None  # explicit profile home for transcripts/manifest (#91996); None = ambient resolve
     # Result entries of tasks refused before they ran (by their backend, or at admission with the child released):
@@ -477,6 +479,11 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
             {"delegation_id": uid, "group": unit.group, "task_indexes": [i for (i, _, _) in unit.children]}
             for unit, uid in units
         ]
+    modes = delivery_modes()
+    if len(modes) > 1:
+        payload["result_delivery"] = batch.result_delivery
+        guidance = modes.get(batch.result_delivery, modes["after_turn"])
+        payload["note"] = f"{len(units)} completion unit(s). {guidance}"
     sids = [getattr(c, "_subagent_id", None) for (_, _, c) in running]
     if any(isinstance(s, str) and s for s in sids):
         payload["subagent_ids"] = sids
@@ -526,6 +533,8 @@ def _unit_fields(unit: _Batch, unit_id: Optional[str], call_task_indexes: Option
                           and unit.live_writers[i].path is not None},
         progress_fn=lambda: _batch_progress_token([(i, c) for (i, _, c) in unit.children]),
         children=tuple(child_agents),
+        result_delivery=unit.result_delivery,
+        parent_turn_id=str(getattr(unit.parent_agent, "_active_turn_id", "") or ""),
     )
 
 

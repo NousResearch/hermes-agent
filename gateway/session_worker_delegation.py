@@ -60,6 +60,10 @@ def persist_worker_delegation(store, *, epoch, execution_id, session_id, generat
     if name == 'unscheduled':
         workers.withdraw_delegation(**receipt, delegation_id=sent)
         return {'value': None}
+    if name == 'status':
+        return {'value': workers.delivery_delegation_status(**receipt, claim=sent)}
+    if name == 'renew':
+        return {'value': workers.renew_delegation_delivery(**receipt, claim=sent)}
     if name in _DELIVERY:
         return {'value': getattr(workers, _DELIVERY[name])(**receipt, claim=sent)}
     raise AuthorityRefusal('invalid_params')

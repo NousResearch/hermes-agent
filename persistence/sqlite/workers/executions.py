@@ -335,7 +335,8 @@ class SQLiteWorkerExecutionRepository:
         _key_set(options, _APPEND_OPTION_KEYS)
         result = self._persist('transcript.append', {'messages': _messages(messages), **options}, epoch=epoch,
                                execution_id=execution_id, session_id=session_id, generation=generation, sequence=sequence)
-        return WorkerAppendResult(count=result['count'], annotations=_annotations(result))
+        return WorkerAppendResult(count=result['count'], annotations=_annotations(result),
+                                  delegation_claim_lost=result.get('delegation_claim_lost') is True)
 
     def record_tool_dispatch(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, tool_call_id: str, tool_name: str) -> WorkerToolDispatch:
         result = self._persist('tool.dispatch', {'tool_call_id': tool_call_id, 'tool_name': tool_name}, epoch=epoch,
@@ -434,7 +435,8 @@ class SQLiteWorkerExecutionRepository:
                    'turn_lease_holder': turn_lease_holder, 'turn_lease_ttl_seconds': turn_lease_ttl_seconds}
         result = self._persist('compression.append', payload, epoch=epoch, execution_id=execution_id,
                                session_id=session_id, generation=generation, sequence=sequence)
-        return WorkerAppendResult(count=result['count'], annotations=_annotations(result))
+        return WorkerAppendResult(count=result['count'], annotations=_annotations(result),
+                                  delegation_claim_lost=result.get('delegation_claim_lost') is True)
 
     # ── WorkerReceiptReads ────────────────────────────────────────────────────
 
@@ -480,6 +482,13 @@ class SQLiteWorkerExecutionRepository:
 
     def ack_delegation_delivery(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, claim: WorkerDelegationClaim | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> bool:
         return self._delivery('ack', claim, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth)
+
+    def delivery_delegation_status(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, claim: WorkerDelegationClaim | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> Mapping[str, JsonValue]:
+        return self._ledger('delegation.status', delegation_payload(claim), epoch,
+                            execution_id, session_id, generation, sequence, worker_pid, worker_birth)
+
+    def renew_delegation_delivery(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, claim: WorkerDelegationClaim | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> bool:
+        return self._delivery('renew', claim, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth)
 
     def drop_delegation_delivery(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, claim: WorkerDelegationClaim | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> bool:
         return self._delivery('drop', claim, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth)

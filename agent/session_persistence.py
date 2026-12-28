@@ -271,6 +271,11 @@ def _db_flush_row(agent, msg: dict, is_current_turn_user: bool) -> dict[str, Any
     copy_identity_fields(msg, row)
     if isinstance(msg.get(DB_ROW_SNAPSHOT), str):
         row[DB_ROW_SNAPSHOT] = msg[DB_ROW_SNAPSHOT]
+    from agent.tool_result_carriers import row_fields
+    admission = row_fields(agent, msg)
+    if row.keys() & admission.keys():
+        raise ValueError("Carrier admission fields cannot replace transcript fields")
+    row.update(admission)
     return row
 
 
@@ -412,7 +417,8 @@ def _new_message(row: dict[str, Any]) -> NewMessage:
         db_row_snapshot=row.get(DB_ROW_SNAPSHOT), message_uid=row.get(MESSAGE_UID),
         absorbed_message_uids=tuple(row.get(ABSORBED_MESSAGE_UIDS) or ()), tool_call_uids=row.get(TOOL_CALL_UIDS),
         tool_call_uid=row.get(TOOL_CALL_UID), token_count=row["token_count"],
-        restored_from_store=row.get(RESTORED_FROM_STORE) is True, tool_write_retry=row.get(TOOL_WRITE_RETRY) is True)
+        restored_from_store=row.get(RESTORED_FROM_STORE) is True, tool_write_retry=row.get(TOOL_WRITE_RETRY) is True,
+        delegation_delivery_claims=row.get("_delegation_delivery_claims"))
 
 
 def _reserve_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
@@ -455,25 +461,52 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
     the retry sends the same ids."""
     if not batch_rows:
         return
+    from persistence.core.errors import DelegationClaimLostError
     from agent.agent_init_session import agent_interface
     guards = {
         "turn_lease_holder": getattr(agent, "_active_session_turn_lease_holder", None),
         "turn_lease_ttl_seconds": getattr(agent, "_active_session_turn_lease_ttl_seconds", 300.0) or 300.0,
     }
-    if (store := agent_interface(agent)) is not None:
+    from agent.tool_result_carriers import row_fields, release
+    admission_keys = set().union(*(row_fields(agent, msg) for msg in batch_msgs))
+
+    store = agent_interface(agent)
+    if store is not None:
         _reserve_batch_uids(agent, batch_rows, batch_msgs)
-        result = store.messages.append_batch(agent.session_id, [_new_message(row) for row in batch_rows], **guards)
-        # Stamp each row with the state the write gave it, as the store's own writer stamps the dicts it takes. A
-        # restored row the store skipped (no row address, no snapshot) is only marked durable, as that writer marks it.
-        for row, outcome in zip(batch_rows, result.outcomes):
-            if (outcome.disposition is RowDisposition.REPAIRED and row.get(RESTORED_FROM_STORE) is True
-                    and row.get("_row_id") is None and row.get(DB_ROW_SNAPSHOT) is None):
-                continue
-            row.update((key, value) for key, value in outcome.as_row_annotation().items() if value is not None)
-    else:
-        agent._session_db.append_messages_batch(
-            session_id=agent.session_id, messages=batch_rows,
-            compression_lock_holder=getattr(agent, "_active_compression_lock_holder", None), **guards)
+
+    def write():
+        if store is not None:
+            result = store.messages.append_batch(agent.session_id, [_new_message(row) for row in batch_rows], **guards)
+            # Stamp each row with the state the write gave it, as the store's own writer stamps the dicts it takes. A
+            # restored row the store skipped (no row address, no snapshot) is only marked durable, as that writer marks it.
+            for row, outcome in zip(batch_rows, result.outcomes):
+                if (outcome.disposition is RowDisposition.REPAIRED and row.get(RESTORED_FROM_STORE) is True
+                        and row.get("_row_id") is None and row.get(DB_ROW_SNAPSHOT) is None):
+                    continue
+                row.update((key, value) for key, value in outcome.as_row_annotation().items() if value is not None)
+        else:
+            agent._session_db.append_messages_batch(
+                session_id=agent.session_id, messages=batch_rows,
+                compression_lock_holder=getattr(agent, "_active_compression_lock_holder", None), **guards)
+
+    try:
+        try:
+            write()
+        except DelegationClaimLostError:
+            # The write rolled back. Release only tokens still owned by this carrier.
+            release(agent, messages, turn_id=str(getattr(agent, "_active_turn_id", "") or ""))
+            for msg, row in zip(batch_msgs, batch_rows):
+                if row_fields(agent, msg):
+                    raise  # never persist an unproven carrier after failed cleanup
+                if admission_keys.intersection(row):
+                    row.clear()
+                    row.update(_db_flush_row(agent, msg, False))
+            write()  # one bounded fallback; ordinary errors still propagate
+    finally:
+        # Never leak private admission tokens into JSONL diversion on failed writes.
+        for row in batch_rows:
+            for key in admission_keys:
+                row.pop(key, None)
     sync_flushed_message_markers(batch_msgs, batch_rows)
     issued, pending = _db_flush_uid_sets(agent)
     for msg in batch_msgs:

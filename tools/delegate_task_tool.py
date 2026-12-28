@@ -6,6 +6,7 @@ from typing import Any
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.spawn import delegate_task
 from agent.subagents.config import _get_max_concurrent_children, _get_max_spawn_depth, _get_orchestrator_enabled
+from agent.tool_result_carriers import delivery_modes
 from tools.delegate_tool_tasks import _MAX_TASK_IMAGES
 from tools.registry import registry
 
@@ -17,7 +18,7 @@ def check_delegate_requirements() -> bool:
 
 # ── OpenAI function-calling schema ──────────────────────────────────────────
 
-def _build_top_level_description(*, independent_completions=None) -> str:
+def _build_top_level_description(*, independent_completions=None, carrier=False) -> str:
     """delegate_task description: ONLY guidance stated nowhere else in the schema
     (limits live in the 'tasks' parameter description, rebuilt per get_definitions())."""
     try:
@@ -39,7 +40,8 @@ def _build_top_level_description(*, independent_completions=None) -> str:
     if independent_completions is None:
         independent_completions = _get_independent_completions()
     delivery = _DELIVERY_INDEPENDENT if independent_completions else _DELIVERY_JOINED
-    return _DESCRIPTION_HEAD.format(delivery=delivery) + restrictions_rule + _DESCRIPTION_TAIL
+    head = _DESCRIPTION_HEAD.replace(_DESCRIPTION_DELIVERY, _CARRIER_DELIVERY) if carrier else _DESCRIPTION_HEAD
+    return head.format(delivery=delivery) + restrictions_rule + _DESCRIPTION_TAIL
 
 # The independent variant states the dispatch-time choice and its cost: a parent that meant to answer once but left
 # tasks ungrouped is woken per result and spends a filler turn on each.
@@ -57,6 +59,11 @@ _DESCRIPTION_DELIVERY = (
     "as a new message when subagents finish{delivery}. Background results are delivered only "
     "BETWEEN your turns: finish whatever does not depend on them, then give a one-line status and END YOUR TURN. Never "
     "wait or poll on transcripts, artifact files, or CI for a child.\n\n"
+)
+_CARRIER_DELIVERY = (
+    "Sessions without a later-result consumer join parallel children and return results in this call. "
+    "Otherwise dispatch returns live transcript paths and results arrive when children finish{delivery}. "
+    "Choose delivery timing with result_delivery. Continue independent work; never wait or poll for a child.\n\n"
 )
 _ONESHOT_DESCRIPTION_DELIVERY = "Parallel children are joined and their results return in this tool call.\n\n"
 _DESCRIPTION_HEAD = (
@@ -94,6 +101,12 @@ def _build_dynamic_schema_overrides() -> dict:
     overrides_params = {**DELEGATE_TASK_SCHEMA["parameters"]}
     # Copy properties so the static schema dict is never mutated.
     overrides_params["properties"] = {k: dict(v) for k, v in DELEGATE_TASK_SCHEMA["parameters"]["properties"].items()}
+    modes = delivery_modes()
+    if len(modes) > 1:
+        overrides_params["properties"]["result_delivery"] = _p(
+            "string", " ".join(f"'{mode}': {text}" for mode, text in modes.items()),
+            enum=list(modes), default="after_turn",
+        )
     tasks = overrides_params["properties"]["tasks"]
     tasks["maxItems"] = _get_max_concurrent_children()
     if independent_completions:
@@ -110,7 +123,7 @@ def _build_dynamic_schema_overrides() -> dict:
     if extra_params:
         tasks = overrides_params["properties"]["tasks"]
         tasks["items"] = {**tasks["items"], "properties": {**tasks["items"]["properties"], **extra_params}}
-    description = _build_top_level_description(independent_completions=independent_completions)
+    description = _build_top_level_description(independent_completions=independent_completions, carrier=len(modes) > 1)
     return {
         "description": f"{description}\n{addendum}" if addendum else description,
         "parameters": overrides_params,
@@ -206,7 +219,7 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
 }
 
 
-_LIVE_CONTROL_PARAMS = frozenset({"action", "subagent_id", "message"})
+_LIVE_CONTROL_PARAMS = frozenset({"action", "subagent_id", "message", "result_delivery"})
 
 
 def oneshot_delegate_function(function: dict) -> dict:
@@ -216,7 +229,8 @@ def oneshot_delegate_function(function: dict) -> dict:
     The handler still accepts those arguments."""
     description = function.get("description") or ""
     for delivery in (_DELIVERY_INDEPENDENT, _DELIVERY_JOINED):
-        description = description.replace(_DESCRIPTION_DELIVERY.format(delivery=delivery), _ONESHOT_DESCRIPTION_DELIVERY)
+        for paragraph in (_DESCRIPTION_DELIVERY, _CARRIER_DELIVERY):
+            description = description.replace(paragraph.format(delivery=delivery), _ONESHOT_DESCRIPTION_DELIVERY)
     params = function["parameters"]
     properties = {k: v for k, v in params["properties"].items() if k not in _LIVE_CONTROL_PARAMS}
     items = properties["tasks"]["items"]
@@ -277,7 +291,7 @@ registry.register(
         max_iterations=args.get("max_iterations"), role=args.get("role"),
         background=_model_background_value(args, kw.get("parent_agent")), output_schema=args.get("output_schema"),
         images=args.get("images"), action=args.get("action"), subagent_id=args.get("subagent_id"), message=args.get("message"),
-        parent_agent=kw.get("parent_agent"),
+        result_delivery=args.get("result_delivery"), parent_agent=kw.get("parent_agent"),
     ),
     check_fn=check_delegate_requirements,
     emoji="🔀",

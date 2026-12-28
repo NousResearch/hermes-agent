@@ -43,7 +43,7 @@ def _delegation(delegation_id: str = "deleg_owner1", **extra) -> dict:
 
 def _registry() -> SimpleNamespace:
     return SimpleNamespace(completion_queue=queue.Queue(), is_completion_consumed=lambda _sid: False,
-                           restore_completions=lambda: 0)
+                           restore_completions=lambda: 0, completion_routing_lock=threading.RLock())
 
 
 def _parked() -> list:
@@ -175,8 +175,8 @@ def test_a_result_displaces_progress_notices_instead_of_being_refused(monkeypatc
 
 
 def test_shutdown_drain_hands_back_what_it_could_not_route(monkeypatch):
-    """When routing one drained event raises, the events after it (here one owned by another live session)
-    are the drain's only in-memory copies and must go back to the shared queue (#140718)."""
+    """A formatting failure preserves both the unformattable event and the foreign event after it.
+    Neither copy may be discarded by the closing poller's shutdown drain (#140718)."""
     owner, other = _session(OWNER_KEY), _session(OTHER_KEY)
     monkeypatch.setattr(server, "_sessions", {"owner-sid": owner, "other-sid": other})
     registry = _registry()
@@ -194,10 +194,9 @@ def test_shutdown_drain_hands_back_what_it_could_not_route(monkeypatch):
     stop = threading.Event()
     stop.set()  # straight to the shutdown drain
 
-    with contextlib.suppress(Exception):
-        server._notification_poller_scoped_loop(stop, "owner-sid", owner)
+    server._notification_poller_scoped_loop(stop, "owner-sid", owner)
 
-    assert list(registry.completion_queue.queue) == [foreign]
+    assert _drain(registry.completion_queue) == [foreign, broken]
 
 
 def test_the_orphan_sweep_counts_a_parked_delegation_as_live_until_the_park_lets_go(tmp_path, monkeypatch, caplog):

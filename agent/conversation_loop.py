@@ -1846,6 +1846,7 @@ def run_conversation(
     begin_turn_steering(agent)
     turn_tool_tally.reset(agent)
     agent._voice_review_reasoning = None
+    agent._notification_turn_input = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
     with native_turn_images(user_message), observe_turn_completion(agent) as observation, turn_token_scope(), turn_job_proposals(agent) as job_turn:
@@ -1875,6 +1876,7 @@ def run_conversation(
             end_turn_prompt_cache_warming(agent)
             save_skill_review_count(agent)
             agent._image_replay_files = None
+            agent._active_turn_id = None
         observation.result = result
     fence_result_reply(result)
     # Joined before settle_held_final so a held transform sees the lead, unless a collapsed partial already ran it.
@@ -1889,6 +1891,8 @@ def run_conversation(
     _close_durable_failed_turn(agent, result)
     from agent.reply_delivery import export_pending_reply
     export_pending_reply(agent, result)
+    from agent.notification_delivery import finish_notification_input_delivery
+    finish_notification_input_delivery(agent, result)
     return result
 
 

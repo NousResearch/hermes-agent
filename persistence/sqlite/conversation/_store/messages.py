@@ -17,6 +17,7 @@ from session_rules.turns import (
 from persistence.sqlite._state.common import _ended_by_compression, _json_or
 from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._holder import ReadHolder, StoreHolder
+from persistence.sqlite.authority._delegation_delivery import validate_tool_carrier_claims
 from persistence.sqlite._schema_ddl import (
     _MERGE_DISPLAY_META, _RESET_END_REASONS, _RESET_END_REASONS_SQL, _legacy_reset_child_sql, _sql_json_extract,
 )
@@ -398,6 +399,7 @@ def _append_messages_in_transaction(holder: StoreHolder, conn, session_id, messa
         conn, session_id, messages, encode_content_fn=_encode_content, decode_content_fn=_decode_content,
         serialize_message_fn=lambda msg, timestamp: _serialized_message_row(holder, session_id, msg, timestamp),
         decode_row_fn=partial(_decoded_repair_row, holder))
+    validate_tool_carrier_claims(conn, session_id, inserted_rows)
     inserted, tool_calls_total = (_insert_message_rows(holder, conn, session_id, inserted_rows)
         if batch_index is None and seed_tail is None else _insert_message_rows(holder, conn, session_id, inserted_rows, batch_index=batch_index, seed_tail=seed_tail))
     for msg in inserted_rows:

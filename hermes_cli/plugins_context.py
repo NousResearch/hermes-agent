@@ -910,6 +910,29 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             return
         _facade().logger.info("Plugin '%s' registered context reference: @%s:", self.manifest.name, provider.prefix)
 
+    @_serialized_replacement
+    def register_tool_result_carrier(self, provider) -> Optional[PluginRegistration]:
+        """Register an in-process ``ToolResultCarrierProvider`` in this plugin's profile.
+
+        Unload removes this registration for future dispatches; an already captured carrier
+        snapshot remains usable. Providers run on the caller's thread with live agent/message
+        objects and cannot cross the isolated plugin-host boundary.
+        """
+        from agent import tool_result_carriers as registry
+        if self._wrong_type(provider, registry.ToolResultCarrierProvider, "tool-result carrier provider"):
+            return None
+        name = provider.name.strip()
+        scope = self._manager.scope_key
+        previous = registry.snapshot_registration(name, scope=scope)
+        registry.register_tool_result_carrier(name, provider, scope=scope)
+        if registry.snapshot_registration(name, scope=scope) is not provider:
+            return None
+        handle = self._manager._track_scoped_registration(
+            self.manifest, "tool_result_carrier", name, registry, provider, previous,
+        )
+        _facade().logger.info("Plugin '%s' registered tool-result carrier: %s", self.manifest.name, name)
+        return handle
+
     def register_memory_provider(self, provider) -> None:
         """Record a memory provider (inert). Activation is owned by ``plugins/memory`` via
         ``memory.provider``; a provider reaching here was loaded by the general manager, and

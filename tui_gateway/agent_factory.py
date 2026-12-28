@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from tui_gateway import user_device_sidecar
 from tui_gateway.transport import current_transport
 
 from .method_ctx import bind_module
+
+_notif_bound_process_boundary_allowed: Callable[[str], bool]
+
 
 def _env_model_seed() -> str:
     """The launch-scoped model seed (``hermes --tui -m``, hosted provisioning); "" when unset."""
@@ -708,6 +713,7 @@ def _make_agent(
             # The resolved provider's request body (a custom entry's extra_body), as the CLI/cron/gateway pass it.
             request_overrides=runtime.get("request_overrides"),
             prefill_messages=_load_prefill_messages() or None, **_agent_cbs(sid))
+    agent._tool_result_carrier_boundary_allowed = lambda: _notif_bound_process_boundary_allowed(sid)
     if context_cwd_is_launch_artifact is None:
         context_cwd_is_launch_artifact = _context_cwd_is_launch_artifact(session)
     agent._context_cwd_is_launch_artifact = bool(context_cwd_is_launch_artifact)

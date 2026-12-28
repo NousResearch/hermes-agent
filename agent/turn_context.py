@@ -776,6 +776,7 @@ def _bind_turn_identity(
     )
     agent._relay_pending_turn_id = None
     agent._current_turn_id = turn_id
+    agent._active_turn_id = turn_id  # Cleared at turn exit; a later turn cannot claim this one's results.
     agent._current_api_request_id = ""
     # Tripwire: warn when this turn starts before the previous turn-end persist
     # (concurrent turns interleave transcript writes). Cleared in _persist_session.
@@ -923,6 +924,9 @@ def _stage_turn_user_message(
     from agent.voice_turn_route import take_voice_aside
     if mode := take_voice_aside(agent, expected_persist_content):
         _mark_spoken_aside_turn(agent, user_msg, expected_persist_content, mode)
+    from agent.notification_delivery import is_notification_message
+    if is_notification_message(user_msg):
+        agent._notification_turn_input = (agent._current_turn_id, user_msg)
     return user_msg, pending_cli_message
 
 

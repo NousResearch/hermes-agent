@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional, cast
 
-from agent.completion_notices.awaiting import release, take_ready
+from agent.completion_notices.awaiting import release
 from agent.completion_notices.rendering import OPT_IN_WAKE_TYPES, WAKE_NOTICE_KINDS, should_surface_notification
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
@@ -711,17 +711,16 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         )
 
     async def _drain_watch_notifications(self, completion_queue) -> None:
-        """Consume queued watch events and inject them when notifications are enabled.
-
-        The queue is ALWAYS drained (so watch events don't rot or requeue-spin) but injection is
-        skipped when the OWNING profile's ``display.background_process_notifications`` is ``off``
-        — one shared queue carries every served profile's events, so the gate is evaluated per
-        event inside its profile scope, never once for the ambient (launch) profile.
-
-        See #9290.
-        """
+        """Prefer an eligible local tool boundary; otherwise retain ordinary watch delivery."""
         from gateway.run import _drain_gateway_watch_events, _format_gateway_process_notification
-        watch_events = _drain_gateway_watch_events(completion_queue)
+        from terminal_backends.process_registry import process_registry as _pr
+        from tools.process_completion_delivery import deliver_watch_match, prepare_reservations, reserve_watch_events
+
+        if completion_queue is _pr.completion_queue:
+            reservations = await prepare_reservations(_pr, self._prepare_carrier_reservation)
+            watch_events = reserve_watch_events(_pr, lambda evt: reservations.get(id(evt)))
+        else:
+            watch_events = _drain_gateway_watch_events(completion_queue)
         for evt in watch_events:
             next_retry_at = evt.get("_watch_next_retry_at")
             if next_retry_at is not None and next_retry_at > time.monotonic():
@@ -745,7 +744,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     if not synth_text:
                         continue
                     try:
-                        delivered = await self._inject_watch_notification(synth_text, evt)
+                        delivered = await deliver_watch_match(
+                            _pr, evt, lambda: self._inject_watch_notification(synth_text, evt))
                     except Exception:
                         logger.exception("Watch notification injection error")
                         delivered = False
@@ -1673,15 +1673,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             with _log_suppressed(logging.DEBUG, "Async delegation watcher error: %s"):
                 # Pattern events also need an idle consumer; foreground turns are optional.
                 await self._drain_watch_notifications(_pr.completion_queue)
-                # Process completions remain owned by their per-process watchers.
-                # Every drained completion stays held until it is back on the queue or its batch's
-                # delivery ends, so neither a stop gate, the orphan sweep nor an owner reaper sees it gone.
-                ready = take_ready(_pr.completion_queue, 0)
-                async_events = [evt for evt in ready if evt.get("type") == "async_delegation"]
-                requeue = [evt for evt in ready if evt.get("type") != "async_delegation"]
-                for evt in requeue:
-                    _pr.completion_queue.put(evt)
-                release(requeue)
+                async_events = await self._reserve_idle_async_delegation_events(_pr)
                 # A fan-out finishing together yields N completions for one session; group by full route +
                 # parent session so each group becomes ONE consolidated turn.
                 # A same-tick drain often carries several completions for the SAME originating session (a

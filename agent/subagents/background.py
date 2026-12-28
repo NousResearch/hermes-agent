@@ -4,7 +4,8 @@
 The parent dispatches a subagent on a module-level daemon executor and returns a handle
 immediately. On completion a ``type="async_delegation"`` event (self-contained task-source
 block) is pushed onto the SHARED ``process_registry.completion_queue`` the CLI/gateway drain
-while idle, so results surface as a NEW turn (never mid-turn) and inherit its de-dup and
+while idle. Opted-in completion units may instead ride a new tool result in their parent
+turn, with the same de-dup and
 crash-recovery wiring. Only the async lifecycle lives here; the child run is an injected ``runner``."""
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from tools.context import propagate_context_to_thread
 from utils import file_signature, mtime_is_racy
 from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.live_log import show_transcript_paths
+from tools import process_completion_delivery as _process_delivery
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES, stalled_error_text
 from agent.subagents.receipts import mark_shared_workspace
@@ -382,6 +384,8 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
             "parent_session_id": row.parent_session_id, "goal": task.get("goal", ""), "goals": task.get("goals"),
             "context": task.get("context"), "toolsets": task.get("toolsets"), "role": task.get("role"),
             "model": task.get("model"), "is_batch": bool(task.get("is_batch")),
+            "result_delivery": task.get("result_delivery", "after_turn"),
+            "parent_turn_id": task.get("parent_turn_id", ""),
             "status": "unknown", "summary": None, "error": error, **diagnostics,
             **({"results": recovered_results} if recovered_results else {}),
             "dispatched_at": row.dispatched_at, "completed_at": now,
@@ -653,6 +657,36 @@ def maybe_sweep_orphaned_completions(target_queue, *, now: Optional[float] = Non
         return 0
 
 
+def get_event_delivery_state(evt: dict[str, Any]) -> Optional[str]:
+    return get_event_delivery_claim_status(evt, "")[0]
+
+
+def get_event_delivery_claim_status(
+    evt: dict[str, Any], claim_id: str,
+) -> tuple[Optional[str], bool]:
+    """Read durable state and exact token ownership without creating an absent ledger."""
+    if evt.get("type") != "async_delegation" or not (delegation_id := str(evt.get("delegation_id") or "")):
+        return None, False
+    if remote := worker_ledger():
+        status = remote.status(delegation_id, claim_id)
+        return status["state"], status["owned"]
+    if not _ledger_exists():
+        return None, False
+    with _ledger_reader() as store:
+        return store.coordination.delivery_claim_status(delegation_id=delegation_id, claim_id=claim_id)
+
+
+def renew_event_delivery(evt: dict[str, Any], claim_id: str) -> bool:
+    """Keep the exact token live until the transcript flush settles."""
+    if not claim_id or evt.get("type") != "async_delegation":
+        return False
+    delegation_id = str(evt.get("delegation_id") or "")
+    if remote := worker_ledger():
+        return remote.renew(delegation_id, claim_id)
+    with _DB_LOCK, _ledger() as store:
+        return store.coordination.renew_delivery(delegation_id=delegation_id, claim_id=claim_id)
+
+
 def claim_completion_delivery(delegation_id: str, claim_id: str) -> bool:
     """Claim one pending completion across competing consumers/processes."""
     if remote := worker_ledger():
@@ -669,7 +703,10 @@ def is_interim_delegation_event(evt: dict[str, Any]) -> bool:
 
 
 def claim_event_delivery(evt: dict[str, Any], consumer: str) -> Optional[str]:
-    """Claim a durable delegation event; non-durable events (and interim notices) need no token."""
+    """Claim process completions in RAM or delegation results in their durable ledger."""
+    if evt.get("type", "completion") == "completion":
+        from terminal_backends.process_registry import process_registry  # health: allow PLC0415 -- registry construction imports this module before its singleton exists
+        return _process_delivery.claim(process_registry, evt, consumer)
     if is_interim_delegation_event(evt):
         return ""
     delegation_id = str(evt.get("delegation_id") or "") if evt.get("type") == "async_delegation" else ""
@@ -735,15 +772,23 @@ def requeue_admitted_completion(delegation_id: str, target_queue) -> bool:
         return reopened is not None and offered == 1
 
 
-def complete_event_delivery(evt: dict[str, Any], claim_id: str) -> None:
-    _event_delivery(complete_completion_delivery, evt, claim_id)
+def complete_event_delivery(evt: dict[str, Any], claim_id: str) -> bool:
+    if evt.get("type", "completion") == "completion":
+        from terminal_backends.process_registry import process_registry  # health: allow PLC0415 -- registry construction imports this module before its singleton exists
+        return _process_delivery.acknowledge(process_registry, evt, claim_id)
+    return (_event_delivery(complete_completion_delivery, evt, claim_id)
+            or get_event_delivery_state(evt) == "delivered")
 
 
-def release_event_delivery(evt: dict[str, Any], claim_id: str) -> None:
+def release_event_delivery(evt: dict[str, Any], claim_id: str) -> bool:
     """Release a failed claim for a consumer that discards its copy (the TUI poller): the row is pending
     again, so it must stay eligible for the orphan sweep."""
-    _event_delivery(release_completion_delivery, evt, claim_id)
+    if evt.get("type", "completion") == "completion":
+        from terminal_backends.process_registry import process_registry  # health: allow PLC0415 -- registry construction imports this module before its singleton exists
+        return _process_delivery.release(process_registry, evt, claim_id)
+    released = _event_delivery(release_completion_delivery, evt, claim_id)
     return_completion_offer(evt)
+    return released
 
 
 def return_completion_offer(evt: dict[str, Any]) -> None:
@@ -758,9 +803,9 @@ def return_completion_offer(evt: dict[str, Any]) -> None:
         _offered.difference_update({key for key in _offered if key[1] == delegation_id})
 
 
-def _event_delivery(fn, evt: dict[str, Any], claim_id: str) -> None:
-    if claim_id and evt.get("type") == "async_delegation":
-        fn(str(evt.get("delegation_id") or ""), claim_id)
+def _event_delivery(fn, evt: dict[str, Any], claim_id: str) -> bool:
+    return bool(claim_id and evt.get("type") == "async_delegation"
+                and fn(str(evt.get("delegation_id") or ""), claim_id))
 
 
 def get_durable_delegation(delegation_id: str, *, home: Optional[Path] = None) -> Optional[dict[str, Any]]:
@@ -1205,17 +1250,20 @@ def _dispatch_record(
     progress_fn: Optional[Callable[[], tuple]], slot_key: Optional[str] = None,
     task_indexes: Optional[list[int]] = None, call_task_indexes: Optional[list[int]] = None,
     task_transcripts: Optional[dict[str, str]] = None,
+    result_delivery: Optional[str] = None, parent_turn_id: str = "",
     never_started: Optional[Callable[[str], dict[str, Any]]] = None, children: tuple = (),
 ) -> dict[str, Any]:
     """The in-memory record of one single (``goals is None``) or batch unit. ``never_started(why)``: the result of a
     unit that was handed out but whose worker was cancelled before its runner ran; it releases what the runner would
     have and reports each task."""
+    result_delivery = str(result_delivery or "after_turn").strip().lower()
     is_batch = goals is not None
     return {
         "delegation_id": delegation_id, "goal": goal, **({"goals": list(goals)} if is_batch else {}),
         "context": context, "toolsets": list(toolsets) if toolsets else None, "role": role, "model": model,
         "session_key": session_key, "origin_ui_session_id": origin_ui_session_id,
         "origin_session_id": origin_session_id, "parent_session_id": parent_session_id,
+        "result_delivery": result_delivery, "parent_turn_id": parent_turn_id,
         **_capture_routing_origin(),
         "status": "running", "dispatched_at": dispatched_at, "completed_at": None,
         "interrupt_fn": interrupt_fn, **({"is_batch": True} if is_batch else {}), "progress_fn": progress_fn,
@@ -1319,6 +1367,7 @@ def dispatch_async_delegation(
     session_key: str, parent_session_id: Optional[str] = None, runner: Callable[[], dict[str, Any]],
     origin_ui_session_id: str = "", origin_session_id: str = "", interrupt_fn: Optional[Callable[[], None]] = None,
     max_async_children: int = _DEFAULT_MAX_ASYNC_CHILDREN, progress_fn: Optional[Callable[[], tuple]] = None,
+    result_delivery: Optional[str] = None, parent_turn_id: str = "",
 ) -> dict[str, Any]:
     """Spawn ``runner`` on the daemon executor and return a handle immediately.
     ``session_key``/``parent_session_id`` are captured on the parent thread (the worker carries
@@ -1330,6 +1379,7 @@ def dispatch_async_delegation(
         delegation_id=_new_delegation_id(), goal=goal, goals=None, context=context,
         toolsets=toolsets, role=role, model=model, session_key=session_key,
         parent_session_id=parent_session_id, runner=runner,
+        result_delivery=result_delivery, parent_turn_id=parent_turn_id,
         origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
         interrupt_fn=interrupt_fn, max_async_children=max_async_children, progress_fn=progress_fn,
         capacity_error=(
@@ -1366,6 +1416,7 @@ def dispatch_async_delegation_batch(
     task_transcripts: Optional[dict[str, str]] = None,
     never_started: Optional[Callable[[str], dict[str, Any]]] = None,
     registration: Optional[Callable] = None, children: tuple = (),
+    result_delivery: Optional[str] = None, parent_turn_id: str = "",
 ) -> dict[str, Any]:
     """Dispatch a fan-out unit (a whole batch, or one ``group`` of a delegate_task call) as ONE
     background unit: ``runner`` runs its tasks and returns the combined ``{"results": [...],
@@ -1379,7 +1430,8 @@ def dispatch_async_delegation_batch(
         return registration(delegation_id, runner)
     unit = dict(delegation_id=delegation_id, model=model, interrupt_fn=interrupt_fn, progress_fn=progress_fn,
                 task_indexes=task_indexes, call_task_indexes=call_task_indexes, task_transcripts=task_transcripts,
-                never_started=never_started, children=children)
+                never_started=never_started, children=children,
+                result_delivery=result_delivery, parent_turn_id=parent_turn_id)
     with registered_batch(
         [unit], goals=goals, context=context, toolsets=toolsets, role=role, session_key=session_key,
         parent_session_id=parent_session_id, origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
@@ -1496,6 +1548,8 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
         "origin_ui_session_id": record.get("origin_ui_session_id", ""),
         "origin_session_id": record.get("origin_session_id", ""),
         "parent_session_id": record.get("parent_session_id"),
+        "parent_turn_id": record.get("parent_turn_id", ""),
+        "result_delivery": record.get("result_delivery", "after_turn"),
         "goal": record.get("goal", ""), **({"goals": record.get("goals")} if is_batch else {}),
         "context": record.get("context"), "toolsets": record.get("toolsets"), "role": record.get("role"),
         "model": record.get("model") if is_batch else (result.get("model") or record.get("model")),
@@ -1540,7 +1594,11 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
         return
     _mark_result_published(record.get("delegation_id"))  # before the put: a consumer must never see it owed
     try:
-        process_registry.completion_queue.put(evt)
+        # Publication participates in the same reservation as every dequeue.
+        # Thus "ready before the boundary" has one linearization point instead
+        # of racing the active drain's qsize snapshot.
+        with _process_delivery.routing_lock(process_registry):
+            process_registry.completion_queue.put(evt)
     except Exception as exc:  # pragma: no cover
         logger.error(f"Async delegation{label} %s: failed to enqueue completion event; "
                      "result lost: %s", record.get("delegation_id"), exc)

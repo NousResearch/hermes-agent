@@ -103,6 +103,25 @@ def test_dispatch_complete_claim_ack_lifecycle(backend, scope_a):
     assert worker.deliver("claim", "late") is False
 
 
+def test_renew_and_status_honor_the_original_delivery_policy_and_token(backend, scope_a):
+    worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
+    policy = {"result_delivery": "with_work", "parent_turn_id": "turn"}
+    worker.dispatch(dispatch_record(task={"goal": "test", **policy}))
+    with refused("permission_denied"):
+        worker.complete(event())
+    worker.complete(event(**policy))
+    assert worker.deliver("claim", "one")
+    status = worker.call("delivery_delegation_status", claim=WorkerDelegationClaim(DELEGATION, "one"))
+    assert status == {"state": "pending", "owned": True}
+    assert not worker.deliver("renew", "other")
+    assert worker.deliver("renew", "one")
+    assert worker.read().delivery_attempts == 1
+    assert worker.deliver("ack", "one")
+    assert not worker.deliver("renew", "one")
+    assert worker.call("delivery_delegation_status", claim=WorkerDelegationClaim(DELEGATION, "")) == {
+        "state": "delivered", "owned": False}
+
+
 def test_complete_keeps_the_first_result(backend, scope_a):
     worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
     worker.dispatch()

@@ -268,6 +268,23 @@ def test_orphan_offers_read_what_the_sweep_returns_without_its_drops(backend, sc
     assert {coord.get_delegation(delegation_id=did).delivery_state for did in (spent, old)} == {DeliveryState.DROPPED}
 
 
+def test_only_the_pending_owner_can_renew_without_spending_an_attempt(backend, scope_a, clock):
+    coord = backend.open(scope_a).coordination
+    did = dispatch(coord, "d-renew")
+    complete(coord, did)
+    assert coord.claim_delivery(delegation_id=did, claim_id="owner")
+    assert coord.delivery_claim_status(delegation_id=did, claim_id="owner") == (DeliveryState.PENDING, True)
+    clock[0] += DELEGATION_CLAIM_STALE_SECONDS
+    assert not coord.renew_delivery(delegation_id=did, claim_id="foreign")
+    assert coord.renew_delivery(delegation_id=did, claim_id="owner")
+    clock[0] += 1
+    assert not coord.claim_delivery(delegation_id=did, claim_id="foreign")
+    assert coord.get_delegation(delegation_id=did).delivery_attempts == 1
+    assert coord.complete_delivery(delegation_id=did, claim_id="owner")
+    assert coord.delivery_claim_status(delegation_id=did, claim_id="owner") == (DeliveryState.DELIVERED, False)
+    assert not coord.renew_delivery(delegation_id=did, claim_id="owner")
+
+
 def test_delivery_claim_settle_lifecycle(backend, scope_a, clock):
     coord = backend.open(scope_a).coordination
     did = dispatch(coord, "d-claim")

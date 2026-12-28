@@ -214,34 +214,25 @@ def _resolve_concurrent_tool_timeout() -> float | None:
     )
 
 
-def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str, ahead: tuple = ()) -> bool:
-    """Flush tool-call progress to the session DB before any UI sees it (a tool side effect can kill the process
-    before turn-end persistence runs). ``ahead`` rows (concurrent results that finished before an earlier call) are
-    written after ``messages`` outside the live transcript; their markers make the flush skip them once they join."""
+def _flush_session_db_after_tool_progress(
+    agent, messages: list, *, stage: str, ahead: tuple = (), storage_env=None, budget_config=None,
+) -> bool:
+    """Persist tool progress; only the last fresh result of a complete batch can carry evidence."""
     from agent.conversation_loop import _maybe_inject_run_budget_wrapup
     from agent.turn_iteration_prep import _maybe_inject_iteration_budget_warning
-
-    # Persist exactly the checkpoint text the next model call will see, before stamping
-    # this tool result as durable. Already-written rows must never be rewritten later, so
-    # an ahead-only write (the live tail is durable) leaves the notices for the next row.
     _maybe_inject_run_budget_wrapup(agent, messages)
     _maybe_inject_iteration_budget_warning(agent, messages)
-    try:
-        persisted = agent._flush_messages_to_session_db([*messages, *ahead] if ahead else messages) is not False
-        if ahead and isinstance(getattr(agent, "_last_flushed_db_idx", None), int):  # the cursor indexes the live list
-            agent._last_flushed_db_idx = min(agent._last_flushed_db_idx, len(messages))
-        if not persisted:
-            agent._incremental_persistence_failed = True
-            # The flush recorded any classified cause; default to 'unknown' only if nothing more specific exists.
-            if getattr(agent, "_last_persistence_error_cause", None) is None:
-                agent._last_persistence_error_cause = "unknown"
-        return persisted
-    except Exception as exc:
-        agent._incremental_persistence_failed = True
-        from storage_errors import classify_persistence_error
-        agent._last_persistence_error_cause = classify_persistence_error(exc)
-        logger.warning("Incremental tool-call persistence failed after %s: %s", stage, exc)
-        return False
+
+    from agent.tool_result_carriers import persist_tool_progress
+    # Ahead rows have no final fresh call-order tail: persist them immediately,
+    # never attach a carrier to an earlier sibling or rewrite a settled result.
+    landed = persist_tool_progress(
+        agent, [*messages, *ahead] if ahead else messages, stage=stage, storage_env=storage_env,
+        budget_config=budget_config or _budget_for_agent(agent), allow_carrier=not ahead,
+    )
+    if ahead and isinstance(getattr(agent, "_last_flushed_db_idx", None), int):
+        agent._last_flushed_db_idx = min(agent._last_flushed_db_idx, len(messages))
+    return landed
 
 
 def _image_generate_parallel_limit() -> int:
@@ -360,7 +351,10 @@ def _append_skipped_tool_results(
                 agent, result, status="cancelled", **cancellation_metadata(agent, started=False),
             )
         if flush_stage is not None:
-            flushed = _flush_session_db_after_tool_progress(agent, messages, stage=f"{flush_stage} {name}")
+            flushed = _flush_session_db_after_tool_progress(
+                agent, messages, stage=f"{flush_stage} {name}", storage_env=get_active_env(effective_task_id),
+                budget_config=_budget_for_agent(agent),
+            )
             if not flushed and stop_on_flush_failure:
                 return False
     return True
@@ -1174,7 +1168,10 @@ def _commit_tool_result(
     stamp_data_use(tool_message, sorted(facts.data_use))
     if land is None:
         messages.append(tag_turn_row(tool_message))
-        landed = _flush_session_db_after_tool_progress(agent, messages, stage=f"tool result {function_name}")
+        landed = _flush_session_db_after_tool_progress(
+            agent, messages, stage=f"tool result {function_name}",
+            storage_env=get_active_env(effective_task_id), budget_config=budget,
+        )
     else:
         landed = land(tool_message, subdir_hints, notices)
     if not landed:
@@ -1794,7 +1791,10 @@ def _append_invalid_arguments_result(agent, messages: list, ref: _ToolCallRef, p
     """Emit + append the parse-error result for a call whose arguments were not a JSON object."""
     ref.emit_invalid_arguments(agent, parse_error)
     messages.append(tag_turn_row(make_tool_result_message(ref.name, parse_error, ref.call_id, effect_disposition="none")))
-    return _flush_session_db_after_tool_progress(agent, messages, stage=f"invalid tool arguments {ref.name}")
+    return _flush_session_db_after_tool_progress(
+        agent, messages, stage=f"invalid tool arguments {ref.name}",
+        storage_env=get_active_env(ref.task_id), budget_config=_budget_for_agent(agent),
+    )
 
 
 def _run_sequential_call(

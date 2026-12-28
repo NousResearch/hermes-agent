@@ -33,6 +33,7 @@ from gateway.systemd_scope import (
     _IS_LINUX, _build_systemd_scope_argv, _is_supervised_gateway_process, _stop_systemd_unit,
     _systemd_run_user_scope_available, systemd_user_bus_env)
 
+from agent.completion_notices.awaiting import drained_for
 from agent.completion_notices.rendering import (
     HEARTBEAT_OUTPUT_CHARS, format_process_notification, is_child_process_notification, should_surface_notification)
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
@@ -51,6 +52,9 @@ from terminal_backends.process_stdin.command_check import checked
 from tools.process_registry_stdin import send_pty_eof, write_pty
 
 logger = logging.getLogger(__name__)
+
+# Lightweight registries constructed without __init__ share the reservation too.
+_FALLBACK_COMPLETION_ROUTING_LOCK = threading.RLock()
 
 def _checkpoint_path() -> Path:
     """Active profile's crash-recovery checkpoint file, resolved per call: the multiplexed gateway
@@ -270,6 +274,14 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     # Class default so registries built via __new__ (tests) still restore on first drain.
     _completions_restored = False
 
+    @property
+    def completion_routing_lock(self):
+        return getattr(self, "_completion_routing_lock", _FALLBACK_COMPLETION_ROUTING_LOCK)
+
+    @completion_routing_lock.setter
+    def completion_routing_lock(self, value):
+        self._completion_routing_lock = value
+
     def __init__(self):
         self._running: dict[str, ProcessSession] = {}
         self._finished: dict[str, ProcessSession] = {}
@@ -287,6 +299,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         # first consumer through restore_completions() (#123265). Importing the module is
         # side-effect free and keeps its import-order contract for later completion writers.
         import agent.subagents.background
+        # Reserve only queue classification; formatting and I/O happen outside it.
+        self.completion_routing_lock = threading.RLock()
         # Completions the agent already consumed via wait()/read_log() (output in
         # hand): drain loops AND gateway/tui watchers skip them.
         self._completion_consumed: set = set()
@@ -1166,6 +1180,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     def _queue_completion(self, session: ProcessSession) -> None:
         notification = {
             "type": "completion",
+            "profile_home": str(get_hermes_home()),
+            "parent_session_id": session.parent_session_id,
             "session_id": session.id,
             "session_key": session.session_key,
             "task_id": session.task_id,
@@ -1328,53 +1344,35 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         self, session_key: str = "", owns_event=None, *, skip_poll_observed: bool = True,
         include_delegations: bool = True,
     ) -> list[tuple[dict, str]]:
-        """Return owned events with rendered text; requeue events this caller does not own and drop
-        skipped, suppressed or empty ones. With ``include_delegations=False``, leave queued delegation
-        events and ledger recovery to their owner without consuming the registry's first replay."""
-        if include_delegations:
-            self.restore_completions()
+        """Return owned events with rendered text. With ``include_delegations=False``, leave queued
+        delegations and ledger recovery to their owner without consuming the registry's first replay."""
+
+        def owns(evt):
+            delegation = evt.get("type") == "async_delegation"
+            return (include_delegations or not delegation) and self._owns_event(evt, session_key, owns_event, delegation)
+
         results: list[tuple[dict, str]] = []
-        requeue: list[dict] = []
-        # delegation.surface_child_process_notifications, read at most once per drain
-        # and only when an sa- event shows up.
         surface_child: bool | None = None
-        while not self.completion_queue.empty():
-            try:
-                evt = self.completion_queue.get_nowait()
-            except Exception:
-                break
-            is_async_delegation = evt.get("type") == "async_delegation"
-            if (is_async_delegation and not include_delegations) or not self._owns_event(
-                    evt, session_key, owns_event, is_async_delegation):
-                requeue.append(evt)
-                continue
-            # Routing happened first so a foreign session cannot drop the owner's
-            # event via its own consumed/observed state.
-            _evt_sid = evt.get("session_id", "")
-            if evt.get("type") == "completion" and self._drain_should_skip(
-                _evt_sid, skip_poll_observed=skip_poll_observed):
-                continue
-            # Subagent-owned process notifications are suppressed by default — the
-            # child's delegation result is the deliverable. Judge ownership on
-            # owner_task_id (RAW spawning id; task_id is the container key, collapsed
-            # by _resolve_container_task_id). Dropped, NOT requeued: children never
-            # drain, so a requeue would pin the event forever. 'async_delegation'
-            # is the result itself and is NEVER suppressed.
-            _evt_task_id = str(evt.get("owner_task_id") or evt.get("task_id") or "")
-            if is_child_process_notification(evt):
-                if surface_child is None:
-                    surface_child = self._surface_child_process_notifications()
-                if not should_surface_notification(evt, surface_child=surface_child):
-                    logger.debug(
-                        "Suppressed subagent-owned process notification "
-                        "(delegation.surface_child_process_notifications=false): "
-                        "type=%s session_id=%s task_id=%s",
-                        evt.get("type", "completion"), _evt_sid, _evt_task_id)
+        with drained_for(self, owns, restore=include_delegations) as events:
+            # Never keep the routing lock over config reads, redactors or formatting.
+            for evt in events:
+                if evt.get("type") == "completion" and self._drain_should_skip(
+                        evt.get("session_id", ""), skip_poll_observed=skip_poll_observed):
                     continue
-            if text := format_process_notification(evt):
-                results.append((evt, text))
-        for evt in requeue:
-            self.completion_queue.put(evt)
+                if is_child_process_notification(evt):
+                    if surface_child is None:
+                        surface_child = self._surface_child_process_notifications()
+                    if not should_surface_notification(evt, surface_child=surface_child):
+                        logger.debug("Suppressed subagent-owned process notification: type=%s session_id=%s task_id=%s",
+                                     evt.get("type", "completion"), evt.get("session_id", ""),
+                                     evt.get("owner_task_id") or evt.get("task_id") or "")
+                        continue
+                try:
+                    if text := format_process_notification(evt):
+                        results.append((evt, text))
+                except Exception:
+                    self.completion_queue.put(evt)
+                    logger.exception("Could not format completion; kept for retry")
         return results
 
     # Minimum suffix chars for prefix resolution; "p"/"proc_1" are too collision-prone.

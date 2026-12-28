@@ -39,6 +39,7 @@ from ..conversation._store.write_guards import _guarded_ids, _write_guards_rejec
 from ..gateway._delivery_ledger import LEDGER_PATIENCE_S, DeliveryObligationVerbs
 from ..gateway._hosted_rooms_common import table_exists
 from .subagents import KEEP_PROTECTED_ROUTES_SQL, SubagentLedgerVerbs, ensure_subagent_indexes, recover_subagents
+from ._delegation_delivery import reconcile_tool_carrier
 
 __all__ = ["SQLiteCoordinationRepository", "reserve_report_slot"]
 
@@ -679,12 +680,32 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         now = time.time()
         def _do(conn):
             row = conn.execute(
-                "SELECT delivery_attempts FROM async_delegations WHERE delegation_id=?", (delegation_id,)).fetchone()
+                "SELECT delivery_attempts,delivery_state,event_json FROM async_delegations WHERE delegation_id=?", (delegation_id,)).fetchone()
             if row is None:
                 return True  # legacy event created before durable dispatch
+            if row[1] == "pending" and reconcile_tool_carrier(conn, delegation_id, row[2]):
+                return False
             return _claim_pending_delivery(conn, delegation_id, claim_id, row[0], now)
         with translated():
             return self._ledger_write(_do)
+
+    def delivery_claim_status(self, *, delegation_id: DelegationId, claim_id: str) -> tuple[Optional[DeliveryState], bool]:
+        with translated():
+            row = self._ledger_read(lambda conn: conn.execute(
+                'SELECT delivery_state,delivery_claim FROM async_delegations WHERE delegation_id=?',
+                (delegation_id,)).fetchone())
+        if row is None:
+            return None, False
+        return DeliveryState(row[0]), bool(claim_id and row[0] == 'pending' and row[1] == claim_id)
+
+    def renew_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
+        if not claim_id:
+            return False
+        now = time.time()
+        return self._update_delivery(
+            "UPDATE async_delegations SET delivery_claimed_at=?,updated_at=? "
+            "WHERE delegation_id=? AND delivery_state='pending' AND delivery_claim=?",
+            (now, now, delegation_id, claim_id))
 
     def release_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
         """Attempts are counted at claim time; once the budget is spent the row converges to terminal ``dropped``."""

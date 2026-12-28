@@ -28,6 +28,7 @@ __all__ = [
     "CooldownRestoreRefused",
     "CorruptStoreError",
     "DeclarativeDrift",
+    "DelegationClaimLostError",
     "DeletedWalGeneration",
     "DiskFull",
     "ExportTooLarge",
@@ -70,6 +71,10 @@ class PersistenceError(Exception):
     """Catchable root for every error the persistence boundary is allowed to raise; never raised directly."""
 
     cause = "unknown"
+
+
+class DelegationClaimLostError(PersistenceError, RuntimeError):
+    """A fresh tool carrier no longer owns every exact durable delivery token; nothing was appended."""
 
 
 class NotFound(PersistenceError):

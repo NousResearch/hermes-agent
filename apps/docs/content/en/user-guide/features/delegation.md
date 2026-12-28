@@ -888,3 +888,13 @@ Subagents compact where their parent does: at `compression.threshold` × window 
 :::tip
 The agent handles delegation automatically based on the task complexity. You don't need to explicitly ask it to delegate — it will do so when it makes sense.
 :::
+
+
+### Time-sensitive results in the current turn
+
+The built-in delivery mode is `after_turn`. Optional native
+[tool-result carrier plugins](../../developer-guide/plugins/index.md#carry-ready-data-on-a-fresh-tool-result)
+can advertise additional `result_delivery` modes for newly created conversations. The
+plugin owns when and how ready evidence joins an ordinary tool result; it does not change
+completion grouping or add a model request. Without such a provider, unsupported modes
+fall back to `after_turn`. Existing pending results retain the normal delivery fallback.

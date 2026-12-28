@@ -425,3 +425,23 @@ async def test_a_messaging_session_skill_lookup_runs_off_the_event_loop(owner, m
     reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command='some-skill go')
     assert (reply.get('error') or {}).get('message') == 'unsupported_command', reply
     assert seen and all(thread is not loop_thread for thread in seen)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command,shown', [
+    ('memory alice@example.com', '/memory'),
+    ('kanban sk-live-0123456789abcdef', '/kanban'),
+    ('usage hunter2', '/usage'),
+    ('usage RESET', '/usage reset'),
+])
+async def test_a_refused_write_never_echoes_the_users_argument(owner, caplog, command, shown):
+    ref = _telegram(owner, chat_id='private-arg-chat')
+    with caplog.at_level('DEBUG'):
+        reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command=command)
+    error = reply.get('error') or {}
+    assert error.get('message') == 'unsupported_command', reply
+    detail = (error.get('data') or {}).get('detail') or ''
+    assert detail == f'{shown} runs in the telegram chat that owns this session, not from this viewer', reply
+    secret = command.split(maxsplit=1)[1]
+    if secret != 'RESET':
+        assert secret not in repr(reply) and secret not in caplog.text

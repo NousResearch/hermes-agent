@@ -86,7 +86,7 @@ from agent.compaction.cut_plan import (
 )
 from agent.compaction.guard import (
     GuardDecision, GuardSnapshot, Trigger, TriggerClass, block_reason as _guard_block_reason,
-    is_tripped as _guard_is_tripped, trigger_class as _guard_trigger_class,
+    evaluate_local as _guard_evaluate_local, is_tripped as _guard_is_tripped, trigger_class as _guard_trigger_class,
 )
 from agent.compaction.session import CompactionSession
 from agent.compaction.policy import (
@@ -1132,9 +1132,11 @@ class ContextCompressor(
         return self._session_guard_decision(ignore_cooldown=tclass is TriggerClass.OVERFLOW, now_monotonic=mono, now_wall=wall)
 
     def _session_guard_decision(self, *, ignore_cooldown: bool, now_monotonic: float, now_wall: float) -> GuardDecision:
-        """Ask :attr:`compaction_session` (latches adopted from this compressor) for the automatic verdict."""
-        return self.compaction_session.evaluate_guard(
-            Trigger.OVERFLOW if ignore_cooldown else Trigger.PRE_API, now_monotonic=now_monotonic, now_wall=now_wall,
+        """The automatic latch verdict over this compressor's durable latches (the check
+        ``CompactionSession.evaluate_guard`` makes). Latch-only, so it never builds :attr:`compaction_session`
+        or resolves the deferred window; callers persist any ``new_*`` mutation."""
+        return _guard_evaluate_local(
+            self._guard_snapshot(), now_monotonic=now_monotonic, now_wall=now_wall, ignore_cooldown=ignore_cooldown,
         )
 
     def _compression_block_reason(self, *, ignore_cooldown: bool = False) -> str | None:

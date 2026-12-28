@@ -520,6 +520,15 @@ export function notifyAnsweredApproval(permanent: boolean) {
   })
 }
 
+/** The question closed before the answer reached it; one notice per question, however many answers it held. */
+export function notifyClosedQuestion(requestId: string) {
+  notify({
+    id: `closed-question:${requestId}`,
+    kind: 'warning',
+    message: translateNow('assistant.clarify.alreadyClosed')
+  })
+}
+
 function showNotification(input: NotificationInput, errorCategory: ErrorToastCategory | null): string {
   const kind = input.kind ?? 'info'
 

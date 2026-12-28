@@ -237,6 +237,7 @@
     "assistant.catalogInstall.tier.community",
     "assistant.catalogInstall.tier.official",
     "assistant.catalogInstall.tier.verified",
+    "assistant.clarify.alreadyClosed",
     "assistant.clarify.confirmAndContinueLabel",
     "assistant.clarify.gatewayDisconnected",
     "assistant.clarify.loadingQuestion",

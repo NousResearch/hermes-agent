@@ -225,6 +225,13 @@ function canonicalProducerFrame(method: string, params: Record<string, unknown>)
   // bot chats) is a fresh send on every call, which is what the legacy wire did with it.
   if (method === 'prompt.submit' && !params.submission_id && !params.input_id) { return { ...params, submission_id: randomUuid() } }
 
+  // The question id alone names it on the wire; the chat only routed and attached it (`QuestionSets`).
+  if (method === 'clarify.lock') {
+    const { session_id: _routed, ...lock } = params
+
+    return lock
+  }
+
   return method === 'bot_relay.deliver' ? canonicalBotDelivery(params) : params
 }
 

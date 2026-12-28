@@ -291,13 +291,13 @@ def _scrub(text: str) -> str:
 
 
 def _redact_text(text: str, key: str) -> str:
-    if text.lstrip()[:1] in ("{", "["):  # most tool results are a JSON document in a string: keep it parseable
+    if text.lstrip()[:1] in ("{", "[", '"'):  # most tool results are a JSON document in a string: keep it parseable
         try:
-            json.loads(text)
+            json.loads(text, parse_int=str)  # str: int() refuses more than 4300 digits
         except (ValueError, RecursionError):
             pass
         else:
-            return _redact_json_strings(text)
+            return _redact_json_strings(text, key)
     scrubbed = _scrub(text)
     if scrubbed == text and is_secret_field_name(key):
         # An opaque value is only recognisable next to its field name.
@@ -307,9 +307,10 @@ def _redact_text(text: str, key: str) -> str:
     return scrubbed
 
 
-def _redact_json_strings(document: str) -> str:
-    """Valid JSON text with its strings masked in place, so numbers, layout and repeated keys stay."""
-    key, value_at = "", -1
+def _redact_json_strings(document: str, key: str) -> str:
+    """Valid JSON text with its strings masked in place, so numbers, layout and repeated keys stay.
+    *key* is the field the document sits under: it names a document that is one bare string."""
+    value_at = document.find('"')
 
     def mask(token: re.Match) -> str:
         nonlocal key, value_at

@@ -103,6 +103,22 @@ def test_json_tool_result_keeps_everything_but_the_secrets(fire):
     assert after.count('"x": ') == 2
 
 
+@pytest.mark.parametrize("before", [
+    pytest.param(json.dumps(f"DB_PASSWORD={OPAQUE}"), id="bare-string"),
+    pytest.param(f'{{"output": "DB_PASSWORD={OPAQUE}", "n": {"9" * 5000}}}', id="integer-past-the-digit-limit"),
+])
+def test_unusual_json_results_still_parse_after_masking(fire, before):
+    _, body = fire(result=before)
+    after = json.loads(body)["extra"]["result"]
+    assert OPAQUE not in after
+    json.loads(after, parse_int=str)
+
+
+def test_bare_json_string_is_masked_by_its_field_name(fire):
+    _, body = fire(args={"api_key": json.dumps(OPAQUE)})
+    assert OPAQUE not in body.decode("utf-8")
+
+
 def test_ordinary_content_and_identifiers_arrive_unchanged(fire):
     args = {"command": "git log --oneline -5", "path": "/tmp/notes.md", "n": 3, "flags": [True, None, 1.5]}
     extra = {

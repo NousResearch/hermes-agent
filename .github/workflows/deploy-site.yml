@@ -94,8 +94,33 @@ jobs:
           VERCEL_DEPLOY_HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK }}
         run: curl -fsS --retry 3 --retry-delay 10 -X POST "$VERCEL_DEPLOY_HOOK"
 
+  # Every deploy publishes the whole site, and the group runs one at a time. While a newer main run
+  # waits, a push's own deploy only delays it, so a burst of pushes would keep the site hours behind.
+  superseded:
+    if: github.repository == 'NousResearch/hermes-agent' && github.event_name == 'push'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    permissions:
+      actions: read
+    timeout-minutes: 5
+    outputs:
+      newer: ${{ steps.check.outputs.newer }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          newer="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&per_page=50" \
+            --jq "[.workflow_runs[] | select(.id > $GITHUB_RUN_ID and .conclusion != \"cancelled\" and
+              (.event == \"push\" or .event == \"workflow_dispatch\"))][0].id // empty")"
+          if [ -n "$newer" ]; then
+            echo "newer=$newer" >> "$GITHUB_OUTPUT"
+            echo "::notice::Deploy Site run $newer is newer and publishes this push too; skipping this deploy."
+          fi
+
   deploy-docs:
-    if: github.repository == 'NousResearch/hermes-agent'
+    needs: superseded
+    # A failed check deploys as usual. Releases and dispatches always deploy.
+    if: ${{ !cancelled() && github.repository == 'NousResearch/hermes-agent' && needs.superseded.outputs.newer == '' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     environment:
@@ -376,7 +401,8 @@ jobs:
   # A release deploys its tag, which may be older than main, so it must not move the mirror.
   publish-catalog-feeds:
     needs: deploy-docs
-    if: github.repository == 'NousResearch/hermes-agent' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    # Without a status function, a skipped `superseded` (every dispatch) would skip this job too.
+    if: ${{ !cancelled() && needs.deploy-docs.result == 'success' && github.repository == 'NousResearch/hermes-agent' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: release-signing
     permissions:
@@ -398,19 +424,20 @@ jobs:
           name: catalog-feeds
           path: ${{ runner.temp }}/catalog-feeds
       # The pages group orders first attempts, not re-runs: re-running an older run's job would
-      # put its older feeds over a newer run's. Only the newest Deploy Site push or dispatch run on
-      # main mirrors; an older one leaves the feeds to it (re-run that one instead).
-      - name: Check this is the newest mirroring run on main
+      # put its older feeds over a newer run's. A newer run that is still waiting has mirrored
+      # nothing yet, so it must not hold this one back, or steady pushes would freeze the feeds.
+      - name: Check no newer run on main has mirrored
         id: newest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          newest="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&per_page=50" \
-            --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0].id')"
-          if [ "$newest" = "$GITHUB_RUN_ID" ]; then
+          newer="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&status=success&per_page=50" \
+            --jq "[.workflow_runs[] | select(.id > $GITHUB_RUN_ID and
+              (.event == \"push\" or .event == \"workflow_dispatch\"))][0].id // empty")"
+          if [ -z "$newer" ]; then
             echo 'newest=true' >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::Deploy Site run $newest is newer and mirrors its own catalog feeds; this run does not overwrite them."
+            echo "::notice::Deploy Site run $newer is newer and already finished; this run does not overwrite its feeds."
           fi
       # Runner Python: scripts.releases is stdlib-only. A job-level `if` cannot read `secrets`;
       # an unprovisioned release-signing environment skips the mirror instead of failing main.

@@ -5,7 +5,7 @@ import type { DesktopConnectionsRegistry, HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
 import { $connectionsRegistry, $pendingConnectionId } from '@/store/connections'
 import { $gateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
-import { setPreviewDirty } from '@/store/preview-edit'
+import { $dirtyPreviewUrls } from '@/store/preview-edit'
 import { $connection } from '@/store/session'
 import { reloadWithoutLaunchRoute, restartOnConnection } from '@/store/windows'
 
@@ -105,13 +105,13 @@ it('restarts once, however many changes follow before the page is gone', async (
 })
 
 it('waits for an unsaved file edit, then restarts on what is saved by then', async () => {
-  setPreviewDirty('file:///repo/notes.md', true)
+  $dirtyPreviewUrls.set({ 'file:///repo/notes.md': true })
   save(saved(['b', 'c'], 'b'))
   await settle()
   expect(restartOnConnection).not.toHaveBeenCalled()
 
   save(saved(['c']))
-  setPreviewDirty('file:///repo/notes.md', false)
+  $dirtyPreviewUrls.set({})
   await settle()
   expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('c')
 })
@@ -119,11 +119,11 @@ it('waits for an unsaved file edit, then restarts on what is saved by then', asy
 it('holds the restart for an edit begun while the list was being read', async () => {
   save(saved(['b', 'c'], 'b'))
   expect(list).toHaveBeenCalledOnce()
-  setPreviewDirty('file:///repo/notes.md', true)
+  $dirtyPreviewUrls.set({ 'file:///repo/notes.md': true })
   await settle()
   const restartsWhileDirty = vi.mocked(restartOnConnection).mock.calls.length
 
-  setPreviewDirty('file:///repo/notes.md', false)
+  $dirtyPreviewUrls.set({})
   await settle()
   expect(restartsWhileDirty).toBe(0)
   expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('b')

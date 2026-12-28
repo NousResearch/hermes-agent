@@ -14,6 +14,7 @@ import { desktopFsRequestRouteKey } from '@/lib/desktop-fs'
 
 import type { PreviewTab } from './preview'
 import { normalizeProfileKey } from './profile'
+import { roomPageOwner } from './room-views'
 import { $activeSessionId, $sessions, sessionMatchesStoredId } from './session'
 import { $focusedStoredSessionId } from './session-focus'
 
@@ -87,18 +88,21 @@ export interface OwnerIdentity {
   ownOnly?: boolean
   /** Normalized profile whose pins the owner shares; null = the view's. */
   profile: null | string
+  /** Set when a group-chat bot asks (`roomPageOwner`). */
+  room?: string
   runtimeId: null | string
   sessionId: null | string
 }
 
 export function ownerIdentity(owner: PreviewOwner): OwnerIdentity {
   if (owner === null || typeof owner !== 'object') {
-    return { profile: null, runtimeId: null, sessionId: owner }
+    return { profile: null, room: roomPageOwner(owner), runtimeId: null, sessionId: owner }
   }
 
   return {
     ownOnly: owner.ownOnly,
     profile: owner.profile ? normalizeProfileKey(owner.profile) || 'default' : null,
+    room: roomPageOwner(owner.runtimeId, owner.sessionId),
     runtimeId: owner.runtimeId,
     sessionId: owner.sessionId
   }
@@ -132,7 +136,9 @@ function ownsTab(tab: PreviewTab, who: OwnerIdentity, inView: boolean): boolean 
 }
 
 /** `who`'s tabs in bucket `key`: its own, plus the bucket's pins when it is
- *  `who`'s profile (never under `ownOnly`). `viewKey` is the bucket on screen. */
+ *  `who`'s profile (never under `ownOnly`). `viewKey` is the bucket on screen.
+ *  A group chat's page is pinned only to be seen: that group chat's bot reaches
+ *  it and no other page, and no other chat reaches it. */
 export function bucketTabsFor(
   tabs: readonly PreviewTab[],
   who: OwnerIdentity,
@@ -141,7 +147,9 @@ export function bucketTabsFor(
 ): PreviewTab[] {
   const sharesPins = !who.ownOnly && key === (who.profile ?? viewKey)
 
-  return tabs.filter(tab => (tab.pinned && sharesPins) || ownsTab(tab, who, key === viewKey))
+  return tabs.filter(tab =>
+    tab.room || who.room ? tab.room === who.room : (tab.pinned && sharesPins) || ownsTab(tab, who, key === viewKey)
+  )
 }
 
 /** The machine and profile a file opened for `sessionId` is read from and saved to. */

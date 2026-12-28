@@ -140,6 +140,7 @@ _WS_CHAT_METHODS = frozenset({
     "shell.exec",  # one captured ``!cmd`` in this chat's folder
     "session.resume",  # attaches to a chat already loaded; adopting an unloaded one stays in the chain
     "file.attach", "image.attach_bytes", "media.attach_bytes",  # staged for this chat's next submit
+    "rollback.file_restore",  # one file in this chat's folder; may wait for the checkpoint store
 })
 _WS_CHANGES = object()
 # How long a request started on an idle socket holds the frames behind it. Quick requests finish within it,
@@ -275,6 +276,8 @@ class WSTransport:
         #: ``gateway.capabilities`` says so (``resumed_handshake``) instead of advertising a fold that
         #: would answer -32601.
         self.has_session_authority = False
+        #: That authority's connection: who this peer acts for (``gateway/room_windows.py``).
+        self.authority_connection: Any = None
         #: Etag of the skin this socket's ``gateway.ready`` frame carried, so the folded handshake
         #: answers the SAME identity the client compared against (``gateway/session_hello.py``).
         self.skin_etag = ""
@@ -1151,6 +1154,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         authority_connection = _authority_connection(ws, transport, auth_identity, operator)
         lanes.transport, lanes.authority_connection = transport, authority_connection
         transport.has_session_authority = authority_connection is not None
+        transport.authority_connection = authority_connection
         transport.host_scoped = bool(getattr(authority_connection, "host_scoped", False))
         # resolve_skin() is sync I/O + CPU; pooled so the read loop can drain the frontend's initial RPC burst.
         # Published onto server by change_watcher's bind_module at import, which ty cannot see.

@@ -211,13 +211,15 @@ def _cause_chain(exc: BaseException):
         link = link.__cause__ or link.__context__
 
 
-def _resolution_failure_identity(exc: Exception, policy, runner) -> dict[str, str]:
+def _resolution_failure_identity(exc: Exception, policy, runner) -> dict[str, Any]:
     """Best-effort ``{"provider", "model"}`` for a pre-agent resolution failure so ``error_surface``
     can classify OAuth vs API-key recovery instead of defaulting to "Update API key"."""
     from hermes_cli.auth import AuthError
 
     auth_links = [link for link in _cause_chain(exc) if isinstance(link, AuthError)]
-    if any(link.code in ("no_provider_configured", "invalid_provider") for link in auth_links):
+    if any(link.code == "no_provider_configured" for link in auth_links):
+        return {"provider_missing": True}
+    if any(link.code == "invalid_provider" for link in auth_links):
         return {}
     auth_provider = next(
         (p for link in auth_links if (p := str(link.provider or "").strip().lower()) not in ("", "auto")), "")

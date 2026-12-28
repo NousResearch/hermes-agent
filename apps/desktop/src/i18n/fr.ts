@@ -5685,6 +5685,11 @@ export const frOverrides = {
       errorRetryScheduledCancel: 'Annuler',
       errorStartNewSession: 'Démarrer une nouvelle session',
       errorSwitchProvider: 'Changer de fournisseur',
+      errorProviderMissing: {
+        title: 'Aucun fournisseur d’IA n’est encore connecté',
+        body: 'Connectez-en un, puis renvoyez votre message.',
+        action: 'Connecter un fournisseur'
+      },
       errorConnectProvider: 'Utiliser un autre fournisseur',
       errorChooseModel: 'Choisir un modèle',
       errorCompressConversation: 'Compresser la conversation',

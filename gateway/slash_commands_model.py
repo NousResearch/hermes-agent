@@ -1058,7 +1058,9 @@ class GatewayModelCommandsMixin:
         # Labels tell the truth about the route: a Hermes-internal step (``ultra``) that the wire
         # clamps is shown as "ultra (sends max on this route)" instead of a distinct level (#61634).
         from agent.reasoning_effort import effort_display_label, offered_effort_levels
+        from agent.codex_service_tiers import prime_catalog_efforts
         _route = self._reasoning_route(session_key)
+        await asyncio.to_thread(prime_catalog_efforts, _route[0], _route[1], _route[3])
         if rc is None:
             level, current_effort = t("gateway.reasoning.level_default"), "medium"
         elif rc.get("enabled") is False:

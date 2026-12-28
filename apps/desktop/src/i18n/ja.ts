@@ -4070,6 +4070,11 @@ export const jaOverrides = {
       errorRetryScheduledCancel: 'キャンセル',
       errorStartNewSession: '新しいセッションを開始',
       errorSwitchProvider: 'プロバイダーを切り替え',
+      errorProviderMissing: {
+        title: 'AI プロバイダーがまだ接続されていません',
+        body: 'プロバイダーを接続してから、メッセージを再送してください。',
+        action: 'プロバイダーを接続'
+      },
       errorConnectProvider: '別のプロバイダーを使う',
       errorSignInAgain: provider => `${provider} に再度サインイン`,
       errorOauthExpired: provider =>

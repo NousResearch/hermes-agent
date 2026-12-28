@@ -5,10 +5,10 @@ The gateway serves the Webapp on its own listener when its home's config sets ``
 serves the current profile, asks it for a one-use launch link over the control socket (same OS user
 only) and opens that link, so the credential appears in no argv, output or link. On Linux the gateway
 checks that the browser's connection is the user's, or that of the login this command runs in
-(:func:`login_session_uid`); on Windows nothing checks it, and the link travels only in the browser
-launcher's command line, which other standard users cannot read. On macOS, the BSDs and illumos neither
-holds, so it writes the link into a page only the user can read and opens that page: the launcher's
-command line carries only the page's path. Where it cannot open a browser, and on WSL
+(``gateway_runtime_discovery.login_session_uid``); on Windows nothing checks it, and the link travels
+only in the browser launcher's command line, which other standard users cannot read. On macOS, the BSDs
+and illumos neither holds, so it writes the link into a page only the user can read and opens that page:
+the launcher's command line carries only the page's path. Where it cannot open a browser, and on WSL
 (whose Windows browser reaches the gateway through a relay any Windows account can use), it prints the
 link for the user to open instead.
 ``--status`` and ``--sign-out`` talk to a running gateway and never start one or change the config.
@@ -158,37 +158,6 @@ def _profile_choice(home: Path, target: Path) -> dict:
         return {}
     name = profile_name_for_home(home)
     return {"profile": name} if name and name != "default" else {}
-
-
-def login_session_uid() -> int | None:
-    """The OS user who logged in to the session this process runs in, or None (Linux only).
-
-    ``su`` and ``sudo`` change the user but not the login: someone who signs in over SSH as themselves and
-    switches to the user that runs Hermes still owns the SSH tunnel their browser comes through. That login
-    already acts as this user, so a launch link it asks for may be spent over its connections too. The
-    kernel keeps the login's uid; where none was recorded (many containers) it is the owner of the terminal
-    this process runs in, which ``su`` leaves with the login."""
-    if sys.platform != "linux":
-        return None
-    try:
-        uid = int(Path("/proc/self/loginuid").read_text(encoding="ascii"))
-        if uid != 0xFFFFFFFF:  # "not set"
-            return uid
-    except (OSError, ValueError):
-        pass
-    for fd in range(3):
-        try:
-            if os.isatty(fd):
-                return os.fstat(fd).st_uid
-        except OSError:
-            continue
-    return None
-
-
-def _launch_params(home: Path, target: Path) -> dict:
-    """What ``webapp-launch`` is asked with: the profile to open on and the login this command runs in."""
-    uid = login_session_uid()
-    return {**_profile_choice(home, target), **({} if uid is None else {"login_uid": uid})}
 
 
 def _rerun_command(*flags: str) -> str:
@@ -605,7 +574,7 @@ def _launch(target: Path, home: Path, *, moved: bool, asked: bool = False) -> di
                 print(f"The restart failed ({why}). Run {_restart_hint(target)} to serve the Webapp at the new address.")
                 return None
             restarted = True
-        response = _control(target, "webapp-launch", _launch_params(home, target))
+        response = _control(target, "webapp-launch", _profile_choice(home, target))
         if (response.get("ok") or restarted or not webapp_settings(target).enabled
                 or _settled_status(target).get("state") != "off"):
             return response
@@ -614,7 +583,7 @@ def _launch(target: Path, home: Path, *, moved: bool, asked: bool = False) -> di
             print(f"The restart failed ({why}).")
             print(STARTED_BEFORE_ON)
             return None
-        return _control(target, "webapp-launch", _launch_params(home, target))
+        return _control(target, "webapp-launch", _profile_choice(home, target))
     except GatewayUnreachable as exc:
         print(str(exc))
         return None

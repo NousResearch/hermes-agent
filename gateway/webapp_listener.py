@@ -523,7 +523,7 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
             status["bind_host"] = bound
         return status
 
-    def webapp_launch(params, _peer):
+    def webapp_launch(params, peer):
         from hermes_cli.web_routers.webapp import LAUNCH_TICKET_TTL_SECONDS, launch_url
         from hermes_constants import PROFILE_ID_RE
         profile = params.get("profile")
@@ -554,11 +554,9 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
         # to open by hand ("private": printed, never passed to a browser launcher), and its ticket spends
         # without that check. Either way it works once, for 60 seconds, and carries no lasting credential.
         checked = _one_use_links_work() if links_checked is None else links_checked
-        # The login hermes webapp runs in: after su or sudo it is another user, who owns the SSH tunnel the
-        # browser comes through. Only this OS user reaches this socket; an older hermes webapp sends none.
-        login_uid = params.get("login_uid")
-        if type(login_uid) is not int or login_uid < 0:
-            login_uid = None
+        # The login hermes webapp runs in, read from the kernel and never from the request: after su or sudo
+        # it is another user, who owns the SSH tunnel the browser comes through. None: this user only.
+        login_uid = getattr(peer, "login_uid", None)
         return {"url": launch_url(web.app.state, status["url"], query, checked=checked, login_uid=login_uid),
                 "private": not checked, "expires_in_seconds": LAUNCH_TICKET_TTL_SECONDS}
 

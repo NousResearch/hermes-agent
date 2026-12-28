@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -23,11 +24,12 @@ ORIGIN = "http://127.0.0.1:9120"
 
 @pytest.fixture
 def gateway(monkeypatch, tmp_path):
-    """A gateway serving the loopback Webapp: ``launch(params)`` asks its control socket for a link as
-    ``hermes webapp`` does, ``spend(link, uid)`` opens it over a connection *uid* owns."""
-    from gateway.control_socket import GatewayControlServer
+    """A gateway serving the loopback Webapp: ``launch(session_uid)`` asks its control socket for a link as
+    ``hermes webapp`` does in a session *session_uid* logged in to, ``spend(link, uid)`` opens it over a
+    connection *uid* owns."""
+    from gateway.control_socket import GatewayControlServer, query_gateway_control
     from gateway.webapp_listener import register_control_verbs
-    from hermes_cli import web_server as server
+    from hermes_cli import gateway_runtime_discovery, web_server as server
     from hermes_cli.web_routers import webapp
 
     for key, value in (("ui_surface", "webapp"), ("auth_required", False), ("bound_host", "127.0.0.1"),
@@ -41,9 +43,18 @@ def gateway(monkeypatch, tmp_path):
     register_control_verbs(runner, tmp_path)
     client = TestClient(server.app, base_url=ORIGIN)
 
-    def launch(**params):
-        raw = json.dumps({"protocol": 1, "verb": "webapp-launch", "id": 1, "params": params}).encode()
-        return json.loads(runner.session_control_server.handle_request_line(raw, "same-user"))["result"]["url"]
+    def launch(session_uid, **params):
+        async def ask():
+            assert await runner.session_control_server.start()
+            try:
+                return await asyncio.to_thread(query_gateway_control, tmp_path, "webapp-launch", params=params)
+            finally:
+                await runner.session_control_server.stop()
+
+        # This process is the client; the kernel's record of its login cannot be set from a test.
+        monkeypatch.setattr(gateway_runtime_discovery, "login_session_uid",
+                            lambda pid: session_uid if pid == os.getpid() else None, raising=False)
+        return asyncio.run(ask())["url"]
 
     def spend(link, uid):
         monkeypatch.setattr(webapp, "loopback_peer_uid", lambda _client, _server: uid)
@@ -57,19 +68,29 @@ def gateway(monkeypatch, tmp_path):
 def test_the_login_that_asked_for_the_link_may_spend_it_and_no_other_user(gateway):
     """SSH in as one user with ``-L 9120``, ``su`` to the user that runs Hermes, run ``hermes webapp``:
     the tunnel's connection belongs to the SSH login. A third user holding the link is refused, told so
-    apart from "expired", and does not burn it. An older ``hermes webapp`` names no login."""
+    apart from "expired", and does not burn it. With no recorded login only the server's user may."""
     me = os.getuid()  # windows-footgun: ok — platforms("linux") test
     login, stranger = me + 1, me + 2
-    link = gateway.launch(login_uid=login)
+    link = gateway.launch(login)
     for uid in (stranger, None):
         refused = gateway.spend(link, uid)
         assert (refused.status_code, refused.json().get("reason")) == (403, "other_user")
         assert "a" * 43 not in refused.text
     assert gateway.spend(link, login).json() == {"token": "a" * 43}
     assert "reason" not in gateway.spend(link, login).json()  # used: that is what the page says
-    assert gateway.spend(gateway.launch(login_uid=login), me).status_code == 200
-    for unnamed in ({}, {"login_uid": "1001"}, {"login_uid": True}, {"login_uid": -1}):
-        assert gateway.spend(gateway.launch(**unnamed), login).status_code == 403
+    assert gateway.spend(gateway.launch(login), me).status_code == 200
+    assert gateway.spend(gateway.launch(None), login).status_code == 403
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("session", [None, 1])
+def test_a_client_cannot_name_another_user_to_open_its_link(gateway, session):
+    """The gateway reads the login of the process that asked; a user that process names gains nothing."""
+    me = os.getuid()  # windows-footgun: ok — platforms("linux") test
+    named = me + 2
+    link = gateway.launch(session and me + session, login_uid=named)
+    assert gateway.spend(link, named).status_code == 403
+    assert gateway.spend(link, me).status_code == 200
 
 
 # Runs the launch page's own script against one answer of /webapp/window-session (null: no connection).

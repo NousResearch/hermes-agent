@@ -1,7 +1,7 @@
 name: visual-memory
 title: Visual Memory
 repo: https://github.com/sandstorm12/hermes-plugins
-sha: dbdd1264166df0957b8313f67028ef0bd8c64771
+sha: 8e2e34772512055bd3288f2b67ef2bdf5299deea
 subdir: visual-memory
 description: >-
   Visual memory for Hermes: images are kept in a local SQLite library with the people in them
@@ -10,24 +10,26 @@ description: >-
   visual_show, visual_last_seen ("where did I last see my cup?"), visual_summary,
   visual_timeline, visual_name_face, visual_tag, visual_person, visual_place. New images are
   captured automatically from the profile's inbound image caches and scan_dirs, and local images
-  opened with vision_analyze; tagging (caption, objects, activity, mood, tags) is one structured
-  call on the profile's main model; a short recall line is added before a turn when the message
-  names a known person, place or object. Disclosure: copies images into its plugin data
-  directory (from the profile's image caches, the configured scan dirs, and local images opened
-  with vision_analyze) and keeps a copy of the profile's turn context (including its secret
-  scope) in plugin memory for the background worker; sends a downscaled (<=768 px) JPEG and the
-  photo's time string to the main model provider for tagging; with embeddings on, image texts
-  and query texts go to the configured embeddings endpoint (local Ollama by default); `hermes
-  visual-memory fetch-models` downloads the InsightFace buffalo_l archive (~289 MB) and keeps
-  two ONNX face models (~180 MB); onnxruntime is the only Python dependency; no shell commands,
-  no self-updater, no telemetry.
+  that vision_analyze read successfully; tagging (caption, objects, activity, mood, tags) is one
+  structured call on the profile's main model; a short recall line is added before a turn when
+  the message names a known person, place or object. Disclosure: copies images into its plugin
+  data directory (from the profile's image caches, the configured scan dirs, and local images
+  that vision_analyze read successfully); every source path is resolved and checked against
+  Hermes's SDK read policy before it is opened (fail closed), scans stay inside their configured
+  roots, and only a successful permitted read is captured; keeps a copy of the profile's turn
+  context (including its secret scope) in plugin memory for the background worker; sends a
+  downscaled (<=768 px) JPEG and the photo's time string to the main model provider for tagging;
+  with embeddings on, image texts and query texts go to the configured embeddings endpoint
+  (local Ollama by default); `hermes visual-memory fetch-models` downloads the InsightFace
+  buffalo_l archive (~289 MB) and keeps two ONNX face models (~180 MB); onnxruntime is the only
+  Python dependency; no shell commands, no self-updater, no telemetry.
 maintainer: sandstorm12
 tier: community
 category: memory
 requires_hermes: ">=1.1.0"
-docs_url: https://github.com/sandstorm12/hermes-plugins/blob/dbdd1264166df0957b8313f67028ef0bd8c64771/visual-memory/README.md
+docs_url: https://github.com/sandstorm12/hermes-plugins/blob/8e2e34772512055bd3288f2b67ef2bdf5299deea/visual-memory/README.md
 version: "0.1.0"
 capabilities:
   provides_tools: [visual_last_seen, visual_name_face, visual_person, visual_place, visual_remember, visual_search, visual_show, visual_summary, visual_tag, visual_timeline]
-  provides_hooks: [pre_llm_call, pre_tool_call]
+  provides_hooks: [post_tool_call, pre_llm_call]
   requires_env: []

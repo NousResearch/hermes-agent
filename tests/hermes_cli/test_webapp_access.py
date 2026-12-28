@@ -435,8 +435,97 @@ def portal(monkeypatch):
     monkeypatch.setattr(dashboard_register, "_register_self_hosted_client", register)
     monkeypatch.setattr(auth, "resolve_nous_access_token", lambda: "throwaway-access-token")
     monkeypatch.setattr(webapp_access, "nous_signed_in", lambda: True)
+    real_lan_address = webapp_access.lan_address
     monkeypatch.setattr(webapp_access, "lan_address", lambda: "192.168.1.50")
-    return SimpleNamespace(clients=clients, requests=requests)
+    return SimpleNamespace(clients=clients, requests=requests, lan_address=real_lan_address)
+
+
+def _network_routes(monkeypatch, primary, interfaces, routed="lan"):
+    """Fake kernel network facts: the route probe's source, the default-route interface and the
+    addresses of the interfaces that are up."""
+    from hermes_cli import webapp_access
+
+    addresses = {name: frozenset(values) for name, up, values in interfaces if up}
+
+    def interface_addresses(interface=None):
+        if interface is not None:
+            return addresses.get(interface, frozenset())
+        return frozenset().union(*addresses.values()) if addresses else frozenset()
+
+    monkeypatch.setattr(webapp_access, "primary_ipv4_address", lambda: primary)
+    monkeypatch.setattr(webapp_access, "default_route_interface", lambda: routed)
+    monkeypatch.setattr(webapp_access, "interface_ipv4_addresses", interface_addresses)
+
+
+@pytest.mark.parametrize("primary", ["198.18.0.1", "198.19.128.1", None, "192.168.1.50"])
+def test_lan_start_registers_and_displays_a_usable_interface(client, restarts, portal, monkeypatch, primary):
+    from types import SimpleNamespace
+
+    from hermes_cli import webapp_access
+
+    monkeypatch.setattr(webapp_access, "lan_address", portal.lan_address)
+    route = [primary]
+    _network_routes(monkeypatch, primary, [
+        ("tunnel", True, ["198.19.128.1"]), ("lan", True, ["192.168.1.50"]),
+        ("tailnet", True, ["100.64.0.10"]), ("disconnected", False, ["10.1.2.3"]),
+        ("linklocal", True, ["169.254.120.141"]),
+    ])
+    monkeypatch.setattr(webapp_access, "primary_ipv4_address", lambda: route[0])
+    response = client.post("/api/webapp-access/start", json={"mode": "lan"})
+    assert response.status_code == 200, response.text
+    assert [r["callback"] for r in portal.requests] == [LAN_CALLBACK]
+    assert client.get("/api/webapp-access/status").json()["lan_address"] == "192.168.1.50"
+    route[0] = "198.19.128.1"
+    assert webapp_access.registered_lan_origin(webapp_access.gateway_home(), 9120) == "http://192.168.1.50:9120"
+    for lan in (False, True):
+        callback, _updates, _clears = webapp_access._plan_cli_register(
+            webapp_access.gateway_home(), SimpleNamespace(lan=lan))
+        assert callback == LAN_CALLBACK
+    assert client.post("/api/webapp-access/start", json={"mode": "lan"}).status_code == 200
+    assert len(portal.requests) == 1
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_ambiguous_lan_requires_an_explicit_bind_before_registration(client, restarts, portal, monkeypatch, reverse):
+    from types import SimpleNamespace
+
+    from hermes_cli import webapp_access
+    from hermes_cli.config import save_config
+
+    monkeypatch.setattr(webapp_access, "lan_address", portal.lan_address)
+    interfaces = [("tunnel", True, ["198.19.128.1"]), ("lan", True, ["192.168.1.50"]),
+                  ("virtual", True, ["172.19.32.1"]), ("tailnet", True, ["100.64.0.10"])]
+    _network_routes(monkeypatch, "198.19.128.1", interfaces[::-1] if reverse else interfaces, routed="tunnel")
+    before = _config()
+    response = client.post("/api/webapp-access/start", json={"mode": "lan"})
+    assert response.status_code == 400, response.text
+    assert "webapp.host" in response.json()["detail"]
+    assert portal.requests == restarts == []
+    assert _config() == before
+    for lan in (False, True):
+        with pytest.raises(webapp_access.WebappAccessError, match="webapp.host"):
+            webapp_access._plan_cli_register(webapp_access.gateway_home(), SimpleNamespace(lan=lan))
+    save_config({**before, "webapp": {"host": "100.64.0.10"}})
+    response = client.post("/api/webapp-access/start", json={"mode": "lan"})
+    assert response.status_code == 200, response.text
+    assert [r["callback"] for r in portal.requests] == ["http://100.64.0.10:9120/auth/callback"]
+    assert client.get("/api/webapp-access/status").json()["lan_address"] == "100.64.0.10"
+
+
+def test_lan_address_prefers_the_default_route_interface_over_a_tunnel(monkeypatch):
+    from hermes_cli import webapp_access
+
+    _network_routes(monkeypatch, "198.18.0.1", [
+        ("tunnel", True, ["198.18.0.1"]), ("lan", True, ["192.168.1.50"]),
+        ("virtual", True, ["10.9.8.7"]),
+    ], routed="lan")
+    assert webapp_access.lan_address() == "192.168.1.50"
+    _network_routes(monkeypatch, "192.168.1.50", [
+        ("tunnel", True, ["198.18.0.1"]), ("lan", True, ["192.168.1.50"]),
+    ], routed="lan")
+    assert webapp_access.lan_address() == "192.168.1.50"
+    _network_routes(monkeypatch, "198.18.0.1", [("tunnel", True, ["198.18.0.1"])], routed=None)
+    assert webapp_access.lan_address() is None
 
 
 def _env_bytes() -> bytes:

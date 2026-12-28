@@ -90,6 +90,8 @@ Running `hermes webapp register` without a target flag also auto-detects the cal
 
 Sign-in is registered for one address. If your router later gives this machine another one, Nous Portal answers sign-in from other devices with `redirect_uri_mismatch`. `hermes webapp`, `hermes webapp --status`, the gateway log and Desktop's **Web Access** pane then name the old address: run `hermes webapp register --lan` again (or **Stop**, then **Start** in the pane) to register the new one. A DHCP reservation in your router keeps the address from changing. Inside a container Hermes cannot see the address other devices use, so it gives no such warning there.
 
+Automatic LAN detection keeps a usable route address. If a VPN or TUN-mode proxy routes the probe through a Fake-IP address in `198.18.0.0/15`, Hermes uses the interface that carries the default route, then the sole active LAN address. When several addresses remain, set `webapp.host` in `config.yaml` to the LAN or Tailscale address you want to serve before retrying. Explicit bindings keep that address for both the displayed URL and the sign-in callback.
+
 :::caution[What plain HTTP on another host loses]
 Browsers disable secure-context APIs on plain `http://` origins other than `localhost` / `127.0.0.1`: the Agent Screen viewer, microphone (dictation, live voice, remote wake word), clipboard reads (terminal paste, pasting images), and system notifications will not work over `http://<lan-ip>:9120`. To keep all features and protect traffic in transit, serve the Webapp over HTTPS using [Tailscale Serve](#example-tailscale-serve), [Cloudflare Tunnel](#example-cloudflare-tunnel), or a TLS reverse proxy (`webapp.public_url`), or reach `127.0.0.1` over an SSH tunnel.
 :::

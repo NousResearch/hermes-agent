@@ -464,7 +464,7 @@ export function PreviewPane({
   // or send it back to the address its tab was opened with.
   const copyRef = useRef(copy)
   copyRef.current = copy
-  const ownerSessionIdRef = useRef(sessionId)  // tab owner, read by the guest effect to resolve its partition
+  const ownerSessionIdRef = useRef(sessionId) // tab owner, read by the guest effect to resolve its partition
   ownerSessionIdRef.current = sessionId
   const [devtoolsOpen, setDevtoolsOpen] = useState(false)
   const [history, setHistory] = useState({ back: false, forward: false })
@@ -525,7 +525,16 @@ export function PreviewPane({
   const usesWebview = webSurface === 'webview'
 
   const remoteHtml = useRemoteHtmlPreviewData(target, isRemoteHtml, sessionId)
-  const reloads = usePreviewReloads(setLoadError, isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, remoteHtml.reload, target.url, webviewRef)
+  const reloads = usePreviewReloads(
+    setLoadError,
+    isRemoteHtml,
+    isRemoteHtmlTarget,
+    isWebPreview,
+    navigationRef,
+    remoteHtml.reload,
+    target.url,
+    webviewRef
+  )
   const reloadPreview = reloads.reloadPreview
 
   const currentLabel = compactUrl(currentUrl)
@@ -870,39 +879,39 @@ export function PreviewPane({
     }
   }, [])
 
-  const navigateTo = useCallback(
-    (url: string, source: 'address' | 'target' = 'address') => {
-      const navigation = navigationRef.current
-      if (!navigation) {
-        return
-      }
+  const navigateTo = useCallback((url: string, source: 'address' | 'target' = 'address') => {
+    const navigation = navigationRef.current
+    if (!navigation) {
+      return
+    }
 
-      steerRef.current?.abort()
-      const steer = new AbortController()
-      steerRef.current = steer
-      setLoadError(null)
-      // Show progress during the reach probe, before `did-start-loading` can fire.
-      setLoading(true)
-      const onError = (error: unknown) => {
-        setLoadError({ description: error instanceof Error ? error.message : copyRef.current.unreachableDescription, url })
-        setLoading(false)
-      }
+    steerRef.current?.abort()
+    const steer = new AbortController()
+    steerRef.current = steer
+    setLoadError(null)
+    // Show progress during the reach probe, before `did-start-loading` can fire.
+    setLoading(true)
+    const onError = (error: unknown) => {
+      setLoadError({
+        description: error instanceof Error ? error.message : copyRef.current.unreachableDescription,
+        url
+      })
+      setLoading(false)
+    }
 
-      const load = (reached: string) => {
-        if (!steer.signal.aborted && navigationRef.current === navigation) {
-          steerPreview(navigation, reached, steer.signal, onError)
-        }
+    const load = (reached: string) => {
+      if (!steer.signal.aborted && navigationRef.current === navigation) {
+        steerPreview(navigation, reached, steer.signal, onError)
       }
+    }
 
-      // Only typed addresses still need the remote loopback check.
-      if (source === 'address') {
-        void reachablePreviewUrl(url).then(load, onError)
-      } else {
-        load(url)
-      }
-    },
-    []
-  )
+    // Only typed addresses still need the remote loopback check.
+    if (source === 'address') {
+      void reachablePreviewUrl(url).then(load, onError)
+    } else {
+      load(url)
+    }
+  }, [])
 
   const goBack = useCallback(() => stepHistory(webviewRef.current, 'back'), [])
   const goForward = useCallback(() => stepHistory(webviewRef.current, 'forward'), [])
@@ -916,21 +925,24 @@ export function PreviewPane({
   // surface inside the pane (the browser bar's address input, an annotate
   // note), Escape keeps its native meaning for that control and does not
   // also navigate.
-  const onPaneKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Escape') {
-      return
-    }
+  const onPaneKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLElement>) => {
+      if (event.key !== 'Escape') {
+        return
+      }
 
-    const target = event.target as HTMLElement | null
+      const target = event.target as HTMLElement | null
 
-    if (target?.closest?.('input, textarea, [contenteditable="true"], [contenteditable=""]')) {
-      return
-    }
+      if (target?.closest?.('input, textarea, [contenteditable="true"], [contenteditable=""]')) {
+        return
+      }
 
-    if (goBack()) {
-      event.preventDefault()
-    }
-  }, [goBack])
+      if (goBack()) {
+        event.preventDefault()
+      }
+    },
+    [goBack]
+  )
 
   // Gestures that land on the app's chrome (⌘R from the address bar, a mouse
   // button over the frame). A gesture made INSIDE the page is answered by main
@@ -1664,11 +1676,7 @@ function PreviewAnnotateAndConsoleOverlays({
         />
       ) : null}
       {portal && annotate.mode && isWebPreview && !loadError ? (
-        <PortalAnnotatePill
-          commentCount={annotate.stack.pins.length}
-          onAdd={onFlushComments}
-          onStop={onStopAnnotate}
-        />
+        <PortalAnnotatePill commentCount={annotate.stack.pins.length} onAdd={onFlushComments} onStop={onStopAnnotate} />
       ) : null}
       {usesWebview && consoleOpen && (!portal || advanced) && (
         <div

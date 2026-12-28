@@ -278,7 +278,10 @@ describe('fence heuristics agree with a full scan', () => {
   })
 
   it('at every character of a streamed fence, with several fences interleaved', () => {
-    const fences = BODIES.map((body, index) => ({ body: `${body}\n${BODIES[(index + 7) % BODIES.length]}`, info: INFOS[index % INFOS.length] }))
+    const fences = BODIES.map((body, index) => ({
+      body: `${body}\n${BODIES[(index + 7) % BODIES.length]}`,
+      info: INFOS[index % INFOS.length]
+    }))
     const longest = Math.max(...fences.map(fence => fence.body.length))
 
     for (let group = 0; group < fences.length; group += 6) {
@@ -291,7 +294,20 @@ describe('fence heuristics agree with a full scan', () => {
   })
 
   it('on seeded random documents, streamed in random chunks', () => {
-    const words = BODIES.flatMap(body => body.split(/(\s)/)).concat(['\n', '\n', '  ', '**', '`', '<a', '>', '- ', ': ', '. ', 'if ', ';'])
+    const words = BODIES.flatMap(body => body.split(/(\s)/)).concat([
+      '\n',
+      '\n',
+      '  ',
+      '**',
+      '`',
+      '<a',
+      '>',
+      '- ',
+      ': ',
+      '. ',
+      'if ',
+      ';'
+    ])
 
     for (let seed = 1; seed <= 60; seed += 1) {
       const rand = mulberry32(seed)
@@ -314,7 +330,13 @@ describe('fence heuristics agree with a full scan', () => {
     const code = 'const a = 1\nconst b = 2;\nexport { a, b }'
     const prose = 'This is a sentence.\nHere is another one.\nAnd a third one.'
 
-    for (const [open, close] of [['```', '```'], ['````', '````'], ['~~~', '~~~'], ['~~~~', '~~~~'], ['  ```', '  ```']]) {
+    for (const [open, close] of [
+      ['```', '```'],
+      ['````', '````'],
+      ['~~~', '~~~'],
+      ['~~~~', '~~~~'],
+      ['  ```', '  ```']
+    ]) {
       const inner = `Before.\n\n${open}ts\n${code}\n${close}\n\n${open}text\n${prose}\n${close}\n\nAfter.`
 
       for (let end = 0; end <= inner.length; end += 1) {

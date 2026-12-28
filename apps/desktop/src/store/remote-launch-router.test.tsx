@@ -8,7 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { routeSessionId } from '@/app/routes'
 import { useRouteResume } from '@/app/session/hooks/use-route-resume'
 
-import { _resetRemoteLaunchForTests, installRemoteLaunchBoot, onRemoteLaunchLiveSessions, type RemoteLaunchTarget } from './remote-launch'
+import {
+  _resetRemoteLaunchForTests,
+  installRemoteLaunchBoot,
+  onRemoteLaunchLiveSessions,
+  type RemoteLaunchTarget
+} from './remote-launch'
 import { $gatewayState, $sessionResumeRequest, setSessions } from './session'
 
 const KEY = 'hermes-desktop-remote-launch-picture-v1'
@@ -22,19 +27,45 @@ const target: RemoteLaunchTarget = {
 }
 
 function seedAndSetup() {
-  localStorage.setItem(KEY, JSON.stringify({
-    baseUrl: target.baseUrl, connectionId: target.connectionId, identity: target.identityFingerprint,
-    lastMessages: [], lastSessionId: 'one', profile: 'default', remoteHost: '', remoteKind: 'url',
-    remoteProfile: '', sessions: [{ id: 'one', connection_id: 'conn-a', profile: 'default' }, { id: 'B', connection_id: 'conn-a', profile: 'default' }], sshPort: 22, version: 1
-  }))
+  localStorage.setItem(
+    KEY,
+    JSON.stringify({
+      baseUrl: target.baseUrl,
+      connectionId: target.connectionId,
+      identity: target.identityFingerprint,
+      lastMessages: [],
+      lastSessionId: 'one',
+      profile: 'default',
+      remoteHost: '',
+      remoteKind: 'url',
+      remoteProfile: '',
+      sessions: [
+        { id: 'one', connection_id: 'conn-a', profile: 'default' },
+        { id: 'B', connection_id: 'conn-a', profile: 'default' }
+      ],
+      sshPort: 22,
+      version: 1
+    })
+  )
   ;(window as unknown as Record<string, unknown>).hermesDesktop = {
-    assumeFreshInstall: false, connections: { onChanged: () => () => {} }, launchId: 'l1',
-    localProfile: null, onConnectionApplied: () => () => {}, onRemoteLogout: () => () => {}, remoteLaunch: target
+    assumeFreshInstall: false,
+    connections: { onChanged: () => () => {} },
+    launchId: 'l1',
+    localProfile: null,
+    onConnectionApplied: () => () => {},
+    onRemoteLogout: () => () => {},
+    remoteLaunch: target
   }
   window.history.replaceState(null, '', '/#/one')
 }
 
-function Harness({ gatewayState, resumeSession }: { gatewayState: 'connecting' | 'open'; resumeSession: ReturnType<typeof vi.fn> }) {
+function Harness({
+  gatewayState,
+  resumeSession
+}: {
+  gatewayState: 'connecting' | 'open'
+  resumeSession: ReturnType<typeof vi.fn>
+}) {
   const location = useLocation()
   const activeRef = useRef<string | null>(null)
   const creatingRef = useRef(false)
@@ -66,8 +97,14 @@ function Harness({ gatewayState, resumeSession }: { gatewayState: 'connecting' |
 }
 
 describe('remote-launch abort updates HashRouter and stops useRouteResume (Ied9y)', () => {
-  beforeEach(() => { localStorage.clear(); _resetRemoteLaunchForTests() })
-  afterEach(() => { _resetRemoteLaunchForTests(); delete (window as unknown as Record<string, unknown>).hermesDesktop })
+  beforeEach(() => {
+    localStorage.clear()
+    _resetRemoteLaunchForTests()
+  })
+  afterEach(() => {
+    _resetRemoteLaunchForTests()
+    delete (window as unknown as Record<string, unknown>).hermesDesktop
+  })
 
   it('updates hash and useLocation and does not resume old chat after failed launch', async () => {
     seedAndSetup()
@@ -121,15 +158,21 @@ describe('remote-launch abort updates HashRouter and stops useRouteResume (Ied9y
     )
 
     const { getByTestId, rerender } = render(view('connecting'))
-    await act(async () => { await navigate('/one') })
+    await act(async () => {
+      await navigate('/one')
+    })
     expect(getByTestId('path').textContent).toBe('/one')
     const { idx } = window.history.state
 
-    await act(async () => { boot.set({ error: 'auth failed', phase: 'renderer.boot.error' }) })
+    await act(async () => {
+      boot.set({ error: 'auth failed', phase: 'renderer.boot.error' })
+    })
     expect(getByTestId('path').textContent).toBe('/')
     const { idx: idxAfterAbort } = window.history.state
 
-    await act(async () => { rerender(view('open')) })
+    await act(async () => {
+      rerender(view('open'))
+    })
     await act(async () => {
       const popped = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }))
       await navigate(-1)

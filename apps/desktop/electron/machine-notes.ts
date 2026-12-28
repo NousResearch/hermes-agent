@@ -9,11 +9,21 @@ const NOTES_FILE = 'gateway-connection-notes.json'
 const DESCRIPTION_MAX = 200
 
 type Note = Record<string, unknown>
-type Row = { agentExec?: boolean; host?: string; id: string; kind: string; port?: number; remoteHermesPath?: string; user?: string }
+type Row = {
+  agentExec?: boolean
+  host?: string
+  id: string
+  kind: string
+  port?: number
+  remoteHermesPath?: string
+  user?: string
+}
 type NotesDoc = { machines?: Record<string, Note>; version?: number }
 
 const describe = (value: unknown): string =>
-  typeof value === 'string' ? Array.from(value.replace(/\s+/g, ' ').trim()).slice(0, DESCRIPTION_MAX).join('').trim() : ''
+  typeof value === 'string'
+    ? Array.from(value.replace(/\s+/g, ' ').trim()).slice(0, DESCRIPTION_MAX).join('').trim()
+    : ''
 
 /** The address a finding was made at (`ssh_target` in Python): it says nothing about another one. */
 const sshTarget = (row: Row): string => `${row.user || ''}@${row.host || ''}:${row.port || 22}`

@@ -12,6 +12,7 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
 import { asText } from '@/lib/text'
+import type { LiveAuthMode } from '@/lib/voice-live'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import {
@@ -82,7 +83,7 @@ import {
 import { OnboardingSettings } from './onboarding-settings'
 import { PersonalityField } from './personality-field'
 import { PortalSafetySettings } from './portal-safety-fields'
-import { splitLiveVoiceFields } from './portal-voice-engines'
+import { PortalVoiceCards, splitLiveVoiceFields } from './portal-voice-engines'
 import { EmptyState, ListRow, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
 import { SettingsProfileScope, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
 import { QuickEntrySettings } from './quick-entry-settings'
@@ -456,13 +457,10 @@ function modelPageFields(
   visibleFields: [string, ConfigFieldSchema][],
   agentModel: boolean | undefined
 ) {
-  const modelFields =
-    activeSectionId === 'model' ? visibleFields.filter(([key]) => !key.startsWith('delegation.')) : []
+  const modelFields = activeSectionId === 'model' ? visibleFields.filter(([key]) => !key.startsWith('delegation.')) : []
   const contextFields = agentModel ? modelFields.filter(([key]) => key === 'model_context_length') : []
   const mainFields = agentModel ? modelFields.filter(([key]) => key !== 'model_context_length') : modelFields
-  const trailingFields = visibleFields.filter(
-    field => !mainFields.includes(field) && !contextFields.includes(field)
-  )
+  const trailingFields = visibleFields.filter(field => !mainFields.includes(field) && !contextFields.includes(field))
 
   return { contextFields, mainFields, trailingFields }
 }
@@ -1004,33 +1002,39 @@ function ConfigSettingsInner({
     </>
   )
 
-  const renderField = (entry: [string, ConfigFieldSchema]): ReactNode => {
-    const [key] = entry
-    const picker = key === 'voice.voice_chat_mode'
+  const authFor = (authKey: string) => getNested(config, authKey)
 
-    return (
-      <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`} key={key}>
-        {picker && redesign ? null : renderControl(entry)}
-        {picker && (
-          <LiveVoiceAccess
-            authFor={authKey => getNested(config, authKey)}
-            onAuthChange={(authKey, value) => updateConfig(setConfigField(config, authKey, value))}
-            portal={
-              redesign
-                ? {
-                    fields: engineFields,
-                    renderField,
-                    renderPicker: summary => renderControl(entry, summary),
-                    savedVoice: loadedConfig?.voice
-                  }
-                : undefined
-            }
-            profile={scopeProfile}
-          />
-        )}
-      </div>
+  const onAuthChange = (authKey: string, value: LiveAuthMode) => updateConfig(setConfigField(config, authKey, value))
+
+  const renderField = (entry: [string, ConfigFieldSchema]): ReactNode => (
+    <div className="scroll-mt-6 rounded-lg" id={`setting-field-${entry[0]}`} key={entry[0]}>
+      {renderControl(entry)}
+      {entry[0] === 'voice.voice_chat_mode' && (
+        <LiveVoiceAccess authFor={authFor} onAuthChange={onAuthChange} profile={scopeProfile} />
+      )}
+    </div>
+  )
+
+  // The redesign files a page's rows on one card (856:3439); classic keeps the plain list. Live
+  // voice engines are disclosures of their own beside the Call Type card, never cards inside it.
+  const renderCard = (list: [string, ConfigFieldSchema][], className?: string) =>
+    redesign && list.some(([key]) => key === 'voice.voice_chat_mode') ? (
+      <PortalVoiceCards
+        authFor={authFor}
+        className={className}
+        engineFields={engineFields}
+        fields={list}
+        onAuthChange={onAuthChange}
+        profile={scopeProfile}
+        renderField={renderField}
+        renderPicker={renderControl}
+        saved={loadedConfig?.voice}
+      />
+    ) : (
+      <SettingsCard classicClassName="grid gap-1" className={className}>
+        {list.map(renderField)}
+      </SettingsCard>
     )
-  }
 
   const memoryLayers = (
     <MemoryLayersSlot
@@ -1047,11 +1051,11 @@ function ConfigSettingsInner({
 
   // The routing section ends on the "Subagent defaults" heading, so only delegation.* rows may follow
   // it; the model section's other rows (the main model's context window) go above it.
-  const { contextFields: agentContextFields, mainFields: mainModelFields, trailingFields } = modelPageFields(
-    activeSectionId,
-    pageFields,
-    agentModel
-  )
+  const {
+    contextFields: agentContextFields,
+    mainFields: mainModelFields,
+    trailingFields
+  } = modelPageFields(activeSectionId, pageFields, agentModel)
 
   const renderFields = (list: [string, ConfigFieldSchema][]) =>
     list.length === 0 ? null : compactAgent ? (
@@ -1059,12 +1063,12 @@ function ConfigSettingsInner({
         // The provider status card is reference, not a primary control: it files under Advanced.
         advancedExtra={activeSectionId === 'memory' ? memoryLayers : undefined}
         fields={list}
+        renderCard={renderCard}
         renderField={renderField}
         sectionId={activeSectionId}
       />
     ) : (
-      // The redesign files a page's rows on one card (856:3439); classic keeps the plain list.
-      <SettingsCard classicClassName="grid gap-1">{list.map(renderField)}</SettingsCard>
+      renderCard(list)
     )
 
   const pageContent = (

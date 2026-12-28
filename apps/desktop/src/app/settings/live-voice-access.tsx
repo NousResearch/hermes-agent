@@ -22,9 +22,22 @@ import { $desktopOnboarding } from '@/store/onboarding'
 import { requestRoute } from '@/store/recovery-requests'
 import { signInForLiveEngine } from '@/store/voice-live'
 
-import { ENGINE_ACCESS, PortalVoiceEngines, type PortalVoiceFields } from './portal-voice-engines'
-import { settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
+import { type SettingsOwner, settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
 import { useVoiceKindsCopy } from './voice-kinds-copy'
+
+/** Keep the vendor name used by Keys and any extra price or plan terms together. */
+export const ENGINE_ACCESS: Record<
+  LiveEngineMode,
+  {
+    vendor: string
+    terms?: (kinds: ReturnType<typeof useVoiceKindsCopy>, nous: boolean) => string
+  }
+> = {
+  'gpt-live': { vendor: 'OpenAI', terms: (kinds, nous) => kinds.gptTerms(nous) },
+  'grok-live': { vendor: 'xAI' },
+  'gemini-live': { vendor: 'Gemini' },
+  'elevenlabs-live': { vendor: 'ElevenLabs', terms: kinds => kinds.elevenTerms }
+}
 
 /** What the profile holds for one engine (never the credentials); `nous` only for an engine with a
  *  Nous route. */
@@ -64,7 +77,6 @@ interface LiveVoiceAccessProps {
   /** The page's draft value of each engine's `voice.<engine>.auth`. */
   authFor: (key: string) => unknown
   onAuthChange: (key: string, value: LiveAuthMode) => void
-  portal?: PortalVoiceFields
   profile?: string
 }
 
@@ -81,27 +93,25 @@ export function callButtonSummary(
   return status.available ? kinds.callLive(engineName(status.mode)) : kinds.callNotReady(engineName(status.mode))
 }
 
-/**
- * Under the voice engine picker: what the call button starts now, then for each live engine, which subscription sign-in and API key
- * this agent has, a sign-in / add-key action for the missing one, and which of the two the engine
- * runs on (`voice.<engine>.auth`: subscription first by default, then the key).
- */
-export function LiveVoiceAccess({ authFor, onAuthChange, portal, profile }: LiveVoiceAccessProps) {
-  const { t } = useI18n()
-  const c = t.composer
-  const kinds = useVoiceKindsCopy()
-  const scope = useSettingsRequestScope(profile)
+/** The profile's live voice status: undefined until the first read lands, null when it failed or the
+ *  backend predates it. `keepLast` holds the last good answer through a failed refresh, and a new
+ *  `saved` value re-reads it. */
+export function useLiveVoiceStatus(
+  scope: ProfileScope | undefined,
+  { keepLast = false, saved }: { keepLast?: boolean; saved?: unknown } = {}
+) {
   const [status, setStatus] = useState<null | VoiceLiveStatus>()
   // Only the newest read may land: one begun before a sign-in must not undo its "connected".
   const generation = useRef(0)
 
-  const savedVoice = portal?.savedVoice
   const reload = useCallback(() => {
     const mine = ++generation.current
-    void fetchVoiceLiveStatus(scope, { fresh: savedVoice !== undefined }).then(
-      next => mine === generation.current && setStatus(next)
-    )
-  }, [scope, savedVoice])
+    void fetchVoiceLiveStatus(scope, { fresh: saved !== undefined }).then(next => {
+      if (mine === generation.current) {
+        setStatus(last => next ?? (keepLast && last ? last : null))
+      }
+    })
+  }, [keepLast, saved, scope])
 
   useEffect(() => {
     reload()
@@ -115,69 +125,82 @@ export function LiveVoiceAccess({ authFor, onAuthChange, portal, profile }: Live
     }
   }, [reload])
 
-  // Keep the ordinary schema editors available on older backends without account data.
-  const engines = LIVE_ENGINE_MODES.filter(mode => status?.engines[mode]?.credentials)
-  if (!status || engines.length === 0) {
-    return portal ? (
-      <>
-        {portal.renderPicker()}
-        {status !== undefined && portal.fields.map(portal.renderField)}
-      </>
-    ) : null
+  return status
+}
+
+/**
+ * Under the voice engine picker: what the call button starts now, then for each live engine, which subscription sign-in and API key
+ * this agent has, a sign-in / add-key action for the missing one, and which of the two the engine
+ * runs on (`voice.<engine>.auth`: subscription first by default, then the key).
+ */
+export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAccessProps) {
+  const { t } = useI18n()
+  const c = t.composer
+  const kinds = useVoiceKindsCopy()
+  const scope = useSettingsRequestScope(profile)
+  const status = useLiveVoiceStatus(scope)
+
+  if (!status) {
+    return null
   }
 
-  // The Keys page edits the profile the app talks to; for another agent's page, it would save the
-  // key to the wrong agent, so that row offers no shortcut there.
-  const scopedProfile = settingsScopeProfile(scope)
-  const keysEditable = !scopedProfile || scopedProfile === activeGatewayProfileKey()
+  // A backend from before the choice reports no `credentials`: it has nothing to show here.
+  const engines = LIVE_ENGINE_MODES.filter(mode => status.engines[mode]?.credentials)
 
-  const renderAccount = (mode: LiveEngineMode) => (
-    <EngineAccessRow
-      authFor={authFor}
-      compact={Boolean(portal)}
-      held={
-        status.engines[mode]?.credentials ?? {
-          apiKey: false,
-          subscription: false
-        }
-      }
-      key={mode}
-      keysEditable={keysEditable}
-      mode={mode}
-      nousRefresh={status.engines[mode]?.nousLogin === 'refresh'}
-      onAuthChange={onAuthChange}
-      ready={status.engines[mode]?.available === true}
-      scope={scope}
-    />
-  )
-  const summary = callButtonSummary(status, kinds, mode => engineShortName(c, mode))
-
-  if (portal) {
-    return (
-      <PortalVoiceEngines
-        {...portal}
-        engines={engines}
-        read={authFor}
-        renderAccount={renderAccount}
-        scope={scope}
-        status={status}
-        summary={summary}
-      />
-    )
+  if (engines.length === 0) {
+    return null
   }
 
   return (
     <div className="grid gap-2 pt-2" data-testid="live-voice-access">
       <p className="text-sm font-medium" data-testid="voice-call-summary">
-        {summary}
+        {callButtonSummary(status, kinds, mode => engineShortName(c, mode))}
       </p>
       {engines.some(mode => status.engines[mode]?.available) ? null : (
         <p className="text-muted-foreground text-xs">{kinds.howToLive}</p>
       )}
       <p className="text-muted-foreground text-xs">{c.voiceAccessDescription}</p>
-      {engines.map(renderAccount)}
+      {engines.map(mode => (
+        <EngineAccount
+          authFor={authFor}
+          key={mode}
+          mode={mode}
+          onAuthChange={onAuthChange}
+          scope={scope}
+          status={status}
+        />
+      ))}
     </div>
   )
+}
+
+interface EngineAccountProps extends Pick<LiveVoiceAccessProps, 'authFor' | 'onAuthChange'> {
+  /** Drawn inside the engine's own disclosure, which already has the frame and the name. */
+  compact?: boolean
+  mode: LiveEngineMode
+  scope?: SettingsOwner | string
+  status: VoiceLiveStatus
+}
+
+/** One engine's accounts, from the status the backend reported for it. */
+export function EngineAccount({ compact = false, mode, scope, status, ...rest }: EngineAccountProps) {
+  const engine = status.engines[mode]
+  // The Keys page edits the profile the app talks to; for another agent's page, it would save the
+  // key to the wrong agent, so that row offers no shortcut there.
+  const scopedProfile = settingsScopeProfile(scope)
+
+  return engine?.credentials ? (
+    <EngineAccessRow
+      {...rest}
+      compact={compact}
+      held={engine.credentials}
+      keysEditable={!scopedProfile || scopedProfile === activeGatewayProfileKey()}
+      mode={mode}
+      nousRefresh={engine.nousLogin === 'refresh'}
+      ready={engine.available === true}
+      scope={scope}
+    />
+  ) : null
 }
 
 interface EngineAccessRowProps {

@@ -1,44 +1,30 @@
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import type { ProfileScope } from '@/api/client'
 import { getHermesConfigDefaults } from '@/api/config'
 import { useI18n } from '@/i18n'
-import { ChevronDown } from '@/lib/icons'
 import {
   isLiveEngineMode,
   LIVE_ENGINE_MODES,
   LIVE_ENGINE_SIGN_IN,
+  type LiveAuthMode,
   type LiveEngineMode,
-  type VoiceLiveStatus
+  type LiveEngineStatus
 } from '@/lib/voice-live'
 import { engineShortName } from '@/lib/voice-live-copy'
 import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { getNested } from './helpers'
+import { callButtonSummary, ENGINE_ACCESS, EngineAccount, useLiveVoiceStatus } from './live-voice-access'
+import { useSettingsRequestScope } from './profile-scope'
+import { SettingsCard, SettingsDisclosure } from './settings-card'
 import { useVoiceKindsCopy } from './voice-kinds-copy'
-
-/** Keep the vendor name used by Keys and any extra price or plan terms together. */
-export const ENGINE_ACCESS: Record<
-  LiveEngineMode,
-  {
-    vendor: string
-    terms?: (kinds: ReturnType<typeof useVoiceKindsCopy>, nous: boolean) => string
-  }
-> = {
-  'gpt-live': { vendor: 'OpenAI', terms: (kinds, nous) => kinds.gptTerms(nous) },
-  'grok-live': { vendor: 'xAI' },
-  'gemini-live': { vendor: 'Gemini' },
-  'elevenlabs-live': { vendor: 'ElevenLabs', terms: kinds => kinds.elevenTerms }
-}
 
 type Field = [string, ConfigFieldSchema]
 
-export interface PortalVoiceFields {
-  fields: Field[]
-  renderField: (field: Field) => ReactNode
-  renderPicker: (summary?: string) => ReactNode
-  savedVoice?: unknown
-}
+const PICKER_KEY = 'voice.voice_chat_mode'
+
+const isPicker = ([key]: Field) => key === PICKER_KEY
 
 function fieldEngine([key]: Field) {
   return LIVE_ENGINE_MODES.find(mode => key.startsWith(`voice.${mode.replace('-', '_')}.`))
@@ -46,119 +32,239 @@ function fieldEngine([key]: Field) {
 
 /** Group only on pages with the picker. Search still indexes the original schema fields. */
 export function splitLiveVoiceFields(fields: Field[], redesign: boolean, section: string) {
-  if (!redesign || section !== 'voice' || !fields.some(([key]) => key === 'voice.voice_chat_mode')) {
+  if (!redesign || section !== 'voice' || !fields.some(isPicker)) {
     return { pageFields: fields, engineFields: [] }
   }
 
   return { pageFields: fields.filter(field => !fieldEngine(field)), engineFields: fields.filter(fieldEngine) }
 }
 
-interface Props extends PortalVoiceFields {
-  engines: LiveEngineMode[]
-  read: (key: string) => unknown
-  renderAccount: (mode: LiveEngineMode) => ReactNode
-  scope?: ProfileScope
-  status: VoiceLiveStatus
-  summary: string
-}
-
+/** The profile's defaults; undefined while loading or when they can't be read. */
 function useVoiceDefaults(scope?: ProfileScope) {
   const [defaults, setDefaults] = useState<HermesConfigRecord>()
   useEffect(() => {
     let active = true
-    void getHermesConfigDefaults(scope)
-      .catch(() => ({}))
-      .then(record => {
+    getHermesConfigDefaults(scope).then(
+      record => {
         if (active) {
           setDefaults(record)
         }
-      })
+      },
+      () => undefined
+    )
+
     return () => {
       active = false
     }
   }, [scope])
+
   return defaults
 }
 
-export function PortalVoiceEngines({
-  engines,
+/** A row's open state. Each reason opens it when it becomes true; only the reader closes it. */
+function useRowOpen(picked: boolean, ready: boolean, changed: boolean) {
+  const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    if (picked) {
+      setOpen(true)
+    }
+  }, [picked])
+  useEffect(() => {
+    if (ready) {
+      setOpen(true)
+    }
+  }, [ready])
+  useEffect(() => {
+    if (changed) {
+      setOpen(true)
+    }
+  }, [changed])
+
+  return [open, setOpen] as const
+}
+
+/** `first` leads the list, except while the reader is inside a row: moving a row drops its focus. */
+function useLeadingEngine(first: LiveEngineMode | undefined) {
+  const rows = useRef<HTMLDivElement>(null)
+  const [leading, setLeading] = useState(first)
+
+  useEffect(() => {
+    if (!rows.current?.contains(rows.current.ownerDocument.activeElement)) {
+      setLeading(first)
+    }
+  }, [first])
+
+  const onBlur = (next: EventTarget | null) => {
+    if (!rows.current?.contains(next as Node | null)) {
+      setLeading(first)
+    }
+  }
+
+  return { leading, onBlur, rows }
+}
+
+interface PortalVoiceCardsProps {
+  authFor: (key: string) => unknown
+  /** The page's own class for its cards. */
+  className?: string
+  engineFields: Field[]
+  /** The card's fields, the Call Type picker among them. */
+  fields: Field[]
+  onAuthChange: (key: string, value: LiveAuthMode) => void
+  profile?: string
+  renderField: (field: Field) => ReactNode
+  renderPicker: (field: Field, summary?: string) => ReactNode
+  /** The saved `voice` section: a save re-reads what the call button starts. */
+  saved?: unknown
+}
+
+/** Call Type's card, one disclosure per live engine under it, then the card's other rows. The same
+ *  tree is drawn before, without and with a live status, so a status read never replaces a control. */
+export function PortalVoiceCards({
+  authFor,
+  className,
+  engineFields,
   fields,
-  read,
-  renderAccount,
+  onAuthChange,
+  profile,
   renderField,
   renderPicker,
-  scope,
-  status,
-  summary
-}: Props) {
+  saved
+}: PortalVoiceCardsProps) {
   const { t } = useI18n()
   const kinds = useVoiceKindsCopy()
+  const scope = useSettingsRequestScope(profile)
+  const status = useLiveVoiceStatus(scope, { keepLast: true, saved })
   const defaults = useVoiceDefaults(scope)
-  const selected = read('voice.voice_chat_mode') ?? status.selected
-  const first = isLiveEngineMode(selected) ? selected : selected === 'auto' ? status.mode : 'chained'
-  const recommend = selected === 'auto' && !engines.some(mode => status.engines[mode]?.available)
-  const changed = ([key]: Field) => defaults && read(key) !== undefined && read(key) !== getNested(defaults, key)
-  // Native details keep the editors mounted for search. The shared deep-link hook opens
-  // the enclosing summary before focusing the field, without changing the saved call type.
-  const ordered = engines.toSorted((a, b) => Number(b === first) - Number(a === first))
+  const selected = authFor(PICKER_KEY) ?? status?.selected
+  const picked = isLiveEngineMode(selected) ? selected : undefined
+  const next = selected === 'auto' && isLiveEngineMode(status?.mode) ? status.mode : undefined
+  const { leading, onBlur, rows } = useLeadingEngine(picked ?? next)
+
+  const engines = LIVE_ENGINE_MODES.filter(
+    mode => status?.engines[mode]?.credentials || engineFields.some(field => fieldEngine(field) === mode)
+  ).toSorted((a, b) => Number(b === leading) - Number(a === leading))
+
+  const recommend = status && selected === 'auto' && !engines.some(mode => status.engines[mode]?.available)
+  const changed = ([key]: Field) =>
+    defaults !== undefined && authFor(key) !== undefined && authFor(key) !== getNested(defaults, key)
+  const summary = status ? callButtonSummary(status, kinds, mode => engineShortName(t.composer, mode)) : undefined
+  const rest = fields.filter(field => !isPicker(field))
 
   return (
-    <>
-      {renderPicker(summary)}
-      <div className="grid gap-2 pt-2" data-testid="live-voice-access">
-        <p className="text-muted-foreground text-(length:--portal-type-meta-size)">
-          {kinds.autoOrder} {kinds.billingOrder}
-        </p>
-        {ordered.map(mode => {
-          const engine = status.engines[mode]
-          const held = engine?.credentials
-          const setup = engine?.available || held?.apiKey || held?.subscription || held?.nous
-          const { vendor, terms } = ENGINE_ACCESS[mode]
-          const signIn = LIVE_ENGINE_SIGN_IN[mode]
-          const authKey = signIn?.authKey
-          const account =
-            signIn && (signIn.account === signIn.plan ? signIn.account : `${signIn.account} (${signIn.plan})`)
-          const needs = account ? kinds.needsSignInOrKey(account, vendor) : kinds.needsKey(vendor)
-          const pinned = authKey && read(authKey) && read(authKey) !== 'auto'
-          const rows = fields.filter(field => fieldEngine(field) === mode)
-          const expanded = Boolean(mode === first || setup || pinned || rows.some(changed))
-          const suggested = recommend && mode === 'gpt-live'
+    <div className="voice-call-cards grid grid-cols-[minmax(0,1fr)] gap-3">
+      <SettingsCard className={className}>
+        {fields.filter(isPicker).map(field => (
+          <div className="scroll-mt-6" id={`setting-field-${PICKER_KEY}`} key={PICKER_KEY}>
+            {renderPicker(field, summary)}
+            <p className="text-muted-foreground pb-3 text-(length:--portal-type-meta-size)">
+              {kinds.autoOrder} {kinds.billingOrder}
+            </p>
+          </div>
+        ))}
+      </SettingsCard>
+      <div
+        className="grid grid-cols-[minmax(0,1fr)] gap-3"
+        data-testid="live-voice-access"
+        onBlur={event => onBlur(event.relatedTarget)}
+        ref={rows}
+      >
+        {engines.map(mode => {
+          const own = engineFields.filter(field => fieldEngine(field) === mode)
 
           return (
-            <details
-              className="group/engine min-w-0 rounded-(--portal-radius-card) border px-3 text-(length:--portal-type-body-size)"
-              data-engine={mode}
+            <EngineRow
+              authFor={authFor}
+              changed={own.some(changed)}
+              engine={status?.engines[mode]}
               key={mode}
-              open={expanded}
+              mode={mode}
+              picked={mode === (picked ?? next)}
+              suggested={Boolean(recommend) && mode === 'gpt-live'}
             >
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 py-2">
-                <span className="grid min-w-0 gap-1">
-                  <span className="font-medium">
-                    {engineShortName(t.composer, mode)}
-                    {suggested && (
-                      <span className="text-primary ms-2 text-(length:--portal-type-meta-size)">
-                        {t.messaging.recommended}
-                      </span>
-                    )}
-                  </span>
-                  <span className="text-muted-foreground text-(length:--portal-type-meta-size)">
-                    {terms?.(kinds, typeof held?.nous === 'boolean') ?? needs}
-                  </span>
-                </span>
-                <span className="flex shrink-0 items-center gap-2">
-                  {!setup && <span className="font-medium group-open/engine:hidden">{t.messaging.setUp}</span>}
-                  <ChevronDown className="size-4 group-open/engine:rotate-180" />
-                </span>
-              </summary>
-              <div className="grid gap-1 pb-2" id={authKey && `setting-field-${authKey}`}>
-                {renderAccount(mode)}
-                {rows.map(renderField)}
-              </div>
-            </details>
+              {status && (
+                <EngineAccount
+                  authFor={authFor}
+                  compact
+                  mode={mode}
+                  onAuthChange={onAuthChange}
+                  scope={scope}
+                  status={status}
+                />
+              )}
+              {own.map(renderField)}
+            </EngineRow>
           )
         })}
-        {fields.filter(field => !engines.some(mode => fieldEngine(field) === mode)).map(renderField)}
       </div>
-    </>
+      {rest.length > 0 && <SettingsCard className={className}>{rest.map(renderField)}</SettingsCard>}
+    </div>
+  )
+}
+
+interface EngineRowProps {
+  authFor: (key: string) => unknown
+  changed: boolean
+  children: ReactNode
+  engine: LiveEngineStatus | undefined
+  mode: LiveEngineMode
+  picked: boolean
+  suggested: boolean
+}
+
+function engineTerms(kinds: ReturnType<typeof useVoiceKindsCopy>, mode: LiveEngineMode, nous: boolean) {
+  const { vendor, terms } = ENGINE_ACCESS[mode]
+  const signIn = LIVE_ENGINE_SIGN_IN[mode]
+
+  if (terms) {
+    return terms(kinds, nous)
+  }
+
+  return signIn
+    ? kinds.needsSignInOrKey(
+        signIn.account === signIn.plan ? signIn.account : `${signIn.account} (${signIn.plan})`,
+        vendor
+      )
+    : kinds.needsKey(vendor)
+}
+
+/** One engine: its name, what it needs, its price and its state on the row; everything else inside. */
+function EngineRow({ authFor, changed, children, engine, mode, picked, suggested }: EngineRowProps) {
+  const { t } = useI18n()
+  const kinds = useVoiceKindsCopy()
+  const held = engine?.credentials
+  const setUp = Boolean(engine?.available || held?.apiKey || held?.subscription || held?.nous)
+  const authKey = LIVE_ENGINE_SIGN_IN[mode]?.authKey
+  const auth = authKey && authFor(authKey)
+  const pinned = Boolean(auth) && auth !== 'auto'
+  const [open, setOpen] = useRowOpen(picked, setUp, changed || pinned)
+  const state = engine?.available ? kinds.ready : held && !setUp ? t.messaging.setUp : null
+
+  return (
+    <div data-engine={mode}>
+      <SettingsDisclosure
+        description={engineTerms(kinds, mode, typeof held?.nous === 'boolean')}
+        onOpenChange={setOpen}
+        open={open}
+        title={
+          <span className="flex items-baseline justify-between gap-3">
+            <span>
+              {engineShortName(t.composer, mode)}
+              {suggested && (
+                <span className="text-primary ms-2 text-(length:--portal-type-meta-size)">
+                  {t.messaging.recommended}
+                </span>
+              )}
+            </span>
+            {state && <span className="shrink-0 group-open:hidden">{state}</span>}
+          </span>
+        }
+      >
+        <div className="grid gap-1" id={authKey && `setting-field-${authKey}`}>
+          {children}
+        </div>
+      </SettingsDisclosure>
+    </div>
   )
 }

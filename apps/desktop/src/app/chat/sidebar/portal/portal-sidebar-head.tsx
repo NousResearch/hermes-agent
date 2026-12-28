@@ -6,12 +6,13 @@ import { Codicon } from '@/components/ui/codicon'
 import { KbdCombo } from '@/components/ui/kbd'
 import { SearchField } from '@/components/ui/search-field'
 import { Tip } from '@/components/ui/tooltip'
+import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Search } from '@/lib/icons'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
-import { $hasUnreadChats, markAllChatsRead } from '@/store/mark-all-read'
+import { $hasListedUnread, markListedChatsRead } from '@/store/mark-all-read'
 import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sidebar-style'
 import { $remoteLaunchActive } from '@/store/remote-launch'
 import { $gatewayState } from '@/store/session'
@@ -74,10 +75,17 @@ function useFilterInHeader(searchOpen: boolean): boolean {
 
 /** The chats column header (HADESK-265): "Chats" heading (brand lives in the Global Nav Sidebar),
  *  with filter & search controls at the end. */
-export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
+export function PortalSidebarHead({
+  onMarkedRead,
+  search
+}: {
+  /** The chats "Mark all as read" cleared on their backend. */
+  onMarkedRead?: (rows: SessionInfo[]) => void
+  search: PortalSidebarSearch
+}) {
   const { t } = useI18n()
   const filterInHeader = useFilterInHeader(search.open)
-  const hasUnread = useStore($hasUnreadChats)
+  const hasUnread = useStore($hasListedUnread)
   const gatewayState = useStore($gatewayState)
   const remoteLaunchActive = useStore($remoteLaunchActive)
   const showConnecting = gatewayState !== 'open' && remoteLaunchActive
@@ -103,7 +111,7 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
             <Button
               aria-label={t.sidebar.markAllRead}
               className="portal-sidebar-search-toggle"
-              onClick={() => void markAllChatsRead({ includeUnloadedProfiles: true })}
+              onClick={() => void markListedChatsRead().then(onMarkedRead)}
               size="icon"
               variant="ghost"
             >

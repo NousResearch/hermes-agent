@@ -76,7 +76,6 @@ import {
   toggleSidebarMessagingOpen,
   unpinSession
 } from '@/store/layout'
-import { $hasUnreadChats, markAllChatsRead } from '@/store/mark-all-read'
 import { notifyError } from '@/store/notifications'
 import {
   $newChatProfile,
@@ -124,6 +123,8 @@ import {
   $sessions,
   $sessionsLoadError,
   $sessionsLoading,
+  $unreadFinishedSessionIds,
+  markAllSessionsRead,
   ownerLookupSessionRows,
   sessionPinId
 } from '@/store/session'
@@ -133,6 +134,7 @@ import { distinctChatCount } from '@/store/session-messaging-pages'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $workingSessionIds } from '@/store/session-states'
+import { ackAllSessionsRead } from '@/store/session-unread'
 import { markSessionUnread } from '@/store/session-unread-remote'
 import { $archivedSessions, loadArchivedSessions } from '@/store/sidebar-archive'
 import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
@@ -416,7 +418,7 @@ export function ChatSidebar({
   const sessionsLoading = useStore($sessionsLoading)
   const sessionsLoadError = useStore($sessionsLoadError)
   const sessionProfilesTruncated = useStore($sessionProfilesTruncated)
-  const hasUnread = useStore($hasUnreadChats)
+  const unreadCount = useStore($unreadFinishedSessionIds).length
   const profiles = useStore($profiles)
   const profileScope = useStore($profileScope)
   const activeConnectionId = useStore($activeConnectionId)
@@ -1756,14 +1758,17 @@ export function ChatSidebar({
                   // so two children (mark-all + the rest) park the check-all in
                   // the middle as a blank 24px hole until hover.
                   <div className="flex shrink-0 items-center gap-0.5">
-                    {hasUnread && (
+                    {unreadCount > 0 && (
                       <Tip label={s.markAllRead}>
                         <Button
                           aria-label={s.markAllRead}
                           className={HEADER_ACTION_BTN}
                           onClick={event => {
                             event.stopPropagation()
-                            void markAllChatsRead()
+                            markAllSessionsRead()
+                            // Ack the persisted layer too, or the next list
+                            // refresh repaints every dot just dismissed.
+                            ackAllSessionsRead()
                           }}
                           size="icon-xs"
                           variant="ghost"

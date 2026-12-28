@@ -9,7 +9,7 @@ vi.mock('@assistant-ui/react-streamdown', async importActual => {
   return { ...actual, parseMarkdownIntoBlocks: vi.fn(actual.parseMarkdownIntoBlocks) }
 })
 
-import { parseMarkdownIntoBlocksCached, referenceBlocks, referenceParser } from './markdown-blocks'
+import { parseMarkdownIntoBlocksCached, referenceBlocks, referenceParser, splitFaithfully } from './markdown-blocks'
 
 // The contract: streaming through the cached splitter (one call per growing
 // prefix, exactly how Streamdown calls it per flush) must produce, at every
@@ -121,9 +121,14 @@ describe('parseMarkdownIntoBlocksCached', () => {
 
   it.each(Object.entries(FENCE_TAILS))('matches a full lex through %s', (_name, tail) => {
     // As the first block, after one line, and deep in a reply. A reply with a
-    // footnote or a link definition is one block to a full lex; the append
-    // cache keeps its settled blocks apart, so those start at the first block.
-    const leads = /\[\^|\]:/.test(tail) ? [''] : ['', 'Intro line.\n\n', 'settled paragraph one.\n\n'.repeat(3)]
+    // footnote is one block to a full lex; the append cache keeps its settled
+    // blocks apart, so those start at the first block. A reply with a link
+    // definition keeps its blocks (`referenceBlocks` resolves references
+    // across them), so its full lex is the module's own full split.
+    const footnote = /\[\^/.test(tail)
+    const definition = !footnote && /\]:/.test(tail)
+    const fullLex = definition ? splitFaithfully : parseMarkdownIntoBlocks
+    const leads = footnote ? [''] : ['', 'Intro line.\n\n', 'settled paragraph one.\n\n'.repeat(3)]
 
     for (const lead of leads) {
       const code = tail.startsWith('```\n') || tail.startsWith('~~~') ? 'filler line of code\n'.repeat(120) : ''
@@ -133,7 +138,16 @@ describe('parseMarkdownIntoBlocksCached', () => {
       for (let end = 0; end <= tail.length - open; end += 1) {
         const text = long + tail.slice(open, open + end)
 
-        expect(parseMarkdownIntoBlocksCached(text)).toEqual(parseMarkdownIntoBlocks(text))
+        expect(parseMarkdownIntoBlocksCached(text)).toEqual(fullLex(text))
+      }
+
+      if (definition) {
+        // The library alone would keep the whole reply as one block.
+        const whole = long + tail.slice(open)
+
+        expect(parseMarkdownIntoBlocks(whole)).toHaveLength(1)
+        expect(splitFaithfully(whole).length).toBeGreaterThan(1)
+        expect(splitFaithfully(whole).join('')).toBe(whole)
       }
     }
   })
@@ -414,6 +428,64 @@ describe('referenceBlocks', () => {
       expect(resolved(blocks[0])).toEqual(expected[index])
       expect(referenceBlocks(raw)).toBe(blocks)
     })
+  })
+
+  it('resolves every reference a whole-reply parse resolves, block by block, while a reply streams', () => {
+    type Node = { children?: Node[]; identifier?: string; type: string; url?: string }
+    // Each link reference's URL as one Markdown document resolves it, in order.
+    const resolvedUrls = (doc: string): (string | undefined)[] => {
+      const urls = new Map<string, string>()
+      const refs: string[] = []
+      const visit = (node: Node) => {
+        if (node.type === 'definition' && !urls.has(node.identifier!)) {
+          urls.set(node.identifier!, node.url!)
+        }
+        if (node.type === 'linkReference') {
+          refs.push(node.identifier!)
+        }
+        node.children?.forEach(visit)
+      }
+
+      visit(referenceParser.parse(doc) as Node)
+
+      return refs.map(id => urls.get(id))
+    }
+
+    const reply = [
+      'Intro cites the [manual][m] and [Guide].',
+      '',
+      '- a list item reads [the spec][s]',
+      '- [q]: https://in-list.test',
+      '',
+      '> quoted [manual][m] and [q]',
+      '>',
+      '> [g2]: https://in-quote.test',
+      '',
+      '```',
+      '[m]: https://not-a-definition.test',
+      '```',
+      '',
+      '[m]: https://manual.test "Manual"',
+      '[guide]: <https://guide.test/a b>',
+      '',
+      'After the definitions, [manual][m] again and [g2].',
+      '',
+      '[s]:',
+      '  https://spec.test',
+      ''
+    ].join('\n')
+
+    for (let end = reply.indexOf('[m]: https://manual'); end <= reply.length; end += 7) {
+      const text = reply.slice(0, end)
+      const raw = parseMarkdownIntoBlocksCached(text)
+      const rendered = referenceBlocks(raw).flatMap(resolvedUrls)
+
+      expect(raw.join('')).toBe(text)
+      expect(rendered).toEqual(resolvedUrls(text))
+    }
+
+    // The split is real: the settled reply is not one block.
+    expect(parseMarkdownIntoBlocksCached(reply, false).length).toBeGreaterThan(4)
   })
 
   it('re-decorates cached blocks when the definition they borrow changes', () => {

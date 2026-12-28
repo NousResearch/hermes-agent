@@ -98,6 +98,49 @@ function rememberAppend(text: string, blocks: string[], fence: OpenFence | null)
   }
 }
 
+// A line that may open a link definition: `[label]:` after any quote or list
+// markers. Footnote definitions (`[^1]:`) are left alone.
+const DEFINITION_LINE_RE = /^((?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*)\[(?!\^)(?=[^\n]*\]:)/gm
+// One UTF-16 unit, like the `[` it stands in for, and no block syntax.
+const DEFINITION_MASK = '\uE007'
+
+// The library splitter keeps a reply holding any link definition as one block,
+// so that a reference still resolves in Streamdown's per-block render. Here
+// `referenceBlocks` owns that instead, so the split must not collapse: a reply
+// with one definition would re-parse and re-render whole on every flush. The
+// lexer sees each line that may open a definition with its `[` masked. Such a
+// line reads as paragraph text, which never splits more finely than the
+// definition would, and the blocks are cut from the real text at the same
+// offsets. A footnote reply still stays whole, and any line the mask misses
+// (a label across lines) leaves the library's whole-reply answer.
+function splitKeepingDefinitions(text: string): string[] {
+  if (!text.includes(']:')) {
+    return parseMarkdownIntoBlocks(text)
+  }
+
+  // The lexer folds CRLF itself; fold first so offsets line up.
+  const normalized = text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text
+  const masked = normalized.replace(DEFINITION_LINE_RE, `$1${DEFINITION_MASK}`)
+
+  if (masked === normalized) {
+    return parseMarkdownIntoBlocks(text)
+  }
+
+  const blocks: string[] = []
+  let offset = 0
+
+  for (const block of parseMarkdownIntoBlocks(masked)) {
+    if (!masked.startsWith(block, offset)) {
+      return parseMarkdownIntoBlocks(text)
+    }
+
+    blocks.push(normalized.slice(offset, offset + block.length))
+    offset += block.length
+  }
+
+  return offset === masked.length ? blocks : parseMarkdownIntoBlocks(text)
+}
+
 // Whitespace `\s` folds but CommonMark labels keep (NBSP, \f, \v, ...).
 const NON_COMMONMARK_SPACE_RE = /[^\S\t\n\r ]/
 
@@ -106,8 +149,10 @@ const NON_COMMONMARK_SPACE_RE = /[^\S\t\n\r ]/
 // definition's text. Only such whitespace makes the two foldings disagree, so
 // only then does a split that does not rebuild its input (CRLF aside: the
 // splitter normalizes it, as the renderer does) render whole instead.
-function splitFaithfully(text: string): string[] {
-  const blocks = parseMarkdownIntoBlocks(text)
+// The full split the caches reproduce: the library lex, except that a reply
+// holding a link definition keeps its blocks (see splitKeepingDefinitions).
+export function splitFaithfully(text: string): string[] {
+  const blocks = splitKeepingDefinitions(text)
 
   if (!NON_COMMONMARK_SPACE_RE.test(text) || blocks.join('') === text.replace(/\r\n?/g, '\n')) {
     return blocks

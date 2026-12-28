@@ -1375,10 +1375,12 @@ describe('useSessionTileDelegate resumeTile', () => {
 
   // An older gateway reports a live turn without saying when it started. The
   // clock this window ran for an earlier turn must not count on for this one.
+  // A reported start (seconds) always wins.
   it.each([
-    { clock: 'counts from now', running: 'turn-2' },
-    { clock: 'keeps counting', running: 'turn-1' }
-  ])('$clock when a resume without a start time names $running after turn-1', async ({ running }) => {
+    { clock: 'counts from now', running: 'turn-2', startedAt: undefined },
+    { clock: 'keeps counting', running: 'turn-1', startedAt: undefined },
+    { clock: "takes the gateway's start", running: 'turn-1', startedAt: 1_700_000_000 }
+  ])('$clock when a resume names $running after turn-1, started at $startedAt', async ({ running, startedAt }) => {
     setSessions([row({ id: 'stored-stale-clock', profile: 'default' })])
 
     const staleBusyState = {
@@ -1410,7 +1412,8 @@ describe('useSessionTileDelegate resumeTile', () => {
       pending: [{ admission_id: running, status: 'started' }],
       running: true,
       session_id: 'rt-stale-clock',
-      session_key: 'stored-stale-clock'
+      session_key: 'stored-stale-clock',
+      ...(startedAt && { turn_started_at: startedAt })
     } as never)
 
     const before = Date.now()
@@ -1426,58 +1429,10 @@ describe('useSessionTileDelegate resumeTile', () => {
     expect(latestState.busy).toBe(true)
 
     if (running === 'turn-1') {
-      expect(latestState.turnStartedAt).toBe(10_000)
+      expect(latestState.turnStartedAt).toBe(startedAt ? startedAt * 1000 : 10_000)
     } else {
       expect(latestState.turnStartedAt).toBeGreaterThanOrEqual(before)
     }
-  })
-
-  // The gateway's stamp wins when it has one: a live turn keeps counting from
-  // its real start across the resume.
-  it('keeps the turn start the gateway reports for a live resume', async () => {
-    setSessions([row({ id: 'stored-real-clock', profile: 'default' })])
-
-    const staleBusyState = {
-      ...createClientSessionState('stored-real-clock', [
-        { id: 'u1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'Run long task' }] }
-      ]),
-      awaitingResponse: true,
-      busy: true,
-      turnLive: true,
-      turnStartedAt: 10_000
-    }
-
-    const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>([['rt-real-clock', staleBusyState]]) }
-    let latestState: ClientSessionState = staleBusyState
-
-    const updateSessionState = vi.fn((runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
-      latestState = updater(sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-real-clock'))
-      sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
-
-      return latestState
-    })
-
-    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
-      info: { running: true },
-      messages: [],
-      messages_omitted: true,
-      resumed: 'stored-real-clock',
-      running: true,
-      session_id: 'rt-real-clock',
-      session_key: 'stored-real-clock',
-      // Seconds, like the gateway sends them.
-      turn_started_at: 1_700_000_000
-    } as never)
-
-    renderTile(vi.fn(async () => ({}) as never), {
-      runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
-      sessionStateByRuntimeIdRef,
-      updateSessionState
-    })
-
-    await sessionTileDelegate()!.resumeTile('stored-real-clock')
-
-    expect(latestState.turnStartedAt).toBe(1_700_000_000_000)
   })
 
   // A long disconnected turn can push every loaded row off the newest

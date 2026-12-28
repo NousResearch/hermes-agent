@@ -1,7 +1,7 @@
 ---
 sidebar_position: 3
 title: "Managed Scope"
-description: "Administrator-pinned, user-immutable config and secrets via a system-level managed directory"
+description: "Administrator-pinned, user-immutable config and secrets via a system-level managed directory or native macOS/Windows machine policy"
 ---
 
 # Managed Scope
@@ -94,12 +94,49 @@ left user-settable. `hermes doctor` reports the *resolved* managed directory so
 a redirect is visible.
 :::
 
+## Native machine policy (macOS and Windows)
+
+On a managed Mac or Windows PC, config keys can also come through the operating
+system's own device-management channel, so an MDM or Group Policy deployment
+needs no folder on disk. Hermes only reads these locations; it never writes them.
+
+| Platform | Where Hermes reads it | Format |
+|---|---|---|
+| macOS | Configuration profile for the preference domain `com.nousresearch.hermes`, installed machine-wide at `/Library/Managed Preferences/com.nousresearch.hermes.plist` | The plist's top-level keys mirror `config.yaml` (nested dictionaries for sections) |
+| Windows | `HKLM\SOFTWARE\Policies\NousResearch\Hermes`, value `Config` (64-bit view) | `REG_SZ` or `REG_MULTI_SZ` holding a YAML or JSON mapping shaped like `config.yaml` |
+
+For example, a Windows policy `Config` value of
+`{"model": {"default": "org/standard-model"}, "security": {"redact_secrets": true}}`
+pins those two keys for every user on the machine.
+
+- Native policy covers `config.yaml` keys only; secrets still go in the managed
+  directory's `.env`.
+- It wins over the managed directory's `config.yaml`, which still applies to any
+  key the policy leaves out.
+- On macOS the plist and its folder must be owned by `root` and not writable by
+  group or others, as profile-installed files are. Hermes ignores a plist that
+  fails this check. Per-user managed preferences are not read.
+- On Windows Hermes relies on the default `HKLM\SOFTWARE\Policies` permissions,
+  which let only administrators and SYSTEM write there.
+- Policy whose top level is not a mapping, or that holds values YAML can't
+  represent (dates, binary data), is ignored as a whole and logged. It is never
+  partly applied.
+- Hermes re-reads policy within a few seconds of a change, so a refreshed
+  profile or Group Policy reaches running sessions.
+- Linux has no native channel: `/etc/hermes` stays the only managed source. A
+  machine with no policy behaves exactly as before.
+- Remote config mode ignores native policy, as it does the managed directory.
+
+`hermes doctor`, `hermes config show` and refusal messages name the policy
+source, e.g. `macOS configuration profile com.nousresearch.hermes`.
+
 ## Precedence
 
 For the keys a managed layer specifies, the order is (highest wins):
 
 | Tier | config.yaml | .env |
 |---|---|---|
+| 0 | native machine policy (macOS profile / Windows HKLM policy) | — |
 | 1 | `<managed directory>/config.yaml` (managed) | `<managed directory>/.env` (managed) |
 | 2 | `~/.hermes/config.yaml` (user) | `~/.hermes/.env` (user) |
 | 3 | built-in defaults | pre-existing shell environment |

@@ -376,6 +376,21 @@ def test_a_cancelled_connect_keeps_only_a_backup_it_needs(tmp_path, monkeypatch,
     assert len(list(tmp_path.glob("*backup*"))) == int(converted)
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("path", ["/home/u/crypto.db", "data/crypto.db", "/a%20b/crypto.db", "/a#b/crypto.db"])
+def test_the_store_path_is_the_one_mautrix_hands_sqlite(path):
+    pytest.importorskip("mautrix")
+    pytest.importorskip("aiosqlite")
+    vz.install()
+    from mautrix.crypto.store.asyncpg import PgCryptoStore
+    from mautrix.util.async_db import Database
+    from plugins.platforms.matrix.crypto_store import _opened_path
+
+    url = f"sqlite:///{path}"
+    db = Database.create(url, upgrade_table=PgCryptoStore.upgrade_table)
+    assert str(_opened_path(url)) == os.path.realpath(db._path)
+
+
 @pytest.mark.parametrize("home", ["a%20b", "a#b"])
 def test_the_backup_follows_the_store_mautrix_opens(tmp_path, monkeypatch, home):
     """mautrix decodes the path in its database URL; looking at the literal one skipped the conversion."""

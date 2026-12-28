@@ -18,10 +18,12 @@ logger = logging.getLogger(__name__)
 
 def _opened_path(url: str) -> Path:
     """The file mautrix opens for *url*. It decodes the path, so a home whose name holds ``%20``, ``#``
-    or ``?`` has its store elsewhere; existing ones are there, so the backup must look there too."""
+    or ``?`` has its store elsewhere, and reads a relative one from the root. Existing stores are
+    there, so the backup must look there too."""
     from yarl import URL
 
-    return Path(URL(url).path.removeprefix("/"))
+    opened = Path(URL(url).path.lstrip("/"))
+    return opened if opened.drive else Path("/", opened)  # a drive only on Windows
 
 
 async def _back_up(db_path: Path, account_id: str, pickle_keys: Sequence[str]) -> Path | None:

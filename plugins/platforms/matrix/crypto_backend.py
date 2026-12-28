@@ -62,7 +62,11 @@ def _real_python_olm_available() -> bool:
 def _install_vodozemac() -> bool:
     if importlib.util.find_spec("vodozemac") is None:
         return False
-    from plugins.platforms.matrix import olm_vodozemac
+    try:
+        from plugins.platforms.matrix import olm_vodozemac
+    except ImportError as exc:  # found but its native library does not load: plain Matrix must still run
+        logger.warning("Matrix: vodozemac is installed but does not load: %s", exc)
+        return False
     try:
         olm_vodozemac.install()
     except RuntimeError as exc:  # python-olm was imported before we got here

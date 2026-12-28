@@ -142,7 +142,8 @@ async def migrate_store_to_vodozemac(crypto_db: Any, account_id: str, pickle_key
     """Re-pickle *account_id*'s libolm rows as vodozemac pickles under ``pickle_keys[0]``.
 
     The other keys are ones an older install may have pickled with. All or nothing: any error
-    rolls the whole store back to libolm and propagates.
+    rolls the whole store back to libolm and propagates. A session row no known key opens is not
+    an error: libolm could not read it either, so it stays as it was and the rest migrates.
     """
     import vodozemac
     from plugins.platforms.matrix.olm_vodozemac import _pickle_key

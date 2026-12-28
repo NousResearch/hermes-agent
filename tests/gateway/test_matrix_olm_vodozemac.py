@@ -279,6 +279,41 @@ def test_failed_migration_leaves_the_libolm_store_untouched(tmp_path, monkeypatc
     assert _rows(db_path) == before
 
 
+def test_connect_leaves_the_store_alone_when_the_migration_fails(tmp_path, monkeypatch):
+    """Recording the device ID first changed a store the failed migration promised to leave alone."""
+    pytest.importorskip("mautrix")
+    pytest.importorskip("aiosqlite")
+    import sqlite3
+    from contextlib import closing
+    from unittest.mock import AsyncMock, MagicMock
+
+    from gateway.config import PlatformConfig
+    from plugins.platforms.matrix import adapter as matrix_adapter, crypto_backend, crypto_migration
+
+    monkeypatch.setattr(crypto_backend, "_selected", None)
+    monkeypatch.delenv(crypto_backend.ENV_VAR, raising=False)
+    bot = matrix_adapter.MatrixAdapter(PlatformConfig(enabled=True, token="syt_test", extra={
+        "homeserver": "https://matrix.example.org", "user_id": "@hermes:example.org", "e2ee_mode": "required"}))
+    bot._store_dir = tmp_path
+    db_path = tmp_path / "crypto.db"
+    _seed_libolm_store(db_path, "@hermes:example.org")
+
+    def account() -> list:
+        with closing(sqlite3.connect(db_path)) as conn:
+            return conn.execute("SELECT device_id, account FROM crypto_account").fetchall()
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("UPDATE crypto_account SET device_id=''")  # a store from before device IDs were kept
+        conn.commit()
+    before = account()
+    monkeypatch.setattr(crypto_migration, "migrate_store_to_vodozemac", AsyncMock(side_effect=OSError("disk full")))
+    api = MagicMock(session=MagicMock(close=AsyncMock()))
+    assert asyncio.run(bot._connect_setup_e2ee(MagicMock(device_id="HERMESDEV"), api, MagicMock())) is False
+    crypto_migration.migrate_store_to_vodozemac.assert_awaited_once()
+    assert account() == before
+    assert not list(tmp_path.glob("*backup*"))
+
+
 def test_accounts_that_cannot_migrate_write_no_backup(tmp_path):
     """Another user's leftover account, or one no key opens, made every start write a new key copy."""
     pytest.importorskip("mautrix")
@@ -335,7 +370,8 @@ def test_explicit_libolm_never_installs_the_vodozemac_layer(monkeypatch):
     backend = _fresh_backend(monkeypatch, "libolm", vodozemac=True, python_olm=True)
     assert backend.select_backend() == backend.LIBOLM
     from plugins.platforms.matrix import adapter
-    assert adapter._e2ee_extra() == "matrix-libolm"  # what connect, setup hints and update install
+    assert adapter._e2ee_extra() == "matrix-libolm"  # what connect, setup and update install
+    assert "pip install mautrix python-olm" in adapter._e2ee_install_command()
     assert "olm" not in sys.modules  # the real python-olm is imported by mautrix later, not us
 
 
@@ -343,6 +379,17 @@ def test_auto_falls_back_to_libolm_only_without_vodozemac(monkeypatch):
     backend = _fresh_backend(monkeypatch, None, vodozemac=False, python_olm=True)
     assert backend.select_backend() == backend.LIBOLM
     backend = _fresh_backend(monkeypatch, "auto", vodozemac=False, python_olm=False)
+    assert backend.select_backend() == backend.NONE
+
+
+def test_a_vodozemac_that_does_not_load_leaves_plain_matrix_running(monkeypatch):
+    """The adapter selects a backend when it is imported, with E2EE off too."""
+    import plugins.platforms.matrix as package
+
+    backend = _fresh_backend(monkeypatch, None, vodozemac=True, python_olm=False)
+    monkeypatch.delattr(package, "olm_vodozemac")
+    monkeypatch.delitem(sys.modules, "plugins.platforms.matrix.olm_vodozemac")
+    monkeypatch.setitem(sys.modules, "vodozemac", None)  # importing it raises ImportError
     assert backend.select_backend() == backend.NONE
 
 
@@ -382,6 +429,7 @@ def test_backup_failure_raises_and_leaves_no_partial_copy(tmp_path, monkeypatch)
     assert not list(tmp_path.glob("*backup*"))
 
 
+@pytest.mark.platforms("posix")  # Windows files take the folder's ACL, as crypto.db itself does
 def test_backup_is_never_world_readable_even_with_open_umask(tmp_path):
     pytest.importorskip("mautrix")
     pytest.importorskip("aiosqlite")

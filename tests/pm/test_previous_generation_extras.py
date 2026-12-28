@@ -107,11 +107,12 @@ def test_windows_sync_carries_plain_matrix_from_an_incomplete_ledger(legacy_tree
     assert "matrix-e2ee" not in recorded
 
 
-@pytest.mark.parametrize(("held", "carried"), [("vodozemac", {"matrix-e2ee"}), ("olm", set())])
-def test_an_update_carries_e2ee_but_never_the_libolm_fallback(legacy_tree, held, carried):
+@pytest.mark.parametrize("held", ["vodozemac", "olm"])
+def test_an_update_carries_e2ee_but_never_the_libolm_fallback(legacy_tree, held):
     """#139398 moved E2EE out of [matrix]: a ledger recording only [matrix] must not drop it. Every
     E2EE venv from before vodozemac holds python-olm, which must not read as the [matrix-libolm]
-    fallback: each update would compile libolm again. The gateway installs [matrix-e2ee] instead."""
+    fallback (each update would compile libolm again) but as [matrix-e2ee], or a bot that cannot
+    install packages at connect loses encryption."""
     import tomllib
     from pathlib import Path
 
@@ -127,4 +128,4 @@ def test_an_update_carries_e2ee_but_never_the_libolm_fallback(legacy_tree, held,
 
     pm.sync_venv(["slack"], explicit=True)
 
-    assert set(_recorded(legacy_tree) or ()) & {"matrix-e2ee", "matrix-libolm"} == carried
+    assert set(_recorded(legacy_tree) or ()) & {"matrix-e2ee", "matrix-libolm"} == {"matrix-e2ee"}

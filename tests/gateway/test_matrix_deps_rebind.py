@@ -87,13 +87,18 @@ def test_required_e2ee_without_python_olm_still_reaches_the_adapter(monkeypatch)
     assert matrix_adapter.check_matrix_requirements() is False
 
 
-def test_interactive_setup_explicitly_syncs_matrix(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("backend", "extras"), [
+    (None, ["matrix"]), ("auto", ["matrix", "matrix-e2ee"]), ("libolm", ["matrix", "matrix-libolm"])])
+def test_interactive_setup_explicitly_syncs_matrix(tmp_path, monkeypatch, backend, extras):
+    """Setup installs the encryption library the gateway will use (``backend`` None: E2EE declined)."""
     import pm
     from hermes_cli import cli_output, config
 
     answers = iter(["https://matrix.example.test", "test-token", "@bot:example.test", "@owner:example.test", "!home:example.test"])
     monkeypatch.setattr(cli_output, "prompt", lambda *args, **kwargs: next(answers))
-    monkeypatch.setattr(cli_output, "prompt_yes_no", lambda *args, **kwargs: False)
+    monkeypatch.setattr(cli_output, "prompt_yes_no", lambda *args, **kwargs: backend is not None)
+    monkeypatch.setenv("MATRIX_E2EE_BACKEND", backend or "")
+    monkeypatch.setattr(pm_extras, "_PLATFORM_GATES", {})
     patch_setup_env_reader(monkeypatch, {})
     monkeypatch.setattr(config, "save_env_value", lambda *args: None)
     calls = []
@@ -101,7 +106,7 @@ def test_interactive_setup_explicitly_syncs_matrix(tmp_path, monkeypatch):
     monkeypatch.setattr(pm, "ensure_import", lambda *args: pytest.fail("setup used implicit installation"))
     monkeypatch.setattr(pm_extras, "missing", lambda extra: ("asyncpg",))
     matrix_adapter.interactive_setup()
-    assert calls == [(["matrix"], {"explicit": True})]
+    assert calls == [(extras, {"explicit": True})]
 
 
 def test_extra_names_track_the_platform_configs_e2ee_mode(monkeypatch):

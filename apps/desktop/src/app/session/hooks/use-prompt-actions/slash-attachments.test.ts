@@ -101,8 +101,7 @@ function harness(
   return { calls, run, submitPromptText, syncAttachmentsForSubmit }
 }
 
-const missingMethod = (method: string) =>
-  Object.assign(new Error(`method not found: ${method}`), { code: -32601 })
+const missingMethod = (method: string) => Object.assign(new Error(`method not found: ${method}`), { code: -32601 })
 
 beforeEach(() => {
   prepareCalls.length = 0
@@ -264,7 +263,11 @@ it.each([
   const tileSync = vi.fn()
   const h = harness(method => (method === rpc ? { task_id: 't1' } : undefined))
 
-  await h.run(command, { attachments: [IMAGE], onAttachmentsUnconsumed: unconsumed, syncSlashAttachments: tileSync as never })
+  await h.run(command, {
+    attachments: [IMAGE],
+    onAttachmentsUnconsumed: unconsumed,
+    syncSlashAttachments: tileSync as never
+  })
 
   expect(prepareCalls[0]).toEqual([text, 'runtime-a', 'stored-a', [IMAGE], tileSync])
   expect(h.calls.find(([method]) => method === rpc)?.[1]).toEqual({
@@ -308,7 +311,9 @@ it('warns instead of touching any composer when no restore callback was given', 
 
   await h.run('/loop status', { attachments: [IMAGE] })
 
-  expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'warning', title: en.desktop.slashCommandIgnoredTitle }))
+  expect(notify).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: 'warning', title: en.desktop.slashCommandIgnoredTitle })
+  )
 })
 
 it('hands a fresh draft its new scope before restoring when the command mints the chat', async () => {
@@ -324,7 +329,11 @@ it('hands a fresh draft its new scope before restoring when the command mints th
 
   const h = harness(() => ({ output: 'loop status' }), { create, runtimeId: null })
 
-  await h.run('/loop status', { attachments: [IMAGE], onAttachmentsUnconsumed: unconsumed, onComposerScopeAssigned: assigned })
+  await h.run('/loop status', {
+    attachments: [IMAGE],
+    onAttachmentsUnconsumed: unconsumed,
+    onComposerScopeAssigned: assigned
+  })
 
   expect(create).toHaveBeenCalledTimes(1)
   expect(assigned).toHaveBeenCalledWith('stored-new')
@@ -390,7 +399,9 @@ describe('attached session commands on a canonical session', () => {
   it('/retry without files keeps the rewind-then-submit protocol', async () => {
     const h = harness(
       owner(method =>
-        method === 'session.rewind' ? { rewound_count: 2, target_message: { content: 'second question', id: 14 } } : undefined
+        method === 'session.rewind'
+          ? { rewound_count: 2, target_message: { content: 'second question', id: 14 } }
+          : undefined
       )
     )
 
@@ -432,7 +443,10 @@ describe('attached session commands on a canonical session', () => {
 
     await h.run('/steer late words', { attachments: [IMAGE], onAttachmentsUnconsumed: unconsumed })
 
-    expect(h.submitPromptText).toHaveBeenCalledWith('late words', expect.objectContaining({ attachments: [IMAGE], fromQueue: true }))
+    expect(h.submitPromptText).toHaveBeenCalledWith(
+      'late words',
+      expect.objectContaining({ attachments: [IMAGE], fromQueue: true })
+    )
     expect(unconsumed).not.toHaveBeenCalled()
   })
 
@@ -461,7 +475,9 @@ describe('a user quick command the gateway may resolve to /review or /refine', (
 
   it('carries its files to the alias target and counts them used', async () => {
     const unconsumed = vi.fn()
-    const h = harness(method => (method === 'slash.exec' ? { output: 'review started', attachments_used: true } : undefined))
+    const h = harness(method =>
+      method === 'slash.exec' ? { output: 'review started', attachments_used: true } : undefined
+    )
 
     await h.run('/rv look here', { attachments: [IMAGE], onAttachmentsUnconsumed: unconsumed })
 
@@ -479,7 +495,9 @@ describe('a user quick command the gateway may resolve to /review or /refine', (
         return undefined
       }
 
-      return 'attachments' in params ? new Error('invalid_params: /deploy does not take attachments') : { output: 'deployed' }
+      return 'attachments' in params
+        ? new Error('invalid_params: /deploy does not take attachments')
+        : { output: 'deployed' }
     })
 
     await h.run('/deploy now', { attachments: [IMAGE], onAttachmentsUnconsumed: unconsumed })

@@ -305,6 +305,9 @@ export function isWorkspacePageRoute(to: string): boolean {
  *  (settings/…) don't count — the chat stays beneath them. */
 export const $workspaceIsPage = atom(false)
 
+/** True while a full-screen page (settings, agents, …) covers the chats. Published with it. */
+export const $routeOverlayOpen = atom(false)
+
 /** Page-owned controls (kanban's board switcher) projected into the workspace
  *  panel's tab-header space while `$workspaceIsPage` holds — the page's title
  *  row, not the native band. Distinct from `titleBar.*`, whose slots stay
@@ -335,6 +338,8 @@ export function syncWorkspaceRoute(pathname: string): void {
   if (isPage !== $workspaceIsPage.get()) {
     $workspaceIsPage.set(isPage)
   }
+
+  $routeOverlayOpen.set(isOverlayView(appViewForPath(pathname)))
 
   if (isPage) {
     revealWorkspacePane()

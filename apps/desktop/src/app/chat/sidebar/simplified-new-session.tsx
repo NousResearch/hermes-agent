@@ -2,7 +2,6 @@ import { useStore } from '@nanostores/react'
 import { Select as SelectPrimitive } from 'radix-ui'
 import { type ReactElement, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 
-import { $apiRequestScope } from '@/api/client'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -16,16 +15,16 @@ import { useI18n } from '@/i18n'
 import { ChevronDown, Message as IconMessage } from '@/lib/icons'
 import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { useStoresSelector } from '@/lib/use-session-slice'
-import { $groupMainTabsRev } from '@/plugins/hermes-bots/group-panes'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { recordAction } from '@/store/desktop-metrics'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
-import { $activeGatewayProfile, $newChatRoute, $profiles } from '@/store/profile'
+import { $activeGatewayProfile, $newChatRoute, $profiles, defaultAgentDisplayName } from '@/store/profile'
 import { knownSessionOwner } from '@/store/session'
-import { $focusedStoredSessionId, $frontContentPaneId } from '@/store/session-focus'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 import { claimSimplifiedNewSession } from '@/store/simplified-new-session'
 
@@ -33,11 +32,11 @@ import { agentMachine } from '../../agent-settings/landing'
 import { type NewSessionSplitHandler, startNewSessionDrag } from '../new-session-drag'
 import { tileOwnerRoute } from '../session-tile-owner'
 
+import { gatewayLabel, localMachineTitle } from './gateway-group-model'
 import { useNewSessionCopy } from './simplified-new-session-copy'
 import {
-  groupNewChatAgent,
+  $frontWorkspaceAgent,
   newSessionSplitTarget,
-  pageCoversChats,
   rankNewSessionAgents,
   sidebarNewChatOpensNewTab,
   startSimplifiedAgentSession
@@ -116,6 +115,7 @@ export function SimplifiedNewSession({
   const profile = useStore($activeGatewayProfile)
   const profiles = useStore($profiles)
   const defaultRoute = useStore($defaultProfileRoute)
+  const registry = useStore($connectionsRegistry)
 
   // The viewed agent, not the viewed chat: switching between two chats of one agent leaves the
   // button (and its picker's every agent item) alone.
@@ -135,15 +135,8 @@ export function SimplifiedNewSession({
       profile: viewedRoute?.targetProfile || (viewedRoute?.profile ?? profile)
     })
   })
-  const groupAgent = useStoresSelector(
-    [$frontContentPaneId, $groupMainTabsRev, $apiRequestScope, $activeGatewayProfile],
-    () => {
-      const agent = groupNewChatAgent()
-
-      return agent && agentSidebarKey(agent)
-    }
-  )
-  const viewedAgent = groupAgent ?? chatAgent
+  const workspaceAgent = useStore($frontWorkspaceAgent)
+  const viewedAgent = workspaceAgent ? agentKey(workspaceAgent) : chatAgent
   const bindings = useStore($bindings)
   const shortcut = bindingsFor('session.new', bindings)[0]
   const [open, setOpen] = useState(false)
@@ -171,11 +164,18 @@ export function SimplifiedNewSession({
   const defaultProfile = savedLocalDefault ?? profiles.find(item => item.is_default)?.name ?? 'default'
 
   // The button's own target: the agent of the chat being viewed (so, after a pick, the agent just
-  // used), else the most recently used one. A group chat in front stands for its machine's agent.
-  const agentFor = (key: string) =>
-    agents.find(agent => agentKey(agent) === key) ?? rankNewSessionAgents(agents, sessions, owner, key)[0]
+  // used), else the most recently used one.
+  const viewed = agents.find(agent => agentKey(agent) === viewedAgent)
 
-  const selected = agentFor(viewedAgent)
+  // A group chat in front names the agent exactly. The roster only labels it: a machine it does not
+  // list must not turn into another agent.
+  const selected = workspaceAgent
+    ? {
+        label: viewed?.label ?? defaultAgentDisplayName(workspaceAgent.profile),
+        gateway: viewed?.gateway ?? gatewayLabel(workspaceAgent.connectionId, registry, localMachineTitle(t)),
+        ...workspaceAgent
+      }
+    : (viewed ?? ranked[0])
 
   const targetLabel = selected ? qualifiedAgentLabel(selected.label, selected.gateway) : c.newSessionIn
 
@@ -213,16 +213,16 @@ export function SimplifiedNewSession({
 
   /** The row's command. Answers whether it opened a chat, so the keyboard shortcut falls back to the
    *  shell's own fresh draft when this row has nothing to start (see the claim below). */
-  function request(click?: ClickModifiers, target = selected): boolean {
+  function request(click?: ClickModifiers): boolean {
     picked.current = true
     changeOpen(false)
 
-    if (target) {
+    if (selected) {
       recordIaAction('ia.new_session.specific')
       clearPendingPortalProjectNewChat()
 
-      if (!stackedAsTab(click, newSessionSplitTarget(target))) {
-        startSimplifiedAgentSession(target)
+      if (!stackedAsTab(click, newSessionSplitTarget(selected))) {
+        startSimplifiedAgentSession(selected)
       }
 
       return true
@@ -264,7 +264,7 @@ export function SimplifiedNewSession({
   const onCommand = useEffectEvent(() => {
     recordIaAction('ia.new_session.command')
 
-    return request(undefined, pageCoversChats() ? agentFor(chatAgent) : selected)
+    return request()
   })
 
   // The claim answers the shortcut: a row with no agent to start and no fresh-draft action of its own

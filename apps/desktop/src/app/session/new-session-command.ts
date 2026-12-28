@@ -1,8 +1,4 @@
-import {
-  groupNewChatAgent,
-  pageCoversChats,
-  startSimplifiedAgentSession
-} from '@/app/chat/sidebar/simplified-new-session-model'
+import { $frontWorkspaceAgent, startSimplifiedAgentSession } from '@/app/chat/sidebar/simplified-new-session-model'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { $newChatProfile, $newChatRoute, requestFreshSession } from '@/store/profile'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -23,11 +19,11 @@ export function runNewSessionCommand(startFreshSession: () => void = requestFres
     return
   }
 
-  // No row on screen (a narrow window): a group chat in front still answers for its own machine.
-  const groupAgent = $portalShell.get() && !pageCoversChats() ? groupNewChatAgent() : null
+  // No row on screen (a narrow window): a group chat in front still names its own agent.
+  const workspaceAgent = $portalShell.get() && $frontWorkspaceAgent.get()
 
-  if (groupAgent) {
-    startSimplifiedAgentSession(groupAgent)
+  if (workspaceAgent) {
+    startSimplifiedAgentSession(workspaceAgent)
 
     return
   }

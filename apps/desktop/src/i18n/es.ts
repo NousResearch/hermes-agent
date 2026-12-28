@@ -31,6 +31,7 @@ import { esPreviewWeb } from './es_preview_web'
 import { esProjects } from './es_projects'
 import { esPromptCache } from './es_prompt_cache'
 import { esReportExport } from './es_report_export'
+import { esReviewContext } from './es_review_context'
 import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
@@ -4575,6 +4576,7 @@ export const esOverrides = {
       scopeLastTurn: 'Último turno',
       pinnedTo: title => `Fijado a ${title}`,
       pinnedToOtherChat: 'Fijado a otro chat',
+      ...esReviewContext,
       commit: 'Hacer commit',
       commitAndPush: 'Hacer commit y enviar',
       commitPlaceholder: (shortcut: string) => `Mensaje (${shortcut} para hacer commit)`,

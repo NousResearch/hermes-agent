@@ -30,6 +30,7 @@ import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
 import { dePromptCache } from './de_prompt_cache'
 import { deReportExport } from './de_report_export'
+import { deReviewContext } from './de_review_context'
 import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
@@ -4584,6 +4585,7 @@ export const deOverrides = {
       scopeLastTurn: 'Letzte Runde',
       pinnedTo: title => `Angeheftet an ${title}`,
       pinnedToOtherChat: 'An einen anderen Chat angeheftet',
+      ...deReviewContext,
       commit: 'Commit',
       commitAndPush: 'Commit & Push',
       commitPlaceholder: shortcut => `Nachricht (${shortcut} zum Committen)`,

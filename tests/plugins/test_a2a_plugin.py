@@ -529,9 +529,6 @@ class TestPersistence:
 # --------------------------------------------------------------------------
 
 class TestClientTools:
-
-
-
     def test_discover_summarizes_v1_card(self, monkeypatch):
         card = protocol.build_agent_card(
             name="researcher", url="http://localhost:9999/",
@@ -543,11 +540,14 @@ class TestClientTools:
         assert "researcher" in out
         assert "search" in out
 
-    def test_discover_reports_auth_from_v1_security_requirements(self, monkeypatch):
-        card = protocol.build_agent_card(name="p", url="u", description="d", auth_required=True)
-        card.pop("security")  # a v1.0-only peer
-        monkeypatch.setattr(tools, "_http_get_json", lambda url, h, t: card)
-        assert "Auth required: yes" in tools.a2a_discover({"url": "http://localhost:9999"})
+    @pytest.mark.parametrize("security_fields,expected", [
+        pytest.param({"securityRequirements": [{"schemes": {"bearer": {}}}]}, "yes", id="v1-only"),
+        pytest.param({"security": [{"bearer": []}]}, "yes", id="legacy-only"),
+        pytest.param({}, "no", id="unauthenticated"),
+    ])
+    def test_discover_reports_auth(self, monkeypatch, security_fields, expected):
+        monkeypatch.setattr(tools, "_http_get_json", lambda url, h, t: {"name": "p", **security_fields})
+        assert f"Auth required: {expected}" in tools.a2a_discover({"url": "http://localhost:9999"})
 
     def test_call_sends_v1_message(self, monkeypatch):
         """Outbound params: contextId inside the message, v1.0 role, no kind."""

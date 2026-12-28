@@ -91,10 +91,113 @@ logger = logging.getLogger(__name__)
 
 _MATRIX_VOICE_WAVEFORM_BINS = 30
 
-# How long to wait before re-requesting a missing megolm room key for the
-# same (room, session). Guards against a request loop when the sender never
-# answers the m.room_key_request (see _dispatch_sync).
-_ROOM_KEY_REQUEST_TTL = 5 * 60
+# Seconds to wait for an m.room_key before giving up on a withheld megolm
+# session, and how often to poll the crypto store while waiting.
+_ROOM_KEY_REQUEST_TIMEOUT = 25.0
+_ROOM_KEY_POLL_INTERVAL = 0.5
+
+
+def _megolm_key_routing(content: Any) -> tuple[Any, Any]:
+    """Return (sender_key, device_id) for an m.room.encrypted content."""
+    sender_key = getattr(content, "_sender_key", None) or getattr(content, "sender_key", None)
+    device_id = getattr(content, "_device_id", None) or getattr(content, "device_id", None)
+    return sender_key, device_id
+
+
+def _install_key_requesting_dispatcher(client: Any) -> None:
+    """Replace mautrix's DecryptionDispatcher with one that requests missing room keys.
+
+    mautrix's OlmMachine never asks for a room key on its own — only the
+    high-level bridge does. An m.room.encrypted event whose Megolm session
+    was withheld or arrived late was dropped with one log line and stayed
+    unreadable forever (#126392). This dispatcher requests the key in the
+    background and redispatches every event waiting on that session once
+    it arrives.
+    """
+    from mautrix.client import DecryptionDispatcher
+    from mautrix.errors import DecryptionError, SessionNotFound
+    from mautrix.util import background_task
+
+    class _KeyRequestingDecryptionDispatcher(DecryptionDispatcher):
+        """Request a withheld session, then redeliver every waiting event.
+
+        Concurrent events for one session share a single key request:
+        mautrix keys its request waiter by session id, so parallel requests
+        would strand all but the last event.
+        """
+
+        def __init__(self, client: Any) -> None:
+            super().__init__(client)
+            self._pending: Dict[Any, list] = {}
+
+        async def handle(self, evt: Any) -> None:
+            try:
+                decrypted = await self.client.crypto.decrypt_megolm_event(evt)
+            except SessionNotFound as err:
+                sender_key, device_id = _megolm_key_routing(getattr(evt, "content", None))
+                if not sender_key or not device_id:
+                    logger.warning(
+                        "Matrix: missing session %s for %s from %s - no sender routing, cannot request room key",
+                        err.session_id, evt.event_id, evt.sender)
+                    return
+                if err.session_id in self._pending:
+                    self._pending[err.session_id].append(evt)
+                    return
+                self._pending[err.session_id] = [evt]
+                logger.warning(
+                    "Matrix: missing session %s for %s - requesting room key from %s/%s",
+                    err.session_id, evt.event_id, evt.sender, device_id)
+                background_task.create(self._request_and_retry(err.session_id))
+                return
+            except DecryptionError as exc:
+                logger.warning("Matrix: failed to decrypt %s: %s", evt.event_id, exc)
+                return
+            self.client.dispatch_event(decrypted, evt.source)
+
+        async def _request_and_retry(self, session_id: Any) -> None:
+            crypto = self.client.crypto
+            first = self._pending[session_id][0]
+            sender_key, device_id = _megolm_key_routing(getattr(first, "content", None))
+            try:
+                await crypto.request_room_key(
+                    first.room_id, sender_key, session_id,
+                    # mautrix 0.21.1 prunes the answered device with
+                    # `del from_devices[user_id][device_id]` on the success path while
+                    # send_to_device merely iterates the inner value, so only a
+                    # device->placeholder mapping satisfies both. A list raises TypeError
+                    # after the key actually arrived.
+                    from_devices={first.sender: {device_id: None}},
+                    timeout=0,
+                )
+            except Exception as exc:
+                logger.warning("Matrix: room key request for %s failed: %s", session_id, exc)
+            # request_room_key's own waiter only resolves for forwarded keys, not for a
+            # plain m.room_key, so poll the crypto store instead of trusting its return.
+            try:
+                deadline = time.monotonic() + _ROOM_KEY_REQUEST_TIMEOUT
+                while not await crypto.crypto_store.has_group_session(
+                    first.room_id, session_id
+                ):
+                    if time.monotonic() >= deadline:
+                        logger.warning(
+                            "Matrix: no room key for session %s - %s/%s did not share it",
+                            session_id, first.sender, device_id)
+                        return
+                    await asyncio.sleep(_ROOM_KEY_POLL_INTERVAL)
+                for evt in self._pending.pop(session_id, []):
+                    try:
+                        decrypted = await crypto.decrypt_megolm_event(evt)
+                    except DecryptionError as exc:
+                        logger.warning(
+                            "Matrix: %s still undecryptable after key request: %s",
+                            evt.event_id, exc)
+                        continue
+                    self.client.dispatch_event(decrypted, evt.source)
+            finally:
+                self._pending.pop(session_id, None)
+
+    client.remove_dispatcher(DecryptionDispatcher)
+    client.add_dispatcher(_KeyRequestingDecryptionDispatcher)
 
 
 def _run_media_tool(cmd: list, *, timeout: int, text: bool = False):
@@ -706,10 +809,6 @@ class MatrixAdapter(BasePlatformAdapter):
         self._store_dir: Optional[Path] = None  # pinned per profile in connect()
         self._sync_task: Optional[asyncio.Task] = None
         self._sas_verification: Any = None  # verification.SasVerificationHandler
-        # TTL cache for room-key requests: (room_id, session_id) -> timestamp.
-        # Prevents re-requesting the same missing megolm session on every sync
-        # cycle when the sender never answers (request-loop guard).
-        self._room_key_requested: Dict[tuple, float] = {}
         self._invite_join_tasks: dict[str, asyncio.Task] = {}
         self._closing = False
         self._catch_up = MatrixCatchUp(resolve_catch_up_window(config.extra))  # startup replay + skip reports
@@ -1117,6 +1216,11 @@ class MatrixAdapter(BasePlatformAdapter):
                 logger.warning("Matrix: share_keys() warning during startup: %s", exc)
             await self._verify_or_bootstrap_cross_signing(olm, client)
             client.crypto = olm
+            try:
+                _install_key_requesting_dispatcher(client)
+            except Exception as exc:
+                logger.warning(
+                    "Matrix: key-requesting decryption dispatcher not installed: %s", exc)
             logger.info(
                 "Matrix: E2EE enabled (store: %s%s)", str(self._crypto_db_path),
                 f", device_id={client.device_id}" if client.device_id else "")
@@ -1868,71 +1972,6 @@ class MatrixAdapter(BasePlatformAdapter):
         client = self._client
         if not client or not hasattr(client, "handle_sync"):
             return
-        # Dedupe m.room_key_request (missing megolm sessions): send at most
-        # ONE request per (room, session) per TTL window, even when several
-        # events of the same session appear within one sync response — and
-        # don't re-request on every sync cycle if the sender never answers.
-        _now = time.time()
-        _requested_keys: set = set()
-        # --- Missing megolm session: actively request room keys ---
-        # Element X encrypts in-room verification (MSC 2241) as megolm room
-        # events. If the bot lacks the session (m.room_key never arrived), it
-        # cannot read the verification. The standard mechanism is asking the
-        # sender for the keys via m.room_key_request. mautrix never does this
-        # on its own, so we do it here, deduped per (room, session).
-        try:
-            crypto = getattr(client, "crypto", None)
-            if crypto is not None:
-                from mautrix.types import EventType as _MtxEventType2
-                _join_rooms = (sync_data or {}).get("rooms", {}).get("join", {}) or {}
-                for _room_id, _room_data in _join_rooms.items():
-                    _tl = (_room_data.get("timeline") or {}).get("events") or []
-                    for _e in _tl:
-                        if str(_e.get("type") or "") != "m.room.encrypted":
-                            continue
-                        _content = _e.get("content") or {}
-                        if str(_content.get("algorithm") or "").startswith("m.megolm"):
-                            _sid = _content.get("session_id") or ""
-                            _skey = _content.get("sender_key") or ""
-                            _sender = _e.get("sender") or ""
-                            if not _sid or not _skey:
-                                continue
-                            _dup_key = (str(_room_id), _sid)
-                            if _dup_key in _requested_keys:
-                                continue
-                            _has = await crypto.crypto_store.has_group_session(
-                                _room_id, _sid
-                            )
-                            if _has:
-                                continue
-                            # Keys missing -> request them (fire-and-forget,
-                            # timeout=0). Backoff: skip if we already asked
-                            # within the TTL window (default 5 min) so a
-                            # non-answering sender doesn't trigger a request
-                            # loop on every sync cycle.
-                            _last_req = self._room_key_requested.get(_dup_key, 0.0)
-                            if _now - _last_req < _ROOM_KEY_REQUEST_TTL:
-                                _requested_keys.add(_dup_key)
-                                continue
-                            _requested_keys.add(_dup_key)
-                            self._room_key_requested[_dup_key] = _now
-                            _devs = await crypto.crypto_store.get_devices(_sender) or {}
-                            try:
-                                await crypto.request_room_key(
-                                    _room_id, _skey, _sid,
-                                    from_devices={_sender: list(_devs.keys())},
-                                    timeout=0,
-                                )
-                                logger.info(
-                                    "Matrix: requested room key for %s from %s (%d devices)",
-                                    _sid[:12], _sender, len(_devs),
-                                )
-                            except Exception as _exc:
-                                logger.warning(
-                                    "Matrix: room key request failed for %s: %s", _sid, _exc,
-                                )
-        except Exception as _exc:
-            logger.warning("Matrix: room key request scan failed: %s", _exc)
         # --- Olm to_device: decrypt & re-dispatch (SAS verification fix) ---
         # Element X encrypts SAS verification as Olm to_device events. The
         # mautrix OlmMachine (handle_to_device_event) decrypts them but only

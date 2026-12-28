@@ -61,3 +61,11 @@ def test_first_setup_offers_the_key_already_set_and_enter_accepts_it(seeded_home
     assert (config["model"]["provider"], config["model"]["default"]) == (provider, get_default_model_for_provider(provider))
     assert not _is_anthropic_frontier_tier(config["model"]["default"])  # nobody chose the priciest tier
     assert config["agent"]["max_turns"] is None  # setup writes no second default over the built-in one
+
+    # Now a model is chosen: running setup again reconfigures it instead of starting over (#13024).
+    with patch("hermes_cli.setup.is_interactive_stdin", return_value=True), \
+            patch("hermes_cli.setup.offer_agent_import", side_effect=AssertionError("treated as a new install")), \
+            patch("hermes_cli.setup._run_full_setup") as full, \
+            patch("hermes_cli.setup._print_setup_summary"), patch("hermes_cli.setup._record_setup_completed"):
+        run_setup_wizard(Namespace(non_interactive=False, section=None, reset=False, reconfigure=False, quick=False))
+    assert full.call_args.kwargs["is_existing"] is True

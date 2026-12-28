@@ -981,6 +981,9 @@ def test_real_lock_api_internal_errors_fail_closed_skips_compression(
     assert agent.session_id == parent_sid
     assert _count_children(db, parent_sid) == 0
     agent.context_compressor.compress.assert_not_called()
+    # A broken lock table is not contention: no lock-skip signal, so an overflow turn cannot defer on it
+    # forever (only a lock another path really holds defers without limit).
+    assert agent._compression_skipped_due_to_lock is None
 
 def test_review_fork_compacts_oversized_snapshot_in_memory(tmp_path: Path) -> None:
     """An oversized review snapshot replays warm on the first request, then

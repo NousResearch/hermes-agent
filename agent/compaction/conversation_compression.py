@@ -467,19 +467,24 @@ def _sit_out_lock_contention(
     agent: Any, lease: _CompressionLease, lifecycle: CompactionLifecycle, system_message: str,
     approx_tokens: Optional[int], attempt: _Attempt,
 ) -> tuple[None, str]:
-    """Another path holds the lock: publish the lock-skip signal, warn once, sit out."""
+    """The lock was not won: sit out (fail closed). Publish the lock-skip signal and warn once only when another
+    holder is on record: a lookup or acquire that failed (the store reports a broken lock table as not acquired)
+    is not contention, and consumers defer an overflow turn on contention without limit."""
     existing = None
     with contextlib.suppress(Exception):
         existing = (lease.store.coordination.get_compression_lock_holder(session_id=lease.sid)
                     if lease.store is not None else lease.db.get_compression_lock_holder(lease.sid))
+    lease.holder = None  # don't release a lock we don't own
+    if not existing:  # nobody else is compressing: the lock subsystem failed (and logged why)
+        return _abort_lease(agent, lifecycle, system_message, attempt, "lock_unavailable", _existing_system_prompt(
+            agent, system_message))
     logger.warning(
         "compression skipped: another path is compressing session=%s "
         "(holder=%s) — returning messages unchanged to avoid session fork", lease.sid, existing,
     )
-    lease.holder = None  # don't release a lock we don't own
     # Distinguish lock-contention no-op from "nothing to compress" so manual
     # /compress can show a clear status instead of "No changes".
-    agent._compression_skipped_due_to_lock = existing or True
+    agent._compression_skipped_due_to_lock = existing
     # Surface to the user once — quiet for downstream auto-compress loops
     if getattr(agent, "_last_compression_lock_warning_sid", None) != lease.sid:
         agent._last_compression_lock_warning_sid = lease.sid

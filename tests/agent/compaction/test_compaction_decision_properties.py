@@ -22,13 +22,14 @@ from hypothesis import strategies as st
 
 from agent.compaction.attempt import RAPID_REFILL_REASON, RAPID_REFILL_STRIKES, RefillWatch
 from agent.compaction.decision import (
+    OVERFLOW_DEFERRAL_CAP,
     CompactionDecision,
     CompactionGuard,
     CompactionSnapshot,
     block_kind,
     evaluate_compaction_decision,
 )
-from agent.compaction.guard import GuardSnapshot, Trigger
+from agent.compaction.guard import INEFFECTIVE_BREAKER_STRIKES, GuardSnapshot, Trigger
 from agent.compaction.policy import CompactionPolicy
 from agent.compaction.session import CompactionOutcome, CompactionSession, EngineResult
 
@@ -42,6 +43,7 @@ _TRANSIENT_REASONS = st.one_of(
     st.builds(lambda s: f"structural_backoff:{s}", st.integers(1, 3_600)),
     st.sampled_from([RAPID_REFILL_REASON, "unread_rows"]),
 )
+_SELF_CLEARING_REASONS = _TRANSIENT_REASONS.filter(lambda r: r != "unread_rows")
 _FATAL_REASONS = st.one_of(st.just("ineffective"), st.text(min_size=1, max_size=12).filter(
     lambda r: r.split(":", 1)[0] not in {"cooldown", "structural_backoff", "rapid_refill", "unread_rows"},
 ))
@@ -137,10 +139,38 @@ def test_overflow_that_truncation_brought_under_threshold_needs_no_compaction(
 
 @_SETTINGS
 @given(snapshot=_snapshots(is_overflow=True), reason=_TRANSIENT_REASONS)
-def test_transient_block_never_exhausts_an_overflow(snapshot: CompactionSnapshot, reason: str) -> None:
+def test_transient_block_under_the_deferral_cap_never_exhausts_an_overflow(snapshot: CompactionSnapshot, reason: str) -> None:
     assert block_kind(reason) == "transient"
+    snapshot = dataclasses.replace(snapshot, overflow_deferrals=min(snapshot.overflow_deferrals, OVERFLOW_DEFERRAL_CAP - 1))
     decision = evaluate_compaction_decision(snapshot, CompactionGuard(block_reason=reason))
     assert decision.counts_as_exhaustion is False
+
+
+@_SETTINGS
+@given(snapshot=_snapshots(is_overflow=True), reason=_SELF_CLEARING_REASONS, deferrals=st.integers(0, 10_000))
+def test_self_clearing_latch_defers_an_overflow_without_limit(
+    snapshot: CompactionSnapshot, reason: str, deferrals: int,
+) -> None:
+    decision = evaluate_compaction_decision(
+        dataclasses.replace(snapshot, overflow_deferrals=deferrals), CompactionGuard(block_reason=reason),
+    )
+    assert decision.counts_as_exhaustion is False
+
+
+@_SETTINGS
+@given(
+    snapshot=_snapshots(is_overflow=True, lock_held=False, turn_fits_window=False, post_truncation_tokens=None),
+    deferrals=st.integers(0, 50),
+)
+def test_unread_rows_defers_an_overflow_a_bounded_number_of_turns(snapshot: CompactionSnapshot, deferrals: int) -> None:
+    decision = evaluate_compaction_decision(
+        dataclasses.replace(snapshot, overflow_deferrals=deferrals), CompactionGuard(block_reason="unread_rows"),
+    )
+    if deferrals < OVERFLOW_DEFERRAL_CAP:
+        assert (decision.is_benign_deferral, decision.counts_as_exhaustion) == (True, False)
+    else:
+        assert (decision.action, decision.is_benign_deferral, decision.counts_as_exhaustion) == ("skip_guard", False, True)
+        assert decision.reason == "unread_rows:deferral_cap"
 
 
 @_SETTINGS
@@ -204,7 +234,7 @@ def test_transient_network_failures_never_reach_fatal_exhaustion(failures: int, 
         assert report.outcome is CompactionOutcome.ABORTED
         now += spacing
     assert session.guard_snapshot.ineffective_count == 0
-    decision = session.evaluate(_overflow_snapshot(policy), now_monotonic=now)
+    decision = session.evaluate(_overflow_snapshot(policy), now_monotonic=now, now_wall=now)
     assert decision.counts_as_exhaustion is False
     assert decision.reason != "ineffective"
 
@@ -216,7 +246,7 @@ def test_provider_confirmed_no_progress_does_reach_exhaustion() -> None:
     rows = [{"role": "user", "content": "x"}] * 6
     for _ in range(2):
         session.run(rows, trigger=Trigger.OVERFLOW, engine=_NoProgressEngine(), now_monotonic=1.0, now_wall=1.0)
-    decision = session.evaluate(_overflow_snapshot(policy), now_monotonic=1.0)
+    decision = session.evaluate(_overflow_snapshot(policy), now_monotonic=1.0, now_wall=1.0)
     assert (decision.action, decision.counts_as_exhaustion) == ("skip_guard", True)
 
 
@@ -225,7 +255,7 @@ def test_provider_confirmed_no_progress_does_reach_exhaustion() -> None:
 def test_session_structural_backoff_is_a_benign_skip_on_every_trigger(snapshot: CompactionSnapshot, remaining: float) -> None:
     session = CompactionSession(_policy())
     session.guard_snapshot = GuardSnapshot(structural_no_op_backoff_until=100.0 + remaining)
-    decision = session.evaluate(snapshot, now_monotonic=100.0)
+    decision = session.evaluate(snapshot, now_monotonic=100.0, now_wall=100.0)
     if decision.action == "none":
         return
     assert (decision.action, decision.is_benign_deferral, decision.counts_as_exhaustion) == ("skip_guard", True, False)
@@ -241,7 +271,7 @@ def test_session_elective_latches_pause_auto_compaction_but_never_overflow_recov
     session.guard_snapshot = (
         GuardSnapshot(summary_failure_cooldown_until=500.0) if latch == "cooldown" else GuardSnapshot(refill_tripped=True)
     )
-    decision = session.evaluate(snapshot, now_monotonic=100.0)
+    decision = session.evaluate(snapshot, now_monotonic=100.0, now_wall=100.0)
     if snapshot.is_overflow:
         assert decision.action not in {"skip_cooldown", "skip_guard"}
     elif snapshot.prompt_tokens >= snapshot.threshold_tokens:
@@ -251,8 +281,79 @@ def test_session_elective_latches_pause_auto_compaction_but_never_overflow_recov
 @_SETTINGS
 @given(snapshot=_snapshots())
 def test_session_with_compression_disabled_never_compacts(snapshot: CompactionSnapshot) -> None:
-    decision = CompactionSession(_policy(enabled=False)).evaluate(snapshot, now_monotonic=0.0)
+    decision = CompactionSession(_policy(enabled=False)).evaluate(snapshot, now_monotonic=0.0, now_wall=0.0)
     assert (decision.action, decision.reason) == ("none", "disabled")
+
+
+_FINITE_TIME = st.floats(min_value=0.0, max_value=1e6, allow_nan=False, allow_infinity=False)
+_GUARD_SNAPSHOTS = st.builds(
+    GuardSnapshot,
+    summary_failure_cooldown_until=_FINITE_TIME,
+    structural_no_op_backoff_until=_FINITE_TIME,
+    ineffective_count=st.integers(min_value=0, max_value=4),
+    anti_thrash_recovery_deadline=_FINITE_TIME,
+    anti_thrash_recovery_seconds=st.floats(min_value=1.0, max_value=86_400.0),
+    refill_tripped=st.booleans(),
+)
+
+
+@_SETTINGS
+@given(
+    latches=_GUARD_SNAPSHOTS, tokens=_TOKENS, overflow=st.booleans(), enabled=st.booleans(), now=_FINITE_TIME,
+)
+def test_live_admission_is_decided_by_evaluate_with_one_latch_read(
+    latches: GuardSnapshot, tokens: int, overflow: bool, enabled: bool, now: float,
+) -> None:
+    """``before_request`` (turn admission) and ``evaluate`` agree, and both apply exactly the latch update one
+    ``evaluate_guard`` read makes (probation, recovery deadline) - or none when the latches cannot matter."""
+    trigger = Trigger.OVERFLOW if overflow else Trigger.PRE_API
+    admitted, judged, reference = (CompactionSession(_policy(enabled=enabled)) for _ in range(3))
+    for session in (admitted, judged, reference):
+        session.guard_snapshot = latches
+    policy = admitted.policy
+    gate = admitted.before_request(tokens, now_monotonic=now, now_wall=now, trigger=trigger)
+    decision = judged.evaluate(
+        CompactionSnapshot(
+            prompt_tokens=tokens, threshold_tokens=policy.threshold, context_window=policy.context_length,
+            strategy="sync", prepared_enabled=False, lock_held=False, turn_fits_window=False,
+            has_pending_prepared=False, is_overflow=overflow, new_messages_since_last_compaction=0,
+            post_truncation_tokens=tokens if overflow else None,
+        ),
+        now_monotonic=now, now_wall=now,
+    )
+    assert gate.allow is (decision.action == "compact_sync")
+    if enabled and tokens >= policy.threshold:
+        reference.evaluate_guard(trigger, now_monotonic=now, now_wall=now)
+        assert gate.reason == (None if gate.allow else decision.reason)
+    else:
+        assert gate.reason == ("disabled" if not enabled else "below_threshold")
+    assert admitted.guard_snapshot == judged.guard_snapshot == reference.guard_snapshot
+
+
+@_SETTINGS
+@given(latches=_GUARD_SNAPSHOTS, tokens=_TOKENS, now=_FINITE_TIME, stated=st.integers(min_value=8_000, max_value=150_000))
+def test_overflow_recovery_admission_is_decided_by_evaluate(
+    latches: GuardSnapshot, tokens: int, now: float, stated: int,
+) -> None:
+    session, reference = CompactionSession(_policy()), CompactionSession(_policy())
+    session.guard_snapshot = reference.guard_snapshot = latches
+    policy, gate = session.on_overflow(f"maximum context length is {stated} tokens", tokens, now_monotonic=now, now_wall=now)
+    assert policy.context_length == stated
+    reference_gate = reference.evaluate_guard(Trigger.OVERFLOW, now_monotonic=now, now_wall=now)
+    assert (gate.allow, gate.reason) == (reference_gate.allow, reference_gate.reason)
+    assert session.guard_snapshot == reference.guard_snapshot  # the recovery updates still land, once
+
+
+@_SETTINGS
+@given(latches=_GUARD_SNAPSHOTS, snapshot=_snapshots(lock_held=False), reason=st.one_of(_TRANSIENT_REASONS, _FATAL_REASONS))
+def test_evaluate_uses_the_callers_admission_without_reading_the_latches_again(
+    latches: GuardSnapshot, snapshot: CompactionSnapshot, reason: str,
+) -> None:
+    session = CompactionSession(_policy())
+    session.guard_snapshot = latches
+    decision = session.evaluate(snapshot, now_monotonic=10.0, now_wall=10.0, admission=(False, reason))
+    assert session.guard_snapshot == latches
+    assert decision == evaluate_compaction_decision(snapshot, CompactionGuard(block_reason=reason))
 
 
 # -- rapid-refill strikes ---------------------------------------------------------------------------------
@@ -283,10 +384,14 @@ def test_refill_strikes_survive_immediately_refilling_passes(threshold: int, pas
 # -- the pre-API overflow consumer ------------------------------------------------------------------------
 
 
-def _preflight_after_noop_pass(signal: str, request_tokens: int, window: int) -> Any:
-    from agent.compaction.turn.preflight_flow import PreflightGateVerdict, TurnCompactionGuard, run_preflight_compression
+def _overflow_agent(window: int, compressor: Any = None) -> Any:
+    """A host whose pass no-ops on the signal named in ``agent.next_signal`` (or commits when it is ``"commit"``)."""
 
-    def _noop_pass(messages: Any, _system: Any, **_kw: Any) -> tuple[Any, str]:
+    def _pass(messages: Any, _system: Any, **_kw: Any) -> tuple[Any, str]:
+        agent.passes += 1
+        signal = agent.next_signal
+        if signal == "commit":
+            return [messages[-1]], "sys"
         if signal == "lock":
             agent._compression_skipped_due_to_lock = "pid=1:tid=1:agent=1:nonce=holder"
         else:
@@ -294,15 +399,26 @@ def _preflight_after_noop_pass(signal: str, request_tokens: int, window: int) ->
         return messages, "sys"
 
     persisted: list[Any] = []
-    compressor = SimpleNamespace(threshold_tokens=1_000, context_length=window, should_compress=lambda _t: True)
+    if compressor is None:
+        compressor = SimpleNamespace(threshold_tokens=1_000, context_length=window, should_compress=lambda _t: True)
     agent = SimpleNamespace(
         context_compressor=compressor, compression_enabled=True, model="m", provider="openrouter",
         base_url="https://openrouter.ai/api/v1", _compression_feasibility_checked=True, max_tokens=None,
-        _emit_status=lambda _m: None, _compress_context=_noop_pass, session_id="s1", log_prefix="",
+        _emit_status=lambda _m: None, _compress_context=_pass, session_id="s1", log_prefix="",
         iteration_budget=SimpleNamespace(refund=lambda: None), _interrupt_requested=False,
         _persist_session=lambda *a, **_k: persisted.append(a), _flush_status_buffer=lambda: None,
-        _compression_skipped_due_to_lock=None, _compression_blocked_transient=None,
+        _compression_skipped_due_to_lock=None, _compression_blocked_transient=None, _safe_print=lambda *_a: None,
+        _emit_warning=lambda _m: None, persisted=persisted, passes=0, next_signal=None,
     )
+    return agent
+
+
+def _overflow_turn(agent: Any, request_tokens: int, signal: Any = None) -> Any:
+    """One provider-proven overflow turn's pre-API pass (fresh per-turn flags, as each turn starts)."""
+    from agent.compaction.turn.preflight_flow import PreflightGateVerdict, TurnCompactionGuard, run_preflight_compression
+
+    agent.next_signal, agent._compression_skipped_due_to_lock, agent._compression_blocked_transient = signal, None, None
+    agent.persisted.clear()
     messages = [{"role": "user", "content": "old"}, {"role": "user", "content": "ask"}]
     verdict = PreflightGateVerdict(
         action="fallthrough", pending_moa_prepared_request=None, messages=messages, active_system_prompt="sys",
@@ -310,38 +426,101 @@ def _preflight_after_noop_pass(signal: str, request_tokens: int, window: int) ->
         _turn_exit_reason=None, _compression_timeout_exhausted=False, _preflight_compression_blocked=False,
         _provider_overflow_recovery_pending=True, _last_preflight_pressure=None,
     )
-    verdict = run_preflight_compression(
-        agent, verdict, compressor=compressor, request_pressure_tokens=request_tokens, provider_overflow_preflight=True,
-        defer_preflight=lambda _t: False, moa_prepared_request=None, system_message="sys", user_message="ask",
-        max_compression_attempts=3, effective_task_id="t", turn_compaction_guard=TurnCompactionGuard(),
+    return run_preflight_compression(
+        agent, verdict, compressor=agent.context_compressor, request_pressure_tokens=request_tokens,
+        provider_overflow_preflight=True, defer_preflight=lambda _t: False, moa_prepared_request=None,
+        system_message="sys", user_message="ask", max_compression_attempts=3, effective_task_id="t",
+        turn_compaction_guard=TurnCompactionGuard(),
     )
-    return verdict, persisted
 
 
-_NOOP_SIGNALS = st.one_of(st.just("lock"), _TRANSIENT_REASONS.filter(lambda r: r.split(":")[0] in {"cooldown", "structural_backoff"}))
+def _deferred(verdict: Any) -> bool:
+    result = verdict.result or {}
+    return (verdict.action, result.get("compression_deferred"), result.get("compression_exhausted"), result.get("failed")) == (
+        "return", True, None, False,
+    )
+
+
+def _exhausted(verdict: Any) -> bool:
+    return verdict.action == "return" and (verdict.result or {}).get("compression_exhausted") is True
+
+
+_NOOP_SIGNALS = st.one_of(st.just("lock"), _SELF_CLEARING_REASONS.filter(lambda r: r.split(":")[0] != "rapid_refill"))
 
 
 @_CONSUMER_SETTINGS
-@given(signal=_NOOP_SIGNALS, window=st.integers(min_value=8_000, max_value=1_000_000), over=st.integers(1, 500_000))
-def test_overflow_pass_that_noops_on_lock_or_transient_guard_defers_instead_of_exhausting(
-    signal: str, window: int, over: int,
+@given(
+    signal=_NOOP_SIGNALS, window=st.integers(min_value=8_000, max_value=1_000_000), over=st.integers(1, 500_000),
+    turns=st.integers(1, 5),
+)
+def test_overflow_pass_that_noops_on_lock_or_lapsing_guard_defers_every_turn(
+    signal: str, window: int, over: int, turns: int,
 ) -> None:
-    verdict, persisted = _preflight_after_noop_pass(signal, window + over, window)
-    assert verdict.action == "return"
-    assert verdict.result.get("compression_exhausted") is not True
-    assert verdict.result.get("compression_deferred") is True
-    assert verdict.result.get("failed") is False
-    assert verdict.compression_attempts == 0  # the no-op pass was refunded
-    assert persisted  # the turn's rows survive the deferral
+    agent = _overflow_agent(window)
+    for _ in range(turns):
+        verdict = _overflow_turn(agent, window + over, signal)
+        assert _deferred(verdict), verdict.result
+        assert verdict.compression_attempts == 0  # the no-op pass was refunded
+        assert agent.persisted  # the turn's rows survive the deferral
 
 
 @_CONSUMER_SETTINGS
 @given(signal=_NOOP_SIGNALS, window=st.integers(min_value=200_000, max_value=1_000_000))
 def test_fitting_overflow_turn_is_sent_when_the_pass_noops_on_lock_or_guard(signal: str, window: int) -> None:
-    verdict, _ = _preflight_after_noop_pass(signal, 5_000, window)
+    verdict = _overflow_turn(_overflow_agent(window), 5_000, signal)
     assert verdict.action == "fallthrough"
     assert verdict.result is None
     assert verdict._provider_overflow_recovery_pending is False
+
+
+@_CONSUMER_SETTINGS
+@given(window=st.integers(min_value=8_000, max_value=1_000_000), over=st.integers(1, 500_000), commit_after=st.integers(0, 3))
+def test_persistent_unread_rows_defers_overflow_turns_only_up_to_the_cap(window: int, over: int, commit_after: int) -> None:
+    """Rows that cannot be read re-arm ``unread_rows`` every turn; the overflow turn defers at most
+    ``OVERFLOW_DEFERRAL_CAP`` times in a row, then exhausts. A committed pass starts a fresh streak."""
+    agent = _overflow_agent(window)
+    for _ in range(min(commit_after, OVERFLOW_DEFERRAL_CAP)):
+        assert _deferred(_overflow_turn(agent, window + over, "unread_rows"))
+    assert _overflow_turn(agent, window + over, "commit").action == "continue"
+    for _ in range(OVERFLOW_DEFERRAL_CAP):
+        assert _deferred(_overflow_turn(agent, window + over, "unread_rows"))
+    assert _exhausted(_overflow_turn(agent, window + over, "unread_rows"))
+
+
+def _real_compressor(window: int) -> Any:
+    from agent.context_compressor import ContextCompressor
+
+    compressor = ContextCompressor(
+        model="test-model", threshold_percent=0.5, protect_first_n=1, protect_last_n=1, quiet_mode=True,
+        config_context_length=window, provider="test",
+    )
+    return compressor
+
+
+@_CONSUMER_SETTINGS
+@given(window=st.integers(min_value=32_000, max_value=400_000), over=st.integers(1, 500_000))
+def test_overflow_admission_declined_by_structural_backoff_defers_with_the_real_guard(window: int, over: int) -> None:
+    """The real compressor's admission declines on structural backoff before any pass runs; that lapsing latch
+    must defer the overflow turn, not exhaust it (the gateway resets the session on exhaustion)."""
+    compressor = _real_compressor(window)
+    compressor._record_structural_no_op("nothing eligible", 2)
+    agent = _overflow_agent(window, compressor)
+    verdict = _overflow_turn(agent, compressor.context_length + over)
+    assert agent.passes == 0  # admission declined: no pass ran
+    assert _deferred(verdict), verdict.result
+    assert agent._compression_blocked_transient is None  # the reason came from admission, read once
+
+
+@_CONSUMER_SETTINGS
+@given(window=st.integers(min_value=32_000, max_value=400_000), over=st.integers(1, 500_000))
+def test_overflow_admission_declined_by_the_ineffective_breaker_still_exhausts(window: int, over: int) -> None:
+    """Negative control: the provider-confirmed breaker is fatal, so the same declined admission exhausts."""
+    compressor = _real_compressor(window)
+    compressor._record_ineffective_compression_verdict(INEFFECTIVE_BREAKER_STRIKES)
+    agent = _overflow_agent(window, compressor)
+    verdict = _overflow_turn(agent, compressor.context_length + over)
+    assert agent.passes == 0
+    assert _exhausted(verdict), verdict.result
 
 
 # -- rolling-update safety --------------------------------------------------------------------------------

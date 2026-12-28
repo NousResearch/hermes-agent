@@ -186,6 +186,88 @@ class TestCreateJob:
                 assert resp.status == 200
                 assert mock_update.call_args[0][1] == {"timezone": "Asia/Hong_Kong"}
 
+    @pytest.mark.asyncio
+    async def test_create_job_forwards_provider_override(self, adapter):
+        """POST /api/jobs forwards ``provider`` only when explicitly provided."""
+        app = _create_app(adapter)
+        mock_create = MagicMock(return_value=SAMPLE_JOB)
+        async with TestClient(TestServer(app)) as cli:
+            with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(
+                f"{_MOD}._cron_create", mock_create
+            ):
+                resp = await cli.post("/api/jobs", json={
+                    "name": "demo",
+                    "schedule": "0 9 * * *",
+                    "prompt": "demo",
+                    "provider": "openai",
+                })
+                assert resp.status == 200
+                assert mock_create.call_args[1]["provider"] == "openai"
+
+                resp = await cli.post("/api/jobs", json={
+                    "name": "demo",
+                    "schedule": "0 9 * * *",
+                    "prompt": "demo",
+                })
+                assert resp.status == 200
+                assert "provider" not in mock_create.call_args[1]
+
+    @pytest.mark.asyncio
+    async def test_create_job_persists_provider_override_round_trip(
+        self, adapter, tmp_path, monkeypatch
+    ):
+        """POST /api/jobs persists and normalizes ``provider`` in the real store."""
+        from cron import jobs
+
+        monkeypatch.setattr("cron.jobs.CRON_DIR", tmp_path / "cron")
+        monkeypatch.setattr("cron.jobs.JOBS_FILE", tmp_path / "cron" / "jobs.json")
+        monkeypatch.setattr("cron.jobs.OUTPUT_DIR", tmp_path / "cron" / "output")
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(
+                f"{_MOD}._cron_create", jobs.create_job
+            ):
+                resp = await cli.post("/api/jobs", json={
+                    "name": "demo",
+                    "prompt": "demo",
+                    "schedule": "0 9 * * *",
+                    "skills": ["alpha", "beta"],
+                    "provider": "openai",
+                    "deliver": "telegram:98765",
+                })
+                assert resp.status == 200
+                data = await resp.json()
+                assert data["job"]["provider"] == "openai"
+                stored = jobs.get_job(data["job"]["id"])
+                assert stored["provider"] == "openai"
+                assert stored["schedule"]["kind"] == "cron"
+                assert stored["schedule"]["expr"] == "0 9 * * *"
+                assert stored["skills"] == ["alpha", "beta"]
+                assert stored["deliver"] == "telegram:98765"
+
+                resp = await cli.post("/api/jobs", json={
+                    "name": "trimmed",
+                    "prompt": "demo",
+                    "schedule": "0 9 * * *",
+                    "provider": "  anthropic  ",
+                })
+                assert resp.status == 200
+                trimmed_id = (await resp.json())["job"]["id"]
+                assert jobs.get_job(trimmed_id)["provider"] == "anthropic"
+
+                for name, extra in (
+                    ("blank", {"provider": "   "}),
+                    ("omitted", {}),
+                ):
+                    resp = await cli.post("/api/jobs", json={
+                        "name": name,
+                        "prompt": "demo",
+                        "schedule": "0 9 * * *",
+                        **extra,
+                    })
+                    assert resp.status == 200
+                    job_id = (await resp.json())["job"]["id"]
+                    assert jobs.get_job(job_id)["provider"] is None
 
     @pytest.mark.asyncio
     async def test_create_job_prompt_too_long(self, adapter):

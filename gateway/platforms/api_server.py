@@ -3253,7 +3253,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 "prompt": prompt, "schedule": schedule, "name": name,
                 "deliver": body.get("deliver", "local"),
                 "origin": self._cron_origin_from_request(request)}
-            for key in ("paused", "paused_reason", "timezone"):
+            for key in ("paused", "paused_reason", "provider", "timezone"):
                 if key in body:
                     kwargs[key] = body[key]
             if skills:

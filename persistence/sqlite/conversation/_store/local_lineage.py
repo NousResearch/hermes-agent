@@ -10,6 +10,7 @@ import itertools
 
 def validate_local_lineage(conn, receipt):
     from persistence.sqlite.conversation._store.compression import _CHAIN_STEP_SQL
+    from persistence.sqlite.conversation._store.sessions import _parse_model_config
     from persistence.authority.bindings import local_session_id
     if ('legacy_session_id' not in receipt and
             receipt['session_id'] != local_session_id(receipt['profile_id'], receipt['principal_id'], receipt['request_id'])):
@@ -26,7 +27,7 @@ def validate_local_lineage(conn, receipt):
         if parent is None or child is None or child['parent_session_id'] != parent_id:
             raise AuthorityRefusal('storage_unavailable')
         if parent['end_reason'] == 'session_reset':
-            valid = json.loads(child['model_config'] or '{}').get('_reset_from') == parent_id
+            valid = _parse_model_config(child['model_config']).get('_reset_from') == parent_id
         else:
             tip = conn.execute(_CHAIN_STEP_SQL, (parent_id,)).fetchone()
             valid = parent['end_reason'] == 'compression' and tip is not None and tip['id'] == child_id

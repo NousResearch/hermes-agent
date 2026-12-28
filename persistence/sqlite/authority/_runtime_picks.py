@@ -51,6 +51,7 @@ def _commit_policy(holder, conn, session_id, prepared):
 
 
 def model_in_transaction(holder, conn, session_id, payload, prepared):
+    from ..conversation._store.sessions import _parse_model_config
     snapshot, generation = _commit_policy(holder, conn, session_id, prepared)
     model = prepared['policy']['model']
     config = json.loads(prepared['policy']['config_json'])['model']
@@ -58,7 +59,7 @@ def model_in_transaction(holder, conn, session_id, payload, prepared):
     # Keep the transcript and cached prompt byte-stable; the explicit model switch
     # is a client/provider boundary, not an implicit reload of launch defaults.
     row = conn.execute('SELECT model_config FROM sessions WHERE id=?', (target,)).fetchone()
-    model_config = json.loads(row[0] or '{}')
+    model_config = _parse_model_config(row[0])
     model_config['provider'] = config['provider']
     conn.execute('UPDATE sessions SET model=?,model_config=? WHERE id=?', (model, _json(model_config), target))
     # This selection is newer than any model pick still waiting for a turn boundary: that pick is superseded.

@@ -74,7 +74,7 @@ EMPTY_CONTENT_ERROR = (
 )
 
 
-def _signal_empty_content(results: List[dict]) -> List[dict]:
+def _signal_empty_content(results: list[dict]) -> list[dict]:
     """Name the failure when a provider hands back an empty body with no ``error``.
 
     A ``{"content": "", "error": null}`` entry reads to the model as a successful fetch of an empty

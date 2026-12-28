@@ -4160,7 +4160,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             local_files = []
             if not is_ephemeral_response:
                 local_files, text_content = self.extract_local_files(text_content)
-                local_files = self.filter_local_delivery_paths(local_files, session_key=session_key)
+                local_files = local_files and await asyncio.to_thread(self.filter_local_delivery_paths, local_files, session_key=session_key)
         history = (await self._bounded_history_media_paths_for_session(session_key)
                    if local_files else None)
         if history:

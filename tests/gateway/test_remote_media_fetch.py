@@ -143,7 +143,7 @@ class _Adapter(BasePlatformAdapter):
         await (stop_event or asyncio.Event()).wait()
 
 
-async def _uploads_of_a_turn(adapter, sandbox, *, profile_home=None):
+async def _uploads_of_a_turn(adapter, sandbox, *, profile_home=None, path="MEDIA:/home/agent/out/report.txt"):
     """Run one turn that brings *sandbox* up under the turn's own key, as the terminal tool does, and
     answers with a file in it. The session context is cleared before the reply is delivered."""
     source = SessionSource(platform=Platform.TELEGRAM, chat_id="1", chat_type="dm", user_id="1",
@@ -154,7 +154,7 @@ async def _uploads_of_a_turn(adapter, sandbox, *, profile_home=None):
             tokens = set_session_vars(platform="telegram", session_key=_SESSION_KEY, session_id="own")
             try:
                 terminal_tool._active_environments[terminal_tool._resolve_container_task_id("own")] = sandbox
-                return "The report is attached.\nMEDIA:/home/agent/out/report.txt"
+                return f"The report is attached.\n{path}"
             finally:
                 clear_session_vars(tokens)
 
@@ -165,9 +165,8 @@ async def _uploads_of_a_turn(adapter, sandbox, *, profile_home=None):
 
 
 @pytest.fixture
-def ssh_gateway(monkeypatch, tmp_path):
+def ssh_gateway(monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
-    monkeypatch.setattr("gateway.platforms.base.DOCUMENT_CACHE_DIR", tmp_path / "cache" / "documents")
     monkeypatch.setattr(terminal_tool, "_active_environments", {})
 
 
@@ -175,7 +174,8 @@ def ssh_gateway(monkeypatch, tmp_path):
 @pytest.mark.parametrize("routed", [False, True], ids=["single-profile", "routed-profile"])
 async def test_reply_file_is_fetched_from_the_sandbox_of_the_turn_that_made_it(ssh_gateway, monkeypatch, routed):
     """The reply is delivered after the turn cleared its session context, so the delivery's own
-    session key has to lead to the sandbox (#130875), also for a routed profile (#163326)."""
+    session key has to lead to the sandbox (#130875), also for a routed profile (#163326), whose file
+    stays in that profile's own cache."""
     runner = profile_home = None
     if routed:
         monkeypatch.setenv("TERMINAL_ENV", "local")  # the launch profile's backend
@@ -187,6 +187,8 @@ async def test_reply_file_is_fetched_from_the_sandbox_of_the_turn_that_made_it(s
     uploads = await _uploads_of_a_turn(_Adapter(runner), _FakeRemoteEnv(), profile_home=profile_home)
 
     assert uploads == [b"hello from sandbox"]
+    cache = (profile_home or get_hermes_home()) / "cache" / "documents"
+    assert len(list(cache.glob("remote_*_report.txt"))) == 1
 
 
 @pytest.mark.parametrize("backend, other_key", [("ssh", "default"), ("docker", "other-session")])
@@ -204,8 +206,12 @@ def test_reply_file_is_never_read_from_another_sessions_sandbox(ssh_gateway, mon
 
 
 @pytest.mark.asyncio
-async def test_fetching_a_reply_file_does_not_hold_the_gateway_loop(ssh_gateway):
-    """A fetch may take minutes on a slow link; every other chat runs on the same event loop."""
+@pytest.mark.parametrize("tag", ["MEDIA:", ""], ids=["media-tag", "bare-path"])
+async def test_fetching_a_reply_file_does_not_hold_the_gateway_loop(ssh_gateway, tag):
+    """A fetch may take minutes on a slow link; every other chat runs on the same event loop. A bare path
+    gets there when this host has such a file too but may not send it."""
+    host_file = get_hermes_home() / "config.yaml"
+    host_file.write_text("host copy", encoding="utf-8")
     loop, loop_ran = asyncio.get_running_loop(), threading.Event()
 
     class _SlowRemoteEnv(_FakeRemoteEnv):
@@ -215,7 +221,10 @@ async def test_fetching_a_reply_file_does_not_hold_the_gateway_loop(ssh_gateway)
                 raise FileFetchError("the event loop was blocked during the fetch")
             super().fetch_file(remote_path, local_dest, max_bytes=max_bytes)
 
-    assert await _uploads_of_a_turn(_Adapter(), _SlowRemoteEnv()) == [b"hello from sandbox"]
+    sandbox = _SlowRemoteEnv()
+    sandbox.files[str(host_file)] = b"hello from sandbox"
+    uploads = await _uploads_of_a_turn(_Adapter(), sandbox, path=f"{tag}{host_file}")
+    assert uploads == [b"hello from sandbox"]
 
 
 class _ScriptedEnv(BaseEnvironment):

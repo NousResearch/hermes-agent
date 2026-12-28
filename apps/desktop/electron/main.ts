@@ -1347,15 +1347,16 @@ const crashRecovery = createCrashRecoveryTracker({
 })
 
 // A deliberate exit is no crash and no GPU failure: settle every witness the next launch reads.
-function settleLinuxExit() {
+function settleExit() {
   crashRecovery.markCleanExit()
   nvidiaEglRecovery.cleanExit()
+  // #124843: a clean quit mid-boot must not trip next-launch --disable-gpu.
   clearLinuxGpuBootMarker(app.getPath('userData'), linuxGpuFallbackSticky)
 }
 
 // Linux: a runtime `--no-sandbox` kills renderers on /dev/shm (linux-sandbox-relaunch.ts).
 if (isPrimaryInstance) {
-  relaunchIfNoSandboxCameTooLate(relauncher, settleLinuxExit)
+  relaunchIfNoSandboxCameTooLate(relauncher, settleExit)
 }
 
 // ACTIVE_HERMES_ROOT — the canonical mutable Hermes install. Same path
@@ -16568,11 +16569,14 @@ app.whenReady().then(async () => {
 
   // Ahead of the launch guards, which can wait on a dialog. At a session end nobody can answer the active-work question.
   onSessionEnd({
+    app,
     powerMonitor,
     quit: () => app.quit(),
     settle: reason => {
-      settleLinuxExit()
+      settleExit()
       rememberLog(`[quit] the desktop session is ending (${reason})`)
+      // Windows ends the process without a quit, so the buffered line would be lost.
+      flushDesktopLogBufferSync()
       quitConfirmedWithActiveWork = true
     }
   })
@@ -16600,7 +16604,7 @@ app.whenReady().then(async () => {
 
   // Check the OS package swap once, even when this launch only connects to a remote gateway.
   const relaunchInfo: ConsumedRelaunch = consumePendingRelaunch(app, app.getVersion())
-  crashRecovery.beginRun()
+  crashRecovery.beginRun(relaunchInfo.wasUpdateRelaunch)
 
   if (IS_MAC && relaunchInfo.failedTarget) {
     void reportFailedMacUpdate(app.getVersion(), relaunchInfo.failedTarget, dialog, sendOpenUpdatesRequested, rememberLog)
@@ -16949,8 +16953,7 @@ app.on('before-quit', event => {
   // (#55920).
   appQuitting = true
   quitInProgress = true
-  nvidiaEglRecovery.cleanExit()
-  crashRecovery.markCleanExit()
+  settleExit()
 
   minimizeToTray.beginQuit()
   mainProcessLagWatchdog.stop()
@@ -17015,9 +17018,6 @@ app.on('before-quit', event => {
       void 0
     }
   }
-
-  // #124843: a clean quit mid-boot must not trip next-launch --disable-gpu.
-  clearLinuxGpuBootMarker(app.getPath('userData'), linuxGpuFallbackSticky)
 
   // The always-on-top overlay isn't a "real" app window; close it so a stray
   // pet can't keep the process alive or float over a quit app.

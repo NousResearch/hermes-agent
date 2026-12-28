@@ -1372,7 +1372,7 @@ def _(rid, params: dict, session: dict) -> dict:
     # whose get_secret read fails closed once this process multiplexes (#112927).
     tokens = _set_session_context(session["session_key"])
     try:
-        from agent.context_breakdown import compute_session_context_breakdown
+        from agent.compaction.context_breakdown import compute_session_context_breakdown
         from agent.context_file_sources import context_file_sources_for_agent
         with _session_profile_runtime_scope(session):
             payload = compute_session_context_breakdown(agent, history)

@@ -6,7 +6,6 @@ reached through the late-binding seam (cycle-safe).
 
 import asyncio
 import base64
-import binascii
 import contextlib
 import hashlib
 import importlib
@@ -14,16 +13,14 @@ import logging
 import mimetypes
 import os
 import re
-import secrets
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import urllib.parse
-from datetime import datetime
 from pathlib import Path, PurePath, PurePosixPath
-from typing import Any, Dict, Optional
+from typing import Any, BinaryIO, Callable, Dict, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -39,11 +36,15 @@ from hermes_platform.resolver.git import resolve_usable_git
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
 from hermes_cli.staged_uploads import (
-    ensure_profile_subdir, is_staged_upload, removed_on_failure, resolve_upload_home,
+    is_staged_upload, publish_chat_media, resolve_upload_home,
 )
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_remote_media import remote_media_response
-from hermes_cli.web_upload_limit import CHAT_IMAGE_MAX_BYTES, CHAT_MEDIA_MAX_BYTES
+from hermes_cli.web_upload_limit import CHAT_MEDIA_MAX_BYTES, multipart_upload_route, streamed_upload
+from hermes_cli.web_routers.chat_image_decode import (
+    _CHAT_IMAGE_UPLOAD_MAX_BYTES, _check_chat_image, _decode_chat_image_upload, _decode_data_url, _over_cap,
+    _sanitize_chat_image_filename,
+)
 from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
@@ -57,17 +58,17 @@ from hermes_cli.web_models import (
 from hermes_cli.web_fs_rename import AtomicRenameUnsupportedError, rename_local, validate_rename_name
 from utils import atomic_write_bytes
 
-# v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes and
-# credential_locations existed.
+# A gateway updated in place still holds the agent.file_safety it loaded at boot, from before these names
+# existed (v0.23.3 and earlier for the first two). Without stores_near a listing checks every store.
 _file_safety = importlib.import_module("agent.file_safety")
 hermes_credential_homes = getattr(_file_safety, "hermes_credential_homes", _file_safety._credential_store_dirs)
 credential_locations = getattr(_file_safety, "credential_locations", resolved_home_credential_stores)
+stores_near = getattr(_file_safety, "stores_near", lambda stores, base: stores)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
-_profile_scope = late("_profile_scope", "hermes_cli.web_server_profiles")
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 get_hermes_home = late("get_hermes_home", "hermes_cli.config")
 load_config = late("load_config", "hermes_cli.config")
@@ -154,11 +155,12 @@ def _is_sensitive_path(path: PurePath) -> bool:
 
 def _local_stores() -> tuple[set[str], list[str], list[str]]:
     """The resolved home and Hermes credential stores (``mcp-tokens -> ~/elsewhere`` names no store
-    once resolved) and, case-folded, the Hermes-home-only store paths (``<home>/backend_migration``
+    once resolved) as ``deny_key`` text and, case-folded, the Hermes-home-only store paths (``<home>/backend_migration``
     and ``.json``, for the active home, the root and every profile home)."""
     files, dirs = credential_locations()
-    return set(files), list(dirs), [os.path.join(str(home), name).casefold()
-                                    for home in hermes_credential_homes() for name in _HOME_ONLY_STORES]
+    return {deny_key(f) for f in files}, list(dirs), [
+        os.path.join(str(home), name).casefold()
+        for home in hermes_credential_homes() for name in _HOME_ONLY_STORES]
 
 
 def _is_home_only_store(real: str, anchored: list[str]) -> bool:
@@ -181,7 +183,7 @@ def _is_local_sensitive_path(
         real = real if real is not None else os.path.realpath(path)
     except (OSError, ValueError):
         return True  # fail closed: a path that cannot be resolved cannot be cleared
-    return (deny_key(real) in {deny_key(f) for f in files} or any(deny_path_under(real, d) for d in dirs)
+    return (deny_key(real) in files or any(deny_path_under(real, d) for d in dirs)
             or _is_home_only_store(real, anchored))
 
 
@@ -392,7 +394,7 @@ def _fs_default_cwd(profile: Optional[str] = None) -> str:
     ``terminal.cwd`` when that names a folder, else the home folder."""
     from terminal_backends.terminal_scope import TerminalPolicyUnavailable, build_profile_terminal_scope
 
-    with _profile_scope(profile) as scoped:
+    with _config_profile_scope(profile) as scoped:
         if scoped is None:
             # The serving process's own profile: its startup bridged terminal.cwd into
             # TERMINAL_CWD. A placeholder terminal.cwd counts as unset, so TERMINAL_CWD answers.
@@ -442,7 +444,7 @@ def resolve_ssh_terminal_config(profile: Optional[str] = None) -> tuple[str, dic
     """
     from terminal_backends.config import coerce_ssh_remote_cwd
 
-    with _profile_scope(profile):
+    with _config_profile_scope(profile):
         terminal = dict(load_config().get("terminal") or {})
         profile_env = load_env()
         # The adapter dials outside this scope; map the profile's own Hermes dirs while its home is bound.
@@ -508,7 +510,7 @@ def _is_host_file(path: str, profile: Optional[str]) -> bool:
         return False  # not on this host: the workspace's to answer
     from hermes_cli.home_layout import HomeLayout
 
-    with _profile_scope(profile):
+    with _config_profile_scope(profile):
         home = get_hermes_home()
         caches = HomeLayout.for_home(home).media_cache_dirs()
     for cache in caches:
@@ -703,109 +705,40 @@ async def proxy_remote_media(url: str, request: Request):
     return {"data_url": f"data:{content_type};base64,{encoded}"}
 
 
-def _decode_data_url(data_url: str) -> tuple[bytes, str]:
-    from hermes_cli.web_server import _MANAGED_FILE_MAX_BYTES
-    text = (data_url or "").strip()
-    if not text.startswith("data:") or "," not in text:
-        raise HTTPException(status_code=400, detail="Upload payload must be a data URL")
-    header, encoded = text.split(",", 1)
-    mime_type = header[5:].split(";", 1)[0] or "application/octet-stream"
-    if ";base64" not in header:
-        raise HTTPException(status_code=400, detail="Upload payload must be base64 encoded")
-    try:
-        data = base64.b64decode(encoded, validate=True)
-    except (binascii.Error, ValueError):
-        raise HTTPException(status_code=400, detail="Upload payload is not valid base64")
-    if len(data) > _MANAGED_FILE_MAX_BYTES:
-        raise HTTPException(status_code=413, detail="File is too large")
-    return data, mime_type
+def _store_chat_upload(
+    source: bytes | BinaryIO, size: int, name: str, ext: str, profile: str | None, **wording: str,
+) -> dict[str, Any]:
+    """Publish a validated image or clip in the profile's image cache; the route's answer, less its
+    ``mime_type``. The profile home is resolved without entering _profile_scope, so an upload never
+    queues behind its process-wide skills lock."""
+    home = resolve_upload_home(profile)
+    target = publish_chat_media(source, home, _chat_image_dir(home), Path(name).stem, ext, **wording)
+    return {"ok": True, "path": str(target), "name": target.name, "bytes": size}
 
 
-_CHAT_IMAGE_UPLOAD_MAX_BYTES = CHAT_IMAGE_MAX_BYTES
-_CHAT_IMAGE_ALLOWED_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
-_CHAT_IMAGE_MAGIC: tuple[tuple[bytes, str], ...] = (
-    (b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"),
-    (b"GIF87a", ".gif"), (b"GIF89a", ".gif"), (b"BM", ".bmp"),
-)
+def _store_chat_image(source: bytes | BinaryIO, size: int, mime_type: str, ext: str,
+                      filename: str | None, profile: str | None) -> dict[str, Any]:
+    stored = _store_chat_upload(source, size, _sanitize_chat_image_filename(filename), ext, profile,
+                                fallback="pasted-image", failed="Could not write image")
+    return {**stored, "mime_type": mime_type}
 
 
-def _sanitize_chat_image_filename(filename: str | None) -> str:
-    candidate = Path(str(filename or "").strip()).name
-    candidate = re.sub(r"[\x00-\x1f]+", "_", candidate)
-    return candidate.strip().strip(".") or "pasted-image"
+async def _upload_chat_image_file(request: Request) -> dict[str, Any]:
+    """``image-upload`` with a multipart ``file``: streamed (only a HEIC/AVIF or BMP is read whole, to re-encode)."""
+    cap = _CHAT_IMAGE_UPLOAD_MAX_BYTES
+    async with streamed_upload(request, cap, _over_cap("Image", cap)) as upload:
+        def _run():
+            head = upload.file.read(64)
+            declared = (upload.content_type or "").split(";", 1)[0].strip() or "application/octet-stream"
+            png, mime_type, ext = _check_chat_image(
+                head, upload.size or 0, declared, lambda: head + upload.file.read())
+            source, size = (upload.file, upload.size or 0) if png is None else (png, len(png))
+            return _store_chat_image(
+                source, size, mime_type, ext, upload.filename, request.query_params.get("profile"))
+
+        return await asyncio.to_thread(_run)
 
 
-def _chat_image_extension(data: bytes) -> str | None:
-    head = data[:16]
-    if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
-        return ".webp"
-    for sig, ext in _CHAT_IMAGE_MAGIC:
-        if head.startswith(sig):
-            return ext
-    return None
-
-
-# HEIC/AVIF pastes (iPhone photos on macOS arrive as HEIC behind an image/png data URL) are
-# re-encoded to PNG. Dimensions are checked before decoding so a small file cannot claim a huge
-# canvas, and camera-sized photos shrink to a 2048 px long edge; screenshots keep every pixel.
-_HEIF_MAX_DECODE_PIXELS = 100_000_000
-_HEIF_DOWNSCALE_PIXELS = 4_000_000
-_HEIF_MAX_EDGE = 2048
-
-
-def _transcode_heif_to_png(data: bytes) -> bytes | None:
-    from io import BytesIO
-
-    try:
-        from PIL import Image
-    except ImportError:
-        return None
-    try:
-        import pillow_heif
-
-        pillow_heif.register_heif_opener()
-    except ImportError:  # Pillow still decodes AVIF natively
-        pass
-    try:
-        with Image.open(BytesIO(data)) as image:
-            if image.width * image.height > _HEIF_MAX_DECODE_PIXELS:
-                return None
-            if image.width * image.height > _HEIF_DOWNSCALE_PIXELS:
-                image.thumbnail((_HEIF_MAX_EDGE, _HEIF_MAX_EDGE), Image.Resampling.LANCZOS)
-            if image.mode not in {"RGB", "RGBA", "L"}:
-                image = image.convert("RGBA")
-            out = BytesIO()
-            image.save(out, format="PNG")
-            return out.getvalue()
-    except (OSError, ValueError, Image.DecompressionBombError) as exc:
-        logger.info("chat image upload: could not transcode HEIF to PNG: %s", exc)
-        return None
-
-
-def _decode_chat_image_upload(payload: ChatImageUpload) -> tuple[bytes, str, str]:
-    data, mime_type = _decode_data_url(payload.data_url)
-    if not mime_type.lower().startswith("image/"):
-        raise HTTPException(status_code=400, detail="Upload payload must be an image")
-    if len(data) > _CHAT_IMAGE_UPLOAD_MAX_BYTES:
-        mb = _CHAT_IMAGE_UPLOAD_MAX_BYTES // (1024 * 1024)
-        raise HTTPException(status_code=413, detail=f"Image is too large; cap is {mb} MB")
-    ext = _chat_image_extension(data)
-    if ext not in _CHAT_IMAGE_ALLOWED_EXTENSIONS:
-        from tools.vision_tools_image_prep import _detect_image_mime_type_from_bytes
-
-        heif_mime = _detect_image_mime_type_from_bytes(data[:64])
-        if heif_mime in {"image/heic", "image/avif"}:
-            png = _transcode_heif_to_png(data)
-            if png is None:
-                raise HTTPException(
-                    status_code=400, detail=f"Could not convert {heif_mime} image; save it as PNG or JPEG first",
-                )
-            return png, "image/png", ".png"
-        raise HTTPException(status_code=400, detail="Unsupported image type")
-    return data, mime_type, ext
-
-
-@router.post("/api/chat/image-upload")
 async def upload_chat_image(payload: ChatImageUpload, profile: Optional[str] = None):
     """Persist a browser clipboard image where the embedded TUI can read it.
 
@@ -816,41 +749,14 @@ async def upload_chat_image(payload: ChatImageUpload, profile: Optional[str] = N
     """
     def _run():
         data, mime_type, ext = _decode_chat_image_upload(payload)
-        home = resolve_upload_home(profile)
-        from hermes_constants import apply_secure_dir_policy, assert_named_profile_home_live
+        return _store_chat_image(data, len(data), mime_type, ext, payload.filename, profile)
 
-        img_dir = ensure_profile_subdir(
-            home,
-            str(_chat_image_dir(home).relative_to(home)),
-            denied="Image directory is not writable",
-            failed="Could not create image directory",
-        )
-        apply_secure_dir_policy(img_dir, home=home)
-        stem = Path(_sanitize_chat_image_filename(payload.filename)).stem or "pasted-image"
-        stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", stem).strip("._-") or "pasted-image"
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        target = img_dir / f"dashboard_{ts}_{secrets.token_hex(4)}_{stem}{ext}"
-
-        with removed_on_failure(target):
-            with _io_errors("Image directory is not writable", "Could not write image"):
-                target.write_bytes(data)
-            try:
-                # A deletion recorded while the bytes were written wins: never report a path in it.
-                assert_named_profile_home_live(home)
-            except FileNotFoundError as exc:
-                raise HTTPException(status_code=404, detail="Profile was deleted during upload") from exc
-
-        return {
-            "ok": True,
-            "path": str(target),
-            "name": target.name,
-            "bytes": len(data),
-            "mime_type": mime_type,
-        }
-
-    # The body does file I/O: keep it off the loop. It resolves the profile home without
-    # entering _profile_scope, so a paste never queues behind its process-wide skills lock.
+    # The body does file I/O: keep it off the loop.
     return await asyncio.to_thread(_run)
+
+
+router.add_api_route("/api/chat/image-upload", upload_chat_image, methods=["POST"],
+                     route_class_override=multipart_upload_route(_upload_chat_image_file))
 
 
 # MIME a staged clip is admitted under (a server-owned queue's ``attachments``); others fall back to
@@ -863,7 +769,30 @@ _CHAT_MEDIA_MIMES = {
 }
 
 
-@router.post("/api/chat/media-upload")
+def _store_chat_clip(source: bytes | BinaryIO, size: int, filename: str | None, profile: str | None) -> dict[str, Any]:
+    from agent.media_input import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, media_kind
+
+    if size > CHAT_MEDIA_MAX_BYTES:
+        raise HTTPException(status_code=413, detail=_over_cap("Clip", CHAT_MEDIA_MAX_BYTES))
+    name = _sanitize_chat_image_filename(filename)
+    ext = Path(name).suffix.lower()
+    if ext not in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported audio or video type")
+    stored = _store_chat_upload(source, size, name, ext, profile, fallback="clip", failed="Could not write clip")
+    # The streams decide (an audio-only .mp4/.webm/.mkv is audio), as the gateway's own staging does.
+    kind = media_kind(Path(stored["path"])) or ("audio" if ext in AUDIO_EXTENSIONS else "video")
+    subtype = _CHAT_MEDIA_MIMES.get(ext, f"/{ext.lstrip('.')}").split("/", 1)[1]
+    return {**stored, "mime_type": f"{kind}/{subtype}"}
+
+
+async def _upload_chat_media_file(request: Request) -> dict[str, Any]:
+    """``media-upload`` with the clip as a multipart ``file``: streamed, never held whole in memory."""
+    cap = CHAT_MEDIA_MAX_BYTES
+    async with streamed_upload(request, cap, _over_cap("Clip", cap)) as upload:
+        return await asyncio.to_thread(
+            _store_chat_clip, upload.file, upload.size or 0, upload.filename, request.query_params.get("profile"))
+
+
 async def upload_chat_media(payload: ChatImageUpload, profile: Optional[str] = None):
     """Persist a browser-picked audio file or video where the gateway can read it.
 
@@ -871,46 +800,12 @@ async def upload_chat_media(payload: ChatImageUpload, profile: Optional[str] = N
     gateway-visible path with ``media.attach``, which decides per model whether it goes in
     natively. Stored beside pasted images under ``HERMES_HOME/images/``.
     """
-    from agent.media_input import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, media_kind
+    data, _mime = await asyncio.to_thread(_decode_data_url, payload.data_url)
+    return await asyncio.to_thread(_store_chat_clip, data, len(data), payload.filename, profile)
 
-    def _run():
-        data, _mime = _decode_data_url(payload.data_url)
-        if len(data) > CHAT_MEDIA_MAX_BYTES:
-            mb = CHAT_MEDIA_MAX_BYTES // (1024 * 1024)
-            raise HTTPException(status_code=413, detail=f"Clip is too large; cap is {mb} MB")
-        name = _sanitize_chat_image_filename(payload.filename)
-        ext = Path(name).suffix.lower()
-        if ext not in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS:
-            raise HTTPException(status_code=400, detail="Unsupported audio or video type")
-        home = resolve_upload_home(profile)
-        from hermes_constants import apply_secure_dir_policy, assert_named_profile_home_live
 
-        media_dir = ensure_profile_subdir(
-            home,
-            str(_chat_image_dir(home).relative_to(home)),
-            denied="Image directory is not writable",
-            failed="Could not create image directory",
-        )
-        apply_secure_dir_policy(media_dir, home=home)
-        stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(name).stem).strip("._-") or "clip"
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        target = media_dir / f"dashboard_{ts}_{secrets.token_hex(4)}_{stem}{ext}"
-
-        with removed_on_failure(target):
-            with _io_errors("Image directory is not writable", "Could not write clip"):
-                target.write_bytes(data)
-            try:
-                assert_named_profile_home_live(home)
-            except FileNotFoundError as exc:
-                raise HTTPException(status_code=404, detail="Profile was deleted during upload") from exc
-
-        # The streams decide (an audio-only .mp4/.webm/.mkv is audio), as the gateway's own staging does.
-        kind = media_kind(target) or ("audio" if ext in AUDIO_EXTENSIONS else "video")
-        subtype = _CHAT_MEDIA_MIMES.get(ext, f"/{ext.lstrip('.')}").split("/", 1)[1]
-        mime_type = f"{kind}/{subtype}"
-        return {"ok": True, "path": str(target), "name": target.name, "bytes": len(data), "mime_type": mime_type}
-
-    return await asyncio.to_thread(_run)
+router.add_api_route("/api/chat/media-upload", upload_chat_media, methods=["POST"],
+                     route_class_override=multipart_upload_route(_upload_chat_media_file))
 
 
 @router.get("/api/files")
@@ -922,11 +817,13 @@ def list_managed_files(request: Request, path: Optional[str] = None):
         raise HTTPException(status_code=400, detail="Path is not a directory")
 
     stores, base = _local_stores(), os.path.realpath(target)
+    near = stores_near(stores, base)
     with _io_errors("Directory is not readable", "Could not read directory"), os.scandir(target) as scan:
         entries = []
         for entry in scan:
             entry_path = Path(entry.path)
-            if _is_local_sensitive_path(entry_path, stores, _scan_entry_realpath(base, entry)):
+            real = _scan_entry_realpath(base, entry)
+            if _is_local_sensitive_path(entry_path, stores if real is None else near, real):
                 continue
             metadata = _managed_file_entry(policy, entry_path, skip_missing=True)
             if metadata is not None:
@@ -1304,10 +1201,12 @@ _FS_LIST_ERRNO = (
 
 def _fs_list_entries(target: Path) -> list[dict[str, Any]]:
     entries, stores, base = [], _local_stores(), os.path.realpath(target)
+    near = stores_near(stores, base)
     with os.scandir(target) as scan:
         for entry in scan:
             real = _scan_entry_realpath(base, entry)
-            if entry.name in _FS_READDIR_HIDDEN or _is_local_sensitive_path(Path(entry.path), stores, real):
+            if entry.name in _FS_READDIR_HIDDEN or _is_local_sensitive_path(
+                    Path(entry.path), stores if real is None else near, real):
                 continue
             entries.append({
                 "name": entry.name,
@@ -1522,7 +1421,7 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
 
 
 def _configured_terminal_backend(profile: Optional[str] = None) -> str:
-    with _profile_scope(profile):
+    with _config_profile_scope(profile):
         terminal = dict(load_config().get("terminal") or {})
     return str(terminal.get("backend") or "local").strip().lower()
 

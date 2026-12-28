@@ -37,6 +37,9 @@ export const zhHantBoot = {
       gatewaySignInRequired: '需要閘道登入',
       ipcBridgeUnavailable: '桌面 IPC 橋接器不可用。'
     },
+    causes: {
+      savedState: '此版本的 Hermes 無法讀取你儲存的部分工作，因此沒有啟動。'
+    },
     failure: {
       title: 'Hermes 無法啟動',
       description: '背景閘道未啟動。請嘗試下面的復原步驟。這裡的操作不會刪除您的聊天或設定。',
@@ -49,6 +52,8 @@ export const zhHantBoot = {
       back: '返回',
       openLogs: '開啟記錄',
       repairHint: '修復會重新執行安裝程式，在新機器上可能需要幾分鐘。',
+      savedStateGuide: '開啟復原指南',
+      savedStateHint: '如果你最近換回了舊版 Hermes，請重新安裝較新的版本。否則，請依照指南還原更新前的對話。',
       remoteSignInHint: signInLabel =>
         `先登出已儲存的遠端瀏覽器工作階段，然後開啟${signInLabel}。使用本機閘道可切換至內建後端。`,
       signOutAndSignIn: '登出並重新登入',
@@ -79,6 +84,11 @@ export const zhHantBoot = {
   },
   remoteDisplayBanner: {
     message: reason => `軟體繪圖已啟用 — 偵測到遠端顯示（${reason}）。為防止畫面閃爍，已停用 GPU 加速。`
+  },
+  previewDraft: {
+    discardTitle: '捨棄未儲存的變更？',
+    discardBody: label => `${label} 有尚未儲存的變更。關閉分頁會捨棄這些變更。`,
+    discardConfirm: '捨棄變更'
   },
   butterbar: {
     goTo: (index, total) => `顯示第 ${index} 則通知，共 ${total} 則`,
@@ -412,6 +422,7 @@ export const zhHantBoot = {
   TranslationOverrides,
   | 'boot'
   | 'remoteDisplayBanner'
+  | 'previewDraft'
   | 'butterbar'
   | 'promptNotices'
   | 'keepAwakeOffer'

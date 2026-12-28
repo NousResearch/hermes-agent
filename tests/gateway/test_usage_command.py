@@ -300,7 +300,7 @@ class TestUsageContextBreakdown:
         }
 
         with patch("agent.rate_limit_tracker.format_rate_limit_compact", return_value="RPM: 50/60"), \
-             patch("agent.context_breakdown.compute_session_context_breakdown", return_value=fake_payload):
+             patch("agent.compaction.context_breakdown.compute_session_context_breakdown", return_value=fake_payload):
             result = await runner._handle_usage_command(event)
 
         # Localized header + at least the two non-zero category labels appear,

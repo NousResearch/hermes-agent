@@ -75,6 +75,8 @@ class PendingControls:
                 prompt['why'] = _redact_approval_command(data['why'])
             if (effect := redact_effect(data.get('effect'))) is not None:
                 prompt['effect'] = effect
+            if data.get('file_diff'):  # a file write's change, redacted where it was built (files/guards.py)
+                prompt['file_diff'] = deepcopy(data['file_diff'])
             if 'edit' in data:
                 prompt['edit'] = deepcopy(data['edit'])
                 prompt['choices'] = ['once', 'deny']

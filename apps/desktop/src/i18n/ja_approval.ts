@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const jaApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: 'Hermes ゲートウェイが接続されていません',
   sendFailed: '承認応答を送信できませんでした',
+  alreadyAnswered: 'このリクエストは回答済みです。今回の選択は確認できませんでした。',
+  permanentUnconfirmed: 'このリクエストは回答済みです。常に許可されたかどうかは確認できませんでした。',
   run: '実行',
   command: 'コマンド',
   moreOptions: 'その他の承認オプション',
@@ -46,6 +48,10 @@ export const jaApproval: Partial<ApprovalCopy> = {
     allow: '許可',
     deny: '許可しない',
     askFailed: '回答を保存できませんでした'
+  },
+  fileEdit: {
+    title: 'このファイル変更を許可しますか？',
+    partial: 'この変更は長すぎるため全体を表示できません。中間部分は省略されています。'
   },
   schedule: {
     title: 'このジョブをスケジュールしますか？',

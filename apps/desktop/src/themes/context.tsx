@@ -23,7 +23,7 @@ import {
   useState
 } from 'react'
 
-import { $registryVersion } from '@/contrib/registry'
+import { useContributions } from '@/contrib/react/use-contributions'
 import { matchesQuery, useMediaQuery } from '@/hooks/use-media-query'
 import { persistString, persistStringRecord, storedString, storedStringRecord } from '@/lib/storage'
 import { recordFeatureUse } from '@/store/desktop-metrics'
@@ -56,7 +56,7 @@ import {
 import { $pendingModeApply } from './request'
 import { retintTheme } from './retint'
 import type { DesktopTheme, DesktopThemeColors, DesktopThemeTypography } from './types'
-import { $userThemes, listAllThemes, resolveTheme } from './user-themes'
+import { $userThemes, listAllThemes, resolveTheme, THEMES_AREA } from './user-themes'
 
 // Legacy global skin (pre per-profile themes). Still the inheritance fallback
 // for any profile without its own assignment, so single-profile users and old
@@ -612,7 +612,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const backendThemes = useStore($backendThemes)
   const backendProfileSkins = useStore($backendProfileSkins)
   const backendCustomCSS = useStore($backendCustomCSS)
-  const registryVersion = useStore($registryVersion)
+  // The themes area alone: every tab that registers bumps the registry's global version, and
+  // following that rebuilt an identical theme for every reader on each chat switch.
+  const contributedThemes = useContributions(THEMES_AREA)
 
   const portalShell = usePortalShell()
 
@@ -625,9 +627,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
           label,
           description
         })),
-    // userThemes + backendThemes + registryVersion ARE listAllThemes' reactivity.
+    // userThemes + backendThemes + contributedThemes ARE listAllThemes' reactivity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [portalShell, userThemes, backendThemes, registryVersion]
+    [portalShell, userThemes, backendThemes, contributedThemes]
   )
 
   const [appearance, setAppearanceState] = useState(() => readAppearance(profileKey))
@@ -679,7 +681,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     // normalizeSkin resolves through the merged registry and the shell's default;
     // the stores are its reactivity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [effectiveThemeName, portalShell, userThemes, backendThemes, registryVersion]
+    [effectiveThemeName, portalShell, userThemes, backendThemes, contributedThemes]
   )
 
   const paintedName = preview ? preview.name : committedName
@@ -692,7 +694,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     // skin (live theme authoring) must repaint, not just a name switch. The
     // backend CSS store matters the same way for built-in-named user skins.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [paintedName, paintedMode, userThemes, backendThemes, backendCustomCSS, registryVersion]
+    [paintedName, paintedMode, userThemes, backendThemes, backendCustomCSS, contributedThemes]
   )
 
   // Unsaved accent preview (dev picker, onboarding accent card). `null` returns

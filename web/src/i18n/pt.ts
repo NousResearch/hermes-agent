@@ -800,6 +800,12 @@ export const pt: Translations = {
     logTruncated: "(a mostrar os últimos 100 KB — registo completo em ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `O seu início de sessão anterior em ${name} continua em uso.`,
+    keep: "Manter",
+    signOut: "Terminar sessão",
+    signedOut: (name: string) => `Sessão terminada em ${name}.`,
+  },
   channelsCatalog: {
     title: "Disponível para instalar",
     hint: "Plataformas de mensagens do catálogo de plugins do Hermes. Instalar uma adiciona e ativa o plugin e depois abre a configuração.",

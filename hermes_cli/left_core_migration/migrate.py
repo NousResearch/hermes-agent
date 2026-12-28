@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from home_retirement import per_home
 from hermes_cli.memory_provider_migration import (
     _failed_recently, _failure_count, _failure_stamp, _home_consent, _home_label, _install_command, _interactive,
     _note_failure, _unattended_consent, kept_off_sentence,
@@ -92,7 +93,7 @@ def serve_notices_on_stderr() -> None:
     _terminal_front_end = True
 
 
-_attempted: set[str] = set()
+_attempted: set[str] = per_home(set())
 # The :func:`settings_fingerprint` each home in ``_attempted`` was last tried with.
 _attempted_with: dict[str, str] = {}
 

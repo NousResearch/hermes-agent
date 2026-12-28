@@ -32,8 +32,9 @@ export function routeClipboardToComposer(clipboard: DataTransfer): boolean {
     return requestComposerFilePaste(files)
   }
 
-  const blobs = extractClipboardImageBlobs(clipboard)
-  const text = sanitizeComposerInput(clipboard.getData('text').trim())
+  const clipboardText = clipboard.getData('text').trim()
+  const blobs = extractClipboardImageBlobs(clipboard, clipboardText)
+  const text = sanitizeComposerInput(clipboardText)
 
   if (blobs.length > 0) {
     requestComposerAttachImages(blobs)

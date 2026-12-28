@@ -3,7 +3,8 @@
 Server-side port of Desktop's SSH attach path (``apps/desktop/electron/ssh-connection.ts`` +
 ``remote-lifecycle.ts``). ``ensure_tunnel`` opens (or reuses) a ControlMaster to the registry
 entry's host, starts or attaches a provably-owned ``serve --isolated`` there and forwards a
-127.0.0.1-only local port to it. Linux/macOS on both ends.
+127.0.0.1-only local port to it. The remote is Linux/macOS; a Windows gateway has no ControlMaster and
+uses ``gateway_connections_ssh_nomux``.
 
 Ownership is scoped to THIS gateway's connections store, not to a Desktop install: two clients
 sharing one remote never reap each other's serve. The serve's session token lives in process memory
@@ -17,6 +18,7 @@ import hashlib
 import os
 import re
 import secrets
+import sys
 import tempfile
 import threading
 import time
@@ -153,6 +155,24 @@ def _probe_reuse_proof(base_url: str, token: str, spawn_nonce: str) -> str:
     return classify_ssh_reuse_proof(response.json(), spawn_nonce)
 
 
+def _has_mux() -> bool:
+    return sys.platform != "win32"
+
+
+def _open_connection(connection: dict, root: Path, oid: str) -> SshConnection:
+    ssh_binary = resolve_ssh_binary()
+    if _has_mux():
+        ssh = SshConnection(_endpoint(connection, root, oid), ssh_binary=ssh_binary)
+    else:
+        from hermes_cli.gateway_connections_ssh_nomux import NoMuxSshConnection
+        ssh = NoMuxSshConnection(SshEndpoint(
+            host=str(connection.get("host") or ""), user=str(connection.get("user") or ""),
+            port=int(connection.get("port") or 22), key_path=str(connection.get("keyPath") or "")),
+            ssh_binary=ssh_binary)
+    ssh.open()
+    return ssh
+
+
 def _endpoint(connection: dict, root: Path, oid: str) -> SshEndpoint:
     host, user = str(connection.get("host") or ""), str(connection.get("user") or "")
     port = int(connection.get("port") or 22)
@@ -214,12 +234,9 @@ def ensure_tunnel(connection: dict, *, root: Path | None = None) -> SshTarget:
 
 
 def _bootstrap(connection: dict, root: Path, previous: _Tunnel | None) -> SshTarget:
-    # Check platform/binary support before _endpoint() computes a POSIX control dir (os.getuid()).
-    ssh_binary = resolve_ssh_binary()
     connection_id = str(connection["id"])
     oid = ownership_id(root, connection_id)
-    ssh = SshConnection(_endpoint(connection, root, oid), ssh_binary=ssh_binary)
-    ssh.open()
+    ssh = _open_connection(connection, root, oid)
     reuse_token = previous.connected.token if previous else ""
     try:
         connected = connect(ConnectDeps(

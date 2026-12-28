@@ -37,7 +37,7 @@ _checkout_root = _Path(__file__).resolve().parents[3]
 if str(_checkout_root) not in sys.path:
     sys.path.append(str(_checkout_root))
 
-from agent.compaction.compression_marker import ELISION_MARKER_MAX_LEN, elide
+from agent.compaction.stubs import ELISION_MARKER_MAX_LEN, elide
 from agent.i18n import t
 from agent.retry_utils import parse_retry_after_seconds
 from agent.secret_scope import get_secret
@@ -67,8 +67,8 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .block_kit import render_blocks, sanitize_blocks
     from .adapter_slash_lane import SlashHandoffLanes
     from .adapter_slash_reply import (
-        attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
-        reply_owner_bound, slash_reply_owner)
+        answered_privately, attach_reply_owner, bind_reply_owner, follow_up_owner_bound, later_reply_owner,
+        private_channel_asker, queued_text_is_private, raw_owner_bound, reply_is_private, reply_owner_bound, slash_reply_owner)
     from .adapter_slash_payload import slash_command_text, slash_thread_id
     from .adapter_reactions_context import abandon_eyes_reaction, slack_reactions_marker
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
@@ -89,8 +89,8 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from block_kit import render_blocks, sanitize_blocks  # type: ignore
     from adapter_slash_lane import SlashHandoffLanes  # type: ignore
     from adapter_slash_reply import (  # type: ignore
-        attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
-        reply_owner_bound, slash_reply_owner)
+        answered_privately, attach_reply_owner, bind_reply_owner, follow_up_owner_bound, later_reply_owner,
+        private_channel_asker, queued_text_is_private, raw_owner_bound, reply_is_private, reply_owner_bound, slash_reply_owner)
     from adapter_slash_payload import slash_command_text, slash_thread_id  # type: ignore
     from adapter_reactions_context import abandon_eyes_reaction, slack_reactions_marker  # type: ignore
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
@@ -1508,7 +1508,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     async def _post_ephemeral_fallback(
         self, chat_id: str, ctx: dict[str, Any], chunks: list[str]) -> tuple[int, str]:
         """Deliver slash-reply ``chunks`` via ``chat.postEphemeral`` (the private lane once the
-        response_url fails or is used up; no 5-POST cap, but it cannot replace the ack). Returns
+        response_url fails or is used up; no 5-POST cap, but it cannot replace the ack). A ``late``
+        result goes to the asker's direct message, and here only if that fails. Returns
         ``(chunks delivered, error)``. See #19688."""
         user_id = ctx.get("user_id", "")
         if not user_id:
@@ -1521,7 +1522,17 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 logger.warning("[Slack] no client for workspace %s; slash reply not sent", team)
                 return 0, f"no Slack client for workspace {team}"
             client = self._get_client(chat_id, team_id=team or None)
+            dm = (await self._file_target(chat_id, None))[0] if ctx.get("late") else None
             for chunk in chunks:
+                if dm is not None:
+                    try:
+                        await client.chat_postMessage(
+                            channel=dm, text=chunk, mrkdwn=True, **_slack_unfurl_kwargs(self.config.extra))
+                        delivered += 1
+                        continue
+                    except Exception:
+                        logger.warning("[Slack] late private result: direct message failed", exc_info=True)
+                        dm = None
                 result = await client.chat_postEphemeral(channel=chat_id, user=user_id, text=chunk)
                 payload = _slack_response_payload(result)
                 if not payload.get("ok"):
@@ -2051,7 +2062,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         metadata: Optional[dict[str, Any]] = None,
     ) -> bool:
         """Placement eligibility independent of connection/stream availability."""
-        return self._native_task_card_key(chat_id, reply_to, metadata) is not None
+        return private_channel_asker(chat_id) is None and self._native_task_card_key(chat_id, reply_to, metadata) is not None
 
     async def send_native_task_card_progress(
         self, chat_id: str, tasks: list[dict[str, str]], *, title: Optional[str] = None,
@@ -2482,6 +2493,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         ``content`` is the full accumulated text (append-only within one text segment)."""
         if not self._app:
             return SendResult(success=False, error="Not connected")
+        if private_channel_asker(chat_id) is not None:
+            return SendResult(success=False, error="a native stream is public, this answer is private")
         if self._native_stream_unsupported:
             return SendResult(success=False, error="native streaming unsupported")
         text = self._strip_stream_cursor(content)
@@ -2913,6 +2926,15 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 return metadata["thread_ts"]
         return reply_to
 
+    async def _file_target(self, chat_id: str, thread_ts: Optional[str]) -> tuple[str, Optional[str]]:
+        """Where a file goes: Slack has no ephemeral upload, so one that belongs to a private slash answer goes
+        to the asker's direct message, never into the channel."""
+        asker = private_channel_asker(chat_id)
+        if asker is None:
+            return chat_id, thread_ts
+        # A DM that cannot be opened leaves the user id, which Slack refuses as an upload target.
+        return await self._ensure_dm_conversation(asker["user_id"], team_id=asker["team_id"] or None), None
+
     async def _upload_with_retry(
         self, chat_id: str, file_path: Optional[str], filename: str, caption: Optional[str],
         thread_ts: Optional[str], metadata: Optional[dict[str, Any]], label: str = "Upload", *,
@@ -2920,6 +2942,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         """``files_upload_v2`` of a local path (or in-memory ``content``) with up to
         ``attempts`` tries on transient errors; re-raises otherwise."""
         source = {"file": file_path} if content is None else {"content": content}
+        chat_id, thread_ts = await self._file_target(chat_id, thread_ts)
         for attempt in range(attempts):
             try:
                 result = await self._client_for(chat_id, metadata).files_upload_v2(
@@ -3007,9 +3030,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 logger.info(
                     "[Slack] Sending %d image(s) in single files_upload_v2 (chunk %d/%d)",
                     len(file_uploads), chunk_idx + 1, len(chunks))
+                target, target_ts = await self._file_target(chat_id, thread_ts)
                 await self._client_for(chat_id, metadata).files_upload_v2(
-                    channel=chat_id, file_uploads=file_uploads, initial_comment=initial_comment,
-                    thread_ts=thread_ts)
+                    channel=target, file_uploads=file_uploads, initial_comment=initial_comment,
+                    thread_ts=target_ts)
                 self._record_uploaded_file_thread(chat_id, thread_ts, metadata)
                 delivered = True
             except Exception as e:
@@ -5548,7 +5572,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         """Clarify prompt as Block Kit buttons: one ``hermes_clarify_choice_<idx>`` per option
         (value ``clarify_id|idx``) plus "✏️ Other…" (``hermes_clarify_other``), which flips the
         entry into text-capture mode for the gateway's text-intercept. No choices → base impl."""
-        if not choices:
+        asker = private_channel_asker(chat_id)
+        if choices and asker is not None and asker.get("late"):  # its answers go to the direct message: buttons too
+            chat_id, metadata = (await self._file_target(chat_id, None))[0], {"slack_team_id": asker["team_id"]}
+            asker = None
+        if not choices or asker is not None:  # buttons would show it to the channel
             return await super().send_clarify(
                 chat_id=chat_id, question=question, choices=choices, clarify_id=clarify_id,
                 session_key=session_key, metadata=metadata)
@@ -6273,7 +6301,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             ahead, handed_off = self._slash_lanes.reserve(lane)
         # This invocation's replies go ephemeral. COMMAND events only: free-form
         # "/hermes <question>" replies must stay public.
-        if command.get("response_url") and user_id and channel_id and text.startswith("/"):
+        if command.get("response_url") and user_id and channel_id and answered_privately(text):
             attach_reply_owner(command, user_id, channel_id, team_id)
         try:
             if lane is not None:
@@ -6302,6 +6330,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     def reply_is_private(self, event: MessageEvent) -> bool:
         # Duck-typed gateway hook: the delivery ledger and restart resume skip a private-reply turn.
         return reply_is_private(event)
+
+    def private_reply_lane(self, event: MessageEvent) -> Optional[dict[str, Any]]:
+        # Duck-typed gateway hook: a private command queued before a restart, answered after it.
+        return later_reply_owner(event, self._SLASH_URL_POSTS)
+
+    queued_text_is_private = staticmethod(queued_text_is_private)  # duck-typed gateway hook: rows without a mark
 
     def _build_thread_session_key(
         self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "", *,

@@ -1158,3 +1158,41 @@ def test_a_platform_plugin_that_loaded_while_the_gateway_started_is_started(tmp_
     finally:
         platform_registry.unregister("latechat")
     assert started == ["latechat"]
+
+
+def test_the_watcher_start_loads_no_bundled_platform_and_no_plugin_on_the_event_loop(tmp_path, monkeypatch):
+    """The check for a late platform plugin imports only what could be one: a bundled adapter nobody configured
+    stays unloaded, and a third-party plugin's import never holds the event loop."""
+    import threading
+
+    from gateway.config import Platform, load_gateway_config
+    from gateway.platform_registry import PlatformEntry, PlatformRegistry
+    from gateway.run import GatewayRunner
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("{}\n", encoding="utf-8")
+    runner = GatewayRunner(load_gateway_config())
+    registry = PlatformRegistry()
+    monkeypatch.setattr("gateway.platform_registry.platform_registry", registry)
+    loaded: dict[str, int] = {}
+
+    def deferred(name):
+        def load():
+            loaded[name] = threading.get_ident()
+            registry.register(PlatformEntry(name=name, label=name, adapter_factory=lambda cfg: None,
+                                            check_fn=lambda: True, source="plugin"))
+        registry.register_deferred(name, load)
+
+    bundled = min(Platform._bundled_plugin_platforms()[0])
+    deferred(bundled)
+    deferred("latechat")
+    reconciled: list[str] = []
+
+    async def _reconcile(profile, *, reason):
+        reconciled.append(reason)
+
+    monkeypatch.setattr(runner, "reconcile_profile_platforms", _reconcile)
+    asyncio.run(runner._start_primary_platform_watch())
+    assert list(loaded) == ["latechat"]
+    assert loaded["latechat"] != threading.get_ident()
+    assert reconciled == ["plugin-loaded-during-start"]

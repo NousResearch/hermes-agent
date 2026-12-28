@@ -6,6 +6,7 @@ import { isTodoToolName, parseTodos } from '@/lib/todos'
 import { effectiveToolCall } from '@/lib/tool-media-renderers'
 import { isCardToolName } from '@/lib/tool-render-class'
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
+import { untrustedToolPayload } from '@/lib/untrusted-tool-result'
 import type { SessionMessage, StoredToolCallLabels } from '@/types/hermes'
 
 import { textFromUnknown } from './text-coerce'
@@ -1074,7 +1075,8 @@ export function parseStoredToolResult(content: unknown): unknown {
     return content
   }
 
-  const textContent = textFromUnknown(content)
+  const storedText = textFromUnknown(content)
+  const textContent = untrustedToolPayload(storedText) ?? storedText
 
   if (!textContent.trim()) {
     return ''

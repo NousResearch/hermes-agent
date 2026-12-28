@@ -92,7 +92,8 @@ def test_execute_failure_validates_account_choice_and_drops_unknown_or_misplaced
 # Every contract execute code at its contract status: whether the failure says how the call ended.
 _SETTLES = {"TOOL_NOT_ALLOWED": True, "CONNECTION_REQUIRED": True, "CONNECTION_EXPIRED": True, "ALIAS_REQUIRED": True,
             "ALIAS_UNKNOWN": True, "INVALID_ARGUMENTS": True, "TOOL_NOT_FOUND": True, "PROVIDER_ERROR": True,
-            "PROVIDER_RATE_LIMITED": True, "POLICY_UNAVAILABLE": True, "PROVIDER_TIMEOUT": False, "GATEWAY_ERROR": False}
+            "PROVIDER_RATE_LIMITED": True, "POLICY_UNAVAILABLE": True, "PROVIDER_TIMEOUT": False, "GATEWAY_ERROR": False,
+            "BACKEND_OFF": True, "DB_OUTCOME_UNKNOWN": False, "FEEDBACK_NOT_CONFIRMED": False}
 
 
 def test_every_contract_execute_code_is_classified_for_its_outcome():
@@ -114,7 +115,10 @@ def test_every_contract_execute_code_is_classified_for_its_outcome():
     ("OUTCOME_UNKNOWN", "backend", 500, False),
     ("OUTCOME_UNKNOWN", None, None, False),    # a legacy slot saying it does not know
     ("PROVIDER_TIMEOUT", None, 400, False),    # the code wins over a 4xx
+    ("DB_OUTCOME_UNKNOWN", "backend", 422, False),
+    ("FEEDBACK_NOT_CONFIRMED", "backend", 429, False),
     ("NEW_BACKEND_CODE", "backend", None, False),
+    ("NEW_BACKEND_CODE", "backend", 409, False),  # accepted, then the service behind the gateway failed
     ("RATE_LIMITED", None, 429, True),         # a 4xx refuses the request itself
     ("TRANSPORT_ERROR", None, 422, True),
     ("NEW_PRODUCT_CODE", "product", 502, True),

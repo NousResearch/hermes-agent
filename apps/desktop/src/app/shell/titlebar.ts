@@ -1,4 +1,11 @@
+import { createContext } from 'react'
+
 import type { HermesConnection } from '@/global'
+
+/** Dynamic `--titlebar-tools-width` delivered directly to `ChatHeader` instead of
+ *  as an inherited CSS custom property on the root wrapper around the entire app
+ *  subtree (where changing it on sidebar/right-panel toggles restyled every node). */
+export const TitlebarToolsWidthContext = createContext<string | undefined>(undefined)
 
 export const TITLEBAR_HEIGHT = 34
 /** Browser touch chrome: the band (and the controls flush in it) are 44px

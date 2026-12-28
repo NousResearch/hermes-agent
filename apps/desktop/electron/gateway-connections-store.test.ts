@@ -630,6 +630,45 @@ test('a win32 write gives the registry and token temp files the owner-only DACL'
   }
 })
 
+test('on win32 this process reads its own sign-in write back without a second icacls; another writer’s file gets one', () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const tokens = path.join(root, GATEWAY_CONNECTION_TOKENS_FILE)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const aclTargets = () => aclExec.calls.filter(call => call.file === 'icacls').map(call => String(call.args[0]))
+
+  store.read()
+  aclExec.calls.length = 0
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+
+  try {
+    const io = store.nativeTokenIo()
+    io.writeStoreText(
+      JSON.stringify({ 'https://hand.example': { encoding: 'plain', value: JSON.stringify(tokenSet('win')) } })
+    )
+    assert.match(io.readStoreText(), /hand\.example/)
+    assert.equal(aclTargets().filter(target => target === tokens).length, 0)
+
+    fs.utimesSync(tokens, 1, 1) // another writer's replacement carries its own mtime
+    io.readStoreText()
+    assert.equal(aclTargets().filter(target => target === tokens).length, 1)
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
+test.skipIf(process.platform === 'win32')('a sign-in file loosened right after a save is private again once read', () => {
+  const { root, userData } = scratch()
+  const io = storeFor(root, userData).nativeTokenIo()
+  const tokens = path.join(root, GATEWAY_CONNECTION_TOKENS_FILE)
+  io.writeStoreText(
+    JSON.stringify({ 'https://hand.example': { encoding: 'plain', value: JSON.stringify(tokenSet('posix')) } })
+  )
+  fs.chmodSync(tokens, 0o644)
+  assert.match(io.readStoreText(), /hand\.example/)
+  assert.equal(fs.statSync(tokens).mode & 0o777, 0o600)
+})
+
 test('a lock reclaimed during the win32 ACL call keeps the newer save', () => {
   const { root, userData } = scratch()
   const store = storeFor(root, userData)
@@ -1086,16 +1125,28 @@ test("reports another app's changes even when this app writes before noticing th
   writeJson(path.join(userData, 'connections.json'), { version: 2, connections: ['a', 'b', 'c'].map(row) })
   const store = storeFor(root, userData)
   const web = storeFor(root, userData)
-  const polls = new Map<unknown, () => void>()
-  const watchFile = vi.spyOn(fs, 'watchFile').mockImplementation(((file: string, _options: unknown, poll: () => void) =>
-    void polls.set(file, poll)) as never)
+  const listeners: Array<() => void> = []
+  const watch = vi.spyOn(fs, 'watch').mockImplementation(((_dir: unknown, _options: unknown, listener: (ev: string, name: string) => void) => {
+    listeners.push(() => listener('change', path.basename(store.file)))
+    return { close: () => undefined, on: () => undefined }
+  }) as never)
+  const watchFile = vi.spyOn(fs, 'watchFile').mockImplementation(((file: string, _options: unknown, poll: () => void) => {
+    if (file === store.file) {listeners.push(poll)}
+  }) as never)
+  const intervals: Array<() => void> = []
+  const setInt = vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: () => void) => {
+    intervals.push(fn)
+    return { unref: () => undefined }
+  }) as never)
   const reported: string[][] = []
   const onRegistry = (changes: ReturnType<typeof registryChanges>) =>
     void reported.push(changes.map(change => `${change.reason} ${change.connectionId}`))
   const stop = store.watch({ onRegistry, onTokens: () => {} })
 
   try {
-    const poll = polls.get(store.file)!
+    const poll = () => {
+      for (const fn of listeners.length ? listeners : intervals) {fn()}
+    }
     const remove = (from: typeof store, id: string) => {
       const list = from.readStrict()
       from.write({ ...list, connections: list.connections.filter(entry => entry.id !== id) })
@@ -1113,6 +1164,8 @@ test("reports another app's changes even when this app writes before noticing th
     assert.deepEqual(reported, [['removed a']])
   } finally {
     stop()
+    watch.mockRestore()
     watchFile.mockRestore()
+    setInt.mockRestore()
   }
 })

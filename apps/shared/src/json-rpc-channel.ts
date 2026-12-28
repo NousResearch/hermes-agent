@@ -9,6 +9,7 @@ import {
   LIVENESS_REPROBE_DELAY_MS,
   probeGatewayLiveness
 } from './gateway-liveness-policy.js'
+import { createSteadyClock } from './steady-clock.js'
 import { DEVICE_NOT_THIS, type UserDeviceDeclaration } from './user-device.js'
 
 export type GatewayRequestId = number | string
@@ -295,6 +296,8 @@ export class JsonRpcRequestChannel {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private heartbeatSequence = 0
   private readonly outstandingPings = new Set<string>()
+  /** Silence and waits are elapsed times: the computer's clock being set back must not stretch them. */
+  private readonly now = createSteadyClock()
   private lastLivenessAt = 0
   /** Stall probe: id of the probe request currently in flight, or null when idle (never two at once). */
   private activeStallProbe: number | null = null
@@ -419,7 +422,7 @@ export class JsonRpcRequestChannel {
 
   /** Resolves once the bound generation's `client.capabilities` answer (or refusal) has settled. */
   waitForCapabilities(): Promise<void> {
-    const readyWaitLeft = this.attachedAt + READY_FRAME_WAIT_MS - Date.now()
+    const readyWaitLeft = this.attachedAt + READY_FRAME_WAIT_MS - this.now()
 
     if (this.capabilitiesReady || !this.transport || readyWaitLeft <= 0) {
       return this.capabilitiesReady ?? Promise.resolve()
@@ -458,14 +461,14 @@ export class JsonRpcRequestChannel {
    * how long the client saw nothing while the transport was already gone.
    */
   get silenceMs(): number {
-    return this.lastLivenessAt === 0 ? 0 : Math.max(0, Date.now() - this.lastLivenessAt)
+    return this.lastLivenessAt === 0 ? 0 : Math.max(0, this.now() - this.lastLivenessAt)
   }
 
   /** Bind a new connection generation. Any previous generation's heartbeat stops; its pending calls are the owner's to reject. */
   attach(transport: JsonRpcTransport): void {
     this.stopHeartbeat()
     this.transport = transport
-    this.attachedAt = Date.now()
+    this.attachedAt = this.now()
     this.lastLivenessAt = this.attachedAt
     this.backendCountsDeclines = false
     this.backendReplySurface = false
@@ -764,7 +767,7 @@ export class JsonRpcRequestChannel {
 
   /** Record inbound liveness and cancel any armed deferred stall re-probe. */
   private recordLiveness(): void {
-    this.lastLivenessAt = Date.now()
+    this.lastLivenessAt = this.now()
     this.endStallProbeEpisode()
   }
 
@@ -1026,7 +1029,7 @@ export class JsonRpcRequestChannel {
    */
   startHeartbeat(): void {
     this.stopHeartbeat()
-    this.lastLivenessAt = Date.now()
+    this.lastLivenessAt = this.now()
 
     const transport = this.transport
 
@@ -1039,7 +1042,7 @@ export class JsonRpcRequestChannel {
     // throttling), so the previous ping's pong is ~60 s old at every tick;
     // a deadline on its age alone dropped every idle hidden socket.
     let lastPingAt = 0
-    let lastTickAt = Date.now()
+    let lastTickAt = this.now()
     let previousTickLate = false
     // One probe per silence episode: a one-off late tick (an on-time tick, then
     // a stall) cannot tell local suspension from a dead peer, so it re-probes
@@ -1053,7 +1056,7 @@ export class JsonRpcRequestChannel {
         return
       }
 
-      const now = Date.now()
+      const now = this.now()
       const late = now - lastTickAt >= this.options.heartbeatIntervalMs * LATE_TICK_INTERVALS
       const stalled = late && !previousTickLate
 

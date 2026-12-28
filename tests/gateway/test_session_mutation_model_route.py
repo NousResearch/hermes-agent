@@ -291,6 +291,101 @@ async def test_a_route_that_cannot_authenticate_does_not_block_switching_away(ho
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('legacy', [False, True])
+async def test_a_chat_can_confirm_a_switch_away_from_a_removed_provider(home, endpoints, legacy):
+    from gateway.session_policy import restore_policy
+    from hermes_cli.fallback_config import get_fallback_chain
+    from persistence.core.errors import AuthorityRefusal
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages
+    from tests.gateway.test_session_resume_config_refresh import _call, _connect, _owner_authority
+
+    (a, url_a), (b, url_b) = endpoints
+    path = home / 'config.yaml'
+    old = {'base_url': url_a, 'api_key': 'key-a', 'api_mode': 'anthropic_messages'}
+    entry = {'custom_providers': [dict(old, name='previous')]} if legacy else {'providers': {'previous': old}}
+    fallback = [{'model': 'original', 'provider': 'previous'},
+                {'model': 'other', 'provider': 'custom', 'base_url': url_b, 'api_key': 'backup-token'}]
+    path.write_text(json.dumps({'model': {'provider': 'previous', 'default': 'original'},
+                                'fallback_providers': fallback, **entry}))
+    store, first = await _owner_authority(home, 'first')
+    owner = _connect(first)
+    try:
+        sid = (await _call(owner, 'session.create', request_id='chat', source='gui', cwd=str(home)))['session_id']
+        seed_messages(store.persistence, sid, {'role': 'user', 'content': 'hello'}, {'role': 'assistant', 'content': 'hi'})
+        history = conversation(store.persistence, sid)
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+    new = {'base_url': url_b, 'api_key': 'key-b', 'api_mode': 'chat_completions'}
+    profile = json.dumps({'model': {'provider': 'next', 'default': 'current'}, 'providers': {'next': new},
+                          'fallback_providers': fallback})
+    path.write_text(profile)
+    store, cold = await _owner_authority(home, 'cold')
+    viewer = _connect(cold)
+    _bind_resolver(cold.runner)
+    try:
+        await _call(viewer, 'session.resume', session_id=sid)
+        original = store.persistence.bindings.receipt(sid).policy
+        with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable'):
+            _route(cold.runner, cold.sessions[sid])
+        a.received.clear()
+        b.received.clear()
+        for label, blocked in [('bare', {'model': 'picked'}), ('reset', {'model': 'reset'}),
+                               ('same', {'model': 'picked', 'provider': 'custom:previous'})]:
+            refused = await _pick(viewer, cold, sid, blocked, label)
+            assert refused['error']['data']['reason'] == 'launch_credentials_unavailable', refused
+        target = {'model': 'picked', 'provider': 'next'}
+        ask = await _pick(viewer, cold, sid, target, 'ask')
+        assert 'result' in ask, ask
+        assert ask['result']['status'] == 'confirmation_required'
+        assert 'next' in ask['result']['confirm_message']
+        other = dict(target, model='current', confirm=ask['result']['confirm'])
+        wrong = await _pick(viewer, cold, sid, other, 'wrong-target')
+        assert wrong['result']['status'] == 'confirmation_required'
+        assert store.persistence.bindings.receipt(sid).policy == original
+        done = await _pick(viewer, cold, sid, dict(target, confirm=ask['result']['confirm']), 'confirm')
+        assert done['result']['session_id'] == sid
+        assert conversation(store.persistence, sid) == history
+        assert path.read_text() == profile
+        assert a.received == []
+        assert b.received and set(b.received) == {'Bearer key-b'}
+        assert _route(cold.runner, cold.sessions[sid]) == ('picked', url_b, 'key-b')
+        # A restarted owner must get the same key from the profile, not the cache or receipt.
+        switched = restore_policy(store.persistence.bindings.receipt(sid).policy)
+        assert 'key-b' not in switched.config_json
+        cold._local_config_secrets.clear()
+        assert get_fallback_chain(switched.config(cold)) == [fallback[1]]
+        assert _route(cold.runner, cold.sessions[sid]) == ('picked', url_b, 'key-b')
+    finally:
+        await viewer.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('new_key', [None, 'rotated'])
+async def test_switching_does_not_adopt_a_key_change_on_an_existing_provider(tmp_path, monkeypatch, new_key):
+    from dataclasses import asdict
+    from gateway.session_mutation_model import prepare_model
+    from persistence.core.errors import AuthorityRefusal
+    from tests.gateway.test_config_policy_recovery import _bound_session
+
+    entry = {'base_url': 'http://127.0.0.1:1/v1', 'api_key': 'original-token'}
+    config = {'model': {'provider': 'previous'}, 'providers': {'previous': entry}}
+    policy, owner, path = _bound_session(tmp_path, monkeypatch, config)
+    entry.pop('api_key')
+    if new_key:
+        entry['api_key'] = new_key
+    config['providers']['next'] = {'base_url': 'http://127.0.0.1:2/v1', 'api_key': 'new-token'}
+    path.write_text(json.dumps(config))
+    snapshot = {'receipt': {'session_id': 'session', 'policy': asdict(policy)}}
+    with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
+        await prepare_model(owner(), None, {'provider': 'next', 'model': 'picked'}, {'snapshot': snapshot})
+    assert refused.value.field == 'providers.previous.api_key'
+
+
+@pytest.mark.asyncio
 async def test_a_stopped_local_runtime_does_not_block_switching_away(home, endpoints, monkeypatch):
     """#146253: a session whose route is a managed local model with the server off raised ValueError
     out of ``session.mutate`` — only AuthError was caught — so the client got ``internal error`` and

@@ -529,6 +529,27 @@ def test_a_target_the_shell_moves_or_builds_is_not_judged_behind_a_group(fake_ru
         assert rsp.command_deletes_runtime(command) is not None, command
 
 
+def test_only_a_real_comment_ends_a_command_behind_a_group(fake_runtime):
+    venv = fake_runtime["venv"]
+    wrappers = ("({}\n)", "true & {}", "if true; then {}\nfi", "{{ {}\n}}")
+    for wrapper in wrappers:
+        for name in ("'#old#'", '"#lock"', "\\#tmp", "a\\ #b", "x#y"):  # a file name, quoted or escaped
+            command = wrapper.format(f"rm -rf {name} {venv}")
+            assert rsp.command_deletes_runtime(command) is not None, command
+        for note in ("# don't touch", "# a note :("):
+            command = wrapper.format(f"rm -rf {venv} {note}")
+            assert rsp.command_deletes_runtime(command) is not None, command
+        for harmless in (f"rm -f /tmp/build.log # keep {venv}", f"find {venv} -name '*.log' # -delete",
+                         f"find {venv} -name '*.log' # not -exec rm"):
+            command = wrapper.format(harmless)
+            assert rsp.command_deletes_runtime(command) is None, command
+        command = wrapper.format(f"find {venv} -name '#*#' -delete # old")
+        assert rsp.command_deletes_runtime(command) is not None, command
+    assert rsp.command_deletes_runtime(f"make # then (see below); (rm -rf {venv})") is None
+    assert rsp.command_deletes_runtime(f"make \\\n# then (see below); (rm -rf {venv})") is None
+    assert rsp.command_deletes_runtime(f"make # a note; it ends here\n(rm -rf {venv})") is not None
+
+
 def test_a_long_word_is_read_in_linear_time(fake_runtime):
     command = f"printf %s {'a' * 100_000} | base64 -d > /tmp/x"
     started = time.monotonic()

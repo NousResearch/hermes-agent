@@ -226,13 +226,15 @@ def _strip_prefixes(words: list[str]) -> list[str]:
     return out
 
 
-def _background_operators(command: str) -> list[int]:
+def _background_operators(command: str) -> tuple[list[int], str]:
     """Offsets of each ``&`` that is the shell's background operator: outside quotes
     and comments, not escaped and not the ``&`` of a redirection (``2>&1``,
     ``&>file``, ``<&3``). Read over the whole line: the segment split cuts through
     quoted text, so a segment alone cannot tell which quote is open. (An ``&&`` is
-    found too; the split has taken it out of every segment.)"""
+    found too; the split has taken it out of every segment.) Also returns ``command``
+    with each comment blanked out, every other character at its old offset."""
     found, quote, index = [], "", 0
+    kept, copied, escaped = [], 0, None
     while index < len(command):
         char = command[index]
         if quote:
@@ -242,22 +244,27 @@ def _background_operators(command: str) -> list[int]:
                 quote = ""
         elif char == "\\":
             index += 1
+            if command[index:index + 1] != "\n":  # a continued line may go on with a comment
+                escaped = index
         elif char in "'\"":
             quote = "$'" if char == "'" and command[index - 1:index] == "$" else char
-        elif char == "#" and command[index - 1:index] in ("", " ", "\t", "\n", ";", "&", "|", "(", ")"):
+        elif (char == "#" and index - 1 != escaped  # `a\ #b` is one word
+              and command[index - 1:index] in ("", " ", "\t", "\n", ";", "&", "|", "(", ")")):
             end = command.find("\n", index)  # a comment: an apostrophe in it opens no quote
-            index = len(command) if end < 0 else end
+            end = len(command) if end < 0 else end
+            kept += [command[copied:index], " " * (end - index)]
+            index = copied = end
         elif char == "&" and command[index - 1:index] not in ("<", ">") and command[index + 1:index + 2] != ">":
             found.append(index)
         index += 1
-    return found
+    return found, "".join([*kept, command[copied:]])
 
 
 def _unread_commands(segment: str, operators: list[int]) -> list[tuple[str, list[str]]]:
     """``(text, words)`` of each command in ``segment`` the walk does not read as one:
     every command of a segment that a background ``&`` cuts at ``operators`` (``|&``
     too), and a command behind grouping or a shell keyword (``(rm x)``, ``{ rm x; }``,
-    ``then rm x``, ``time (rm x)``)."""
+    ``then rm x``, ``time (rm x)``). ``segment`` comes without its comments."""
     bounds = [0, *(index + 1 for index in operators), len(segment) + 1]
     commands = []
     for start, end in itertools.pairwise(bounds):
@@ -266,8 +273,8 @@ def _unread_commands(segment: str, operators: list[int]) -> list[tuple[str, list
         while words and (words[0] in _GROUPING_WORDS or words[0].startswith("(")):
             opened = words[0].lstrip("(") if words[0].startswith("(") else ""  # `(rm x)` needs no space
             words = _strip_prefixes([opened, *words[1:]] if opened else words[1:])
-        if words and (operators or words != read):  # up to a comment: `then rm x # keep $HOME`
-            commands.append((text, [words[0], *itertools.takewhile(lambda word: not word.startswith("#"), words[1:])]))
+        if words and (operators or words != read):
+            commands.append((text, words))
     return commands
 
 
@@ -444,7 +451,7 @@ def command_deletes_runtime(command: str) -> Optional[str]:
     )
     home_known = re.search(r"\bHOME\b", command) is None  # `HOME=X; cd` goes to X
     parts = _SEGMENT_SEP_SPLIT_RE.split(command)
-    operators, offset = _background_operators(command), 0
+    (operators, uncommented), offset = _background_operators(command), 0
     shell_vars = _SHELL_OWN_VARS.union(_VAR_ASSIGN_RE.findall(command))
     for index in range(0, len(parts), 2):
         segment = parts[index]
@@ -452,7 +459,8 @@ def command_deletes_runtime(command: str) -> Optional[str]:
         inside = operators[bisect.bisect_left(operators, offset):bisect.bisect_left(operators, offset + len(segment))]
         # Nothing tracks the directory such a command runs in, so only targets that
         # name the same path from anywhere are judged; the walk below is unchanged.
-        for text, unread in _unread_commands(segment, [at - offset for at in inside]):
+        readable = uncommented[offset:offset + len(segment)]
+        for text, unread in _unread_commands(readable, [at - offset for at in inside]):
             hit = _segment_deletes_runtime(text, unread, os.path.basename(unread[0]).lower(), ("",),
                                            anywhere=False, shell_vars=shell_vars)
             if hit:

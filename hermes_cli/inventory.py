@@ -807,9 +807,6 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
             if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"), effort_entries)):
                 # The model's own declared levels (#164122): the same answer the entry clamp uses.
                 entry["reasoning_efforts"] = list(levels)
-            if reasoning and (override := resolve_per_model_reasoning_effort(model, _effort_overrides)):
-                # What a chat that picks no level runs at (hermes_constants.resolve_reasoning_config).
-                entry["configured_effort"] = override["effort"] if override.get("enabled") else "none"
 
             if reasoning and read_reasoning_catalog is not None:
                 try:
@@ -822,6 +819,11 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                     entry["reasoning"] = False
                 elif detail:
                     entry["can_disable_reasoning"] = not detail.get("mandatory")
+
+            # After the serving catalog's verdict: a route without reasoning controls has no level to show.
+            if entry["reasoning"] and (override := resolve_per_model_reasoning_effort(model, _effort_overrides)):
+                # What a chat that picks no level runs at (hermes_constants.resolve_reasoning_config).
+                entry["configured_effort"] = override["effort"] if override.get("enabled") else "none"
 
             caps[model] = entry
 

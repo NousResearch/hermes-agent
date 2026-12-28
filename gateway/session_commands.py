@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import shlex
+import time
 
 from gateway.session_cron_commands import cron_read
 from persistence.core.errors import AuthorityRefusal
@@ -154,15 +155,46 @@ REFUSAL_HINTS = {
 ROUTE_MOVING_COMMANDS = frozenset({'new', 'branch'})
 
 
+def _executing_admission():
+    from gateway.session_ingress import executing_admission
+    return executing_admission.get()
+
+
 def local_admission_refusal(canonical, source):
     """What to use instead when *canonical* (as the turn resolved it) is a route-moving command
     running inside a LOCAL session's own admission, else None."""
     from gateway.config import Platform
-    from gateway.session_ingress import executing_admission
-    if (canonical in ROUTE_MOVING_COMMANDS and executing_admission.get()
+    if (canonical in ROUTE_MOVING_COMMANDS and _executing_admission()
             and getattr(source, 'platform', None) == Platform.LOCAL):
         return REFUSAL_HINTS[canonical]
     return None
+
+
+def drop_local_confirm(session_key):
+    """Forget a local chat's slash-confirm once another turn runs in it (a background result included):
+    ``/undo`` acts on the newest exchange, which is no longer the one the prompt was about."""
+    from approval.slash_confirm import clear
+    if _executing_admission():
+        clear(session_key)
+
+
+async def local_confirm_reply(runner, event, session_key):
+    """A LOCAL turn's answer to the slash-confirm the turn before it raised, else None. Only the next
+    submit answers, and only one sent after the prompt went up: a later "yes" is meant for the agent, and
+    one already queued was typed before anybody saw the question. Any other turn drops the prompt."""
+    from agent.stream_diag import TURN_TRACE
+    from approval.slash_confirm import get_pending
+    pending = get_pending(session_key)
+    if not pending:
+        return None
+    trace, reply = TURN_TRACE.get(), None
+    # ``admitted``: the trace the submit itself started, not one begun when the row was claimed.
+    submitted = time.time() - (time.monotonic() - trace.t0) if trace and "admitted" in trace.marks else 0.0
+    if submitted > pending["created_at"] and event.allow_gateway_control and not getattr(event, "_fifo_only", False):
+        reply = await runner._hm_slash_confirm_reply(event, session_key)
+    if reply is None:
+        drop_local_confirm(session_key)
+    return reply
 
 
 def refusal_hint(canonical, definition):

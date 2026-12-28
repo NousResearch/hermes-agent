@@ -37,14 +37,13 @@ import { admitPreviewExternalUrl, PREVIEW_EXTERNAL_CHANNEL } from '@/lib/preview
 import { reachablePreviewUrl } from '@/lib/preview-reach'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
+import { $browserPages, noteBrowserPage } from '@/store/browser-pages'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
 import {
-  $browserPages,
   $previewServerRestart,
   commitBrowserTabLocation,
   failPreviewServerRestart,
-  noteBrowserPage,
   popOutBrowserTab,
   type PreviewRenderMode,
   previewTabOwnerProfile,

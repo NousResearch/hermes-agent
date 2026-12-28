@@ -40,10 +40,10 @@ import { ToolIcon } from '@/components/ui/tool-icon'
 import { translateNow, useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { $browserPages, type BrowserPage, forgetBrowserPage } from '@/store/browser-pages'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
-  $browserPages,
   $dockedVisiblePreviewTabs,
   $offscreenPreviewOpen,
   $poppedBrowserTabIds,
@@ -51,10 +51,8 @@ import {
   $previewTabs,
   $visiblePreviewTabs,
   adoptPersistedBrowserTab,
-  type BrowserPage,
   closeRightRailTab,
   discardDraftAndCloseTab,
-  forgetBrowserPage,
   isPreviewSelectionHeld,
   isSilentPreviewTabUpdate,
   markBrowserTabPopped,

@@ -57,8 +57,9 @@ them until it ends, also after the turn; the turn that delivers its result has n
 The durable
 turn records only a binding identifier. A queued turn whose credentials were
 lost in a gateway restart fails rather than using another identity and asks the user
-to send the message again. A session refuses turns that arrive with different values:
-start a new session for those.
+to send the message again. The first admitted turn that carries credentials sets the
+session's, and the session refuses new turns that arrive with different values: start a
+new session for those.
 A gateway from before this handoff runs the turn without the credentials until it
 is restarted. The session's ACP toolset and approval behavior stay the same.
 

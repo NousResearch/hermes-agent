@@ -1106,7 +1106,7 @@ class SessionAuthority:
             return admission_row(store.admissions.find(principal_id=actor.subject, session_id=request.ref.session_id,
                                                        request_id=request.request_id))
         payload = {'text': request.payload['text'], **admit_finite(request.payload), **admit_surface(request.payload),
-                   **admit_display(request.payload), **admit_cli_turn(request.payload), **session_acp_launch.bind_admission(self, request.ref, actor, acp_launch_env)}
+                   **admit_display(request.payload), **admit_cli_turn(request.payload)}
         live = self.sessions[request.ref.session_id]
         source, attachments = live.source, request.payload.get('attachments')
         if _kanban_card is not None:
@@ -1117,9 +1117,8 @@ class SessionAuthority:
             # principal remains the admission/retry identity across owner restarts.
             # Operator provenance is about who was authorized at this boundary, not
             # whether the bound session happens to use the LOCAL transport.
-            payload['local_operator_v1'] = {
-                'profile_id': self.profile_id, 'session_id': request.ref.session_id,
-                'principal_id': actor.subject}
+            payload['local_operator_v1'] = {'profile_id': self.profile_id, 'session_id': request.ref.session_id,
+                                            'principal_id': actor.subject}
         lifts = bool(resumes_hold) and live.hold_stops == stops  # a Stop before this enqueue stores its hold first
         session_queue_hold.start_write(live, request.request_id, stops)
         def admit():
@@ -1128,8 +1127,8 @@ class SessionAuthority:
             # Captured in its ordered write: later input over any path stays behind it, a cancelled caller drops no lease.
             with capture_lease():
                 payload.update(admit_attachments(attachments, admitted=replayed))
-                session_acp_launch.keep_admitted_binding(payload, replayed)
                 try:
+                    binding = session_acp_launch.bind_admission(self, request.ref, actor, acp_launch_env, payload, replayed)
                     row, created = store.admissions.admit(
                         epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
                         request_id=request.request_id, payload=payload,
@@ -1140,6 +1139,7 @@ class SessionAuthority:
                     release_refused_capture(self, request, payload)
                     raise
             if created:
+                session_acp_launch.pin(live, binding)  # before the turn is scheduled
                 session_queue_hold.store_overtaken(self, live, request.ref, request.request_id)
             return admission_row(row), created, decision.kept
 

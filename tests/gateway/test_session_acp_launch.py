@@ -81,7 +81,8 @@ async def test_a_session_keeps_its_first_launch_credentials_for_the_turns_that_c
 
 
 @pytest.mark.asyncio
-async def test_a_bound_turn_queued_over_a_restart_fails_and_its_retry_gets_the_same_answer(owner, tmp_path, monkeypatch):
+@pytest.mark.parametrize('carried', [_launch('key-a'), None])
+async def test_a_bound_turn_queued_over_a_restart_fails_and_its_retry_gets_the_same_answer(owner, tmp_path, monkeypatch, carried):
     start, actor, executed = owner
     authority = await start('first')
     ref = _session(authority, actor, tmp_path)
@@ -90,8 +91,8 @@ async def test_a_bound_turn_queued_over_a_restart_fails_and_its_retry_gets_the_s
         queued = await authority.submit(actor, Submission('queued', ref, {'text': 'queued'}, 'queue'),
                                         acp_launch_env=_launch('key-a'))
     cold = await start('restarted')
-    # The editor never saw the first answer: it sends the same input again, with the same credentials.
-    retried = await _submit(cold, actor, ref, 'queued', _launch('key-a'))
+    # The editor never saw the first answer: it sends the same input again.
+    retried = await _submit(cold, actor, ref, 'queued', carried)
     assert (retried.admission_id, retried.status, retried.outcome) == (queued.admission_id, 'terminal', 'failed')
     assert executed == []
     # The person reads why and what to do, now and when the chat is opened again.
@@ -103,6 +104,30 @@ async def test_a_bound_turn_queued_over_a_restart_fails_and_its_retry_gets_the_s
     assert 'Send the message again' in repr(cold.persistence.messages.read_transcript(ref.session_id))
     await _submit(cold, actor, ref, 'next', _launch('key-a'))
     assert executed == [('next', 'key-a')]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('retry', [None, _launch('key-b')])
+async def test_a_retry_of_an_admitted_input_gets_its_receipt_whatever_it_carries(owner, tmp_path, retry):
+    start, actor, executed = owner
+    authority = await start('first')
+    ref = _session(authority, actor, tmp_path)
+    first = await _submit(authority, actor, ref, 'turn', _launch('key-a'))
+    assert await _submit(authority, actor, ref, 'turn', retry) == first
+    assert executed == [('turn', 'key-a')]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_input_does_not_hold_the_session_to_its_credentials(owner, tmp_path, monkeypatch):
+    start, actor, executed = owner
+    authority = await start('first')
+    ref = _session(authority, actor, tmp_path)
+    with monkeypatch.context() as full:
+        full.setattr('persistence.sqlite.authority._admission_store.ADMISSION_QUEUE_MAX', 0)
+        with pytest.raises(AuthorityRefusal, match='queue_full'):
+            await _submit(authority, actor, ref, 'refused', _launch('key-a'))
+    await _submit(authority, actor, ref, 'other', _launch('key-b'))
+    assert executed == [('other', 'key-b')]
 
 
 def test_a_gateway_from_before_the_handoff_still_gives_the_editor_a_ticket(tmp_path, monkeypatch):
@@ -165,8 +190,9 @@ async def test_a_session_that_cannot_hold_the_credentials_runs_without_them(owne
         actor = replace(actor, subject='uid:2000')
     else:
         monkeypatch.setattr('gateway.session_managed_worker.policy_if_managed', lambda policy: policy)
-    assert bind_admission(authority, ref, actor, _launch('key-a')) == {}
-    assert authority.sessions[ref.session_id].acp_launch_binding is None
+    payload = {}
+    assert bind_admission(authority, ref, actor, _launch('key-a'), payload, lambda: None) is None
+    assert payload == {}
 
 
 def test_a_socket_without_credentials_opens_beside_session_controls_from_before_an_update(monkeypatch):

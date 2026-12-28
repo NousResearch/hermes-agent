@@ -6,9 +6,8 @@ import uuid
 
 from acp_adapter.launch_env import LaunchEnvironment, launch_env_prefix
 from gateway.session_context import bound_session_key
+from persistence.authority.vocabulary import ACP_LAUNCH_BINDING
 from persistence.core.errors import AuthorityRefusal
-
-ACP_LAUNCH_BINDING = "acp_launch_binding_v1"
 
 
 @dataclass
@@ -20,11 +19,15 @@ class _TerminalTurn:
 _turn: ContextVar[_TerminalTurn | None] = ContextVar("acp_launch_terminal_turn", default=None)
 
 
-def bind_admission(authority, ref, actor, launch: LaunchEnvironment | None) -> dict[str, str]:
-    """Only the ACP owner can give its turn the credentials from a private local grant. Any other turn on that
+def bind_admission(authority, ref, actor, launch: LaunchEnvironment | None, payload: dict, admitted):
+    """Mark *payload* with the credentials its turn runs with; the binding to :func:`pin` once the input is
+    admitted, else None. The binding is no part of an exact retry's identity (``vocabulary.retry_input``): a gateway
+    restart, an update or a reconnect in between changes what the client carries, never the input.
+
+    Only the ACP owner can give its turn the credentials from a private local grant. Any other turn on that
     connection (a chat another client started, a managed worker's session) runs without them."""
     if launch is None:
-        return {}
+        return None
     from gateway.owner_identity import same_owner
     from gateway.session_managed_worker import policy_if_managed
     from gateway.session_policy import policy_for_source
@@ -33,24 +36,22 @@ def bind_admission(authority, ref, actor, launch: LaunchEnvironment | None) -> d
     policy = policy_for_source(authority.runner, live.source)
     if (policy is None or policy.source != "acp" or not same_owner(live.source.user_id, actor.subject)
             or policy_if_managed(policy) is not None):
-        return {}
-    if live.acp_launch_binding is None:
-        live.acp_launch_binding = (uuid.uuid4().hex, launch)
-    binding, held = live.acp_launch_binding
-    if held != launch:
+        return None
+    binding = live.acp_launch_binding or (uuid.uuid4().hex, launch)
+    if binding[1] != launch:
+        if admitted() is not None:
+            return None  # a retry: nothing is admitted, the stored row answers it
         raise AuthorityRefusal("admission_conflict", detail="ACP launch credentials changed; start a new session")
     # Only an opaque binding ID goes into the durable FIFO. After a gateway restart it must
     # fail closed rather than execute with ambient credentials or a later client's identity.
-    return {ACP_LAUNCH_BINDING: binding}
+    payload[ACP_LAUNCH_BINDING] = binding[0]
+    return binding
 
 
-def keep_admitted_binding(payload: dict, admitted) -> None:
-    """An exact retry of an input already admitted keeps that row's binding (or its absence). A gateway
-    restart or an update in between changes the session's binding ID, never the input."""
-    if ACP_LAUNCH_BINDING in payload and (row := admitted()) is not None:
-        del payload[ACP_LAUNCH_BINDING]
-        if (stored := row["payload"].get(ACP_LAUNCH_BINDING)) is not None:
-            payload[ACP_LAUNCH_BINDING] = stored
+def pin(live, binding) -> None:
+    """The session keeps the credentials of its first admitted turn; a refused input leaves none behind."""
+    if binding is not None:
+        live.acp_launch_binding = binding
 
 
 def _held(authority, ref, payload):

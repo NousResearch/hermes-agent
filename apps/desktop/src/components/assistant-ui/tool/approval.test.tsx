@@ -697,6 +697,44 @@ describe('schedule approval card', () => {
     expect(screen.queryByText(/cronjob_manage|Always allow/)).toBeNull()
   })
 
+  it('draws a generic diff card from card metadata and fields instead of the text description', () => {
+    const description = 'Change "Water reminder": schedule: every day at 8am -> every 2h'
+    const card = {
+      title: 'Change "Water reminder"',
+      icon: 'watch',
+      summary: 'Why: you said "make it every two hours"',
+      fields: [
+        { key: 'schedule', label: 'Schedule', format: 'text' as const, before: 'every day at 8am', after: 'every 2h' },
+        { key: 'prompt', label: 'Prompt', format: 'diff' as const, diff: '@@ -1 +1 @@\n-Remind me.\n+Drink tea.', partial: false }
+      ],
+      facts: [{ label: 'Next run', value: 'Mon 08:00 NZDT' }]
+    }
+
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({
+      allowPermanent: false,
+      card,
+      choices: ['once', 'deny'],
+      command: '<cronjob_manage> (change "Water reminder")',
+      description,
+      kind: 'schedule_edit',
+      requestId: 'apr-card',
+      sessionId: 'sess-1'
+    })
+    const { container } = render(<PendingApprovalStack />)
+
+    expect(screen.getByText(card.title)).toBeTruthy()
+    expect(container.querySelector('[data-approval-kind="diff"] .codicon-watch')).not.toBeNull()
+    expect(container.querySelector('[data-field-key="schedule"]')).not.toBeNull()
+    expect(screen.getByText('every day at 8am')).toBeTruthy()
+    expect(screen.getByText('every 2h')).toBeTruthy()
+    expect(container.querySelector('[data-field-key="prompt"]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="tool-approval-card-facts"]')).not.toBeNull()
+    expect(screen.getByText('Next run')).toBeTruthy()
+    expect(screen.queryByText(description)).toBeNull()
+    expect(screen.queryByText(/Command details/)).toBeNull()
+  })
+
   it('a batched card starts with every job checked and an allow sends only the ones still checked', async () => {
     mockGateway()
     const respond = liveApproval()

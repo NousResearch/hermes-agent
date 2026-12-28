@@ -319,3 +319,38 @@ describe('approval.pending replay', () => {
     })
   })
 })
+
+describe('the generic diff card payload', () => {
+  it('parses a wire card with its fields and facts, and drops malformed rows', () => {
+    const out = approvalKindFields({
+      kind: 'schedule_edit',
+      card: {
+        title: 'Change "Water"',
+        icon: 'watch',
+        summary: 'Why: you said "change it"',
+        fields: [
+          { key: 'schedule', label: 'Schedule', format: 'text', before: 'every day at 8am', after: 'every 2h' },
+          { key: 'prompt', label: 'Prompt', format: 'diff', diff: '@@ -1 +1 @@\n-a\n+b', partial: true },
+          { label: 'no key' },
+          'not a field'
+        ],
+        facts: [{ label: 'Next run', value: 'Mon 08:00' }, { label: 'no value' }]
+      }
+    })
+
+    expect(out.card).toEqual({
+      title: 'Change "Water"',
+      icon: 'watch',
+      summary: 'Why: you said "change it"',
+      fields: [
+        { key: 'schedule', label: 'Schedule', format: 'text', before: 'every day at 8am', after: 'every 2h' },
+        { key: 'prompt', label: 'Prompt', format: 'diff', diff: '@@ -1 +1 @@\n-a\n+b', partial: true }
+      ],
+      facts: [{ label: 'Next run', value: 'Mon 08:00' }]
+    })
+  })
+
+  it('drops a card with no title, so the client falls back to the text description', () => {
+    expect(approvalKindFields({ kind: 'schedule_edit', card: { fields: [] } }).card).toBeUndefined()
+  })
+})

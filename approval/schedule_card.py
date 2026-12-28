@@ -104,7 +104,7 @@ def schedule_card_skip_reason(*, platform: str | None = None, session_key: str |
 
 
 def ask_schedule_card(*, display_target: str, description: str, pattern_key: str, kind: str, once_only: bool,
-                      jobs: list | None) -> dict:
+                      jobs: list | None, card: dict | None = None) -> dict:
     """Put one "Schedule this job?" / "Change this job?" card in front of the person and return the gate's
     result. Not ``_run_approval_gate``: yolo and ``approvals.mode: off`` waive command prompts, not consent
     to a job that acts later, unwatched; the caller has already checked ``schedule_card_skip_reason``."""
@@ -112,7 +112,7 @@ def ask_schedule_card(*, display_target: str, description: str, pattern_key: str
     return _human_decision(
         _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key,
         pattern_keys=[pattern_key], session_key=get_current_session_key(), approval_callback=approval_callback,
-        is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask, kind=kind, once_only=once_only, jobs=jobs)
+        is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask, kind=kind, once_only=once_only, jobs=jobs, card=card)
 
 
 def _card_answerable() -> bool:

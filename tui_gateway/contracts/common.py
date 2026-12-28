@@ -303,6 +303,38 @@ class ApprovalFileDiff(Result):
     partial: bool = False
 
 
+class ApprovalCardField(Result):
+    """One changed value on the generic approval diff card (approval/diff_card.py). ``format`` picks
+    the renderer: ``text``, ``code``, or ``diff`` (a unified diff in ``diff``, masked and cut
+    server-side). ``before`` / ``after`` are the plain values as shown, secrets already masked."""
+
+    key: str
+    label: str
+    format: Literal["text", "code", "diff"] = "text"
+    before: str | None = None
+    after: str | None = None
+    diff: str | None = None
+    partial: bool = False
+
+
+class ApprovalCardFact(Result):
+    """A labelled fact beside the change list, such as the next run time."""
+
+    label: str
+    value: str
+
+
+class ApprovalCard(Result):
+    """The generic diff card payload: metadata plus the change fields. Presence of ``card`` selects
+    the diff renderer; ``kind`` still picks the choices, copy and timeout."""
+
+    title: str
+    icon: str = "info"
+    summary: str | None = None
+    fields: list[ApprovalCardField] = Field(default_factory=list)
+    facts: list[ApprovalCardFact] = Field(default_factory=list)
+
+
 class PendingApproval(OpenModel):
     """One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``
     renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool."""
@@ -323,6 +355,7 @@ class PendingApproval(OpenModel):
     boundary: ApprovalBoundary | None = None  # approval/boundary.py facts for that backend
     why: str | None = None
     file_diff: ApprovalFileDiff | None = None
+    card: ApprovalCard | None = None
     rule_proposal: RuleProposal | None = None
 
 

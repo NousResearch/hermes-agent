@@ -11,17 +11,16 @@ fields so the policy breaker's marker reaches the result), ``_check_approval_req
 whole-file overwrite of content this task never saw or that changed since.
 """
 
-import difflib
 import fnmatch
 import hashlib
 import logging
 import os
-import re
 import unicodedata
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
+from approval import diff_card as _diff_card
 from approval import preapproved
 from agent.file_safety import (
     deny_key, get_nt_namespace_error, get_write_denied_error, is_pseudo_filesystem_write_path, write_approval_key)
@@ -286,72 +285,18 @@ _NO_HUMAN = "requires approval but no interactive user or gateway is present to 
 
 
 _PROTECTED_PREVIEW_MAX_CHARS = 1500
-_FILE_DIFF_MAX_CHARS = 40_000  # the scrollable diff a client draws, not the text prompt
-# difflib can go quadratic, worst on short repeated lines; past either bound (current + proposed) the
-# prompt shows the new content instead, so a huge file cannot stall the approval before the user is asked.
-_PROTECTED_DIFF_MAX_CHARS = 400_000
-_PROTECTED_DIFF_MAX_LINES = 4_000
-
-
-def _diff_lines(old: str, new: str, context: int) -> list[str] | None:
-    """The unified diff without its ---/+++ header, or None when it is too large to build while the user
-    waits. Only the region between the first and last change is compared, so a small edit in a huge file is
-    still a diff. Lines go in without their endings: a last line lacking one cannot run into the next."""
-    a, b = old.splitlines(), new.splitlines()
-    same = len(os.path.commonprefix([a, b]))
-    tail = len(os.path.commonprefix([a[same:][::-1], b[same:][::-1]]))
-    start = max(0, same - context)
-    a, b = (lines[start:len(lines) - max(0, tail - context)] for lines in (a, b))
-    if (sum(map(len, a)) + sum(map(len, b)) > _PROTECTED_DIFF_MAX_CHARS
-            or len(a) + len(b) > _PROTECTED_DIFF_MAX_LINES):
-        return None
-    diff = list(difflib.unified_diff(a, b, lineterm="", n=context))[2:]
-    return [re.sub(r"(?<=[-+])\d+", lambda n: str(int(n[0]) + start), line) if line.startswith("@@") else line
-            for line in diff]
-
-
-def _head_and_tail(text: str, cap: int, marker: str, joiner: str = "\n") -> str:
-    """``text``, or its two ends around ``marker`` (``{hidden}`` = characters left out)."""
-    if len(text) <= cap:
-        return text
-    half = cap // 2
-    return f"{text[:half]}\n{marker.format(hidden=len(text) - 2 * half)}{joiner}{text[-half:]}"
-
-
-# ``KEY="several words"``: the shared redactor masks a value only up to its first space.
-_QUOTED_VALUE_RE = re.compile(
-    r"""(?<![\w.-])(?P<lead>(?:export[ \t]+)?[\w.-]++["']?[ \t]*[=:][ \t]*)(?P<value>"(?:\\.|[^"\\\n])*+"|'[^'\n]*+')""")
-
-
-def _mask_quoted_phrase(match: re.Match[str]) -> str:
-    """Mask a quoted phrase whole when the redactor would mask the same key holding one word. A value that
-    runs a command stays: the person approving must see it."""
-    lead, value = match["lead"], match["value"]
-    joined = lead + "".join(value.split())
-    if len(value.split()) < 2 or "$(" in value or "`" in value or redact_approval_display(joined, force=True) == joined:
-        return match[0]
-    return f"{lead}*** ({len(value.split())} words hidden)"
-
-
-def _redact_text(text: str) -> str:
-    return redact_approval_display(_QUOTED_VALUE_RE.sub(_mask_quoted_phrase, sanitize_display_text(text)), force=True)
-
-
-def _redact_diff(diff: str) -> str:
-    """``diff`` with secrets masked. Each run of added, removed or context lines is read without its
-    markers: ``-password=...`` is not a line that starts with a key, so the redactor would let it through."""
-    out: list[str] = []
-    for marker, run in itertools.groupby(diff.split("\n"), lambda line: line[:1] if line[:1] in ("+", "-", " ") else ""):
-        out += [marker + line for line in _redact_text("\n".join(line[len(marker):] for line in run)).split("\n")]
-    return "\n".join(out)
+# The diff helpers are shared with the cron job edit card (approval/diff_card.py): one place for
+# redaction before cutting, and one length cap. Names stay aliased here for this module's callers.
+_FILE_DIFF_MAX_CHARS = _diff_card.FILE_DIFF_MAX_CHARS
+_diff_lines = _diff_card.line_diff
+_head_and_tail = _diff_card.head_and_tail
+_redact_text = _diff_card.redact_text
+_redact_diff = _diff_card.redact_diff
 
 
 def _file_diff(path: str, diff: str) -> dict:
     """The change as a client draws it (``ApprovalFileDiff``); ``diff`` is already redacted."""
-    # A tail that starts inside a line keeps that line's own marker: its first character must not pass for one.
-    cut = diff.rfind("\n", 0, len(diff) - _FILE_DIFF_MAX_CHARS // 2) + 1
-    return {"path": redact_approval_display(path, force=True), "partial": len(diff) > _FILE_DIFF_MAX_CHARS,
-            "diff": _head_and_tail(diff, _FILE_DIFF_MAX_CHARS, f" ⋯\n{diff[cut:cut + 1]}⋯", joiner="")}
+    return {"path": redact_approval_display(path, force=True), **_diff_card.diff_display(diff)}
 
 
 def _protected_instruction_preview(op: str, path: str, payload: str, *, old: str | None = None,

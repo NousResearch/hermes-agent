@@ -516,3 +516,28 @@ def test_a_jobs_own_folder_replaced_while_its_card_waits_saves_nothing(cron_stor
     applied = saved["prompt"] == "Drink tea." if action == "update" else saved["state"] != "paused"
     assert len(asked) == 1 and applied is (when == "before_the_card"), result
     assert applied or "folder this job would run in" in result["error"], result
+
+
+def test_an_edit_card_carries_the_structured_diff(cron_store, monkeypatch):
+    """The generic diff card gets metadata and changed fields beside the plain-text description:
+    text fields as before / after, code-like fields (prompt, script) as a unified diff."""
+    job = _existing_job(cron_store)
+    seen = {}
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+
+    def callback(command, description, *, kind="command", card=None, **_):
+        seen.update(kind=kind, card=card)
+        return "deny"
+    terminal_tool.set_approval_callback(callback)
+    registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"],
+                                         "prompt": "Drink tea instead.", "schedule": "every 2h"})
+    assert seen["kind"] == "schedule_edit"
+    card = seen["card"]
+    assert card["title"] == 'Change "Water"' and card["icon"] == "watch"
+    fields = {field["key"]: field for field in card["fields"]}
+    assert fields["prompt"]["format"] == "diff"
+    assert "-Remind the user to drink a glass of water." in fields["prompt"]["diff"]
+    assert "+Drink tea instead." in fields["prompt"]["diff"]
+    assert fields["schedule"]["format"] == "text"
+    assert fields["schedule"]["before"] == "every day at 8am" and fields["schedule"]["after"] == "every 120m"
+    assert card["facts"] == [{"label": "Next run", "value": card["facts"][0]["value"]}]

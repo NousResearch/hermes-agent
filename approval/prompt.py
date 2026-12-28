@@ -21,7 +21,7 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
                               allow_permanent: bool = True, approval_callback=None,
                               *, allow_session: bool = True, smart_denied: bool = False,
                               title: str | None = None, why: str | None = None, kind: str = "command",
-                              jobs: list | None = None, pattern_key: str = "") -> str:
+                              jobs: list | None = None, card: dict | None = None, pattern_key: str = "") -> str:
     """Prompt the user to approve a dangerous command (CLI only).
 
     allow_permanent=False hides [a]lways. allow_session=False hides
@@ -59,7 +59,7 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
     with human_input_request("approval", prompt=command) as human, human_wait_window():
         human.outcome = choice = _ask_human(command, description, timeout_seconds, allow_permanent,
                                             approval_callback, allow_session, smart_denied, title=title, why=why,
-                                            kind=kind, jobs=jobs,
+                                            kind=kind, jobs=jobs, card=card,
                                             optional=is_optional_card({"kind": kind, "pattern_key": pattern_key}))
         return choice
 
@@ -120,10 +120,17 @@ def callback_accepts(callback, keyword: str) -> bool:
     return keyword in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
+def _redacted_card(card: dict) -> dict:
+    """The card's display strings masked, as every other prompt text is before it reaches the user."""
+    from approval.diff_card import redact_card
+    from agent.redact import redact_approval_display
+    return redact_card(card, redact=redact_approval_display)
+
+
 def _ask_human(command: str, description: str, timeout_seconds: int, allow_permanent: bool,
                approval_callback, allow_session: bool, smart_denied: bool, title: str | None = None,
                why: str | None = None, kind: str = "command", jobs: list | None = None,
-               optional: bool = False) -> str:
+               card: dict | None = None, optional: bool = False) -> str:
     # Redact before any user-visible rendering; the original `command` still executes after approval. Same redactor as
     # memory/log sanitization so tokens mask consistently across surfaces.
     from agent.redact import redact_approval_display
@@ -144,6 +151,8 @@ def _ask_human(command: str, description: str, timeout_seconds: int, allow_perma
                                **({"kind": kind} if kind != "command" and callback_accepts(approval_callback, "kind")
                                   else {}),
                                **({"jobs": jobs} if jobs and callback_accepts(approval_callback, "jobs") else {}),
+                               **({"card": _redacted_card(card)}
+                                  if card and callback_accepts(approval_callback, "card") else {}),
                                **({"optional": True} if optional and callback_accepts(approval_callback, "optional")
                                   else {})}
             return approval_callback(display_command, display_description, **callback_kwargs)

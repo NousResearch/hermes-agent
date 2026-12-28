@@ -135,16 +135,19 @@ def posix_exec_command(script: str, *, runner: str = "sh -c", frame: str = "both
 
 
 def unframe_exec_output(stdout: str) -> str:
-    """The framed script's stdout; unframed text (a Windows remote, a killed script) is returned as is."""
-    start = stdout.find(f"\n{EXEC_OUT_BEGIN}\n")
-    body = start + len(EXEC_OUT_BEGIN) + 2
-    end = stdout.rfind(f"\n{EXEC_OUT_END}\n")
-    if start < 0 or end < body:
-        return stdout
-    return stdout[body:end]
+    """The framed script's stdout; unframed text (a Windows remote, a killed script) is returned as is.
+    With ``RequestTTY force`` in the user's ssh config every line ends in ``\\r\\n``."""
+    for eol in ("\n", "\r\n"):
+        begin = f"\n{EXEC_OUT_BEGIN}{eol}"
+        start = stdout.find(begin)
+        body = start + len(begin)
+        end = stdout.rfind(f"{eol}{EXEC_OUT_END}{eol}")
+        if start >= 0 and end >= body:
+            return stdout[body:end]
+    return stdout
 
 
-_BEGIN_LINE = f"\n{EXEC_OUT_BEGIN}\n".encode()
+_BEGIN_LINE_RE = re.compile(rf"\n{EXEC_OUT_BEGIN}\r?\n".encode())
 _MARKER_SCAN_LIMIT = 256 * 1024
 
 
@@ -158,10 +161,10 @@ def copy_after_begin_marker(read_chunk: Callable[[], bytes], write: Callable[[by
     while chunk := read_chunk():
         if not started:
             pending += chunk
-            at = pending.find(_BEGIN_LINE)
-            if at < 0 and len(pending) <= _MARKER_SCAN_LIMIT:
+            begin = _BEGIN_LINE_RE.search(pending)
+            if begin is None and len(pending) <= _MARKER_SCAN_LIMIT:
                 continue
-            chunk = pending[at + len(_BEGIN_LINE):] if at >= 0 else pending
+            chunk = pending[begin.end():] if begin else pending
             pending, started = b"", True
         write(chunk)
     if pending:

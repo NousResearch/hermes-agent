@@ -347,12 +347,20 @@ function posixExecCommand(script: string, { framed = true }: { framed?: boolean 
 }
 
 // The framed script's stdout; unframed text (a Windows remote, a killed script) is returned as is.
+// With `RequestTTY force` in the user's ssh config every line ends in \r\n.
 function unframeExecOutput(stdout: string) {
-  const start = stdout.indexOf(`\n${EXEC_OUT_BEGIN}\n`)
-  const body = start + EXEC_OUT_BEGIN.length + 2
-  const end = stdout.lastIndexOf(`\n${EXEC_OUT_END}\n`)
+  for (const eol of ['\n', '\r\n']) {
+    const begin = `\n${EXEC_OUT_BEGIN}${eol}`
+    const start = stdout.indexOf(begin)
+    const body = start + begin.length
+    const end = stdout.lastIndexOf(`${eol}${EXEC_OUT_END}${eol}`)
 
-  return start < 0 || end < body ? stdout : stdout.slice(body, end)
+    if (start >= 0 && end >= body) {
+      return stdout.slice(body, end)
+    }
+  }
+
+  return stdout
 }
 
 function buildExecArgs(conn, remoteCommand, connectTimeoutMs?) {

@@ -1528,6 +1528,10 @@ test.runIf(process.platform !== 'win32')('exec returns only the payload stdout, 
     assert.doesNotMatch(posixExecCommand(script), /\n/)
     assert.equal(unframeExecOutput(noisy.stdout), direct.stdout, script)
     assert.equal(noisy.code, direct.code, script)
+
+    // `RequestTTY force` in ~/.ssh/config: the remote terminal ends every line with \r\n.
+    const crlf = (text: string) => text.replaceAll('\n', '\r\n')
+    assert.equal(unframeExecOutput(crlf(noisy.stdout)), crlf(direct.stdout), script)
   }
 
   assert.equal(unframeExecOutput('Linux\n'), 'Linux\n', 'unframed (Windows) output passes through')

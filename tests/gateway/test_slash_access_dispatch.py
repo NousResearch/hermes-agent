@@ -673,6 +673,18 @@ async def test_review_grant_still_reviews_and_shows_the_write_approval_state(tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("word", ["approval", "MODE"])
+@pytest.mark.parametrize("section", ["memory", "skills"])
+async def test_approval_grant_shows_the_write_approval_state_but_does_not_review(tmp_path, monkeypatch, section, word):
+    runner, _state = _approval_switch_runner(
+        tmp_path, monkeypatch, section, {"allow_admin_from": ["111"], "user_allowed_commands": [f"{section} approval"]})
+    src = _make_source(user_id="999")
+    assert "write_approval = on" in await runner._handle_message(_make_event(f"/{section} {word}", src))
+    for args in ("", " pending", " approve all"):
+        assert f"/{section} is admin-only here" in await runner._handle_message(_make_event(f"/{section}{args}", src))
+
+
+@pytest.mark.asyncio
 async def test_denial_and_whoami_name_folded_grants_by_their_invocation():
     runner = _gated(["subgoal", "codex-runtime"])
     src = _make_source(user_id="999")

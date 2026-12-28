@@ -330,3 +330,38 @@ async def test_unknown_turn_refuses_the_branch(tmp_path, monkeypatch):
         refused = await _branch_now(connection, db, sid, 'live', {})
 
         assert refused['error']['message'] == 'unknown_execution', refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pick, copied', [(None, ['ping', 'alpha', 'bravo']), ('alpha', ['ping', 'alpha']),
+                                          ('bravo', ['ping', 'alpha', 'bravo'])])
+async def test_branch_after_compaction_keeps_the_separate_replies(tmp_path, monkeypatch, pick, copied):
+    """Compaction joins two adjacent replies for the model and shows the originals (#172286). A branch copies
+    what the chat shows, and either reply can be picked as its last message."""
+    from agent.compaction.conversation_compression_archive import commit_compaction, held_archive_coverage
+    from persistence.conversation.messages import ConversationRequest, TranscriptRead, TranscriptView
+    from persistence.core.conventions import RowVisibility
+
+    def shown(db, sid):
+        rows = db.messages.read_transcript(sid, TranscriptRead(view=TranscriptView.DISPLAY))
+        # The Desktop offers Branch only on a live row.
+        assert {row.visibility for row in rows} == {RowVisibility.ACTIVE}
+        return {row.content: row.id for row in rows}
+
+    async with _branch_owner(tmp_path, monkeypatch, 'joined') as (_authority, db, connection, sid):
+        seed_messages(db, sid, {'role': 'user', 'content': 'ping', 'timestamp': 100.0},
+                      {'role': 'assistant', 'content': 'alpha', 'timestamp': 101.0},
+                      {'role': 'assistant', 'content': 'bravo', 'timestamp': 3701.0})
+        live = conversation(db, sid, ConversationRequest(repair_alternation=True, include_row_ids=True))
+        covered, unresolved = held_archive_coverage(live)
+        commit_compaction(None, db, sid, live, tail_count=3, watermark=max(covered),
+                          covered_ids=covered, unresolved_held=unresolved)
+        # Readers of the live rows alone still get the reply.
+        assert [m.get('display_kind') for m in conversation(db, sid)] == [None, None]
+        payload = {} if pick is None else {'through_message_id': shown(db, sid)[pick]}
+        reply = await _branch_now(connection, db, sid, 'joined-branch', payload)
+        assert 'result' in reply, reply
+        child = reply['result']['branched_session_id']
+        assert list(shown(db, child)) == copied
+        assert [m['content'] for m in conversation(db, child, ConversationRequest(repair_alternation=True))] == [
+            'ping', '\n'.join(copied[1:])]

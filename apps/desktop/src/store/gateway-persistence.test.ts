@@ -86,6 +86,30 @@ it('keeps every registered gateway the primary socket does not serve connected, 
   expect(keepRoute).toHaveBeenCalledTimes(2)
 })
 
+it('keeps no socket for a tool-only SSH machine and never dials it', () => {
+  $connectionsRegistry.set({
+    ...registry(['local']),
+    connections: [
+      ...registry(['local']).connections,
+      {
+        id: 'hass',
+        kind: 'ssh',
+        label: 'hass',
+        host: 'hass.lan',
+        agentExec: true,
+        agentToolsOnly: true,
+        tokenPreview: null,
+        tokenSet: false
+      }
+    ]
+  })
+  stop = startPersistentGateways()
+  vi.advanceTimersByTime(30_000)
+
+  expect(keepRoute).not.toHaveBeenCalled()
+  expect(openGatewayForAgent).not.toHaveBeenCalled()
+})
+
 it('with a remote primary, keeps This device only where Hermes is installed (never starts the installer)', async () => {
   $primaryGatewayRoute.set({ connectionId: 'homelab', mode: 'remote' })
   installProbe(true)

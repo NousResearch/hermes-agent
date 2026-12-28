@@ -43,6 +43,8 @@ __all__ = [
     "EventAttachmentConflictError",
     "EventConflictError",
     "EventCursorConflictError",
+    "GroupChatRoom",
+    "GroupChatRooms",
     "HostedMemberGuard",
     "HostedOwnerClaim",
     "HostedPlacement",
@@ -127,7 +129,7 @@ def room_grant_hard_expiry(grant: str, *, now: float | None = None) -> float:
         return (time.time() if now is None else now) + MAX_OWED_REVOKE_SECONDS
 
 
-class _OneMessage:
+class _OneMessage(Exception):
     """A one-message constructor for an error whose core base takes structured arguments (``NotFound``, ``Conflict``)."""
 
     def __init__(self, message: str = "") -> None:
@@ -178,6 +180,26 @@ class RoomProbeUnavailableError(HostedRoomError, StoreUnavailable):
 
 class EventConflictError(_OneMessage, HostedRoomError, Conflict):
     """Raised when an event id is reused with different immutable content."""
+
+
+class RoomMembershipBusyError(HostedRoomError):
+    reason = "room_membership_busy"
+
+
+class RoomMembershipConflictError(HostedRoomError):
+    reason = "room_membership_conflict"
+
+
+class RoomMembershipIdentityError(HostedRoomError):
+    reason = "room_membership_identity"
+
+
+class RoomMembershipLeadError(HostedRoomError):
+    reason = "room_membership_lead"
+
+
+class RoomMembershipPeerError(HostedRoomError):
+    reason = "room_membership_peer"
 
 
 class EventCursorConflictError(_OneMessage, HostedRoomError, Conflict):
@@ -333,6 +355,7 @@ class RoomLinkRecord:
     transport_security: str
     status: str
     updated_at: float
+    connection_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -457,6 +480,25 @@ class AttachmentData:
     data: bytes
 
 
+@dataclass(frozen=True, slots=True)
+class GroupChatRoom:
+    """One room for the install snapshot's group chat counts: ``active_since`` is a ``message.user`` event and ``created_since`` the room's creation at or after the asked time; ``linked`` is a member served by another gateway."""
+
+    room_id: str
+    disbanded: bool
+    active_since: bool
+    created_since: bool
+    linked: bool
+
+
+@dataclass(frozen=True, slots=True)
+class GroupChatRooms:
+    """The rooms one store drives and the ids of disbanded rooms it already pruned."""
+
+    rooms: tuple[GroupChatRoom, ...]
+    retired_ids: frozenset[str]
+
+
 @runtime_checkable
 class HostedRoomRepository(Protocol):
     """Hosted room owners, transport bindings, member sessions, rooms and the room event log; the runtime check is an assembly diagnostic only, never contract coverage.
@@ -465,7 +507,7 @@ class HostedRoomRepository(Protocol):
     """
 
     def claim_owner(self, *, epoch: int, room_id: str, actor: str, owner: OwnerRule | None) -> None:
-        """One write on the bound profile's store: the epoch fence (:class:`persistence.FenceStale`), then the stored owner must belong to ``actor`` under ``owner`` (``session_rules.legacy_local.same_owner``; without a rule only the equal stamp), else ``AuthorityRefusal('permission_denied')``. Writes nothing."""
+        """One read of the bound profile's store: the epoch fence (:class:`persistence.FenceStale`), then the stored owner must belong to ``actor`` under ``owner`` (``session_rules.legacy_local.same_owner``; without a rule only the equal stamp), else ``AuthorityRefusal('permission_denied')``. Writes nothing."""
         ...
 
     def create_room(self, *, placement: HostedPlacement, room_id: str, name: str, members: Sequence[Mapping[str, JsonValue]], authority_gateway_id: str, owner: HostedOwnerClaim | None = None, now: float | None = None) -> Mapping[str, JsonValue]:
@@ -476,7 +518,7 @@ class HostedRoomRepository(Protocol):
         ...
 
     def bind_transport(self, *, epoch: int, session_id: str, binding: str) -> None:
-        """One write on the bound profile's store: the epoch fence, then insert-if-absent of the caller-encoded ``binding`` for ``session_id``; a different stored text (byte-exact) refuses ``AuthorityRefusal('permission_denied')`` and an identical one is a no-op."""
+        """The epoch fence on the bound profile's store, then insert-if-absent of the caller-encoded ``binding`` for ``session_id``; a different stored text (byte-exact) refuses ``AuthorityRefusal('permission_denied')`` and an identical one is a no-op that takes no write transaction."""
         ...
 
     def label_room_session(self, *, epoch: int, session_id: str, title: str) -> None:
@@ -489,6 +531,12 @@ class HostedRoomRepository(Protocol):
 
     def rename_room(self, *, placement: HostedPlacement, room_id: str, event_id: str, name: str, now: float | None = None) -> Mapping[str, JsonValue]:
         """Rename a live room and append its ``room.renamed`` event in one write. A missing or disbanded room refuses ``RoomNotFoundError`` (``RoomHistoryExpiredError`` for a retired id with no row); an existing ``event_id`` replays with ``idempotent=True`` when it is the same rename, else ``EventConflictError``. Returns the room with ``latest_seq`` and ``event``."""
+        ...
+
+    def replace_members(self, *, placement: HostedPlacement, room_id: str, event_id: str,
+                        members: list[dict[str, JsonValue]], expected_revision: int, expected_latest_seq: int,
+                        authority_gateway_id: str, authority_epoch: int, ready: bool) -> Mapping[str, JsonValue]:
+        """Replace the roster and append its before/after event in one fenced write."""
         ...
 
     def append_event(self, *, placement: HostedPlacement, room_id: str, event_id: str, kind: str, actor: Mapping[str, str], payload: Mapping[str, JsonValue], authority_gateway_id: str, authority_epoch: int, expected_latest_seq: int | None = None, control_reserve: bool = False, now: float | None = None) -> Mapping[str, JsonValue]:
@@ -507,6 +555,10 @@ class HostedRoomRepository(Protocol):
 
     def disband_room(self, *, placement: HostedPlacement, room_id: str, expected_gateway_id: str, expected_epoch: int, now: float | None = None) -> Mapping[str, JsonValue]:
         """Tombstone a room permanently and idempotently in one write: replays bypass the fence (a retired id with no row returns ``history_expired``; a disbanded row returns its tombstone and stored event); then the authority; a held owed revoke of the room expiring after ``now`` refuses ``RoomHeldGrantsPendingError('Group chat grants still need revoking; retry Disband.')``, and the room's expired held rows are deleted; then the ``room.disbanded`` event, the fenced update, the retired id, the room's recorded member and attempt homes forgotten (``record_member_home``, ``record_attempt_home``; only the profile placement holds them) and the retention prune. Returns ``{room_id, disbanded_at, idempotent, event}``."""
+        ...
+
+    def claim_authority(self, *, placement: HostedPlacement, room_id: str, expected_gateway_id: str, expected_epoch: int, new_gateway_id: str, event_id: str, now: float | None = None) -> Mapping[str, JsonValue]:
+        """Fence a verified authority transfer with a compare-and-swap epoch in one write: an identical ``event_id`` replays while the claimed epoch still stands (``AuthoritySupersededError`` if superseded; ``EventConflictError`` on differing content); a stale authority raises ``AuthorityConflictError``. Returns the claimed room state plus ``claim_event``."""
         ...
 
     def claim_router_call(self, *, placement: HostedPlacement, room_id: str, discussion_event_id: str, owner: str, expires_at: float, now: float | None = None) -> bool:
@@ -577,6 +629,10 @@ class HostedRoomRepository(Protocol):
         """Whether a live room exists, without creating, migrating or waiting: False when the placement's store, or the part of it that keeps rooms, does not exist yet; a store failure raises ``RoomProbeUnavailableError('hosted room ownership is temporarily unavailable')``."""
         ...
 
+    def group_chat_rooms(self, *, placement: HostedPlacement, since: float) -> GroupChatRooms:
+        """Every room the placement's store drives, disbanded ones included, with its per-room flags at ``since``, and the retired room ids; a room whose authority ends in ``:gateway-store`` was handed to the gateway and is left out. One read that runs none of the hosted-room setup, so it never creates the store or its room tables: no rooms when the store or its room table does not exist; no retired ids when that table does not; ``PermanentStoreError`` when the room table exists without the event or link table."""
+        ...
+
     def latest_event_payload(self, *, placement: HostedPlacement, room_id: str, kind: str, before_seq: int | None = None) -> Mapping[str, JsonValue] | None:
         """The payload of the room's newest event of ``kind``, of the newest below ``before_seq`` when given, or None. One read of the event log that reads no room row, so a room the placement's store does not hold has none."""
         ...
@@ -609,8 +665,8 @@ class HostedRoomRepository(Protocol):
 class HostedRoomPeerRepository(Protocol):
     """Peer room links, grant revocations, peer reservations and remote-run receipts. The caller validates identifiers, grant scopes and link records before the call."""
 
-    def upsert_room_link_record(self, *, placement: HostedPlacement, record: RoomLinkRecord, max_links: int, hold_replaced: bool = False) -> None:
-        """Insert or replace the ``(room_id, member_id)`` link in one write; a new key when ``max_links`` links are stored refuses ``HostedRoomError('too many stored room links')``. With ``hold_replaced``, a replaced grant whose :func:`room_grant_hard_expiry` is later than the new grant's is kept, in the same write, as a held owed revoke at that expiry (``owe_room_grant_revoke``'s bounds; a full member refuses ``HostedRoomError('too many held group chat grant revokes')``). Then a held owed revoke of the new grant, if any, is dropped. The link carries a grant, so on POSIX the placement's file is then made owner-only (``0600``); a failed mode change is ignored."""
+    def upsert_room_link_record(self, *, placement: HostedPlacement, record: RoomLinkRecord, max_links: int, hold_replaced: bool = False, repin_member: bool = False) -> None:
+        """Insert or replace the ``(room_id, member_id)`` link in one write; a new key when ``max_links`` links are stored refuses ``HostedRoomError('too many stored room links')``. With ``hold_replaced``, a replaced grant whose :func:`room_grant_hard_expiry` is later than the new grant's is kept, in the same write, as a held owed revoke at that expiry (``owe_room_grant_revoke``'s bounds; a full member refuses ``HostedRoomError('too many held group chat grant revokes')``). Then a held owed revoke of the new grant, if any, is dropped. With ``repin_member``, the same write moves the room's peer member record to the link catalog's ``catalog_digest`` (:func:`repin_peer_member`) and, when that changed it, its ``revision``: a live room without that peer member refuses ``RoomNotFoundError`` and nothing is written. The link carries a grant, so on POSIX the placement's file is then made owner-only (``0600``); a failed mode change is ignored."""
         ...
 
     def retire_room_link_records(self, *, placement: HostedPlacement, room_id: str, owe_routes: bool = False, revoked_digests: Collection[str] | None = None, now: float | None = None) -> int:
@@ -807,12 +863,21 @@ class HostedRoomDriverRepository(Protocol):
         """The room's tasks in ``(source_event_seq, created_at, task_id)`` order, optionally of one status."""
         ...
 
+    def task_by_id(self, *, placement: HostedPlacement, room_id: str, task_id: str) -> Mapping[str, JsonValue] | None:
+        """The room's task with this id, whichever turn it is bound to, or None. ``get_task`` checks the whole identity."""
+        ...
+
+    def unpublished_tasks(self, *, placement: HostedPlacement, room_id: str) -> tuple[Mapping[str, JsonValue], ...]:
+        """Deferred and terminal tasks in admission order without a matching publication in this room.
+        Deferrals match only their execution generation. Any terminal receipt covers every terminal status."""
+        ...
+
     def room_task_summary(self, *, placement: HostedPlacement, room_id: str, statuses: Collection[str]) -> tuple[Mapping[str, int], tuple[Mapping[str, JsonValue], ...]]:
         """``({status: count}, the tasks in ``statuses`` in ``list_tasks`` order)`` for one room from one read: every status is counted, only the asked ones are read as task views."""
         ...
 
-    def room_change_rows(self, *, placement: HostedPlacement, statuses: Collection[str] = SHOWN_TASK_STATUSES) -> Mapping[str, RoomChangeRows]:
-        """Each live room of the placement by ``room_id``, with its ``RoomChangeRows`` over the tasks in ``statuses``; disbanded rooms are left out, and a placement holding no rooms answers no rows."""
+    def room_change_rows(self, *, placement: HostedPlacement, statuses: Collection[str] = SHOWN_TASK_STATUSES, room_id: str | None = None) -> Mapping[str, RoomChangeRows]:
+        """Each live room of the placement by ``room_id``, with its ``RoomChangeRows`` over the tasks in ``statuses``; disbanded rooms are left out, and a placement holding no rooms answers no rows. ``room_id`` reads only that room."""
         ...
 
     def get_task_for_turn(self, identity: HostedTaskIdentity, *, placement: HostedPlacement) -> Mapping[str, JsonValue] | None:

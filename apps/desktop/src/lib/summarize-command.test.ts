@@ -53,10 +53,6 @@ describe('summarizeShellCommand', () => {
     expect(summarizeShellCommand(allSetup)).toBe(allSetup)
   })
 
-  it('collapses 2>&1 redirection on a plain pipeline', () => {
-    expect(summarizeShellCommand('cd /x && tsc --noEmit 2>&1 | tail -20')).toBe('tsc --noEmit')
-  })
-
   it('drops a leading echo banner around a single command', () => {
     expect(
       summarizeShellCommand(

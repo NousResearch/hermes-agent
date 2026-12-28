@@ -1,0 +1,17 @@
+name: everos
+title: EverOS
+repo: https://github.com/EverMind-AI/EverOS
+sha: bbf9a6864b153dca33f1e5eeacf75e713ae9bcb8
+subdir: plugins/hermes
+version: "1.0.2"
+image: https://github.com/EverMind-AI/EverOS/releases/download/docs-media-v1/everos-hero-unified-v11-2x.webp
+description: "EverOS memory provider with automatic per-turn recall and capture, Markdown-backed storage, hybrid retrieval, and separate user and agent memory tracks. Maintained by EverMind. Disclosure — Sends recall queries, conversation turns (including image data or links, tool calls and results), built-in memory additions/replacements and delegation summaries to the configured EverOS endpoint (default http://127.0.0.1:8000). EverOS uses its separately configured LLM and embedding providers. Background threads handle recall, capture and startup. If unreachable, the plugin can launch the configured server command with path, home, OS runtime, temporary-directory, locale and EVEROS_* variables, and stops only its own child. Settings live in the active profile’s everos.json; EverOS manages its own memory store and credentials."
+maintainer: EverMind-AI
+tier: community
+category: memory
+docs_url: https://github.com/EverMind-AI/EverOS/tree/bbf9a6864b153dca33f1e5eeacf75e713ae9bcb8/plugins/hermes#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -261,7 +261,7 @@ def _step_verify_token() -> str:
         print("  ✓ Keeping existing verify token")
     _lines("", "  → COPY THIS TOKEN NOW. You'll paste it into Meta's webhook",
            "    configuration dialog (next step).", "")
-    return verify_token
+    return verify_token or ""
 
 
 def _step_allowlist() -> None:

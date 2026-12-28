@@ -18,6 +18,7 @@
  *     this via the public `/api/status` field `auth_required: true`.
  */
 
+import { type HermesIpcResult, ipcOk } from '../../shared/src/cloud-signin-ipc'
 import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 
 // Bare + prefixed variants of the session cookies the gateway may set,
@@ -37,8 +38,10 @@ import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 //     AT cookie. A liveness check that looked only at the AT cookie would
 //     force a needless full re-login every ~15 min — hence cookiesHaveLiveSession.
 import { readStatusCode } from './api-transport'
+import { cloudSignInIpcSentinelOf } from './cloud-auth-errors'
 import { sharesHostBackend } from './host-backend-singleton'
 import { profileCollectionRoute, profileRouteSuffix } from './profile-routes'
+import { shellMessages } from './shell-wording'
 
 const AT_COOKIE_VARIANTS = ['__Host-hermes_session_at', '__Secure-hermes_session_at', 'hermes_session_at']
 const RT_COOKIE_VARIANTS = ['__Host-hermes_session_rt', '__Secure-hermes_session_rt', 'hermes_session_rt']
@@ -48,6 +51,11 @@ const GATEWAY_COOKIE_SUFFIX = /_[0-9a-f]{16}$/
 
 function isCookieVariant(name: unknown, variants: string[]): boolean {
   return typeof name === 'string' && (variants.includes(name) || variants.includes(name.replace(GATEWAY_COOKIE_SUFFIX, '')))
+}
+
+/** A session access- or refresh-token cookie name: any prefix variant, with or without the gateway suffix. */
+function isSessionTokenCookieName(name: unknown): boolean {
+  return isCookieVariant(name, AT_COOKIE_VARIANTS) || isCookieVariant(name, RT_COOKIE_VARIANTS)
 }
 
 // Keep this aligned with hermes_cli.profiles.validate_profile_name(). `default`
@@ -76,7 +84,8 @@ function normalizeRemoteBaseUrl(rawUrl) {
   try {
     parsed = new URL(value)
   } catch (error) {
-    throw new Error(`Remote gateway URL is not valid: ${error.message}`)
+    const msg = error instanceof Error ? error.message : String(error)
+    throw new Error(`Remote gateway URL is not valid: ${msg}`)
   }
 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -234,16 +243,25 @@ async function withTransientRetries(run, options: any = {}) {
   throw lastError
 }
 
-/** Serialize a fresh-WS-URL attempt across Electron's IPC boundary. */
-async function gatewayWsUrlIpcResult(resolveWsUrl: () => Promise<string>) {
+/** Serialize a fresh-WS-URL attempt across Electron's IPC boundary, as main's envelope
+ *  (apps/shared/src/cloud-signin-ipc.ts): a refused Nous login is its sentinel, never a value. */
+async function gatewayWsUrlIpcResult(
+  resolveWsUrl: () => Promise<string>
+): Promise<HermesIpcResult<{ error: string; needsOauthLogin?: true; ok: false } | { ok: true; wsUrl: string }>> {
   try {
-    return { ok: true as const, wsUrl: await resolveWsUrl() }
+    return ipcOk({ ok: true as const, wsUrl: await resolveWsUrl() })
   } catch (error) {
-    return {
+    const refusal = cloudSignInIpcSentinelOf(error)
+
+    if (refusal) {
+      return refusal
+    }
+
+    return ipcOk({
       error: error instanceof Error ? error.message : String(error),
       ...(isGatewayAuthRejection(error) ? { needsOauthLogin: true as const } : {}),
       ok: false as const
-    }
+    })
   }
 }
 
@@ -289,8 +307,7 @@ async function resolveTestWsUrl(baseUrl, authMode, token, deps: any = {}) {
       // bearer is named inside gatewayTicketFailure.
       throw gatewayTicketFailure(
         error,
-        'Reached the gateway over HTTP, but the OAuth session was rejected while minting a WebSocket ticket. ' +
-          'Open Settings → Gateway and sign in again.',
+        shellMessages.ticketSessionRejected(),
         'Reached the gateway over HTTP, but could not mint a WebSocket ticket. Check the remote gateway connection and try again.'
       )
     }
@@ -309,6 +326,11 @@ async function resolveTestWsUrl(baseUrl, authMode, token, deps: any = {}) {
 // (default) connection. Shared by the resolver and the IPC layer.
 function connectionScopeKey(profile) {
   return String(profile ?? '').trim() || null
+}
+
+// SSH tunnel / ownership scope for a profile: its connection scope key, '' for the global connection.
+function sshScopeKey(profile) {
+  return connectionScopeKey(profile) || ''
 }
 
 /** Which Hermes profile the remote SSH dashboard should actually run as.
@@ -333,7 +355,7 @@ function resolveRemoteSshDashboardProfile(configuredRemoteProfile, poolOrProfile
 }
 
 // Coerce a remote auth mode to one of the two supported values ('token' default).
-function normAuthMode(mode) {
+function normAuthMode(mode): 'oauth' | 'token' {
   return mode === 'oauth' ? 'oauth' : 'token'
 }
 
@@ -681,6 +703,8 @@ export interface ProfileRouteOptions {
   backendProfile?: null | string
   globalRemote?: boolean
   primaryProfile?: null | string
+  /** A named primary can itself be served by the root multiplexer. */
+  localPrimaryOwner?: null | string
   profileRemoteOverride?: boolean
   /** The primary profile's own backend resolves to a remote host. */
   primaryRemoteActive?: boolean
@@ -730,15 +754,13 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'POST /api/skills/hub/install',
   'GET /api/skills/hub/official',
   'GET /api/skills/hub/preview',
+  'POST /api/skills/hub/review',
+  'POST /api/skills/hub/confirm',
   'GET /api/skills/hub/scan',
   'GET /api/skills/hub/search',
   'GET /api/skills/hub/sources',
   'POST /api/skills/hub/uninstall',
   'POST /api/skills/hub/update',
-  // Spawns a background action polled via /api/actions/{name}/status — must
-  // live on the SAME backend as that poll family (below), or the poll asks a
-  // backend that never registered the dynamic action name and 404s.
-  'POST /api/mcp/catalog/install',
   // Gateway lifecycle: the handlers take `?profile=` and already decide, per
   // profile, whether X has its own gateway or is served by the default
   // multiplexer (409 / restart the multiplexer). Spawning from the primary keeps
@@ -753,6 +775,7 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   // import) REFUSE an unnamed profile while several are served, so the query is
   // not optional here.
   'GET /api/memory',
+  'GET /api/memory/pending',
   'PUT /api/memory/provider',
   'POST /api/memory/reset',
   'GET /api/curator',
@@ -771,8 +794,22 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'GET /api/webapp-access/status',
   'POST /api/webapp-access/start',
   'POST /api/webapp-access/stop',
-  'POST /api/webapp-access/restart'
+  'POST /api/webapp-access/restart',
+  // GitHub PR link previews: the lookup runs in the named profile's secret scope (its own tokens).
+  'GET /api/git/github-pr',
+  // Linear issue link previews: same, with the profile's own Linear credentials.
+  'GET /api/linear/issue'
 ])
+
+const LOCAL_PRIMARY_SCOPED_PATTERNS: ReadonlyArray<RegExp> = [
+  /^POST \/api\/memory\/pending\/[^/]+\/(?:approve|discard)$/
+]
+
+function isLocalPrimaryScopedRoute(method: string, pathname: string): boolean {
+  const key = `${method} ${pathname}`
+
+  return LOCAL_PRIMARY_SCOPED_ROUTES.has(key) || LOCAL_PRIMARY_SCOPED_PATTERNS.some(pattern => pattern.test(key))
+}
 
 function localPrimaryRequestScope(opts: ProfileRouteOptions): boolean | null {
   const rawPath = String(opts.requestPath || '')
@@ -791,10 +828,9 @@ function localPrimaryRequestScope(opts: ProfileRouteOptions): boolean | null {
 
   const method = String(opts.requestMethod || 'GET').toUpperCase()
 
-  if (LOCAL_PRIMARY_SCOPED_ROUTES.has(`${method} ${pathname}`)) {
+  if (isLocalPrimaryScopedRoute(method, pathname)) {
     return true
   }
-
   // Action-status polls MUST land on the same backend as the endpoints that
   // spawned them: `_spawn_hermes_action` registers the (often dynamic, e.g.
   // `skills-install-<slug>-<hash>`) action name only in the spawning
@@ -972,6 +1008,13 @@ function resolveProfileBackendRoute(profile, opts: ProfileRouteOptions = {}): Pr
 
     // A stored local profile must not be redirected into the remote primary,
     // even when its REST endpoint supports profile scoping.
+    return { backend: 'pool', descriptorProfile: null, scopePath: false }
+  }
+
+  // Only the root can multiplex. A named profile owning its own socket cannot
+  // issue tickets for the root. Resolve default through its canonical gateway
+  // even for scopable reads, keeping the shared path for a root-owned primary.
+  if (scopedProfile === 'default' && opts.localPrimaryOwner && opts.localPrimaryOwner !== 'default') {
     return { backend: 'pool', descriptorProfile: null, scopePath: false }
   }
 
@@ -1191,11 +1234,26 @@ function tokenPreview(value) {
 
 /**
  * Classify a gateway's auth mode from its public /api/status body.
- * `auth_required: true` → OAuth gate engaged; otherwise legacy token auth.
+ * `auth_required: true` → sign-in gate engaged; otherwise legacy token auth.
+ * A gate that lists `session-token` and no `native_pkce` flow has no sign-in to
+ * offer, only the provisioned token (#167625). Both are checked because v0.19.1
+ * to v0.20.1 also omit `native_pkce` for username/password gateways.
  * Returns 'oauth' | 'token'.
  */
 function authModeFromStatus(statusBody) {
-  return statusBody && statusBody.auth_required ? 'oauth' : 'token'
+  if (!statusBody?.auth_required) {
+    return 'token'
+  }
+
+  const { auth_flows: flows, auth_providers: providers } = statusBody
+
+  const tokenOnly =
+    Array.isArray(flows) &&
+    !flows.includes('native_pkce') &&
+    Array.isArray(providers) &&
+    providers.includes('session-token')
+
+  return tokenOnly ? 'token' : 'oauth'
 }
 
 /**
@@ -1231,11 +1289,14 @@ function resolveAuthMode(inputAuthMode, existingAuthMode) {
  * need to know whether an unexpired access token is present right now.
  */
 function cookiesHaveSession(cookies) {
-  if (!Array.isArray(cookies)) {
-    return false
-  }
+  return sessionCookieValues(cookies).length > 0
+}
 
-  return cookies.some(c => c && isCookieVariant(c.name, AT_COOKIE_VARIANTS) && c.value)
+/** The access-token values in `cookies`: a renewal tells the new session from the refused one by them. */
+function sessionCookieValues(cookies): string[] {
+  return Array.isArray(cookies)
+    ? cookies.filter(c => c && isCookieVariant(c.name, AT_COOKIE_VARIANTS) && c.value).map(c => c.value)
+    : []
 }
 
 /**
@@ -1274,6 +1335,7 @@ export {
   gatewayWsUrlIpcResult,
   hostLabelFromBaseUrl,
   isGatewayAuthRejection,
+  isSessionTokenCookieName,
   localProfileEntry,
   modeIsRemoteLike,
   normalizeLauncherUrl,
@@ -1301,6 +1363,8 @@ export {
   RT_COOKIE_VARIANTS,
   sanitizeRemoteHeaderValue,
   savedProfileSsh,
+  sessionCookieValues,
+  sshScopeKey,
   tokenPreview,
   translateSelfProfileQuery,
   withTransientRetries

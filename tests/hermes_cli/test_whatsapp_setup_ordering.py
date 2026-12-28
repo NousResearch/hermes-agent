@@ -126,3 +126,74 @@ def test_existing_pairing_skip_branch_enables_only_paired_identity(isolated_home
 
     # Keeping partial credentials must not enable an unfinished pairing.
     assert (_env_value(isolated_home, "WHATSAPP_ENABLED") == "true") == paired
+
+
+def test_unmirrorable_bundle_bridge_stops_setup_before_any_install(isolated_home, monkeypatch):
+    """A desktop bundle whose bridge can't be mirrored ends setup with the reason, never an npm install."""
+    from gateway.platforms import whatsapp_common
+    from hermes_cli.main_platform_setup import cmd_whatsapp
+
+    monkeypatch.setenv("WHATSAPP_MODE", "bot")
+    monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", "15551234567")
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "n")
+    monkeypatch.setattr("hermes_cli.main._require_tty", lambda *_a, **_kw: None)
+
+    def _refuse():
+        raise whatsapp_common.WhatsAppBridgeUnavailable("Cannot copy the WhatsApp bridge out of the desktop app")
+
+    installs: list[Path] = []
+    monkeypatch.setattr("gateway.platforms.whatsapp_common.resolve_whatsapp_bridge_dir", _refuse)
+    monkeypatch.setattr("hermes_cli.main_platform_setup._whatsapp_install_bridge", lambda path: installs.append(path))
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        cmd_whatsapp(SimpleNamespace())
+
+    assert installs == []
+    assert "Cannot copy the WhatsApp bridge out of the desktop app" in buf.getvalue()
+    assert _env_value(isolated_home, "WHATSAPP_ENABLED") is None
+
+
+def _run_plugin_setup(isolated_home, monkeypatch, *, pairing_succeeds: bool) -> None:
+    """Drive ``hermes setup`` -> messaging -> WhatsApp (the plugin's ``interactive_setup``) to the QR step."""
+    import importlib
+
+    adapter = importlib.import_module("plugins.platforms.whatsapp.adapter")
+    monkeypatch.setattr("hermes_cli.cli_output.prompt_yes_no", lambda q, default=True: "Enable WhatsApp" in q)
+    monkeypatch.setattr("hermes_cli.cli_output.prompt", lambda *_a, **_kw: "cron-chat@s.whatsapp.net")
+    monkeypatch.setattr("builtins.input", lambda _p="": "1")  # mode: bot; every later prompt: default
+    monkeypatch.setattr("hermes_cli.main._require_tty", lambda *_a, **_kw: None)
+    monkeypatch.setattr("hermes_cli.main_platform_setup._yes_no", lambda _q: False)
+    monkeypatch.setattr("hermes_cli.main_platform_setup.line_input", lambda _p="": "15551234567")
+    bridge = isolated_home / "bridge"
+    bridge.mkdir()
+    (bridge / "bridge.js").write_text("", encoding="utf-8")
+    monkeypatch.setattr("gateway.platforms.whatsapp_common.resolve_whatsapp_bridge_dir", lambda: bridge)
+    monkeypatch.setattr("hermes_cli.main_platform_setup._whatsapp_install_bridge", lambda _d: True)
+    monkeypatch.setattr("hermes_constants.find_node_executable", lambda _name: "node")
+    session = isolated_home / "whatsapp" / "session"
+
+    def fake_bridge(*_a, **_kw):  # the `node bridge.js --pair-only` subprocess
+        if pairing_succeeds:
+            (session / "creds.json").write_text('{"me":{"id":"15551234567:1@s.whatsapp.net"}}', encoding="utf-8")
+        else:
+            raise KeyboardInterrupt  # user gives up at the QR code
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr("subprocess.run", fake_bridge)
+    with redirect_stdout(io.StringIO()):
+        adapter.interactive_setup()
+
+
+def test_plugin_setup_aborted_pairing_leaves_whatsapp_disabled(isolated_home, monkeypatch):
+    """The `hermes setup` entry point used to write WHATSAPP_ENABLED=true with no pairing at all."""
+    _run_plugin_setup(isolated_home, monkeypatch, pairing_succeeds=False)
+    assert _env_value(isolated_home, "WHATSAPP_ENABLED") is None
+    assert _env_value(isolated_home, "WHATSAPP_HOME_CHANNEL") is None
+
+
+def test_plugin_setup_enables_whatsapp_only_after_pairing(isolated_home, monkeypatch):
+    _run_plugin_setup(isolated_home, monkeypatch, pairing_succeeds=True)
+    assert _env_value(isolated_home, "WHATSAPP_ENABLED") == "true"
+    assert _env_value(isolated_home, "WHATSAPP_ALLOWED_USERS") == "15551234567"
+    assert _env_value(isolated_home, "WHATSAPP_HOME_CHANNEL") == "cron-chat@s.whatsapp.net"

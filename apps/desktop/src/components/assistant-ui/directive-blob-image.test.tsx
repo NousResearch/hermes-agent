@@ -2,7 +2,7 @@
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { DirectiveContent } from './directive-text'
+import { DirectiveContent } from './directive-content'
 
 afterEach(cleanup)
 

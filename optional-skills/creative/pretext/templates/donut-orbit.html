@@ -147,11 +147,6 @@
   }
 
   @font-face {
-    font-family: "Mondwest";
-    src: url("https://esm.sh/@nous-research/ui@0.4.0/dist/fonts/Mondwest-Regular.woff2") format("woff2");
-    font-weight: 400; font-style: normal; font-display: block;
-  }
-  @font-face {
     font-family: "Geist Mono";
     src: url("https://cdn.jsdelivr.net/npm/@fontsource/geist-mono@5.2.5/files/geist-mono-latin-400-normal.woff2") format("woff2");
     font-weight: 400; font-style: normal; font-display: block;
@@ -161,8 +156,6 @@
     src: url("https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.2.5/files/jetbrains-mono-latin-400-normal.woff2") format("woff2");
     font-weight: 400; font-style: normal; font-display: block;
   }
-
-  .font-primer { position: fixed; left: -9999px; top: -9999px; font: 400 26px "Mondwest", serif; }
 </style>
 </head>
 <body>
@@ -171,7 +164,6 @@
 <div class="layer vignette"></div>
 <div class="layer fg-lens"></div>
 <div class="layer noise"><canvas id="noiseCanvas"></canvas></div>
-<div class="font-primer" aria-hidden="true">Aa Mondwest priming glyphs 0123456789</div>
 
 <script type="module">
 import {
@@ -1448,16 +1440,12 @@ function draw(time) {
 }
 
 resize();
-const DS_CDN = "https://esm.sh/@nous-research/ui@0.4.0/dist/fonts";
-const FACES = [new FontFace("Mondwest", `url(${DS_CDN}/Mondwest-Regular.woff2) format("woff2")`, { weight: "400", display: "block" })];
 (async () => {
   try {
-    const loaded = await Promise.all(FACES.map(f => f.load()));
-    for (const f of loaded) document.fonts.add(f);
     await document.fonts.load(BODY_FONT, "Aa");
     await document.fonts.load(ASCII_FONT, "Aa");
   } catch (err) {
-    console.warn("DS font load failed, using fallbacks:", err);
+    console.warn("Font load failed, using fallbacks:", err);
   }
   rebuildLayouts();
   fontsReady = true;

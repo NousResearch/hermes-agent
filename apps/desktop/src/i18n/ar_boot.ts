@@ -1,10 +1,13 @@
 import { arDesktopCommands } from './ar_desktop_commands'
 import { arSessionCommands } from './ar_session_commands'
+import { arUpdateWait } from './ar_update_wait'
 import type { TranslationOverrides } from './define-locale'
 
 export const arBoot = {
   boot: {
     ready: 'Hermes Desktop جاهز',
+    loadingDesktopHeadline: 'جارٍ تحميل تطبيق سطح المكتب...',
+    loadingSubtitle: 'سيُفتح هنا بمجرد أن يصبح وكيلك جاهزًا. قد يستغرق هذا لحظة.',
     desktopBootFailedWithMessage: message => `فشل تشغيل سطح المكتب: ${message}`,
     steps: {
       connectingGateway: 'جار الاتصال ببوابة سطح المكتب',
@@ -14,6 +17,15 @@ export const arBoot = {
       startingDesktopConnection: 'جار بدء اتصال سطح المكتب',
       startingHermesDesktop: 'جار تشغيل Hermes Desktop...'
     },
+    // نصوص تشغيل Webapp: تبويب المتصفح لا يسمّي تطبيق سطح المكتب (lib/boot-copy).
+    webapp: {
+      ready: 'Hermes جاهز',
+      loadingHeadline: 'جارٍ تحميل تطبيق الويب...',
+      steps: {
+        startingConnection: 'جار بدء الاتصال',
+        startingHermes: 'جار بدء Hermes...'
+      }
+    },
     errors: {
       backgroundExited: 'خرجت عملية Hermes الخلفية.',
       backgroundExitedDuringStartup: 'خرجت عملية Hermes الخلفية أثناء بدء التشغيل.',
@@ -22,8 +34,14 @@ export const arBoot = {
       gatewayConnectionLost: 'انقطع الاتصال بالبوابة',
       gatewayConnectionLostDetail:
         'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      machineUpdating: machine => `يجري تحديث Hermes على ${machine}`,
+      machineUpdatingDetail: 'ستفتح محادثاته من جديد عند انتهاء التحديث. يعيد Hermes الاتصال تلقائيًا.',
       gatewaySignInRequired: 'تسجيل الدخول للبوابة مطلوب',
+      machineSignedOut: machine => `تم تسجيل خروجك من ${machine}`,
       ipcBridgeUnavailable: 'جسر IPC لسطح المكتب غير متاح.'
+    },
+    causes: {
+      savedState: 'لا يستطيع هذا الإصدار من Hermes قراءة جزء من عملك المحفوظ، لذلك لم يبدأ التشغيل.'
     },
     failure: {
       title: 'تعذر تشغيل Hermes',
@@ -41,6 +59,9 @@ export const arBoot = {
       cloudDownDiscord: 'الحصول على مساعدة عبر Discord',
       openLogs: 'فتح السجلات',
       repairHint: 'يعيد الإصلاح تشغيل المثبت وقد يستغرق بضع دقائق على جهاز جديد.',
+      savedStateGuide: 'فتح دليل الاسترداد',
+      savedStateHint:
+        'إذا انتقلت مؤخرًا إلى إصدار أقدم من Hermes، فأعد تثبيت الإصدار الأحدث. وإلا فاتبع الدليل لاستعادة محادثاتك من قبل التحديث.',
       remoteSignInHint: signInLabel =>
         `يسجّل الخروج من جلسة المتصفح البعيدة المحفوظة، ثم يفتح ${signInLabel}. استخدم البوابة المحلية للتبديل إلى الخلفية المضمنة.`,
       signOutAndSignIn: 'تسجيل الخروج وإعادة تسجيل الدخول',
@@ -64,6 +85,11 @@ export const arBoot = {
   },
   remoteDisplayBanner: {
     message: reason => `العرض البرمجي نشط — تم اكتشاف شاشة بعيدة (${reason}). تم تعطيل تسريع GPU لمنع الوميض.`
+  },
+  previewDraft: {
+    discardTitle: 'تجاهل التغييرات غير المحفوظة؟',
+    discardBody: label => `يحتوي ${label} على تعديلات لم تُحفظ. إغلاق التبويب يتجاهلها.`,
+    discardConfirm: 'تجاهل التغييرات'
   },
   butterbar: {
     goTo: (index, total) => `عرض الإشعار ${index} من ${total}`,
@@ -163,6 +189,8 @@ export const arBoot = {
     gitUnusable: 'لم يتمكن Hermes من تشغيل Git على هذا الجهاز، لذا لم يتمكن من التحقق من التحديثات.',
     latestBody: 'أنت تستخدم أحدث إصدار.',
     latestBodyBackend: 'الواجهة الخلفية تعمل بأحدث إصدار.',
+    latestBodyBackendTrack: (track: string) => `الواجهة الخلفية تعمل بأحدث إصدار (${track}).`,
+    latestBodyBackendAhead: (track: string) => `الواجهة الخلفية متقدمة على أحدث إصدار (${track}).`,
     allSetTitle: 'كل شيء جاهز',
     availableTitle: 'يتوفر تحديث جديد',
     availableBody: 'إصدار جديد من Hermes جاهز للتثبيت.',
@@ -171,6 +199,9 @@ export const arBoot = {
     availableBodyNoChangelog: 'إصدار أحدث جاهز. ملاحظات الإصدار غير متاحة لنوع التثبيت هذا.',
     availableBodyRelease: (tag: string) => `Hermes ${tag} جاهز للتثبيت.`,
     updateNow: 'التحديث الآن',
+    restartToUpdate: 'أعد التشغيل للتحديث',
+    updateStagedReady: 'التحديث جاهز — أعد التشغيل للتطبيق',
+    updatePreparingBackground: 'جارٍ تحضير التحديث في الخلفية…',
     maybeLater: 'ربما لاحقا',
     moreChanges: count => `+ ${count} تغيير${count === 1 ? '' : 'ات'} إضافي مُضمَّن.`,
     copyFullLog: 'نسخ سجل التغييرات الكامل',
@@ -222,6 +253,7 @@ export const arBoot = {
     changeLogOther: 'تحسينات أخرى',
     changeLogFallbackLabel: 'في هذا التحديث',
     changeLogFallbackItem: 'تحسينات وإصلاحات',
+    wait: arUpdateWait,
     applyStatus: {
       preparing: 'جار تحديث الواجهة الخلفية...',
       pulling: 'جار تحديث الواجهة الخلفية...',
@@ -247,6 +279,11 @@ export const arBoot = {
     viewDocs: 'عرض مستندات التثبيت',
     installTo: 'سيتم التثبيت في',
     retryAfterRun: 'لقد شغّلته -- إعادة المحاولة',
+    chooseCloudAgents: 'اختر الوكلاء الذين تريد الاتصال بهم. سيفتح أول وكيل تختاره الآن.',
+    runLocally: 'تشغيل Hermes محليًا',
+    fullDesktopDownload: 'افتح صفحة تنزيل تطبيق سطح المكتب الكامل.',
+    remoteAccessOff: 'وصول الوكلاء البعيدين إلى هذا الكمبيوتر معطّل افتراضيًا.',
+    changeCloudAccount: 'استخدام حساب أو فريق آخر',
     failedTitle: 'فشل التثبيت',
     settingUpTitle: 'جار إعداد وكيل Hermes',
     finishingTitle: 'جار الإنهاء',
@@ -334,29 +371,62 @@ export const arBoot = {
     signInWith: provider => `تسجيل الدخول عبر ${provider}`,
     openedBrowser: provider => `فتحنا ${provider} في المتصفح.`,
     authorizeThere: 'صرّح لـ Hermes هناك.',
-    copyAuthCode: 'انسخ رمز التفويض وألصقه أدناه.',
-    pasteAuthCode: 'ألصق رمز التفويض',
+    copyAuthCode: 'إذا لم يعد المتصفح إلى هنا تلقائيًا، فانسخ رمز التفويض أو عنوان URL الكامل لإعادة التوجيه من شريط عنوان المتصفح وألصقه أدناه.',
+    pasteAuthCode: 'ألصق رمز التفويض أو عنوان URL لإعادة التوجيه',
     reopenAuthPage: 'إعادة فتح صفحة التفويض',
     waitingAuthorize: 'بانتظار التفويض...',
+    runOnMachine: machine => `شغّله على ${machine}، وليس على هذا الكمبيوتر.`,
     externalPending: provider =>
       `${provider} يسجل الدخول عبر أداة سطر الأوامر الخاصة به. شغّل هذا الأمر في الطرفية، ثم عد واختر "سجلت الدخول":`,
+    qwenOAuthDiscontinued:
+      'تم إيقاف تسجيل الدخول إلى Qwen عبر OAuth. شغّل هذا الأمر في الطرفية، واختر موفّر Qwen يستخدم مفتاح API، ثم عد واختر "سجلت الدخول":',
     signedIn: 'سجلت الدخول',
     deviceCodeOpened: provider => `فتحنا ${provider} في المتصفح. أدخل هذا الرمز هناك:`,
     reopenVerification: 'إعادة فتح صفحة التحقق',
     copy: 'نسخ',
     defaultModel: 'النموذج الافتراضي',
+    defaultReadyDesc: 'يمكنك تغيير النموذج الافتراضي الآن أو في أي وقت من محرر الرسائل.',
+    defaultUnchangedDesc: 'لم يتم تغيير النموذج الافتراضي. النماذج الجديدة جاهزة في منتقي النماذج.',
     freeTier: 'الطبقة المجانية',
     pro: 'مدفوع',
     free: 'مجاني',
     price: (input, output) => `${input} إدخال / ${output} إخراج لكل مليون رمز`,
     change: 'تغيير',
     startChatting: 'ابدأ',
-    docs: provider => `وثائق ${provider}`
+    docs: provider => `وثائق ${provider}`,
+    cliSignIn: {
+      intro: 'يفتح متصفحك صفحة تسجيل الدخول. وافق هناك وسيتولى Hermes الباقي.',
+      runYourself: 'تفضّل الطرفية؟ شغّل الأمر بنفسك',
+      starting: 'جار فتح صفحة تسجيل الدخول…',
+      opened:
+        'صفحة تسجيل الدخول مفتوحة في متصفحك. وافق هناك وسيكتمل الأمر تلقائيا. وإذا عرضت الصفحة رمزا بدلا من ذلك، فالصقه أدناه.',
+      startButton: 'فتح صفحة تسجيل الدخول',
+      rowSubtitle: 'سجّل الدخول عبر متصفحك',
+      codeLabel: 'الرمز من صفحة تسجيل الدخول',
+      codePlaceholder: 'الصق الرمز',
+      reopen: 'إعادة فتح صفحة تسجيل الدخول',
+      waiting: 'بانتظار إكمالك في المتصفح…',
+      accountAddedTitle: 'تمت إضافة الحساب',
+      signedInAgainTitle: 'تم تسجيل الدخول',
+      accountAdded: provider => `أُضيف حساب ${provider} آخر. ينتقل Hermes إلى الحساب التالي عندما يبلغ أحدها حد خطته.`,
+      signedInAgain: provider => `تم تسجيل الدخول إلى حساب ${provider} مجددا.`,
+      accountsTitle: 'الحسابات',
+      accountsIntro: 'يستخدم Hermes حسابا واحدا في كل مرة وينتقل إلى التالي عندما يبلغ حد خطته.',
+      addAccount: provider => `إضافة حساب ${provider} آخر`,
+      stateActive: 'قيد الاستخدام',
+      stateReady: 'جاهز',
+      stateSignedOut: 'تم تسجيل الخروج',
+      stateRateLimited: time => `بلغ حد الخطة · يعود في ${time}`,
+      signInAgain: 'تسجيل الدخول مجددا',
+      remove: label => `إزالة ${label}`,
+      removeDetail: 'سيتوقف Hermes عن استخدام هذا الحساب وينسى تسجيل دخوله على هذا الكمبيوتر. لن يتغير الحساب نفسه.'
+    }
   }
 } satisfies Pick<
   TranslationOverrides,
   | 'boot'
   | 'remoteDisplayBanner'
+  | 'previewDraft'
   | 'butterbar'
   | 'promptNotices'
   | 'keepAwakeOffer'

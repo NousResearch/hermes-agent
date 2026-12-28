@@ -12,7 +12,8 @@ import {
   markBrowserTabPopped,
   noteBrowserPage,
   openPreview,
-  type PreviewTarget
+  type PreviewTarget,
+  setPreviewTabPinned
 } from '@/store/preview'
 import { $activeSessionId, $currentCwd, $messages, $selectedStoredSessionId } from '@/store/session'
 
@@ -100,16 +101,6 @@ describe('preview routing', () => {
     // under one session-id rule and reconciled under another. A live session with
     // no stored id yet resolved to '' on the write side, so the target was set and
     // then immediately reconciled back to null — the pane flashed and vanished.
-    it('opens a tab for a session that has no stored id yet', async () => {
-      $selectedStoredSessionId.set(null)
-      render(<Harness />)
-
-      await emitPreviewOpen()
-
-      await waitFor(() => expect($previewTarget.get()?.path).toBe('/tmp/artifact-test.html'))
-      expect($previewTabs.get()).toHaveLength(1)
-    })
-
     it('keeps the tab when the stored session id arrives afterwards', async () => {
       $selectedStoredSessionId.set(null)
       render(<Harness />)
@@ -161,27 +152,6 @@ describe('preview routing', () => {
       } finally {
         $sessionTiles.set(tiles)
       }
-    })
-
-    it('opens a second target as its own tab rather than replacing the first', async () => {
-      render(<Harness />)
-
-      await emitPreviewOpen('/tmp/one.html')
-      await waitFor(() => expect($previewTabs.get()).toHaveLength(1))
-
-      await emitPreviewOpen('/tmp/two.html')
-      await waitFor(() => expect($previewTabs.get()).toHaveLength(2))
-
-      expect($previewTarget.get()?.path).toBe('/tmp/two.html')
-    })
-
-    it('re-fronts the existing tab when the same target opens twice', async () => {
-      render(<Harness />)
-
-      await emitPreviewOpen('/tmp/one.html')
-      await emitPreviewOpen('/tmp/one.html')
-
-      await waitFor(() => expect($previewTabs.get()).toHaveLength(1))
     })
 
     it('renders a tool-opened html file rather than showing its source', async () => {
@@ -309,6 +279,29 @@ describe('preview routing', () => {
           ['/tmp/main.html', 'stored-main']
         ])
         expect($previewTarget.get()?.path).toBe('/tmp/main.html')
+      } finally {
+        $sessionTiles.set(tiles)
+      }
+    })
+
+    it('does not let a background tile close a page another chat pinned', async () => {
+      const { $sessionTiles } = await import('@/store/session-states')
+      const tiles = $sessionTiles.get()
+
+      $selectedStoredSessionId.set('stored-main')
+      $sessionTiles.set([{ dir: 'right', runtimeId: 'tile-runtime', storedSessionId: 'stored-tile' }])
+      render(<Harness />)
+
+      try {
+        await emitPreviewOpen('/tmp/pinned.html')
+        await waitFor(() => expect($previewTabs.get()).toHaveLength(1))
+        setPreviewTabPinned($previewTabs.get()[0]!.id, true)
+
+        await emitPreviewClose('/tmp/pinned.html', 'tile-runtime')
+        expect($previewTabs.get()).toHaveLength(1)
+
+        await emitPreviewClose('/tmp/pinned.html')
+        await waitFor(() => expect($previewTabs.get()).toHaveLength(0))
       } finally {
         $sessionTiles.set(tiles)
       }

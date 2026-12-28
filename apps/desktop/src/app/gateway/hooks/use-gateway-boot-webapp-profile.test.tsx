@@ -1,9 +1,15 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { routeSessionOwnerFromHash, sessionRoute } from '@/app/routes'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { $desktopBoot } from '@/store/boot'
-import { closeSecondaryGateways, isActivePrimary, requestGatewayForAgent, requestGatewayForProfile } from '@/store/gateway'
+import {
+  closeSecondaryGateways,
+  isActivePrimary,
+  requestGatewayForAgent,
+  requestGatewayForProfile
+} from '@/store/gateway'
 import { $activeGatewayProfile, ensureGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
@@ -184,7 +190,10 @@ it('a bare tab on a gateway launched as a named profile names default when it as
 })
 
 it('a bare tab opens on the saved default the same way, and records it in its address as a switch does', async () => {
-  window.localStorage.setItem('hermes:webapp:default-profile:/', JSON.stringify({ connectionId: 'local', profile: 'research' }))
+  window.localStorage.setItem(
+    'hermes:webapp:default-profile:/',
+    JSON.stringify({ connectionId: 'local', profile: 'research' })
+  )
   await bootWebappTab('/#/')
 
   expect($activeGatewayProfile.get()).toBe('research')
@@ -220,9 +229,7 @@ it('picking a profile the gateway does not serve is refused with the reason and 
   await bootWebappTab('/?profile=research#/')
   expect($activeGatewayProfile.get()).toBe('research')
 
-  await expect(ensureGatewayProfile('solo')).rejects.toThrow(
-    'This gateway does not serve profile "solo", so this tab cannot open it.'
-  )
+  await expect(ensureGatewayProfile('solo')).rejects.toMatchObject({ name: 'UnservedProfileError', profile: 'solo' })
   expect($activeGatewayProfile.get()).toBe('research')
   expect(FakeWebSocket.instances).toHaveLength(1)
   expect(mints.map(url => url.searchParams.get('profile'))).toEqual([null])
@@ -234,7 +241,7 @@ it('a refused pick is final: the store does not redial the profile the gateway d
   await bootWebappTab('/?profile=research#/')
   const dials = vi.spyOn(window.hermesDesktop!, 'getGatewayWsUrl')
 
-  await expect(ensureGatewayProfile('solo')).rejects.toThrow('This gateway does not serve profile "solo"')
+  await expect(ensureGatewayProfile('solo')).rejects.toMatchObject({ name: 'UnservedProfileError', profile: 'solo' })
   // Well past the redial ladder's ceiling: every scheduled redial would have run by now.
   await act(async () => {
     await vi.advanceTimersByTimeAsync(120_000)
@@ -242,4 +249,52 @@ it('a refused pick is final: the store does not redial the profile the gateway d
 
   expect(dials.mock.calls.filter(([profile]) => profile === 'solo')).toHaveLength(1)
   expect(FakeWebSocket.instances).toHaveLength(1)
+})
+
+it("a tab reloaded on an agent's chat opens on the agent that chat's route names", async () => {
+  // Opening the chat dropped the tab's own `?profile=`: only the route in the hash names the agent.
+  await bootWebappTab(`/#${sessionRoute('chat-1', { connectionId: 'local', profile: 'research' })}`)
+
+  expect($activeGatewayProfile.get()).toBe('research')
+  expect($connection.get()).toMatchObject({ profile: 'research', sharedPrimary: true })
+  expect(await sentFor('research', 'groups.list')).toEqual({ profile: 'research' })
+  expect(new URLSearchParams(window.location.search).get('profile')).toBe('research')
+  expect(routeSessionOwnerFromHash()).toEqual({ connectionId: 'local', profile: 'research' })
+})
+
+it('a direct session URL without ?profile= does not stamp the saved default profile into the address bar', async () => {
+  window.localStorage.setItem(
+    'hermes:webapp:default-profile:/',
+    JSON.stringify({ connectionId: 'local', profile: 'research' })
+  )
+  await bootWebappTab('/#/remote-chat-1?connection=dados-fly&profile=default')
+
+  expect($activeGatewayProfile.get()).toBe('default')
+  expect(new URLSearchParams(window.location.search).has('profile')).toBe(false)
+  expect(window.location.hash).toBe('#/remote-chat-1?connection=dados-fly&profile=default')
+})
+
+it('a default-profile session link opened on a gateway launched as a named profile keeps its default owner', async () => {
+  const defaultRoute = sessionRoute('shared-1', { connectionId: 'local', profile: 'default' })
+  expect(defaultRoute).toBe('/shared-1?profile=default')
+
+  await bootWebappTab(`/#${defaultRoute}`, 'research')
+
+  // The tab shows the agent whose chat is on screen, not the gateway's own.
+  expect($activeGatewayProfile.get()).toBe('default')
+  expect(new URLSearchParams(window.location.search).get('profile')).toBe('default')
+  expect(routeSessionOwnerFromHash()).toEqual({ connectionId: 'local', profile: 'default' })
+  expect(await sentFor('default', 'session.active_list')).toEqual({ profile: 'default' })
+})
+
+it('a remote new-chat draft hash URL does not stamp the saved local default or apply a stale ?profile=', async () => {
+  window.localStorage.setItem(
+    'hermes:webapp:default-profile:/',
+    JSON.stringify({ connectionId: 'local', profile: 'research' })
+  )
+  await bootWebappTab('/#/?connection=hosted&profile=Reviewer')
+
+  expect($activeGatewayProfile.get()).toBe('default')
+  expect(new URLSearchParams(window.location.search).has('profile')).toBe(false)
+  expect(window.location.hash).toBe('#/?connection=hosted&profile=Reviewer')
 })

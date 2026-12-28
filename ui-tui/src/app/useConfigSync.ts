@@ -1,12 +1,15 @@
 import type { MouseTrackingMode } from '@hermes/ink'
-import type { ConfigFullResponse, ConfigMtimeResponse, ReloadMcpResponse } from '@hermes/shared/gateway-types'
+import type { ReloadMcpResult } from '@hermes/shared/gateway-events'
+import type { ConfigFullResponse, ConfigMtimeResponse } from '@hermes/shared/gateway-types'
 import { useEffect, useRef } from 'react'
 
+import { DEFAULT_PASTE_COLLAPSE_CHARS, DEFAULT_PASTE_COLLAPSE_LINES } from '../config/limits.js'
 import { resolveDetailsMode, resolveSections } from '../domain/details.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { syncTuiLocale } from '../i18n/loader.js'
 import { t } from '../i18n/runtime.js'
 import { DEFAULT_VOICE_RECORD_KEY, type ParsedVoiceRecordKey, parseVoiceRecordKey } from '../lib/platform.js'
+import { $programResumeEnabled } from '../lib/programResume.js'
 import { $programStatusEnabled } from '../lib/programStatus.js'
 import { asRpcResult } from '../lib/rpc.js'
 
@@ -202,14 +205,19 @@ export const syncMcpReload = async (
   state.inFlight = true
 
   try {
-    const r = await quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', {
+    const r = await quietRpc<ReloadMcpResult>(gw, 'reload.mcp', {
       confirm: true,
       rev: nextMcpRev,
       session_id: sid
     })
 
     if (r?.status === 'reloaded') {
-      state.accepted = String(r.loaded_rev || nextMcpRev)
+      // An empty `loaded_rev` is the gateway saying the config moved on every pass, so no revision is
+      // known to be loaded: keep `accepted` and the next tick asks again. An absent one is the rev asked for.
+      if (r.loaded_rev !== '') {
+        state.accepted = String(r.loaded_rev ?? nextMcpRev)
+      }
+
       state.refused = undefined
       onReloaded?.()
     } else {
@@ -236,7 +244,7 @@ const _voiceRecordKeyFromConfig = (cfg: ConfigFullResponse | null): ParsedVoiceR
 
 const _pasteCollapseLinesFromConfig = (cfg: ConfigFullResponse | null): number => {
   if (!cfg?.config) {
-    return 5
+    return DEFAULT_PASTE_COLLAPSE_LINES
   }
 
   const raw = cfg.config.paste_collapse_threshold
@@ -253,12 +261,12 @@ const _pasteCollapseLinesFromConfig = (cfg: ConfigFullResponse | null): number =
     }
   }
 
-  return 5
+  return DEFAULT_PASTE_COLLAPSE_LINES
 }
 
 const _pasteCollapseCharsFromConfig = (cfg: ConfigFullResponse | null): number => {
   if (!cfg?.config) {
-    return 2000
+    return DEFAULT_PASTE_COLLAPSE_CHARS
   }
 
   const raw = cfg.config.paste_collapse_char_threshold
@@ -275,7 +283,7 @@ const _pasteCollapseCharsFromConfig = (cfg: ConfigFullResponse | null): number =
     }
   }
 
-  return 2000
+  return DEFAULT_PASTE_COLLAPSE_CHARS
 }
 
 /** Fetch ``config.get full`` and fan the result through ``applyDisplay``.
@@ -334,6 +342,7 @@ export const applyDisplay = (
 
   // A failed read (cfg null) keeps the last known setting.
   if (cfg?.config) {
+    $programResumeEnabled.set(d.program_resume !== false)
     $programStatusEnabled.set(d.program_status !== false)
   }
 
@@ -481,7 +490,7 @@ export function useConfigSync({
         // Older gateways don't send mcp_rev — fall back to
         // reload-on-any-change there (no ack tracking possible).
         if (!nextMcpRev) {
-          quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', { session_id: sid, confirm: true }).then(
+          void quietRpc<ReloadMcpResult>(gw, 'reload.mcp', { session_id: sid, confirm: true }).then(
             r => r && turnController.pushActivity(t('status.mcpReloaded'))
           )
         }

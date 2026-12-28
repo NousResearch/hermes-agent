@@ -12,7 +12,7 @@ import pytest
 
 from hermes_cli import managed_scope
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-from tools import url_safety
+from utils import url_safety
 
 
 def _reset() -> None:

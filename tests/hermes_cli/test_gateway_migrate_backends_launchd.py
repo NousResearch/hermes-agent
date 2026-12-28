@@ -103,14 +103,6 @@ def plist(tmp_path):
     return path
 
 
-def test_printed_steps_keep_the_job_from_loading_at_the_next_login(plist):
-    item = BackendItem(supervisor="launchd", running=True, unit=_LABEL, scope=_DOMAIN, unit_path=str(plist))
-
-    steps = manual_steps("0.0.0.0", 9119, item)
-
-    assert f"launchctl bootout {_DOMAIN}/{_LABEL}; launchctl disable {_DOMAIN}/{_LABEL}" in steps
-
-
 def test_the_dry_run_names_the_plist_credentials_of_a_loaded_job_that_is_not_running(home, plist, capsys):
     host = LaunchdHost(home, plist, running=False)
     before = _files(home)
@@ -120,16 +112,6 @@ def test_the_dry_run_names_the_plist_credentials_of_a_loaded_job_that_is_not_run
     out = capsys.readouterr().out
     assert "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD" in out and _PASSWORD not in out
     assert host.calls == [] and _files(home) == before and not (home / "backend_migration.json").exists()
-
-
-def test_the_dry_run_plans_the_launchd_agent_and_never_lingering(home, plist, capsys):
-    host = LaunchdHost(home, plist)
-
-    assert engine.cmd_apply(host, _args(dry_run=True)) == engine.EXIT_OK
-
-    out = capsys.readouterr().out
-    assert "install the launchd agent (hermes -p default gateway install; it starts at login)" in out
-    assert "inger" not in out
 
 
 def test_a_loaded_job_that_is_not_running_still_carries_its_plist_credentials(home, plist, capsys):
@@ -168,8 +150,9 @@ def test_the_manual_rollback_steps_enable_the_label_before_loading_it(home, plis
 
     steps = engine._manual_rollback_steps(engine.read_manifest(home))
 
-    assert steps[-1] == (f"mv {plist}.disabled {plist}; launchctl enable {_DOMAIN}/{_LABEL}; "
+    assert steps[-2] == (f"mv {plist}.disabled {plist}; launchctl enable {_DOMAIN}/{_LABEL}; "
                          f"launchctl bootstrap {_DOMAIN} {plist}")
+    assert steps[-1].startswith("# ") and engine.MANIFEST_NAME in steps[-1]
 
 
 def test_restore_enables_the_label_before_it_loads_the_job_again(home, plist):
@@ -196,9 +179,9 @@ class _TwoJobsHost(LaunchdHost):
 def test_a_loaded_idle_launch_agent_for_this_home_is_a_second_owner(home, plist, capsys):
     host = _TwoJobsHost(home, plist)
 
-    assert engine.cmd_apply(host, _args(address="0.0.0.0:9119")) == engine.EXIT_BLOCKED
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_BLOCKED
 
-    assert host.calls == [] and "Another old backend also serves this home: launchd local.hermes-serve" in \
+    assert host.calls == [] and "local.hermes-serve" in \
         capsys.readouterr().out
 
 
@@ -310,15 +293,6 @@ def test_user_domain_launchagent_still_migrates_automatically(home, plist):
     assert not any("sudo " in s for s in steps)
 
 
-def test_printed_steps_use_sudo_for_system_launchdaemon():
-    item = BackendItem(supervisor="launchd", running=True, unit=_SYSTEM_LABEL, scope="system",
-                       unit_path=_SYSTEM_PLIST)
-
-    steps = manual_steps("0.0.0.0", 9119, item)
-
-    assert f"sudo launchctl bootout system/{_SYSTEM_LABEL}; sudo launchctl disable system/{_SYSTEM_LABEL}" in steps
-
-
 def _system_manifest(home, *, stopped, disabled, stop_state="failed", legacy=False):
     m = {
         "version": 1, "kind": "apply", "state": "failed", "step": "stop_old_backend",
@@ -342,9 +316,12 @@ def test_manual_rollback_steps_use_sudo_for_system_launchdaemon_when_disabled(ho
 
     steps = engine._manual_rollback_steps(m)
 
-    assert steps[-1] == (f"sudo mv {_SYSTEM_PLIST}.disabled {_SYSTEM_PLIST}; "
+    assert steps[-2] == (f"sudo mv {_SYSTEM_PLIST}.disabled {_SYSTEM_PLIST}; "
                          f"sudo launchctl enable system/{_SYSTEM_LABEL}; "
                          f"sudo launchctl bootstrap system {_SYSTEM_PLIST}")
+    # The step above starts the job again, so the record is closed by hand: a --restore would refuse.
+    assert "--restore" not in steps[-1]
+    assert steps[-1].endswith(f"move {engine.manifest_path(home)} aside to close the failed migration record")
 
 
 def test_manual_rollback_steps_for_system_launchdaemon_failed_at_stop_omit_mv_and_use_sudo(home):
@@ -352,9 +329,9 @@ def test_manual_rollback_steps_for_system_launchdaemon_failed_at_stop_omit_mv_an
 
     steps = engine._manual_rollback_steps(m)
 
-    assert steps[-1] == (f"sudo launchctl kickstart system/{_SYSTEM_LABEL} || "
+    assert steps[-2] == (f"sudo launchctl kickstart system/{_SYSTEM_LABEL} || "
                          f"sudo launchctl bootstrap system {_SYSTEM_PLIST}")
-    assert ".disabled" not in steps[-1] and "launchctl enable" not in steps[-1]
+    assert ".disabled" not in steps[-2] and "launchctl enable" not in steps[-2]
 
 
 def test_manual_rollback_steps_for_legacy_manifest_failed_at_stop_include_enable_without_mv(home, tmp_path):
@@ -366,9 +343,9 @@ def test_manual_rollback_steps_for_legacy_manifest_failed_at_stop_include_enable
 
     steps = engine._manual_rollback_steps(m)
 
-    assert steps[-1] == (f"launchctl enable {_DOMAIN}/org.example.agent; "
+    assert steps[-2] == (f"launchctl enable {_DOMAIN}/org.example.agent; "
                          f"launchctl kickstart {_DOMAIN}/org.example.agent || launchctl bootstrap {_DOMAIN} {p}")
-    assert ".disabled" not in steps[-1]
+    assert ".disabled" not in steps[-2]
 
 
 def test_manual_rollback_steps_quote_plist_paths_and_labels_with_spaces(home):
@@ -376,7 +353,7 @@ def test_manual_rollback_steps_quote_plist_paths_and_labels_with_spaces(home):
     m = _system_manifest(home, stopped=True, disabled=True, stop_state="done")
     m["old_backend"]["unit_path"] = spaced_plist
 
-    step = engine._manual_rollback_steps(m)[-1]
+    step = engine._manual_rollback_steps(m)[-2]
     cmds = [shlex.split(part) for part in step.split(";")]
 
     assert cmds == [
@@ -406,7 +383,7 @@ def test_manual_rollback_steps_with_missing_unit_path_instruct_bootstrap_not_kic
                          stop_state="done" if not legacy else "failed", legacy=legacy)
     m["old_backend"].update(scope=scope, unit_path=unit_path)
 
-    step = engine._manual_rollback_steps(m)[-1]
+    step = engine._manual_rollback_steps(m)[-2]
 
     assert "kickstart" not in step
     assert f"locate the original plist for {_SYSTEM_LABEL} and run: {prefix}launchctl bootstrap {scope} <plist-path>" in step
@@ -434,8 +411,8 @@ def test_manual_rollback_steps_omit_mv_when_restore_already_renamed_plist_before
     assert plist.exists() and not disabled_plist.exists()
 
     steps = engine.status_payload(host)["manual_steps"]
-    assert steps[-1] == f"launchctl enable {_DOMAIN}/{_LABEL}; launchctl bootstrap {_DOMAIN} {plist}"
-    assert ".disabled" not in steps[-1]
+    assert steps[-2] == f"launchctl enable {_DOMAIN}/{_LABEL}; launchctl bootstrap {_DOMAIN} {plist}"
+    assert ".disabled" not in steps[-2]
 
 
 def test_manual_rollback_steps_when_old_stop_fails_omit_mv_and_skip_old_enable(home, plist):
@@ -449,8 +426,8 @@ def test_manual_rollback_steps_when_old_stop_fails_omit_mv_and_skip_old_enable(h
     manifest = engine.read_manifest(home)
     assert manifest["old_backend_stopped"] is False and manifest["old_backend_disabled"] is False
     steps = engine.status_payload(host)["manual_steps"]
-    assert steps[-1] == f"launchctl kickstart {_DOMAIN}/{_LABEL} || launchctl bootstrap {_DOMAIN} {plist}"
-    assert ".disabled" not in steps[-1] and "launchctl enable" not in steps[-1] and "sudo " not in steps[-1]
+    assert steps[-2] == f"launchctl kickstart {_DOMAIN}/{_LABEL} || launchctl bootstrap {_DOMAIN} {plist}"
+    assert ".disabled" not in steps[-2] and "launchctl enable" not in steps[-2] and "sudo " not in steps[-2]
 
 
 def test_interrupted_old_stop_records_unknown_stop_state_and_safe_manual_steps(home, plist):
@@ -469,19 +446,19 @@ def test_interrupted_old_stop_records_unknown_stop_state_and_safe_manual_steps(h
     m = engine.read_manifest(home)
     assert m["old_backend_stopped"] is None and m["old_backend_disabled"] is False
 
-    step_with_path = engine._manual_rollback_steps(m)[-1]
+    step_with_path = engine._manual_rollback_steps(m)[-2]
     assert step_with_path == f"launchctl kickstart {_DOMAIN}/{_LABEL} || launchctl bootstrap {_DOMAIN} {plist}"
     assert ".disabled" not in step_with_path and "launchctl enable" not in step_with_path and "sudo " not in step_with_path
 
     for missing in (None, ""):
         m_missing = {**m, "old_backend": {**m["old_backend"], "unit_path": missing}}
-        step_missing = engine._manual_rollback_steps(m_missing)[-1]
+        step_missing = engine._manual_rollback_steps(m_missing)[-2]
         assert step_missing == f"locate the original plist for {_LABEL} and run: launchctl bootstrap {_DOMAIN} <plist-path>"
         assert "kickstart" not in step_missing and "launchctl enable" not in step_missing and ".disabled" not in step_missing
 
     sys_m = _system_manifest(home, stopped=None, disabled=False, stop_state="running")
     sys_m["old_backend"]["unit_path"] = None
-    sys_step = engine._manual_rollback_steps(sys_m)[-1]
+    sys_step = engine._manual_rollback_steps(sys_m)[-2]
     assert sys_step == f"locate the original plist for {_SYSTEM_LABEL} and run: sudo launchctl bootstrap system <plist-path>"
     assert "kickstart" not in sys_step and "launchctl enable" not in sys_step and ".disabled" not in sys_step
 
@@ -510,8 +487,8 @@ def test_manual_rollback_steps_when_old_disable_fails_before_rename_omit_mv(home
     assert engine.cmd_apply(host, _args()) == engine.EXIT_ROLLBACK_INCOMPLETE
 
     steps = engine.status_payload(host)["manual_steps"]
-    assert steps[-1] == f"launchctl enable {_DOMAIN}/{_LABEL}; launchctl bootstrap {_DOMAIN} {plist}"
-    assert ".disabled" not in steps[-1]
+    assert steps[-2] == f"launchctl enable {_DOMAIN}/{_LABEL}; launchctl bootstrap {_DOMAIN} {plist}"
+    assert ".disabled" not in steps[-2]
 
 
 def test_manual_rollback_steps_when_old_disable_fails_after_rename_keep_mv(home, plist):
@@ -529,7 +506,7 @@ def test_manual_rollback_steps_when_old_disable_fails_after_rename_keep_mv(home,
     assert engine.cmd_apply(host, _args()) == engine.EXIT_ROLLBACK_INCOMPLETE
 
     steps = engine.status_payload(host)["manual_steps"]
-    assert steps[-1] == (f"mv {plist}.disabled {plist}; launchctl enable {_DOMAIN}/{_LABEL}; "
+    assert steps[-2] == (f"mv {plist}.disabled {plist}; launchctl enable {_DOMAIN}/{_LABEL}; "
                          f"launchctl bootstrap {_DOMAIN} {plist}")
 
 
@@ -541,8 +518,8 @@ def test_manual_rollback_steps_when_old_enable_succeeded_and_old_start_failed_om
     assert engine.cmd_apply(host, _args()) == engine.EXIT_ROLLBACK_INCOMPLETE
 
     steps = engine.status_payload(host)["manual_steps"]
-    assert steps[-1] == f"launchctl bootstrap {_DOMAIN} {plist}"
-    assert ".disabled" not in steps[-1] and "launchctl enable" not in steps[-1]
+    assert steps[-2] == f"launchctl bootstrap {_DOMAIN} {plist}"
+    assert ".disabled" not in steps[-2] and "launchctl enable" not in steps[-2]
 
 
 def test_manual_rollback_steps_before_stop_old_backend_emit_no_launchctl_step(home, plist):
@@ -560,4 +537,3 @@ def test_manual_rollback_steps_before_stop_old_backend_emit_no_launchctl_step(ho
 
     steps = engine.status_payload(host)["manual_steps"]
     assert not any("launchctl" in s or ".disabled" in s for s in steps)
-

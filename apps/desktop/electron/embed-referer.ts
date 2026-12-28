@@ -1,5 +1,7 @@
 import { session } from 'electron'
 
+import { allowOnlyPermissions, installSessionPermissionPolicy } from './session-permission-policy'
+
 const EMBED_SESSION_PARTITION = 'persist:hermes-embed'
 const EMBED_REFERER = 'https://www.youtube.com/'
 
@@ -36,10 +38,15 @@ function installEmbedRefererForSession(embedSession) {
   })
 }
 
-/** Stamp Referer on YouTube requests in the embed webview partition only. */
+/**
+ * Stamp Referer on YouTube requests in the embed webview partition only, and
+ * give its pages fullscreen (the player button) and no other permission.
+ */
 function installEmbedReferer() {
   try {
-    installEmbedRefererForSession(session.fromPartition(EMBED_SESSION_PARTITION))
+    const embedSession = session.fromPartition(EMBED_SESSION_PARTITION)
+    installSessionPermissionPolicy(embedSession, allowOnlyPermissions(['fullscreen', 'automatic-fullscreen']))
+    installEmbedRefererForSession(embedSession)
   } catch {
     // Non-fatal: embeds still render; YouTube may show referer errors.
   }

@@ -337,6 +337,8 @@ async function assertWindowsRemoteInstallUpdateClear(ssh, hermesHome, python = '
         : 'The remote Hermes update marker is unreadable or malformed; refusing SSH startup.'
   )
 
+  // Proof that an update is running, unlike a marker nobody could judge (ssh-machine-updating.ts).
+  error.updateRunning = Boolean(live) || observation === 'HELD'
   error.kind = 'update-in-progress'
   throw error
 }
@@ -403,7 +405,7 @@ async function detectRemotePlatform(ssh, explicitHermesPath = '') {
   }
 }
 
-function helperCommand(runtime, operation, args = []) {
+function helperCommand(runtime, operation, args: string[] = []) {
   const argv = windowsHelperArgv(runtime, operation, args)
 
   const script = [
@@ -416,7 +418,7 @@ function helperCommand(runtime, operation, args = []) {
   return powerShellCommand(script)
 }
 
-async function helper(ssh, runtime, operation, args = [], stdinData?) {
+async function helper(ssh, runtime, operation, args: string[] = [], stdinData?) {
   const output = await ssh.exec(helperCommand(runtime, operation, args), stdinData == null ? {} : { stdinData })
 
   const lines = stripPowerShellNoise(output)

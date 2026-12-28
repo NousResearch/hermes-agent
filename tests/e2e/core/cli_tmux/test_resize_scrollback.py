@@ -27,6 +27,7 @@ import pytest
 
 from tests.e2e.core.cli_tmux._classic import require_tmux
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
+from tests.fixtures.child_env import hermes_child_env
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 WORDS = {1: 60, 2: 260, 3: 130}
@@ -98,7 +99,7 @@ def test_resizes_keep_each_transcript_line_once_in_tmux_scrollback(tmp_path: Pat
 
     with llm:
         write_hermes_home(home / ".hermes", llm.base_url)
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("HERMES_", "TMUX"))}
+        env = hermes_child_env(lambda k: not k.startswith(("HERMES_", "TMUX")))
         env.update(HOME=str(home), HERMES_HOME=str(home / ".hermes"), PYTHONPATH=str(REPO_ROOT),
                    TERM="xterm-256color", HERMES_STATE_DB_GUARD_BYPASS="1", PYTHONFAULTHANDLER="1")
         argv = [sys.executable, "-m", "hermes_cli.main", "chat", "--cli", "--yolo"]
@@ -140,7 +141,9 @@ def test_resizes_keep_each_transcript_line_once_in_tmux_scrollback(tmp_path: Pat
     # left rather than erased (a stale chrome row is benign, an erased transcript row is lost) —
     # at most one per mid-stream recovery: the drag's and each step's (#95375).
     lines = final.split("\n")
-    stale_preview = [line for line in lines if line.lstrip().startswith("\u2026")]
+    # Classic starts with an ellipsis; glyph adds a rule and one spinner frame.
+    preview_prefix = re.compile(r"^\s*(?:── \S )?…")
+    stale_preview = [line for line in lines if preview_prefix.match(line)]
     assert len(stale_preview) <= 3, final
     words = Counter(re.findall(r"\bt\dw\d{3}\b", "\n".join(ln for ln in lines if ln not in stale_preview)))
     expected = {f"t{t}w{i:03d}" for t, n in WORDS.items() for i in range(n)}

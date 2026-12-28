@@ -1,102 +1,76 @@
 """Behavior contracts for memory-provider context in compression prompts."""
 
-import json
-
-from unittest.mock import MagicMock, patch
-
-import pytest
-
 from agent.context_compressor import ContextCompressor
+from tests.fakes.fake_llm_provider import Text
 
 
-def _make_compressor():
-    compressor = ContextCompressor.__new__(ContextCompressor)
-    compressor.protect_first_n = 2
-    compressor.protect_last_n = 5
-    # Set context_length BEFORE the derived budgets: its setter resets the
-    # lazily-cached threshold/tail/summary budgets (#32221 lazy init), so
-    # assigning it later would clear the explicit values below.
-    compressor.context_length = 200_000
-    compressor.threshold_percent = 0.80
-    compressor.threshold_tokens = 160_000
-    compressor.summary_target_ratio = 0.20
-    compressor.tail_token_budget = 20_000
-    compressor.max_summary_tokens = 10_000
-    compressor.quiet_mode = True
-    compressor.compression_count = 0
-    compressor.last_prompt_tokens = 0
-    compressor._previous_summary = None
-    compressor._ineffective_compression_count = 0
-    compressor._verify_compaction_cleared_threshold = False
-    compressor._summary_failure_cooldown_until = 0.0
-    compressor.summary_model = None
-    compressor.model = "test-model"
-    compressor.provider = "test"
-    compressor.base_url = "http://localhost"
-    compressor.api_key = ""
-    compressor.api_mode = "chat_completions"
-    return compressor
+def _make_compressor(fake_llm):
+    return ContextCompressor(
+        model="test-model",
+        config_context_length=200_000,
+        threshold_percent=0.80,
+        protect_first_n=2,
+        protect_last_n=5,
+        summary_target_ratio=0.20,
+        quiet_mode=True,
+        provider="custom",
+        base_url=fake_llm.base_url,
+        api_key="sk-fake-test",
+        api_mode="chat_completions",
+    )
 
 
-def _summary_response(content="## Goal\nCompaction complete."):
-    response = MagicMock()
-    response.choices = [MagicMock()]
-    response.choices[0].message.content = content
-    return response
+def _recorded_prompts(fake_llm):
+    return [
+        "\n".join(m.get("content") or "" for m in req["messages"])
+        for req in fake_llm.aux_requests()
+    ]
 
 
-def test_memory_context_injected_into_initial_summary_prompt_with_focus():
-    compressor = _make_compressor()
+def test_memory_context_injected_into_initial_summary_prompt_with_focus(fake_llm):
+    compressor = _make_compressor(fake_llm)
     turns = [
         {"role": "user", "content": "Fix the auth bug"},
         {"role": "assistant", "content": "Fixed the JWT expiry check."},
     ]
-    prompts = []
+    fake_llm.push_aux(Text("## Goal\nCompaction complete."))
 
-    def mock_call_llm(**kwargs):
-        prompts.append("\n".join(m["content"] for m in kwargs["messages"]))
-        return _summary_response()
+    compressor._generate_summary(
+        turns,
+        focus_topic="authentication",
+        memory_context="User uses JWT tokens with a one-hour expiry.",
+    )
 
-    with patch("agent.context_compressor.call_llm", mock_call_llm):
-        compressor._generate_summary(
-            turns,
-            focus_topic="authentication",
-            memory_context="User uses JWT tokens with a one-hour expiry.",
-        )
-
+    prompts = _recorded_prompts(fake_llm)
     assert len(prompts) == 1
     assert "MEMORY PROVIDER CONTEXT" in prompts[0]
     assert "User uses JWT tokens with a one-hour expiry." in prompts[0]
     assert 'FOCUS TOPIC: "authentication"' in prompts[0]
 
 
-def test_memory_context_injected_into_iterative_summary_prompt():
-    compressor = _make_compressor()
+def test_memory_context_injected_into_iterative_summary_prompt(fake_llm):
+    compressor = _make_compressor(fake_llm)
     compressor._previous_summary = "Previous checkpoint."
     turns = [
         {"role": "user", "content": "Continue the migration"},
         {"role": "assistant", "content": "Migration continued."},
     ]
-    prompts = []
+    fake_llm.push_aux(Text("## Goal\nMigration updated."))
 
-    def mock_call_llm(**kwargs):
-        prompts.append("\n".join(m["content"] for m in kwargs["messages"]))
-        return _summary_response("## Goal\nMigration updated.")
+    compressor._generate_summary(
+        turns,
+        memory_context="Checkpoint id: ctx-123",
+    )
 
-    with patch("agent.context_compressor.call_llm", mock_call_llm):
-        compressor._generate_summary(
-            turns,
-            memory_context="Checkpoint id: ctx-123",
-        )
-
+    prompts = _recorded_prompts(fake_llm)
     assert len(prompts) == 1
     assert "PREVIOUS SUMMARY:\nPrevious checkpoint." in prompts[0]
     assert "MEMORY PROVIDER CONTEXT" in prompts[0]
     assert "Checkpoint id: ctx-123" in prompts[0]
 
 
-def test_memory_context_is_strictly_redacted_before_summary_llm(monkeypatch):
-    compressor = _make_compressor()
+def test_memory_context_is_strictly_redacted_before_summary_llm(fake_llm, monkeypatch):
+    compressor = _make_compressor(fake_llm)
     prefix_secret = "sk-" + "b" * 30
     query_secret = "opaque-query-secret"
     userinfo_value = "opaque-userinfo-value"
@@ -104,27 +78,24 @@ def test_memory_context_is_strictly_redacted_before_summary_llm(monkeypatch):
     hyphen_access_secret = "HYPHEN_ACCESS_SECRET"
     hyphen_api_secret = "HYPHEN_API_SECRET"
     encoded_hyphen_secret = "ENCODED_HYPHEN_SECRET"
-    prompts = []
+    fake_llm.push_aux(Text("## Goal\nCompaction complete."))
 
-    def mock_call_llm(**kwargs):
-        prompts.append("\n".join(m["content"] for m in kwargs["messages"]))
-        return _summary_response()
-
+    # Prove compaction redaction stays strict even when global log redaction is disabled.
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
-    with patch("agent.context_compressor.call_llm", mock_call_llm):
-        compressor._generate_summary(
-            [{"role": "user", "content": "Continue"}],
-            memory_context=(
-                f"api key: {prefix_secret}\n"
-                f"callback: https://example.test/cb?token={query_secret}\n"
-                f"endpoint: https://user:{userinfo_value}@example.test/private\n"
-                f"hyphen-client: /resume?client-secret={hyphen_client_secret}\n"
-                f"hyphen-access: /resume?Access-Token={hyphen_access_secret}\n"
-                f"hyphen-api: /resume?api-key={hyphen_api_secret}\n"
-                f"encoded-hyphen: /resume?client%2Dsecret={encoded_hyphen_secret}"
-            ),
-        )
+    compressor._generate_summary(
+        [{"role": "user", "content": "Continue"}],
+        memory_context=(
+            f"api key: {prefix_secret}\n"
+            f"callback: https://example.test/cb?token={query_secret}\n"
+            f"endpoint: https://user:{userinfo_value}@example.test/private\n"
+            f"hyphen-client: /resume?client-secret={hyphen_client_secret}\n"
+            f"hyphen-access: /resume?Access-Token={hyphen_access_secret}\n"
+            f"hyphen-api: /resume?api-key={hyphen_api_secret}\n"
+            f"encoded-hyphen: /resume?client%2Dsecret={encoded_hyphen_secret}"
+        ),
+    )
 
+    prompts = _recorded_prompts(fake_llm)
     assert len(prompts) == 1
     prompt = prompts[0]
     assert prefix_secret not in prompt
@@ -142,28 +113,16 @@ def test_memory_context_is_strictly_redacted_before_summary_llm(monkeypatch):
     assert "client%2Dsecret=***" in prompt
 
 
-
-
-
-
-def test_whitespace_memory_context_is_not_injected():
-    compressor = _make_compressor()
+def test_whitespace_memory_context_is_not_injected(fake_llm):
+    compressor = _make_compressor(fake_llm)
     turns = [
         {"role": "user", "content": "Hello"},
         {"role": "assistant", "content": "Hi"},
     ]
-    prompts = []
+    fake_llm.push_aux(Text("## Goal\nCompaction complete."))
 
-    def mock_call_llm(**kwargs):
-        prompts.append("\n".join(m["content"] for m in kwargs["messages"]))
-        return _summary_response()
+    compressor._generate_summary(turns, memory_context="  \n\t ")
 
-    with patch("agent.context_compressor.call_llm", mock_call_llm):
-        compressor._generate_summary(turns, memory_context="  \n\t ")
-
+    prompts = _recorded_prompts(fake_llm)
     assert len(prompts) == 1
     assert "MEMORY PROVIDER CONTEXT" not in prompts[0]
-
-
-
-

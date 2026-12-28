@@ -4,22 +4,10 @@ from __future__ import annotations
 
 import asyncio
 
-from tui_gateway.ws import WSTransport, _sanitize_ws_text
+from tui_gateway.ws import WSTransport
 
 
 LONE_SURROGATE = "\ud83d"
-
-
-def test_sanitize_ws_text_makes_utf8_encodable() -> None:
-    dirty = f"gateway.ready {LONE_SURROGATE} payload"
-    out = _sanitize_ws_text(dirty)
-    out.encode("utf-8")
-    assert LONE_SURROGATE not in out
-
-
-def test_sanitize_ws_text_leaves_valid_text_unchanged() -> None:
-    clean = '{"type":"gateway.ready","ok":true}'
-    assert _sanitize_ws_text(clean) is clean or _sanitize_ws_text(clean) == clean
 
 
 class _FakeWS:

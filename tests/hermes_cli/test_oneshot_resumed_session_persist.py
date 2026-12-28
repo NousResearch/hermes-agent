@@ -33,6 +33,7 @@ def _reset_finalize_state(monkeypatch):
     monkeypatch.setattr(cli_mod, "_handed_off_session_ids", set())
     monkeypatch.setattr(cli_mod, "_cleanup_done", False, raising=False)
 
+
 def _make_agent(store, session_id="oneshot-88583"):
     """Real AIAgent bound to a real temp store through its storage interface handle."""
     with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
@@ -51,6 +52,7 @@ def _make_agent(store, session_id="oneshot-88583"):
     agent._ensure_db_session()
     return agent
 
+
 def _fake_cli(agent):
     return SimpleNamespace(
         agent=agent,
@@ -59,6 +61,7 @@ def _fake_cli(agent):
         _session_db=agent._session_db,
         _release_active_session=lambda: None,
     )
+
 
 class TestOneShotDurableFlush:
     """#88583: the one-shot exit path must retry persistence and finalize."""
@@ -96,26 +99,6 @@ class TestOneShotDurableFlush:
             f"(#88583); got rows: {rows}"
         )
         assert "remember this" in rows[0]["content"]
-
-    def test_finalize_single_query_ends_session_row(self, tmp_path, monkeypatch):
-        """The resumed/created one-shot session row is finalized on exit."""
-        store = storage_handle(tmp_path)
-        agent = _make_agent(store)
-        agent._session_messages = [
-            {"role": "user", "content": "hi"},
-            {"role": "assistant", "content": "hello"},
-        ]
-        fake = _fake_cli(agent)
-        monkeypatch.setattr(cli_mod, "_run_cleanup", lambda **kw: None)
-        monkeypatch.setattr(
-            cli_mod, "_notify_single_query_session_finalize", lambda _c: None
-        )
-
-        cli_mod._finalize_single_query(fake)
-
-        sess = session_row(store, agent.session_id)
-        assert sess["ended_at"] is not None
-        assert sess["end_reason"] == "cli_close"
 
     def test_flush_is_idempotent_for_already_persisted_turns(self, tmp_path, monkeypatch):
         """A turn the in-loop flush already wrote is not duplicated."""

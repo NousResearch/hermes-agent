@@ -606,14 +606,15 @@ async def test_the_next_command_after_a_workspace_move_runs_in_the_new_folder(tm
 
 
 @pytest.mark.asyncio
-async def test_a_second_resume_during_terminal_cleanup_waits_for_the_refresh(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize('titled', [False, True])
+async def test_a_second_resume_during_terminal_cleanup_waits_for_the_refresh(tmp_path, monkeypatch, caplog, titled):
     """A refresh that moves the terminal binding commits, then tears the session's sandbox down (10-15 s on a
     remote backend) before it publishes. A second viewer attaching meanwhile waits for that refresh instead of
     failing ``storage_unavailable`` on a stored policy ahead of the live one, and commits nothing itself: one
     generation, each environment torn down once."""
     import logging
     import threading
-    from tools import terminal_tool_lifecycle
+    from terminal_backends import lifecycle as terminal_tool_lifecycle
     home = _home(monkeypatch)
     store, authority = await _owner_authority(home)
     entered, release, cleaned = threading.Event(), threading.Event(), []
@@ -626,14 +627,16 @@ async def test_a_second_resume_during_terminal_cleanup_waits_for_the_refresh(tmp
     owner, first, second = _connect(authority), _connect(authority), _connect(authority)
     resumes = []
     try:
-        sid = (await _call(owner, 'session.create', request_id='t', source='cli', cwd=str(tmp_path)))['session_id']
+        title = {'title': 'Project notes'} if titled else {}
+        sid = (await _call(owner, 'session.create', request_id='t', source='cli', cwd=str(tmp_path), **title))['session_id']
         generation = session_row(store.persistence, sid)['runtime_generation']
         (home / 'config.yaml').write_text(AFTER)
         resume = {'id': 1, 'method': 'session.resume', 'params': {'session_id': sid}}
         resumes.append(asyncio.create_task(first.dispatch(resume)))
         await async_wait_until(entered.is_set, what='the first refresh to start its terminal cleanup')
         with caplog.at_level(logging.DEBUG, logger='gateway.session_policy_refresh'):
-            resumes.append(asyncio.create_task(second.dispatch(resume)))
+            other = dict(resume, params=title) if titled else resume
+            resumes.append(asyncio.create_task(second.dispatch(other)))
             await async_wait_until(lambda: resumes[1].done() or 'waits for its policy refresh' in caplog.text,
                                    what='the second resume to finish or wait')
         assert not resumes[1].done(), resumes[1].result()

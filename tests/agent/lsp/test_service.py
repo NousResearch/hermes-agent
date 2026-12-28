@@ -1,14 +1,7 @@
-"""Tests for the synchronous LSPService wrapper.
-
-Drives the service through ``snapshot_baseline`` →
-``get_diagnostics_sync`` against the mock LSP server, exercising the
-delta filter that ``tools/file_operations._check_lint_delta`` relies
-on.
-"""
+"""LSPService driven through ``start_edit_check`` (the write path's entry) against the mock LSP server."""
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
 import time
 from pathlib import Path
@@ -22,9 +15,18 @@ from agent.lsp.servers import (
     ServerDef,
     SpawnSpec,
 )
+from tests.waiting import wait_until
 
 
 MOCK_SERVER = str(Path(__file__).parent / "_mock_lsp_server.py")
+
+
+def check_edit(svc: LSPService, path, *, pre_text=None, post_text=None, timeout: float = 30.0):
+    """Run one ``start_edit_check`` to completion: its CheckResult, or None when no server checks ``path``.
+    ``post_text`` defaults to the file's content (the edit already landed on disk)."""
+    post = Path(path).read_text(encoding="utf-8") if post_text is None else post_text
+    future = svc.start_edit_check(str(path), pre_text=pre_text, post_text=post)
+    return None if future is None else future.result(timeout=timeout)
 
 
 def _install_mock_server(
@@ -108,21 +110,14 @@ def mock_pyright_silent(monkeypatch, tmp_path):
         pass
 
 
-def test_snapshot_baseline_honors_wait_timeout(mock_pyright_silent, monkeypatch):
-    """``snapshot_baseline`` must wait at most ``lsp.wait_timeout``, not
-    the hardcoded client fallback of 5s.
-
-    Regression for the report that a 2s wait_timeout was ignored by the
-    baseline path: the wait ran without a timeout and fell back to
-    ``DIAGNOSTICS_DOCUMENT_WAIT`` (5s).  The silent mock never pushes,
-    so the elapsed time directly exposes the effective wait budget.
-    """
+def test_edit_check_honors_wait_timeout(mock_pyright_silent, monkeypatch):
+    """The verdict wait uses ``lsp.wait_timeout``, not the client's 5s fallback: the silent mock never
+    answers, so the check reports no verdict after exactly that budget."""
     repo = mock_pyright_silent
     f = repo / "x.py"
     f.write_text("print('hi')\n")
 
-    # The budget is read off the call, not inferred from wall time: server spawn and initialize
-    # sit inside snapshot_baseline too, and on a loaded runner they ate the margin to 5s.
+    # Read off the call, not inferred from wall time: spawn and initialize sit inside the check too.
     from agent.lsp.client import LSPClient
     budgets = []
     real_wait = LSPClient.wait_for_diagnostics
@@ -141,23 +136,21 @@ def test_snapshot_baseline_honors_wait_timeout(mock_pyright_silent, monkeypatch)
     )
     try:
         start = time.monotonic()
-        svc.snapshot_baseline(str(f))
+        result = check_edit(svc, f)
         elapsed = time.monotonic() - start
 
-        # The wait is deadline-based and the server never pushes, so it runs the full budget.
-        assert elapsed >= 1.5, f"baseline returned before the wait budget: {elapsed:.2f}s"
+        assert elapsed >= 1.5, f"check returned before the wait budget: {elapsed:.2f}s"
         assert budgets and all(b == pytest.approx(2.0) for b in budgets), (
-            f"baseline must wait with wait_timeout=2.0, not the 5s fallback: {budgets}"
+            f"check must wait with wait_timeout=2.0, not the 5s fallback: {budgets}"
         )
         assert svc.get_status()["broken"] == []
-        # No fresh data pre-edit -> empty (never stale) baseline.
-        assert svc._delta_baseline[os.path.abspath(str(f))] == []
+        assert result is not None and result.diagnostics is None  # no verdict, never stale data
     finally:
         svc.shutdown()
 
 
 def test_service_e2e_delta_filter(mock_pyright):
-    """End-to-end: snapshot baseline → wait → delta returned."""
+    """An error already present before the edit is not reported as introduced by it."""
     repo = mock_pyright
     f = repo / "x.py"
     f.write_text("print('hi')\n")
@@ -169,12 +162,10 @@ def test_service_e2e_delta_filter(mock_pyright):
         install_strategy="manual",
     )
     try:
-        assert svc.enabled_for(str(f))
-        # Baseline first — server pushes 1 error.
-        svc.snapshot_baseline(str(f))
-        # Re-poll: same error is in baseline, so delta is empty.
-        new_diags = svc.get_diagnostics_sync(str(f))
-        assert new_diags == []
+        assert svc.resolve_server(str(f)).runnable
+        # The mock reports one error for any content, so the pre-edit verdict holds the same error.
+        result = check_edit(svc, f, pre_text="print('hi')\n")
+        assert result.diagnostics == []
     finally:
         svc.shutdown()
 
@@ -246,13 +237,13 @@ def test_reused_client_refreshes_last_used_and_survives_reap(mock_pyright):
         idle_timeout=60.0,  # sweeps manually below; loop never fires
     )
     try:
-        svc.get_diagnostics_sync(str(f))
+        check_edit(svc, f)
         key = next(iter(svc._clients))
         first_used = svc._last_used[key]
 
         # Age the timestamp past the cutoff, then re-acquire the client.
         svc._last_used[key] = first_used - 120.0
-        svc.get_diagnostics_sync(str(f))
+        check_edit(svc, f)
         assert svc._last_used[key] > first_used - 120.0, (
             "re-acquiring a cached client must refresh _last_used"
         )
@@ -293,13 +284,11 @@ def test_reaper_survives_sweep_error(mock_pyright):
 
         svc._reap_idle_once = _flaky_reap  # type: ignore[method-assign]
 
-        svc.get_diagnostics_sync(str(f))
+        check_edit(svc, f)
         assert svc.get_status()["clients"]
 
         # First sweep raises; later sweeps must still reap the client.
-        deadline = time.monotonic() + 3.0
-        while svc.get_status()["clients"] and time.monotonic() < deadline:
-            time.sleep(0.02)
+        wait_until(lambda: not svc.get_status()["clients"], timeout=5.0, what="idle client reaped")
 
         assert calls["n"] >= 2, "reaper loop died after the failing sweep"
         assert svc.get_status()["clients"] == []

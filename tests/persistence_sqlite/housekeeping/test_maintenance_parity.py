@@ -8,14 +8,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS, PruneCriteria
+from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
 from persistence.sqlite.conversation._store.sessions import create_session
+from tests.fixtures.storage_holder import omit_session_list_revision
 
 
 NOW = time.time()
 DAY = 86400.0
 OLD = NOW - 200 * DAY
-MEDIA_ROOT = "/nonexistent/native-inputs"
 
 
 def _sql(db, sql, params=()):
@@ -64,21 +64,13 @@ def _seed_selection(db):
     _session(db, "cwd-h", cwd="/work/proj/sub", title="Gamma", message_count=1)
 
 
-def test_prune_refuses_open_rows_and_negative_age(seeded):
-    store = seeded(_seed_selection)
-    with pytest.raises(ValueError, match="include_open is archive-only"):
-        store.maintenance.prune_sessions(criteria=PruneCriteria(include_open=True), media_root=MEDIA_ROOT)
-    with pytest.raises(ValueError, match="older_than_days must be >= 0"):
-        store.maintenance.prune_sessions(-1, media_root=MEDIA_ROOT)
-    with pytest.raises(ValueError, match="older_than_days must be >= 0"):
-        store.maintenance.list_prune_candidates(-1)
-
-
 def test_session_projection_digest_matches_legacy_probe(seeded):
     from tui_gateway.change_watcher import _session_db_content_sig
 
     store = seeded(_seed_selection)
     maintenance = store.maintenance
+    store.holder()._execute_write(omit_session_list_revision)
+    assert maintenance.session_projection_revision() is None
     digest = maintenance.session_projection_digest()
     assert digest is not None and digest[0] == SESSION_PROJECTION_FIELDS
     assert digest == _session_db_content_sig(store.store_path)

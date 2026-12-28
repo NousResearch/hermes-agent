@@ -1,3 +1,4 @@
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useContext } from 'react'
 
@@ -12,8 +13,10 @@ import {
   type ManagedUpdateState,
   runManagedUpdate
 } from '@/store/managed-updates'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { ListRow, Pill, SectionHeading, SettingsBreadcrumbContext } from './primitives'
+import { SettingsCard, SettingsGroup } from './settings-card'
 
 function stateTone(state: ManagedUpdateState | undefined): 'muted' | 'primary' | 'warn' {
   if (!state || state.status === 'idle') {
@@ -41,11 +44,14 @@ function sshTarget(connection: DesktopRegistryConnection): string | null {
  * correlated receipt once it lands. */
 export function ManagedUpdatesSection() {
   const hasBreadcrumb = useContext(SettingsBreadcrumbContext)
+  const redesign = usePortalShell()
   const { t } = useI18n()
   const m = t.settings.managedUpdates
   const registry = useStore($connectionsRegistry)
   const states = useStore($managedUpdates)
-  const sshConnections = (registry?.connections ?? []).filter(connection => connection.kind === 'ssh')
+  const sshConnections = (registry?.connections ?? []).filter(
+    connection => connection.kind === 'ssh' && !isAgentToolsOnlyConnection(connection)
+  )
 
   // Fail closed: no section on an Electron main without the transactional
   // bridge, and nothing to drive when no SSH install is registered.
@@ -93,15 +99,9 @@ export function ManagedUpdatesSection() {
     return parts.join(' · ')
   }
 
-  return (
-    <section className={hasBreadcrumb ? undefined : 'mt-8'}>
-      <SectionHeading icon={Download} page title={m.title} />
-      <p className="mb-1 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
-        {m.intro}
-      </p>
-
-      <div className="grid gap-1">
-        {sshConnections.map(connection => {
+  const rows = (
+    <>
+      {sshConnections.map(connection => {
           const state = states[connection.id]
           const updating = state?.status === 'updating'
           const label = statusLabel(state)
@@ -147,7 +147,24 @@ export function ManagedUpdatesSection() {
             />
           )
         })}
-      </div>
+    </>
+  )
+
+  if (redesign) {
+    return (
+      <SettingsGroup description={m.intro} title={m.title}>
+        <SettingsCard>{rows}</SettingsCard>
+      </SettingsGroup>
+    )
+  }
+
+  return (
+    <section className={hasBreadcrumb ? undefined : 'mt-8'}>
+      <SectionHeading icon={Download} page title={m.title} />
+      <p className="mb-1 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
+        {m.intro}
+      </p>
+      <div className="grid gap-1">{rows}</div>
     </section>
   )
 }

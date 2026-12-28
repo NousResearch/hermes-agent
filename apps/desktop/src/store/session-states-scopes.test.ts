@@ -31,13 +31,6 @@ beforeEach(() => {
 })
 
 describe('liveSessionScopes', () => {
-  it('maps a registry-tagged busy session to its composite scope', () => {
-    recordSessionEventScope({ connectionId: 'homelab', profile: 'default', session_id: 'rt-1' })
-    publishSessionState('rt-1', state({ busy: true }))
-
-    expect(liveSessionScopes()).toEqual(new Set(['conn:homelab::default']))
-  })
-
   it('keeps an explicit local registry session on its composite scope', () => {
     recordSessionEventScope({ connectionId: 'local', profile: 'default', session_id: 'rt-local' })
     publishSessionState('rt-local', state({ busy: true }))

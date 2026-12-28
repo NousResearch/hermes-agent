@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { setTimeout } from 'node:timers/promises'
+import { CANARY_TAG_RE } from '../../../scripts/msix-shared.mjs'
 
 export function runCommand(command, args, options = {}) {
   return new Promise((resolve, reject) => {
@@ -25,15 +26,25 @@ function inlineKeyLooksValid(value) {
   return value.includes('BEGIN PRIVATE KEY') && value.includes('END PRIVATE KEY')
 }
 
-// These NSURLError codes mean a request to Apple got no answer: it timed out (-1001), its connection
-// dropped (-1005), or the runner could not reach the host (-1003, -1004, -1006, -1009), which points at
-// the runner's own network rather than at Apple. None of them is a verdict, so the same request is
-// repeated within its time limit.
-const LOST_CONTACT = /NSURLErrorDomain\s+Code=-(?:1001|1003|1004|1005|1006|1009)\b/
+// Only pre-connect failures are safe to retry on submit without risking duplicate uploads;
+// mid-flight timeouts and dropped connections are retried only on wait/stapler once an id exists.
+const SUBMIT_PRECONNECT_ERROR =
+  /NSURLErrorDomain\s+Code=-(?:1003|1004|1006|1009)\b|\bHTTPClientError\.(?:connectTimeout|cannotConnectToHost|notConnectedToInternet|dnsLookupFailed|getConnectionFromPoolTimeout)\b/
+const MIDFLIGHT_LOST_CONTACT =
+  /NSURLErrorDomain\s+Code=-(?:1001|1005)\b|\bHTTPClientError\.(?:readTimeout|deadlineExceeded|remoteConnectionClosed|networkConnectionLost|timedOut)\b/
+const SUBMIT_MAX_ATTEMPTS = 3
 const CONTACT_DELAYS = [15000, 30000, 60000, 120000]
 // Stapling starts after Apple has accepted the app. A runner that still cannot reach Apple's
 // ticket service after this long is not worth holding for the rest of the notarization budget.
 const STAPLE_CONTACT_WINDOW = 45 * 60 * 1000
+
+function isSubmitPreconnectError(output) {
+  return SUBMIT_PRECONNECT_ERROR.test(output)
+}
+
+function isLostContact(output) {
+  return SUBMIT_PRECONNECT_ERROR.test(output) || MIDFLIGHT_LOST_CONTACT.test(output)
+}
 
 function contactDelay(attempt) {
   return CONTACT_DELAYS[Math.min(attempt, CONTACT_DELAYS.length - 1)]
@@ -99,7 +110,7 @@ export async function validateStapled(targetPath, {
       return
     } catch (error) {
       const output = commandOutput(error)
-      if (!LOST_CONTACT.test(output)) throw error
+      if (!isLostContact(output)) throw error
       const delay = contactDelay(contactRetries++)
       if (now() + delay >= validateDeadline) throw error
       log(`[${label}] lost contact with Apple while validating ${targetPath}. Retrying in ${delay / 1000}s.`)
@@ -122,70 +133,108 @@ export function remainingNotaryBudgetMs({
   return Math.max(0, totalBudgetMs - now() - reserveMs)
 }
 
-export async function submitAndStaple(submitPath, staplePath, auth, {
-  run = runCommand,
-  sleep = setTimeout,
-  log = console.log,
-  now = () => performance.now(),
-  label = 'notarize',
-  waitBudgetMs = DEFAULT_WAIT_BUDGET_MS
-}) {
-  log(`[${label}] submitting ${submitPath}. Waiting for Apple's decision.`)
-  const deadline = now() + waitBudgetMs
-  let resumeId
-  let result
+async function submitArchive(submitPath, auth, { run, sleep, log, now, deadline, label }) {
+  log(`[${label}] submitting ${submitPath}.`)
+  let submitResult
   let submitError
   for (let attempt = 0; ; attempt++) {
     const remaining = Math.ceil(deadline - now())
     if (remaining <= 0) {
-      throw new Error(`Notarization ${resumeId ?? submitPath} exceeded the wait budget`, { cause: submitError })
+      throw new Error(`Notarization ${submitPath} exceeded the wait budget`, { cause: submitError })
     }
-    const action = resumeId ? ['wait', resumeId] : ['submit', submitPath, '--wait']
     try {
-      result = await run('xcrun', [
-        'notarytool', ...action, ...auth, '--timeout', `${Math.ceil(remaining / 1000)}s`, '--output-format', 'json'
-      ], { timeout: remaining + 60000 })
+      submitResult = await run(
+        'xcrun',
+        ['notarytool', 'submit', submitPath, ...auth, '--output-format', 'json'],
+        { timeout: remaining }
+      )
       submitError = undefined
+      break
+    } catch (error) {
+      submitError = error
+      const output = commandOutput(error)
+      if (!isSubmitPreconnectError(output) || attempt + 1 >= SUBMIT_MAX_ATTEMPTS) {
+        throw error
+      }
+      const delay = contactDelay(attempt)
+      if (now() + delay >= deadline) {
+        throw error
+      }
+      log(`[${label}] lost contact with Apple before upload (${submitPath}, attempt ${attempt + 1}/${SUBMIT_MAX_ATTEMPTS}). Retrying submit in ${delay / 1000}s.`)
+      await sleep(delay)
+    }
+  }
+
+  let submitted
+  try {
+    submitted = JSON.parse(submitResult.stdout)
+  } catch {
+    throw new Error(`Invalid notarytool submit response: ${submitResult.stdout}`)
+  }
+  const id = typeof submitted?.id === 'string' ? submitted.id.trim() : ''
+  if (!id) {
+    throw new Error(`Incomplete notarytool submit response: ${submitResult.stdout}`)
+  }
+  return id
+}
+
+async function waitForSubmission(submissionId, auth, { run, sleep, log, now, deadline, label }) {
+  log(`[${label}] waiting for Apple's decision on submission ${submissionId}.`)
+  let result
+  let waitError
+  for (let attempt = 0; ; attempt++) {
+    const remaining = Math.ceil(deadline - now())
+    if (remaining <= 0) {
+      throw new Error(`Notarization ${submissionId} exceeded the wait budget`, { cause: waitError })
+    }
+    try {
+      result = await run(
+        'xcrun',
+        ['notarytool', 'wait', submissionId, ...auth, '--timeout', `${Math.ceil(remaining / 1000)}s`, '--output-format', 'json'],
+        { timeout: remaining + 60000 }
+      )
+      waitError = undefined
       break
     } catch (error) {
       // A rejected submission can still return a JSON result and a log ID.
       result = error
-      submitError = error
+      waitError = error
       const output = commandOutput(error)
-      if (!LOST_CONTACT.test(output)) break
-      // The status-request URL identifies the uploaded app, unlike other UUIDs in the error.
-      resumeId ??= output.match(/https:\/\/appstoreconnect\.apple\.com\/notary\/v2\/submissions\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?=[?\s,}]|$)/i)?.[1]
+      if (!isLostContact(output)) break
       const delay = contactDelay(attempt)
-      if (!resumeId || now() + delay >= deadline) break
-      log(`[${label}] lost contact with Apple while waiting for ${resumeId}. Resuming wait in ${delay / 1000}s.`)
+      if (now() + delay >= deadline) break
+      log(`[${label}] lost contact with Apple while waiting for ${submissionId}. Resuming wait in ${delay / 1000}s.`)
       await sleep(delay)
     }
   }
+
   let submission
   try {
     submission = JSON.parse(result.stdout)
   } catch {
-    throw submitError ?? new Error(`Invalid notarytool response: ${result.stdout}`)
+    throw waitError ?? new Error(`Invalid notarytool response: ${result.stdout}`)
   }
   const { id, status } = submission ?? {}
   if (typeof id !== 'string' || !id || typeof status !== 'string') {
-    throw submitError ?? new Error(`Incomplete notarytool response: ${result.stdout}`)
+    throw waitError ?? new Error(`Incomplete notarytool response: ${result.stdout}`)
   }
-  if (resumeId && id !== resumeId) {
-    throw new Error(`notarytool returned submission ${id} while waiting for ${resumeId}`)
+  if (id !== submissionId) {
+    throw new Error(`notarytool returned submission ${id} while waiting for ${submissionId}`)
   }
   log(`[${label}] submission ${id}: ${status}`)
-  if (submitError || status !== 'Accepted') {
+  if (waitError || status !== 'Accepted') {
     let diagnostics
     try {
-      const result = await run('xcrun', ['notarytool', 'log', id, ...auth], { timeout: 120000 })
-      diagnostics = result.stdout
+      const logResult = await run('xcrun', ['notarytool', 'log', id, ...auth], { timeout: 120000 })
+      diagnostics = logResult.stdout
     } catch (error) {
       diagnostics = `Could not retrieve Apple's diagnostic log: ${error.message}`
     }
-    throw new Error(`Notarization ${id}: ${status}\n${diagnostics}`, { cause: submitError })
+    throw new Error(`Notarization ${id}: ${status}\n${diagnostics}`, { cause: waitError })
   }
+}
 
+export async function stapleTicket(staplePath, submissionId, { run, sleep, log, now, deadline, label }) {
   // Accepted tickets can take time to reach Apple's CloudKit lookup service.
   const ticketRetryLimit = 5
   const stapleDeadline = Math.min(deadline, now() + STAPLE_CONTACT_WINDOW)
@@ -195,8 +244,8 @@ export async function submitAndStaple(submitPath, staplePath, auth, {
     try {
       log(`[${label}] stapling attempt ${attempt}`)
       await run('xcrun', ['stapler', 'staple', '-v', staplePath], { timeout: 120000 })
-      log(`[${label}] ticket stapled for submission ${id}`)
-      return { id, deadline }
+      log(`[${label}] ticket stapled for submission ${submissionId}`)
+      return
     } catch (error) {
       const output = commandOutput(error)
       if (error.code === 65 && /CloudKit query[^\n]*Record not found/i.test(output)) {
@@ -206,19 +255,125 @@ export async function submitAndStaple(submitPath, staplePath, auth, {
         await sleep(delay)
         continue
       }
-      if (!LOST_CONTACT.test(output)) throw error
+      if (!isLostContact(output)) throw error
       const delay = contactDelay(contactRetries++)
       if (now() + delay >= stapleDeadline) throw error
-      log(`[${label}] lost contact with Apple while stapling ${id}. Retrying in ${delay / 1000}s.`)
+      log(`[${label}] lost contact with Apple while stapling ${submissionId}. Retrying in ${delay / 1000}s.`)
       await sleep(delay)
     }
   }
 }
 
+export async function submitAndStaple(submitPath, staplePath, auth, {
+  run = runCommand,
+  sleep = setTimeout,
+  log = console.log,
+  now = () => performance.now(),
+  label = 'notarize',
+  waitBudgetMs = DEFAULT_WAIT_BUDGET_MS
+} = {}) {
+  const deadline = now() + waitBudgetMs
+  const id = await submitArchive(submitPath, auth, { run, sleep, log, now, deadline, label })
+  await waitForSubmission(id, auth, { run, sleep, log, now, deadline, label })
+  await stapleTicket(staplePath, id, { run, sleep, log, now, deadline, label })
+  return { id, deadline }
+}
+
+const deferredAppNotarizations = new Map()
+
+export function isSinglePassNotarize(env = process.env, targets = []) {
+  const tag = String(env.HERMES_PAYLOAD_TAG || '').trim()
+  if (!CANARY_TAG_RE.test(tag)) return false
+  if (String(env._HERMES_CHANNEL_REQUEST_JSON || '').trim()) {
+    return false
+  }
+  return Array.isArray(targets) && targets.some(target => target?.name === 'dmg')
+}
+
+export function registerDeferredAppNotarization(outDir, appPath, { cancellationToken, dmgTarget } = {}) {
+  const key = path.resolve(outDir)
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  // Prevent unhandledRejection if DMG notarization fails before a zip target awaits the gate.
+  promise.catch(() => {})
+  const gate = { appPath, promise, resolve, reject, claimed: false, settled: false }
+  const failGate = error => {
+    if (gate.settled) return
+    gate.settled = true
+    gate.reject(error)
+  }
+  if (typeof cancellationToken?.onCancel === 'function') {
+    cancellationToken.onCancel(() => {
+      failGate(new Error(`Build cancelled before single-pass DMG notarization stapled ${appPath}`))
+    })
+  }
+  // AsyncTaskManager.awaitTasks() waits for every queued task (including zip.finishBuild())
+  // before checking errors and does not cancel cancellationToken on a task failure. Guard
+  // dmgTarget.build() so a pre-artifactBuildCompleted error or early return settles the gate
+  // immediately instead of deadlocking the waiting zip target.
+  if (typeof dmgTarget?.build === 'function') {
+    const originalBuild = dmgTarget.build
+    dmgTarget.build = async function guardedDmgBuild(...args) {
+      try {
+        const result = await originalBuild.apply(this, args)
+        if (!gate.settled) {
+          const error = new Error(`DMG target finished without stapling ${appPath}`)
+          failGate(error)
+          throw error
+        }
+        return result
+      } catch (error) {
+        failGate(error)
+        throw error
+      } finally {
+        if (dmgTarget.build === guardedDmgBuild) {
+          dmgTarget.build = originalBuild
+        }
+      }
+    }
+  }
+  deferredAppNotarizations.set(key, gate)
+  return gate
+}
+
+export function waitForDeferredAppNotarization(outDir) {
+  const gate = deferredAppNotarizations.get(path.resolve(outDir))
+  return gate ? gate.promise : null
+}
+
+export function takeDeferredAppNotarization(outDir) {
+  const key = path.resolve(outDir)
+  const gate = deferredAppNotarizations.get(key)
+  if (!gate || gate.claimed) return null
+  gate.claimed = true
+  return {
+    appPath: gate.appPath,
+    resolve() {
+      if (gate.settled) return
+      gate.settled = true
+      deferredAppNotarizations.delete(key)
+      gate.resolve()
+    },
+    reject(error) {
+      if (gate.settled) return
+      gate.settled = true
+      gate.reject(error)
+    }
+  }
+}
+
+export function clearDeferredAppNotarizations() {
+  deferredAppNotarizations.clear()
+}
+
 export default async function notarize(context, {
   run = runCommand, env = process.env, sleep = setTimeout, log = console.log, now = () => performance.now()
 } = {}) {
-  const { electronPlatformName, appOutDir, packager } = context
+  const { electronPlatformName, appOutDir, outDir, targets, packager } = context
   if (electronPlatformName !== 'darwin') return
 
   const appName = packager.appInfo.productFilename
@@ -235,6 +390,21 @@ export default async function notarize(context, {
     return
   }
   const { auth, cleanup } = resolved
+
+  if (isSinglePassNotarize(env, targets)) {
+    try {
+      const gateOutDir = outDir || path.dirname(appOutDir)
+      const dmgTarget = targets.find(target => target?.name === 'dmg')
+      registerDeferredAppNotarization(gateOutDir, appPath, {
+        cancellationToken: packager?.info?.cancellationToken,
+        dmgTarget
+      })
+      log(`[notarize] deferring app notarization for canary single-pass DMG submission: ${appPath}`)
+    } finally {
+      cleanup()
+    }
+    return
+  }
 
   const zipPath = path.join(appOutDir, `${appName}.zip`)
   try {

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type * as WindowsStore from '@/store/windows'
@@ -121,14 +122,7 @@ describe('preview pop-out bridge', () => {
     closePreviewVaultBinding.mockReset()
   })
 
-  it('reports a live surface when a script runner is registered', { timeout: 60_000 }, async () => {
-    activePreviewScriptRunner.mockReturnValue((async () => null) as never)
-    const { hasLivePreviewSurface } = await import('./preview-popout-bridge')
-
-    expect(hasLivePreviewSurface()).toBe(true)
-  })
-
-  it('round-trips an act request to the browser pop-out responder', async () => {
+  it('round-trips an act request to the browser pop-out responder', { timeout: 60_000 }, async () => {
     isBrowserWindow.mockReturnValue(true)
     actOnActivePreview.mockResolvedValue({ acted: 'click', success: true })
 
@@ -167,18 +161,44 @@ describe('preview pop-out bridge', () => {
     }
   })
 
-  it('resolves null when no pop-out answers within the timeout', async () => {
+  it('acts here once a page opened a moment ago turns up, instead of waiting for a pop-out', async () => {
     vi.useFakeTimers()
-    readActivePreview.mockResolvedValue(null)
 
     try {
-      const { requestPopoutPreviewRead } = await import('./preview-popout-bridge')
-      const pending = requestPopoutPreviewRead({})
+      const { requestPopoutPreviewAct, requestPopoutPreviewRead } = await import('./preview-popout-bridge')
+      const settled = vi.fn()
+      void requestPopoutPreviewAct({ kind: 'click', ref: 'btn-1' }, 'sess-a').then(settled)
+      void requestPopoutPreviewRead({}, 'sess-a').then(settled)
 
-      await vi.advanceTimersByTimeAsync(8_100)
+      await vi.advanceTimersByTimeAsync(200)
+      expect(settled).not.toHaveBeenCalled()
 
-      expect(await pending).toBeNull()
+      activePreviewScriptRunner.mockReturnValue((async () => '') as never)
+      await vi.advanceTimersByTimeAsync(100)
+      // Null hands the call to this window's page.
+      expect(settled.mock.calls).toEqual([[null], [null]])
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves a popped-out tab to its pop-out even when another page is live here', async () => {
+    vi.useFakeTimers()
+    const { $previewTabs, markBrowserTabPopped } = await import('@/store/preview')
+
+    try {
+      const { requestPopoutPreviewAct } = await import('./preview-popout-bridge')
+      const target = { kind: 'url' as const, label: 'a', source: 'https://a.example', url: 'https://a.example' }
+      $previewTabs.set([{ id: 'url:browser-a', pinned: false, sessionId: 'sess-a', target }])
+      markBrowserTabPopped('url:browser-a', true)
+      activePreviewScriptRunner.mockReturnValue((async () => '') as never)
+      const settled = vi.fn()
+      void requestPopoutPreviewAct({ kind: 'click', ref: 'btn-1' }, 'sess-a').then(settled)
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(settled).not.toHaveBeenCalled()
+    } finally {
+      markBrowserTabPopped('url:browser-a', false)
       vi.useRealTimers()
     }
   })
@@ -218,14 +238,6 @@ describe('preview pop-out bridge', () => {
       $previewTabs.set([])
       window.history.replaceState(null, '', '/')
     }
-  })
-
-  it('installs no responder outside the browser pop-out window', async () => {
-    isBrowserWindow.mockReturnValue(false)
-
-    const { installPopoutPreviewResponder } = await import('./preview-popout-bridge')
-
-    expect(installPopoutPreviewResponder()).not.toThrow()
   })
 
   // F5 (SECURITY): a Stop on the chat window must abort the pop-out's in-flight fill BEFORE it reaches

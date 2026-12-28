@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from gateway.platforms.base_exec_approval import is_schedule_kind
+
 
 def prompt_actor(adapter, event) -> dict:
     """Who answers *event*'s prompt press: the clicker, the bot-owning profile's answer policy, and
@@ -47,13 +49,15 @@ def prompt_refusal(state: dict, actor: dict, option_id: Optional[str] = None) ->
 
 async def resolve_exec_approval(adapter, state, option_id, chat_id, ack_meta) -> None:
     from gateway.relay import adapter as _relay
-    from tools.approval import resolve_gateway_approval_card
+    from approval.gate import resolve_gateway_approval_card
 
     choice = option_id if option_id in _relay._EXEC_APPROVAL_LABELS else "deny"
     # The answerer's authority is rechecked against the entry this settles, in the same critical section.
     count = resolve_gateway_approval_card(str(state.get("session_key") or ""), choice, state.get("request_id"),
                                           **(state.get("actor") or {}))
-    label = _relay._EXEC_APPROVAL_LABELS[choice] if count else "⌛ Approval expired — no command was waiting."
+    expired = ("⌛ Approval expired — nothing was saved." if is_schedule_kind(str(state.get("approval_kind") or "command"))
+               else "⌛ Approval expired — no command was waiting.")
+    label = _relay._EXEC_APPROVAL_LABELS[choice] if count else expired
     # In-channel ack preserves the audit trail the native edit gives (the
     # connector's prompt message can't be edited cross-platform yet).
     adapter._send_lifecycle_ack(chat_id, label, ack_meta)
@@ -63,7 +67,7 @@ async def resolve_exec_approval(adapter, state, option_id, chat_id, ack_meta) ->
 
 async def resolve_slash_confirm(adapter, state, option_id, chat_id, ack_meta) -> None:
     from gateway.relay import adapter as _relay
-    from tools import slash_confirm as slash_confirm_mod
+    from approval import slash_confirm as slash_confirm_mod
 
     choice = option_id if option_id in _relay._SLASH_CONFIRM_LABELS else "cancel"
     result_text = await slash_confirm_mod.resolve(
@@ -75,11 +79,11 @@ async def resolve_slash_confirm(adapter, state, option_id, chat_id, ack_meta) ->
 
 
 async def resolve_clarify(adapter, state, option_id, chat_id, ack_meta) -> None:
-    from tools.clarify_gateway import mark_awaiting_text, resolve_gateway_clarify
+    from approval.clarify_gateway import mark_awaiting_text, resolve_gateway_clarify
 
     clarify_id = str(state.get("clarify_id") or "")
     if option_id == "other":
-        mark_awaiting_text(clarify_id)
+        mark_awaiting_text(clarify_id, literal=True)
         adapter._send_lifecycle_ack(chat_id, "✏️ Type your answer:", ack_meta)
         return
     choices = state.get("choices") or []

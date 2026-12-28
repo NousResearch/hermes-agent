@@ -191,15 +191,14 @@ function quotePathForShell(path: string, shellName: string): null | string {
     return `'${path.replace(/[\\']/g, '\\$&')}'`
   }
 
-  const quoted = `'${path.replace(/'/g, "'\\''")}'`
-
   if (name === 'csh' || name === 'tcsh') {
-    // csh and tcsh expand !-history even inside single quotes; \! is the escape there.
-    return quoted.replace(/!/g, '\\!')
+    // History needs \! even in single quotes. Escape literal backslashes outside the quotes
+    // like apostrophes: inside, tcsh's backslash_quote setting changes how \\ is read.
+    return `'${path.replace(/[\\'!]/g, char => (char === '!' ? '\\!' : `'\\${char}'`))}'`
   }
 
   if (POSIX_SHELLS.has(name)) {
-    return quoted
+    return `'${path.replace(/'/g, "'\\''")}'`
   }
 
   return PLAIN_PATH.test(path) ? path : null

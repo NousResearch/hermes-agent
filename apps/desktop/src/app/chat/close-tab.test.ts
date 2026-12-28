@@ -1,65 +1,309 @@
+// @vitest-environment jsdom
+import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $rightRailActiveTabId, RIGHT_RAIL_PREVIEW_TAB_ID } from '@/store/layout'
-import {
-  $filePreviewTabs,
-  $previewTarget,
-  clearSessionPreviewRegistry,
-  type PreviewTarget,
-  setCurrentSessionPreviewTarget
-} from '@/store/preview'
+const closeFocusedTreeTab = vi.fn(() => false)
+const togglePaneReveal = vi.fn()
+const nextSessionTileForWorkspace = vi.fn<() => null | string>(() => null)
+const closeSessionTile = vi.fn()
+const requestFreshSession = vi.fn()
+const { runtimeSessionOwner, sessionTilesAtom } = await vi.hoisted(async () => {
+  const { atom: createAtom } = await import('nanostores')
+
+  return {
+    runtimeSessionOwner: vi.fn<(sessionId?: null | string) => unknown>(() => undefined),
+    sessionTilesAtom: createAtom<
+      Array<{
+        ownerProfile?: string
+        ownerRoute?: { connectionId: string; profile: string }
+        runtimeId?: string
+        storedSessionId: string
+      }>
+    >([])
+  }
+})
+
+const closeActiveTerminal = vi.fn()
+
+vi.mock('@/app/right-sidebar/terminal/terminals', () => ({
+  closeActiveTerminal: () => closeActiveTerminal()
+}))
+
+vi.mock('@/components/pane-shell', () => ({
+  togglePaneReveal: (...args: unknown[]) => togglePaneReveal(...args)
+}))
+
+vi.mock('@/components/pane-shell/tree/close-focused-tab', () => ({
+  closeFocusedTreeTab: () => closeFocusedTreeTab()
+}))
+
+vi.mock('@/components/pane-shell/tree/store', () => ({
+  // preview.ts stamps explicit opens against the focused tree group.
+  $activeTreeGroup: atom(null),
+  $collapsedTreeSides: atom(new Set()),
+  $dismissedPanes: atom(new Set()),
+  $hiddenTreePanes: atom(new Set()),
+  $layoutTree: atom(null),
+  $narrowViewport: atom(false),
+  dismissTreePane: () => {},
+  isPaneVisible: () => false,
+  setTreeSideCollapsed: () => {}
+}))
+
+vi.mock('@/store/session-states', () => ({
+  $sessionTiles: sessionTilesAtom,
+  closeSessionTile: (...args: unknown[]) => closeSessionTile(...args),
+  nextSessionTileForWorkspace: () => nextSessionTileForWorkspace(),
+  runtimeSessionOwner: (sessionId?: null | string) => runtimeSessionOwner(sessionId)
+}))
+
+vi.mock('@/store/profile', () => ({
+  // The layout store reads the sidebar's profile scope; this suite only cares
+  // about the fresh-session call.
+  $showAllProfiles: atom(false),
+  requestFreshSession: () => requestFreshSession(),
+  setShowAllProfiles: () => {}
+}))
+
+import { closeRightRail } from '@/store/preview'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
-import { closeActiveTab } from './close-tab'
+import { promoteSessionToMain } from '../open-session'
+import { $workspaceIsPage } from '../routes'
 
-function fileTarget(path: string): PreviewTarget {
-  return {
-    kind: 'file',
-    label: path,
-    path,
-    previewKind: 'text',
-    source: path,
-    url: `file://${path}`
-  }
+import { closeActiveTab, closeWorkspaceTab } from './close-tab'
+
+/** Main is holding a loaded chat and nothing else is stacked with it. */
+function loadedMainOnly() {
+  $selectedStoredSessionId.set('stored-a')
+  $activeSessionId.set('runtime-a')
 }
 
-describe('closeActiveTab', () => {
-  beforeEach(() => {
-    vi.stubGlobal('document', { activeElement: null })
-    $activeSessionId.set('session-1')
-    $selectedStoredSessionId.set(null)
-    window.localStorage.clear()
-    clearSessionPreviewRegistry()
+beforeEach(() => {
+  vi.stubGlobal('document', { activeElement: null })
+  closeRightRail()
+  window.localStorage.clear()
+  $selectedStoredSessionId.set(null)
+  $activeSessionId.set(null)
+  $workspaceIsPage.set(false)
+  closeFocusedTreeTab.mockReturnValue(false)
+  nextSessionTileForWorkspace.mockReturnValue(null)
+  sessionTilesAtom.set([])
+  runtimeSessionOwner.mockReturnValue(undefined)
+  vi.clearAllMocks()
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  closeRightRail()
+  window.localStorage.clear()
+})
+
+/**
+ * The main tab's own close. The workspace pane can never leave the tree, so
+ * every answer here is about what FILLS it — a stacked session, or an empty
+ * draft. The gesture used to dead-end whenever main was the only tab.
+ */
+describe('closeWorkspaceTab', () => {
+  it('shifts the next stacked session into main', () => {
+    loadedMainOnly()
+    nextSessionTileForWorkspace.mockReturnValue('stored-b')
+    const load = vi.fn()
+
+    expect(closeWorkspaceTab(load)).toBe(true)
+    expect(closeSessionTile).toHaveBeenCalledWith('stored-b')
+    expect(load).toHaveBeenCalledWith('stored-b')
+    // Promotion refills main — it must not ALSO blank it.
+    expect(requestFreshSession).not.toHaveBeenCalled()
   })
 
-  afterEach(() => {
+  it('captures and forwards a promoted remote tile owner before closing the tile', () => {
+    loadedMainOnly()
+    const miniOwner = { connectionId: 'mini', profile: 'research' }
+    sessionTilesAtom.set([{ ownerRoute: miniOwner, storedSessionId: 'stored-mini' }])
+    nextSessionTileForWorkspace.mockReturnValue('stored-mini')
+    const navigate = vi.fn()
     vi.unstubAllGlobals()
-    $activeSessionId.set(null)
-    $selectedStoredSessionId.set(null)
-    clearSessionPreviewRegistry()
-    window.localStorage.clear()
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    window.history.replaceState(null, '', '/?profile=work#/stored-a')
+
+    try {
+      expect(closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner))).toBe(true)
+      expect(closeSessionTile).toHaveBeenCalledWith('stored-mini')
+      expect(navigate).toHaveBeenCalledWith('/stored-mini?connection=mini&profile=research')
+      expect(window.location.search).toBe('')
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+      window.history.replaceState(null, '', '/#/')
+    }
   })
 
-  it('closes the active file preview tab (⌘W happy path)', () => {
-    setCurrentSessionPreviewTarget(fileTarget('/work/notes.md'), 'manual')
+  it('does not coerce a legacy profile-only tile into an explicit local route on promotion', () => {
+    loadedMainOnly()
+    sessionTilesAtom.set([{ ownerProfile: 'work', storedSessionId: 'stored-legacy' }])
+    nextSessionTileForWorkspace.mockReturnValue('stored-legacy')
+    const load = vi.fn()
 
-    expect($filePreviewTabs.get()).toHaveLength(1)
-    expect($rightRailActiveTabId.get()).toBe('file:file:///work/notes.md')
-
-    expect(closeActiveTab()).toBe(true)
-    expect($filePreviewTabs.get()).toHaveLength(0)
+    expect(closeWorkspaceTab(load)).toBe(true)
+    expect(closeSessionTile).toHaveBeenCalledWith('stored-legacy')
+    expect(load).toHaveBeenCalledWith('stored-legacy')
   })
 
-  it('closes the visible file tab when active selection is a ghost preview', () => {
-    // Active tab id stuck on live-preview after that target was cleared, while
-    // file tabs remain (UI falls back to tabs[0] until React syncs). ⌘W must
-    // close the visible file tab instead of no-op'ing via closeWorkspaceTab().
-    setCurrentSessionPreviewTarget(fileTarget('/work/notes.md'), 'manual')
-    $previewTarget.set(null)
-    $rightRailActiveTabId.set(RIGHT_RAIL_PREVIEW_TAB_ID)
+  it('drops a lone loaded main to a fresh draft', () => {
+    loadedMainOnly()
 
-    expect($filePreviewTabs.get()).toHaveLength(1)
-    expect(closeActiveTab()).toBe(true)
-    expect($filePreviewTabs.get()).toHaveLength(0)
+    expect(closeWorkspaceTab(vi.fn())).toBe(true)
+    expect(requestFreshSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('is a no-op on a blank draft — that IS the post-close state', () => {
+    expect(closeWorkspaceTab(vi.fn())).toBe(false)
+    expect(requestFreshSession).not.toHaveBeenCalled()
+  })
+
+  it('is a no-op over a full-page view, which owns no chat tab', () => {
+    loadedMainOnly()
+    $workspaceIsPage.set(true)
+
+    expect(closeWorkspaceTab(vi.fn())).toBe(false)
+    expect(requestFreshSession).not.toHaveBeenCalled()
+  })
+
+  it('⌘W reaches it once the terminal and zone tabs pass', () => {
+    loadedMainOnly()
+
+    expect(closeActiveTab(vi.fn())).toBe(true)
+    expect(requestFreshSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('a focused remote bot screen swallows ⌘W: no terminal tab, no session tab closes', async () => {
+    loadedMainOnly()
+    const combo = await import('@/lib/keybinds/combo')
+
+    const spy = vi
+      .spyOn(combo, 'isFocusWithin')
+      .mockImplementation(selector => selector === '[data-remote-screen]' || selector === '[data-terminal]')
+
+    try {
+      expect(closeActiveTab(vi.fn())).toBe(true)
+      expect(closeActiveTerminal).not.toHaveBeenCalled()
+      expect(requestFreshSession).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('a focused right pane or tool panel claims ⌘W before main empties', () => {
+    loadedMainOnly()
+    closeFocusedTreeTab.mockReturnValue(true)
+
+    expect(closeActiveTab(vi.fn())).toBe(true)
+    // The focused zone tab closed — main keeps its loaded chat.
+    expect(requestFreshSession).not.toHaveBeenCalled()
+  })
+
+  it('an open narrow overlay closes via $narrowOverlayPaneIds even when focus stays in chat or on body', async () => {
+    loadedMainOnly()
+    const { $narrowOverlayPaneIds } = await import('@/components/pane-shell/narrow-overlay-state')
+    $narrowOverlayPaneIds.set(new Set(['portal-overview', 'files']))
+
+    try {
+      // Focus is still null / on body (e.g. clicking an overlay tab that calls
+      // preventDefault(), clicking plain text, or focusing a keep-alive Browser
+      // body mounted outside the overlay element).
+      expect(closeActiveTab(vi.fn())).toBe(true)
+      expect(togglePaneReveal).toHaveBeenCalledWith('portal-overview', 'close')
+      expect(closeFocusedTreeTab).not.toHaveBeenCalled()
+      expect(requestFreshSession).not.toHaveBeenCalled()
+    } finally {
+      $narrowOverlayPaneIds.set(new Set())
+    }
+  })
+
+  // #163609: an edge hover reveals the sheet without moving keyboard focus, so
+  // a ⌘W typed inside a DOCKED page must close that page's tab, not the sheet.
+  describe('a focused <webview> guest while a narrow overlay is open', () => {
+    function mountGuest(host: Record<string, string>) {
+      const zone = document.createElement('div')
+      Object.assign(zone.dataset, host)
+      const guest = document.createElement('webview')
+      guest.tabIndex = 0
+      zone.append(guest)
+      document.body.append(zone)
+      guest.focus()
+      expect(document.activeElement).toBe(guest)
+
+      return zone
+    }
+
+    async function withOverlay(run: () => void) {
+      // The suite stubs `document`; these cases need jsdom's real focus model.
+      vi.unstubAllGlobals()
+      const { $narrowOverlayPaneIds } = await import('@/components/pane-shell/narrow-overlay-state')
+      $narrowOverlayPaneIds.set(new Set(['portal-overview']))
+
+      try {
+        run()
+      } finally {
+        $narrowOverlayPaneIds.set(new Set())
+        document.body.replaceChildren()
+      }
+    }
+
+    it('a docked guest closes its own tab, leaving the sheet open', async () => {
+      loadedMainOnly()
+      closeFocusedTreeTab.mockReturnValue(true)
+
+      await withOverlay(() => {
+        mountGuest({ treeGroup: 'grp-main' })
+
+        expect(closeActiveTab(vi.fn())).toBe(true)
+        expect(closeFocusedTreeTab).toHaveBeenCalledOnce()
+        expect(togglePaneReveal).not.toHaveBeenCalled()
+      })
+    })
+
+    it('a guest kept alive inside the sheet still closes the sheet', async () => {
+      loadedMainOnly()
+
+      await withOverlay(() => {
+        mountGuest({ paneOverlay: 'true', treeGroup: 'grp-side' })
+
+        expect(closeActiveTab(vi.fn())).toBe(true)
+        expect(togglePaneReveal).toHaveBeenCalledWith('portal-overview', 'close')
+        expect(closeFocusedTreeTab).not.toHaveBeenCalled()
+      })
+    })
+
+    it('a guest under the sheet chrome itself still closes the sheet', async () => {
+      loadedMainOnly()
+
+      await withOverlay(() => {
+        mountGuest({ narrowOverlay: 'portal-overview' })
+
+        expect(closeActiveTab(vi.fn())).toBe(true)
+        expect(togglePaneReveal).toHaveBeenCalledWith('portal-overview', 'close')
+        expect(closeFocusedTreeTab).not.toHaveBeenCalled()
+      })
+    })
+  })
+
+  it('a focused terminal still owns ⌘W even when a narrow overlay is open', async () => {
+    loadedMainOnly()
+    const { $narrowOverlayPaneIds } = await import('@/components/pane-shell/narrow-overlay-state')
+    $narrowOverlayPaneIds.set(new Set(['portal-overview']))
+    vi.stubGlobal('document', {
+      activeElement: {
+        closest: (selector: string) => (selector === '[data-terminal]' ? {} : null)
+      }
+    })
+
+    try {
+      expect(closeActiveTab(vi.fn())).toBe(true)
+      expect(closeActiveTerminal).toHaveBeenCalledOnce()
+      expect(togglePaneReveal).not.toHaveBeenCalled()
+    } finally {
+      $narrowOverlayPaneIds.set(new Set())
+    }
   })
 })

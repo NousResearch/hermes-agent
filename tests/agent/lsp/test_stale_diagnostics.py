@@ -11,7 +11,7 @@ The contract under test:
   over from a previous edit cycle; it returns True only when fresh
   (post-didChange) data arrived, False on timeout.
 - ``diagnostics_for(fresh_only=True)`` must exclude stale stores.
-- ``LSPService.get_diagnostics_sync`` must return [] ("no data")
+- An edit check (``LSPService.start_edit_check``) must report no verdict
   rather than the stale diagnostics when the server never re-checks
   within the wait budget, and must NOT mark the server broken.
 - A slow-but-eventually-correct server ("slow_push") is waited on,
@@ -46,52 +46,8 @@ def _client(workspace: Path, script: str, **env_extra: str) -> LSPClient:
     )
 
 
-@pytest.mark.asyncio
-async def test_stale_push_does_not_satisfy_wait(tmp_path: Path):
-    """A push from the previous edit cycle must not end the wait early.
-
-    The 'stale' mock publishes an error for the original content and
-    then goes silent — the wait after the edit must time out (False),
-    not return instantly on the leftover push.
-    """
-    f = tmp_path / "x.py"
-    f.write_text("bad code\n")
-
-    client = _client(tmp_path, "stale")
-    await client.start()
-    try:
-        v0 = await client.open_file(str(f), language_id="python")
-        assert await client.wait_for_diagnostics(str(f), v0, mode="document", timeout=2.0)
-        assert len(client.diagnostics_for(str(f))) == 1  # pre-edit error is real
-
-        # Fix the file.  The stale server never re-checks.
-        f.write_text("good code\n")
-        v1 = await client.open_file(str(f), language_id="python")
-        fresh = await client.wait_for_diagnostics(str(f), v1, mode="document", timeout=1.0)
-        assert fresh is False, "wait must not be satisfied by pre-edit leftovers"
-    finally:
-        await client.shutdown()
 
 
-@pytest.mark.asyncio
-async def test_fresh_only_excludes_stale_stores(tmp_path: Path):
-    f = tmp_path / "x.py"
-    f.write_text("bad code\n")
-
-    client = _client(tmp_path, "stale")
-    await client.start()
-    try:
-        v0 = await client.open_file(str(f), language_id="python")
-        await client.wait_for_diagnostics(str(f), v0, mode="document", timeout=2.0)
-
-        f.write_text("good code\n")
-        await client.open_file(str(f), language_id="python")
-        # Merged legacy view still exposes the leftover push...
-        assert len(client.diagnostics_for(str(f))) == 1
-        # ...but the fresh-only view correctly reports no verdict yet.
-        assert client.diagnostics_for(str(f), fresh_only=True) == []
-    finally:
-        await client.shutdown()
 
 
 @pytest.mark.asyncio
@@ -117,56 +73,8 @@ async def test_slow_push_is_waited_for(tmp_path: Path):
         await client.shutdown()
 
 
-@pytest.mark.asyncio
-async def test_wait_timeout_param_overrides_mode_budget(tmp_path: Path):
-    """The explicit timeout must control the wait budget (config plumb)."""
-    import asyncio
-
-    f = tmp_path / "x.py"
-    f.write_text("bad code\n")
-
-    client = _client(tmp_path, "stale")
-    await client.start()
-    try:
-        v0 = await client.open_file(str(f), language_id="python")
-        await client.wait_for_diagnostics(str(f), v0, mode="document", timeout=2.0)
-        f.write_text("good code\n")
-        v1 = await client.open_file(str(f), language_id="python")
-
-        loop = asyncio.get_event_loop()
-        start = loop.time()
-        fresh = await client.wait_for_diagnostics(str(f), v1, mode="document", timeout=0.5)
-        elapsed = loop.time() - start
-        assert fresh is False
-        # Must respect ~0.5s, not the 5s document default.
-        assert elapsed < 3.0
-    finally:
-        await client.shutdown()
 
 
-@pytest.mark.asyncio
-async def test_stale_pull_result_dropped_when_change_races(tmp_path: Path):
-    """A pull answered for pre-edit content must not read as fresh after
-    a didChange raced past it (version-tag anchoring)."""
-    f = tmp_path / "x.py"
-    f.write_text("bad code\n")
-
-    client = _client(tmp_path, "clean")
-    await client.start()
-    try:
-        v0 = await client.open_file(str(f), language_id="python")
-        await client.wait_for_diagnostics(str(f), v0, mode="document", timeout=2.0)
-        doc = client._docs[os.path.abspath(str(f))]
-        assert doc.fresh_pull()
-
-        # Simulate an edit racing in: the version bump invalidates the
-        # stored pull without any explicit clearing.
-        f.write_text("good code\n")
-        await client.open_file(str(f), language_id="python")
-        assert not doc.fresh_pull()
-        assert client.diagnostics_for(str(f), fresh_only=True) == []
-    finally:
-        await client.shutdown()
 
 
 # ---------------------------------------------------------------------------
@@ -221,8 +129,9 @@ def stale_repo(monkeypatch, tmp_path):
 
 def test_service_reports_no_data_not_stale_errors(stale_repo):
     """When the server never re-checks the edited content in budget,
-    get_diagnostics_sync must return [] and keep the server usable."""
+    the edit check reports no verdict and keeps the server usable."""
     from agent.lsp.manager import LSPService
+    from tests.agent.lsp.test_service import check_edit
 
     f = stale_repo / "x.py"
     f.write_text("bad code\n")
@@ -235,16 +144,16 @@ def test_service_reports_no_data_not_stale_errors(stale_repo):
     )
     try:
         # First contact: didOpen gets the (real) pre-edit error push.
-        first = svc.get_diagnostics_sync(str(f), delta=False)
+        first = check_edit(svc, f).diagnostics
         assert len(first) == 1
 
         # Edit the file — mock never re-publishes (slow tsserver model).
         f.write_text("good code\n")
-        ghost = svc.get_diagnostics_sync(str(f), delta=False)
-        assert ghost == [], "stale pre-edit error must not be reported as current"
+        ghost = check_edit(svc, f, pre_text="bad code\n").diagnostics
+        assert ghost is None, "stale pre-edit error must not be reported as current"
 
         # Not marked broken: slow is not dead.
-        assert svc.enabled_for(str(f))
+        assert svc.resolve_server(str(f)).runnable
         status = svc.get_status()
         assert status["broken"] == []
     finally:

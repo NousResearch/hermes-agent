@@ -21,21 +21,35 @@
  */
 
 import { useStore } from '@nanostores/react'
+import type { ReadableAtom } from 'nanostores'
 import { type ReactNode, useEffect } from 'react'
 
 import { useLayoutEditHotkey } from '../../edit-mode'
 import { publishWorkspaceGeometry } from '../../geometry'
+import type { LayoutNode } from '../model'
 import { $layoutTree, trackActiveTreeGroup } from '../store'
+import { useTabKeyHints } from '../tab-key-hint-state'
 import { ZoneEditor } from '../zone-editor'
 
 import { TreeEditBar } from './edit-bar'
+import { FloatingPanes } from './floating-panes'
+import { KeepAlivePanes } from './keep-alive-panes'
 import { NarrowOverlays } from './narrow-overlays'
 import { TreeNode } from './tree-node'
 
-export function LayoutTreeRoot({ children }: { children?: ReactNode }) {
-  const tree = useStore($layoutTree)
+interface LayoutTreeRootProps {
+  children?: ReactNode
+  titlebar?: boolean
+  /** The tree to draw when it differs from the saved one (a viewport's view of it, never written
+   *  back). Its zones must keep the saved tree's group ids, so zone actions land on the saved tree. */
+  view?: ReadableAtom<LayoutNode | null>
+}
+
+export function LayoutTreeRoot({ children, titlebar = false, view = $layoutTree }: LayoutTreeRootProps) {
+  const tree = useStore(view)
 
   useLayoutEditHotkey(true)
+  useTabKeyHints()
   // Track the interacted zone so ⌘W closes the right tab even when nothing is
   // DOM-focused.
   useEffect(trackActiveTreeGroup, [])
@@ -43,14 +57,8 @@ export function LayoutTreeRoot({ children }: { children?: ReactNode }) {
   // main pane's geometry in plain CSS.
   useEffect(publishWorkspaceGeometry, [])
 
-  if (!tree) {
-    return null
-  }
-
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1">
-      {/* ZonesOverlay::GetAnimationAlpha ramp: clamp(t / 200ms, 0.001, 1). */}
-      <style>{`@keyframes hermes-zone-fade { from { opacity: 0.001 } to { opacity: 1 } }`}</style>
+    <div className="relative flex min-h-0 min-w-0 flex-1" data-slot="layout-tree">
       {/* THE SEAM INVARIANT: boundaries are drawn by the tree (one sash
           hairline per seam) — content mounted in a zone must not paint its
           own edge chrome. App components (asides, the shadcn sidebar) carry
@@ -71,11 +79,28 @@ export function LayoutTreeRoot({ children }: { children?: ReactNode }) {
           display: none;
         }
       `}</style>
-      <TreeNode node={tree} root rootRow={tree.type === 'split' && tree.orientation === 'row'} />
-      <NarrowOverlays />
-      <TreeEditBar />
-      <ZoneEditor />
-      {children}
+      <KeepAlivePanes>
+        {tree && (
+          <TreeNode
+            leftEdge={titlebar}
+            node={tree}
+            rightEdge={titlebar}
+            root
+            rootRow={tree.type === 'split' && tree.orientation === 'row'}
+            topEdge={titlebar}
+          />
+        )}
+        {tree && <NarrowOverlays />}
+      </KeepAlivePanes>
+      {tree && (
+        <>
+          {/* Non-tiling panes: fixed cards above the tree, outside every zone. */}
+          <FloatingPanes />
+          <TreeEditBar />
+          <ZoneEditor />
+          {children}
+        </>
+      )}
     </div>
   )
 }

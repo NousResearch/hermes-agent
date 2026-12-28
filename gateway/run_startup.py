@@ -524,11 +524,12 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         return await self._redeliver_claimed_obligations(await self._claim_pending_obligations())
 
     async def _redeliver_failed_obligations_for_platform(
-        self, platform: Platform, *, profile: Optional[str] = None, relay_adapter=None,
+        self, platform: Platform, *, profile: Optional[str] = None, relay_adapter=None, claim_rows=None,
     ) -> int:
         """Replay one adapter identity's transient failures after reconnect: the startup sweep cannot
         claim live-owner rows, so ``send_path_degraded`` responses would otherwise stay failed until
-        the next restart. Best-effort; reuses the startup redelivery contract."""
+        the next restart. Best-effort; reuses the startup redelivery contract. ``claim_rows`` replaces
+        the sweep (``redeliver_after_peer_wrote``)."""
         claim, owned = None, []
         try:
             try:
@@ -537,13 +538,13 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                     return 0
                 # Cancelling this task cannot stop the worker thread committing the claim: shield it so
                 # a stop landing mid-claim still learns which rows it now owns.
-                claim = asyncio.ensure_future(asyncio.to_thread(
+                claim = asyncio.ensure_future(asyncio.to_thread(claim_rows or partial(
                     sweep_failed_for_runtime, platform.value, profile=profile,
                     relay_reconnected=relay_adapter is not None,
-                ))
+                )))
                 claimed = await asyncio.shield(claim)
             except Exception:
-                logger.debug("runtime delivery ledger sweep failed after %s reconnect", platform.value, exc_info=True)
+                logger.debug("runtime delivery ledger sweep failed for %s", platform.value, exc_info=True)
                 return 0
             if not claimed:
                 return 0

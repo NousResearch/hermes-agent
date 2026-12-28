@@ -1047,6 +1047,15 @@ if self._dedup.is_duplicate(msg_id):  # in the inbound handler
 
 When the gateway's reconnect watcher replaces a failed adapter with a new instance, it copies every `MessageDeduplicator` attribute's live IDs from the old instance to the new one, so a replay right after the reconnect is still dropped. A cache kept in another structure (a plain dict or set) starts empty on the new instance.
 
+### Platforms That Only Take Replies
+
+Some platforms refuse a bot's message until the contact has written again. If nothing of a send was accepted for that
+reason, put `gateway.delivery_ledger.PEER_WAIT_ERROR` in `SendResult.error` (and in the `error` of a standalone sender's
+result). Then call `await self.redeliver_after_peer_wrote(chat_id, text)` once for each accepted inbound message. Hermes keeps
+the text of a final reply or cron report for up to 24 hours and sends it once, marked as delayed, when that contact
+writes. It is dropped if the conversation was reset or deleted, and only the newest 20 per chat are sent. Attachments
+are not kept.
+
 ### Token Locks
 
 If the adapter holds a persistent connection with a unique credential, take a scoped lock so two profiles cannot use the same credential at once. `BasePlatformAdapter` provides the helpers: `_acquire_platform_lock(scope, identity, resource_desc)` returns `False` when another gateway already holds the credential, and records a retryable fatal error naming the conflict, so `connect()` only has to return. `_release_platform_lock()` releases whatever lock the adapter took.

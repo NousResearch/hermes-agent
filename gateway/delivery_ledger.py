@@ -20,11 +20,12 @@ import os
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from gateway.dead_targets import classify_dead_error, refused_for_good
 from hermes_constants import get_process_hermes_home
-from persistence.authority.coordination import ClaimedObligation, OwnerStamp, RetryDue
+from persistence.authority.coordination import (
+    OBLIGATION_PEER_WAIT_ERROR, ClaimedObligation, OwnerStamp, RetryDue, is_peer_wait)
 
 logger = logging.getLogger(__name__)
 _DB_LOCK = threading.Lock()
@@ -65,6 +66,14 @@ assert len(_RETRY_BACKOFF_SECONDS) == MAX_ATTEMPTS - 1
 # restart's sweep, which then redelivered it hours late under the "gateway restarted during delivery"
 # marker.
 FLOOD_ERROR_PREFIX = "flood_control:"
+
+# A platform that lets a bot send only for a while after the peer last wrote (WeChat's iLink) refuses
+# everything else until the peer writes again, so no timer or backoff can help. An adapter opts in by
+# putting this word in the error of a send of which nothing was accepted; the row then waits, within the
+# usual age and attempt limits, for ``BasePlatformAdapter.redeliver_after_peer_wrote``.
+PEER_WAIT_ERROR = OBLIGATION_PEER_WAIT_ERROR
+PEER_WAIT_MARKER = "♻️ Delayed message — it could not be delivered until you wrote again:\n\n"
+PEER_WAIT_MAX_PER_CHAT = 20  # a chat that was quiet all day gets the newest ones, not a flood
 FLOOD_RETRY_DEFAULT_SECONDS = 60.0
 FLOOD_RETRY_CAP_SECONDS = 15 * 60.0
 FLOOD_RETRY_SLACK_SECONDS = 2.0
@@ -159,7 +168,7 @@ def retry_not_before(updated_at: Any, last_error: Any, attempts: Any) -> Optiona
     text = str(last_error or "").strip().lower()
     if is_reconnect_only(text):
         return _failed_stamp(updated_at)
-    if classify_dead_error(text):
+    if is_peer_wait(text) or classify_dead_error(text):
         return None
     spent = int(attempts or 0)
     if spent >= MAX_ATTEMPTS - 1:
@@ -395,6 +404,35 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
         claimed = store.coordination.sweep_failed_obligations_for_runtime(
             platform, now=now, profile=profile, owner=owner, due=due)
     return [_claimed_dict(row) for row in claimed]
+
+
+def claim_after_peer_wrote(platform: str, chat_id: str, *, profile: Optional[str] = None,
+                           still_wanted: Callable[[str, float], bool], now: Optional[float] = None) -> list[dict[str, Any]]:
+    """Claim this process's rows that waited for this chat's peer to write (``PEER_WAIT_ERROR``), oldest first,
+    marked as late. A row whose ``still_wanted(session_key, created_at)`` is False (its conversation was reset
+    or deleted) and all but the newest ``PEER_WAIT_MAX_PER_CHAT`` are abandoned instead. Same guards as
+    ``sweep_failed_for_runtime``: concurrent messages from the peer cannot claim one row twice."""
+    now, (pid, started) = now if now is not None else time.time(), _owner_stamp()
+    if started is None:
+        return []
+    owner = OwnerStamp(pid=pid, started_at=started)
+    with _DB_LOCK, _store() as store:
+        waiting = sorted((row for row in store.coordination.list_runtime_retry_candidates(platform, profile=profile, owner=owner)
+                          if row.chat_id == str(chat_id) and is_peer_wait(row.last_error)), key=lambda row: row.created_at)
+    if not waiting:
+        return []
+    wanted = [row for row in waiting if still_wanted(row.session_key, row.created_at)][-PEER_WAIT_MAX_PER_CHAT:]
+    with _DB_LOCK, _store() as store:
+        for row in waiting:
+            if row not in wanted:
+                store.coordination.mark_obligation_abandoned(obligation_id=row.obligation_id, error=row.last_error or "")
+                logger.info("obligation %s: held text dropped, its conversation ended or newer ones filled the limit",
+                            row.obligation_id)
+        claimed = store.coordination.sweep_failed_obligations_for_runtime(
+            platform, now=now, profile=profile, owner=owner,
+            due=[RetryDue(obligation_id=row.obligation_id, updated_at=row.updated_at, last_error=row.last_error,
+                          attempts=row.attempts, not_before=now) for row in wanted])
+    return [{**_claimed_dict(row), "marker": PEER_WAIT_MARKER} for row in claimed]
 
 
 def pending_resume_sessions() -> set[str]:

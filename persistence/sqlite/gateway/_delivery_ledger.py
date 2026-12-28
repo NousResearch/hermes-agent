@@ -15,7 +15,7 @@ from typing import Any, Callable, Optional, TypeVar
 from persistence.authority.coordination import (
     OBLIGATION_FLOOD_MARKER, OBLIGATION_MAX_ATTEMPTS, OBLIGATION_MAX_ROWS, OBLIGATION_RECONNECTED_MARKER,
     OBLIGATION_RETENTION_SECONDS, OBLIGATION_STALE_AFTER_SECONDS, ClaimedObligation, FailedObligationRow, OwnerStamp,
-    RecordedOwner, RetryCandidate, RetryDue, flood_not_before, is_flood_error,
+    RecordedOwner, RetryCandidate, RetryDue, flood_not_before, is_flood_error, is_peer_wait,
 )
 from sqlite_support import add_column_if_missing
 
@@ -202,8 +202,9 @@ class DeliveryObligationVerbs:
                                       dead_owners: frozenset[RecordedOwner]) -> tuple[ClaimedObligation, ...]:
         """Claim undelivered rows of dead owners: each claim re-stamps the owner, moves the row to ``attempting`` and
         spends an attempt, guarded on the previous owner stamp. Exhausted or stale rows become ``abandoned``; a
-        flood row inside its wait is adopted without spending an attempt; rows of a platform or target the caller
-        cannot send on are left alone."""
+        flood row inside its wait is adopted without spending an attempt, and so is a row waiting for its peer to
+        write, whether or not its platform is connected yet; other rows of a platform or target the caller cannot
+        send on are left alone."""
         now, (pid, started) = now if now is not None else time.time(), (owner.pid, owner.started_at)
         def _do(conn):
             claimed: list[ClaimedObligation] = []
@@ -223,12 +224,15 @@ class DeliveryObligationVerbs:
                         """UPDATE delivery_obligations
                            SET state='abandoned', updated_at=? WHERE obligation_id=?""", (now, oid))
                     continue
-                if ((deliverable_platforms is not None and platform not in deliverable_platforms)
+                peer_wait = state == "failed" and is_peer_wait(last_error)
+                if not peer_wait and (
+                        (deliverable_platforms is not None and platform not in deliverable_platforms)
                         or (deliverable_targets is not None
                             and (platform, adapter_profile) not in deliverable_targets)):
                     continue  # no adapter this boot: claiming would spend an attempt on a no-op
                 flood_row = state == "failed" and is_flood_error(last_error)
-                if flood_row and now < flood_not_before(updated_at, last_error):
+                not_before = flood_not_before(updated_at, last_error) if flood_row else None
+                if peer_wait or (not_before is not None and now < not_before):
                     # Still inside the platform's wait: adopt the dead owner's row without spending an attempt.
                     cursor = conn.execute(
                         """UPDATE delivery_obligations
@@ -240,7 +244,7 @@ class DeliveryObligationVerbs:
                         claimed.append(ClaimedObligation(
                             obligation_id=oid, session_key=session_key, platform=platform, chat_id=chat_id,
                             thread_id=thread_id, content=content, profile=adapter_profile or "default",
-                            attempts=attempts, adopted=True, not_before=flood_not_before(updated_at, last_error)))
+                            attempts=attempts, adopted=True, not_before=not_before))
                     continue
                 # Every claim starts a send, so the row leaves 'pending'/'failed' for 'attempting' in the same CAS; a
                 # claimed flood row also drops its stale refusal.
@@ -362,8 +366,9 @@ class DeliveryObligationVerbs:
                    WHERE state='failed' AND platform=?""", (platform,)).fetchall()
         with translated():
             rows = self._obligation_read(_read)
-        return tuple(RetryCandidate(obligation_id=oid, updated_at=updated_at, last_error=last_error, attempts=attempts)
-                     for (oid, _session_key, _platform, _chat_id, _thread_id, _content, attempts, _created_at,
+        return tuple(RetryCandidate(obligation_id=oid, updated_at=updated_at, last_error=last_error, attempts=attempts,
+                                    session_key=session_key, chat_id=chat_id, created_at=created_at)
+                     for (oid, session_key, _platform, chat_id, _thread_id, _content, attempts, created_at,
                           owner_pid, owner_started_at, last_error, adapter_profile, updated_at) in rows
                      if adapter_profile == expected_profile and owner_pid == pid and owner_started_at == started)
 

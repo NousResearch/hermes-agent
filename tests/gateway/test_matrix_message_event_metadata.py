@@ -28,6 +28,8 @@ import time
 
 import pytest
 
+from tests.waiting import async_wait_until
+
 
 def _make_adapter(require_mention=False, auto_thread=False, monkeypatch=None):
     """Create a MatrixAdapter with mocked config and bypassed display-name lookup."""
@@ -425,7 +427,7 @@ async def test_reply_lookup_timeout_preserves_delivery(monkeypatch, stage, msgty
     event.content["msgtype"] = msgtype
     await adapter._on_room_message(event)
 
-    assert budgets == [10]
+    assert budgets == [3]
     assert cancelled.is_set()
     adapter.handle_message.assert_awaited_once()
     msg = adapter.handle_message.await_args.args[0]
@@ -521,3 +523,36 @@ async def test_fetched_quote_is_the_text_people_see(monkeypatch):
 
     quotes = [call.args[0].reply_to_text for call in adapter.handle_message.await_args_list]
     assert quotes == ["The answer is 42", "my real point"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_msgtype", ["m.text", "m.image"])
+async def test_messages_of_one_sync_keep_their_order_and_quotes(monkeypatch, first_msgtype):
+    """The handlers of one sync run concurrently: a lookup must not let the room's next message pass."""
+    adapter = _make_adapter(monkeypatch=monkeypatch)
+    adapter._text_batch_delay_seconds = 0.1
+
+    async def slow_get_event(room_id, event_id):
+        for _ in range(20):  # every other handler of the sync gets its turn meanwhile
+            await asyncio.sleep(0)
+        return _fetched_event(sender="@carol:example.org", content={"body": f"text of {event_id}"})
+
+    adapter._client = SimpleNamespace(get_event=slow_get_event)
+    events = [
+        _make_event("one", event_id="$1", in_reply_to_event_id="$a"),
+        _make_event("two", event_id="$2"),
+        _make_event("three", event_id="$3", in_reply_to_event_id="$b"),
+        _make_event("elsewhere", event_id="$4"),
+    ]
+    events[0].content["msgtype"] = first_msgtype
+    events[3].room_id = "!other:example.org"
+    await asyncio.gather(*(adapter._on_room_message(event) for event in events))
+    expected = 3 if first_msgtype == "m.text" else 4
+    await async_wait_until(lambda: adapter.handle_message.await_count >= expected, timeout=5)
+
+    sent = [call.args[0] for call in adapter.handle_message.await_args_list]
+    room = [(m.text, m.reply_to_text) for m in sent if m.source.chat_id != "!other:example.org"]
+    head = [("one\ntwo", "text of $a")] if first_msgtype == "m.text" else [("one", "text of $a"), ("two", None)]
+    assert room == [*head, ("three", "text of $b")]
+    assert len(sent) == len(room) + 1
+    assert not adapter._quote_lookups

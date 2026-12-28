@@ -12,6 +12,9 @@ logger = logging.getLogger(__name__)
 # Reply fallback prefix: "> <@alice:example.org> quoted\n> more\n\nactual reply".
 _MATRIX_REPLY_FALLBACK_PILL_RE = re.compile(r"^>\s*<(@[^>]+)>\s*(.*)$")
 
+_LOOKUP_SECONDS = 3
+_NO_QUOTE = (None, None, None)
+
 
 def _extract_reply_fallback(body: str) -> tuple[Optional[str], Optional[str]]:
     """Return (quoted_text, author_mxid) from the inline reply fallback; author from the first-line pill."""
@@ -90,40 +93,72 @@ async def _latest_edit(client: Any, source: dict[str, Any]) -> Optional[dict[str
     return (edit.get("content") or {}).get("m.new_content")
 
 
-async def fetch_reply_context(client: Any, room_id: str, reply_to: str) -> tuple[Optional[str], Optional[str]]:
-    """Return (quoted_text, author_mxid) of the event a reply points at."""
-    # A stalled context lookup must not hold up inbound delivery. Use the
-    # same budget for fetching and decrypting (keys may be unavailable).
-    async with asyncio.timeout(10):
-        event = await client.get_event(room_id, reply_to)
-        unsigned = event.serialize().get("unsigned")
-        source = await _event_source(client, event)
-        source["unsigned"] = unsigned  # decryption does not carry the bundled edit over
-        content = source.get("content") or {}
-        body = (await _latest_edit(client, source) or content).get("body")
+async def fetch_reply_context(adapter: Any, room_id: str, reply_to: str) -> tuple:
+    """Return (quoted_text, author_mxid, author_name) of the event a reply points at."""
+    client = adapter._client
+    event = await client.get_event(room_id, reply_to)
+    unsigned = event.serialize().get("unsigned")
+    source = await _event_source(client, event)
+    source["unsigned"] = unsigned  # decryption does not carry the bundled edit over
+    content = source.get("content") or {}
+    body = (await _latest_edit(client, source) or content).get("body")
     if not isinstance(body, str):
-        return None, None
+        return _NO_QUOTE
     if (content.get("m.relates_to") or {}).get("m.in_reply_to"):
         body = _strip_reply_fallback(body)  # the quoted message's own quote is not its text
-    return (body, source.get("sender")) if body.strip() else (None, None)
+    author = source.get("sender")
+    return (body, author, await adapter._get_display_name(room_id, author)) if body.strip() else _NO_QUOTE
 
 
-async def extract_reply_context(adapter: Any, room_id: str, body: str, relates_to: dict):
+def _reply_target(relates_to: dict) -> Optional[str]:
+    return (relates_to.get("m.in_reply_to") or {}).get("event_id")
+
+
+def _is_thread_pointer(relates_to: dict) -> bool:
+    """The reply pointer thread-unaware apps need: transport context, not a genuine reply."""
+    return relates_to.get("rel_type") == "m.thread" and relates_to.get("is_falling_back") is True
+
+
+def start_quote_lookup(adapter: Any, room_id: str, body: str, relates_to: dict) -> Optional[asyncio.Task]:
+    """Fetch the message a quote-less reply points at. The handlers of one sync run concurrently, so any
+    other message gets the room's running lookup to wait for: a reply must not fall behind it."""
+    earlier = adapter._quote_lookups.get(room_id)
+    reply_to = _reply_target(relates_to)
+    if not reply_to or body.startswith("> ") or _is_thread_pointer(relates_to) or not adapter._client:
+        return earlier
+
+    async def lookup() -> tuple:
+        quote = _NO_QUOTE
+        try:
+            async with asyncio.timeout(_LOOKUP_SECONDS):  # fetch and decrypt; the next sync waits for this
+                quote = await fetch_reply_context(adapter, room_id, reply_to)
+        except Exception:
+            logger.debug("Matrix: failed to fetch reply target %s in %s", reply_to, room_id, exc_info=True)
+        if earlier:
+            await earlier  # started before this one, so it adds no time beyond its own limit
+        if adapter._quote_lookups.get(room_id) is asyncio.current_task():
+            del adapter._quote_lookups[room_id]
+        return quote
+
+    task = adapter._quote_lookups[room_id] = asyncio.create_task(lookup())
+    return task
+
+
+async def extract_reply_context(
+    adapter: Any, room_id: str, body: str, relates_to: dict, lookup: Optional[asyncio.Task] = None):
     """Strip transport quotes and recover genuine reply metadata best-effort."""
-    reply_to = (relates_to.get("m.in_reply_to") or {}).get("event_id")
-    if relates_to.get("rel_type") == "m.thread" and relates_to.get("is_falling_back") is True:
-        # The fallback is transport context, not user text or a genuine reply.
+    lookup = lookup or start_quote_lookup(adapter, room_id, body, relates_to)
+    fetched = await lookup if lookup else _NO_QUOTE
+    reply_to = _reply_target(relates_to)
+    if _is_thread_pointer(relates_to):
         return _strip_reply_fallback(body) if reply_to else body, None, None, None, None
     reply_to_text = reply_to_author_id = reply_to_author_name = None
     if reply_to and body.startswith("> "):
         reply_to_text, reply_to_author_id = _extract_reply_fallback(body)
         body = _strip_reply_fallback(body)
-    elif reply_to and adapter._client:
-        try:
-            reply_to_text, reply_to_author_id = await fetch_reply_context(adapter._client, room_id, reply_to)
-        except Exception:
-            logger.debug("Matrix: failed to fetch reply target %s in %s", reply_to, room_id, exc_info=True)
-    # Resolve the replied-to author's display name (falls back to localpart).
-    if reply_to_author_id:
-        reply_to_author_name = await adapter._get_display_name(room_id, reply_to_author_id)
+        # Resolve the replied-to author's display name (falls back to localpart).
+        if reply_to_author_id:
+            reply_to_author_name = await adapter._get_display_name(room_id, reply_to_author_id)
+    elif reply_to:
+        reply_to_text, reply_to_author_id, reply_to_author_name = fetched
     return body, reply_to, reply_to_text, reply_to_author_id, reply_to_author_name

@@ -14,6 +14,7 @@ from typing import Any, Callable, List, Optional, Tuple
 
 from agent.codex_responses_adapter import _summarize_user_message_for_log
 from agent.delegation_context import is_dispatcher_owned_worker_context
+from agent.fallback_cooldown import confirm_empty_response_fallback
 from agent.interrupt_control import interrupted_during_api_call_reason
 from agent.turn_failure_copy import exit_reason_failure, stamp_failure
 from agent.context_compressor import _DB_PERSISTED_MARKER
@@ -764,6 +765,8 @@ def finalize_turn(
         and not interrupted
         and (api_call_count < agent.max_iterations or str(_turn_exit_reason).startswith("text_response("))
     )
+
+    confirm_empty_response_fallback(agent, turn_id, completed, _turn_exit_reason, final_response)
 
     _rollback_interrupted_preflight_display(agent, interrupted)
 

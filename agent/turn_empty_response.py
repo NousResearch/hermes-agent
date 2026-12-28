@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent import empty_response_guard as _empty_guard
+from agent.fallback_cooldown import _on_primary_route
 from agent.message_metadata import append_message
 from agent.message_sanitization import _sanitize_surrogates
 from agent.turn_context_compaction import _refund_api_call
@@ -379,6 +380,8 @@ def recover_empty_response(
 
     # Exhausted retries — try the next provider in the chain before "(empty)".
     if _truly_empty and agent._fallback_chain:
+        # Activation changes the route. An empty backup must not extend the primary hold.
+        empty_primary = _deterministic_empty and not _has_structured and _on_primary_route(agent)
         logger.warning(
             "Empty response after %d retries — attempting fallback (model=%s, provider=%s)",
             agent._empty_content_retries, agent.model, agent.provider,
@@ -387,6 +390,8 @@ def recover_empty_response(
         if agent._try_activate_fallback():
             active_system_prompt = _sync_failover_system_message(agent, api_messages, active_system_prompt)
             agent._empty_content_retries = 0
+            if empty_primary:
+                agent._empty_primary_turn = agent._current_turn_id
             agent._buffer_diagnostic_status(f"↻ Switched to fallback: {agent.model} " f"({agent.provider})")
             logger.info(
                 "Fallback activated after empty responses: now using %s on %s",

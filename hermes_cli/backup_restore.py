@@ -901,8 +901,8 @@ def _secure_restored_file(target: Path) -> None:
     from gateway.rich_sent_store import INDEX_FILENAME, claim_index_mode
     if target.name != INDEX_FILENAME:
         os.chmod(target, 0o600)
-    elif target.parent.name == "state" and (mode := claim_index_mode(str(target))) is not None:
-        os.chmod(target, mode)
+    elif target.parent.name == "state":
+        os.chmod(target, claim_index_mode(str(target)))
 
 
 def _import_db_member(

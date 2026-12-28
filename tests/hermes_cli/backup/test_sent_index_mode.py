@@ -1,4 +1,5 @@
 """``hermes import`` gives the sent-message index the mode the gateway writes it with."""
+import os
 import stat
 import zipfile
 from argparse import Namespace
@@ -30,6 +31,8 @@ def test_restores_sent_message_index_with_the_mode_the_gateway_writes(tmp_path, 
         index.parent.chmod(state_mode)
         index.write_text("{}", encoding="utf-8")
         index.chmod(0o644)
+    # macOS gives new files the directory's group, which need not be the test account's own.
+    monkeypatch.setattr(os, "getegid", lambda: hermes_home.stat().st_gid)
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 

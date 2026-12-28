@@ -261,3 +261,65 @@ def test_every_block_is_framed_by_bars_and_blank_lines(monkeypatch):
                    "", "📖", "💻",                  # tool rows, tight
                    "", "BAR", "☤", "It", "BAR",    # answer
                    "", "─"], got                   # footer
+
+
+# ── display.answer_wrap ─────────────────────────────────────────────────────────────────────
+
+_PARAGRAPH = ("The factory conveyor moves each job from the research bay to the design bay and finally "
+              "to the listing bay, where a verifier checks every artifact before the gate opens.")
+
+
+def _run_wrapped_turn(monkeypatch, width: int, *, wrap: bool, modern: bool = True) -> list[str]:
+    from cli import HermesCLI
+    import cli as climod
+
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._modern_layout, cli._answer_wrap_word = modern, wrap
+    cli.show_reasoning, cli.reasoning_full = False, False
+    cli.final_response_markdown, cli.show_timestamps = "raw", False
+    cli._reset_stream_state()
+    emitted: list[str] = []
+    monkeypatch.setattr(climod, "_cprint", lambda s: emitted.append(_plain(s)))
+    monkeypatch.setattr(climod, "_terminal_width_for_streaming", lambda: width)
+    if not modern:
+        monkeypatch.setattr(HermesCLI, "_scrollback_box_width", lambda self: width)
+    cli._stream_delta(_PARAGRAPH + "\n")
+    cli._flush_stream()
+    # Keep only the answer prose: drop the block framing (bars, box edges, the "☤ Hermes" label).
+    rows = [line for row in emitted for line in row.split("\n")]
+    return [row for row in rows
+            if row.strip() and not set(row.strip()) <= set("─╭╮╰╯") and "☤" not in row]
+
+
+@pytest.mark.parametrize("modern", [True, False])
+def test_default_config_wraps_the_streamed_answer_between_words(monkeypatch, modern):
+    """Left to the terminal the paragraph is cut at the last cell, mid-word; the default config
+    breaks it on spaces instead, in both layouts, and display.answer_wrap: terminal opts out."""
+    from hermes_cli.cli_modern_layout import answer_wrap_from_config
+
+    wrapped = _run_wrapped_turn(monkeypatch, 40, wrap=answer_wrap_from_config({}), modern=modern)
+    assert len(wrapped) > 1
+    assert all(len(row) <= 40 for row in wrapped), wrapped
+    assert " ".join(wrapped) == _PARAGRAPH
+
+    monkeypatch.undo()
+    opted_out = answer_wrap_from_config({"answer_wrap": "terminal"})
+    assert _run_wrapped_turn(monkeypatch, 40, wrap=opted_out, modern=modern) == [_PARAGRAPH]
+
+
+def test_code_tables_and_wide_tokens_are_never_rewrapped():
+    """The rows a user copies stay whole: fenced code (also once strip mode deleted the fence
+    markers, and when the answer ends on the closing fence), a fence opened on a list item's
+    line, indented code, table rows, and a URL wider than the row; prose after a block wraps."""
+    from hermes_cli.cli_modern_layout import wrap_answer_rows
+
+    code = "print(" + ", ".join(f"value_{i}" for i in range(10)) + ")"
+    table = "alpha | beta | " + " | ".join(f"column_{i}" for i in range(8))
+    url = "https://example.com/" + "a-b" * 30
+    text = "\n".join(["```python", code, "```", "    " + code, table, "see " + url, _PARAGRAPH,
+                      "- ```sh", "  " + code, "  ```", "", _PARAGRAPH, "", "```", code, "```"])
+    for strip in (False, True):
+        rows = wrap_answer_rows(text, 40, strip=strip)
+        assert rows.count(code) == 2 and "    " + code in rows and "  " + code in rows, rows
+        assert table in rows and url in rows, rows
+        assert all(len(row) <= 40 for row in rows if row.startswith(("The", "to the", "where"))), rows

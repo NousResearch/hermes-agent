@@ -2,6 +2,7 @@ import type { Unstable_TriggerItem } from '@assistant-ui/core'
 import type { ConnectionState } from '@hermes/shared'
 
 import type { SlashChipKind } from '@/components/assistant-ui/directive-text'
+import { desktopSlashCommandPicksArgument } from '@/lib/desktop-slash-commands'
 import type { ComposerAttachment } from '@/store/composer'
 import { setSessionPickerOpen } from '@/store/session'
 
@@ -111,10 +112,20 @@ export function slashChipKindForItem(item: Unstable_TriggerItem): SlashChipKind 
 export const isSkillItem = (item: Unstable_TriggerItem) => slashChipKindForItem(item) === 'skill'
 
 /** A `/` query is at its arg stage once it's past the command name. */
-export const slashArgStage = (query: string) => query.includes(' ')
+export const slashArgStage = (query: string) => /\s/.test(query)
+
+/** Empty slash-argument results are never a reason to mount the popover. */
+export const isEmptySlashArgumentStage = (trigger: TriggerState | null, hasItems: boolean) =>
+  trigger?.kind === '/' && slashArgStage(trigger.query) && !hasItems
 
 /** The `/command` token of a slash query (`personality x` → `/personality`). */
 export const slashCommandToken = (query: string) => `/${query.split(/\s+/, 1)[0]?.toLowerCase() ?? ''}`
+
+/** The slash menu closes at the first whitespace after the command name. Only a
+ *  command whose argument is picked from a list keeps it, until a second space
+ *  or a line break. */
+export const slashMenuFinished = (query: string) =>
+  slashArgStage(query) && (/\n|\s{2}/.test(query) || !desktopSlashCommandPicksArgument(slashCommandToken(query)))
 
 /** Typed `/` query or completion text without the leading slash. */
 export const slashCompletionToken = (value: string) => value.replace(/^\//, '').trimEnd().toLowerCase()
@@ -164,6 +175,44 @@ export function implicitSlashAcceptIndex(
   return prefixHits.length === 1 ? prefixHits[0] : null
 }
 
+/** What a completion row IS, independent of where it sits: the adapter ids
+ *  carry a `|index` suffix, so they change whenever the list re-sorts. */
+function triggerItemIdentity(item: Unstable_TriggerItem | undefined): null | string {
+  if (!item) {
+    return null
+  }
+
+  const meta = item.metadata as { command?: string; rawText?: string } | undefined
+
+  return `${item.type}:${meta?.rawText || meta?.command || item.label}`
+}
+
+/**
+ * Where the highlight goes when the completion list is replaced under it (a
+ * slower source finishing, a background refresh). Kept by index, Enter or Tab
+ * in the "/" menu ran a command the user had not chosen.
+ *
+ * A row the user arrowed to is followed to its new position by identity; if
+ * the new list no longer offers it, the pick is dropped back to a suggestion
+ * on row 0, never silently moved to whatever neighbour now holds its index.
+ * The default highlight is only a suggestion, so it just stays in range.
+ */
+export function followTriggerPick(
+  previous: readonly Unstable_TriggerItem[],
+  next: readonly Unstable_TriggerItem[],
+  activeIndex: number,
+  activeExplicit: boolean
+): { activeExplicit: boolean; activeIndex: number } {
+  if (!activeExplicit) {
+    return { activeExplicit, activeIndex: Math.min(activeIndex, Math.max(0, next.length - 1)) }
+  }
+
+  const picked = triggerItemIdentity(previous[activeIndex])
+  const index = picked === null ? -1 : next.findIndex(item => triggerItemIdentity(item) === picked)
+
+  return index >= 0 ? { activeExplicit: true, activeIndex: index } : { activeExplicit: false, activeIndex: 0 }
+}
+
 export interface TriggerAcceptInput {
   /** The user moved the highlight themselves (arrow keys) rather than
    *  inheriting the list's default first row. */
@@ -202,8 +251,9 @@ export function acceptsTriggerCompletion({
   }
 
   // Space is slash-only (an `@` mention takes a literal space) and gated to a
-  // non-empty query so a bare `/ ` still types a space.
-  return key === ' ' && kind === '/' && Boolean(query.trim()) && !freeTextArgStage
+  // non-empty query so a bare `/ ` still types a space. A second space in a row
+  // dismisses the list, so it must not pick the highlighted row.
+  return key === ' ' && kind === '/' && /\S$/.test(query) && !freeTextArgStage
 }
 
 export interface QueueEditState {
@@ -248,4 +298,18 @@ export function isPendingDraftPersistCurrent(
  */
 export function liveComposerDraft(editor: HTMLElement | null | undefined, mirror: string): string {
   return editor ? composerPlainText(editor) : mirror
+}
+
+/** The Portal/Classic surface split (body, input a11y label, classic-only dictation banner).
+ *  `portal` is the simplified composer, not the HUD. */
+export function composerSurfaceMode(
+  redesigned: boolean,
+  hudMode: boolean,
+  labels: { classic: string; hermes: string }
+): { label: string; portal: boolean; showClassicVoiceActivity: boolean } {
+  if (redesigned && !hudMode) {
+    return { label: labels.hermes, portal: true, showClassicVoiceActivity: false }
+  }
+
+  return { label: labels.classic, portal: false, showClassicVoiceActivity: true }
 }

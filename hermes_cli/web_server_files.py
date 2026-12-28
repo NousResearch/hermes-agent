@@ -366,6 +366,24 @@ def _path_is_under(root: Path, target: Path) -> bool:
     return target == root or root in target.parents
 
 
+def _refuse_symlink_publish_outside(candidate: Path, root: Path) -> None:
+    """403 when a write would publish through a symlink to a path outside *root*.
+
+    A dangling link does not exist, so the missing-file branch would otherwise
+    judge the link's own name. ``atomic_replace`` then renames onto ``realpath``,
+    which is the missing target.
+    """
+    try:
+        is_link = candidate.is_symlink()
+    except OSError:
+        raise HTTPException(status_code=400, detail="Invalid path")
+    if not is_link:
+        return
+    publish = Path(os.path.realpath(candidate))
+    if not _path_is_under(root, publish):
+        raise HTTPException(status_code=403, detail="Path outside managed files root")
+
+
 def _path_text(raw_path: str | None) -> str:
     text = str(raw_path or "").strip()
     if "\x00" in text:
@@ -432,7 +450,8 @@ def _managed_files_policy(request: Optional[Request], *, create_root: bool = Tru
 
 def _resolve_managed_path(
     raw_path: str | None, request: Request, *, for_write: bool = False, create_root: bool = True,
-    for_agent_read: bool = False,
+    for_agent_read: bool = False, profile_home: Path | None = None,
+    workspace_key: str = "", workspace_cwd: str = "",
 ) -> tuple[ManagedFilesPolicy, Path, str]:
     policy = _managed_files_policy(request, create_root=create_root)
     text = _path_text(raw_path)
@@ -443,7 +462,12 @@ def _resolve_managed_path(
         # Agent-emitted container paths (/workspace/...) resolve to their host
         # bind mount before the root checks, so the locked-root refusal below
         # still governs the translated target (#85238). A readable host path wins.
-        translated = _agent_container_path(text)
+        # The translation runs in the REQUESTED profile's scope: a container
+        # path names the sandbox of the profile that owns the session, not the
+        # gateway's launch profile (whose sandbox holds a different file).
+        translated = _agent_container_path(
+            text, profile_home=profile_home, workspace_key=workspace_key, workspace_cwd=workspace_cwd,
+        )
         if translated is not None:
             text = str(translated)
 
@@ -462,6 +486,9 @@ def _resolve_managed_path(
 
     if ".." in candidate.parts:
         raise HTTPException(status_code=400, detail="Path cannot contain '..'")
+
+    if for_write and root is not None:
+        _refuse_symlink_publish_outside(candidate, root)
 
     if for_write and not candidate.exists():
         parent = _canonical_path(candidate.parent)

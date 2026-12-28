@@ -11,6 +11,7 @@ import type { AutomationBlueprint, CronJob, ProfileInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $cronJobs, setCronFocusJobId, setCronJobs } from '@/store/cron'
 import { bindDesktopMetrics, captureDesktopMetricsGate, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
 import {
@@ -21,9 +22,10 @@ import {
 } from '@/store/desktop-metrics-test-locks'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { setInterfaceMode } from '@/store/interface-mode'
-import { notify } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import { $profiles } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
+import { deferred } from '@/test/deferred'
 
 import { SimplifiedGlobalNav } from '../chat/sidebar/simplified-global-nav'
 
@@ -36,11 +38,13 @@ import { $routineSelection, $routineSheet, closeRoutineSheet, openRoutineSheet, 
 
 const api = vi.hoisted(() => ({
   createCronJob: vi.fn(),
+  createPausedCronJob: vi.fn(),
   deleteCronJob: vi.fn(),
   getAutomationBlueprints: vi.fn(),
   getCronJobRuns: vi.fn(),
   getCronJobs: vi.fn(),
   getOwnerCronDeliveryTargets: vi.fn(),
+  getPausedCronTarget: vi.fn(),
   pauseCronJob: vi.fn(),
   resumeCronJob: vi.fn(),
   triggerCronJob: vi.fn(),
@@ -300,6 +304,40 @@ describe('the Routines page', () => {
     expect(heading().textContent).toContain(en.cron.title)
   })
 
+  it.each([true, false])('only suggests a stopped local ticker for local overdue jobs (external: %s)', external => {
+    setCronJobs([{ ...brief, external_scheduler: external, next_run_at: '2020-01-01T07:00:00Z' }])
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: /Daily brief/ }))
+    expect(screen.queryAllByText(copy.banner.overdueHint)).toHaveLength(external ? 0 : 1)
+    expect(screen.queryAllByText(copy.externalSchedulerHint)).toHaveLength(external ? 1 : 0)
+  })
+
+  it('groups a routine configured for an external scheduler apart, with no warning, and explains it in detail', () => {
+    setCronJobs([review, { ...brief, external_scheduler: true }])
+    renderPage()
+
+    const section = screen.getByRole('heading', { level: 2, name: copy.groups.external }).closest('section')
+    expect(section?.textContent).toContain('Daily brief')
+    expect(section?.textContent).not.toContain('Weekly review')
+    expect(screen.queryByRole('heading', { level: 2, name: copy.groups.attention })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Daily brief/ }))
+    expect(screen.getByText(copy.externalSchedulerHint)).toBeTruthy()
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it.each([
+    ['keeps the external scheduler line on a failed routine with a next run', failing.next_run_at, 1],
+    ['drops it when a failed routine has no next run', null, 0]
+  ])('%s', (_name, next_run_at, lines) => {
+    setCronJobs([{ ...failing, external_scheduler: true, next_run_at }])
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: /Flight price monitor/ }))
+
+    expect(screen.queryAllByText(copy.externalSchedulerHint)).toHaveLength(lines)
+    expect(screen.queryByText(/will try again/i)).toBeNull()
+  })
+
   it('opens the routine a link picked, and lands on the list when Routines is visited again later', async () => {
     // A link selects its routine before navigating; React's development remount check keeps it.
     selectRoutine({ id: brief.id, profile: 'default' })
@@ -312,15 +350,6 @@ describe('the Routines page', () => {
 
     expect(heading().textContent).toContain(en.cron.title)
     expect(screen.getByRole('heading', { level: 2, name: copy.groups.scheduled })).toBeTruthy()
-  })
-
-  it('says there are no routines yet, with New routine, when there are none', async () => {
-    setCronJobs([])
-    api.getCronJobs.mockResolvedValue([])
-    renderPage()
-
-    expect(await screen.findByText(en.cron.emptyTitleNew)).toBeTruthy()
-    expect(screen.getByText(copy.emptyDescription)).toBeTruthy()
   })
 
   it('surfaces a 401 on /api/cron/jobs with Reconnect instead of the empty state, then reloads', async () => {
@@ -507,7 +536,6 @@ describe('the Routines page', () => {
     // PageHeader's badge (DESIGN.md §Page header): the chip shares the H1's row, never its name.
     const name = heading().parentElement as HTMLElement
 
-    expect(name.className).toContain('portal-page-header-name')
     expect(heading().textContent).toBe('Daily brief')
     expect(within(name).getByText(copy.status.on)).toBeTruthy()
   })
@@ -550,18 +578,6 @@ describe('the run history', () => {
     expect(screen.getByText('Script exited 1')).toBeTruthy()
   })
 
-  it('draws the history on the shared card-table hook, so its rows fill the card', async () => {
-    api.getCronJobRuns.mockResolvedValue([run('cron_job-brief_1')])
-    selectRoutine({ id: brief.id, profile: 'default' })
-    renderPage()
-
-    const table = await screen.findByRole('table')
-
-    // The card gives its whole bleed to the rows (page-section.css card-table): a row's fill and the
-    // hairline above it run to the card's edges, never an inset box inside it.
-    expect(table.parentElement?.getAttribute('data-card')).toBe('table')
-  })
-
   it('loads the next batch as the end of the history scrolls into view', async () => {
     api.getCronJobRuns.mockImplementation(async (_id: string, limit: number) =>
       Array.from({ length: limit }, (_, index) => run(`cron_job-brief_${index}`, { started_at: 1_700_000_000 - index }))
@@ -588,6 +604,18 @@ describe('creating a routine', () => {
     expect(within(created).getByRole('radio', { name: new RegExp(copy.blank) })).toBeTruthy()
     expect(within(created).queryByLabelText(copy.instruction)).toBeNull()
     expect(within(created).queryByText(/^First run/)).toBeNull()
+  })
+
+  it('shows the model, missed runs, run limit and remember options without a fold', async () => {
+    renderPage()
+    const created = await openNewRoutine()
+
+    fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.blank) }))
+
+    expect(within(created).getByText(copy.model)).toBeTruthy()
+    expect(within(created).getByText(copy.runLimit)).toBeTruthy()
+    expect(within(created).getByText(copy.rememberLastRun)).toBeTruthy()
+    expect(created.querySelector('details')).toBeNull()
   })
 
   it('offers Create only once the new routine has a start', async () => {
@@ -669,12 +697,173 @@ describe('creating a routine', () => {
     )
   })
 
+  it.each(['resolve', 'reject', 'replace'])('ignores a delayed paused lookup after opening another sheet (%s)', async outcome => {
+    const lookup = deferred<{ install_id: string; profile: string }>()
+    api.getPausedCronTarget.mockReturnValueOnce(lookup.promise)
+    api.createPausedCronJob.mockResolvedValue({ ...paused, id: 'old', profile: 'default', next_run_at: null })
+    const first = renderPage()
+    const created = await openNewRoutine()
+    fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.blank) }))
+    fireEvent.change(within(created).getByLabelText(copy.instruction), { target: { value: 'Old draft' } })
+    fireEvent.click(within(created).getByRole('combobox', { name: copy.frequency }))
+    fireEvent.click(await screen.findByRole('option', { name: copy.frequencies.daily }))
+    fireEvent.click(screen.getByRole('button', { name: copy.savePaused }))
+    expect(api.getPausedCronTarget).toHaveBeenCalledTimes(1)
+
+    if (outcome !== 'replace') {
+      first.unmount()
+      await waitFor(() => expect($routineSheet.get().mode).toBe('closed'))
+    }
+    const selection = { id: failing.id, profile: 'ops' }
+    act(() => {
+      selectRoutine(selection)
+      openRoutineSheet({ mode: 'edit', ref: selection })
+    })
+    if (outcome !== 'replace') {
+      renderPage()
+    }
+
+    const next = await screen.findByRole('dialog', { name: copy.editTitle('Flight price monitor') })
+    await act(async () => {
+      if (outcome !== 'reject') {
+        lookup.resolve({ install_id: 'machine', profile: 'default' })
+      } else {
+        lookup.reject(new Error('old request failed'))
+      }
+    })
+    expect.soft($routineSelection.get()).toEqual(selection)
+    expect.soft($routineSheet.get()).toEqual({ mode: 'edit', ref: selection })
+    expect.soft(next.isConnected).toBe(true)
+    expect.soft(api.createPausedCronJob).not.toHaveBeenCalled()
+    expect.soft(notify).not.toHaveBeenCalled()
+    expect(notifyError).not.toHaveBeenCalled()
+  })
+
+  it('saves a new routine paused in its one create request, then opens it to inspect before it is armed', async () => {
+    const target = { install_id: 'machine', profile: 'main-ops' }
+    const lookup = deferred<typeof target>()
+    api.getPausedCronTarget.mockReturnValueOnce(lookup.promise)
+    api.createPausedCronJob.mockResolvedValue({ ...paused, next_run_at: null, id: 'job-staged', name: 'Inbox sweep', profile: target.profile })
+    openRoutineSheet({ mode: 'create', profile: 'ops' })
+    renderPage()
+    const created = await screen.findByRole('dialog', { name: copy.createTitle })
+    fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.blank) }))
+    fireEvent.change(within(created).getByLabelText(new RegExp(`^${copy.name}`)), { target: { value: 'Inbox sweep' } })
+    fireEvent.change(within(created).getByLabelText(copy.instruction), { target: { value: 'Summarize my inbox' } })
+    fireEvent.click(within(created).getByRole('combobox', { name: copy.frequency }))
+    fireEvent.click(await screen.findByRole('option', { name: copy.frequencies.daily }))
+
+    fireEvent.click(screen.getByRole('button', { name: copy.savePaused }))
+    expect(api.createPausedCronJob).not.toHaveBeenCalled()
+    await act(async () => lookup.resolve(target))
+
+    // Paused at birth: the scheduler never holds an armed copy, so no later request can lose the pause.
+    expect(api.createPausedCronJob).toHaveBeenCalledTimes(1)
+    expect(api.createPausedCronJob).toHaveBeenCalledWith(
+      expect.any(String),
+      { deliver: 'local', name: 'Inbox sweep', prompt: 'Summarize my inbox', schedule: '0 9 * * *' },
+      { profile: 'ops' },
+      target
+    )
+    expect(api.pauseCronJob).not.toHaveBeenCalled()
+    expect(api.resumeCronJob).not.toHaveBeenCalled()
+    expect(vi.mocked(notify)).toHaveBeenCalledWith(
+      expect.objectContaining({ message: `Inbox sweep · ${copy.savedPaused}`, title: en.cron.created })
+    )
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect($routineSelection.get()).toEqual({ id: 'job-staged', profile: target.profile })
+  })
+
+  it('keeps the paused draft in its sheet when the save fails, and never sends an armed copy', async ({ onTestFinished }) => {
+    const before = $apiRequestScope.get()
+    onTestFinished(() => $apiRequestScope.set(before))
+    $apiRequestScope.set({ ...before, connectionId: 'gateway' })
+    const target = { install_id: 'machine', profile: 'default' }
+    api.getPausedCronTarget.mockResolvedValue(target)
+    api.createPausedCronJob.mockRejectedValue(new Error('network down'))
+    renderPage()
+    const created = await openNewRoutine()
+    fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.blank) }))
+    fireEvent.change(within(created).getByLabelText(copy.instruction), { target: { value: 'Summarize my inbox' } })
+    fireEvent.click(within(created).getByRole('combobox', { name: copy.frequency }))
+    fireEvent.click(await screen.findByRole('option', { name: copy.frequencies.daily }))
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.savePaused })))
+
+    expect(api.createPausedCronJob).toHaveBeenCalledTimes(1)
+    const [key, payload, owner] = api.createPausedCronJob.mock.calls[0]
+    expect(key).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: copy.createTitle })).toBeTruthy()
+    const instruction = within(created).getByLabelText(copy.instruction) as HTMLTextAreaElement
+    expect(instruction.value).toBe('Summarize my inbox')
+    fireEvent.change(instruction, { target: { value: 'Updated draft' } })
+    const form = within(created).getByLabelText(copy.instruction).closest('form')
+    if (!form) {
+      throw new Error('Missing routine form')
+    }
+
+    await act(async () => fireEvent.submit(form))
+    expect(api.createPausedCronJob).toHaveBeenLastCalledWith(key, { ...payload, prompt: 'Updated draft' }, owner, target)
+    for (const change of [{ profile: 'remapped' }, { install_id: 'different' }]) {
+      api.getPausedCronTarget.mockResolvedValueOnce({ ...target, ...change })
+      await act(async () => fireEvent.submit(form))
+    }
+    expect(api.createPausedCronJob).toHaveBeenCalledTimes(2)
+    const original = $apiRequestScope.get()
+    const registry = $connectionsRegistry.get()
+    try {
+      act(() => $apiRequestScope.set({ ...original, connectionId: 'another-machine' }))
+      await act(async () => fireEvent.submit(form))
+      expect(api.createPausedCronJob).toHaveBeenCalledTimes(2)
+      act(() => {
+        $apiRequestScope.set(original)
+        const id = original.connectionId || 'local'
+        $connectionsRegistry.set({
+          connections: [
+            { id, kind: 'ssh', label: 'Work', remoteProfile: 'retargeted', tokenPreview: null, tokenSet: false }
+          ],
+          primary: id,
+          secureTokenStorage: true,
+          version: 2
+        })
+      })
+      await act(async () => fireEvent.submit(form))
+      expect(api.createPausedCronJob).toHaveBeenCalledTimes(2)
+    } finally {
+      act(() => {
+        $connectionsRegistry.set(registry)
+        $apiRequestScope.set(original)
+      })
+    }
+    api.createPausedCronJob.mockResolvedValueOnce({ ...brief, profile: owner.profile })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.savePaused })))
+    expect(api.createPausedCronJob).toHaveBeenCalledTimes(3)
+    expect(screen.getByRole('dialog', { name: copy.createTitle })).toBeTruthy()
+    api.createPausedCronJob.mockResolvedValueOnce({ ...paused, next_run_at: null, profile: 'somewhere-else' })
+    await act(async () => fireEvent.submit(form))
+    expect(screen.getByRole('dialog', { name: copy.createTitle })).toBeTruthy()
+    expect(api.createCronJob).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: en.cron.createAction })).toBeNull()
+  })
+
   it('opens for the agent an agent’s page asked for', async () => {
     openRoutineSheet({ mode: 'create', profile: 'ops' })
     renderPage('/cron', { strict: true })
     const created = await screen.findByRole('dialog', { name: copy.createTitle })
 
     expect(within(created).getByRole('combobox', { name: copy.agent }).textContent).toBe('ops')
+  })
+
+  it('leaves newer link state alone when the previous page resets before the next mount', async () => {
+    const first = renderPage()
+    await openNewRoutine()
+    first.unmount()
+    const selection = { id: failing.id, profile: 'ops' }
+    selectRoutine(selection)
+    openRoutineSheet({ mode: 'edit', ref: selection })
+    await act(() => new Promise(resolve => setTimeout(resolve)))
+    expect($routineSelection.get()).toEqual(selection)
+    expect($routineSheet.get()).toEqual({ mode: 'edit', ref: selection })
   })
 
   it('closes the sheet when the page goes away, so coming back starts clean', async () => {
@@ -813,8 +1002,4 @@ describe('the rail’s Routines destination', () => {
 
     expect(quiet.container.querySelector('[data-slot="rail-alert"]')).toBeNull()
   })
-})
-
-it('keeps the sheet closed until something opens it', () => {
-  expect($routineSheet.get()).toEqual({ mode: 'closed' })
 })

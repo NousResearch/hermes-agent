@@ -798,6 +798,12 @@ export const de: Translations = {
     logTruncated: "(zeige die letzten 100 KB — vollständiges Log unter ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `Ihre bisherige Anmeldung bei ${name} wird weiter verwendet.`,
+    keep: "Behalten",
+    signOut: "Abmelden",
+    signedOut: (name: string) => `Von ${name} abgemeldet.`,
+  },
   channelsCatalog: {
     title: "Zur Installation verfügbar",
     hint: "Messaging-Plattformen aus dem Hermes-Plugin-Katalog. Bei der Installation wird das Plugin hinzugefügt und aktiviert, danach öffnet sich die Einrichtung.",

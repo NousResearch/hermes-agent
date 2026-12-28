@@ -19,6 +19,7 @@ class CuratedFallbackModels(list[str]):
 _OPENROUTER_DESCRIPTIONS = {
     "deepseek/deepseek-v4-pro-0813": "dated snapshot of v4-pro",
     "deepseek/deepseek-v4.1-flash-1017": "dated snapshot of v4.1-flash",
+    "deepseek/deepseek-v4.1-flash-1214": "dated snapshot of v4.1-flash",
     "moonshotai/kimi-k3": "recommended",
     "z-ai/glm-5.3": "default",
     "z-ai/glm-5.3-flashx": "high-speed tier of glm-5.3-flash",
@@ -27,14 +28,15 @@ _OPENROUTER_DESCRIPTIONS = {
 OPENROUTER_MODELS: list[tuple[str, str]] = [
     (mid, _OPENROUTER_DESCRIPTIONS.get(mid, "free" if mid.endswith(":free") else ""))
     for mid in (
-        "anthropic/claude-fable-5.2", "anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5",
-        "anthropic/claude-haiku-5.5", "openai/gpt-6.2-astra", "openai/gpt-6.2-astra-pro", "openai/gpt-6.2-sol",
+        "anthropic/claude-fable-5.2", "anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6",
+        "anthropic/claude-haiku-5.5", "openai/gpt-6.3-astra", "openai/gpt-6.2-astra", "openai/gpt-6.2-astra-pro",
+        "openai/gpt-6.2-sol",
         "openai/gpt-6.2-sol-pro", "openai/gpt-6.1-terra", "openai/gpt-6-luna", "openai/gpt-6-luna-pro",
         "openai/gpt-5.5", "openai/gpt-5.5-pro", "openai/gpt-5.4-mini", "google/gemini-4-neon",
-        "google/gemini-4-hydrogen", "google/gemini-4-carbon", "google/gemini-4-argon",
-        "google/gemini-3.1-pro-preview", "google/gemini-3.8-flash", "x-ai/grok-4.7",
+        "google/gemini-helium", "google/gemini-4-hydrogen", "google/gemini-4-carbon", "google/gemini-4-argon",
+        "google/gemini-3.8-flash", "x-ai/grok-4.7",
         "deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-pro-0813", "deepseek/deepseek-v4.1-flash",
-        "deepseek/deepseek-v4.1-flash-1017", "qwen/qwen3.8-max-0902", "qwen/qwen3.8-flash",
+        "deepseek/deepseek-v4.1-flash-1214", "deepseek/deepseek-v4.1-flash-1017", "qwen/qwen3.8-max-0902", "qwen/qwen3.8-flash",
         "moonshotai/kimi-k3", "minimax/minimax-m3", "z-ai/glm-5.3", "z-ai/glm-5.3-flash",
         "z-ai/glm-5.3-flashx", "xiaomi/mimo-v2.6-pro", "xiaomi/mimo-v2.6-flash",
         "xiaomi/mimo-v2.6-pro-ultraspeed", "tencent/hy4-preview", "stepfun/step-3.7-flash",
@@ -178,7 +180,11 @@ class _CuratedCatalog(dict):
 _OPENAI_CHAT_MODELS = [
     "gpt-5.4", "gpt-5.4-mini", "gpt-5-mini", "gpt-5.3-codex", "gpt-5.2-codex", "gpt-4.1", "gpt-4o", "gpt-4o-mini",
 ]
-_MINIMAX_MODELS = ["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.1", "MiniMax-M2"]
+_MINIMAX_MODELS = ["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash", "DeepSeek-Flash", "MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.1", "MiniMax-M2"]
+# Foreign ids a single-vendor provider relists: offered (pickers, validation) but not OWNED, so they
+# never make the provider a home for that vendor's family (``models_detect.owned_models``).
+_RELISTED_MODELS: dict[str, frozenset[str]] = dict.fromkeys(
+    ("minimax", "minimax-cn", "minimax-oauth"), frozenset({"deepseek-flash"}))
 _TENCENT_MODELS = ["hy4-preview", "hy3", "hy3-preview"]
 # Alibaba DashScope Coding platform (coding-intl): Qwen + third-party (GLM, Kimi, MiniMax, DeepSeek).
 # Classic DashScope keys should override DASHSCOPE_BASE_URL to
@@ -236,12 +242,13 @@ _PROVIDER_MODELS: dict[str, list[str]] = _CuratedCatalog({
         "kimi-k3", "kimi-k2.6", "kimi-k2.5", "kimi-k2-thinking", "kimi-k2-turbo-preview", "kimi-k2-0905-preview",
     ],
     "minimax": list(_MINIMAX_MODELS),
-    "minimax-oauth": ["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"],
+    "minimax-oauth": ["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash", "DeepSeek-Flash", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"],
     "minimax-cn": list(_MINIMAX_MODELS),
     "anthropic": [
-        "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5",
-        "claude-sonnet-5", "claude-haiku-5-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
-        "claude-sonnet-4-6", "claude-opus-4-5-20251101", "claude-sonnet-4-5-20250929",
+        "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-6", "claude-opus-5-5",
+        "claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5",
+        "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6",
+        "claude-opus-4-5-20251101", "claude-sonnet-4-5-20250929",
         "claude-opus-4-20250514", "claude-sonnet-4-20250514", "claude-haiku-4-5-20251001",
     ],
     "deepseek": ["deepseek-flash", "deepseek-v4-pro"],
@@ -318,8 +325,9 @@ _PROVIDER_MODELS: dict[str, list[str]] = _CuratedCatalog({
     # only shows the configured model. IDs carry the "google/" publisher prefix Vertex expects
     # (see hermes_cli/model_setup_flows.py); validated live against a GCP project (global region).
     "vertex": [
-        "google/gemini-3.8-flash",  # [0] = silent default; Gemini 4 after it, in the direct gemini list's order
-        "google/gemini-4-neon", "google/gemini-4-hydrogen", "google/gemini-4-carbon", "google/gemini-4-argon",
+        "google/gemini-3.8-flash",  # [0] = silent default; Gemini 4+ after it, in the direct gemini list's order
+        "google/gemini-4-neon", "google/gemini-helium", "google/gemini-4-hydrogen", "google/gemini-4-carbon",
+        "google/gemini-4-argon",
         "google/gemini-3.7-flash",
         "google/gemini-3.1-pro-preview", "google/gemini-3-pro-preview", "google/gemini-3.6-flash",
         "google/gemini-3.5-flash", "google/gemini-3.5-flash-lite", "google/gemini-3-flash-preview",

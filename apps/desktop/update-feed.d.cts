@@ -18,10 +18,10 @@ interface NativeFeed {
 declare function darwinFeed(channel: string, light?: boolean): NativeFeed
 
 /**
- * The AppImage feed: "releases/linux/<channel>", with electron-updater's
- * "<channel>-linux.yml" on x64 and "<channel>-linux-<arch>.yml" elsewhere.
+ * The AppImage feed: "releases/linux/<channel>" ("releases/linux/light/<channel>" for Light), with
+ * electron-updater's "<channel>-linux.yml" on x64 and "<channel>-linux-<arch>.yml" elsewhere.
  */
-declare function linuxFeed(channel: string, arch: string): NativeFeed
+declare function linuxFeed(channel: string, arch: string, light?: boolean): NativeFeed
 
 /** Validate and canonicalize the public updater feed base URL. */
 declare function feedBaseUrl(raw: string | undefined): string | undefined

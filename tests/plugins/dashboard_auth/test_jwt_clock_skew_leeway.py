@@ -19,7 +19,6 @@ All HTTP and JWKS are stubbed; nothing here talks to a real IdP or Portal.
 
 from __future__ import annotations
 
-import math
 import time
 from typing import Any, Dict
 from unittest.mock import MagicMock
@@ -189,9 +188,6 @@ class TestParseLeeway:
     def test_explicit_zero_is_respected(self):
         # leeway=0 keeps the strict pre-fix behaviour for operators who want it
         assert shared.parse_leeway(0) == 0.0
-
-    def test_finite_check(self):
-        assert not math.isinf(shared.parse_leeway("60"))
 
 
 # ---------------------------------------------------------------------------

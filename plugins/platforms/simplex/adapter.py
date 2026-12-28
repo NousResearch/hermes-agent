@@ -37,7 +37,7 @@ from gateway.config import Platform, PlatformConfig
 from hermes_constants import hermes_home_key
 from gateway.platforms.base import BasePlatformAdapter, SendResult, cache_image_from_url, describe_proxy_error, env_proxy_for_redaction
 from gateway.platforms.helpers import cancel_task
-from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.event import MessageEvent, MessageType, shared_sender_suffix
 
 logger = logging.getLogger(__name__)
 
@@ -637,7 +637,9 @@ class SimplexAdapter(BasePlatformAdapter):
     # Text batching: enqueue lives on BasePlatformAdapter.
 
     def _text_batch_key(self, event: MessageEvent) -> str:
-        return f"{event.source.platform.value}:{event.source.chat_id}"
+        """Per-chat, per-sender key: in a group ``chat_id`` is the group and ``source.user_id`` the
+        member, so two members' texts never merge; in a direct chat the sender is constant."""
+        return f"{event.source.platform.value}:{event.source.chat_id}" + shared_sender_suffix(event)
 
     def _make_corr_id(self) -> str:
         """Mint a correlation ID and remember it for echo-filtering; the set is bounded by

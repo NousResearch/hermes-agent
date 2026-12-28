@@ -1,13 +1,12 @@
 'use client'
 
-import { TextMessagePartProvider, useMessagePartText } from '@assistant-ui/react'
+import { type TextMessagePartProps, TextMessagePartProvider, useMessagePartText } from '@assistant-ui/react'
 import {
   type StreamdownTextComponents,
   StreamdownTextPrimitive,
   type SyntaxHighlighterProps,
   tailBoundedRemend
 } from '@assistant-ui/react-streamdown'
-import type { code as streamdownCode } from '@streamdown/code'
 import {
   Children,
   type ComponentProps,
@@ -17,11 +16,9 @@ import {
   type ReactNode,
   useContext,
   useDeferredValue,
-  useEffect,
-  useMemo,
-  useState
+  useMemo
 } from 'react'
-import { defaultRemarkPlugins } from 'streamdown'
+import { defaultRemarkPlugins, useIsCodeFenceIncomplete } from 'streamdown'
 
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import {
@@ -32,13 +29,16 @@ import {
 } from '@/components/chat/media-attachment'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { chunkByLines, SyntaxHighlighter } from '@/components/chat/shiki-highlighter'
+import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { ErrorBoundary } from '@/components/error-boundary'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
 import { ExternalLink, normalizeExternalUrl, PrettyLink } from '@/lib/external-link'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { parseGithubPrUrl } from '@/lib/github-pr-links'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { parseLinearIssueUrl } from '@/lib/linear-issue-links'
@@ -47,14 +47,18 @@ import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
   isBlockedRemoteFileMediaPath,
   isFileMediaPath,
+  isLocalFilesystemImageTarget,
   isMarkdownDocumentPath,
+  isRelativeFileLinkTarget,
   mediaImagePathFromMarkdownHref,
   mediaKind,
+  mediaMarkdownHref,
   mediaName,
   mediaPathFromMarkdownHref,
   validImageDimensions
 } from '@/lib/media'
-import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
+import { isWebKitEngine } from '@/lib/platform'
+import { previewMarkdownHref, previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
 import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
 import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
@@ -64,6 +68,7 @@ import { cn } from '@/lib/utils'
 import { useForcedTextDirection } from '@/store/text-direction'
 
 import { ArtifactCard } from './artifact-card'
+import { CachedPluginBlock } from './cached-plugin-block'
 import { SessionRefLink } from './directive-text'
 import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, UrlEmbed } from './embeds'
 import { GithubPrLink } from './github-pr-link'
@@ -86,54 +91,76 @@ import { paragraphPlainText, TranscriptDirectiveLeaf, useResolvedParagraph } fro
 // LLM convention). The default false-setting only accepts `$$...$$`.
 const mathPlugin = createMemoizedMathPlugin({ singleDollarTextMath: true })
 
-// `@streamdown/code` statically imports ALL of shiki (every grammar + theme —
-// the single largest chunk in the renderer), so it must never sit on the
-// entry graph. Load it on first markdown mount and swap it into the plugin
-// table when it lands; until then fenced code renders through the
-// `SyntaxHighlighter` override's plain path (same output Shiki's own
-// `delay` fallback shows), so nothing flashes or reflows unexpectedly.
-type CodePlugin = typeof streamdownCode
-let codePluginCache: CodePlugin | null = null
+// No Streamdown code plugin: the `SyntaxHighlighter` override below replaces
+// Streamdown's code renderer, so fenced code is highlighted by our own lazy
+// highlighter (shiki-highlighter.tsx) and a plugin would be dead weight.
+const PLUGINS = { math: mathPlugin }
 
-function useCodePlugin(): CodePlugin | null {
-  const [plugin, setPlugin] = useState(codePluginCache)
+interface MarkdownNode {
+  children?: MarkdownNode[]
+  properties?: Record<string, unknown>
+  type: string
+  url?: string
+  value?: string
+}
 
-  useEffect(() => {
-    if (plugin) {
-      return
-    }
+// File links whose text `preprocessMarkdown` cannot match whole: relative targets (`docs/guide.md`,
+// `main.py:42`), inline-code labels, titles, parentheses. Runs before the URL hardener, which refuses them.
+function remarkFileLinks() {
+  return function visit(node: MarkdownNode): void {
+    if (node.type === 'link' && node.url) {
+      const relative = isRelativeFileLinkTarget(node.url)
 
-    let cancelled = false
-
-    void import('@streamdown/code').then(({ code }) => {
-      codePluginCache = code
-
-      if (!cancelled) {
-        setPlugin(code)
+      if (relative) {
+        // The preview resolves against the session's cwd; the inline player needs a rooted path. A section
+        // anchor or query (`guide.md#install`) is not part of the file name; a line reference is kept.
+        node.url = previewMarkdownHref(node.url.replace(/(?:\?|#(?!L\d+(?:-L?\d+)?$)).*$/i, ''))
+      } else if (isLocalFilesystemImageTarget(node.url)) {
+        node.url = mediaKind(node.url) === 'file' ? previewMarkdownHref(node.url) : mediaMarkdownHref(node.url)
       }
-    })
-
-    return () => {
-      cancelled = true
     }
-  }, [plugin])
 
-  return plugin
+    node.children?.forEach(visit)
+  }
 }
 
 const REMARK_PLUGINS = [
   ...Object.values(defaultRemarkPlugins),
+  remarkFileLinks,
   remarkTranscriptDirectives,
   remarkSoftBreaks,
   remarkWrittenListNumbers
 ]
+
+// Streamdown's URL hardener turns a refused link into inert text reading "label [blocked]". Most are
+// ordinary links the model wrote, so keep the inert text and drop the suffix (#166225).
+function rehypePlainRefusedLinks() {
+  return function visit(node: MarkdownNode): void {
+    if (String(node.properties?.title ?? '').startsWith('Blocked URL:') && node.children?.at(-1)?.value === ' [blocked]') {
+      node.children.pop()
+      delete node.properties?.title
+    }
+
+    node.children?.forEach(visit)
+  }
+}
+
+const REHYPE_PLUGINS = [rehypePlainRefusedLinks]
 
 // Replaces Streamdown's `parseIncompleteMarkdown` (full-text remend per
 // flush) with a tail-bounded repair. Must stay module-scope so the prop
 // identity is stable across renders.
 function preprocessWithTailRepair(text: string): string {
   try {
-    return tailBoundedRemend(preprocessMarkdown(text))
+    const markdown = preprocessMarkdown(text)
+
+    // A single line without repairable syntax needs no completion. Remend
+    // also trims a trailing space, even on an otherwise plain line.
+    if (!markdown.endsWith(' ') && !/[\r\n\\`*_~[\]<>$]/.test(markdown)) {
+      return markdown
+    }
+
+    return tailBoundedRemend(markdown)
   } catch {
     return text
   }
@@ -183,8 +210,14 @@ function flattenChildrenToText(node: unknown): string {
 
 function isPrivateIPv4([a, b]: number[]): boolean {
   // 0/8, 10/8, 127/8, 169.254/16, 172.16/12, 192.168/16.
-  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168)
+  )
 }
 
 /** Loopback, unspecified, link-local and RFC 1918 hosts, read from the PARSED hostname, so decimal,
@@ -214,12 +247,21 @@ function PreviewOnlyMarkdownLink({ children, className, href }: ComponentProps<'
     target = null
   }
 
-  if (!target || !['http:', 'https:'].includes(target.protocol) || target.username || target.password ||
-    isPrivateNetworkHost(target.hostname)) {
+  if (
+    !target ||
+    !['http:', 'https:'].includes(target.protocol) ||
+    target.username ||
+    target.password ||
+    isPrivateNetworkHost(target.hostname)
+  ) {
     return <span>{children}</span>
   }
 
-  return <ExternalLink className={cn('wrap-anywhere', className)} href={target.href}>{children}</ExternalLink>
+  return (
+    <ExternalLink className={cn('wrap-anywhere', className)} href={target.href}>
+      {children}
+    </ExternalLink>
+  )
 }
 
 interface TrackedLinkInput {
@@ -300,6 +342,14 @@ function renderInternalMarkdownLink(href: string | undefined, children: ReactNod
   return sessionRef ? <SessionRefLink value={sessionRef} /> : null
 }
 
+/** Rooms and scheduled reports were not written in the viewing chat's working directory, so a relative
+ *  file link there could open another project's file. It stays plain text. */
+function RootedMarkdownLink(props: ComponentProps<'a'>) {
+  const target = previewTargetFromMarkdownHref(props.href)
+
+  return target && isRelativeFileLinkTarget(target) ? <span>{props.children}</span> : <MarkdownLink {...props} />
+}
+
 function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
   const internalLink = renderInternalMarkdownLink(href, children)
 
@@ -333,13 +383,29 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
       )
     }
 
+    const externalNonHttp = Boolean(href && !href.startsWith('#'))
+
     return (
       <a
         className={cn('ref wrap-anywhere', className)}
         href={href}
-        rel="noopener noreferrer"
-        target="_blank"
+        rel={externalNonHttp ? 'noopener noreferrer' : undefined}
+        target={externalNonHttp ? '_blank' : undefined}
         {...props}
+        onAuxClick={event => {
+          props.onAuxClick?.(event)
+
+          if (externalNonHttp) {
+            handleExternalAnchorAuxClick(event, href)
+          }
+        }}
+        onClick={event => {
+          props.onClick?.(event)
+
+          if (externalNonHttp) {
+            handleExternalAnchorClick(event, href)
+          }
+        }}
       >
         {children}
       </a>
@@ -442,7 +508,8 @@ function MarkdownImageContent({
         Couldn&apos;t load {name}.{' '}
         <button className="ref font-medium text-foreground" onClick={open} type="button">
           Open image
-        </button>
+        </button>{' '}
+        <ShowInFolder className="inline-grid align-middle" path={rawSrc} />
         {openFailed && <OpenMediaFailedNote name={name} />}
       </span>
     )
@@ -476,6 +543,7 @@ function MarkdownImageContent({
               ? 'absolute left-0 top-0 block h-full w-fit'
               : 'block w-fit max-w-[min(100%,var(--image-preview-max-width))]'
           }
+          filePath={rawSrc}
           onError={event => {
             image.onError()
             onError?.(event)
@@ -510,6 +578,8 @@ interface MarkdownTextSurfaceProps {
   disableArtifacts?: boolean
   /** Foreign history must not load images or mount live transcript directives. */
   previewOnly?: boolean
+  /** The text was written in this session's working directory, so relative file links resolve there. */
+  relativeFileLinks?: boolean
   /** Re-render the direct text nodes of paragraph-level containers (p / li /
    *  td) — a transcript surface styles its own inline tokens (a Bot Mode room's
    *  routed @mentions) without owning the Markdown pipeline. Nested inline
@@ -536,7 +606,7 @@ const MARKDOWN_CONTAINER_CLASS_NAME = cn(
   'prose-headings:text-foreground prose-strong:text-foreground',
   // Typography styles `pre` as a dark slab: light text (`--tw-prose-pre-code`,
   // gray-200) on a dark bg. We strip its bg for our own light code card but its
-  // near-white foreground survives — invisible under Shiki's opaque token
+  // near-white foreground survives — invisible under the highlighter's opaque token
   // spans, but it's what un-highlighted text inherits (streaming delay,
   // Suspense fallback, budget-exceeded blocks): unreadable in light mode.
   'prose-pre:text-foreground',
@@ -561,7 +631,11 @@ function HugeTextFallback({ containerClassName, text }: { containerClassName?: s
       <ExpandableBlock className="p-2">
         {chunks.map((chunk, index) => (
           <div
-            className="whitespace-pre-wrap wrap-anywhere [content-visibility:auto]"
+            className={cn(
+              'whitespace-pre-wrap wrap-anywhere',
+              // Wrapped lines make the height estimate wrong; see TurnRow (thread/list.tsx) for WebKit.
+              !isWebKitEngine() && '[content-visibility:auto]'
+            )}
             key={index}
             style={{ containIntrinsicSize: `auto ${chunk.lines * 16}px` }}
           >
@@ -610,15 +684,21 @@ function MarkdownParagraph({
   if (resolved) {
     return (
       <>
-        {resolved.map((segment, index) =>
-          segment.kind === 'directive' ? (
-            <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
-          ) : (
+        {resolved.map((segment, index) => {
+          if (segment.kind === 'directive') {
+            return <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
+          }
+
+          if (segment.kind === 'pending') {
+            return <Skeleton aria-hidden className="h-10 w-full max-w-sm" data-directive-pending="" key={index} />
+          }
+
+          return (
             <p className={paragraphClass} key={index} {...props}>
               {segment.text.trim()}
             </p>
           )
-        )}
+        })}
       </>
     )
   }
@@ -663,10 +743,15 @@ interface MarkdownCodeBlockProps extends SyntaxHighlighterProps {
 
 // ```mermaid / ```svg fences route to their lazy renderers; substantial
 // html/svg/code fences promote to an artifact card that opens in the right
-// rail; every other language falls back to the Shiki-highlighted code block,
+// rail; every other language falls back to the syntax-highlighted code block,
 // which stays plain while streaming and highlights once the stream ends.
 function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlockProps) {
   const streaming = useContext(MarkdownStreamingContext)
+  // Scope the pulsing glow/mask to a fence that is still open at the stream tail
+  // so closed fences drop their animated compositor layer while the rest of the
+  // reply streams; `defer` stays message-scoped so Shiki waits until settlement.
+  const fenceIncomplete = useIsCodeFenceIncomplete()
+  const fenceStreaming = streaming && fenceIncomplete
   const artifact = artifacts ? detectArtifact(props.language, props.code) : null
 
   if (artifact) {
@@ -675,13 +760,13 @@ function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlo
 
   // Foreign text never draws: a ```svg or ```mermaid fence shows its source.
   if (previewOnly) {
-    return <SyntaxHighlighter {...props} defer={streaming} />
+    return <SyntaxHighlighter {...props} defer={streaming} streaming={fenceStreaming} />
   }
 
   return (
     <RichCodeBlock
       code={props.code}
-      fallback={<SyntaxHighlighter {...props} defer={streaming} />}
+      fallback={<SyntaxHighlighter {...props} defer={streaming} streaming={fenceStreaming} />}
       language={props.language}
       streaming={streaming}
     />
@@ -694,6 +779,7 @@ function MarkdownTextSurface({
   decorateText,
   disableArtifacts,
   previewOnly,
+  relativeFileLinks,
   scratchpad,
   textDirection
 }: MarkdownTextSurfaceProps) {
@@ -714,13 +800,6 @@ function MarkdownTextSurface({
   )
 
   const isStreaming = status.type === 'running'
-
-  // Keep code parsing enabled while streaming so incomplete fenced blocks still
-  // render as code cards. The expensive Shiki pass is deferred by
-  // `MarkdownCodeBlock` while the stream runs, and the code plugin itself
-  // arrives async (useCodePlugin) so shiki never blocks cold start.
-  const code = useCodePlugin()
-  const plugins = useMemo(() => (code ? { math: mathPlugin, code } : { math: mathPlugin }), [code])
 
   const components = useMemo(
     () =>
@@ -745,7 +824,7 @@ function MarkdownTextSurface({
               {decorateText ? decorateText(children) : children}
             </MarkdownParagraph>
           ),
-        a: previewOnly ? PreviewOnlyMarkdownLink : MarkdownLink,
+        a: previewOnly ? PreviewOnlyMarkdownLink : relativeFileLinks ? MarkdownLink : RootedMarkdownLink,
         // Inline code must not vote when an ancestor resolves `dir="auto"`
         // (HTML's algorithm skips descendants that carry their own dir),
         // mirroring the CSS isolate that already keeps it out of the
@@ -823,7 +902,7 @@ function MarkdownTextSurface({
           />
         )
       }) as StreamdownTextComponents,
-    [boxDir, decorateText, disableArtifacts, previewOnly, scratchpad]
+    [boxDir, decorateText, disableArtifacts, previewOnly, relativeFileLinks, scratchpad]
   )
 
   if (text.length > MAX_MARKDOWN_CHARS) {
@@ -839,11 +918,10 @@ function MarkdownTextSurface({
     // block structure), so pathological content can still throw
     // `RangeError: Maximum call stack size exceeded` from inside Streamdown's
     // render. `clampHtmlNestingDepth` removes the reachable cause we found;
-    // this catches whatever we haven't. Without it the throw unwinds past
-    // MessageRenderBoundary — which deliberately re-throws anything that isn't
-    // the transient assistant-ui lookup race — and blanks the entire workspace
-    // behind "workspace failed to render", on every reload, because the
-    // offending message is replayed from the session each time.
+    // this catches whatever we haven't. Without it the throw reaches
+    // MessageRenderBoundary, which replaces the whole turn with an error card
+    // on every reload, because the offending message is replayed from the
+    // session each time.
     //
     // Degrading to HugeTextFallback keeps the text readable and the rest of
     // the transcript alive. The error stays latched for this surface: content
@@ -856,6 +934,7 @@ function MarkdownTextSurface({
       <MarkdownStreamingContext value={isStreaming}>
         <TextMessagePartProvider isRunning={isStreaming} text={text}>
           <StreamdownTextPrimitive
+            BlockComponent={CachedPluginBlock}
             components={components}
             containerClassName={cn(MARKDOWN_CONTAINER_CLASS_NAME, containerClassName)}
             containerProps={surfaceContainerProps}
@@ -870,8 +949,9 @@ function MarkdownTextSurface({
             parseMarkdownIntoBlocksFn={
               isStreaming ? parseMarkdownIntoBlocksCached : parseSettledMarkdownIntoBlocksCached
             }
-            plugins={plugins}
+            plugins={PLUGINS}
             preprocess={preprocessWithTailRepair}
+            rehypePlugins={REHYPE_PLUGINS}
             remarkPlugins={REMARK_PLUGINS}
           />
         </TextMessagePartProvider>
@@ -929,10 +1009,12 @@ export function MarkdownTextContent({ isRunning, text, ...surfaceProps }: Markdo
   )
 }
 
-const MarkdownTextImpl = () => {
+const MarkdownTextImpl = ({
+  containerProps
+}: Partial<TextMessagePartProps> & Pick<MarkdownTextSurfaceProps, 'containerProps'> = {}) => {
   const textDirection = useForcedTextDirection()
 
-  return <MarkdownTextSurface textDirection={textDirection} />
+  return <MarkdownTextSurface containerProps={containerProps} relativeFileLinks textDirection={textDirection} />
 }
 
 export const MarkdownText = memo(MarkdownTextImpl)

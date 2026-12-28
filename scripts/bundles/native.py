@@ -22,8 +22,16 @@ from pm.registry import get_package, walk
 from pm.store import current_target
 from pm.testenv import DEVELOPER_TOOLS
 
-# The browser tool installs Chromium into the writable store on first use; omitting it trims the payload and keeps macOS below Squirrel.Mac's pre-Electron 44.7 1 GiB cap.
-_FIRST_USE_TOOLS = frozenset({"chromium"})
+# Local AI engines (llamacpp-*) and Chromium install into the writable store on
+# demand instead of packing every GPU backend into every desktop installer.
+_FIRST_USE_TOOLS = frozenset({
+    "chromium",
+    "llamacpp-cpu",
+    "llamacpp-cuda",
+    "llamacpp-hip",
+    "llamacpp-metal",
+    "llamacpp-vulkan",
+})
 # Smart App Control blocks the unsigned Chrome for Testing download once its hash lacks cloud reputation; the bundle's signing pass signs this copy.
 _SIGNED_ON_WINDOWS = frozenset({"chromium"})
 # Non-excluded extension (MakeAppx skips DEFLATE on .zip/.tar/.gz/.cab): storing

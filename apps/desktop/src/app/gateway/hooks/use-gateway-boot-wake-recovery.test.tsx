@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HermesGateway } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $desktopBoot } from '@/store/boot'
-import { closeSecondaryGateways, ensureGatewayForAgent } from '@/store/gateway'
+import { activeGateway, closeSecondaryGateways, ensureGatewayForAgent } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { endGatewaySwitch } from '@/store/gateway-switch'
 import { clearNotifications } from '@/store/notifications'
@@ -95,6 +95,7 @@ function fakeDesktop() {
     }),
     onPowerResume: vi.fn(() => () => undefined),
     revalidateConnection: vi.fn(async () => ({ ok: true, rebuilt: false })),
+    gatewayConnected: vi.fn(),
     onWindowStateChanged: vi.fn(() => () => undefined),
     profile: { get: vi.fn(async () => ({ profile: 'default' })) }
   }
@@ -262,43 +263,27 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(FakeWebSocket.instances).toHaveLength(1)
   })
 
-  it('closes and rebuilds an active-turn socket only after the spaced second probe also times out', async () => {
+  it('keeps the socket of an idle window and its pending request when a busy gateway answers late (#175102)', async () => {
     render(<Harness />)
     await flushAsync()
+    const socket = FakeWebSocket.instances[0]
+    const settled = vi.fn()
 
-    act(() => {
-      publishSessionState('rt-dead-turn', {
-        ...createClientSessionState(null),
-        busy: true,
-        storedSessionId: 's-dead-turn'
-      })
-    })
-
+    // The branch's own resume is still being answered, and no turn is running.
+    void activeGateway()!.request('session.resume', {}, 60_000).then(settled, settled)
     FakeWebSocket.pingMode = 'silent'
-    const originalSocket = FakeWebSocket.instances[0]
-
     act(() => dispatchPairedTabWake())
     await act(async () => {
       await vi.advanceTimersByTimeAsync(LIVENESS_PROBE_TIMEOUT_MS + 100)
     })
-
-    expect(originalSocket.readyState).toBe(FakeWebSocket.OPEN)
-    expect(RecordingWebSocket.pingFramesSent).toBe(1)
-
+    FakeWebSocket.pingMode = 'pong'
     await act(async () => {
       await vi.advanceTimersByTimeAsync(LIVENESS_REPROBE_DELAY_MS + LIVENESS_PROBE_TIMEOUT_MS)
     })
 
-    expect(RecordingWebSocket.pingFramesSent).toBe(2)
-    expect(originalSocket.readyState).toBe(FakeWebSocket.CLOSED)
-
-    FakeWebSocket.pingMode = 'pong'
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15_000)
-    })
-
-    expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
-    expect($gatewayState.get()).toBe('open')
+    expect(socket.readyState).toBe(FakeWebSocket.OPEN)
+    expect(settled).not.toHaveBeenCalled()
+    expect(FakeWebSocket.instances).toHaveLength(1)
   })
 
   it('fences a stale probe verdict so it cannot close a replacement socket or poison its failure streak', async () => {
@@ -645,6 +630,7 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect($desktopBoot.get().error).toBeNull()
     expect($desktopBoot.get().running).toBe(false)
     expect(desktop.getConnection).toHaveBeenCalledTimes(1)
+    expect(desktop.gatewayConnected).not.toHaveBeenCalled()
 
     desktop.getConnection.mockResolvedValue({ ...primaryConn, authMode: 'oauth' })
     await act(async () => {
@@ -652,6 +638,7 @@ describe('useGatewayBoot tab-wake recovery', () => {
       await vi.advanceTimersByTimeAsync(1_000)
     })
     expect($gatewayState.get()).toBe('open')
+    expect(desktop.gatewayConnected).toHaveBeenCalled()
     $connectionsRegistry.set(null)
   })
 

@@ -57,8 +57,9 @@ const renderMath = (text: string): ReactNode => {
   return out
 }
 
-const FENCE_RE = /^\s*(`{3,}|~{3,})(.*)$/
-const FENCE_CLOSE_RE = /^\s*(`{3,}|~{3,})\s*$/
+// Exported so the streaming scanner (streamingMarkdown.tsx) opens and closes fences by the same rule.
+export const FENCE_RE = /^\s*(`{3,}|~{3,})(.*)$/
+export const FENCE_CLOSE_RE = /^\s*(`{3,}|~{3,})\s*$/
 const HR_RE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/
 const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+\s*)?$/
 const SETEXT_RE = /^\s{0,3}(=+|-+)\s*$/
@@ -126,10 +127,22 @@ export const INLINE_RE = new RegExp(
     //                                MdInline dispatcher would treat them as
     //                                bare URLs and render them as autolinks.
     `(?<!\\$)\\$([^\\s$](?:[^$\\n]*?[^\\s$])?)\\$(?!\\$)`, // 17   inline math $...$
-    `\\\\\\(([^\\n]+?)\\\\\\)` // 18   inline math \(...\)
+    `\\\\\\(([^\\n]+?)\\\\\\)`, // 18   inline math \(...\)
+    `(<[bB][rR]\\s*/?>)` // 19   HTML line break
   ].join('|'),
   'g'
 )
+
+// Tokens drawn as a short piece of plain text: INLINE_RE group → what it shows.
+const SHORT_TOKENS: Array<[number, (inner: string) => string]> = [
+  [13, ref => `[${ref}]`],
+  [14, sup => `^${sup}`],
+  [15, sub => `_${sub}`],
+  [19, () => '\n']
+]
+
+/** Nothing to show: whitespace, or only `<br>` tags. */
+const isBlankLine = (line: string) => !line.replace(/<br\s*\/?>/gi, '').trim()
 
 const indentDepth = (s: string) => Math.floor(s.replace(/\t/g, '  ').length / 2)
 
@@ -201,6 +214,16 @@ export const stripInlineMarkup = (v: string) =>
     .replace(/(?<!\$)\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?!\$)/g, '$1')
     .replace(/\\\(([^\n]+?)\\\)/g, '$1')
 
+// `<br>` is the only line break a GFM table cell can hold; inside a code span it is text.
+const CODE_OR_BREAK_RE = /(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|<br\s*\/?>/gi
+const CELL_BREAK = '\ue00b' // survives stripInlineMarkup, so a bold run may span the break
+
+/** A cell's plain text, one entry per line. */
+const cellLines = (raw: string): string[] =>
+  stripInlineMarkup(raw.replace(CODE_OR_BREAK_RE, (span, ticks?: string) => (ticks ? span : CELL_BREAK)))
+    .split(CELL_BREAK)
+    .map(line => line.trim())
+
 const SAFETY_MARGIN = 4
 const MIN_COL_WIDTH = 3
 const COL_GAP = 2 // the '  ' between columns
@@ -212,12 +235,13 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
     return null
   }
 
-  const cellDisplayWidth = (raw: string) => stringWidth(stripInlineMarkup(raw))
+  const cellDisplayWidth = (raw: string) => Math.max(...cellLines(raw).map(line => stringWidth(line)))
 
   // Minimum width: longest word in a cell (to avoid breaking words)
   const minCellWidth = (raw: string) => {
-    const text = stripInlineMarkup(raw)
-    const words = text.split(/\s+/).filter(w => w.length > 0)
+    const words = cellLines(raw)
+      .flatMap(line => line.split(/\s+/))
+      .filter(w => w.length > 0)
 
     if (words.length === 0) {
       return MIN_COL_WIDTH
@@ -260,7 +284,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
   const totalMin = minWidths.reduce((a, b) => a + b, 0)
 
   let columnWidths: number[]
-  let needsWrap = false
+  let needsWrap = normalizedRows.some(row => row.some(cell => cellLines(cell).length > 1))
 
   if (totalIdeal <= availableWidth) {
     // Tier 1: everything fits at ideal widths
@@ -325,9 +349,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
 
   // Word-wrap plain text to fit within `width` display columns.
   // Operates on stripped text for correct width measurement.
-  const wrapCell = (raw: string, width: number, hard: boolean): string[] => {
-    const text = stripInlineMarkup(raw)
-
+  const wrapLine = (text: string, width: number, hard: boolean): string[] => {
     if (width <= 0) {
       return [text]
     }
@@ -379,6 +401,9 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
     return lines.length > 0 ? lines : ['']
   }
 
+  const wrapCell = (raw: string, width: number, hard: boolean): string[] =>
+    cellLines(raw).flatMap(line => wrapLine(line, width, hard))
+
   const isHard = totalMin > availableWidth // tier 3 needs hard word breaks
   const sep = columnWidths.map(w => '─'.repeat(Math.max(1, w))).join('  ')
 
@@ -420,9 +445,9 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
   type LineEntry = { text: string; kind: 'header' | 'separator' | 'body' }
 
   const buildRowLines = (row: string[]): string[] => {
-    const cellLines = row.map((cell, ci) => wrapCell(cell, columnWidths[ci]!, isHard))
+    const wrapped = row.map((cell, ci) => wrapCell(cell, columnWidths[ci]!, isHard))
 
-    const maxLines = Math.max(...cellLines.map(l => l.length), 1)
+    const maxLines = Math.max(...wrapped.map(l => l.length), 1)
 
     const result: string[] = []
 
@@ -430,7 +455,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
       let line = ''
 
       for (let ci = 0; ci < numCols; ci++) {
-        const cl = cellLines[ci] ?? ['']
+        const cl = wrapped[ci] ?? ['']
         const cellText = li < cl.length ? cl[li]! : ''
         const pad = ' '.repeat(Math.max(0, columnWidths[ci]! - stringWidth(cellText)))
         line += cellText + pad
@@ -478,7 +503,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
       return (
         <Box flexDirection="column" key={k} paddingLeft={TABLE_PADDING_LEFT}>
           <Text bold color={t.color.accent} wrap="wrap-trim">
-            {normalizedRows[0]!.map(h => stripInlineMarkup(h)).join(' · ')}
+            {normalizedRows[0]!.map(h => cellLines(h).join(' ')).join(' · ')}
           </Text>
         </Box>
       )
@@ -499,14 +524,14 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
             ) : null}
             {headers.map((header, ci) => {
               const cell = row[ci] ?? ''
-              const label = stripInlineMarkup(header) || `Col ${ci + 1}`
+              const label = cellLines(header).join(' ') || `Col ${ci + 1}`
 
               return (
                 <Text key={ci} wrap="wrap-trim">
                   <Text bold color={t.color.accent}>
                     {label}:
                   </Text>{' '}
-                  {stripInlineMarkup(cell)}
+                  {cellLines(cell).join('\n  ')}
                 </Text>
               )
             })}
@@ -549,6 +574,7 @@ function MdInline({ color, t, text }: { color?: string; t: Theme; text: string }
   for (const m of text.matchAll(INLINE_RE)) {
     const i = m.index ?? 0
     const k = parts.length
+    const short = SHORT_TOKENS.find(([group]) => m[group])
 
     if (i > last) {
       parts.push(<Text key={k}>{text.slice(last, i)}</Text>)
@@ -602,22 +628,12 @@ function MdInline({ color, t, text }: { color?: string; t: Theme; text: string }
           <MdInline t={t} text={m[12]} />
         </Text>
       )
-    } else if (m[13]) {
+    } else if (short) {
+      const [group, show] = short
+
       parts.push(
         <Text color={t.color.muted} key={parts.length}>
-          [{m[13]}]
-        </Text>
-      )
-    } else if (m[14]) {
-      parts.push(
-        <Text color={t.color.muted} key={parts.length}>
-          ^{m[14]}
-        </Text>
-      )
-    } else if (m[15]) {
-      parts.push(
-        <Text color={t.color.muted} key={parts.length}>
-          _{m[15]}
+          {show(m[group]!)}
         </Text>
       )
     } else if (m[16]) {
@@ -732,7 +748,7 @@ function MdImpl({ cols, compact, t, text }: MdProps) {
       const line = lines[i]!
       const key = nodes.length
 
-      if (!line.trim()) {
+      if (isBlankLine(line)) {
         if (!compact) {
           gap()
         }

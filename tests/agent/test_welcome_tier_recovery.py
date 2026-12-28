@@ -149,6 +149,7 @@ class TestLongWaitRule:
     @pytest.mark.parametrize("reason,retry_after,expected", [
         ("rate_limited", 20, True), ("rate_limited", 600, True), ("rate_limited", 19, False),
         ("rate_limited", 0, False), ("at_capacity", 30, False), ("admission_closed", 30, False),
+        ("free_trial_used", 604800, True), ("free_trial_used", 0, True),   # a spent trial never refills
     ])
     def test_only_a_long_rate_limited_refusal_is_an_exhausted_allowance(self, reason, retry_after, expected):
         from agent.nous_rate_guard import is_long_welcome_rate_limit

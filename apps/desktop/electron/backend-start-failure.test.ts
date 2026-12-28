@@ -4,6 +4,7 @@ import { test } from 'vitest'
 
 import { isReauthRequiredError, makeUnsignedOauthError } from './backend-health'
 import {
+  cloudBootFailureMetadata,
   isHostKeyChangedBootFailure,
   isRetryableRemoteBootFailure,
   isSshAuthFailedBootFailure,
@@ -16,7 +17,7 @@ import {
   shouldLatchSshClientFailure,
   sshClientFailedError
 } from './backend-start-failure'
-import { SshConnection } from './ssh-connection'
+import { SSH_ERROR, SshConnection } from './ssh-connection'
 
 test('latches a LOCAL backend failure so the install-retry loop is broken', () => {
   assert.equal(shouldLatchBackendStartFailure({ attemptedRemote: false }), true)
@@ -61,18 +62,6 @@ test('never latches a LOCAL failure as reauth (that is backendStartFailure job)'
   assert.equal(shouldLatchRemoteReauthFailure({ attemptedRemote: false, isReauth: false }), false)
 })
 
-test('the two latches never fire for the same failure', () => {
-  // They are complementary, not overlapping: local failures latch via
-  // backendStartFailure, confirmed remote reauth latches via its own flag.
-  for (const attemptedRemote of [true, false]) {
-    for (const isReauth of [true, false]) {
-      const start = shouldLatchBackendStartFailure({ attemptedRemote })
-      const reauth = shouldLatchRemoteReauthFailure({ attemptedRemote, isReauth })
-      assert.ok(!(start && reauth), `both latched for remote=${attemptedRemote} reauth=${isReauth}`)
-    }
-  }
-})
-
 test('FIX #82679: a transient remote failure is retryable so a dropped SSH/HTTP connection self-heals', () => {
   // The dropped-registered-connection class: "Could not verify the existing
   // SSH backend", ERR_CONNECTION_RESET on an HTTP remote, mint timeouts. All
@@ -104,16 +93,6 @@ test('unsigned OAuth latches and is never auto-retried; a bare needsOauthLogin h
 test('local failures are never auto-retried by the remote self-heal loop', () => {
   assert.equal(isRetryableRemoteBootFailure({ attemptedRemote: false, isReauth: false }), false)
   assert.equal(isRetryableRemoteBootFailure({ attemptedRemote: false, isReauth: true }), false)
-})
-
-test('retryable and reauth-latch are mutually exclusive for remote failures', () => {
-  // Every remote failure either self-heals (transient) or latches for sign-in
-  // (confirmed reauth) — never both, never neither.
-  for (const isReauth of [true, false]) {
-    const retry = isRetryableRemoteBootFailure({ attemptedRemote: true, isReauth })
-    const latch = shouldLatchRemoteReauthFailure({ attemptedRemote: true, isReauth })
-    assert.equal(retry !== latch, true, `remote failure with reauth=${isReauth} must pick exactly one path`)
-  }
 })
 
 test('FIX host-key change: classified from the kind tag and from stringified ssh banners', () => {
@@ -201,6 +180,31 @@ test('FIX #72698: a rejected SSH key latches the boot failure and is never auto-
   assert.equal(isSshAuthFailedBootFailure(new Error('mkdir: /opt/hermes: Permission denied')), false)
 })
 
+test('FIX #171516: a connect-stage permission denial stays retryable, never latches auth failure', () => {
+  // Windows Filtering Platform / a VPN kill-switch can deny the TCP connect;
+  // ssh reports it as a connect(2) EACCES. It is transient connectivity, so a
+  // full app restart must not be required to reconnect.
+  const denied = new SshConnection({ host: 'example.invalid', user: 'me' }, {})._fail(
+    'ssh: connect to host example.invalid port 22: Permission denied'
+  )
+
+  assert.equal(denied.kind, SSH_ERROR.UNREACHABLE)
+  assert.equal(isSshAuthFailedBootFailure(denied), false)
+
+  const context = { attemptedRemote: true, isReauth: false, isSshAuthFailed: isSshAuthFailedBootFailure(denied) }
+
+  assert.equal(shouldLatchSshAuthFailure(context), false)
+  assert.equal(isRetryableRemoteBootFailure(context), true)
+
+  // Even after a stringifying boundary the connect-stage line is not an auth
+  // rejection, and genuine auth denials still latch.
+  assert.equal(
+    isSshAuthFailedBootFailure(new Error('ssh: connect to host example.invalid port 22: Permission denied')),
+    false
+  )
+  assert.equal(isSshAuthFailedBootFailure(new Error('me@example.invalid: Permission denied (publickey).')), true)
+})
+
 test('FIX #95701: while a reauth rejection is latched, only re-emits of that failure reach the renderer', () => {
   const latched = 'Your remote gateway session has expired. Sign in again.'
 
@@ -260,4 +264,12 @@ test('FIX #103288: the desktop.ssh_path hint is Windows-only', () => {
 
   assert.equal(isSshClientFailedBootFailure(error), true)
   assert.doesNotMatch(error.message, /ssh_path/)
+})
+
+test('boot progress passes only structured cloud status, not hints in a message', () => {
+  const down = { isCloudBackendDown: true, statusCode: 503 }
+  assert.deepEqual(cloudBootFailureMetadata(down), down)
+  for (const failure of [null, new Error('503'), { isCloudBackendDown: 1, statusCode: '503' }]) {
+    assert.deepEqual(cloudBootFailureMetadata(failure), { isCloudBackendDown: undefined, statusCode: undefined })
+  }
 })

@@ -1,7 +1,8 @@
 export const deUpdateChannel = {
   title: 'Update-Kanal',
+  backendTitle: 'Backend-Update-Kanal',
   description:
-    'Stabil installiert nur veröffentlichte Releases. Jeder Commit folgt dem main-Branch, sobald Änderungen eintreffen.',
+    'Stabil installiert nur veröffentlichte Releases. Canary folgt Nightly-Vorabversionen. Jeder Commit folgt dem main-Branch, sobald Änderungen eintreffen.',
   stable: 'Stabile Releases',
   main: 'Jeder Commit',
   stableConfirmTitle: 'Zu stabilen Releases wechseln?',
@@ -13,11 +14,11 @@ export const deUpdateChannel = {
   branch: (b: string) => `Branch: ${b}`,
   change: 'Ändern',
   latestRelease: (v: string) => `Du nutzt das neueste stabile Release (${v}).`,
-  rollbackTitle: (v: string) => `Zurück zum stabilen Release ${v}`,
+  rollbackTitle: (v: string) => `Zurück zum Release ${v}`,
   rollbackBody: (v: string) =>
-    `Dieser Build ist neuer als das stabile Release ${v}. Die Installation setzt Hermes auf dieses Release zurück.`,
+    `Dieser Build ist neuer als Release ${v}. Die Installation setzt Hermes auf dieses Release zurück.`,
   heldBody: (v: string) =>
-    `Dieser Build ist neuer als das stabile Release ${v}, und deine Sitzungen nutzen bereits seine Gateway-Laufzeit, die ${v} nicht öffnen kann. Hermes bleibt bei diesem Build, bis ein neueres stabiles Release erscheint.`,
+    `Dieser Build ist neuer als Release ${v}, und deine Sitzungen nutzen bereits seine Gateway-Laufzeit, die ${v} nicht öffnen kann. Hermes bleibt bei diesem Build, bis ein neueres Release erscheint.`,
   rollbackAction: (v: string) => `Zurück auf ${v}`,
   allChanges: 'Alle Änderungen ansehen',
   packagedStableDescription:

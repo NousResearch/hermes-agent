@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { localizedHref, publicHref, canonicalUrl, splitLocalePath, MARKETPLACE_URL } from '../src/lib/urls.ts';
+import { localizedHref, publicHref, canonicalUrl, splitLocalePath } from '../src/lib/urls.ts';
 
-test('framework links have one locale and no deployment prefix', () => {
-  assert.equal(localizedHref('/getting-started/quickstart', 'en'), '/getting-started/quickstart');
-  assert.equal(localizedHref('/getting-started/quickstart', 'zh-Hans'), '/zh-Hans/getting-started/quickstart');
-  assert.equal(localizedHref('/docs/zh-Hans/getting-started/quickstart', 'en'), '/getting-started/quickstart');
-  assert.equal(localizedHref('/docs/skills?source=bundled#install', 'zh-Hans'), '/zh-Hans/skills?source=bundled#install');
+test('framework links include the docs mount and one locale', () => {
+  assert.equal(localizedHref('/getting-started/quickstart', 'en'), '/docs/getting-started/quickstart');
+  assert.equal(localizedHref('/getting-started/quickstart', 'zh-Hans'), '/docs/zh-Hans/getting-started/quickstart');
+  assert.equal(localizedHref('/docs/zh-Hans/getting-started/quickstart', 'en'), '/docs/getting-started/quickstart');
+  assert.equal(localizedHref('/docs/skills?source=bundled#install', 'zh-Hans'), '/docs/zh-Hans/skills?source=bundled#install');
 });
 
 test('public files and canonical URLs carry exactly one docs mount', () => {
@@ -32,10 +32,4 @@ test('locale parsing respects path segments, queries and the base path', () => {
   assert.deepEqual(splitLocalePath('/docs/zh-Hans/user-guide/cli?x=1#setup'), { locale: 'zh-Hans', path: '/user-guide/cli?x=1#setup' });
   assert.deepEqual(splitLocalePath('/docs/zh-Hans-extra'), { locale: 'en', path: '/zh-Hans-extra' });
   assert.deepEqual(splitLocalePath('/docs'), { locale: 'en', path: '/' });
-});
-
-test('the skills and plugins catalogs live on the marketplace, not under /docs', () => {
-  // Production 308s /docs/skills and /docs/plugins to these URLs at the edge.
-  assert.equal(MARKETPLACE_URL.skills, 'https://hermesagent.com/marketplace?kind=skills');
-  assert.equal(MARKETPLACE_URL.plugins, 'https://hermesagent.com/marketplace?kind=plugins');
 });

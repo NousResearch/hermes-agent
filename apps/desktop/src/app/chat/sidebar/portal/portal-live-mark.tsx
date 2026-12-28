@@ -1,18 +1,17 @@
 import { useMemo } from 'react'
 
+import { sessionDotLabel } from '@/app/chat/session-status-dot'
+import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
+import { useI18n } from '@/i18n'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import {
   $sessionDotStateById,
   type CollapsedLiveSummary,
+  hasLiveTurn,
   type SessionDotState,
   summarizeLiveDotStates
 } from '@/store/session-dot-state'
-
-export type PortalGlyphState = SessionDotState | 'done' | 'failed'
-
-const SPIN_PERIOD_MS = 1200
-const ORBIT_PERIOD_MS = 2200
 
 const EMPTY_SUMMARY: CollapsedLiveSummary = {
   dominant: null,
@@ -40,12 +39,6 @@ function decodeSummary(encoded: string): CollapsedLiveSummary {
   }
 }
 
-function phaseDelay(periodMs: number): string {
-  const now = typeof performance !== 'undefined' ? performance.now() : 0
-
-  return `-${Math.floor(now % periodMs)}ms`
-}
-
 export function useCollapsedLiveSummary(
   open: boolean,
   sessions: readonly { id: string }[]
@@ -59,87 +52,6 @@ export function useCollapsedLiveSummary(
   return { summary, workingAttr: summary.dominant ? 'true' : undefined }
 }
 
-export function PortalStatusGlyph({ state, className }: { state: PortalGlyphState; className?: string }) {
-  const spinDelay = useMemo(() => phaseDelay(SPIN_PERIOD_MS), [])
-  const orbitDelay = useMemo(() => phaseDelay(ORBIT_PERIOD_MS), [])
-
-  if (state === 'working' || state === 'stalled') {
-    return (
-      <svg
-        aria-hidden="true"
-        className={cn('portal-indicator-glyph portal-indicator-spin', className)}
-        data-glyph="spinner"
-        style={{ animationDelay: spinDelay }}
-        viewBox="0 0 10 10"
-      >
-        <circle cx="5" cy="5" fill="none" r="4" stroke="currentColor" strokeOpacity="0.25" strokeWidth="1.6" />
-        <path d="M5 1a4 4 0 0 1 4 4" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" />
-      </svg>
-    )
-  }
-
-  if (state === 'delegating' || state === 'background') {
-    return (
-      <svg
-        aria-hidden="true"
-        className={cn('portal-indicator-glyph portal-indicator-orbit', className)}
-        data-glyph="orbit"
-        style={{ animationDelay: orbitDelay }}
-        viewBox="0 0 10 10"
-      >
-        <circle
-          cx="5"
-          cy="5"
-          fill="none"
-          r="3.8"
-          stroke="currentColor"
-          strokeDasharray="1.6 2.4"
-          strokeLinecap="round"
-          strokeWidth="1.6"
-        />
-      </svg>
-    )
-  }
-
-  if (state === 'done') {
-    return (
-      <svg aria-hidden="true" className={cn('portal-indicator-glyph portal-indicator-done', className)} viewBox="0 0 10 10">
-        <path
-          d="M2 5.2l2 2 4-4.4"
-          fill="none"
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="1.6"
-        />
-      </svg>
-    )
-  }
-
-  if (state === 'failed') {
-    return (
-      <svg aria-hidden="true" className={cn('portal-indicator-glyph portal-indicator-error', className)} viewBox="0 0 10 10">
-        <path
-          d="M2.5 2.5l5 5M7.5 2.5l-5 5"
-          fill="none"
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeWidth="1.6"
-        />
-      </svg>
-    )
-  }
-
-  if (state === 'needs-input') {
-    return <span aria-hidden="true" className={cn('portal-indicator-dot portal-indicator-dot--attention', className)} data-glyph="dot" />
-  }
-
-  if (state === 'unread') {
-    return <span aria-hidden="true" className={cn('portal-indicator-dot portal-indicator-dot--unread', className)} data-glyph="dot" />
-  }
-
-  return null
-}
 
 interface PortalRowMarkProps {
   state: SessionDotState
@@ -183,4 +95,31 @@ export function PortalRowMark({ state, slot, color, className }: PortalRowMarkPr
       <PortalStatusGlyph state={state} />
     </span>
   )
+}
+
+function usePortalTabDotState(storedSessionId: null | string): SessionDotState {
+  return useStoreSelector($sessionDotStateById, states =>
+    storedSessionId ? (states[storedSessionId] ?? 'idle') : 'idle'
+  )
+}
+
+/** A Portal chat tab's leading mark: the same glyph a sidebar row draws while
+ *  the conversation is live — running (incl. stalled, background, delegated)
+ *  or waiting on the user — or finished unread. Idle and draft tabs render
+ *  nothing, so the strip stays quiet (Figma 00 · Global). A canonical Bot
+ *  Chat's face is its lead instead (see `BotChatTabLead`). */
+export function PortalChatTabMark({ storedSessionId }: { storedSessionId: null | string }) {
+  const state = usePortalTabDotState(storedSessionId)
+
+  return hasLiveTurn(state) || state === 'unread' ? <PortalRowMark slot="session-status" state={state} /> : null
+}
+
+/** The spoken twin of `PortalChatTabMark`: what the tab draws as a decorative
+ *  glyph, it announces via `aria-describedby` (the strip supplies the node and
+ *  its id — see `PaneChrome.tabDescription`). Empty while the tab is quiet. */
+export function PortalChatTabStatus({ storedSessionId }: { storedSessionId: null | string }) {
+  const { t } = useI18n()
+  const state = usePortalTabDotState(storedSessionId)
+
+  return hasLiveTurn(state) || state === 'unread' ? sessionDotLabel(state, t.sidebar.row) : null
 }

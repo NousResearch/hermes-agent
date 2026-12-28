@@ -7,6 +7,9 @@ export interface GatewayHostTranslations {
   unavailableDesc: string
   webappHostTitle: string
   webappHostDesc: string
+  /** Switches the remote form between the two ways in, when the gateway takes both. */
+  useTokenInstead: string
+  signInInstead: string
   /** Finishing a saved gateway's sign-in from the address a browser on another machine landed on. */
   webappOauthPaste: { title: string; description: string; placeholder: string; finish: string; failed: string }
   webAccess: WebAccessTranslations
@@ -18,12 +21,15 @@ export interface UserDeviceSettingsTranslations {
   section: string
   title: string
   description: string
-  modes: { off: string; ask: string; always: string }
+  /** The Overview row's second line, under the section title. */
+  overviewDescription: string
   /** The detected OS and the shell commands run with. */
   status: (os: string, shell: string) => string
   noGitBash: string
   computerUseOn: string
   computerUseOff: string
+  /** Under the switch while the user has not answered for this agent (it reads Off until then). */
+  notAsked: string
   failed: string
 }
 
@@ -62,6 +68,9 @@ export interface WebAccessTranslations {
   modeLanDetail: (url: string) => string
   lanUnencrypted: string
   noLan: string
+  /** Sign-in is registered for `origin`, an address this computer no longer has. */
+  lanMovedTitle: string
+  lanMoved: (origin: string) => string
   modePublic: string
   modePublicDetail: (port: number) => string
   /** The served sign-in can admit more than one account (`providers`: their names, comma-joined). */

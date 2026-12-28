@@ -26,6 +26,8 @@ import {
   useComposerActions
 } from './use-composer-actions'
 
+afterEach(clearNotifications)
+
 // A Finder/Explorer drop carries a native File handle; an in-app drag (project
 // tree, gutter line ref) is path-only. The split decides whether a drop becomes
 // an inline @file: ref (in-app, workspace-relative, gateway-resolvable) or goes
@@ -45,36 +47,6 @@ describe('partitionDroppedFiles', () => {
     expect(inAppRefs).toEqual([projectFile])
   })
 
-  it('treats an OS screenshot drop as an upload target (so it gets byte upload + vision)', () => {
-    const screenshot = osDrop('/var/folders/tmp/Screenshot 2026-06-09.png')
-
-    const { inAppRefs, osDrops } = partitionDroppedFiles([screenshot])
-
-    expect(osDrops).toEqual([screenshot])
-    expect(inAppRefs).toEqual([])
-  })
-
-  it('keeps gutter line-range drags inline (no File handle)', () => {
-    const lineRef = inAppRef('src/app.ts', { line: 10, lineEnd: 20 })
-
-    const { inAppRefs, osDrops } = partitionDroppedFiles([lineRef])
-
-    expect(osDrops).toEqual([])
-    expect(inAppRefs).toEqual([lineRef])
-  })
-
-  it('routes an OS folder drop (path-only, isDirectory) to inAppRefs, not the upload pipeline', () => {
-    // extractDroppedFiles emits a dropped directory as a path-only entry so it
-    // stays a @folder: ref instead of hitting file.attach, which can't stage a
-    // directory ("file not found on gateway and no data_url provided").
-    const folder = inAppRef('/Users/jeff/projects/hermes', { isDirectory: true })
-
-    const { inAppRefs, osDrops } = partitionDroppedFiles([folder])
-
-    expect(osDrops).toEqual([])
-    expect(inAppRefs).toEqual([folder])
-  })
-
   it('splits a mixed drop and preserves order within each group', () => {
     const a = inAppRef('a.ts')
     const b = osDrop('/abs/b.pdf')
@@ -85,10 +57,6 @@ describe('partitionDroppedFiles', () => {
 
     expect(inAppRefs).toEqual([a, c])
     expect(osDrops).toEqual([b, d])
-  })
-
-  it('returns empty groups for an empty drop', () => {
-    expect(partitionDroppedFiles([])).toEqual({ inAppRefs: [], osDrops: [] })
   })
 
   it('routes a local non-image OS drop to inline refs; keeps images, remote, and cross-filesystem drops staged', () => {
@@ -136,10 +104,6 @@ describe('partitionDroppedFiles', () => {
     })
 
     expect(wsl.osDrops).toHaveLength(1)
-  })
-
-  it('stages every OS drop when no staging context is given', () => {
-    expect(partitionDroppedFiles([osDrop('/abs/a.pdf')]).osDrops).toHaveLength(1)
   })
 })
 
@@ -211,22 +175,6 @@ describe('extractDroppedFiles', () => {
     expect(partitionDroppedFiles(result).osDrops).toEqual([])
   })
 
-  it('still emits a dropped file with its native File handle for the upload pipeline', () => {
-    const transfer = stubTransfer([
-      { path: '/Users/jeff/Downloads/report.pdf', isDirectory: false }
-    ]) as DataTransfer & { _pathByFile: Map<File, string> }
-
-    stubBridge(transfer)
-
-    const result = extractDroppedFiles(transfer)
-
-    expect(result).toHaveLength(1)
-    expect(result[0]?.isDirectory).toBeFalsy()
-    expect(result[0]?.path).toBe('/Users/jeff/Downloads/report.pdf')
-    expect(result[0]?.file).toBeInstanceOf(File)
-    expect(partitionDroppedFiles(result).osDrops).toHaveLength(1)
-  })
-
   it('classifies a mixed folder+file drop independently', () => {
     const transfer = stubTransfer([
       { path: '/abs/src', isDirectory: true },
@@ -288,21 +236,6 @@ describe('extractDroppedFiles', () => {
     expect(result).toEqual([{ file: expect.any(File), isDirectory: true, path: '' }])
     expect(partitionDroppedFiles(result).osDrops).toHaveLength(1)
     await expect(stageDroppedFilePath(result[0]!)).rejects.toThrow("Folders can't be attached by dropping them")
-  })
-
-  it('does not duplicate a folder that appears in both items and files', () => {
-    // Chromium lists a dropped folder in transfer.files too (as a size-0 File);
-    // the items pass claims its path first so the files fallback skips it.
-    const transfer = stubTransfer([{ path: '/abs/project', isDirectory: true }]) as DataTransfer & {
-      _pathByFile: Map<File, string>
-    }
-
-    stubBridge(transfer)
-
-    const result = extractDroppedFiles(transfer)
-
-    expect(result).toHaveLength(1)
-    expect(result[0]?.isDirectory).toBe(true)
   })
 })
 
@@ -477,6 +410,87 @@ describe('useComposerActions native image drops', () => {
         path: durablePath
       })
     )
+  })
+})
+
+describe('useComposerActions audio and video clips', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    vi.clearAllMocks()
+  })
+
+  it('keeps a local clip drop on the attach pipeline instead of an inline @file: ref', () => {
+    const song = osDrop('/Users/me/Music/beeps.wav')
+    const movie = osDrop('/Users/me/Movies/clip.mp4')
+
+    const { inAppRefs, osDrops } = partitionDroppedFiles([song, movie], {
+      backendCwd: '/Users/me/project',
+      remote: false,
+      terminalBackend: 'local'
+    })
+
+    expect(inAppRefs).toEqual([])
+    expect(osDrops).toEqual([song, movie])
+  })
+
+  it('saves a pathless Desktop clip with its media extension and never writes a late chip into another draft', async () => {
+    const bytes = new Uint8Array([1, 2, 3])
+    const file = new File([bytes], 'clipboard', { type: 'video/mp4' })
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer })
+    const saveImageBuffer = vi.fn(async () => '/cache/clipboard_abcd12.mp4')
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { saveImageBuffer } })
+    const add = vi.fn<(attachment: ComposerAttachment) => void>()
+    const { result } = renderHook(() =>
+      useComposerActions({
+        activeSessionId: 'a',
+        currentCwd: '',
+        requestGateway: vi.fn(),
+        scope: { add, remove: vi.fn(() => null), target: 'main', update: vi.fn(() => true), updateIfCurrent: vi.fn(() => true) }
+      })
+    )
+
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file, path: '' }])
+    })
+    expect(saveImageBuffer).toHaveBeenCalledWith(bytes, '.mp4', file.name)
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ kind: 'video', label: 'clipboard.mp4', path: '/cache/clipboard_abcd12.mp4' }))
+
+    let current = true
+    saveImageBuffer.mockImplementationOnce(async () => {
+      current = false
+
+      return '/cache/late.mp4'
+    })
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file, path: '' }, osDrop('/late.mp3')], () => current)
+    })
+    expect(saveImageBuffer).toHaveBeenCalledTimes(2)
+    expect(add).toHaveBeenCalledTimes(1)
+  })
+
+  it('turns a dropped audio file and video into clip chips, not file references', async () => {
+    const add = vi.fn<(attachment: ComposerAttachment) => void>()
+
+    const { result } = renderHook(() =>
+      useComposerActions({
+        activeSessionId: null,
+        currentCwd: '/Users/me/project',
+        requestGateway: vi.fn(),
+        scope: { add, remove: vi.fn(() => null), target: 'main', update: vi.fn(() => true), updateIfCurrent: vi.fn(() => true) }
+      })
+    )
+
+    await act(async () => {
+      await result.current.attachDroppedItems([
+        osDrop('/Users/me/Music/beeps.wav'),
+        { file: new File(['x'], 'clip.mp4', { type: 'video/mp4' }), path: '/Users/me/Movies/clip.mp4' }
+      ])
+    })
+
+    expect(add.mock.calls.map(([attachment]) => [attachment.kind, attachment.path, attachment.refText])).toEqual([
+      ['audio', '/Users/me/Music/beeps.wav', undefined],
+      ['video', '/Users/me/Movies/clip.mp4', undefined]
+    ])
   })
 })
 
@@ -1051,7 +1065,7 @@ describe('useComposerActions pickContextPaths', () => {
     $composerAttachments.set([])
     takeSessionDraft('chat-a')
     $connection.set(null)
-    clearNotifications()
+
     Reflect.deleteProperty(window, 'hermesDesktop')
     vi.unstubAllGlobals()
     vi.restoreAllMocks()

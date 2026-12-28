@@ -139,6 +139,35 @@ def test_data_only_preserves_the_containing_bundled_application(layout, monkeypa
     assert all(not path.exists() for path in data)
 
 
+@pytest.mark.platforms("posix")  # AppImage payload copies exist only on Linux
+def test_data_only_keeps_sibling_appimage_bundle_copies(layout, monkeypatch):
+    """Run from one AppImage payload copy under <home>/bundles/<key>, a
+    data-only removal must keep every sibling copy: each belongs to some
+    installed AppImage, not to the user's data."""
+    import json
+    from hermes_cli.bundled_app import PAYLOAD_DIR_NAME
+
+    home, _, data = layout
+    store = home / "bundles"
+    image = home.parent / "Applications" / "Hermes.AppImage"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"\x7fELF\x02\x01\x01\x00AI\x02" + bytes(64))
+    image.chmod(0o755)
+    copies = {}
+    for key in ("1.0.3-own", "1.0.4-sibling"):
+        project = store / key / PAYLOAD_DIR_NAME / "hermes-agent"
+        project.mkdir(parents=True)
+        (project / "install-stamp.json").write_text(json.dumps({"payload": "bundled"}), encoding="utf-8")
+        (store / key / "complete.json").write_text(
+            json.dumps({"key": key, "appImagePath": str(image), "channel": "stable"}), encoding="utf-8")
+        copies[key] = project
+    monkeypatch.setattr(uninstall, "get_project_root", lambda: copies["1.0.3-own"])
+    uninstall.run_data_uninstall(SimpleNamespace(yes=True))
+    assert all((project / "install-stamp.json").is_file() for project in copies.values())
+    assert all((store / key / "complete.json").is_file() for key in copies)
+    assert all(not path.exists() for path in data)
+
+
 def test_data_only_works_from_a_self_contained_runtime_without_an_app(layout, monkeypatch):
     """A Termux-shaped runtime (sealed, APT-owned, no Electron app around it)
     must plan a data-only removal instead of hunting for a desktop app."""

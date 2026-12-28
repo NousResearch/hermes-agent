@@ -5,13 +5,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import html
 import importlib.util as _importlib_util
 import logging
 import math
 import os
 import re
 import secrets
+import select
 import socket
 import sys
 import threading
@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Generator
 from urllib.parse import parse_qs, urlparse
 
 from hermes_cli.auth_device_flow import LoopbackHTTPServer
+from hermes_cli.oauth_callback_page import render_oauth_callback_page, send_callback_html
 from tools.mcp.auth.storage import (
     _OAUTH_AVAILABLE,
     HermesTokenStorage,
@@ -145,7 +146,10 @@ class DashboardOAuthFlow:
         if not await asyncio.to_thread(self._callback_ready.wait, timeout):
             raise TimeoutError("Timed out waiting for MCP OAuth callback")
         if self._callback_error:
-            raise RuntimeError(f"OAuth authorization failed: {self._callback_error}")
+            # A refusal is final. A cancelled attempt keeps its receiver up a little longer, so a browser
+            # that finishes afterwards still gets the "link rejected" page.
+            failed = RuntimeError if self.cancelled else OAuthNonInteractiveError
+            raise failed(f"OAuth authorization failed: {self._callback_error}")
         if self._callback is None:
             raise RuntimeError(
                 f"MCP OAuth flow for '{self.server_name}' ended without an authorization code "
@@ -386,17 +390,38 @@ def _make_callback_handler() -> tuple[type[_OAuthCallbackHandler], dict]:
             if not parsed["code"] and not parsed["error"]:
                 # Browsers follow the real /callback with queryless fetches (/favicon.ico); an unconditional
                 # update here wrote four Nones over the code before the 500 ms waiter poll saw it (#116278).
-                status, body = 404, "<h2>Not Found</h2>"
+                status = 404
+                body = render_oauth_callback_page(
+                    heading="Not found.",
+                    subtitle="Return to Hermes Agent to continue.",
+                    status="error",
+                )
             elif not _claim_result(result, self.result_lock, auth_code=parsed["code"], state=parsed["state"],
                                    error=parsed["error"], iss=parsed["iss"]):
-                body = "<h2>Authorization already received</h2><p>You can close this tab and return to Hermes.</p>"
+                body = render_oauth_callback_page(
+                    heading="Authorization already received.",
+                    subtitle="You can close this tab and return to Hermes Agent.",
+                    status="success",
+                )
+            elif parsed["code"]:
+                body = render_oauth_callback_page(
+                    heading="Authorization received.",
+                    subtitle="You can close this tab and return to Hermes Agent.",
+                    status="success",
+                )
             else:
-                body = ("<h2>Authorization Successful</h2><p>You can close this tab and return to Hermes.</p>" if parsed["code"]
-                        else f"<h2>Authorization Failed</h2><p>Error: {html.escape(parsed['error'] or 'unknown')}</p>")
-            self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(f"<html><body>{body}</body></html>".encode())
+                err_code = parsed["error"] or "unknown"
+                canceled = err_code == "access_denied"
+                body = render_oauth_callback_page(
+                    heading="Sign-in canceled." if canceled else "Authorization failed.",
+                    subtitle=(
+                        "You can close this tab and try again from Hermes Agent."
+                        if canceled
+                        else f"Error: {err_code}. Return to Hermes Agent to try again."
+                    ),
+                    status="canceled" if canceled else "error",
+                )
+            send_callback_html(self, body, status=status)
 
         def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
             logger.debug("OAuth callback: %s %s", self.command, urlparse(self.path).path)
@@ -407,12 +432,47 @@ def _make_callback_handler() -> tuple[type[_OAuthCallbackHandler], dict]:
     return _Handler, result
 
 
-def _paste_callback_reader(result: dict, lock: threading.Lock | None = None) -> None:
+# Paste readers still waiting on stdin, each with the event that ends it (``release_stdin``).
+_paste_readers: dict[threading.Thread, threading.Event] = {}
+
+
+def _stdin_ready(timeout: float) -> bool:
+    """True when a line can be read without blocking. True too where that cannot be polled (a Windows pipe,
+    a replaced ``sys.stdin``): the read then blocks, as a plain ``readline()`` does."""
+    if os.name == "nt":
+        if not _stdin_is_console():
+            return True
+        import msvcrt  # health: allow PLC0415 -- exists on Windows only
+        if msvcrt.kbhit():
+            return True
+        time.sleep(timeout)
+        return False
+    try:
+        return bool(select.select([sys.stdin], [], [], timeout)[0])
+    except (OSError, TypeError, ValueError):
+        return True
+
+
+def release_stdin() -> None:
+    """Take stdin back from finished sign-ins. A paste reader left in ``readline()`` would swallow the next
+    line typed, which is the answer to whatever the caller asks next."""
+    while _paste_readers:
+        reader, stop = _paste_readers.popitem()
+        stop.set()
+        reader.join(timeout=2.0)
+
+
+def _paste_callback_reader(result: dict, lock: threading.Lock | None = None, stop: threading.Event | None = None) -> None:
     """Read one stdin line as an OAuth redirect (full URL, bare query, or a ``_SKIP_TOKENS`` word that
     exits without auth) into *result*. Parse failures, EOF and interrupts are swallowed — best-effort
-    fallback racing the HTTP listener, which stays primary. *lock* is the flow's handler ``result_lock``."""
-    lock = lock or threading.Lock()
+    fallback racing the HTTP listener, which stays primary. *lock* is the flow's handler ``result_lock``;
+    *stop* ends the wait once the flow is over."""
+    lock, stop = lock or threading.Lock(), stop or threading.Event()
     try:
+        while not _stdin_ready(0.1) and not stop.is_set():
+            pass
+        if stop.is_set():
+            return
         line = sys.stdin.readline()
     except (KeyboardInterrupt, OSError, ValueError):
         return
@@ -533,7 +593,8 @@ def _callback_outcome(result: dict, cimd_url: str | None):
     if result["error"] == _USER_SKIPPED_SENTINEL:
         raise OAuthNonInteractiveError("user_skipped")
     if result["error"]:
-        raise RuntimeError(f"OAuth authorization failed: {result['error']}")
+        # The user's or provider's answer, so final: any other type is retried with a second URL to open.
+        raise OAuthNonInteractiveError(f"OAuth authorization failed: {result['error']}")
     if result["auth_code"] is None:
         hint = (
             " If the browser showed an invalid-client error instead of an approval prompt, the authorization "
@@ -608,26 +669,31 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
         # the duration of the poll), so a cancelled flow — e.g. the handshake timeout firing mid-login —
         # left the port bound and the retry on the same pinned/cached port died with EADDRINUSE (#113771).
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.25}, daemon=True).start()
+        paste_done = threading.Event()
         if _is_interactive() and dashboard_flow is None:
             print(
                 "\n  Or paste the redirect URL here (or the ``?code=...&state=...`` portion) and press Enter. "
                 "Type ``skip`` + Enter to continue without this server:",
                 file=sys.stderr, flush=True)
-            threading.Thread(target=_paste_callback_reader, args=(result, handler_cls.result_lock), daemon=True).start()
+            reader = threading.Thread(
+                target=_paste_callback_reader, args=(result, handler_cls.result_lock, paste_done), daemon=True)
+            _paste_readers[reader] = paste_done
+            reader.start()
         elapsed = 0.0
         try:
             while elapsed < timeout and not _result_taken(result):
                 await asyncio.sleep(0.5)
                 elapsed += 0.5
         finally:
+            paste_done.set()
             await _close_callback_server(server)
         return _callback_outcome(result, cimd_url)
 
     return _wait
 
-_CIMD_CLIENT_METADATA_URL = "https://nousresearch.github.io/hermes-agent/docs/oauth/client-metadata.json"
-# Loopback ports/hosts declared in that document (exact match, so no ephemeral port under CIMD);
-# below Linux's 32768 ephemeral floor. tests/tools/mcp/test_mcp_cimd.py keeps them in sync.
+_CIMD_CLIENT_METADATA_URL = "https://hermesagent.com/oauth/client-metadata.json"
+# Loopback ports/hosts declared in that document (hermes-portal apps/marketing/public/oauth/client-metadata.json;
+# exact match, so no ephemeral port under CIMD); below Linux's 32768 ephemeral floor.
 _CIMD_PORTS = (27890, 27891, 27892, 27893, 27894)
 _CIMD_REDIRECT_HOSTS = frozenset({"127.0.0.1", "localhost"})
 
@@ -824,6 +890,24 @@ def _build_client_metadata(cfg: dict) -> OAuthClientMetadata:
         return metadata_cls.model_validate(metadata_kwargs)
 
 
+def _client_identity_changed(existing: Any, new_client_id: str, new_client_secret: str | None) -> bool:
+    if not isinstance(existing, dict) or not existing.get("client_id"):
+        return False
+    return existing["client_id"] != new_client_id or (existing.get("client_secret") or None) != (new_client_secret or None)
+
+
+def configured_client_drops_sign_in(storage: HermesTokenStorage, cfg: dict) -> bool:
+    """True when the next connection discards *storage*'s tokens because the config now names another OAuth
+    client (``_maybe_preregister_client``), so the stored sign-in is not one the user can keep using."""
+    client_id = cfg.get("client_id")
+    existing = _read_json(storage._client_info_path())
+    if not client_id or existing is None or not _client_identity_changed(existing, client_id, cfg.get("client_secret")):
+        return False
+    from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
+    issuer = existing.get("issuer") if existing.get("client_id") != client_id else None
+    return not (issuer and configured_client_owner_elsewhere(storage, client_id, issuer))
+
+
 def _invalidate_tokens_on_client_change(
     storage: HermesTokenStorage, new_client_id: str, new_client_secret: str | None) -> None:
     """Drop cached tokens when the configured client identity changes: tokens minted under the old
@@ -835,11 +919,9 @@ def _invalidate_tokens_on_client_change(
     cline/cline#12983's "invalidate tokens when OAuth client changes" invariant.
     """
     existing = _read_json(storage._client_info_path())
-    if not isinstance(existing, dict):
+    if existing is None or not _client_identity_changed(existing, new_client_id, new_client_secret):
         return
-    old_client_id = existing.get("client_id")
-    if not old_client_id or (old_client_id == new_client_id and (existing.get("client_secret") or None) == (new_client_secret or None)):
-        return
+    old_client_id = existing["client_id"]
     removed = False
     for path in (storage._tokens_path(), storage._meta_path()):
         if not path.exists():

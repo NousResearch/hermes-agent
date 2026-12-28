@@ -265,7 +265,7 @@ class TestSourceNameIndexing:
                     _td("mcp__slack__post_message", "Post a message.")]
             catalog = build_catalog(defs)
             # The prefix is in no document, so it can never match or rank.
-            assert all("mcp" not in e._tokens for e in catalog)
+            assert all("mcp" not in e.fields for e in catalog)
             hits = search_catalog(catalog, "message")
             assert [h.name for h in hits] == ["mcp__slack__post_message"]
         finally:

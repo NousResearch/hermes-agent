@@ -57,4 +57,11 @@ class IterationBudget:
             return max(0, self.max_total - self._used)
 
 
-__all__ = ["IterationBudget"]
+def allows_another_model_call(agent, api_call_count: int) -> bool:
+    """The agent loop's test for making one more model call: under ``max_iterations`` with
+    iteration budget left, or the one grace call after the budget ran out."""
+    return (api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0) or bool(
+        agent._budget_grace_call)
+
+
+__all__ = ["IterationBudget", "allows_another_model_call"]

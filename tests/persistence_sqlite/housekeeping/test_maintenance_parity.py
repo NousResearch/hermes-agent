@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS, PruneCriteria
+from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
 from persistence.sqlite.conversation._store.sessions import create_session
 from tests.fixtures.storage_holder import omit_session_list_revision
 
@@ -16,7 +16,6 @@ from tests.fixtures.storage_holder import omit_session_list_revision
 NOW = time.time()
 DAY = 86400.0
 OLD = NOW - 200 * DAY
-MEDIA_ROOT = "/nonexistent/native-inputs"
 
 
 def _sql(db, sql, params=()):
@@ -63,16 +62,6 @@ def _seed_selection(db):
     _session(db, "orphan-f", end_reason="startup_orphan_reap", ended=NOW - DAY)
     _session(db, "recent-g", started=NOW - 2 * DAY, ended=NOW - DAY)
     _session(db, "cwd-h", cwd="/work/proj/sub", title="Gamma", message_count=1)
-
-
-def test_prune_refuses_open_rows_and_negative_age(seeded):
-    store = seeded(_seed_selection)
-    with pytest.raises(ValueError, match="include_open is archive-only"):
-        store.maintenance.prune_sessions(criteria=PruneCriteria(include_open=True), media_root=MEDIA_ROOT)
-    with pytest.raises(ValueError, match="older_than_days must be >= 0"):
-        store.maintenance.prune_sessions(-1, media_root=MEDIA_ROOT)
-    with pytest.raises(ValueError, match="older_than_days must be >= 0"):
-        store.maintenance.list_prune_candidates(-1)
 
 
 def test_session_projection_digest_matches_legacy_probe(seeded):

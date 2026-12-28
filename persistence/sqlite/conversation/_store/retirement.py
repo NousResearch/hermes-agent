@@ -4,8 +4,10 @@
 import json
 import time
 from persistence.core.errors import AuthorityRefusal
-from persistence.sqlite._state.keys import admission_fingerprint
+from persistence.conversation.sessions import PROVIDER_OUTAGE_PREFIX
+from persistence.sqlite._state.keys import admission_fingerprint, prefix_range
 from persistence.core.canonical import canonical_json as _json
+from persistence.sqlite.authority._queue_hold import QUEUE_HOLD_PREFIX
 
 
 RETIRED_PREFIX = 'gateway.retired_session.v1.'
@@ -86,6 +88,8 @@ def retire_terminal_receipts(conn, session_ids, *, media_root):
             conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)',
                          (WORKER_PREFIX + row['execution_id'], _json(row)))
             conn.execute('DELETE FROM worker_receipts WHERE execution_id=?', (row['execution_id'],))
+            from persistence.sqlite.workers._receipt import drop_annotation_pages
+            drop_annotation_pages(conn, row['execution_id'])
         conn.execute('DELETE FROM worker_executions WHERE session_id=?', (sid,))
         conn.execute('DELETE FROM session_admissions WHERE target_session_id=?', (sid,))
 
@@ -246,7 +250,15 @@ def retire_routes(conn, session_ids, *, expiring=()):
     for sid in session_ids:
         _mark_retired(conn, RETIRED_PREFIX + sid, expires=sid in expiring, own=True)
         conn.execute('DELETE FROM state_meta WHERE key=?', ('gateway.api.settings.v1.' + sid,))
+        conn.execute('DELETE FROM state_meta WHERE key=?', (QUEUE_HOLD_PREFIX + sid,))
+        conn.execute('DELETE FROM state_meta WHERE key=?', ('codex.persistent_turn.v1.' + sid,))
         conn.execute('DELETE FROM state_meta WHERE key=?', (VIEWER_CLOSE_PREFIX + sid,))
+        conn.execute('DELETE FROM state_meta WHERE key=?', ('gateway.prompts.v1.' + sid,))
+        # The chat's provider-outage records, one per route, on the key index. The route digest holds no ':', so a
+        # key with one after the prefix belongs to another chat whose id starts with '<sid>:'.
+        outage_prefix = PROVIDER_OUTAGE_PREFIX + sid + ':'
+        conn.execute("DELETE FROM state_meta WHERE key >= ? AND key < ? AND instr(substr(key, ?), ':') = 0",
+                     (*prefix_range(outage_prefix), len(outage_prefix) + 1))
     if not session_ids:
         return
     conn.execute(

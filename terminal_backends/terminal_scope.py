@@ -14,11 +14,34 @@ import logging
 import os
 import threading
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, Optional
 from hermes_cli import profile_env
+from hermes_cli.terminal_env import (
+    TERMINAL_CONFIG_ENV_MAP,
+    normalize_terminal_mapping,
+    terminal_config_value_is_bridgeable,
+    terminal_env_value,
+)
 
 logger = logging.getLogger(__name__)
+_TERMINAL_TASK: ContextVar[str | None] = ContextVar("terminal_task", default=None)
+
+
+def bound_terminal_task() -> str | None:
+    """The task ID supplied to this turn's tools, not its durable session ID."""
+    return _TERMINAL_TASK.get()
+
+
+@contextmanager
+def bind_terminal_task(task_id: str | None) -> Iterator[None]:
+    """Scope terminal-backed file lookup to the turn that owns this task."""
+    token = _TERMINAL_TASK.set(task_id)
+    try:
+        yield
+    finally:
+        _TERMINAL_TASK.reset(token)
 
 # The policy is the ``terminal`` field of the runtime scope state (``hermes_scope``):
 # None = no scope bound (process-env behavior); dict = complete policy; Refusal = resolution failed.
@@ -130,18 +153,13 @@ def terminal_env(name: str, default: str = "") -> str:
 
 
 def _apply_terminal_mapping(scope: dict[str, str], mapping: dict[str, Any]) -> None:
-    from hermes_cli.config import TERMINAL_CONFIG_ENV_MAP, _terminal_env_value
-
-    for cfg_key, value in mapping.items():
-        # cwd placeholders are resolved per-surface later; not a policy value.
-        if value is None or (cfg_key == "cwd" and str(value).strip() in {".", "auto", "cwd"}):
+    # Keep cwd unexpanded here: hosted scopes resolve `~` inside the agent's sandbox,
+    # never against this host's HOME (see tools/terminal_tool.py:928-933).
+    normalized = normalize_terminal_mapping(mapping)
+    for cfg_key, value in normalized.items():
+        if not terminal_config_value_is_bridgeable(cfg_key, value):
             continue
-        env_var = TERMINAL_CONFIG_ENV_MAP.get(cfg_key)
-        if env_var:
-            # List/dict config values must be JSON (same contract as
-            # apply_terminal_config_to_env). str() yields Python repr, which
-            # json.loads in terminal_tool rejects.
-            scope[env_var] = _terminal_env_value(value)
+        scope[TERMINAL_CONFIG_ENV_MAP[cfg_key]] = terminal_env_value(value)
 
 
 def _code_default_terminal_scope() -> dict[str, str]:
@@ -238,7 +256,7 @@ def build_profile_terminal_scope(
         raw_terminal = raw.get("terminal") if isinstance(raw, dict) else None
         if isinstance(raw_terminal, dict):
             _apply_terminal_mapping(scope, raw_terminal)
-            image_pinned = image_pinned or "docker_image" in raw_terminal
+            image_pinned = image_pinned or raw_terminal.get("docker_image") is not None
     managed_terminal = managed_scope.apply_managed_overlay({}).get("terminal")
     if isinstance(managed_terminal, dict):
         # Managed scope applies last, merged per key into the profile's mapping as load_config() merges

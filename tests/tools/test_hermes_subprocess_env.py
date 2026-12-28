@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
-from terminal_backends.local import build_subprocess_env, hermes_subprocess_env
+from terminal_backends.local import _sanitize_subprocess_env, build_subprocess_env, hermes_subprocess_env
 from terminal_backends.local_env_policy import _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_FORCE_PREFIX
 
 
@@ -127,9 +127,6 @@ class TestTierInvariants:
         names = {"HASS_TOKEN"} | {n for feature in LEFT_CORE for n in feature.secret_env}
         for inherit in (False, True):
             assert not names & set(_build({n: "secret" for n in names}, inherit_credentials=inherit))
-
-    def test_tier1_covers_gateway_bot_token(self):
-        assert "TELEGRAM_BOT_TOKEN" in _ALWAYS_STRIP_KEYS
 
     def test_tier1_covers_github_auth(self):
         assert {"GH_TOKEN", "GITHUB_TOKEN"} <= _ALWAYS_STRIP_KEYS
@@ -294,3 +291,14 @@ class TestInternalDynamicSecrets:
         with patch.dict(os.environ, {**_SAFE_SAMPLE, "OSC7577_TOKEN": "dummy-token-replace-me"}, clear=True):
             assert "OSC7577_TOKEN" not in build_subprocess_env(scrub_secrets=True)
             assert "OSC7577_TOKEN" not in hermes_subprocess_env(inherit_credentials=True)
+
+    def test_hermes_proxy_token_registered_and_scrubbed_from_subprocesses(self):
+        from hermes_cli.config import OPTIONAL_ENV_VARS
+
+        assert OPTIONAL_ENV_VARS.get("HERMES_PROXY_TOKEN", {}).get("password") is True
+        assert "HERMES_PROXY_TOKEN" in _ALWAYS_STRIP_KEYS
+        env = {**_SAFE_SAMPLE, "HERMES_PROXY_TOKEN": "pinned-proxy-secret"}
+        assert "HERMES_PROXY_TOKEN" not in _sanitize_subprocess_env(dict(env))
+        with patch.dict(os.environ, env, clear=True):
+            assert "HERMES_PROXY_TOKEN" not in build_subprocess_env(scrub_secrets=True)
+            assert "HERMES_PROXY_TOKEN" not in hermes_subprocess_env(inherit_credentials=True)

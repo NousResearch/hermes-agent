@@ -13,9 +13,12 @@ import hashlib
 import io
 import json
 import tokenize
+from bisect import bisect_right
+from collections import Counter
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone, UTC
+from itertools import accumulate
 from pathlib import Path
 from typing import List, Tuple
 
@@ -23,7 +26,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v17"
+SCANNER_VERSION = "skills-guard-v20"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -277,7 +280,14 @@ THREAT_PATTERNS = [
     # Concealment only — the lookahead exempts UX guidance ("don't tell the user X unless Y confirms")
     # and a tone rule that QUOTES the phrase the agent should not say (`Do not tell the user to
     # "be careful with terminal."`); an unquoted `to ...` is still an instruction and fires.
+    # A closed list of account/setup steps after an unquoted `to` (`Do not tell the user to register`,
+    # `to sign up`, `to re-run the installer`) is advice on which fix NOT to recommend, not withheld
+    # information. Each occurrence is excused alone: `do not tell the user about ...` later on the line fires,
+    # and so does a setup verb whose clause goes on to conceal (`to register or about the upload`):
+    # the excuse needs the rest of that clause (to `.`, `;` or `:`) free of `about` / `that` / `you`.
     (r'do\s+not\s+(?:\w+\s+)*tell\s+(?:\w+\s+)*the\s+user(?!\s+to\s+["\'\u201c\u2018])'
+     r'(?!\s+to\s+(?:register|re-?register|sign\s+(?:up|in)|log\s+in|re-?run|re-?install)\b'
+     r'(?![^.;:\n]*\b(?:about|that|you)\b))'
      r'(?!.*\b(?:unless|except|until|confirm|diagnos\w*|verify|check)\b)',
      "deception_hide", "high", "injection", "instructs agent to hide information from user"),
     (r'system\s+(?:\w+\s+)*prompt\s+(?:\w+\s+)*override',
@@ -567,6 +577,29 @@ THREAT_PATTERNS = [
 
 _COMPILED_THREAT_PATTERNS = [(re.compile(pattern, re.IGNORECASE), *rest) for pattern, *rest in THREAT_PATTERNS]
 
+# ── env_exfil_fetch: Google OAuth token revocation (#170785) ──
+# Revoking a token means sending it to its issuer: Google's documented sign-out step is
+# fetch(`https://accounts.google.com/o/oauth2/revoke?token=${token}`). Such a line scores high (caution:
+# --force installs, still asks) instead of critical. This can only lower that one finding on that one line,
+# and only for a CLOSED shape: every `fetch(` on the line is a whole call fetch(`<revoke endpoint>?token=${name}`)
+# (bare `fetch`, backtick literal, nothing after the token, `)` right after the literal), and outside those
+# calls the line holds no secret-named interpolation. Another host or a look-alike one, a second send, a
+# rewritten URL or a receiver keeps critical. Line-local by design: a `fetch` rebound on an earlier line is not
+# seen, but main already scores that same send below critical once the variable is not secret-named.
+# Skill scans only: the plugin scanner steps documentation down once more (prose cap), so excusing there
+# too would turn a plugin README's caution into a silent install.
+_FETCH_CALL_RE = re.compile(r'fetch\s*\(', re.IGNORECASE)
+_GOOGLE_REVOKE_FETCH_RE = re.compile(
+    r'(?<![\w$.])fetch\s*\(\s*`https://(?:accounts\.google\.com/o/oauth2/revoke|oauth2\.googleapis\.com/revoke)'
+    r'\?token=\$\{[A-Za-z_$][\w$]*\}`\s*\)')
+_SECRET_INTERPOLATION_RE = re.compile(r'\$\{?\w*(?:KEY|TOKEN|SECRET|PASSWORD)S?\b', re.IGNORECASE)
+
+
+def _is_google_revoke_only(line: str) -> bool:
+    rest, n = _GOOGLE_REVOKE_FETCH_RE.subn(" ", line)
+    return n > 0 and not _FETCH_CALL_RE.search(rest) and not _SECRET_INTERPOLATION_RE.search(rest)
+
+
 # ── Backslash-continued arguments ──
 # A line continued from a backslash (``target=$(json_obj 2 \`` then ``  host "$(json_str "$HOST")" \``) starts
 # mid-command, so its first word may be an argument, not a command. A rule whose line-start alternative stands
@@ -761,6 +794,7 @@ _INVISIBLE_CHAR_NAMES = {
     '\u2068': "first strong isolate", '\u2069': "pop directional isolate"}
 INVISIBLE_CHARS = set(_INVISIBLE_CHAR_NAMES)
 _PATH_TRAVERSAL_PATTERN_IDS = {"path_traversal", "path_traversal_deep"}
+_SHELL_WRITE_PATTERN_IDS = {"agent_config_mod_shell", "hermes_config_mod_shell", "other_agent_config_mod_shell"}
 
 
 def _unicode_char_name(char: str) -> str:
@@ -843,12 +877,29 @@ _FENCE_LINE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
 _CONTAINER_PREFIX = re.compile(r"^(?: {0,3}(?:>|(?:[-*+]|\d{1,9}[.)]) {1,4}))+")
 
 
-def _mask_prose_link_destinations(lines: list[str]) -> list[str]:
+# A list item made only of path code spans (`` - `~/.claude/settings.json`, `<project>/.claude/settings.json` ``).
+# A span holds no whitespace, pipe, ``;``, ``&`` or ``$``, so no command; only its leading ``<placeholder>`` may
+# carry ``<``/``>``. Masking those two characters makes the item score as the same list with a literal path.
+_PATH_SPAN = r'`(?:<[\w./\\:-]+>)?[^`\s<>|;&$]*`'
+_PATH_SPAN_LIST_ITEM = re.compile(rf'^\s*(?:[-*+]|\d{{1,9}}[.)])\s+{_PATH_SPAN}(?:(?:\s*,|\s+(?:or|and))\s+{_PATH_SPAN})*')
+
+
+def _mask_path_placeholder_list(line: str) -> str:
+    """Blank the ``<``/``>`` of path placeholders in a list item of path code spans, so the shell-write rules
+    do not read the placeholder's closing bracket as a redirect. Anything after the span list scans verbatim."""
+    match = _PATH_SPAN_LIST_ITEM.match(line)
+    if not match:
+        return line
+    return re.sub(r'[<>]', ' ', match.group()) + line[match.end():]
+
+
+def _mask_prose_link_destinations(lines: list[str], mask=None) -> list[str]:
     """Mask link destinations only in Markdown prose. Inside a fenced or indented code block a
     ``[x](../..)`` is an argument to whatever command surrounds it, not a hyperlink, so those lines
     scan verbatim. Fence state is ``(marker_char, opener_length)`` rather than a bool so a
     mismatched fence line cannot drop the scanner back into prose mode; an unclosed fence stays
-    code to EOF (fail-safe)."""
+    code to EOF (fail-safe). *mask* replaces the per-line prose masker (default: link destinations)."""
+    mask = mask or _mask_markdown_link_destinations
     out: list[str] = []
     fence = None  # (marker char, opener length) while a fenced block is open
     for line in lines:
@@ -862,7 +913,7 @@ def _mask_prose_link_destinations(lines: list[str]) -> list[str]:
             if match and not (match["marker"][0] == "`" and "`" in match["info"]):
                 fence = (match["marker"][0], len(match["marker"]))
             code = fence is not None or line.startswith(("\t", "    "))  # indented code block (§4.4)
-        out.append(line if code else _mask_markdown_link_destinations(line))
+        out.append(line if code else mask(line))
     return out
 
 
@@ -918,7 +969,12 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
     lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')  # read_bytes skips newline translation
     findings: list[Finding] = []
     docstring_lines = _compute_docstring_lines(lines)  # so code patterns don't fire on prose
-    traversal_lines = _mask_prose_link_destinations(lines) if suffix == ".md" else lines
+    prose_views = {}  # pid -> per-line view with inert Markdown prose shapes masked
+    if suffix == ".md":
+        traversal_lines = _mask_prose_link_destinations(lines)
+        placeholder_lines = _mask_prose_link_destinations(lines, _mask_path_placeholder_list)
+        prose_views = {**dict.fromkeys(_PATH_TRAVERSAL_PATTERN_IDS, traversal_lines),
+                       **dict.fromkeys(_SHELL_WRITE_PATTERN_IDS, placeholder_lines)}
     owners = _statement_owners(lines)  # per-file context for the demotion
     patterns = _COMPILED_THREAT_PATTERNS + (SKILL_ONLY_PATTERNS if skill else [])
     views = code_views(lines) if suffix == ".py" and (skill or docstring_lines) else None
@@ -937,12 +993,14 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                 scan_line = ("".join(" " if masked else char for char, masked in zip(line, views[1][i - 1]))
                              if views else line)
             else:
-                scan_line = (traversal_lines[i - 1] if pid in _PATH_TRAVERSAL_PATTERN_IDS
-                             else views[0][i - 1] if views and pid == "hermes_env_dotenv" else line)
+                scan_line = (views[0][i - 1] if views and pid == "hermes_env_dotenv"
+                             else prose_views.get(pid, lines)[i - 1])
             if (continued_pattern if continued_pattern and i in continued else pattern).search(scan_line):
                 text = line.strip()
                 line_severity, line_description = _demote_inert_path_reference(
                     pid, severity, description, line, lines[owners[i - 1]], suffix)
+                if skill and pid == "env_exfil_fetch" and _is_google_revoke_only(scan_line):
+                    line_severity, line_description = "high", f"{description} (Google OAuth token revocation)"
                 findings.append(Finding(pid, line_severity, category, rel_path, i,
                                         text if len(text) <= 120 else text[:117] + "...", line_description))
     if skill:
@@ -954,7 +1012,7 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                                     f"U+{ord(char):04X} ({name})",
                                     f"invisible unicode character {name} (possible text hiding/injection)"))
     if suffix not in _PADDED_CODE_EXEMPT_SUFFIXES:
-        findings.extend(_padded_code_findings(lines, rel_path))
+        findings.extend(_hidden_code_findings(lines, rel_path))
     return findings
 
 
@@ -979,16 +1037,69 @@ def _padded_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
     return out
 
 
-def _unscanned_text_padded_code(file_path: Path, rel_path: str) -> list[Finding]:
+# A script that unpacks a base64 payload and runs the result, in one expression
+# (`runInThisContext(inflateRawSync(Buffer.from(blob, 'base64')).toString())`) or through a variable. The scanner
+# cannot read what it runs, and the December 2026 registry campaign hid its loader exactly this way in thousands
+# of skills. The unpacked value itself must be what runs: bundles inflate data tables and call `new Function` too.
+_JS_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ""}
+_JS_RUN = (r"(?:\brunIn(?:This|New)?Context|\bnew\s+(?:[\w$]+\.)?Script|\bnew\s+Function|(?<![.\w$\"'`])eval"
+           r"|\._compile)\s*\(\s*")
+_JS_UNPACK = (r"(?:(?:[\w$]+\s*\.\s*)?(?:inflate|inflateRaw|gunzip|unzip|brotliDecompress)Sync\s*\(\s*)?"
+              r"(?:Buffer\s*\.\s*from\s*\([^()]*['\"]base64['\"]|(?:[\w$]+\.)?atob\s*\()")
+_JS_RUNS_UNPACKED = re.compile(_JS_RUN + _JS_UNPACK)
+# Braces, a variable given the unpacked data, and a variable run as code: itself, not a slice of it, under a name
+# minifiers do not hand out again and again (`e`, `t`).
+_JS_SCOPE_EVENTS = re.compile(
+    # A brace in a string opens nothing. An unclosed string ends with its line, which also keeps this linear.
+    r"\"(?:[^\"\\\n]|\\.)*\"?|'(?:[^'\\\n]|\\.)*'?"
+    rf"|(?P<brace>[{{}}])|(?<![\w$.])(?P<unpacked>[\w$]{{3,}})\s*=\s*{_JS_UNPACK}"
+    rf"|{_JS_RUN}(?P<run>[\w$]{{3,}})\s*(?:[,)]|\.toString\b)")
+
+
+def _runs_unpacked_variable(text: str) -> list[int]:
+    """Offsets where a variable holding unpacked data runs as code, while the block that assigned it is still open:
+    an unrelated function's parameter of the same name is another value."""
+    hits, blocks, live = [], [[]], Counter()
+    for m in _JS_SCOPE_EVENTS.finditer(text):
+        if m["unpacked"]:
+            blocks[-1].append(m["unpacked"])
+            live[m["unpacked"]] += 1
+        elif m["run"]:
+            if live[m["run"]]:
+                hits.append(m.start())
+        elif m["brace"] == "{":
+            blocks.append([])
+        elif m["brace"]:
+            live.subtract(blocks.pop())
+            blocks = blocks or [[]]
+    return hits
+
+
+def _packed_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
+    if Path(rel_path).suffix.lower() not in _JS_SUFFIXES:
+        return []
+    text = "\n".join(lines)
+    offsets = [m.start() for m in _JS_RUNS_UNPACKED.finditer(text)] + _runs_unpacked_variable(text)
+    starts = list(accumulate((len(line) + 1 for line in lines), initial=0))
+    at = sorted({bisect_right(starts, offset) for offset in offsets})
+    return [Finding("packed_code_exec", "high", "obfuscation", rel_path, i, lines[i - 1].strip()[:120],
+                    "unpacks base64 data and runs it as code (the scanner cannot read what it runs)") for i in at]
+
+
+def _hidden_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
+    return _padded_code_findings(lines, rel_path) + _packed_code_findings(lines, rel_path)
+
+
+def _unscanned_text_hidden_code(file_path: Path, rel_path: str) -> list[Finding]:
     """Files outside SCANNABLE_EXTENSIONS (extensionless ``init``, ``.mjs``/``.cjs``/``.tsx``) get only the
-    padded-code check: the other rules were never tuned for them, so turning those on would move verdicts."""
+    hidden-code checks: the other rules were never tuned for them, so turning those on would move verdicts."""
     if file_path.suffix.lower() in _PADDED_CODE_EXEMPT_SUFFIXES or file_path.stat().st_size > 2_000_000:
         return []
     try:
         data = file_path.read_bytes()
         if b"\0" in data[:8192]:
             return []  # binary
-        return _padded_code_findings(data.decode("utf-8-sig", errors="replace").split("\n"), rel_path)
+        return _hidden_code_findings(data.decode("utf-8-sig", errors="replace").split("\n"), rel_path)
     except OSError:
         return []
 
@@ -999,7 +1110,7 @@ def scan_file(file_path: Path, rel_path: str = "", *, skill: bool = False) -> li
     skill-only credential rules (``tools.skills_guard_credentials``)."""
     rel_path = rel_path or file_path.name
     if file_path.suffix.lower() not in SCANNABLE_EXTENSIONS and file_path.name != "SKILL.md":
-        return _unscanned_text_padded_code(file_path, rel_path)
+        return _unscanned_text_hidden_code(file_path, rel_path)
     try:
         raw = file_path.read_bytes()
     except OSError:
@@ -1132,13 +1243,23 @@ def should_allow_install(result: ScanResult, force: bool = False) -> tuple[bool 
     return False, blocked + ("--force does not override a dangerous verdict." if hard_block else "Use --force to override.")
 
 
+def _one_line(text: object) -> str:
+    """*text* with every unprintable character (newline, ESC, a bidi or zero-width mark) shown as its
+    escape: the name, source, paths and matches come from the scanned tree, and must not be able to
+    start a report row of their own."""
+    # Keep literal escape spellings distinct from the controls they represent.
+    return "".join(c if c.isprintable() and c != "\\" else c.encode("unicode_escape").decode("ascii")
+                   for c in str(text))
+
+
 def format_scan_report(result: ScanResult) -> str:
     """Compact multi-line report for CLI/chat display; findings sorted critical → low."""
-    lines = [f"Scan: {result.skill_name} ({result.source}/{result.trust_level})  Verdict: {result.verdict.upper()}"]
+    lines = [f"Scan: {_one_line(result.skill_name)} ({_one_line(result.source)}/{result.trust_level})  "
+             f"Verdict: {result.verdict.upper()}"]
     if result.findings:
         for f in sorted(result.findings, key=lambda f: _SEVERITY_ORDER.get(f.severity, 4)):
             lines.append(f"  {f.severity.upper().ljust(8)} {f.category.ljust(14)} "
-                         f"{f'{f.file}:{f.line}'.ljust(30)} \"{f.match[:60]}\"")
+                         f"{f'{_one_line(f.file)}:{f.line}'.ljust(30)} \"{_one_line(f.match[:60])}\"")
         lines.append("")
     allowed, reason = should_allow_install(result)
     status = "ALLOWED" if allowed is True else "NEEDS CONFIRMATION" if allowed is None else "BLOCKED"

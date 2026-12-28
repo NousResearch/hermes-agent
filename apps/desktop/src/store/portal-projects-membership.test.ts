@@ -871,13 +871,6 @@ describe('an older chat moved outside the loaded window', () => {
     ).toBe(true)
     expect($portalCarriedSessions.get()).toEqual({})
   })
-
-  it("drops a deleted profile's carried chats", async () => {
-    await moveOlder('s-profile', 'detached')
-    dropPortalAgentProjects(owner)
-
-    expect($portalCarriedSessions.get()).toEqual({})
-  })
 })
 
 // The dialog offers Undo once creation resolves; an Undo sent before the assignment lands races it

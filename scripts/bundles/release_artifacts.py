@@ -1174,9 +1174,7 @@ def _validated_materialize_plan(manifest: dict, selected: list[dict], public_bas
     return plan
 
 
-def materialize(manifest: dict, root: Path, *, public_base: str, store_only: bool = False,
-                metadata_only: bool = False, only: Iterable[str] | None = None,
-                verified_root: Path | None = None) -> None:
+def _validated_candidate_files(manifest: dict, public_base: str) -> list[dict]:
     validate_candidates(manifest, manifest["tag"], manifest["commit"], public_base,
                         archive=manifest["archive"])
     files = manifest.get("files", [])
@@ -1185,16 +1183,11 @@ def materialize(manifest: dict, root: Path, *, public_base: str, store_only: boo
     by_url = {item["url"]: item["sha256"] for item in files}
     if any(by_url.get(row["artifact"]["url"]) != row["artifact"]["sha256"] for row in manifest["packages"]):
         raise ValueError("Package receipts differ from candidate file receipts")
-    selected = [item for item in files if item["path"].startswith("Store-") and item["path"].endswith(".msixbundle")] if store_only else files
-    if metadata_only:
-        selected = [item for item in selected if not item["path"].endswith(PACKAGE_SUFFIXES)]
-    if only is not None:
-        wanted = set(only)
-        selected = [item for item in selected if item["path"] in wanted]
-        if {item["path"] for item in selected} != wanted:
-            raise ValueError("Requested candidate files are not in the manifest")
-    if store_only and len(selected) != 1:
-        raise ValueError("Expected one Store candidate")
+    return files
+
+
+def _materialize_validated(manifest: dict, selected: list[dict], root: Path, *,
+                           public_base: str, verified_root: Path | None = None) -> None:
     plan = _validated_materialize_plan(manifest, selected, public_base)
     from scripts.releases.progress import log
 
@@ -1229,18 +1222,78 @@ def materialize(manifest: dict, root: Path, *, public_base: str, store_only: boo
             future.result()
 
 
+def materialize(manifest: dict, root: Path, *, public_base: str, store_only: bool = False,
+                metadata_only: bool = False, only: Iterable[str] | None = None,
+                verified_root: Path | None = None) -> None:
+    files = _validated_candidate_files(manifest, public_base)
+    selected = [item for item in files if item["path"].startswith("Store-") and item["path"].endswith(".msixbundle")] if store_only else files
+    if metadata_only:
+        selected = [item for item in selected if not item["path"].endswith(PACKAGE_SUFFIXES)]
+    if only is not None:
+        wanted = set(only)
+        selected = [item for item in selected if item["path"] in wanted]
+        if {item["path"] for item in selected} != wanted:
+            raise ValueError("Requested candidate files are not in the manifest")
+    if store_only and len(selected) != 1:
+        raise ValueError("Expected one Store candidate")
+    _materialize_validated(manifest, selected, root, public_base=public_base, verified_root=verified_root)
+
+
+def _verify_publish_packages_head(manifest: dict, items: list[dict], public_base: str) -> None:
+    if not items:
+        return
+    plan = _validated_materialize_plan(manifest, items, public_base)
+
+    def check(entry: tuple[dict, Path, int | None]) -> None:
+        _item, relative, expected_size = entry
+        assert expected_size is not None  # Caller only routes sized items through HEAD verification.
+        _verify_public_head_size(public_base, f"releases/tag/{manifest['archive']}/{relative.as_posix()}", expected_size)
+
+    if len(plan) == 1:
+        check(plan[0])
+        return
+    with ThreadPoolExecutor(max_workers=min(_MATERIALIZE_WORKERS, len(plan))) as pool:
+        for future in [pool.submit(check, entry) for entry in plan]:
+            future.result()
+
+
 def publish(manifest: dict, root: Path, public_base: str) -> None:
     """Verify versioned uploads and stage APT content-addressed files, not indexes."""
     from scripts.releases.r2 import put
 
     channel = release_channel(manifest["tag"])
-    materialize(manifest, root, public_base=public_base)
+    files = _validated_candidate_files(manifest, public_base)
     windows = [row for row in manifest["packages"] if row["platform"] == "windows"]
+    windows_paths: set[str] = set()
+    universal: str | None = None
+    per_arch: dict[str, str] = {}
     if windows:
-        paths = {item["url"]: item["path"] for item in manifest["files"]}
+        paths = {item["url"]: item["path"] for item in files}
         (universal,) = {paths[row["artifact"]["url"]] for row in windows}
+        windows_paths.add(universal)
+        _, per_arch = select_windows_bundles(item["path"] for item in files)
+        for row in windows:
+            if row["arch"] in per_arch:
+                windows_paths.add(per_arch[row["arch"]])
+    to_materialize: list[dict] = []
+    head_only: list[dict] = []
+    for item in files:
+        path = item["path"]
+        needs_body = (
+            not path.endswith(PACKAGE_SUFFIXES)
+            or path.startswith("apt/")
+            or path in windows_paths
+            or item.get("size") is None
+        )
+        if needs_body:
+            to_materialize.append(item)
+        else:
+            head_only.append(item)
+    _materialize_validated(manifest, to_materialize, root, public_base=public_base)
+    _verify_publish_packages_head(manifest, head_only, public_base)
+    if windows:
+        assert universal is not None
         validate_windows_bundle(root / universal, windows)
-        _, per_arch = select_windows_bundles(item["path"] for item in manifest["files"])
         for row in windows:
             if row["arch"] in per_arch:
                 validate_windows_arch_bundle(root / per_arch[row["arch"]], row)
@@ -1270,6 +1323,10 @@ def write_appinstaller(out: Path, *, identity: str, publisher: str, version: str
     ET.ElementTree(descriptor).write(out, encoding="utf-8", xml_declaration=True)
 
 
+def _windows_feed_directory(channel: str, *, light: bool) -> str:
+    return f"releases/win32/{'light/' if light else ''}{channel}"
+
+
 def publish_canary_appinstaller(root: Path, *, tag: str, variant: str, bundle: Path,
                                identity: str, publisher: str, version: str, public_base: str) -> None:
     """Native SDK work is complete; verify its identity before writing a feed."""
@@ -1287,7 +1344,7 @@ def publish_canary_appinstaller(root: Path, *, tag: str, variant: str, bundle: P
     for attr, expected in (("Name", identity), ("Publisher", publisher), ("Version", version)):
         if native is None or native.get(attr) != expected:
             raise ValueError(f"Universal bundle {attr} does not match its expected identity")
-    directory = f"releases/win32/{'light/' if variant == 'light' else ''}canary"
+    directory = _windows_feed_directory("canary", light=variant == "light")
     base = public_base.rstrip("/")
     descriptor = root / "canary.appinstaller"
     write_appinstaller(descriptor, identity=identity, publisher=publisher, version=version,
@@ -1299,7 +1356,7 @@ def publish_canary_appinstaller(root: Path, *, tag: str, variant: str, bundle: P
 
 
 def write_embedded_appinstaller(out: Path, *, tag: str, archive: str, bundle: str, identity: str,
-                                publisher: str, version: str, public_base: str) -> None:
+                                publisher: str, version: str, public_base: str, light: bool = False) -> None:
     """The Update.appinstaller a sideload MSIX embeds for uap13:AutoUpdate: the descriptor this
     release's promotion publishes, so the installed package binds to the feed it will update from.
     Stable serves the receipt-bound archive copy of the bundle (promote); canary the copy
@@ -1308,7 +1365,7 @@ def write_embedded_appinstaller(out: Path, *, tag: str, archive: str, bundle: st
 
     channel = release_channel(tag)
     base = public_base.rstrip("/")
-    feed = f"releases/win32/{channel}"
+    feed = _windows_feed_directory(channel, light=light)
     artifact = staging_key_for(archive, bundle) if channel == "stable" else f"{feed}/{bundle}"
     write_appinstaller(out, identity=identity, publisher=publisher, version=version,
                        self_uri=f"{base}/{feed}/{channel}.appinstaller", artifact_uri=f"{base}/{artifact}")
@@ -1545,7 +1602,7 @@ def _check_stable_page_state(
 
     A page that already describes a newer stable release stays as it is; a canary page at this
     key fails closed. Feed order is checked before promotion, so a newer stable page can only come
-    from render-builds-table's `complete` step rendering a newer release while this older advance
+    from an earlier render-builds-table that rendered a newer release while this older advance
     was pending; refusing would wedge the sequencer, which advances oldest first."""
     from hermes_cli.update_channel import published_canary_timestamp
     from scripts.releases.downloads_page import recorded_build, supersedes
@@ -1627,7 +1684,8 @@ class StableDownloads:
     def prepare(cls, manifest: dict, public_base: str) -> StableDownloads:
         from scripts.releases import r2
         from scripts.releases.channels import R2ChannelStore
-        from scripts.releases.downloads_page import DEFAULT_REPO, render_channel_page_from_manifest
+        from scripts.releases.channel_page import render_channel_page_from_manifest
+        from scripts.releases.downloads_page import DEFAULT_REPO
 
         source_dmg_key, dmg_item = _stable_darwin_dmg_item(manifest, public_base)
         repo = os.environ.get("GITHUB_REPOSITORY") or DEFAULT_REPO

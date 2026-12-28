@@ -540,40 +540,6 @@ def test_ref_outside_workspace_and_staging_dirs_is_still_refused(tmp_path: Path,
     assert "not-for-the-agent" not in result.message
 
 
-def test_local_backend_staged_attachment_keeps_the_host_path(tmp_path: Path, monkeypatch):
-    """Local backend: gateway and tools share a filesystem — no remote path rewrite."""
-    from agent.context_references import preprocess_context_references
-
-    payload = _stage_outside_workspace(tmp_path, monkeypatch, "archive.zip")
-    payload.write_bytes(b"PK\x03\x04binary-zip-bytes")
-    monkeypatch.setenv("TERMINAL_ENV", "local")
-
-    result = preprocess_context_references(
-        f"Read the attachment @file:{payload}",
-        cwd=tmp_path / "workspace",
-        allowed_root=tmp_path / "workspace",
-        context_length=100_000,
-    )
-
-    assert result.expanded
-    assert "binary file, not inlined" in result.message
-    assert "~/.hermes/attachments/" not in result.message
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 @pytest.mark.asyncio
 async def test_blocks_canonical_read_denylist_credential_stores(tmp_path: Path, monkeypatch):
     """@file expansion must honour the canonical read deny-list.

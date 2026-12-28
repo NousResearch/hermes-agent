@@ -20,7 +20,7 @@ import pytest
 
 from agent import anthropic_adapter
 from agent.context_compressor import ContextCompressor
-from agent.conversation_compression import _refresh_main_credential
+from agent.compaction.conversation_compression import _refresh_main_credential
 from run_agent import AIAgent
 
 # Shape prefixes only, assembled at runtime: never a real credential.

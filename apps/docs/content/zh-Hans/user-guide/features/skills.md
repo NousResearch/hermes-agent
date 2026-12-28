@@ -17,19 +17,22 @@ Skills 是 agent 在需要时可以加载的按需知识文档。它们遵循**�
 - [捆绑 Skills 目录](../../reference/skills-catalog.md)
 - [官方可选 Skills 目录](../../reference/optional-skills-catalog.md)
 
+
+`skills.index_desc_limit` 控制模型索引中每个技能描述的字符数（默认 60，范围 60–1024）。调用技能时加载的指令不会因此截断。
+
 ## 使用 Skills
 
 每个已安装的 skill 都会自动作为斜杠命令可用：
 
 ```bash
 # 在 CLI 或任何消息平台中：
-/gif-search funny cats
-/axolotl help me fine-tune Llama 3 on my dataset
-/github-pr-workflow create a PR for the auth refactor
-/songsee analyze the frequency spread of this mix
+/architecture-diagram sketch the request flow for our API
+/arxiv find recent papers on speculative decoding
+/github create a PR for the auth refactor
+/youtube-content summarize https://youtu.be/dQw4w9WgXcQ
 
 # 只输入 skill 名称即可加载它，并让 agent 询问你的需求：
-/excalidraw
+/architecture-diagram
 ```
 
 （计划模式的工作方式相同，但现在是内置命令：`/plan [request]` 告知 Hermes 在需要时检查上下文、编写 markdown 实现计划而非直接执行任务，并将结果保存在相对于当前工作区/后端工作目录的 `.hermes/plans/` 下。）
@@ -272,9 +275,9 @@ Skill 捆绑包是将多个 skills 归组在单个斜杠命令下的小型 YAML 
 ```bash
 # 为后端功能开发创建一个捆绑包
 hermes bundles create backend-dev \
-  --skill github-code-review \
+  --skill github \
   --skill test-driven-development \
-  --skill github-pr-workflow \
+  --skill requesting-code-review \
   -d "Backend feature work — review, test, PR workflow"
 ```
 
@@ -294,9 +297,9 @@ agent 接收到所有三个 skills 加载到一条用户消息中，斜杠命令
 name: backend-dev
 description: Backend feature work — review, test, PR workflow.
 skills:
-  - github-code-review
+  - github
   - test-driven-development
-  - github-pr-workflow
+  - requesting-code-review
 instruction: |
   Always start by writing failing tests, then implement.
   Open the PR through the standard workflow with co-author tags.
@@ -376,20 +379,22 @@ agent 可以通过 `skill_manage` 工具创建、更新和删除自己的 skills
 
 ## Skills Hub
 
-从在线注册表、`skills.sh`、直接的知名 skill 端点以及官方可选 skills 中浏览、搜索、安装和管理 skills。
+从在线注册表、直接的知名 skill 端点以及官方可选 skills 中浏览、搜索、安装和管理 skills。
+
+Hermes 不再从 `skills.sh` 目录或 ClawHub 获取 skills：搜索、浏览、安装、查看（inspect）、快照导入、agent 查询和更新检查在默认、显式（`--source skills-sh` / `--source clawhub`）以及完整 `skills-sh/...` / `clawhub/...` 标识符下都会被拒绝并给出提示。已安装的 skills 仍然可用；只有新的获取被拒绝。
 
 ### 常用命令
 
 ```bash
 hermes skills browse                              # Browse all hub skills (official first)
 hermes skills browse --source official            # Browse only official optional skills
-hermes skills search kubernetes                   # Search all sources
-hermes skills search react --source skills-sh     # Search the skills.sh directory
+hermes skills search kubernetes                   # Search default sources
+hermes skills search react                        # 默认搜索（skills.sh 与 ClawHub 被拒绝）
 hermes skills search https://mintlify.com/docs --source well-known
 hermes skills inspect openai/skills/k8s           # Preview before installing
 hermes skills install openai/skills/k8s           # Install with security scan
 hermes skills install official/security/1password
-hermes skills install skills-sh/vercel-labs/json-render/json-render-react --force
+hermes skills install vercel-labs/json-render/json-render-react --force
 hermes skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
 hermes skills install https://sharethis.chat/SKILL.md              # 直接 URL（含引用的支持文件）
 hermes skills install https://example.com/SKILL.md --name my-skill # Override name when frontmatter has none
@@ -398,8 +403,10 @@ hermes skills check                               # Check installed hub skills f
 hermes skills update                              # Reinstall hub skills with upstream changes when needed
 hermes skills audit                               # Re-scan all hub skills for security
 hermes skills uninstall k8s                       # Remove a hub skill
-hermes skills reset google-workspace              # Un-stick a bundled skill from "user-modified" (see below)
-hermes skills reset google-workspace --restore    # Also restore the bundled version, deleting your local edits
+hermes skills diff himalaya               # 显示你的捆绑 skill 副本与原版的差异
+hermes skills reset himalaya              # Un-stick a bundled skill from "user-modified" (see below)
+hermes skills reset himalaya --restore    # Also restore the bundled version, deleting your local edits
+hermes skills repair-official 1password    # 修复官方可选 skill 的 hub 元数据（见下文）
 hermes skills publish skills/my-skill --to github --repo owner/repo
 hermes skills snapshot export setup.json          # Export skill config
 hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
@@ -410,11 +417,11 @@ hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
 | 来源 | 示例 | 说明 |
 |--------|---------|-------|
 | `official` | `official/security/1password` | Hermes 随附的可选 skills。 |
-| `skills-sh` | `skills-sh/vercel-labs/agent-skills/vercel-react-best-practices` | 可通过 `hermes skills search <query> --source skills-sh` 搜索。当 skills.sh slug 与仓库文件夹不同时，Hermes 会解析别名式 skills。 |
+| `skills-sh` | `skills-sh/...` | 已排除。Hermes 拒绝从 skills.sh 目录搜索或安装；请改用底层 GitHub 仓库的普通 `owner/repo/skill` 标识符（例如 `vercel-labs/agent-skills/vercel-react-best-practices`）。 |
 | `well-known` | `well-known:https://mintlify.com/docs/.well-known/skills/mintlify` | 直接从网站的 `/.well-known/skills/index.json` 提供的 skills。使用站点或文档 URL 搜索。 |
 | `url` | `https://sharethis.chat/SKILL.md` | 指向 `SKILL.md` 及其明确引用的支持文件的直接 HTTP(S) URL。名称解析顺序：frontmatter → URL slug → 交互式提示 → `--name` 标志。 |
-| `github` | `openai/skills/k8s` | 直接从 GitHub 仓库/路径安装以及基于 GitHub 的自定义 tap。 |
-| `clawhub`、`lobehub`、`browse-sh` | 来源特定标识符 | 社区或市场集成。 |
+| `github` | `openai/skills/k8s` | 直接从 GitHub 仓库/路径安装以及基于 GitHub 的自定义 tap。已停用 skills.sh 和 ClawHub skills 的替代来源。 |
+| `clawhub`、`lobehub`、`browse-sh` | 来源特定标识符 | `clawhub` 已排除（拒绝并给出提示）；`lobehub` 和 `browse-sh` 为社区/市场集成。 |
 
 ### 集成的 hub 和注册表
 
@@ -433,20 +440,16 @@ hermes skills browse --source official
 hermes skills install official/security/1password
 ```
 
-#### 2. skills.sh（`skills-sh`）
+#### 2. skills.sh（`skills-sh`）——已排除
 
-这是 Vercel 的公共 skills 目录。Hermes 可以直接搜索它、查看 skill 详情页、解析别名式 slug，并从底层源仓库安装。
-
-- 目录：[skills.sh](https://skills.sh/)
-- CLI/工具仓库：[vercel-labs/skills](https://github.com/vercel-labs/skills)
-- Vercel 官方 skills 仓库：[vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills)
-- 示例：
+Hermes 不再从 Vercel 的公共 skills 目录获取 skills。搜索、浏览以及安装 `skills-sh/...` 标识符（包括完整 `@owner/slug` 形式）都会被拒绝并给出提示。要安装其中的 skill，请使用底层 GitHub 仓库的普通 `owner/repo/skill` 标识符：
 
 ```bash
-hermes skills search react --source skills-sh
-hermes skills inspect skills-sh/vercel-labs/json-render/json-render-react
-hermes skills install skills-sh/vercel-labs/json-render/json-render-react --force
+hermes skills search react                        # 仅默认来源
+hermes skills install vercel-labs/json-render/json-render-react --force
 ```
+
+排除之前从 skills.sh 安装的 skills 仍保持安装且可用，只是不再对其运行更新检查。
 
 #### 3. Well-known skill 端点（`well-known`）
 
@@ -481,12 +484,9 @@ hermes skills install openai/skills/k8s
 hermes skills tap add myorg/skills-repo
 ```
 
-#### 5. ClawHub（`clawhub`）
+#### 5. ClawHub（`clawhub`）——已排除
 
-作为社区来源集成的第三方 skills 市场。
-
-- 站点：[clawhub.ai](https://clawhub.ai/)
-- Hermes 来源 id：`clawhub`
+Hermes 不再从 ClawHub 市场获取 skills。搜索、浏览以及安装 `clawhub/...` 标识符都会被拒绝并给出提示。此前安装的 ClawHub skills 仍保持安装且可用。
 
 #### 6. LobeHub（`lobehub`）
 
@@ -549,7 +549,7 @@ hermes skills install https://example.com/SKILL.md --name sharethis-chat
 
 `hermes skills inspect ...` 现在还会在可用时显示上游元数据：
 - 仓库 URL
-- skills.sh 详情页 URL
+- GitHub 详情页 URL
 - 安装命令
 - 每周安装量
 - 上游安全审计状态
@@ -558,7 +558,7 @@ hermes skills install https://example.com/SKILL.md --name sharethis-chat
 当你已审查第三方 skill 并希望覆盖非危险性策略阻止时，使用 `--force`：
 
 ```bash
-hermes skills install skills-sh/anthropics/skills/pdf --force
+hermes skills install anthropics/skills/pdf --force
 ```
 
 重要行为：
@@ -573,7 +573,7 @@ hermes skills install skills-sh/anthropics/skills/pdf --force
 | `builtin` | 随 Hermes 附带 | 始终受信任 |
 | `official` | 仓库中的 `optional-skills/` | 内置信任，无第三方警告 |
 | `trusted` | 受信任的注册表/仓库，如 `openai/skills`、`anthropics/skills`、`huggingface/skills`、`NVIDIA/skills` | 比社区来源更宽松的策略 |
-| `community` | 其他所有来源（`skills.sh`、well-known 端点、自定义 GitHub 仓库、大多数市场） | 非危险性发现可用 `--force` 覆盖；`dangerous` 结论保持阻止 |
+| `community` | 其他所有来源（well-known 端点、自定义 GitHub 仓库、大多数市场） | 非危险性发现可用 `--force` 覆盖；`dangerous` 结论保持阻止 |
 
 ### 更新生命周期
 
@@ -715,31 +715,50 @@ Hermes 在仓库的 `skills/` 中附带一组捆绑 skills。在安装时以及�
 
 这种保护机制很好，但有一个棘手的边缘情况。如果你编辑了一个捆绑 skill，后来想通过从 `~/.hermes/hermes-agent/skills/` 复制粘贴来放弃更改并回到捆绑版本，清单仍然保存着上次成功同步时的*旧* origin hash。你新复制粘贴的内容（当前捆绑哈希）与那个过时的 origin hash 不匹配，因此同步继续将其标记为用户修改。
 
+重置之前，`hermes skills diff <name>` 会打印你的副本与当前捆绑版本之间的统一 diff，让你清楚看到将会丢失哪些内容。
+
 `hermes skills reset` 是解决此问题的方法：
 
 ```bash
 # 安全：清除此 skill 的清单条目。你当前的副本被保留，
 # 但下次同步会重新以其为基准，使未来的更新正常工作。
-hermes skills reset google-workspace
+hermes skills reset himalaya
 
 # 完全恢复：同时删除你的本地副本并重新复制当前捆绑版本。
 # 当你想要恢复原始上游 skill 时使用此选项。
-hermes skills reset google-workspace --restore
+hermes skills reset himalaya --restore
 
 # 非交互式（例如在脚本或 TUI 模式中）——跳过 --restore 确认。
-hermes skills reset google-workspace --restore --yes
+hermes skills reset himalaya --restore --yes
 ```
 
 同样的命令也可以作为斜杠命令在聊天中使用：
 
 ```text
-/skills reset google-workspace
-/skills reset google-workspace --restore
+/skills reset himalaya
+/skills reset himalaya --restore
 ```
 
 :::note[智能体]
 每个智能体 在其自己的 `HERMES_HOME` 下有自己的 `.bundled_manifest`，因此 `hermes -p coder skills reset <name>` 只影响该智能体。
 :::
+
+### 修复官方可选 skill
+
+官方可选 skill（通过 `hermes skills install official/...` 安装的 skill）可能会丢失 hub 元数据，例如手动复制之后或来自旧版本的安装，导致 Hermes 不再将其记录为从官方来源安装。`hermes skills repair-official` 可以修复这一问题：
+
+```bash
+# 仅修复元数据：为与官方源完全一致的活动副本记录 hub 来源。
+# 不会更改任何 skill 文件。
+hermes skills repair-official 1password
+hermes skills repair-official all
+
+# 用官方源替换缺失或已更改的副本。现有副本会先移到
+# ~/.hermes/skills/.restore-backups/。除非传入 --yes，否则会要求确认。
+hermes skills repair-official 1password --restore
+```
+
+不带 `--restore` 时，该命令只修复元数据。带 `--restore` 时，它会替换 skill 文件，并先备份被替换的副本。
 
 ### 斜杠命令（在聊天中）
 
@@ -747,13 +766,13 @@ hermes skills reset google-workspace --restore --yes
 
 ```text
 /skills browse
-/skills search react --source skills-sh
+/skills search react
 /skills search https://mintlify.com/docs --source well-known
-/skills inspect skills-sh/vercel-labs/json-render/json-render-react
+/skills inspect openai/skills/skill-creator
 /skills install openai/skills/skill-creator --force
 /skills check
 /skills update
-/skills reset google-workspace
+/skills reset himalaya
 /skills list
 ```
 

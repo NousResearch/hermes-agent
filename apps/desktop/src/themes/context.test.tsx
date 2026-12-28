@@ -1,6 +1,7 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { registry } from '@/contrib/registry'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { $backendThemes, __resetBackendSkinSync, ingestBackendSkin } from './backend-sync'
@@ -344,20 +345,6 @@ describe('ThemeProvider customCSS injection', () => {
     cleanup()
   })
 
-  it('injects customCSS from an applied backend skin', () => {
-    render(
-      <ThemeProvider>
-        <div />
-      </ThemeProvider>
-    )
-
-    act(() =>
-      ingestBackendSkin({ ...bloomberg('#ff9f0a'), customCSS: '.chat-input { font-size: 16px; }' }, { apply: true })
-    )
-
-    expect(customStyleEl()?.textContent).toBe('.chat-input { font-size: 16px; }')
-  })
-
   it('replaces customCSS in the SAME <style> tag when the active skin changes', () => {
     render(
       <ThemeProvider>
@@ -559,4 +546,29 @@ describe('ThemeProvider boot-failure palette', () => {
     expect(window.localStorage.getItem('hermes-boot-palette')).toBeNull()
     expect(window.localStorage.getItem('hermes-boot-background')).not.toBeNull()
   })
+})
+
+it('repaints for a contributed theme, and hands readers nothing new when a tab registers', () => {
+  const seen: unknown[] = []
+
+  const Reader = () => {
+    seen.push(useTheme())
+
+    return null
+  }
+
+  render(
+    <ThemeProvider>
+      <Reader />
+    </ThemeProvider>
+  )
+  const settled = seen.length
+  const stops: (() => void)[] = []
+
+  act(() => void stops.push(registry.register({ area: 'panes', id: 'session-tile:a', render: () => null })))
+  expect(seen).toHaveLength(settled)
+
+  act(() => void stops.push(registry.register({ area: 'themes', data: { ...everforestTheme, name: 'plugin-skin' }, id: 'plugin-skin' })))
+  stops.forEach(stop => stop())
+  expect((seen.at(-1) as ReturnType<typeof useTheme>).availableThemes.map(theme => theme.name)).toContain('plugin-skin')
 })

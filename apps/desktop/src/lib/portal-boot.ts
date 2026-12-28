@@ -1,6 +1,7 @@
 import { installArtworkAttributes } from '../app/redesign/artwork'
 import { installPortalBrowserChrome } from '../app/redesign/browser-chrome'
 import { installLayoutScale } from '../app/redesign/layout-scale'
+import { installPageScrollbarGutter } from '../app/redesign/page-scrollbar-gutter'
 import { installShellSheetAttribute } from '../app/shell/shell-sheet'
 import { installPortalAccentAttribute } from '../store/portal-accent'
 import { installPortalDensityAttribute } from '../store/portal-density'
@@ -9,7 +10,8 @@ import { installPortalSidebarStyleAttribute } from '../store/portal-sidebar-styl
 import { $portalShell } from '../store/shell-variant'
 
 /** Everything the redesign mirrors onto the document before its first paint: accent, density,
- *  reading width, sidebar style, artwork, UI scale, sheets and browser chrome. */
+ *  reading width, sidebar style, artwork, UI scale, sheets, browser chrome and the page scrollbar
+ *  gutter. */
 const PORTAL_BOOT_INSTALLERS = [
   // The redesign's accent ("Make it yours"), on <html> before the first paint like the shell.
   installPortalAccentAttribute,
@@ -23,7 +25,9 @@ const PORTAL_BOOT_INSTALLERS = [
   // The redesign's sheets below wide: CSS lifts the rail into a compact sheet and stands the band down.
   installShellSheetAttribute,
   // The redesign's browser chrome: the theme colour and the safe-area viewport follow the shell.
-  installPortalBrowserChrome
+  installPortalBrowserChrome,
+  // The gutter a page scroller really reserves, which a page stage gives back (portal-pages.css).
+  installPageScrollbarGutter
 ] as const
 
 /** Runs the redesign-only boot installers the first time this window resolves to the redesign

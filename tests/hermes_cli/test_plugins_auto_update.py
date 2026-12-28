@@ -75,9 +75,10 @@ def test_rpc_switch_and_update_all_round_trip(home, monkeypatch):
     def rpc(**params):
         return server.handle_request({"id": "1", "method": "plugins.manage", "params": params})["result"]
 
-    assert rpc(action="auto_update")["auto_apply"] is False
+    assert rpc(action="auto_update")["auto_apply"] is True  # on by default
+    assert rpc(action="auto_update", enable=False)["auto_apply"] is False
+    assert "auto_apply: false" in (home / "config.yaml").read_text(encoding="utf-8")
     assert rpc(action="auto_update", enable=True)["auto_apply"] is True
-    assert "auto_apply: true" in (home / "config.yaml").read_text(encoding="utf-8")
 
     rows = [_Row("fresh", "git"), _Row("widened", "catalog"), _Row("pinned", "git", update_available=False)]
     rows[2].reason = "pinned to an exact revision"

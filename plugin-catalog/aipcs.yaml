@@ -1,0 +1,16 @@
+name: aipcs
+repo: https://github.com/randallcmark/aipcs-mcp
+sha: 7aca691ef5b8012fa152da1ebe5b5f4b11555fbd
+subdir: integrations/hermes
+description: "Record, revise, and recall structured project decisions with exact fields and revision history. Disclosure — runs the AIPCS server on your machine through `uvx`; the first start can download Python 3.14, the AIPCS package and its dependencies. Memories are stored in a local database in the plugin's data folder for that Hermes profile, and whatever Hermes looks up goes to your active model provider. Its tools can change and delete saved memories; Hermes applies its approval policy for untrusted servers to them. No account or API key is needed."
+maintainer: randallcmark
+tier: community
+category: memory
+requires_hermes: ">=1.0.5"
+version: "0.2.7"
+docs_url: https://github.com/randallcmark/aipcs-mcp/blob/main/docs/first-memory.md
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

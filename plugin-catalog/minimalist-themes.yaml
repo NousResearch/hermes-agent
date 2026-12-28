@@ -2,7 +2,7 @@ name: minimalist-themes
 title: Minimalist Themes
 repo: https://github.com/mykeura/minimalist-themes-for-hermes
 sha: 20f13f5363e5bb6e0c05ba7110e3f11f59062e01
-description: "Eighteen warm, readable palettes for Hermes Desktop, assigned natively per profile, with one embedded type system (Figtree + Geist Mono), matching terminal colors and a CLI banner painted per palette. Disclosure — theme-only plugin: it registers eighteen themes through the plugin SDK, and its stylesheet adjusts a few Desktop surfaces (profile-rail glyph contrast, the Capabilities plugin-row slot, the Kanban root surface and the text contrast of the Manage Profiles overlay) only while a Minimalist theme is active. It also ships optional CLI/TUI skins as plain YAML files the user copies; the Desktop side never reads them. Fonts are bundled; no network requests, no agent tools or hooks, no background processes. The package also ships an inert Agent entrypoint whose register() does nothing, so Hermes Agent imports it cleanly instead of reporting a missing module."
+description: "Eighteen warm, readable palettes for Hermes Desktop, assigned natively per profile, with one embedded type system (Figtree + Geist Mono), matching terminal colors and a CLI banner painted per palette. Disclosure — Registers 18 Desktop themes with bundled fonts. While enabled, hides Reveal Folder on its own Capabilities row even with another theme selected and watches the active theme name to switch matching CLI skins to Desktop palettes. Minimalist themes adjust profile-rail contrast, the Kanban background and Manage Profiles text. Optional CLI skins require manual copying. No network requests, Agent tools, hooks or background processes."
 maintainer: mykeura
 tier: community
 category: desktop

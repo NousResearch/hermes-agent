@@ -11,6 +11,9 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 _FILE_WRITERS = frozenset({"write_file", "patch"})
+# What the Codex app-server calls the same things (agent/transports/codex_event_projector.py).
+_CODEX_NAMES = {"exec_command": "terminal", "apply_patch": "patch"}
+_CODEX_HERMES_TOOLS = "mcp.hermes-tools."
 _CODE_ARGS = {"terminal": "command", "execute_code": "code"}
 _RECOVERY_FAILURES = 2  # one failed call is routine; two before a success means the way had to be found
 _NOT_WORK = frozenset({"skill_view", "skill_manage", "skills_list", "memory"})
@@ -31,7 +34,8 @@ def _calls(message: Mapping[str, Any]) -> Iterable[tuple[str, str, dict[str, Any
             args = json.loads(fn.get("arguments") or "{}")
         except (TypeError, ValueError):
             args = {}
-        yield str(call.get("id") or ""), str(fn.get("name") or ""), args if isinstance(args, dict) else {}
+        name = str(fn.get("name") or "").removeprefix(_CODEX_HERMES_TOOLS)
+        yield str(call.get("id") or ""), _CODEX_NAMES.get(name, name), args if isinstance(args, dict) else {}
 
 
 def _written_files(messages: Iterable[Mapping[str, Any]], *, code: bool) -> set[str]:
@@ -40,7 +44,10 @@ def _written_files(messages: Iterable[Mapping[str, Any]], *, code: bool) -> set[
     for message in messages:
         for _, name, args in _calls(message):
             if name in _FILE_WRITERS:
-                files.add(str(args.get("path") or "").replace("\\", "/").rsplit("/", 1)[-1])
+                changes = args.get("changes")  # Codex: one call, several files
+                for change in changes if isinstance(changes, list) else (args,):
+                    path = change.get("path") if isinstance(change, dict) else None
+                    files.add(str(path or "").replace("\\", "/").rsplit("/", 1)[-1])
             elif code and name in _CODE_ARGS:
                 source = str(args.get(_CODE_ARGS[name]) or "")[:_CODE_CHARS]
                 # Shell names what it writes on the line that writes; a script often sets the path first.

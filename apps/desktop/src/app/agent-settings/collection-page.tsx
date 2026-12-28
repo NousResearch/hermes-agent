@@ -53,6 +53,7 @@ import { PageCard, PageSection } from '../redesign/page-section'
 import { BrowserRealProfilePanel } from '../settings/browser-real-profile-panel'
 import { ConfigSettings } from '../settings/config-settings'
 import { toolsetDisplayLabel } from '../settings/helpers'
+import { RareFieldsNotePage } from '../settings/rare-fields-note'
 import { SettingsCard, SettingsDisclosure } from '../settings/settings-card'
 import { useSettingsGatewayRequest } from '../settings/settings-owner-request'
 import { VaultSettings } from '../settings/vault-settings'
@@ -623,9 +624,11 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
       </button>
       <div className="agent-collection agent-collection-config">
         <AgentToolKeys owner={owner} />
-        <SettingsDisclosure description={layout.summaries.tools} title={t.settings.sections.advanced}>
-          <ConfigSettings activeSectionId="advanced" importInputRef={importInputRef} subpage="tools" />
-        </SettingsDisclosure>
+        <RareFieldsNotePage>
+          <SettingsDisclosure description={layout.summaries.tools} title={t.settings.sections.advanced}>
+            <ConfigSettings activeSectionId="advanced" importInputRef={importInputRef} subpage="tools" />
+          </SettingsDisclosure>
+        </RareFieldsNotePage>
       </div>
       {setup && (
         <Sheet onOpenChange={open => !open && setSetup(null)} open>

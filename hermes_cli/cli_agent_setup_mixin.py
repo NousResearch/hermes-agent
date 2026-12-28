@@ -149,6 +149,21 @@ def _user_display_text(content) -> str:
     return "" if content is None else describe_skill_invocation(content, separator=" ") or str(content)
 
 
+def _user_row_text(message) -> str | None:
+    """What a stored user row shows in a classic CLI transcript (resume recap, ``/history``): the user's own
+    words, without the context the row carries for the model. None for a row only the model reads."""
+    from session_rules.turns import (
+        STEER_DISPLAY_KIND, project_compaction_message_for_display, steer_display_text, withheld_prompt_text)
+    from session_rules.typed_ask import typed_ask_view
+    # A compaction carrier shows only the ask it carries, never its handoff or frame.
+    if (shown := project_compaction_message_for_display(message)) is None:
+        return None
+    # A mid-turn steer shows the user's words, not the model-facing marker.
+    steer = steer_display_text(message) if message.get("display_kind") == STEER_DISPLAY_KIND else None
+    return withheld_prompt_text(message) or steer or _user_display_text(
+        (typed_ask_view(shown) or shown).get("content"))
+
+
 def _tool_calls_summary(tool_calls) -> str:
     """``[N tool call(s): name, ...]`` with up to 4 distinct names."""
     names = []
@@ -179,8 +194,6 @@ def _collect_resume_entries(display_history, disp: dict, clean_assistant):
     screen, retitle the window or restyle the panel. Pure-reasoning assistant rows with no
     visible output are skipped, as are tool-call-only rows when ``resume_skip_tool_only``.
     """
-    from session_rules.turns import (
-        STEER_DISPLAY_KIND, project_compaction_message_for_display, steer_display_text, withheld_prompt_text)
     from utils.text import sanitize_display_text as _sanitize_display_text
     max_user_len = int(disp.get("resume_max_user_chars", 300))
     max_asst_len = int(disp.get("resume_max_assistant_chars", 200))
@@ -202,13 +215,9 @@ def _collect_resume_entries(display_history, disp: dict, clean_assistant):
             entries.append(("event", _sanitize_display_text(label or t(_RESUME_EVENT_KEYS[display_kind]))))
             continue
         if role == "user":
-            # What the user typed: a compaction carrier shows only the ask it carries, never its handoff or frame.
-            if (shown := project_compaction_message_for_display(msg)) is None:
+            if (shown := _user_row_text(msg)) is None:
                 continue
-            content = shown.get("content")
-            # A mid-turn steer shows the user's words, not the model-facing marker.
-            steer = steer_display_text(msg) if display_kind == STEER_DISPLAY_KIND else None
-            text = _sanitize_display_text(withheld_prompt_text(msg) or steer or _user_display_text(content))
+            text = _sanitize_display_text(shown)
             if len(text) > max_user_len:
                 text = text[:max_user_len] + "..."
             entries.append(("user", text))

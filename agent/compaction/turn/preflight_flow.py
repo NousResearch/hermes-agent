@@ -19,7 +19,10 @@ import re
 import time
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, Iterable, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Iterator, Optional
+
+if TYPE_CHECKING:
+    from agent.compaction.decision import CompactionDecision
 
 _turn_context_logger = logging.getLogger("agent.turn_context")
 logger = logging.getLogger("agent.conversation_loop")
@@ -920,6 +923,112 @@ def _relief_before_summary(
     return "continue"
 
 
+def _overflow_decision(
+    request_tokens: int, threshold: int, context_window: int, *, post_truncation_tokens: Optional[int] = None,
+) -> CompactionDecision:
+    """The threshold-only ``CompactionDecision`` for a provider-proven overflow of ~``request_tokens``.
+
+    No latches: this only asks whether the rebuilt request still needs a forced pass; the latches are read
+    once, by that pass's admission (``_should_compress_now``), and judged by ``overflow_noop_deferral_reason``."""
+    from agent.compaction.decision import CompactionGuard, CompactionSnapshot, evaluate_compaction_decision
+
+    return evaluate_compaction_decision(
+        CompactionSnapshot(
+            prompt_tokens=request_tokens, threshold_tokens=threshold,
+            context_window=context_window, strategy="sync",
+            prepared_enabled=False, lock_held=False, turn_fits_window=False,
+            has_pending_prepared=False, is_overflow=True, new_messages_since_last_compaction=0,
+            post_truncation_tokens=post_truncation_tokens,
+        ),
+        CompactionGuard(),
+    )
+
+
+def _should_compress_now(compressor: Any, tokens: int, overflow: bool) -> tuple[bool, Optional[str]]:
+    """The engine's admission for this request, read once: ``(should_compress, block_reason)``.
+
+    A provider-proven overflow asks past the elective cooldown and, when the engine names it, keeps the block
+    reason (``structural_backoff:<s>``, ``ineffective``...) so the overflow verdict can tell a lapsing latch
+    from a fatal one without reading the latches again."""
+    from agent.compaction.summary import accepts_keyword_argument
+    from agent.context_engine.contract import ContextEngine
+
+    if not overflow:
+        return compressor.should_compress(tokens), None
+    if isinstance(compressor, ContextEngine) and accepts_keyword_argument(compressor.should_compress_info, "ignore_cooldown"):
+        return compressor.should_compress_info(tokens, ignore_cooldown=True)
+    if accepts_keyword_argument(compressor.should_compress, "ignore_cooldown"):
+        return compressor.should_compress(tokens, ignore_cooldown=True), None
+    return compressor.should_compress(tokens), None
+
+
+def _pass_noop_signal(agent: Any, *, unchanged: bool) -> Optional[str]:
+    """Why an automatic pass left the rows ``unchanged`` without failing: ``"lock"`` when another path holds
+    the compaction lock, the transient guard's block reason when one no-oped it, else None."""
+    from agent.compaction.conversation_compression import compression_blocked_transiently, compression_skipped_due_to_lock
+
+    if not unchanged:
+        return None
+    if compression_skipped_due_to_lock(agent):
+        return "lock"
+    return agent._compression_blocked_transient if compression_blocked_transiently(agent) else None
+
+
+def overflow_noop_deferral_reason(agent: Any, request_tokens: int, signal: Optional[str]) -> Optional[str]:
+    """``"lock"`` / ``"transient_block"`` when the shared verdict (``CompactionSession.evaluate``) says a
+    provider-proven overflow that *signal* left unshrunk is a benign deferral; None when it may exhaust.
+
+    *signal* is ``"lock"`` (another path holds the compaction lock) or a block reason: the one the pass
+    published, or the one admission declined with. A held lock or a latch that lapses on its own clock is
+    never proof the request cannot shrink, so it must not end the turn as ``compression_exhausted`` (the
+    gateway resets the session on that); a block that can be re-armed every turn (``unread_rows``) defers
+    a bounded number of consecutive overflow turns. Only those deferrals count; a lock wait, a self-clearing
+    pause, a committed pass or an answered turn clears the streak."""
+    if not signal:
+        return None
+    from agent.compaction.decision import CompactionSnapshot, self_clearing
+    from agent.compaction.policy import CompactionPolicy
+    from agent.compaction.session import CompactionSession
+    from agent.context_engine.contract import ContextEngine
+
+    # The engine's own session holds the latches; one outside the contract gets a one-shot session over its
+    # window (``admission`` is always given here, so no latch is read either way).
+    engine = agent.context_compressor
+    session = engine.compaction_session if isinstance(engine, ContextEngine) else CompactionSession(
+        CompactionPolicy.from_config(None, int(engine.context_length or 0)),
+    )
+    lock = signal == "lock"
+    storage_block = not lock and not self_clearing(signal)  # re-armed every turn while rows cannot be read
+    streak = int(vars(agent).get("_overflow_deferral_streak") or 0) if storage_block else 0
+    decision = session.evaluate(
+        CompactionSnapshot(
+            prompt_tokens=request_tokens, threshold_tokens=session.policy.threshold,
+            context_window=session.policy.context_length, strategy="sync", prepared_enabled=False, lock_held=lock,
+            turn_fits_window=False, has_pending_prepared=False, is_overflow=True,
+            new_messages_since_last_compaction=0, overflow_deferrals=streak,
+        ),
+        now_monotonic=time.monotonic(), now_wall=time.time(), admission=(False, None if lock else signal),
+    )
+    if not decision.is_benign_deferral:
+        return None
+    agent._overflow_deferral_streak = streak + 1 if storage_block else 0
+    return "lock" if decision.action == "defer_lock" else "transient_block"
+
+
+def _overflow_noop_deferral(
+    agent: Any, v: PreflightGateVerdict, request_tokens: int, signal: Optional[str],
+) -> Optional[dict[str, Any]]:
+    """The soft ``compression_deferred`` result for a provider-proven overflow, still over the window, that
+    *signal* left unshrunk (see ``overflow_noop_deferral_reason``); None when the turn may exhaust."""
+    reason = overflow_noop_deferral_reason(agent, request_tokens, signal)
+    if reason is None:
+        return None
+    from agent.conversation_loop import _compression_deferred_result
+
+    agent._persist_session(v.messages, v.conversation_history)
+    return _compression_deferred_result(agent, v.messages, v.api_call_count, reason=reason)
+
+
 def run_preflight_compression(
     agent: Any, v: PreflightGateVerdict, *, compressor: Any, request_pressure_tokens: int,
     provider_overflow_preflight: bool, defer_preflight: Any, moa_prepared_request: Any,
@@ -942,9 +1051,8 @@ def run_preflight_compression(
     from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.turn_interrupt_exit import is_interrupt_requested
     from agent.compaction.conversation_compression import (
-        compression_blocked_transiently, compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression, PRE_API_COMPRESSION_STATUS_TEMPLATE,
+        context_compression_timed_out, conversation_history_after_compression, PRE_API_COMPRESSION_STATUS_TEMPLATE,
     )
-    from agent.compaction.summary import accepts_keyword_argument
     from agent.compaction.route_plan import route_plan_for_agent
     from agent.conversation_loop import (
         _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _HANDOFF_SKIP_FINAL_RESPONSE,
@@ -963,6 +1071,8 @@ def run_preflight_compression(
         )
 
     agent._deferred_prepared_pass = None
+    _noop_signal: Optional[str] = None
+    _admission: tuple[bool, Optional[str]] = (False, None)
     _eligible = (
         agent.compression_enabled
         and len(v.messages) > 1
@@ -981,11 +1091,7 @@ def run_preflight_compression(
         and (not v._preflight_compression_blocked or provider_overflow_preflight)
         and (not defer_preflight(request_pressure_tokens) or provider_overflow_preflight)
         and not _compression_cooldown
-        and (
-            compressor.should_compress(request_pressure_tokens, ignore_cooldown=True)
-            if provider_overflow_preflight and accepts_keyword_argument(compressor.should_compress, "ignore_cooldown")
-            else compressor.should_compress(request_pressure_tokens)
-        )
+        and (_admission := _should_compress_now(compressor, request_pressure_tokens, provider_overflow_preflight))[0]
         and not defer_for_running_prepared(
             agent, v.messages, request_pressure_tokens, provider_overflow=provider_overflow_preflight
         )
@@ -1069,9 +1175,8 @@ def run_preflight_compression(
                 v._compression_timeout_exhausted = True
                 v._turn_exit_reason = "context_compression_timeout"
                 return _done("break")
-            if _send_uncompressed or (v.messages is _pre_api_input and (
-                compression_skipped_due_to_lock(agent) or compression_blocked_transiently(agent)
-            )):
+            _noop_signal = _pass_noop_signal(agent, unchanged=v.messages is _pre_api_input)
+            if _send_uncompressed or _noop_signal:
                 # No summary committed (timed out on a fitting request, lock held, cooldown):
                 # refund the attempt and leave the progress blocker unarmed.
                 v.compression_attempts -= 1
@@ -1080,6 +1185,7 @@ def run_preflight_compression(
                     v.pending_moa_prepared_request = None
             else:
                 _reset_retry_state_after_compaction(agent)
+                agent._overflow_deferral_streak = 0
                 turn_compaction_guard.note_compaction(
                     agent,
                     elective=not provider_overflow_preflight,
@@ -1140,8 +1246,11 @@ def run_preflight_compression(
         # one-message request). Over the window, fail closed: llama.cpp may silently truncate the retry.
         # Recovery that did bring the request under the window is sent, though still over the threshold:
         # exhausting would reset a chat the model can read. A second rejection finds the attempts spent.
+        # A pass that no-oped on a held lock or a lapsing guard, or that admission declined for one, defers.
         if not request_fits_with_output_reserve(agent, request_pressure_tokens):
-            return _done("return", _exhausted_result())
+            return _done("return", _overflow_noop_deferral(
+                agent, v, request_pressure_tokens, _noop_signal or _admission[1],
+            ) or _exhausted_result())
         v._provider_overflow_recovery_pending = False
     return _done("fallthrough")
 
@@ -1631,10 +1740,13 @@ def run_preflight_gate(
     # them. Mirror the turn-prologue guard chain: defer on noisy estimate, skip in
     # failure cooldown, then should_compress().
     _compressor = agent.context_compressor
-    _preflight_threshold = route_plan_for_agent(agent, compressor=_compressor).threshold_tokens
-    _provider_overflow_preflight = _provider_overflow_recovery_pending and (
-        _preflight_threshold <= 0 or request_pressure_tokens >= _preflight_threshold
-    )
+    _plan = route_plan_for_agent(agent, compressor=_compressor)
+    _preflight_threshold = _plan.threshold_tokens
+    # Post-truncation re-check: a rebuilt request already under the threshold needs no forced pass.
+    _provider_overflow_preflight = bool(_provider_overflow_recovery_pending) and _overflow_decision(
+        request_pressure_tokens, _preflight_threshold, _plan.context_window,
+        post_truncation_tokens=request_pressure_tokens if _preflight_threshold > 0 else None,
+    ).action != "none"
     if _provider_overflow_recovery_pending and not _provider_overflow_preflight:
         # The outer-loop rebuild includes system prompt, request-only injections and
         # tool schemas; only that full request with output runway may be sent.

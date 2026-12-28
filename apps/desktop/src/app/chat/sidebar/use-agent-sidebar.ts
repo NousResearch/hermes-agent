@@ -542,12 +542,16 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     }
   }
 
-  async function loadMore() {
+  async function loadMore(agent?: SimplifiedAgent) {
     setLoadingMore(true)
 
     try {
+      // Only the serving connection reports per-profile recents. Another machine still
+      // pages through the shared list; a messaging-only click needn't widen recents.
+      const local = agent && agent.connectionId === agents.owner
+      const profile = agent && (agent.targetProfile || agent.profile)
       await Promise.all([
-        props.onLoadMoreSessions(),
+        local && profile ? truncated[profile] && props.onLoadMoreSessions(profile) : props.onLoadMoreSessions(),
         ...(props.onLoadMoreMessaging ? pageableMessaging.map(platform => props.onLoadMoreMessaging!(platform)) : [])
       ])
     } catch (error) {

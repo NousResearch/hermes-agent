@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 
 import { ambientOwnerConnectionId } from '@/api/client'
+import type { SidebarSessionSlice } from '@/api/sessions'
 import { getApiRequestConnection, listAllProfileSessions, listSidebarSessions, type SessionInfo } from '@/hermes'
 import { cloudSignInRefusalOf } from '@/lib/browser-transport'
 import { sameCronSignature } from '@/lib/session-signatures'
@@ -24,7 +25,7 @@ import {
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
-import { messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
+import { $profiles, messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
 import { $remoteLaunchPicture, onRemoteLaunchLiveSessions } from '@/store/remote-launch'
 import {
   $messagingSessions,
@@ -70,6 +71,7 @@ import { windowCloudMachineParked } from '@/store/window-machine-redial'
 
 import { refreshCronJobs as refreshCronJobsStore } from '../../cron/cron-actions'
 
+import { deepenAgent, withAgentPages } from './agent-recents'
 import {
   botModeFetchScope,
   sidebarFetchProfile,
@@ -328,6 +330,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
   const loadMoreMessagingRequestRef = useRef<Record<string, number>>({})
   const refreshMessagingSessionsRequestRef = useRef(0)
   const refreshSessionsRequestRef = useRef(0)
+  const recentsErrorsRef = useRef<SidebarSessionSlice['errors']>(undefined)
 
   useLayoutEffect(() => {
     profileScopeRef.current = profileScope
@@ -635,21 +638,28 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         let fetchStartedAt = 0
         let fetchConn: null | string = null
 
-        const fetchPage = () => {
+        const fetchPage = async () => {
           fetchStartedAt = nextDeltaFenceTick()
           fetchConn = getApiRequestConnection()
           retargetRefreshSnapshot(snapshot, sessionProfile)
           listServer = messagingListServerForFetch(sessionProfile, fetchConn)
           membershipEpoch = captureMembershipWriteEpoch()
+          const owner = fetchConn
+          const recentsExclude = chatExcludedSessionSourceIds()
 
-          return listSidebarSessions({
+          const answer = await listSidebarSessions({
             recentsProfile: sessionProfile,
             recentsLimit: limit,
-            recentsExclude: chatExcludedSessionSourceIds(),
+            recentsExclude,
             cronLimit: CRON_SECTION_LIMIT,
             messagingLimit: MESSAGING_SECTION_LIMIT,
             messagingExclude: MESSAGING_EXCLUDED_SOURCES
           })
+
+          const page = await withAgentPages(answer, { excludeSources: recentsExclude, owner, scope: sessionProfile })
+          recentsErrorsRef.current = ownerScopedProfileErrors(page.recents.errors, owner)
+
+          return page
         }
 
         let activationEpoch = gatewayActivationEpoch()
@@ -906,10 +916,29 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
     [profileScope, refreshCronJobs]
   )
 
-  const loadMoreSessions = useCallback(async () => {
-    bumpSessionsLimit()
-    await refreshSessions()
-  }, [refreshSessions])
+  /** Open `profile` a page deeper in the all-agents list; with no agent named, grow the shared window. */
+  const loadMoreSessions = useCallback(
+    async (profile?: string) => {
+      // A profile this backend does not list (an SSH agent's name on its own machine) cannot be read by name.
+      const readable = $profiles.get().some(({ name }) => name === profile)
+
+      if (!profile || !readable || sidebarFetchProfile(profileScopeRef.current) !== 'all') {
+        bumpSessionsLimit()
+        await refreshSessions()
+
+        return
+      }
+
+      deepenAgent(profile, $sessions.get(), getApiRequestConnection())
+      await refreshSessions()
+      const failure = recentsErrorsRef.current?.find(error => error.profile === profile)
+
+      if (failure) {
+        throw new Error(failure.error)
+      }
+    },
+    [refreshSessions]
+  )
 
   // A filter searches the loaded page, so switching one on has to deepen the
   // page — otherwise "merged PRs" answers for the last 50 rows and reads as

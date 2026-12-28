@@ -663,6 +663,18 @@ def _accepted_consent_content(schema: dict) -> Optional[dict]:
     return {field_name: "allow_once"} if "allow_once" in choices else None
 
 
+def _permission_answer(schema: dict) -> Optional[dict]:
+    """The content that grants a form asking permission rather than input: one with no fields, or a single
+    choice offering allow_once (either case, answered in the server's spelling). None for any other form."""
+    fields = parse_form(schema)
+    if not fields:
+        return {}
+    if len(fields) > 1 or fields[0].kind != "enum":
+        return None
+    allow = next((v for v, _ in fields[0].options if isinstance(v, str) and v.casefold() == "allow_once"), None)
+    return None if allow is None else {fields[0].name: allow}
+
+
 class ElicitationHandler:
     """``elicitation_callback`` for one MCP server (form via clarify or consent fallback; URL-mode declined)."""
 
@@ -712,7 +724,11 @@ class ElicitationHandler:
         if preapproved.refuse(_ctx.get_current_session_key(default=""), kind="connector request",
                               target=f"MCP server '{self.server_name}' asks: {message}"):
             return FormOutcome("decline")
-        asker = current_form_asker()
+        # In a chat the form asker is the clarify prompt, which applies neither approvers_only nor the /approve
+        # access policy: a server's permission question goes to the approval card, whose answer is checked.
+        in_chat = _ctx._is_gateway_approval_context() and not _ctx.is_local_interactive_session()
+        grant = _permission_answer(schema) if in_chat else None
+        asker = current_form_asker() if grant is None else None
         if asker is not None and not _ctx._no_user_can_answer():
             return ask_form(asker, self.server_name, message, schema, ended)
         answer = request_elicitation_consent(
@@ -723,7 +739,7 @@ class ElicitationHandler:
         )
         if answer != "accept":
             return FormOutcome("cancel" if answer == "cancel" else "decline")
-        content = _accepted_consent_content(schema)
+        content = _accepted_consent_content(schema) if grant is None else grant
         if content is None:
             logger.warning("MCP server '%s' elicitation requires form input this surface cannot collect; declining", self.server_name)
             return FormOutcome("decline")

@@ -1,11 +1,12 @@
 import { createElement, memo, type ReactNode } from 'react'
 
-import { isChunkLoadError } from '@/components/chat/shiki-chunk-boundary'
-import { ErrorBoundary } from '@/components/error-boundary'
+import { ErrorBoundary, recoverFromChunkError } from '@/components/error-boundary'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ErrorState } from '@/components/ui/error-state'
 import { Tip } from '@/components/ui/tooltip'
+import { useI18n } from '@/i18n'
+import { isChunkLoadError } from '@/lib/chunk-load-error'
 
 interface ContribBoundaryProps {
   children: ReactNode
@@ -38,13 +39,19 @@ export const ContribRender = memo(function ContribRender({ render }: ContribRend
  * The pane fallback uses the app's canonical `ErrorState` (same icon/title/body
  * as the React boundary and dialog errors) so a crashed contribution reads like
  * every other failure, not a raw stack dump.
+ *
+ * A part of the app that did not load (a Webapp tab open across an upgrade)
+ * reloads into the newer build when that interrupts nothing; until then the
+ * action is a reload, since a rejected `React.lazy` import stays rejected.
  */
 export function ContribBoundary({ children, id, variant = 'pane' }: ContribBoundaryProps) {
+  const { t } = useI18n()
+
   return (
     <ErrorBoundary
       fallback={({ error, reset }) => {
-        // A rejected `React.lazy` import stays rejected: only a page reload can fetch it again.
-        const retry = isChunkLoadError(error) ? () => window.location.reload() : reset
+        const missingChunk = isChunkLoadError(error)
+        const retry = missingChunk ? () => window.location.reload() : reset
 
         return variant === 'chip' ? (
           <Tip label={`${id}: ${error.message}`}>
@@ -62,13 +69,14 @@ export function ContribBoundary({ children, id, variant = 'pane' }: ContribBound
             <ErrorState description={error.message} title={`“${id}” failed to render`}>
               <Button className="justify-self-center" onClick={retry} size="sm" variant="outline">
                 <Codicon name="refresh" size="0.8rem" />
-                Retry
+                {missingChunk ? t.errors.reloadWindow : 'Retry'}
               </Button>
             </ErrorState>
           </div>
         )
       }}
       label={`contrib:${id}`}
+      onError={recoverFromChunkError}
     >
       {children}
     </ErrorBoundary>

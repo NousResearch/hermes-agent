@@ -547,3 +547,47 @@ def test_child_routed_back_to_the_launch_profile_uses_the_launch_profiles_contai
             assert terminal_tool._resolve_container_task_id("parent-task") == "profile:coder"
     finally:
         clear_session_vars(tokens)
+
+
+_PROFILE_DISABLED = ["code_execution", "tts", "session_search", "connections"]
+
+
+def _toolset_parent(disabled=None):
+    parent = _parent()
+    parent.enabled_toolsets = ["terminal", "file", "web", "code_execution", "tts", "session_search", "connections"]
+    parent.disabled_toolsets = disabled
+    return parent
+
+
+def test_profile_child_reaches_no_disabled_tool_directly_or_through_tool_search(two_profiles, monkeypatch):
+    """The disabled toolsets leave the direct tools, the tool_search catalog, hosted connector search and the
+    connector call gate (``connections`` off means no ``connectors__*`` tool), not just the direct list."""
+    from types import SimpleNamespace
+
+    from agent.agent_init import _load_tools
+    from agent.subagents.routes import _route_to_task_route
+    from tools.calls import handle_function_call
+
+    _, coder = two_profiles
+    _set_config(coder, agent={"disabled_toolsets": _PROFILE_DISABLED})
+    parent = _toolset_parent()
+    _, built = _build(_route_to_task_route({"profile": "coder"}, parent, {}), parent)
+
+    monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
+    hosted = MagicMock(return_value=([[]], None))
+    monkeypatch.setattr("tools.connectors.search.connector_entries_by_group", hosted)
+    enabled, disabled = built["enabled_toolsets"], built["disabled_toolsets"]
+    agent = SimpleNamespace(quiet_mode=True, platform="subagent", enabled_toolsets=enabled, disabled_toolsets=disabled)
+    _load_tools(agent, enabled, disabled)
+    found = json.loads(handle_function_call(
+        "tool_search", {"queries": ["execute python code speech session search"]},
+        enabled_toolsets=agent.enabled_toolsets, disabled_toolsets=agent.disabled_toolsets))
+    connector = json.loads(handle_function_call(
+        "connectors__notes__LIST_ITEMS", {},
+        enabled_toolsets=agent.enabled_toolsets, disabled_toolsets=agent.disabled_toolsets))
+
+    surface = json.dumps(agent.tools) + json.dumps(found)
+    for tool in ("execute_code", "text_to_speech", "session_search", "manage_connections"):
+        assert tool not in surface
+    assert not hosted.called
+    assert "not available" in connector.get("error", "")

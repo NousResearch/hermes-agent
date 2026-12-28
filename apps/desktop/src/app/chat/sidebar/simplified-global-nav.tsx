@@ -8,6 +8,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState
 } from 'react'
@@ -133,8 +134,9 @@ interface RailButtonProps {
   area: string
   children: ReactNode
   collapsed: boolean
-  /** Something here needs the user (Routines: a failed or overdue routine), as a dot or count. */
+  /** What needs the user (Routines: a failed or overdue routine), shown as a dot when there is no count. */
   alert?: string
+  /** Unread/new count: the news dot plus the number; zero hides both. */
   unreadCount?: number
   label: string
   metric?: IaAction
@@ -160,8 +162,7 @@ function RailButton({
   panel,
   spot
 }: RailButtonProps) {
-  const { t } = useI18n()
-  const description = unreadCount > 0 ? t.inbox.unreadCount(unreadCount) : alert
+  const description = alert
   const tipLabel = description ? `${label} · ${description}` : label
   const handleClick = () => {
     if (metric) {
@@ -198,8 +199,14 @@ function RailButton({
     >
       <span aria-hidden className="portal-nav-row-icon">
         {children}
-        {alert && <span aria-hidden className="portal-nav-row-dot" data-slot="rail-alert" />}
-        {unreadCount > 0 && <span aria-hidden data-slot="rail-alert" data-tone="news" />}
+        {(alert || unreadCount > 0) && (
+          <span
+            aria-hidden
+            className={unreadCount > 0 ? undefined : 'portal-nav-row-dot'}
+            data-slot="rail-alert"
+            data-tone={unreadCount > 0 ? 'news' : undefined}
+          />
+        )}
       </span>
       <span className="portal-nav-row-label">{label}</span>
       {unreadCount > 0 && (
@@ -280,6 +287,14 @@ function useRoutinesAlert(): string | undefined {
   const count = jobs.filter(job => routineNeedsAttention(job)).length
 
   return count ? copy.railAttention(count) : undefined
+}
+
+/** The Inbox destination's unread count and its description, in the rail's signal shape. */
+function useInboxSignals(): Pick<SidebarNavItem, 'alert' | 'count'> {
+  const { t } = useI18n()
+  const unread = useStore($inboxUnreadCount)
+
+  return useMemo(() => ({ alert: unread ? t.inbox.unreadCount(unread) : undefined, count: unread }), [t, unread])
 }
 
 /** Width at which a collapsing label finishes fading; higher than the expanding start so text is
@@ -827,8 +842,14 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   const pluginPages = useSimplifiedPluginPages()
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
   const inboxAvailable = useStore($inboxAvailable)
-  const inboxUnreadCount = useStore($inboxUnreadCount)
+  const inboxSignals = useInboxSignals()
   const routinesAlert = useRoutinesAlert()
+  // Core signals live here, keyed by destination id, so rendering only ever reads an item's
+  // `alert`/`count` and a contributed row needs no special case.
+  const signals: Record<string, Pick<SidebarNavItem, 'alert' | 'count'>> = {
+    cron: { alert: routinesAlert },
+    inbox: inboxSignals
+  }
   useIaNavigationMetrics(view)
   // (the session list, the profile switcher), so a nav preference never moves or hides them, just as
   // Settings stays at the foot. The rest are classic's nav rows by the same ids, and plugin pages.
@@ -942,7 +963,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       ].filter(inboxNavShown(inboxAvailable)),
       navPrefs
     )
-  ]
+  ].map(item => ({ ...signals[item.id], ...item }))
 
   let pluginSplit = items.length
 
@@ -956,7 +977,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   const renderRailItem = (item: (typeof items)[number]) => (
     <RailButton
       active={item.active}
-      alert={item.area === 'cron' ? routinesAlert : undefined}
+      alert={item.alert}
       area={item.area}
       collapsed={collapsed}
       key={item.id}
@@ -968,7 +989,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       }}
       panel={panelFor(item.area, item.active)}
       spot={item.spot}
-      unreadCount={item.area === 'inbox' ? inboxUnreadCount : undefined}
+      unreadCount={item.count}
     >
       <item.icon />
     </RailButton>

@@ -1,9 +1,9 @@
 name: moneycoach
 title: MoneyCoach
 repo: https://github.com/MoneyCoach-UG/moneycoach-mcp-plugin
-sha: 5147a72dde2fe1a682de6156881ac3e196ba11a5
+sha: 38fb4d86200193f039215080aef6fea09086f3b5
 subdir: hermes/moneycoach
-version: "1.0.0"
+version: "1.0.1"
 description: "Read-only answers about your own money from the MoneyCoach app: spending by category, bills due soon, budgets, savings goals, cash flow, account balances and net worth. Portable Agent Plugins v1 package (plugin.json, Streamable HTTP mcp.json and one skill), submitted by MoneyCoach. No local code. Disclosure: tool calls go to MoneyCoach's hosted server at mcp.moneycoach.ai, which returns accounts, balances and transactions into the model context, and so to your model provider. Sign-in is OAuth in the browser with read access only; Hermes keeps the token. All tools are read-only, but the server provides them, so they can change without a catalog update. Needs the MoneyCoach app (iPhone, iPad or Mac) and a paid Premium Max subscription. Information, not financial advice."
 maintainer: MoneyCoach-UG
 tier: community

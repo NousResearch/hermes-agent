@@ -8,7 +8,7 @@ import pytest
 fal_client = pytest.importorskip("fal_client", reason="fal-client (fal extra) required")
 
 from tools.fal_common import (
-    _ManagedFalSyncClient, _extract_http_status, _managed_fal_billing_error,
+    FalJobError, managed_fal_rejection, wait_fal_queue_result, _ManagedFalSyncClient, _extract_http_status, _managed_fal_billing_error,
     _normalize_fal_queue_url_format, import_fal_client,
 )
 
@@ -202,3 +202,44 @@ def test_image_wait_polls_queue_status_at_gateway_cadence(transport, monkeypatch
     assert image_tool._wait_fal_result(handle) == {"images": ["done"]}
     assert sleeps == [FAL_QUEUE_POLL_SECONDS] * 2
     assert [r.url.path for r in requests] == ["/app", "/status", "/status", "/status", "/status", "/result"]
+
+
+_FLAGGED = {"detail": [{"loc": ["body", "prompt"], "msg": "flagged by a content checker", "type": "content_policy_violation"}]}
+
+
+@pytest.mark.parametrize("status,body,says,guesses", [
+    (422, _FLAGGED, "prompt: flagged by a content checker", False),
+    (400, {"error": {"code": "VALIDATION_ERROR", "message": "duration must be 5 or 10"}}, "duration must be 5 or 10", False),
+    (403, {"error": {"code": "NOT_COVERED", "message": "needs a paid plan"}}, "needs a paid plan", False),
+    (404, {}, "Set FAL_KEY", True),
+])
+def test_gateway_refusal_shows_its_own_reason_and_guesses_only_without_one(transport, status, body, says, guesses):
+    _requests, replies = transport
+    replies.append((status, body))
+    client = _ManagedFalSyncClient(fal_client, key="token", queue_run_origin="https://queue.test")
+    with pytest.raises(fal_client.client.FalClientHTTPError) as caught:
+        client.submit("app", {}, headers={"x-idempotency-key": "k"})
+    message = managed_fal_rejection(caught.value, what="endpoint", name="app", tool="Video Generation")
+    assert says in message
+    assert ("may not yet be enabled" in message) is guesses
+
+
+_COMPLETED = (200, {"status": "COMPLETED", "logs": [], "metrics": {}})
+
+
+@pytest.mark.parametrize("polls,reply,says,may_finish", [
+    ([], httpx.ReadTimeout("no answer"), "no answer", True),
+    ([], (401, {"detail": "token expired"}), "token expired", True),
+    ([_COMPLETED] * 2, (422, _FLAGGED), "flagged by a content checker", False),
+    ([_COMPLETED] * 2, (500, {"detail": "model failed"}), "model failed", False),
+])
+def test_a_submitted_job_that_fails_names_its_request_id(transport, polls, reply, says, may_finish):
+    _requests, replies = transport
+    replies.append(accepted())
+    client = _ManagedFalSyncClient(fal_client, key="token", queue_run_origin="https://queue.test")
+    handle = client.submit("app", {}, headers={"x-idempotency-key": "k"})
+    replies.extend(polls + [reply] * 20)  # the SDK retries a dropped status poll
+    with pytest.raises(FalJobError) as caught:
+        wait_fal_queue_result(handle, interval=0)
+    assert says in str(caught.value) and "r1" in str(caught.value)
+    assert ("may still finish" in str(caught.value)) is may_finish

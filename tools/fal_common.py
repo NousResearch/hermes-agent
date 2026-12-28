@@ -44,12 +44,27 @@ MANAGED_FAL_RATE_LIMIT_RETRY_CAP_SECONDS = 30.0
 FAL_QUEUE_POLL_SECONDS = 2.0
 
 
+class FalJobError(RuntimeError):
+    """A submitted job gave no result; the message names the job, which was paid for and can be looked up."""
+
+
 def wait_fal_queue_result(handle: Any, *, interval: float = FAL_QUEUE_POLL_SECONDS) -> Any:
     """``handle.get()`` without the SDK's 0.1 s status poll: drain ``iter_events`` at ``interval``,
-    then ``get()`` sees Completed on its first status check and fetches the result."""
-    for _ in handle.iter_events(with_logs=False, interval=interval):
-        pass
-    return handle.get()
+    then ``get()`` sees Completed on its first status check and fetches the result. A failure raises
+    ``FalJobError``: FAL's own reason, and the request id."""
+    finished = False
+    try:
+        for _ in handle.iter_events(with_logs=False, interval=interval):
+            pass
+        finished = True
+        return handle.get()
+    except Exception as exc:
+        request_id = str(getattr(handle, "request_id", "") or "")
+        if not request_id:
+            raise
+        fate = "" if finished else "; the job may still finish and be billed"
+        reason = fal_refusal_reason(exc) or str(exc) or type(exc).__name__
+        raise FalJobError(f"{reason} (FAL request id: {request_id}{fate})") from exc
 
 
 def import_fal_client() -> Any:
@@ -118,6 +133,49 @@ def _extract_http_status(exc: BaseException) -> Optional[int]:
             return status
     status = getattr(exc, "status_code", None)
     return status if isinstance(status, int) else None
+
+
+def fal_refusal_reason(exc: BaseException) -> Optional[str]:
+    """The reason in a refusal's JSON body, else None. The Nous gateway sends ``error`` (``CODE: message
+    (code: ..., field: ...)``); FAL sends ``detail``, a text or a list of ``{loc, msg}``."""
+    response = getattr(exc, "response", None)
+    try:
+        body = response.json() if response is not None else None
+    except (ValueError, AttributeError):  # not JSON, or not an HTTP response
+        return None
+    if not isinstance(body, dict):
+        return None
+    error, detail = body.get("error"), body.get("detail")
+    if isinstance(error, dict) and (error.get("code") or error.get("message")):
+        details = error.get("details") if isinstance(error.get("details"), dict) else {}
+        tags = ", ".join(f"{k}: {details[k]}" for k in ("code", "field") if details.get(k))
+        return f"{error.get('code') or 'error'}: {error.get('message') or ''}".rstrip(": ") + (f" ({tags})" if tags else "")
+    if isinstance(detail, list):
+        items = [item for item in detail if isinstance(item, dict) and item.get("msg")]
+        return "; ".join(f"{item['loc'][-1]}: {item['msg']}" if item.get("loc") else str(item["msg"]) for item in items) or None
+    return detail.strip() or None if isinstance(detail, str) else None
+
+
+# The account or the model is refused, not this request: another key or model can help.
+_ACCESS_STATUSES = frozenset({401, 402, 403, 404})
+
+
+def managed_fal_rejection(exc: BaseException, *, what: str, name: str, tool: str, request_only: bool = False) -> Optional[str]:
+    """The message for a managed-gateway 4xx on submit, else None. ``what`` names the rejected thing ("model",
+    "endpoint"), ``tool`` its ``hermes tools`` entry. A stated reason is shown as itself; only a refusal without
+    one is guessed to be a model the gateway does not carry. ``request_only``: switching models cannot help."""
+    status = _extract_http_status(exc)
+    if status is None or not 400 <= status < 500:
+        return None
+    if billing := _managed_fal_billing_error(exc, what):
+        return f"Nous Subscription gateway rejected {what} '{name}' (HTTP {status}): {billing}"
+    reason = fal_refusal_reason(exc)
+    if reason and (request_only or status not in _ACCESS_STATUSES):
+        return f"Nous Subscription gateway rejected the request to '{name}' (HTTP {status}): {reason}"
+    cause = f": {reason.rstrip('.')}" if reason else ". This model may not yet be enabled on the Nous Portal's FAL proxy"
+    return (f"Nous Subscription gateway rejected {what} '{name}' (HTTP {status}){cause}. Either:\n"
+            f"  • Set FAL_KEY in your environment to use FAL.ai directly, or\n"
+            f"  • Pick a different model via `hermes tools` → {tool}.")
 
 
 def _managed_fal_billing_error(exc: BaseException, what: str) -> Optional[str]:

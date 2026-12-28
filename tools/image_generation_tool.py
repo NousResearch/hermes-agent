@@ -34,7 +34,7 @@ from tools.context import run_async
 from tools.debug_helpers import DebugSession
 from tools.fal_common import (
     _ManagedFalSyncClient, _extract_http_status, _managed_fal_billing_error, direct_fal_client,
-    _normalize_fal_queue_url_format, submit_managed_fal_with_rate_limit_retry, wait_fal_queue_result,
+    managed_fal_rejection, _normalize_fal_queue_url_format, submit_managed_fal_with_rate_limit_retry, wait_fal_queue_result,
 )
 from tools.image_generation_catalog import (
     DEFAULT_ASPECT_RATIO, DEFAULT_MODEL, FAL_MODELS, UPSCALER_CREATIVITY, UPSCALER_DEFAULT_PROMPT, current_model_id,
@@ -136,25 +136,12 @@ def _submit_fal_request(model: str, arguments: dict[str, Any]):
                 model, arguments=arguments, headers=headers),
             what="image model", name=model)
     except Exception as exc:
-        # A managed-gateway 4xx usually means the portal doesn't proxy this model
-        # (allowlist miss, billing gate): give remediation instead of a raw httpx error.
-        status = _extract_http_status(exc)
-        if status is not None and 400 <= status < 500:
-            billing = _managed_fal_billing_error(exc, "model")
-            if billing is not None:
-                raise ValueError(
-                    f"Nous Subscription gateway rejected model '{model}' (HTTP {status}): {billing}") from exc
-            gateway_message = ""
-            if status in {401, 402, 403}:
-                gateway_message = "\n\n" + nous_tool_gateway_unavailable_message(
-                    "managed FAL image generation", force_fresh=True)
-            raise ValueError(
-                f"Nous Subscription gateway rejected model '{model}' (HTTP {status}). This model "
-                f"may not yet be enabled on the Nous Portal's FAL proxy. Either:\n"
-                f"  • Set FAL_KEY in your environment to use FAL.ai directly, or\n"
-                f"  • Pick a different model via `hermes tools` → Image Generation."
-                f"{gateway_message}") from exc
-        raise
+        rejection = managed_fal_rejection(exc, what="model", name=model, tool="Image Generation")
+        if rejection is None:
+            raise
+        if _extract_http_status(exc) in {401, 402, 403} and _managed_fal_billing_error(exc, "model") is None:
+            rejection += "\n\n" + nous_tool_gateway_unavailable_message("managed FAL image generation", force_fresh=True)
+        raise ValueError(rejection) from exc
 
 
 # --- Config readers, model resolution + payload construction ---

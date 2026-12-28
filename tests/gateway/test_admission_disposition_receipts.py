@@ -98,8 +98,8 @@ async def test_busy_inline_command_through_handle_message_acks_once(tmp_path, mo
     """P1: a bypass command answered inline while the session is busy carries ACK, not RETRY.
 
     RETRY after a completed command would make a polling transport replay the same GUID and run
-    it twice (a bare ``/mute`` toggles back off). An explicit DROP and a missing handler keep
-    their own disposition instead of being promoted to ACK.
+    it twice (a bare ``/mute`` toggles back off). An explicit DROP and a missing/broken handler
+    keep their own disposition instead of being promoted to ACK.
     """
     monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', SOURCE_USER)
     monkeypatch.setattr(chat_mute, 'get_process_hermes_home', lambda: tmp_path)
@@ -124,7 +124,7 @@ async def test_busy_inline_command_through_handle_message_acks_once(tmp_path, mo
         await adapter.handle_message(MessageEvent(text='A', source=source, message_id='A'))
         await asyncio.wait_for(running.wait(), 10)
 
-        mute = MessageEvent(text='/mute 1m', source=source, message_id='mute-1')
+        mute = MessageEvent(text='/mute', source=source, message_id='mute-1')
         await adapter.handle_message(mute)
         assert (mute.gateway_status, mute.gateway_drop_reason) == ('ACK', None)
         assert chat_mute.is_muted(runner._voice_key_for_source(source))
@@ -140,7 +140,7 @@ async def test_busy_inline_command_through_handle_message_acks_once(tmp_path, mo
             return 'denied'
 
         adapter.set_message_handler(refusing_handler)
-        refused = MessageEvent(text='/mute 1m', source=source, message_id='mute-2')
+        refused = MessageEvent(text='/mute', source=source, message_id='mute-2')
         await adapter.handle_message(refused)
         assert (refused.gateway_status, refused.gateway_drop_reason) == ('DROP', 'unauthorized')
         adapter.set_message_handler(real_handler)
@@ -150,14 +150,14 @@ async def test_busy_inline_command_through_handle_message_acks_once(tmp_path, mo
             raise RuntimeError('boom')
 
         adapter.set_message_handler(broken_handler)
-        broken = MessageEvent(text='/mute 1m', source=source, message_id='mute-3')
+        broken = MessageEvent(text='/mute', source=source, message_id='mute-3')
         await adapter.handle_message(broken)
         assert (broken.gateway_status, broken.gateway_drop_reason) == ('RETRY', None)
         adapter.set_message_handler(real_handler)
 
         # A missing handler is genuine unavailability: the event stays retryable.
         adapter.set_message_handler(None)
-        orphan = MessageEvent(text='/mute 1m', source=source, message_id='mute-4')
+        orphan = MessageEvent(text='/mute', source=source, message_id='mute-4')
         await adapter.handle_message(orphan)
         assert (orphan.gateway_status, orphan.gateway_drop_reason) == ('RETRY', None)
     finally:
@@ -425,7 +425,7 @@ async def test_idle_command_on_an_opted_in_adapter_acks_scheduling_and_runs_once
     runner._wire_adapter_handlers(adapter)
     source = adapter.build_source(chat_id='idle-cmd-chat', chat_type='dm', user_id=SOURCE_USER)
     try:
-        mute = MessageEvent(text='/mute 1m', source=source, message_id='m1')
+        mute = MessageEvent(text='/mute', source=source, message_id='m1')
         await adapter.handle_message(mute)
         assert (mute.gateway_status, mute.gateway_drop_reason) == ('ACK', None)
         await async_wait_until(lambda: chat_mute.is_muted(runner._voice_key_for_source(source)), timeout=10,

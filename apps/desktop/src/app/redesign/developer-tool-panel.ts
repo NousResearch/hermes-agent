@@ -46,6 +46,7 @@ import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-c
 import { $workspaceMode, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 import { registry } from '@/contrib/registry'
 import { Codecs, persistentAtom } from '@/lib/persisted'
+import { asPanelRestore } from '@/store/desktop-metrics-areas'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $rightRailActiveTabId } from '@/store/layout'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
@@ -662,7 +663,7 @@ export function toggleDeveloperToolPanel(): boolean {
   const shown = shownTools()
 
   if (shown.length === 0) {
-    showSidePanel()
+    asPanelRestore(showSidePanel)
   } else {
     hideSidePanel(shown)
   }

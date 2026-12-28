@@ -23,6 +23,9 @@ _EXACT = [
     "Run:\n~~~\n**Range:** `x`\n~~~",
     "Run:\n```bash\n**Range:** `x`",
     "cat > f <<EOF\n**Range:** `x`\nEOF",
+    "**a:**b",
+    "echo **x:** y",
+    'x=**"a"**.',
     "x\x00CODE0\x00 `real`",
 ]
 

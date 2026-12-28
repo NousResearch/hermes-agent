@@ -68,31 +68,39 @@ def build_kanban_stop_nudge(
     max_attempts: int = _DEFAULT_MAX_ATTEMPTS,
     task_id: Optional[str] = None,
 ) -> Optional[str]:
-    """Synthetic follow-up when a kanban worker exits without a terminal tool; ``None`` when
-    the guard should not fire (not a kanban worker, already completed/blocked, budget exhausted)."""
-    if (
-        not kanban_stop_nudge_enabled()
-        or attempts >= max_attempts
-        or session_called_kanban_terminal(messages)
-    ):
+    """Continue an unfinished worker only while its own run is still live.
+
+    A dispatcher-pinned worker can have handed off its run even if a successor
+    is now active; likewise a terminal tool call in history may have failed.
+    Use the existing exact claim check for pinned runs and retain legacy
+    transcript behavior for old unpinned workers.
+    """
+    if not kanban_stop_nudge_enabled() or attempts >= max_attempts:
         return None
 
-    tid = (task_id or os.environ.get("HERMES_KANBAN_TASK") or "").strip() or "this task"
-    # The transcript is the status source: this text is only reached when the session made no
-    # handoff call, so it never tells a worker to close a card it already sent to review.
+    tid = (task_id or owned_kanban_task() or "").strip() or "this task"
+    if (os.environ.get("HERMES_KANBAN_RUN_ID") or "").strip():
+        from agent.kanban_turn_recovery import worker_claim_is_live
+
+        # A nudge re-enters the model. Never nudge a handed-off, expired,
+        # missing or foreign claim, or substitute an ambient board for its pin.
+        if tid != owned_kanban_task() or not worker_claim_is_live():
+            return None
+    elif session_called_kanban_terminal(messages):
+        return None
+
     return (
         "[System: You are a Hermes kanban worker. A plain-text reply is NOT a "
         "terminal state for the board.\n\n"
-        f"Task `{tid}` has not been handed off: this session made no terminal board "
-        "call (`kanban_complete` / `kanban_request_review` / `kanban_block`). Ending now "
+        f"Task `{tid}` has no verified terminal board handoff. Ending now "
         "causes a protocol violation (clean exit with the card still `running`).\n\n"
         "Do this immediately in your next response — do not narrate intent:\n"
-        "1. Finish any remaining deliverable (write the required file(s) now).\n"
+        "1. Verify the task still belongs to this run with `kanban_show`; never mutate a successor's run. Finish any remaining deliverable.\n"
         "2. Call `kanban_complete(summary=..., artifacts=[...])` if the work is done "
         "and needs no review, `kanban_request_review(summary=...)` if it is a code "
         "change that needs same-card review, OR `kanban_block(reason=...)` if you are "
         "blocked. Reviewers approve with `kanban_complete` or send the card back with "
-        "`kanban_request_changes(reason=...)`.\n\n"
+        "`kanban_request_changes(reason=...)`. Use `kanban_schedule(resume_at=...)` for a timed wait.\n\n"
         "Never end a turn with only a promise of future action. Repeated "
         "protocol violations will block this task and require manual intervention.]"
     )

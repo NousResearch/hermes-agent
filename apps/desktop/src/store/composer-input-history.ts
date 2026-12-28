@@ -73,16 +73,21 @@ export function deriveUserHistory<T extends { role: string }>(
   return out
 }
 
+/** Keep what the user changed in the entry being left. An emptied composer is not kept: clearing it must
+ *  not hide the sent message. Unchanged text is not either, so it cannot stand in for another entry later. */
+function bankEdit(s: SessionBrowseState, text: string, history: readonly string[]) {
+  if (text.trim() && text.trim() !== history[s.cursor]) {
+    s.edits[s.cursor] = text
+  } else if (text.trim()) {
+    delete s.edits[s.cursor]
+  }
+}
+
 /**
  * Start browsing backward, or step to the next older entry.
  * Returns the text to place in the composer, or null if already at the oldest
  * entry (or the ring is empty).
- *
- * Stepping away from an entry banks the text the user typed into it (the
- * recalled text as-is, or an in-progress edit): recall must never destroy
- * typed text, and stepping back onto the entry restores the edit. An emptied
- * composer is NOT banked — clearing must not permanently hide the recalled
- * message; the raw entry (or the last substantive edit) is the safe fallback.
+ * An edit made to the entry being left is kept and restored on the way back.
  */
 export function browseBackward(
   sessionId: string | null | undefined,
@@ -99,12 +104,7 @@ export function browseBackward(
     s.draftSnapshot = currentDraft
     s.cursor = 0
   } else {
-    // The next press replaces the composer: bank the edit of the entry being
-    // left first. Only substantive text — an emptied composer keeps the raw
-    // entry (or an earlier edit) reachable instead of banking a permanent blank.
-    if (currentDraft.trim()) {
-      s.edits[s.cursor] = currentDraft
-    }
+    bankEdit(s, currentDraft, history)
 
     if (s.cursor >= history.length - 1) {
       persist()
@@ -123,9 +123,7 @@ export function browseBackward(
 /**
  * Browse forward toward the present. When reaching the "newest" entry the
  * saved draft is restored and the cursor resets.
- *
- * Same banking rule as {@link browseBackward}: the text of the entry being
- * left is kept, so ArrowDown never destroys an in-progress edit either.
+ * An edit made to the entry being left is kept here too.
  */
 export function browseForward(
   sessionId: string | null | undefined,
@@ -142,10 +140,7 @@ export function browseForward(
     return null
   }
 
-  // Same banking rule as browseBackward: keep substantive text, never a blank.
-  if (currentDraft.trim()) {
-    s.edits[s.cursor] = currentDraft
-  }
+  bankEdit(s, currentDraft, history)
 
   if (s.cursor > 0) {
     s.cursor -= 1

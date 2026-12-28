@@ -591,7 +591,9 @@ platform_toolsets:
 
 To allow only some, name them instead: `webhook: [hermes-webhook, github]`. A route's own `toolsets` list follows the same rule.
 
-**`hermes tools` removes `no_mcp` from `platform_toolsets.webhook`.** Saving webhook tools in its checklist, or running `hermes tools enable` or `hermes tools disable` for a toolset with `--platform webhook`, drops the entry without a message, and webhook runs get every enabled MCP server again. Add `no_mcp` back afterwards. Server names in the list are kept.
+Naming a server only limits webhook runs if its name is not also a toolset name, such as `memory`, `browser` or `debugging`. With such a name, runs also get that toolset's built-in tools and can still get every other enabled server. Writing it as `mcp-memory` does not keep the built-in tools out. Rename the server under `mcp_servers` first, for example to `memory-server`.
+
+**`hermes tools` removes `no_mcp` from `platform_toolsets.webhook`.** Saving webhook tools in its checklist, or running `hermes tools enable` or `hermes tools disable` for a toolset with `--platform webhook`, drops the entry without a message, and webhook runs get every enabled MCP server again. Add `no_mcp` back afterwards. Server names in the list are kept if they are not also toolset names.
 
 For **trusted** routes — a localhost monitoring daemon pushing system alerts, an internal CI system — you can grant a wider toolset to that route only, without widening every other webhook route:
 

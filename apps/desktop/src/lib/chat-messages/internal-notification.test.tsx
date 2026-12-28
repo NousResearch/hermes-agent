@@ -30,6 +30,22 @@ function renderThread(rows: SessionMessage[]) {
 }
 
 describe('internal_notification rows', () => {
+  it('paints a cron report the same from a gateway that strips its wrapper (#173689)', () => {
+    const text = '[Cronjob "news" output — scheduled job, not the user. Summarize.]\n\nRain at noon.\n\nWind later.'
+    const stored: SessionMessage = { role: 'user', content: text, ...NOTICE, timestamp: 1 }
+
+    const stripped: SessionMessage = {
+      ...stored,
+      display_content: 'Rain at noon.\n\nWind later.',
+      display_metadata: { display_text: 'Cronjob "news" output', presentation: 'notice' }
+    }
+
+    const painted = (row: SessionMessage) =>
+      toChatMessages([row]).map(m => [m.role, chatMessageText(m), m.asyncResult, m.asyncResultKind])
+
+    expect(painted(stripped)).toEqual(painted(stored))
+  })
+
   it('paints an internal_notification wake as a system notice, never as a user bubble', () => {
     // gateway/run_notifications.py::_mark_internal_notification re-enters a process/watch
     // notification as a role=user turn; the row is the gateway's, not something the user typed.

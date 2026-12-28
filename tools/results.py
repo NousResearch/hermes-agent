@@ -1461,6 +1461,28 @@ def is_user_decline(result: Any) -> bool:
     return isinstance(data, dict) and data.get(USER_DECLINED_KEY) is True
 
 
+# Set on a refusal by an unattended approval policy (``approvals.<ctx>_mode: deny``) once the turn's
+# denial breaker has told the model to STOP trying variations (``approval.policy_breaker``). It is
+# still a failure; only the loop guardrail's "try a different command" hint must not contradict it.
+POLICY_STOP_KEY = "policy_stop"
+
+
+def policy_stop_fields(verdict: Any) -> dict[str, bool]:
+    """The marker to copy from an approval verdict into the tool result built from it, else ``{}``."""
+    return {POLICY_STOP_KEY: True} if isinstance(verdict, dict) and verdict.get(POLICY_STOP_KEY) is True else {}
+
+
+def is_policy_stop(result: Any) -> bool:
+    """Return True when ``result`` (JSON string or parsed dict) carries the policy breaker's stop."""
+    data = result
+    if isinstance(result, str):
+        try:
+            data = json.loads(result.strip())
+        except ValueError:
+            return False
+    return isinstance(data, dict) and data.get(POLICY_STOP_KEY) is True
+
+
 # A quoted "error"/"failed" in a result's head marks it failed UNLESS it is a key whose value is
 # empty: success payloads routinely carry ``"error": null`` per item (web_extract) or a
 # ``"failed": 0`` count, and a bare substring test flagged every one of them.

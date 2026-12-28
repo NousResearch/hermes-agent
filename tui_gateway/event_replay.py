@@ -26,6 +26,7 @@ import uuid
 from collections import OrderedDict, deque
 
 from tui_gateway.event_replay_deltas import DeltaRun, catch_up, delta_key
+from tui_gateway.transport import LINE_SEPARATOR_ESCAPES
 
 # Seq counters live in-process, so a restart resets them to 1 while clients hold high
 # watermarks — events_since(sid, 97) would return [] with truncated=False forever. The
@@ -104,6 +105,7 @@ def _stamp_event(obj: dict, *, replay_key: str | None = None) -> str | None:
     _record_event(sid, params, frozen.encode("utf-8", errors="surrogatepass"))
     if len(obj) == 3 and obj.get("jsonrpc") == "2.0":
         # Only the fixed envelope and the server-assigned integer are outside the encoder.
+        frozen = frozen.translate(LINE_SEPARATOR_ESCAPES)
         return '{"jsonrpc":"2.0","method":"event","params":' + frozen[:-1] + ',"seq":' + str(params["seq"]) + '}}'
     return None
 

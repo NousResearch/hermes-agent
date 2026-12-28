@@ -554,8 +554,13 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
         # to open by hand ("private": printed, never passed to a browser launcher), and its ticket spends
         # without that check. Either way it works once, for 60 seconds, and carries no lasting credential.
         checked = _one_use_links_work() if links_checked is None else links_checked
-        return {"url": launch_url(web.app.state, status["url"], query, checked=checked), "private": not checked,
-                "expires_in_seconds": LAUNCH_TICKET_TTL_SECONDS}
+        # The login hermes webapp runs in: after su or sudo it is another user, who owns the SSH tunnel the
+        # browser comes through. Only this OS user reaches this socket; an older hermes webapp sends none.
+        login_uid = params.get("login_uid")
+        if type(login_uid) is not int or login_uid < 0:
+            login_uid = None
+        return {"url": launch_url(web.app.state, status["url"], query, checked=checked, login_uid=login_uid),
+                "private": not checked, "expires_in_seconds": LAUNCH_TICKET_TTL_SECONDS}
 
     def webapp_sign_out(_params, _peer):
         from hermes_cli import browser_credential

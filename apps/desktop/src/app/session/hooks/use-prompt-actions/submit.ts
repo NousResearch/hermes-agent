@@ -30,7 +30,13 @@ import { retainGatewayForAgent } from '@/store/gateway'
 import { $hudMode } from '@/store/hud'
 import { noteSentMessage } from '@/store/ia-first-result'
 import { noteDesktopChatSession } from '@/store/native-notifications'
-import { clearNotifications, diskFullNotificationKey, isDiskFullError, notify, notifyError } from '@/store/notifications'
+import {
+  clearNotifications,
+  diskFullNotificationKey,
+  isDiskFullError,
+  notify,
+  notifyError
+} from '@/store/notifications'
 import { consumePendingCredentialWarning, requestDesktopOnboarding } from '@/store/onboarding'
 import { trackPendingSubmission } from '@/store/pending-submissions'
 import { flushPresenceForSubmit } from '@/store/presence'
@@ -49,7 +55,11 @@ import {
 } from '@/store/session'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import { recordSessionSubmitScope } from '@/store/session-live-source'
-import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
+import {
+  isSessionOwnerRoute,
+  profileScopeForSessionOwner,
+  type SessionOwnerScope
+} from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, knownOwnerForSession, noteSessionEvent } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
 import { requestScrollToBottom } from '@/store/thread-scroll'
@@ -70,7 +80,11 @@ import {
   writePreparedSubmission
 } from './prepared-submissions'
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
-import { captureSubmissionDestination, destinationAfterCreate, sameAuthorityPublishedOwner } from './submission-destination'
+import {
+  captureSubmissionDestination,
+  destinationAfterCreate,
+  sameAuthorityPublishedOwner
+} from './submission-destination'
 import {
   acquireSubmitInFlight,
   agentOnlyTextParam,
@@ -181,8 +195,6 @@ export interface ResumedRuntimeBindingDeps {
   storedSessionId: string
   updateSessionState: SubmitPromptDeps['updateSessionState']
 }
-
-
 
 // Everything a plain typed send puts in prompt.submit.
 const PLAIN_SEND_PARAMS = new Set(['session_id', 'submission_id', 'text'])
@@ -506,26 +518,41 @@ function submissionRoute(
   const busy = isTargetSessionBusy(states, sessionId, foregroundBusy)
   const interruptId = serverQueue && options?.interruptTurn && sessionId ? states[sessionId]?.turnAdmissionId : null
   // Preserve the running turn while staging, even though the wire requests priority.
-  const queueAdmission = serverQueue && Boolean(
-    interruptId || options?.fromQueue || busy ||
+  const queueAdmission =
+    serverQueue &&
+    Boolean(
+      interruptId ||
+      options?.fromQueue ||
+      busy ||
       pausedOnLostTurn(options?.storedSessionId ?? (options?.sessionId ? null : selectedStoredSessionId), sessionId)
-  )
+    )
 
   const delivery = interruptId
     ? { interrupt_admission_id: interruptId }
-    : options?.fromQueue || queueAdmission ? { queued: true } : {}
+    : options?.fromQueue || queueAdmission
+      ? { queued: true }
+      : {}
 
   // The original stream stays live until acceptance. A newer start event wins a late ACK.
   function showAcceptedInterrupt(
-    result: SubmitReceipt, id: string, stored: string | null | undefined,
-    update: SubmitPromptDeps['updateSessionState'], seed: (state: ClientSessionState) => ClientSessionState
+    result: SubmitReceipt,
+    id: string,
+    stored: string | null | undefined,
+    update: SubmitPromptDeps['updateSessionState'],
+    seed: (state: ClientSessionState) => ClientSessionState
   ) {
     if (interruptId && result.status === 'queued') {
-      update(id, state => state.turnAdmissionId === interruptId ? seed(state) : state, stored)
+      update(id, state => (state.turnAdmissionId === interruptId ? seed(state) : state), stored)
     }
   }
 
-  return { showAcceptedInterrupt, delivery, queueAdmission, serverQueue, blocked: !serverQueue && !options?.fromQueue && busy }
+  return {
+    showAcceptedInterrupt,
+    delivery,
+    queueAdmission,
+    serverQueue,
+    blocked: !serverQueue && !options?.fromQueue && busy
+  }
 }
 
 /** The gateway already told us this profile has no usable provider (a credential warning arrived with
@@ -546,7 +573,9 @@ function opensDeferredOnboarding(options: SubmitTextOptions | undefined): boolea
 
 /** Only a new send is checked: a retry of a retained submission replays what was already prepared. */
 function exceedsImageLimit(
-  retained: PreparedSubmission | undefined, attachments: ComposerAttachment[], serverQueue: boolean
+  retained: PreparedSubmission | undefined,
+  attachments: ComposerAttachment[],
+  serverQueue: boolean
 ): boolean {
   return !retained && warnIfTooManyPromptImages(attachments, serverQueue)
 }
@@ -580,7 +609,12 @@ function noteAcceptedPromptSubmit(
 
   const pending = $sessionStates.get()[runtimeId]
 
-  if (pending?.submittedTurnAt === enteredAt && pending.awaitingResponse && !pending.turnLive && !pending.sawAssistantPayload) {
+  if (
+    pending?.submittedTurnAt === enteredAt &&
+    pending.awaitingResponse &&
+    !pending.turnLive &&
+    !pending.sawAssistantPayload
+  ) {
     noteSessionEvent(runtimeId, result.admission_id)
   }
 }
@@ -592,21 +626,25 @@ function firstTitlePreview(attachments: ComposerAttachment[]): string | undefine
 
 /** A dropped reply can leave a running turn off screen. Let the next open attach to it
  *  before waiting for the retry journal, without claiming success or replaying the send. */
-async function handleSubmitError(error: unknown, journaled: Promise<string>, send: {
-  prepared: PreparedSubmission
-  journalSession: string
-  sessionId: string
-  options: SubmitTextOptions | undefined
-  queueAdmission: boolean
-  targetStoredSessionId: string | null | undefined
-  updateSessionState: SubmitPromptDeps['updateSessionState']
-  dropOptimistic: (id: string) => void
-  releaseBusy: () => void
-  targetIsCurrentView: () => boolean
-}): Promise<false> {
+async function handleSubmitError(
+  error: unknown,
+  journaled: Promise<string>,
+  send: {
+    prepared: PreparedSubmission
+    journalSession: string
+    sessionId: string
+    options: SubmitTextOptions | undefined
+    queueAdmission: boolean
+    targetStoredSessionId: string | null | undefined
+    updateSessionState: SubmitPromptDeps['updateSessionState']
+    dropOptimistic: (id: string) => void
+    releaseBusy: () => void
+    targetIsCurrentView: () => boolean
+  }
+): Promise<false> {
   const { id, text, displayText, legacyAttempted } = send.prepared
-  const disconnected = !legacyAttempted && !(error instanceof JsonRpcGatewayError) &&
-    gatewayFailureKind(error) === 'disconnected'
+  const disconnected =
+    !legacyAttempted && !(error instanceof JsonRpcGatewayError) && gatewayFailureKind(error) === 'disconnected'
 
   if (disconnected) {
     trackPendingSubmission(send.journalSession, { id, text, displayText, unconfirmed: true })
@@ -765,7 +803,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // frequently not the session on screen, so the foreground flag would gate
       // one session's send on another session's turn.
       const { showAcceptedInterrupt, delivery, queueAdmission, serverQueue, blocked } = submissionRoute(
-        options, options?.sessionId ?? activeSessionIdRef.current, busyRef.current, selectedStoredSessionIdRef.current
+        options,
+        options?.sessionId ?? activeSessionIdRef.current,
+        busyRef.current,
+        selectedStoredSessionIdRef.current
       )
 
       if (blocked || (!visibleText && !attachments.length)) {
@@ -924,8 +965,14 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // the retry is refused once, visibly, and the entry is retired: sending
         // the words again afterwards is the user's informed new turn.
         if (retained?.legacyAttempted && retainedKey) {
-          await removePreparedSubmission(retainedKey, retained.id).catch(error => console.warn('[prepared-submission-retire]', error))
-          notify({ kind: 'warning', title: copy.promptFailed, message: translateNow('promptNotices.legacySendUnconfirmed') })
+          await removePreparedSubmission(retainedKey, retained.id).catch(error =>
+            console.warn('[prepared-submission-retire]', error)
+          )
+          notify({
+            kind: 'warning',
+            title: copy.promptFailed,
+            message: translateNow('promptNotices.legacySendUnconfirmed')
+          })
 
           return false
         }
@@ -1171,7 +1218,14 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       // An explicit runtime id (options.sessionId) is authoritative; a stored target needs proof.
-      if (!runtimeProvenForTarget(sessionId, options?.sessionId, targetStoredSessionId, runtimeIdByStoredSessionIdRef.current)) {
+      if (
+        !runtimeProvenForTarget(
+          sessionId,
+          options?.sessionId,
+          targetStoredSessionId,
+          runtimeIdByStoredSessionIdRef.current
+        )
+      ) {
         sessionId = null
       }
 
@@ -1501,7 +1555,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         trackPendingSubmission(journalSession, pending)
 
         const imageAttachments = syncedAttachments
-          .filter(attachment => (attachment.kind === 'image' || isMediaAttachmentKind(attachment.kind)) && attachment.mime)
+          .filter(
+            attachment => (attachment.kind === 'image' || isMediaAttachmentKind(attachment.kind)) && attachment.mime
+          )
           .map(attachment => ({ path: attachment.path!, mime: attachment.mime! }))
 
         const submitParams = (targetId: string) => ({
@@ -1539,7 +1595,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         const prepared: NonNullable<typeof retained> = retained ?? {
           id: submissionId,
-          owner: destination.owner ?? sameAuthorityPublishedOwner(destination, targetStoredSessionId, ambientRequestGateway),
+          owner:
+            destination.owner ?? sameAuthorityPublishedOwner(destination, targetStoredSessionId, ambientRequestGateway),
           displayText: options?.displayText,
           attachments: syncedAttachments,
           text,
@@ -1549,7 +1606,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // The journal write rides beside the send instead of ahead of it (journalPreparedSubmission),
         // only where a crash before it lands can lose nothing (sendSurvivesUnjournaled).
         const journaled = journalPreparedSubmission(retainedKey, retryKeyForTarget, prepared)
-        if (!sendSurvivesUnjournaled(prepared, rawText, options, Boolean(retained))) { await journaled }
+        if (!sendSurvivesUnjournaled(prepared, rawText, options, Boolean(retained))) {
+          await journaled
+        }
 
         if (sessionDriftReason()) {
           return abortForSessionSwitch(liveSessionId)
@@ -1580,9 +1639,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 const params: Record<string, unknown> = { ...prepared.params, session_id: liveId }
 
                 try {
-                  return await submitWithAgentNoteFallback(params, sent =>
-                    submitWithReplyToFallback(sent, sendPrompt)
-                  )
+                  return await submitWithAgentNoteFallback(params, sent => submitWithReplyToFallback(sent, sendPrompt))
                 } catch (error) {
                   // A retry whose payload no longer matches its admitted original (an attachment send
                   // offered back as text) is that original: settled as the dedupe it is, no new turn.
@@ -1697,7 +1754,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                   receiptSessionId,
                   state => ({
                     ...state,
-                    messages: result.status === 'unknown' ? state.messages : state.messages.filter(message => message.id !== optimisticId),
+                    messages:
+                      result.status === 'unknown'
+                        ? state.messages
+                        : state.messages.filter(message => message.id !== optimisticId),
                     ...(!state.turnLive &&
                       !state.streamId &&
                       !state.sawAssistantPayload && {
@@ -1763,8 +1823,16 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           }
 
           return await handleSubmitError(firstErr, journaled, {
-            prepared, journalSession, sessionId, options, queueAdmission, targetStoredSessionId, updateSessionState,
-            dropOptimistic, releaseBusy, targetIsCurrentView
+            prepared,
+            journalSession,
+            sessionId,
+            options,
+            queueAdmission,
+            targetStoredSessionId,
+            updateSessionState,
+            dropOptimistic,
+            releaseBusy,
+            targetIsCurrentView
           })
         }
 

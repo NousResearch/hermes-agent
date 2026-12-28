@@ -26,7 +26,11 @@ vi.mock('@nanostores/react', () => ({ useStore: () => getUiState() }))
 // Lets a test fail one save before (renameSync) or after (fsyncSync) its rename publishes the
 // record, or fail one record removal (rmSync).
 vi.mock('node:fs', async importOriginal => {
-  const fs = await importOriginal<{ fsyncSync: typeof fsyncSync; renameSync: typeof renameSync; rmSync: typeof rmSync }>()
+  const fs = await importOriginal<{
+    fsyncSync: typeof fsyncSync
+    renameSync: typeof renameSync
+    rmSync: typeof rmSync
+  }>()
 
   return { ...fs, fsyncSync: vi.fn(fs.fsyncSync), renameSync: vi.fn(fs.renameSync), rmSync: vi.fn(fs.rmSync) }
 })
@@ -208,23 +212,26 @@ it('keeps a newer unsaved item after an older one the disk holds', async () => {
   expect(texts(queue)).toEqual(['typed early', 'typed second'])
 })
 
-it.skipIf(process.platform === 'win32')('honors removal after publishing a row whose directory sync failed', async () => {
-  const home = join(root, 'live')
-  vi.stubEnv('HERMES_HOME', home)
-  patchUiState({ info: null, sid: null })
-  const queue = useQueue()
-  queue.enqueue('published')
-  patchUiState({ sid: 'live' })
-  vi.mocked(fsyncSync).mockImplementationOnce(() => {
-    throw new Error('directory sync failed')
-  })
-  const [item] = queue.queueRef.current
-  await Promise.resolve()
-  expect(getUiState().status).toMatch(/directory sync failed/) // still reported
-  rmSync(join(home, 'tui-pending-inputs', `${item!.submissionId}.json`))
-  resumeElsewhere('w1')
-  expect(texts(queue)).toEqual([])
-})
+it.skipIf(process.platform === 'win32')(
+  'honors removal after publishing a row whose directory sync failed',
+  async () => {
+    const home = join(root, 'live')
+    vi.stubEnv('HERMES_HOME', home)
+    patchUiState({ info: null, sid: null })
+    const queue = useQueue()
+    queue.enqueue('published')
+    patchUiState({ sid: 'live' })
+    vi.mocked(fsyncSync).mockImplementationOnce(() => {
+      throw new Error('directory sync failed')
+    })
+    const [item] = queue.queueRef.current
+    await Promise.resolve()
+    expect(getUiState().status).toMatch(/directory sync failed/) // still reported
+    rmSync(join(home, 'tui-pending-inputs', `${item!.submissionId}.json`))
+    resumeElsewhere('w1')
+    expect(texts(queue)).toEqual([])
+  }
+)
 
 it('keeps pre-session input in memory when its rename fails', async () => {
   const home = join(root, 'live')
@@ -242,17 +249,22 @@ it('keeps pre-session input in memory when its rename fails', async () => {
   expect(texts(queue)).toEqual(['unpublished'])
 })
 
-it.skipIf(process.platform === 'win32')('keeps the original when a composer edit unlinks it but directory sync fails', () => {
-  vi.stubEnv('HERMES_HOME', join(root, 'live'))
-  patchUiState({ info: null, sid: 'live' })
-  const queue = useQueue()
-  queue.enqueue('original')
-  vi.mocked(fsyncSync).mockImplementationOnce(() => { throw new Error('directory sync failed') })
+it.skipIf(process.platform === 'win32')(
+  'keeps the original when a composer edit unlinks it but directory sync fails',
+  () => {
+    vi.stubEnv('HERMES_HOME', join(root, 'live'))
+    patchUiState({ info: null, sid: 'live' })
+    const queue = useQueue()
+    queue.enqueue('original')
+    vi.mocked(fsyncSync).mockImplementationOnce(() => {
+      throw new Error('directory sync failed')
+    })
 
-  expect(() => queue.takeQ(0, 'edited')).toThrow(/directory sync failed/)
-  resumeElsewhere('w1')
-  expect(texts(queue)).toEqual(['original'])
-})
+    expect(() => queue.takeQ(0, 'edited')).toThrow(/directory sync failed/)
+    resumeElsewhere('w1')
+    expect(texts(queue)).toEqual(['original'])
+  }
+)
 
 it('keeps an unsaved row in place when a composer edit cannot save its replacement', async () => {
   const queue = useQueue()
@@ -289,24 +301,27 @@ it("removes a saved row's record once a composer edit saves its replacement", ()
   expect(texts(queue)).toEqual(['edited'])
 })
 
-it.skipIf(process.platform === 'win32')('keeps only the replacement, unconfirmed, when a composer edit publishes it but the directory sync fails', () => {
-  vi.stubEnv('HERMES_HOME', join(root, 'live'))
-  patchUiState({ info: null, sid: 'live' })
-  const queue = useQueue()
-  queue.enqueue('original')
+it.skipIf(process.platform === 'win32')(
+  'keeps only the replacement, unconfirmed, when a composer edit publishes it but the directory sync fails',
+  () => {
+    vi.stubEnv('HERMES_HOME', join(root, 'live'))
+    patchUiState({ info: null, sid: 'live' })
+    const queue = useQueue()
+    queue.enqueue('original')
 
-  vi.mocked(fsyncSync)
-    .mockImplementationOnce(() => undefined) // removing the original's record
-    .mockImplementationOnce(() => {
-      throw new Error('directory sync failed') // publishing the replacement
-    })
-  expect(() => queue.takeQ(0, 'edited')).toThrow(/directory sync failed/) // the composer keeps the draft
-  resumeElsewhere('w1')
+    vi.mocked(fsyncSync)
+      .mockImplementationOnce(() => undefined) // removing the original's record
+      .mockImplementationOnce(() => {
+        throw new Error('directory sync failed') // publishing the replacement
+      })
+    expect(() => queue.takeQ(0, 'edited')).toThrow(/directory sync failed/) // the composer keeps the draft
+    resumeElsewhere('w1')
 
-  expect(texts(queue)).toEqual(['edited'])
-  expect(queue.dequeue()).toBeUndefined() // like a cold load, it waits for an explicit retry
-  expect(queue.dequeue(true)).toMatchObject({ text: 'edited' })
-})
+    expect(texts(queue)).toEqual(['edited'])
+    expect(queue.dequeue()).toBeUndefined() // like a cold load, it waits for an explicit retry
+    expect(queue.dequeue(true)).toMatchObject({ text: 'edited' })
+  }
+)
 
 it("keeps a saved row and sends nothing when a composer edit cannot remove the original's record", () => {
   vi.stubEnv('HERMES_HOME', join(root, 'live'))

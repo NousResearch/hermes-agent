@@ -43,15 +43,19 @@ it.each([
     method === 'prompt.receipt' ? { admission_id: 'accepted', status: receipt } : snapshot(status)
   )
   const unregister = setLiveTurnBackend({ request: request as never })
-  const requestGateway = vi.fn(async (_method: string, params?: Record<string, unknown>) =>
-    ({ admission_id: 'accepted', submission_id: params?.submission_id, session_id: sid, status: receipt }) as never)
+  const requestGateway = vi.fn(
+    async (_method: string, params?: Record<string, unknown>) =>
+      ({ admission_id: 'accepted', submission_id: params?.submission_id, session_id: sid, status: receipt }) as never
+  )
   let handle: HarnessHandle | null = null
 
   try {
     await actRender(
       <Harness
         onReady={h => (handle = h)}
-        onUpdateState={(id, _, state) => publishSessionState(id, { ...state, storedSessionId: key } as ClientSessionState)}
+        onUpdateState={(id, _, state) =>
+          publishSessionState(id, { ...state, storedSessionId: key } as ClientSessionState)
+        }
         rawAdmissionReceipts
         refreshSessions={async () => undefined}
         requestGateway={requestGateway}
@@ -60,7 +64,9 @@ it.each([
       />
     )
 
-    expect(await handle!.submitText('check progress', surface === 'voice-live' ? { surface, voiceContext: 'spoken' } : {})).toBe(true)
+    expect(
+      await handle!.submitText('check progress', surface === 'voice-live' ? { surface, voiceContext: 'spoken' } : {})
+    ).toBe(true)
     expect($workingSessionIds.get()).toContain(key)
     release()
     expect(setActiveWork).toHaveBeenLastCalledWith({ count: 1, titles: [] })

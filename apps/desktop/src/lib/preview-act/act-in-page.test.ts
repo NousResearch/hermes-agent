@@ -128,6 +128,22 @@ describe('secret-shaped fields', () => {
     expect(leaks(actInPage(document, {}, { kind: 'type', selector: 'select', text: 'x' }))).toBe(false)
   })
 
+  it('chooses in a data-secret dropdown without saying which option it was', () => {
+    page('<select data-secret><option value="0">None</option><option value="1">Made-Up-Secret-3</option></select>')
+    const select = document.querySelector('select')!
+    // What the page does about the choice must not lift the rule for this reply.
+    select.addEventListener('change', () => select.removeAttribute('data-secret'))
+
+    const injected = new Function('return ' + actEngineSource())() as typeof actInPage
+    const listed = injected(document, {}, { kind: 'elements' })
+    const result = injected(document, {}, { kind: 'type', selector: 'select', text: '1' })
+
+    expect(listed.elements?.[0]).not.toHaveProperty('options')
+    expect(result.success).toBe(true)
+    expect(select.value).toBe('1')
+    expect(leaks([listed, result])).toBe(false)
+  })
+
   it('keeps a secret field out of the names of the elements around it', () => {
     page(`
       <div role="button">Row <textarea name="api_token">Made-Up-Secret-1</textarea></div>

@@ -15,9 +15,9 @@ import type { SecretKit } from '../preview-secret'
 import type { PreviewElement } from './types'
 
 export interface DropdownKit {
-  /** Select the option `text` names and tell the page. Answers with the
-   *  option's label, or with why nothing was chosen. */
-  choose(el: Element, text: string): { error: string } | { label: string }
+  /** Select the option `text` names and tell the page. Answers with what was
+   *  chosen, in words fit for the reply, or with why nothing was. */
+  choose(el: Element, text: string): { chosen: string } | { error: string }
   /** Reported options as one string, to tell two looks apart. */
   keyOf(options?: string[]): string
   /** Add a select's options to its inventory entry. Does nothing for any other
@@ -33,6 +33,10 @@ export function dropdownKit(secrets: SecretKit): DropdownKit {
   const labelOf = (option: HTMLOptionElement) => tidy(option.label || option.text || '')
   const clip = (text: string) => (text.length > maxLength ? text.slice(0, maxLength - 1) + '…' : text)
 
+  /** The options as the agent may read them: null when they must stay on the
+   *  page. Every answer below that quotes an option asks here first. */
+  const readable = (el: Element, options: HTMLOptionElement[]) => (secrets.isSecretControl(el) ? null : options)
+
   const usable = (el: Element): HTMLOptionElement[] =>
     Array.from((el as HTMLSelectElement).options).filter(option => {
       const group = option.parentElement as HTMLOptGroupElement | null
@@ -43,11 +47,13 @@ export function dropdownKit(secrets: SecretKit): DropdownKit {
   const keyOf = (options?: string[]) => (options || []).join('\n')
 
   const list = (el: Element, entry: PreviewElement) => {
-    if (el.tagName !== 'SELECT' || secrets.isSecretControl(el)) {
+    const shown = el.tagName === 'SELECT' && readable(el, usable(el))
+
+    if (!shown) {
       return
     }
 
-    const labels = usable(el).map(labelOf).filter(Boolean)
+    const labels = shown.map(labelOf).filter(Boolean)
 
     if (labels.length) {
       entry.options = labels.slice(0, maxLabels).map(clip)
@@ -84,18 +90,19 @@ export function dropdownKit(secrets: SecretKit): DropdownKit {
 
   const refuse = (el: Element, text: string, hits: HTMLOptionElement[]) => {
     const what = hits.length ? 'Several options match "' + text + '"' : 'No option matches "' + text + '"'
+    const shown = readable(el, usable(el))
 
-    if (secrets.isSecretControl(el)) {
+    if (!shown) {
       return { error: what + ', so nothing was chosen.' }
     }
 
     // Options that share a label can still be told apart by value.
     const lower = tidy(text).toLowerCase()
-    const near = usable(el).filter(option => labelOf(option).toLowerCase().indexOf(lower) !== -1)
+    const near = shown.filter(option => labelOf(option).toLowerCase().indexOf(lower) !== -1)
 
     const listed = hits.length
       ? hits.map(option => clip(labelOf(option)) + ' (value "' + clip(option.value) + '")')
-      : (near.length ? near : usable(el)).map(option => clip(labelOf(option))).filter(Boolean)
+      : (near.length ? near : shown).map(option => clip(labelOf(option))).filter(Boolean)
 
     const rest = listed.length - maxLabels
 
@@ -116,6 +123,11 @@ export function dropdownKit(secrets: SecretKit): DropdownKit {
       return refuse(select, text, hits)
     }
 
+    // Worded before the page hears of the choice: its handlers can unmark the
+    // dropdown or rewrite its options.
+    const shown = readable(select, hits)
+    const chosen = shown ? '"' + (labelOf(shown[0]) || shown[0].value) + '"' : 'an option'
+
     // An earlier click may have left the menu open over the page; a select
     // closes its own menu when it loses focus.
     select.blur()
@@ -128,7 +140,7 @@ export function dropdownKit(secrets: SecretKit): DropdownKit {
       select.dispatchEvent(new Event('change', { bubbles: true }))
     }
 
-    return { label: labelOf(hits[0]) || hits[0].value }
+    return { chosen }
   }
 
   return { choose, keyOf, list }

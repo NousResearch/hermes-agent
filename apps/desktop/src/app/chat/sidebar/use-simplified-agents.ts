@@ -166,13 +166,20 @@ function useMachineLabel(owner: string | null) {
   )
 }
 
-// A roster refresh can lag removal or fail. Only the registry tells us a machine was
-// forgotten rather than temporarily unreachable. Keep the legacy, pre-registry view.
-export function sidebarConnectionFilter(registry: DesktopConnectionsRegistry | null) {
-  const pinned = secondaryWindowOwnerRoute()?.connectionId
+/** Whether a machine is still saved. A roster refresh can lag a removal or fail; only the registry
+ *  tells a removed machine from an unreachable one. Before the registry loads, every machine counts. */
+export function savedConnectionFilter(registry: DesktopConnectionsRegistry | null) {
   const saved = registry && new Set(registry.connections.map(connection => connection.id))
 
-  return (id: null | string | undefined) => (pinned ? id === pinned : !saved || !id || id === 'local' || saved.has(id))
+  return (id: null | string | undefined) => !saved || !id || id === 'local' || saved.has(id)
+}
+
+/** The machines the sidebar gives a section: the saved ones, or in a second window its own machine
+ *  alone (that window's Pinned chats still span machines, so rows use `savedConnectionFilter`). */
+export function sidebarConnectionFilter(registry: DesktopConnectionsRegistry | null) {
+  const pinned = secondaryWindowOwnerRoute()?.connectionId
+
+  return pinned ? (id: null | string | undefined) => id === pinned : savedConnectionFilter(registry)
 }
 
 export function useSimplifiedAgents(sessions: SessionInfo[]) {

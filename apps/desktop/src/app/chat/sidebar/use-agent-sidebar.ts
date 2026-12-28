@@ -66,8 +66,8 @@ import { useIaSearchMetrics } from './use-ia-search-metrics'
 import { useSidebarTurnActivity } from './use-sidebar-turn-activity'
 import {
   agentKey,
+  savedConnectionFilter,
   sessionAgentKey,
-  sidebarConnectionFilter,
   type SimplifiedAgent,
   useSimplifiedAgents,
   useSimplifiedOwner
@@ -197,7 +197,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   // The open-route guard below is fed by the pins that already fold these install ids (HADESK-1258).
 
-  const allowed = useMemo(() => sidebarConnectionFilter(connectionsRegistry), [connectionsRegistry])
+  const allowed = useMemo(() => savedConnectionFilter(connectionsRegistry), [connectionsRegistry])
   const allCandidates = useMemo(() => {
     const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
     const carriedRows = sidebarPortalCarriedRows(carried, owner)

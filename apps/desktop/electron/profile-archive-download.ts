@@ -1,3 +1,4 @@
+import type { RegistryConnection } from './connection-registry'
 import type { GatewayDownloader, GatewayFileConnection } from './gateway-download-router'
 import type { GatewayFileSaveDeps, GatewayFileSaveResult } from './gateway-file-download'
 
@@ -14,6 +15,7 @@ export interface ProfileArchiveRequest {
 }
 
 interface ProfileArchiveDeps {
+  connections: () => Pick<RegistryConnection, 'id' | 'remoteProfile'>[]
   download: GatewayDownloader
   /** The name the backend an unpinned request reaches knows *profile* by, when it is another one. */
   backendProfile: (profile: string) => null | string | undefined
@@ -27,7 +29,13 @@ interface ProfileArchiveDeps {
  * the machine that owns the agent. The picked path stays in this process, so no gateway is ever told
  * to write to a path of this computer. Null when the user cancels.
  */
-export function createProfileArchiveDownloader({ backendProfile, download, send, showSaveDialog }: ProfileArchiveDeps) {
+export function createProfileArchiveDownloader({
+  backendProfile,
+  connections,
+  download,
+  send,
+  showSaveDialog
+}: ProfileArchiveDeps) {
   return async (_event: unknown, request: ProfileArchiveRequest): Promise<{ filename: string; path: string } | null> => {
     const profile = String(request?.profile ?? '').trim()
 
@@ -36,7 +44,13 @@ export function createProfileArchiveDownloader({ backendProfile, download, send,
     }
 
     const connectionId = String(request.connectionId ?? '').trim() || undefined
-    const filename = `${profile}.tar.gz`
+
+    // A connection pinned to one remote agent lists it as `default`. The gateway exports whichever agent the
+    // path names, so that name would save the host's own default agent.
+    const pinned =
+      profile === 'default' ? connections().find(connection => connection.id === connectionId)?.remoteProfile : undefined
+
+    const filename = `${pinned || profile}.tar.gz`
 
     const picked = await showSaveDialog({
       defaultPath: filename,
@@ -48,7 +62,7 @@ export function createProfileArchiveDownloader({ backendProfile, download, send,
       return null
     }
 
-    const name = (!connectionId && backendProfile(profile)) || profile
+    const name = pinned || (!connectionId && backendProfile(profile)) || profile
     const body = JSON.stringify({ extra_files: request.extraFiles ?? {} })
 
     await send({

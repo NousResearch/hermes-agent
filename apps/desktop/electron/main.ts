@@ -15050,6 +15050,7 @@ registerSaveDialogIpc(ipcMain, {
 ipcMain.handle('hermes:saveGatewayFile', (_event, payload) => saveGatewayFile(payload))
 ipcMain.handle('hermes:profile:downloadArchive', withCloudSignInSentinel(createProfileArchiveDownloader({
   backendProfile: profile => profileRouteOptions(profile).backendProfile,
+  connections: () => readDesktopConnectionsRegistry().connections,
   download: downloadFromGateway, send: handleHermesApiRequest, showSaveDialog: showGatewaySaveDialog
 }), { gatewayReauth: () => false }))
 

@@ -1446,8 +1446,7 @@ def _reauth_oauth_server(
             _success(f"Saved auth: oauth for '{name}' in {display_hermes_home()}/config.yaml")
         return True
     except (Exception, KeyboardInterrupt) as exc:  # health: allow BLE001 -- any failure is printed as the sign-in's outcome
-        from tools.mcp.auth.flows import _USER_SKIPPED_SENTINEL  # health: allow PLC0415 -- loads with the flow above
-        if isinstance(exc, KeyboardInterrupt) or getattr(exc, "interrupted", False) or str(exc) == _USER_SKIPPED_SENTINEL:
+        if isinstance(exc, KeyboardInterrupt) or getattr(exc, "interrupted", False) or str(exc) == "user_skipped":
             reason = t("cli.mcp_sign_in.cancelled")
         else:
             try:

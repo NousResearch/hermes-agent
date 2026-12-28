@@ -99,8 +99,11 @@ def _run_in(root: Path, *command: str, sentinel: str | None = "{root}/state/fact
     """Drive the runner as a caller would; the shim dir is on PATH like any tool dir."""
     env = {**os.environ, "PATH": f"{posix(root / 'shim')}{os.pathsep}{os.environ.get('PATH', '')}"}
     env.pop("__HERMES_ACTIVATED", None)
+    env.pop("__HERMES_TEST_PYTHON", None)
     if sentinel is not None:
         env["__HERMES_ACTIVATED"] = sentinel.replace("{root}", posix(root))
+        # Activation exports both; the test interpreter it names must still exist.
+        env["__HERMES_TEST_PYTHON"] = posix(root / ".venv" / "bin" / "python")
     return subprocess.run(
         [bash(), posix(root / "scripts" / RUNNER.name), *command],
         capture_output=True, text=True, cwd=posix(root), env=env, timeout=60,

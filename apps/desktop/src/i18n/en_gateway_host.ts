@@ -7,6 +7,8 @@ export const enGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Hermes host',
   webappHostDesc:
     'The Webapp always runs on the Hermes host that serves it. The saved connections below are this machine\'s list, shared with the Hermes Desktop app; other gateways are reached through this host.',
+  useTokenInstead: 'Use a session token instead',
+  signInInstead: 'Sign in instead',
   webappOauthPaste: {
     title: 'Finish signing in',
     description:
@@ -71,6 +73,7 @@ export const enGatewayHost: GatewayHostTranslations = {
       'Git for Windows is needed to run commands here. Install it from git-scm.com, then restart Hermes.',
     computerUseOn: 'Computer use available',
     computerUseOff: 'Computer use unavailable',
-    failed: 'Could not change this setting'
+    failed: 'Could not change this setting',
+    notAsked: 'Not asked yet: Hermes asks the first time this agent reaches for this computer.'
   }
 }

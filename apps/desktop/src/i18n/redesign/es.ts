@@ -397,12 +397,12 @@ export const esRedesign: RedesignOverlay = {
       },
       browserRealProfile: {
         description:
-          'Copia los inicios de sesión y las cookies de tu navegador predeterminado en una instantánea administrada con la que navega el agente, y también inicia sesión con ellos en el navegador integrado. Tu perfil en uso nunca se abre directamente. Se aplica a los chats nuevos.',
-        enabledMessage: 'Los chats nuevos navegarán con una instantánea de tu perfil predeterminado del navegador.',
+          'Copia los inicios de sesión y las cookies de tu navegador en una instantánea administrada con la que navega el agente, y también inicia sesión con ellos en el navegador integrado. Tu perfil en uso nunca se abre directamente. Se aplica a los chats nuevos.',
+        enabledMessage: 'Los chats nuevos navegarán con una instantánea de tu perfil del navegador.',
         disabledMessage:
           'Se eliminará la instantánea del perfil y se cerrará su sesión en el navegador integrado; los chats nuevos usan un navegador limpio.',
         prompt: {
-          body: 'Deja que el agente navegue con una instantánea de tu perfil predeterminado del navegador, para que los sitios se abran con la sesión ya iniciada, para el agente y en el navegador integrado.'
+          body: 'Deja que el agente navegue con una instantánea de tu perfil del navegador, para que los sitios se abran con la sesión ya iniciada, para el agente y en el navegador integrado.'
         }
       },
       modelSelectedMessage: model => `${model} se aplica a los chats nuevos.`
@@ -849,6 +849,20 @@ export const esRedesign: RedesignOverlay = {
       targetProfile: (profile: string) => `Se instala para tu agente ${profile}`
     },
     tool: {
+      cronRow: {
+        running: 'Configurando una rutina',
+        leftOutUnnamed: 'Rutina excluida',
+        done: {
+          create: name => `Configurada «${name}»`
+        },
+        unnamed: {
+          create: 'Rutina configurada',
+          update: 'Rutina actualizada',
+          remove: 'Rutina eliminada',
+          pause: 'Rutina pausada',
+          resume: 'Rutina reanudada'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Rutina',
@@ -915,7 +929,8 @@ export const esRedesign: RedesignOverlay = {
     sessionExported: 'Chat exportado',
     sessionExportFailed: 'No se pudo exportar el chat',
     yoloSystem: active => `YOLO ${active ? 'activado' : 'desactivado'} para este chat`,
-    sessionOpenFailed: 'No se pudo abrir este chat'
+    sessionOpenFailed: 'No se pudo abrir este chat',
+    sessionReconnectFailed: 'No se pudo reconectar este chat'
   },
   tips: {
     items: {

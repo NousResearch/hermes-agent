@@ -110,6 +110,11 @@ class TestConnectorsCallers:
             assert anon_auth.current_nous_state()["connectors_token"]["access_token"] == token
         assert presented == []
 
+    def test_a_refused_slot_hands_over_to_the_other_live_slot_without_a_mint(self, nas):
+        held = _persist_guest_tokens(inference=900, connectors=900)
+        assert auth_mod.resolve_nous_access_token(stale_access_token=held["inference"]) == held["connectors"]
+        assert nas.token_requests == []
+
     def test_the_connectors_token_is_persisted_beside_the_inference_slot(self, nas, monkeypatch):
         token = auth_mod.resolve_nous_access_token()
         state = anon_auth.current_nous_state()

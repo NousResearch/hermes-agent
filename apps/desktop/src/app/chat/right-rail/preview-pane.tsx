@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { requestComposerAttachImages, requestComposerFocus, requestComposerInsert } from '@/app/chat/composer/focus'
 import { openGuestContextMenu } from '@/app/context-menu/store'
 import { PanelEmpty } from '@/app/overlays/panel'
+import { useRestoredFileRefresh } from '@/components/chat/file-history-button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
@@ -81,7 +82,7 @@ import {
 import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-state'
 import { previewConsoleState } from './preview-console-store'
 import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
-import { LocalFilePreview, PreviewEmptyState, PreviewModeSwitcher } from './preview-file'
+import { LocalFilePreview, PreviewEmptyState, PreviewFileActions, PreviewModeSwitcher } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
 import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
 import { type PreviewInputEvent } from './preview-input'
@@ -326,6 +327,27 @@ export function PreviewLoadError({
   )
 }
 
+function RemoteHtmlBody({ html, title }: { html: ReturnType<typeof useRemoteHtmlPreviewData>; title: string }) {
+  const { t } = useI18n()
+
+  if (!html.document) {
+    return <PreviewEmptyState body={title} title={html.fullRead ? t.preview.unavailable : t.preview.loading} />
+  }
+
+  return (
+    <PreviewDocumentFrame
+      className="absolute inset-0 size-full border-0 bg-white"
+      key={html.scripts ? 'interactive' : 'static'}
+      referrerPolicy="no-referrer"
+      sandbox={html.scripts ? 'allow-scripts' : ''}
+      srcDoc={html.document}
+      title={title}
+    />
+  )
+}
+
+const filePathOf = (target: PreviewTarget) => target.path || target.source
+
 /** The body of a tab that is not a web page: a generated artifact or a file. */
 function PreviewDocumentBody(props: ComponentProps<typeof LocalFilePreview>) {
   return props.target.kind === 'artifact' ? (
@@ -461,14 +483,9 @@ export function PreviewPane({
   const isRemoteHtmlTarget =
     target.kind === 'file' && target.previewKind === 'html' && Boolean(target.dataUrl || target.transient)
 
-  // The mode lives on the store tab, so only a tab-backed pane can flip it. A
-  // remote HTML file whose data URL failed validation arrives as a source-only
-  // transient target; it has no rendered path to offer.
-  const canRenderHtmlFile =
-    Boolean(tabId) &&
-    target.kind === 'file' &&
-    target.previewKind === 'html' &&
-    (!target.transient || Boolean(target.dataUrl))
+  // Transient remote files have no inline data URL. The warning offers
+  // Preview explicitly; selecting it must never navigate a native webview.
+  const canRenderHtmlFile = Boolean(tabId) && target.kind === 'file' && target.previewKind === 'html'
 
   const selectRenderMode = (next: PreviewRenderMode) => {
     if (tabId) {
@@ -497,7 +514,7 @@ export function PreviewPane({
     }
   }, [tabId, target.kind])
 
-  const isRemoteHtml = isRemoteHtmlTarget && renderMode !== 'source' && Boolean(target.dataUrl)
+  const isRemoteHtml = isRemoteHtmlTarget && renderMode !== 'source'
 
   const webSurface = webPreviewSurface(isWebPreview, isRemoteHtml)
   const usesBrowserIframe = webSurface === 'iframe'
@@ -1056,6 +1073,7 @@ export function PreviewPane({
   }, [appendConsoleEntry, copy.workspaceReloading, currentUrl, reloadPreview, reloadRequest, target.kind])
 
   usePreviewFileWatch(target, sessionId, copy, appendConsoleEntry, reloads.autoRefreshPreview)
+  useRestoredFileRefresh(filePathOf(target), sessionId, reloads.autoRefreshPreview)
 
   // The guest is created ONCE per preview kind and reused across URL changes
   // within the session (#120265): an external target.url change steers the
@@ -1467,6 +1485,7 @@ export function PreviewPane({
             active="rendered"
             modes={['rendered', 'source']}
             onSelect={mode => selectRenderMode(mode === 'source' ? 'source' : 'preview')}
+            trailing={<PreviewFileActions filePath={filePathOf(target)} sessionId={sessionId} />}
           />
         )}
 
@@ -1517,18 +1536,11 @@ export function PreviewPane({
             )}
             ref={hostRef}
           />
-          {isRemoteHtml && (
-            <PreviewDocumentFrame
-              className="absolute inset-0 size-full border-0 bg-white"
-              referrerPolicy="no-referrer"
-              sandbox=""
-              srcDoc={remoteHtml.document || ''}
-              title={target.label || copy.fallbackTitle}
-            />
-          )}
+          {isRemoteHtml && <RemoteHtmlBody html={remoteHtml} title={target.label || copy.fallbackTitle} />}
           {!isWebPreview && (
             <PreviewDocumentBody
               autoReloadKey={reloads.localAutoReloadKey}
+              initialSource={remoteHtml.fullRead}
               onClose={onClose}
               onSelectRendered={canRenderHtmlFile ? () => selectRenderMode('preview') : undefined}
               reloadKey={reloads.localReloadKey}

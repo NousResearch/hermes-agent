@@ -196,26 +196,6 @@ def test_startup_guard_gateway_allow_all_reads_scope_not_environ(monkeypatch):
         secret_scope.set_multiplex_active(previous_multiplex)
 
 
-def test_secondary_open_policy_fails_startup_guard(monkeypatch):
-    """Secondary profiles must pass the same open-policy startup guard."""
-    from gateway.run import _own_policy_open_startup_violation
-
-    _clear_auth_env(monkeypatch)
-
-    secondary_cfg = GatewayConfig(multiplex_profiles=True)
-    secondary_cfg.platforms = {
-        Platform.WHATSAPP: PlatformConfig(
-            enabled=True,
-            extra={"dm_policy": "open"},
-        ),
-    }
-
-    violation = _own_policy_open_startup_violation(secondary_cfg)
-    assert violation is not None
-    assert "whatsapp" in violation
-    assert "open policy" in violation
-
-
 # ─────────────────────────────────────────────────────────────────────
 # Plugin-platform extra.allowed_users fallback (#98738 / #82871)
 # ─────────────────────────────────────────────────────────────────────

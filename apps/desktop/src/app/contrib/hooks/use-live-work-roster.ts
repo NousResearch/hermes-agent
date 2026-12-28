@@ -6,6 +6,12 @@ import { $backgroundRunningSessionIds } from '@/store/composer-status'
 import { $gateway, activeGatewayProfileKey, gatewayRouteState, isActivePrimary } from '@/store/gateway'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
+  $sessionsChangeTick,
+  changeEventsAvailableForConnection,
+  sessionsChangeNoticeForTick,
+  sessionsNoticeMatchesOwner
+} from '@/store/live-sync'
+import {
   $liveWorkRoster,
   $liveWorkRosterRoutes,
   rosterSourceHasWork,
@@ -13,6 +19,7 @@ import {
   setLiveWorkRosterSource
 } from '@/store/live-work-roster'
 import { $portalProjectSessions } from '@/store/portal-projects'
+import { $onBattery, batteryPollInterval } from '@/store/power'
 import {
   $cronSessions,
   $gatewayState,
@@ -29,6 +36,12 @@ import { $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
 
 const POLL_MS = 10_000
+// When `change_events` is available, `sessions.changed` triggers a per-profile
+// probe when a chat moves; idle open sources with no known live work only need
+// a slow backstop to catch work started without touching state.db (or a missed event).
+export const ROSTER_IDLE_BACKSTOP_MS = 120_000
+export const ROSTER_SESSIONS_CHANGE_COALESCE_MS = 1_000
+export const ROSTER_SESSIONS_CHANGE_MIN_GAP_MS = 5_000
 // A closed socket whose last read showed work is re-dialed this often, not every tick.
 const COLD_BUSY_MS = 60_000
 // Window focus re-reads every source at most this often (alt-tab bursts).
@@ -36,6 +49,8 @@ const FOCUS_MIN_GAP_MS = 5_000
 const MAX_BACKOFF_MS = 5 * 60_000
 // Reserved key that no profile name or registry route key can produce.
 const AMBIENT_SOURCE_KEY = '\0ambient'
+
+const isWindowViewed = () => document.visibilityState === 'visible' && document.hasFocus()
 
 interface RosterResult {
   sessions?: unknown[]
@@ -185,6 +200,20 @@ export function useLiveWorkRoster() {
     // the connect (the session list, a newly shown profile) get their first read.
     const sentAt = new Map<string, number>()
     const backoff = new Map<string, { failures: number; until: number }>()
+    const sessionTimers = new Map<string, number>()
+    const dirty = new Set<string>()
+
+    const ownerIdentity = (owner: SessionOwnerScope): { connectionId: null | string; profile: string } => {
+      if (isSessionOwnerRoute(owner)) {
+        return { connectionId: owner.connectionId, profile: owner.profile }
+      }
+
+      if (owner) {
+        return { connectionId: primaryConnection, profile: String(owner) }
+      }
+
+      return { connectionId: primaryConnection, profile: activeGatewayProfileKey() }
+    }
 
     const readSource = async (
       key: string,
@@ -193,6 +222,7 @@ export function useLiveWorkRoster() {
     ) => {
       const at = Date.now()
       sentAt.set(key, at)
+      dirty.delete(key)
       inFlight.add(key)
 
       try {
@@ -244,19 +274,102 @@ export function useLiveWorkRoster() {
         }
       }
 
+      const onBattery = $onBattery.get()
+      const idleCadenceMs = batteryPollInterval(ROSTER_IDLE_BACKSTOP_MS, onBattery)
+      const coldBusyCadenceMs = batteryPollInterval(COLD_BUSY_MS, onBattery)
+
       for (const [key, source] of sources) {
         const last = sentAt.get(key)
         const due = !inFlight.has(key) && !unsupported.has(key) && now >= (backoff.get(key)?.until ?? 0)
+        const busy = rosterSourceHasWork(roster, key) || source.covers.some(sessionId => lit.has(sessionId))
+        const retrying = backoff.has(key)
+        const changeEvents = changeEventsAvailableForConnection(ownerIdentity(source.owner).connectionId)
+        const openCadenceMs = busy || retrying || dirty.has(key) || !changeEvents ? POLL_MS : idleCadenceMs
 
         const warm =
           hydrate ||
-          source.open ||
           last === undefined ||
-          ((rosterSourceHasWork(roster, key) || source.covers.some(id => lit.has(id))) && now - last >= COLD_BUSY_MS)
+          (source.open ? now - last >= openCadenceMs : busy && now - last >= coldBusyCadenceMs)
 
         if (due && warm) {
           void readSource(key, source, ambient)
         }
+      }
+    }
+
+    const probeSourceOnSessionChange = (tick: number) => {
+      if (cancelled || !isWindowViewed()) {
+        return
+      }
+
+      const notice = sessionsChangeNoticeForTick(tick)
+      const sources = rosterSources()
+      const roster = $liveWorkRoster.get()
+      const lit = new Set([...$backgroundRunningSessionIds.get(), ...$delegatingSessionIds.get()])
+      const now = Date.now()
+      current = new Set(sources.keys())
+
+      for (const [key, source] of sources) {
+        if (!source.open || unsupported.has(key)) {
+          continue
+        }
+
+        const id = ownerIdentity(source.owner)
+
+        if (!changeEventsAvailableForConnection(id.connectionId)) {
+          continue
+        }
+
+        const busy = rosterSourceHasWork(roster, key) || source.covers.some(sessionId => lit.has(sessionId))
+
+        if (busy || now < (backoff.get(key)?.until ?? 0)) {
+          continue
+        }
+
+        if (!sessionsNoticeMatchesOwner(notice, id.connectionId, id.profile)) {
+          continue
+        }
+
+        if (inFlight.has(key)) {
+          dirty.add(key)
+          continue
+        }
+
+        if (sessionTimers.has(key)) {
+          continue
+        }
+
+        const since = now - (sentAt.get(key) ?? -Infinity)
+        const delay = Math.max(ROSTER_SESSIONS_CHANGE_COALESCE_MS, ROSTER_SESSIONS_CHANGE_MIN_GAP_MS - since)
+        const handle = window.setTimeout(() => {
+          sessionTimers.delete(key)
+          const gateway = $gateway.get()
+
+          if (
+            cancelled ||
+            !gateway ||
+            !isWindowViewed() ||
+            unsupported.has(key) ||
+            Date.now() < (backoff.get(key)?.until ?? 0)
+          ) {
+            return
+          }
+
+          if (inFlight.has(key)) {
+            dirty.add(key)
+
+            return
+          }
+
+          const freshSources = rosterSources()
+          current = new Set(freshSources.keys())
+          const fresh = freshSources.get(key)
+
+          if (fresh?.open) {
+            void readSource(key, fresh, ambientRequestFor(gateway))
+          }
+        }, delay)
+        sessionTimers.set(key, handle)
       }
     }
 
@@ -280,23 +393,78 @@ export function useLiveWorkRoster() {
       $unlistedSessionOwnerRows.listen(syncCurrentRoutes),
       $portalProjectSessions.listen(syncCurrentRoutes),
       $sessionOwnerHintsVersion.listen(syncCurrentRoutes),
-      $sessionTiles.listen(syncCurrentRoutes)
+      $sessionTiles.listen(syncCurrentRoutes),
+      $sessionsChangeTick.listen(probeSourceOnSessionChange)
     ]
+
+    let timer: null | number = null
+
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer)
+        timer = null
+      }
+    }
+
+    const startTimer = () => {
+      if (timer === null) {
+        timer = window.setInterval(() => {
+          if (isWindowViewed()) {
+            refresh(false)
+          }
+        }, POLL_MS)
+      }
+    }
+
+    const syncViewed = () => {
+      if (isWindowViewed()) {
+        startTimer()
+        hydrate()
+      } else {
+        stopTimer()
+
+        for (const handle of sessionTimers.values()) {
+          window.clearTimeout(handle)
+        }
+
+        sessionTimers.clear()
+      }
+    }
 
     hydrate()
 
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        refresh(false)
-      }
-    }, POLL_MS)
+    if (isWindowViewed()) {
+      startTimer()
+    }
 
-    window.addEventListener('focus', hydrate)
+    const onPowerResume = () => {
+      if (cancelled) {
+        return
+      }
+
+      lastHydrate = Date.now()
+      backoff.clear()
+      refresh(true)
+    }
+
+    window.addEventListener('focus', syncViewed)
+    window.addEventListener('blur', syncViewed)
+    document.addEventListener('visibilitychange', syncViewed)
+    const unsubscribePower = window.hermesDesktop?.onPowerResume?.(onPowerResume)
 
     return () => {
       cancelled = true
-      window.clearInterval(timer)
-      window.removeEventListener('focus', hydrate)
+      stopTimer()
+
+      for (const handle of sessionTimers.values()) {
+        window.clearTimeout(handle)
+      }
+
+      sessionTimers.clear()
+      window.removeEventListener('focus', syncViewed)
+      window.removeEventListener('blur', syncViewed)
+      document.removeEventListener('visibilitychange', syncViewed)
+      unsubscribePower?.()
       unsubscribers.forEach(unsubscribe => unsubscribe())
       $liveWorkRosterRoutes.set({})
     }

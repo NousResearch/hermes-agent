@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { observeDesktopAppearance } from '@/app/contrib/hooks/use-desktop-metrics'
 import type { DesktopConnectionsRegistry } from '@/global'
 
 import { $connectionsRegistry } from './connection-registry-state'
@@ -16,7 +17,11 @@ import {
   resetConnectionMetricsForTests,
   setConnectionMetricsPermit
 } from './desktop-connection-metrics'
+import { setPortalDensity } from './portal-density'
+import { setPortalSidebarStyle } from './portal-sidebar-style'
+import { setSessionListDensity } from './session-list-density'
 import type { SharedMetricsRequester } from './shared-metrics'
+import { $shellChoice } from './shell-variant'
 
 // Real dates: unsent days older than a week are pruned on every write.
 const DAY2 = Date.now()
@@ -68,6 +73,10 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setPortalDensity('comfortable')
+  setPortalSidebarStyle('cards')
+  setSessionListDensity('compact')
+  $shellChoice.set(null)
   $connectionsRegistry.set(null)
 })
 
@@ -97,6 +106,7 @@ describe('desktop connection metrics', () => {
     await flushConnectionDays(request, 'scope-ssh', DAY2)
     await flushConnectionDays(request, 'scope-ssh', DAY2)
 
+    expect(lost.calls).toEqual(calls)
     expect(lost.calls).toHaveLength(1)
     expect(calls).toHaveLength(1)
     expect(calls[0].method).toBe('shared_metrics.desktop_connections')
@@ -109,10 +119,14 @@ describe('desktop connection metrics', () => {
         distinct_backends: 3,
         launch_mode: 'last_used',
         oauth_auth: 1,
+        portal_density: 'comfortable',
         primary_kind: 'ssh',
         saved_cloud: 1,
         saved_remote: 1,
         saved_ssh: 1,
+        session_list_density: 'compact',
+        shell: 'redesign',
+        sidebar_style: 'cards',
         token_auth: 1
       },
       switches: expect.arrayContaining([
@@ -132,6 +146,117 @@ describe('desktop connection metrics', () => {
     expect(localStorage.getItem(CONNECTION_METRICS_KEY)).toBeNull()
   })
 
+  it('keeps the last consented interaction, not a later change or a withdrawn scope', async () => {
+    const day = Date.parse(new Date(DAY1).toISOString().slice(0, 10))
+
+    await noteConnectionInUse('older', 'c-ssh', day)
+    await noteConnectionInUse('local', null, day + 1)
+    setPortalSidebarStyle('slim')
+    setPortalDensity('compact')
+    setSessionListDensity('detailed')
+    $shellChoice.set(false)
+    const pending = noteConnectionInUse('local', null, day + 2)
+
+    setPortalSidebarStyle('rows')
+    $shellChoice.set(true)
+    await pending
+    await renameConnectionMetricsScope('local', 'new')
+    await noteConnectionInUse('older', 'c-ssh', day + 3)
+    await purgeConnectionMetrics('older')
+    setConnectionMetricsPermit(() => false)
+    await noteConnectionInUse('new', null, day + 4)
+    setConnectionMetricsPermit(() => true)
+
+    const { calls, request } = recorder()
+
+    await flushConnectionDays(request, 'new', DAY2)
+    expect(calls[0].params.inventory).toMatchObject({
+      portal_density: 'compact',
+      session_list_density: 'detailed',
+      shell: 'classic',
+      sidebar_style: 'slim'
+    })
+  })
+
+  it('updates the last press when the picker commits, never from activation or a peer alone', async () => {
+    const button = document.createElement('button')
+
+    document.body.append(button)
+    button.focus()
+    const stop = observeDesktopAppearance()
+
+    try {
+      await activateConnectionScope('local')
+      setPortalSidebarStyle('slim')
+      // Drain serialized writes without adding an interaction to this scope.
+      await purgeConnectionMetrics('unused')
+      expect(localStorage.getItem(CONNECTION_METRICS_KEY)).toBeNull()
+      await noteConnectionInUse('local', null)
+      button.onclick = () => setPortalSidebarStyle('rows')
+      button.click()
+      button.blur()
+      setPortalSidebarStyle('cards')
+      button.focus()
+      await activateConnectionScope('local')
+      setPortalSidebarStyle('slim')
+      await purgeConnectionMetrics('unused')
+      expect(localStorage.getItem(CONNECTION_METRICS_KEY)).toContain('"rows"')
+    } finally {
+      stop()
+      button.remove()
+    }
+  })
+
+  it('does not let a fresh opt-in authorize a queued layout from the previous permit', async () => {
+    localStorage.setItem('first-permit', '1')
+    setConnectionMetricsPermit(() => 'first-permit')
+    const pending = noteConnectionInUse('local', null)
+
+    localStorage.removeItem('first-permit')
+    localStorage.setItem('new-permit', '1')
+    setConnectionMetricsPermit(() => 'new-permit')
+    await pending
+    expect(localStorage.getItem(CONNECTION_METRICS_KEY)).toBeNull()
+    await activateConnectionScope('local')
+    await noteConnectionInUse('local', null)
+    expect(localStorage.getItem(CONNECTION_METRICS_KEY)).toContain('"cards"')
+  })
+
+  it('refreshes an unchanged window after a peer replaced its sample', async () => {
+    const day = Date.parse(new Date(DAY1).toISOString().slice(0, 10))
+
+    await noteConnectionInUse('local', null, day)
+    const initial = localStorage.getItem(CONNECTION_METRICS_KEY) ?? ''
+
+    expect(initial).toContain('"cards"')
+    const changed = initial.replace('"cards"', '"rows"')
+
+    localStorage.setItem(CONNECTION_METRICS_KEY, changed)
+    window.dispatchEvent(new StorageEvent('storage', { key: CONNECTION_METRICS_KEY, newValue: changed }))
+    await noteConnectionInUse('local', null, day + 1)
+    expect(localStorage.getItem(CONNECTION_METRICS_KEY)).toContain('"cards"')
+  })
+
+  it('follows a delayed withdrawal through rename without deleting a reused name', async () => {
+    localStorage.setItem('old-permit', '1')
+    setConnectionMetricsPermit(() => 'old-permit')
+    setPortalSidebarStyle('rows')
+    await noteConnectionInUse('old', 'c-ssh', DAY1)
+    await renameConnectionMetricsScope('old', 'renamed')
+    localStorage.setItem('fresh-permit', '1')
+    setConnectionMetricsPermit(() => 'fresh-permit')
+    setPortalSidebarStyle('slim')
+    await noteConnectionInUse('old', null, DAY1)
+    localStorage.removeItem('old-permit')
+    await purgeConnectionMetrics('old', 'old-permit')
+    expect(localStorage.getItem(CONNECTION_METRICS_KEY)).not.toContain('"rows"')
+    const { calls, request } = recorder()
+
+    await flushConnectionDays(request, 'old', DAY2)
+    expect(calls[0].params).toMatchObject({ inventory: { sidebar_style: 'slim' }, used_kinds: ['local'] })
+    expect(JSON.stringify(calls)).not.toContain('permit')
+  })
+
   it('drops pending outcomes when another profile is published before consent resolves', async () => {
     releaseConnectionScope('hold')
     noteConnectionSwitch('ssh', false, 'ok', DAY1)
@@ -145,6 +270,7 @@ describe('desktop connection metrics', () => {
     await flushConnectionDays(request, 'scope-remote', DAY2)
 
     expect(calls).toHaveLength(1)
+    expect(calls[0].params.inventory).not.toHaveProperty('sidebar_style')
     expect(calls[0].params.switches).toEqual([{ count: 1, kind: 'remote', outcome: 'ok', trigger: 'switch' }])
   })
 

@@ -12,7 +12,7 @@ import path from 'node:path'
 import type { UpdaterApplyResultWire } from './index'
 
 export type UpdateRunOutcome = 'success' | 'failed' | 'noop' | 'refused'
-export type UpdateFailedStage = 'download' | 'verify' | 'apply' | 'restart' | 'other'
+export type UpdateFailedStage = 'download' | 'prepare' | 'verify' | 'apply' | 'restart' | 'other'
 
 export const PENDING_UPDATE_RUN_FILE = 'update-metric-pending.json'
 
@@ -20,9 +20,11 @@ const PENDING_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
 // The strategies throw plain Errors with human text; the last progress stage
 // they announced is the only message-free signal of where a run died.
+// `prepare` runs BEFORE the installer (signature/package checks on the
+// download), so it is its own pre-apply stage, never post-apply `verify`.
 const FAILED_STAGE_BY_PROGRESS: Readonly<Record<string, UpdateFailedStage>> = {
   fetch: 'download',
-  prepare: 'verify',
+  prepare: 'prepare',
   restart: 'apply'
 }
 

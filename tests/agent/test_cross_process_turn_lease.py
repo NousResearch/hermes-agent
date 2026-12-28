@@ -426,43 +426,14 @@ def test_pre_admission_user_row_in_history_is_flushed_once():
     ]
     assert db.append_messages_batch.call_count == 1
 
+    # Pre-call repair joins the two inputs in memory. A later flush must not
+    # rewrite the first stored row with the follow-up that already has its own row.
+    from session_rules.turns import repair_message_sequence
 
-def test_run_conversation_second_turn_after_lease_wait_abort(monkeypatch):
-    db = _DB()
-    agent = _agent_with_db(db)
-    turns = {"n": 0}
-
-    def acquire_then_succeed(session_id, holder, **kwargs):
-        db.events.append(("acquire", session_id, holder))
-        should_abort = kwargs.get("should_abort")
-        if turns["n"] == 0:
-            agent._interrupt_requested = True
-            agent._interrupt_message = "follow-up while waiting"
-            assert should_abort()
-            return False
-        assert not should_abort()
-        return True
-
-    db.acquire_session_turn_lease = acquire_then_succeed
-
-    def fake_run(_agent, _message, _system, history, *_args, **_kwargs):
-        return {"final_response": "ok", "messages": history, "failed": False}
-
-    monkeypatch.setattr("agent.conversation_loop.run_conversation", fake_run)
-    first = AIAgent.run_conversation(
-        agent,
-        "new message",
-        conversation_history=[{"role": "user", "content": "stale"}],
-    )
-    assert first.get("interrupted") is True
-    turns["n"] = 1
-    second = AIAgent.run_conversation(
-        agent,
-        "follow-up",
-        conversation_history=[{"role": "user", "content": "stale"}],
-    )
-    assert second["final_response"] == "ok"
-    assert agent._interrupt_requested is False
+    repair_message_sequence(agent, messages)
+    assert messages[-1]["content"] == "original\n\nfollow-up"
+    agent._flush_messages_to_session_db(messages, conversation_history=history)
+    assert db.append_messages_batch.call_count == 1
 
 
 def test_carried_input_survives_waited_reload_on_follow_up_turn(monkeypatch):

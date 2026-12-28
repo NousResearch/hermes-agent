@@ -78,10 +78,9 @@ class TestPeerRecoveryExcludesDelegateChildren:
 
     def test_parent_ended_session_switch_does_not_hand_the_thread_to_the_child(self, db, store):
         parent = _parent(db)
-        child = _keyed_child(db, parent, {"_delegate_from": parent})
+        _keyed_child(db, parent, {"_delegate_from": parent})
         end_session(db, parent, "session_switch")
         assert _route(store) is None
-        assert _route(store) != child
 
     def test_route_falls_back_to_the_parent_when_the_child_ended(self, db, store):
         parent = _parent(db)

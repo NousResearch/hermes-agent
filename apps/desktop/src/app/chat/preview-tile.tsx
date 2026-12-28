@@ -16,6 +16,7 @@ import {
   $developerToolShown,
   DEVELOPER_TOOL_PANEL_WIDTH,
   hiddenByPanelToggle,
+  hideDeveloperToolPanel,
   inDeveloperToolPanel,
   portalPreviewHostPane,
   prepareDeveloperToolPanel
@@ -28,6 +29,7 @@ import {
   $narrowViewport,
   closeTabPane,
   revealTreePane,
+  setTreePaneHidden,
   treePanesWithPrefix
 } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
@@ -36,11 +38,13 @@ import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { translateNow } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
   $browserPages,
   $dockedVisiblePreviewTabs,
+  $offscreenPreviewOpen,
   $poppedBrowserTabIds,
   $previewReveal,
   $previewTabs,
@@ -215,7 +219,8 @@ function BrowserTabLabel({ tabId }: { tabId: string }) {
 /** The tab's lead glyph — the same file/tool icon family the file tree and code
  *  fences resolve through, so a `.tsx` peek and its sidebar row agree. */
 function PreviewTabLead({ tabId }: { tabId: string }) {
-  const target = targetFor(tabId)
+  // Subscribed: the tab around it draws again only for its own changes.
+  const target = useStoreSelector($previewTabs, () => targetFor(tabId))
 
   if (!target) {
     return null
@@ -430,6 +435,7 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   // Browser's pane leaves the docked tree for good.
   source: $dockedVisiblePreviewTabs,
   retain: retainHiddenPreview,
+  offscreenOpen: $offscreenPreviewOpen,
   retainLimit: HIDDEN_LIVE_PREVIEW_LIMIT,
   key: tab => tab.id,
   prefix: PREVIEW_TILE_PREFIX,
@@ -441,6 +447,18 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   dir: tab => (existingPreviewAnchor(tab.id) ? 'center' : 'right'),
   anchor: tab => existingPreviewAnchor(tab.id),
   minWidth: '22rem',
+  // A Browser stacked into the tool panel folds with it on a deep sash drag (the left
+  // sidebar's mirror): hide the panel's tools first; alone in a zone of its own, the tile
+  // hides itself — its rail tab still reveals it, and the fold writes no size so it comes
+  // back at its width.
+  dragCollapseBelow: 'var(--developer-tool-panel-collapse-width, 0px)',
+  onDragCollapse: tabId => {
+    const paneId = previewPaneId(tabId)
+
+    if (!hideDeveloperToolPanel(paneId)) {
+      setTreePaneHidden(paneId, true)
+    }
+  },
   // The redesign's tool panel shares one width across its tools (redesign/developer-tool-panel.ts).
   width: () => ($portalShell.get() ? DEVELOPER_TOOL_PANEL_WIDTH : undefined),
   // Below wide the redesign shows a side tool as a sheet over the full-width

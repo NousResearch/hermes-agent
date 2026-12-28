@@ -10,6 +10,7 @@ tier: community
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/KaanDRoid/hermes-cutroom/blob/c2d6f9400a84dec3757119665a14262a8c0b5c31/README.md
 readme: true
+image: https://raw.githubusercontent.com/KaanDRoid/hermes-cutroom/c2d6f9400a84dec3757119665a14262a8c0b5c31/docs/brand/png/cutroom-banner-1200x600.png
 screenshots:
   - https://raw.githubusercontent.com/KaanDRoid/hermes-cutroom/c2d6f9400a84dec3757119665a14262a8c0b5c31/docs/screenshots/edit.png
   - https://raw.githubusercontent.com/KaanDRoid/hermes-cutroom/c2d6f9400a84dec3757119665a14262a8c0b5c31/docs/screenshots/layout.png

@@ -2,10 +2,11 @@
 """Judge a downloaded skills-index.json and print ``status=``/``detail=``/``summary=`` output lines.
 
 Run by ``.github/workflows/skills-index-freshness.yml`` after it downloads the live
-``/docs/api/skills-index.json``; the step appends stdout to ``$GITHUB_OUTPUT``. The index is
-``degraded`` when it is more than 26 hours old, a major source has collapsed below its floor, or
-the total falls under 1500. ``parse-failed`` and ``invalid-shape`` cover a file that is not the
-expected JSON. Every verdict exits 0 so the workflow's issue step decides what to do.
+``hermes-assets.nousresearch.com/api/skills-index.json``; the step appends stdout to ``$GITHUB_OUTPUT``. The index is
+``degraded`` when it is more than 26 hours old, contains a retired source, a major source has
+collapsed below its floor, or the total falls under 1500. ``parse-failed`` and ``invalid-shape``
+cover a file that is not the expected JSON. Every verdict exits 0 so the workflow's issue step
+decides what to do.
 """
 
 from __future__ import annotations
@@ -15,18 +16,17 @@ import json
 import sys
 from collections import Counter
 from datetime import UTC, datetime
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.ci.validate_deploy_index import is_retired
 
 MAX_AGE_HOURS = 26
-MIN_TOTAL = 1500
-# Same as build_skills_index.py EXPECTED_FLOORS.
-SOURCE_FLOORS = {
-    "skills.sh": 100,
-    "lobehub": 100,
-    "clawhub": 50,
-    "official": 50,
-    "github": 30,
-    "browse-sh": 50,
-}
+POLICY = json.loads(Path(__file__).with_name("skills-index-policy.json").read_text(encoding="utf-8-sig"))
+MIN_TOTAL = POLICY["minTotal"]
+SOURCE_FLOORS = POLICY["sourceFloors"]
 
 
 def _one_line(value) -> str:
@@ -57,10 +57,10 @@ def evaluate(data, now: datetime) -> list[str]:
     issues = []
     if age_hours is not None and age_hours > MAX_AGE_HOURS:
         issues.append(f"Index is {age_hours:.1f}h old (limit {MAX_AGE_HOURS}h)")
+    if any(is_retired(s) for s in skills):
+        issues.append("Index contains a retired skill source")
     for src, floor in SOURCE_FLOORS.items():
         count = by_src.get(src, 0)
-        if src == "skills.sh":
-            count = by_src.get("skills.sh", 0) + by_src.get("skills-sh", 0)
         if count < floor:
             issues.append(f"{src}: {count} < {floor}")
     if total < MIN_TOTAL:

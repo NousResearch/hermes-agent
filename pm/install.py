@@ -14,12 +14,17 @@ from pathlib import Path
 from typing import Optional
 
 from pm import paths
+from pm.artifact_mirror import resolve_artifacts
 from pm.downloader import DownloadPaused, ProgressFn
 from pm.environments import remember_inherited_path
 from pm.filesystem import native, remove_tree, retry_held
 from pm.lock import Facts, Lockfile
+from pm.lookup import shared
 from pm.nix_admission import REMEDY as NIX_REMEDY, NixPackage, nix_package
-from pm.package import InstallError, Package, Runner, StatePackage, compose_env, denied_entry_remedy, denied_store_entry
+from pm.package import (
+    InstallError, Package, Runner, StatePackage, application_control_remedy, compose_env,
+    denied_entry_remedy, denied_store_entry,
+)
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection, StagedUpdate
 from pm.registry import get_package, walk
 from pm.store import (Store, current_target, digest_matches, entry_component, fetch_entry_name,
@@ -100,6 +105,8 @@ def _installed_location(package: Package, lockfile: Lockfile, target: str, *,
     for root in search_roots:
         store = Store(root)
         if root_facts is not None:
+            if root not in root_facts:
+                root_facts[root] = Facts(root / "facts.json")
             facts = root_facts[root]
         else:
             facts = _facts() if root == primary else Facts(root / "facts.json")
@@ -114,7 +121,7 @@ def _installed_location(package: Package, lockfile: Lockfile, target: str, *,
             binary = package.binary(store.entry(fact["entry"]), target)
             if binary is not None and not binary.is_file():
                 continue
-            if binary is not None and target == current_target() and not _heal_exec_bit(binary, heal=heal):
+            if binary is not None and target == shared("target", current_target) and not _heal_exec_bit(binary, heal=heal):
                 continue
             if verify and not _entry_verified(package, fact, store, target):
                 continue
@@ -176,7 +183,7 @@ def _identity(lockfile: Lockfile, name: str, target: str):
     """The identity the lock currently pins for `name` on `target`:
     (target, tuple(artifact sha256s)) — or None when the lock pins no
     artifacts (nothing digest-bound to compare)."""
-    artifacts = lockfile.artifacts(name, target)
+    artifacts = resolve_artifacts(lockfile.artifacts(name, target), target)
     if not artifacts:
         return None
     return (target, tuple(a["sha256"] for a in artifacts))
@@ -364,7 +371,8 @@ def _publish_entry(package, store, staged, entry, previous_entry, target):
             store.publish(staged, entry.name)
         reason = package.verify(entry, target)
         if reason:
-            raise InstallError(package.name, f"published entry failed verification: {reason}")
+            raise InstallError(package.name, f"published entry failed verification: {reason}",
+                               application_control_remedy(target, reason))
         yield
     except BaseException:
         if previous_entry.exists():
@@ -517,7 +525,7 @@ def _install(
     if getattr(package, "pin_only", False):
         return entry
     entry_component(entry_name)
-    artifacts = lockfile.artifacts(package.name, target)
+    artifacts = resolve_artifacts(lockfile.artifacts(package.name, target), target)
     pin = json.dumps({"target": target, "sha256": [a["sha256"] for a in artifacts]})
     commit_guard = _commit_lock if _commit_lock is not None else nullcontext()
 
@@ -577,7 +585,11 @@ def _install(
                     repaired = True
                     reason, remedy = package.repair_staged_verification(staged, target, reason)
                 if reason:
-                    raise InstallError(package.name, f"staged entry failed verification: {reason}", remedy)
+                    raise InstallError(
+                        package.name,
+                        f"staged entry failed verification: {reason}",
+                        remedy or application_control_remedy(target, reason),
+                    )
                 if facts is None:
                     (staged / ".pm-stage-pin.json").write_text(pin, encoding="utf-8")
                 with commit_guard:
@@ -712,11 +724,19 @@ def ensure(
     return Runner(name, env_for(name, base_env=base_env))
 
 
+def _store_snapshot() -> tuple[tuple[Path, ...], dict[Path, Facts]]:
+    """Share installed facts within a single lookup (and one ``one_store_lookup`` block), never across commands."""
+    primary = paths.store_root()
+    roots = tuple(dict.fromkeys((primary, paths.writable_store_root())))
+    # Only consult the writable fallback when a package misses the primary.
+    return roots, {primary: shared("facts", _facts)}
+
+
 def env_for(*names: str, base_env: Optional[dict] = None) -> dict[str, str]:
     """Composed env of already-installed packages only. Never installs,
     never raises on missing packages — they contribute nothing."""
-    lockfile = _lockfile()
-    target = current_target()
+    lockfile = shared("lockfile", _lockfile)
+    target = shared("target", current_target)
     known = []
     for name in names:
         try:
@@ -728,10 +748,12 @@ def env_for(*names: str, base_env: Optional[dict] = None) -> dict[str, str]:
     # One deps-first walk over every name: walking each name alone repeats a shared
     # dependency after an earlier dependent (node after npm, again for pnpm), and the
     # repeat would put node's bundled npm ahead of the pinned one on PATH.
-    for package in walk(known):
-        if package.internal:
-            continue
-        location = _installed_location(package, lockfile, target)
+    packages = [package for package in walk(known) if not package.internal]
+    if not packages:
+        return compose_env(diffs, base=base_env)
+    roots, root_facts = _store_snapshot()
+    for package in packages:
+        location = _installed_location(package, lockfile, target, roots=roots, root_facts=root_facts)
         if location:
             facts, store = location
             diffs.append(facts.env_for(package.name, store.root))
@@ -1179,13 +1201,15 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
         receipt.finalize(outcome, 0 if outcome == "ok" else 1, token=token)
 
 
-def drift(*, include_venv: bool = True) -> dict[str, str]:
+def drift(*, include_venv: bool = True, venv_current: bool | None = None) -> dict[str, str]:
     """Cheap stamp comparisons of the installed state
     against the lockfile. Maps package names to reasons; empty means healthy. Never
     installs, never touches the network. An install pm has never touched
     (no installed-state file) reports nothing — pm only vouches for what
     it installed. Lockfile packages this build doesn't know (version skew
-    during a partial update) are skipped, not fatal."""
+    during a partial update) are skipped, not fatal. *venv_current* is a
+    verdict the caller computed moments ago (the launch's), used instead of
+    recomputing the dependency stamp."""
     if not paths.facts_path().is_file() and not paths.runtime_facts_path().is_file():
         return {}
     if nix_package() is not None:
@@ -1214,16 +1238,17 @@ def drift(*, include_venv: bool = True) -> dict[str, str]:
         venv = None
     if include_venv and venv is not None and (paths.runtime_facts_path().is_file() or facts.get("venv") is not None):
         try:
-            if not venv_is_current():
+            if not (venv_is_current() if venv_current is None else venv_current):
                 problems["venv"] = "out of sync with uv.lock"
         except (OSError, RuntimeError, ValueError) as exc:
             problems["venv"] = str(exc)
     return problems
 
 
-def check(*, include_venv: bool = True) -> list[str]:
+def check(*, include_venv: bool = True, venv_current: bool | None = None) -> list[str]:
     """Human-readable startup diagnostics. Use drift() for package identities."""
-    return [f"{name}: {reason}" for name, reason in drift(include_venv=include_venv).items()]
+    return [f"{name}: {reason}"
+            for name, reason in drift(include_venv=include_venv, venv_current=venv_current).items()]
 
 
 def _dependents_first(names: list[str]) -> list[str]:
@@ -1255,14 +1280,12 @@ def _store_path_dirs() -> list[str]:
     not fully installed contributes nothing: store npm over a missing store
     node would run the user's node, a partial toolchain. Never installs."""
 
-    lockfile = _lockfile()
-    target = current_target()
+    lockfile = shared("lockfile", _lockfile)
+    target = shared("target", current_target)
     # Resolved once per call, not once per package: each resolution walks the install stamp and
     # payload manifest from disk and re-reads facts.json, and every terminal command composes this
     # PATH (~11 ms -> <1 ms).
-    primary = paths.store_root()
-    roots = tuple(dict.fromkeys((primary, paths.writable_store_root())))
-    root_facts = {root: _facts() if root == primary else Facts(root / "facts.json") for root in roots}
+    roots, root_facts = _store_snapshot()
     locations: dict[str, object] = {}
 
     def located(package):
@@ -1299,7 +1322,7 @@ def _store_path_dirs() -> list[str]:
     return dirs
 
 
-def activate(*, allow_incomplete: bool = False) -> list[str]:
+def activate(*, allow_incomplete: bool = False, venv_current: bool | None = None) -> list[str]:
     """Make the installed store usable: put its tool dirs at the FRONT of
     os.environ['PATH'] so reactive `shutil.which('git'|'node'|'ffmpeg'|...)`
     resolves the bundled binaries, never a user copy that sorts earlier.
@@ -1322,7 +1345,7 @@ def activate(*, allow_incomplete: bool = False) -> list[str]:
 
     # The venv verdict is discarded here, and computing it imports application
     # config readers (ruamel) that the bare update interpreter does not carry.
-    problems = check(include_venv=not allow_incomplete)
+    problems = check(include_venv=not allow_incomplete, venv_current=venv_current)
     path = os.environ.get("PATH", "")
     first = store_first_path(path)
     if first != path:

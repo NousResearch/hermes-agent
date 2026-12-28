@@ -55,11 +55,12 @@ def _deferred_room(tmp_path, monkeypatch, store):
 def test_retry_drops_the_old_attempts_progress_and_rows_name_their_thread_and_round(tmp_path, monkeypatch, store):
     service, task_id, _lease = _deferred_room(tmp_path, monkeypatch, store)
     # The first attempt was last seen in a tool long ago.
-    record_task_progress("room", task_id, 1, {"task_id": task_id, "tool": "terminal", "progress_at": 1.0})
+    record_task_progress("room", task_id, 1, {"task_id": task_id, "tool": "terminal", "progress_at": 1.0},
+                         owner=service.progress_owner)
 
     service.retry_room_task("room", task_id=task_id, member_id="worker", execution_generation=1)
 
-    assert task_progress("room", task_id, 1) == {}
+    assert task_progress("room", task_id, 1, owner=service.progress_owner) == {}
     [row] = [a for a in service.status("room")["member_activity"] if a["member_id"] == "worker"]
     assert row["status"] == "queued" and "tool" not in row and "progress_at" not in row
     assert (row["thread_id"], row["round_index"]) == ("thread", 0)

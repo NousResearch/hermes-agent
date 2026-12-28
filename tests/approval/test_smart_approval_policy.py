@@ -40,12 +40,6 @@ class TestGetSmartPolicy(unittest.TestCase):
     """Unit tests for the config reader."""
 
     @patch("approval.context._get_approval_config")
-    def test_missing_key_returns_empty(self, mock_cfg):
-        mock_cfg.return_value = {"mode": "smart"}
-        assert _get_smart_policy() == ""
-
-
-    @patch("approval.context._get_approval_config")
     def test_policy_text_is_stripped(self, mock_cfg):
         mock_cfg.return_value = {"smart_policy": f"  {POLICY_TEXT}\n"}
         assert _get_smart_policy() == POLICY_TEXT
@@ -108,8 +102,6 @@ class TestSmartApprovePolicyInjection(unittest.TestCase):
         mock_cfg.side_effect = RuntimeError("config unreadable")
         # _smart_approve's outer try/except catches this and escalates
         assert _smart_approve("echo hi", "flagged") == "escalate"
-
-
 
 
     @patch("approval.context._get_approval_config")

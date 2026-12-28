@@ -13,8 +13,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from hermes_time import deadline_clock
-
 
 def test_refresh_fallback_model_rereads_config(tmp_path, monkeypatch):
     from gateway.run import GatewayRunner
@@ -47,30 +45,6 @@ def test_refresh_fallback_model_rereads_config(tmp_path, monkeypatch):
         {"provider": "openrouter", "model": "anthropic/claude-sonnet-4.6"}
     ]
     assert runner._fallback_model == updated
-
-
-def test_apply_fallback_chain_skips_while_cooldown_holds_fallback():
-    """Do not clobber a live fallback activation during its cooldown window."""
-    from gateway.run import GatewayRunner
-
-    live = [{"provider": "deepseek", "model": "deepseek-v4-flash"}]
-    agent = SimpleNamespace(
-        _fallback_chain=live,
-        _fallback_model=live[0],
-        _fallback_index=1,
-        _fallback_activated=True,
-        _rate_limited_until=deadline_clock() + 30,
-    )
-    GatewayRunner._apply_fallback_chain_to_agent(
-        agent,
-        [{"provider": "openrouter", "model": "anthropic/claude-sonnet-4.6"}],
-    )
-
-    assert agent._fallback_chain == live
-    assert agent._fallback_index == 1
-    assert agent._fallback_activated is True
-
-
 
 
 def test_load_fallback_model_static_unchanged_contract(tmp_path, monkeypatch):

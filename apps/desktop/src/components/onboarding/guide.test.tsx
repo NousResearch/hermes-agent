@@ -139,6 +139,35 @@ it('releases the real provider picker for local settings and resumes only on req
   expect($guideScope.get()).toMatchObject({ connectionId: null, profile: 'default' })
 })
 
+it('puts Use free model last, after Check readiness and Connect a provider (HADESK-1084)', async () => {
+  const previous = transport.request.getMockImplementation()!
+  transport.request.mockImplementation(async (method: string, params?: Record<string, unknown>) =>
+    method === 'free_tier.status'
+      ? {
+          available: true,
+          enabled: true,
+          has_guest: false,
+          label: 'Nous · free tier',
+          model: 'free',
+          notice_pending: false
+        }
+      : previous(method, params)
+  )
+  await decideOnboarding(transport.request as never, true)
+  render(<DesktopOnboardingOverlay enabled profile="default" requestGateway={transport.request as never} />)
+
+  const dialog = await screen.findByRole('dialog')
+  await screen.findByRole('button', { name: enFirstRun.guide.freeModel })
+
+  const row = dialog.querySelector('.justify-end')
+  expect(row).toBeTruthy()
+  expect(Array.from(row!.querySelectorAll('button')).map(button => button.textContent?.trim())).toEqual([
+    enFirstRun.guide.check,
+    enFirstRun.guide.providers,
+    enFirstRun.guide.freeModel
+  ])
+})
+
 it('shows old-runtime upgrade instructions and retries setup without creating a conversation', async () => {
   transport.request.mockRejectedValue(new Error('Invalid params: sessionless [type=extra_forbidden]'))
   await decideOnboarding(transport.request as never, true)

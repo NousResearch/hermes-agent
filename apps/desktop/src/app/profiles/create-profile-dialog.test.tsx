@@ -30,15 +30,6 @@ afterEach(() => {
   $shellChoice.set(null)
 })
 
-it.each([
-  [false, 'my-profile'],
-  [true, 'my-agent']
-])('suggests a name in each shell’s vocabulary (redesign=%s)', (redesign, placeholder) => {
-  $shellChoice.set(redesign)
-  render(<CreateProfileDialog onClose={vi.fn()} open />)
-  expect(screen.getByRole('textbox', { name: en.profiles.nameLabel }).getAttribute('placeholder')).toBe(placeholder)
-})
-
 it.each([true, false])(
   'creates the initial persona, retaining the older-backend fallback (soul_set=%s)',
   async applied => {

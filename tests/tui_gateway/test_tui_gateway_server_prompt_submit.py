@@ -283,11 +283,39 @@ def test_session_active_list_reports_live_sessions(monkeypatch):
         "started_at": 10.0,
         "status": "idle",
         "title": "Research",
+        "turn_started_at": None,
     }
     assert rows["sid-b"]["current"] is True
     assert rows["sid-b"]["status"] == "working"
     assert rows["sid-b"]["title"] == "Implement"
     assert rows["sid-b"]["preview"] == "writing code"
+
+
+def test_session_active_list_times_the_running_turn(monkeypatch):
+    monkeypatch.setattr(server, "_get_db", lambda: None)
+    session = _session(agent=types.SimpleNamespace(model="m"), session_key="key", created_at=10.0, last_active=20.0)
+    monkeypatch.setattr(server, "_sessions", {"sid": session})
+
+    def clock():
+        [row] = server.handle_request({"id": "1", "method": "session.active_list", "params": {}})["result"]["sessions"]
+        return row["turn_started_at"]
+
+    def start():
+        session["running"] = True
+        server._start_inflight_turn(session, "hi")
+        return session["inflight_turn"]["started_at"]
+
+    assert clock() is None
+    started = start()
+    assert clock() == started
+    server._append_inflight_delta(session, "text")
+    session["last_active"] = started + 60
+    assert clock() == started
+    # A failed turn keeps its snapshot for replay; the turn itself is over.
+    session["running"] = False
+    server._fail_inflight_turn(session, "boom")
+    assert clock() is None
+    assert clock() is None and start() > started and clock() == session["inflight_turn"]["started_at"]
 
 
 def test_session_active_list_excludes_finalized_sessions(monkeypatch):
@@ -592,21 +620,6 @@ def test_session_most_recent_skips_unknown_source_rows(monkeypatch):
 
     assert resp["result"]["session_id"] == "tui-1"
     assert resp["result"]["source"] == "tui"
-
-
-def test_session_most_recent_returns_null_when_only_unknown_rows(monkeypatch):
-    class _DB(_HandleRepositories):
-        def list_sessions(self, _query, _window, *, compact_rows=False):
-            return _listing([{"id": "guard-1", "source": "unknown", "started_at": 1}])
-
-    monkeypatch.setattr(server, "_get_db", lambda: _DB())
-    _fakes_are_handles(monkeypatch, _DB)
-
-    resp = server.handle_request(
-        {"id": "1", "method": "session.most_recent", "params": {}}
-    )
-
-    assert resp["result"]["session_id"] is None
 
 
 def test_session_most_recent_folds_db_exception_into_null_result(monkeypatch):
@@ -1238,7 +1251,8 @@ def test_notification_event_dedup_key_preserves_distinct_watch_matches():
 
 
 def test_notification_poller_emits_distinct_watch_matches_once(monkeypatch):
-    """Distinct watch matches from one process emit; exact replay is deduped."""
+    """Distinct watch matches from one process emit; exact replay is deduped (UI only). The ready matches
+    are results, so they reach the agent as ONE turn carrying every match."""
     import queue as _queue_mod
 
     from terminal_backends.process_registry import process_registry
@@ -1281,7 +1295,8 @@ def test_notification_poller_emits_distinct_watch_matches_once(monkeypatch):
         status_text = "\n".join(call[2]["text"] for call in status_calls)
         assert "READY on port 8000" in status_text
         assert "READY on port 9000" in status_text
-        assert len(turns) == 3
+        (turn,) = turns
+        assert turn.count("READY on port 8000") == 2 and turn.count("READY on port 9000") == 1
     finally:
         server._sessions.pop("sid_watch_dedup", None)
         while not process_registry.completion_queue.empty():

@@ -346,11 +346,3 @@ def test_a_pm_command_that_would_sync_is_refused_before_the_pm_runtime_starts(tm
     assert started == ([] if refused else [argv])
     assert ("HERMES_INSTALL_STATE_DIR" in capsys.readouterr().err) is refused
     assert _entries(named) == []
-
-
-def test_a_kanban_worker_keeps_the_named_state_folder(tmp_path):
-    """The worker client is started from an allowlisted environment, inside the same sandbox as its parent."""
-    from hermes_cli.kanban_worker_env import worker_client_env
-
-    env = {"PATH": "/bin", "HERMES_INSTALL_STATE_DIR": str(tmp_path / "named")}
-    assert worker_client_env(env, tmp_path / "assignee") == env

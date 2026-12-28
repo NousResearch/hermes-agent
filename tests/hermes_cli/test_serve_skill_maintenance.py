@@ -10,6 +10,7 @@ import pytest
 @pytest.mark.asyncio
 async def test_removed_sessions_keep_profile_idle_watermark(tmp_path, monkeypatch):
     import time
+    from datetime import datetime
     from pathlib import Path
 
     import tui_gateway.server as gateway
@@ -19,6 +20,7 @@ async def test_removed_sessions_keep_profile_idle_watermark(tmp_path, monkeypatc
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     (tmp_path / "skills").mkdir()
+    min_idle_s = 0.002 * 3600
     (tmp_path / "config.yaml").write_text(
         "curator:\n  enabled: true\n  interval_hours: 168\n"
         "  min_idle_hours: 0.002\n  prune_builtins: false\n", encoding="utf-8")
@@ -33,18 +35,21 @@ async def test_removed_sessions_keep_profile_idle_watermark(tmp_path, monkeypatc
                 gateway._sessions["watermark"] = {
                     "last_active": recent, "running": False, "profile_home": str(tmp_path)}
             assert gateway._close_session_by_id("watermark", end_reason=reason)
-            assert _skill_maintenance_idle_for(recent - 3600) < 2
+            # Idle is measured from the removed session's activity, not the hour-old
+            # timer start: ordering, not a wall-clock bound (close is slow under load).
+            assert _skill_maintenance_idle_for(recent - 3600) <= time.time() - recent
         # An active sibling profile must not hold this profile's idle clock.
         with gateway._sessions_lock:
             gateway._sessions["other-profile"] = {
                 "running": True, "profile_home": str(tmp_path / "other")}
         assert _skill_maintenance_idle_for(recent - 3600) is not None
-        await asyncio.sleep(2)
-        assert load_state()["run_count"] == 0
-        async with asyncio.timeout(12):
+        async with asyncio.timeout(30):
             while "consolidation off" not in (load_state().get("last_run_summary") or ""):
                 await asyncio.sleep(.05)
-        assert "consolidation off" in load_state()["last_run_summary"]
+        # The timer was already idle-due at its first tick; the retained watermark
+        # must have held the run until a full idle window after the last activity.
+        ran_at = datetime.fromisoformat(load_state()["last_run_at"]).timestamp()
+        assert ran_at >= recent + min_idle_s
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):

@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { useEffect, useMemo } from 'react'
 
 import { COMPOSER_AREAS } from '@/app/chat/composer/contrib'
+import { requestComposerFocus } from '@/app/chat/composer/focus'
 import { terminalMenuHandleFor } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openStarMapNodeMenuFor } from '@/app/starmap/context-menu-handle'
 import { DROPDOWN_KIT } from '@/components/ui/actions-menu'
@@ -29,6 +30,7 @@ import { isRemoteGateway } from '@/lib/media'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { openUrlInNewBrowserTab } from '@/store/preview'
+import { setReplyTarget } from '@/store/reply-target'
 
 import { type ComposerMenuRow, type ComposerMenuTarget, resolveComposerMenuSections } from './composer-menu'
 import { ShellMenuItems } from './shell-menu-items'
@@ -295,6 +297,27 @@ function domSections(
   const linkIsWeb = isWebUrl(linkUrl)
   const openInApp = !hudForcesNativeLinks()
   const showResolvedCopy = linkIsWeb && isRemoteGateway() && isLoopbackUrl(linkUrl)
+
+  // Reply sits first for a message, Discord-style. Selection text was captured
+  // at right-click time by the resolver, so a quoted snippet is already clean.
+  if (target.reply) {
+    sections.push([
+      <Item
+        icon="reply"
+        key="message-reply"
+        label={t.assistant.thread.reply}
+        onSelect={() => {
+          const { composerTarget, reply, sessionKey } = target.reply!
+
+          closeContextMenu()
+          requestAnimationFrame(() => {
+            setReplyTarget(sessionKey, reply)
+            requestComposerFocus(composerTarget ?? 'active')
+          })
+        }}
+      />
+    ])
+  }
 
   // The edit verbs and spell-check actions act on the sender's FOCUSED
   // element in main. Focus cannot be restored while the menu is open: the

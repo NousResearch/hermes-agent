@@ -1,6 +1,6 @@
 name: touchdesigner
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: abec9e822a23089943dd1d476a104bf746f19f86
+sha: 29d4315d151fed9cd4c8c4e196f3dc5007ad4167
 subdir: touchdesigner
 description: 'Drive a live TouchDesigner session through the twozero MCP server (Streamable HTTP on
   127.0.0.1:40404), with the touchdesigner-mcp workflow skill bundled. Portable Agent Plugins v1 package
@@ -9,7 +9,7 @@ maintainer: NousResearch
 tier: official
 category: tools
 docs_url: https://github.com/NousResearch/hermes-official-plugins/tree/main/touchdesigner
-image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/abec9e822a23089943dd1d476a104bf746f19f86/assets/touchdesigner.jpg
+image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/29d4315d151fed9cd4c8c4e196f3dc5007ad4167/assets/touchdesigner.jpg
 platforms: []
 capabilities:
   provides_tools: []

@@ -200,12 +200,13 @@ export async function stopInstalledMacApp(
       { timeout: 5_000 }
     )
   } catch {
-    // Re-query executable paths before SIGTERM so recycled PIDs or unrelated processes are never signaled.
+    // Re-query executable paths before signaling so recycled PIDs or unrelated processes are never signaled.
+    // SIGINT, not SIGTERM: Hermes may still ask about running chats, and refusing the quit above lands here too.
     const verifiedPids = await findRunningPids()
 
     for (const pid of verifiedPids) {
       try {
-        process.kill(pid, 'SIGTERM')
+        process.kill(pid, 'SIGINT')
       } catch {
         // Already exited.
       }
@@ -244,10 +245,10 @@ export async function stopInstalledLinuxApp(
     return { stopped: true }
   }
 
-  log(`[install] sending SIGTERM to running older AppImage (pid ${lockPid})`)
+  log(`[install] asking running older AppImage to quit (pid ${lockPid})`)
 
   try {
-    process.kill(lockPid, 'SIGTERM')
+    process.kill(lockPid, 'SIGINT') // SIGTERM means the session is ending and skips the question about running chats.
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
       return { stopped: true }

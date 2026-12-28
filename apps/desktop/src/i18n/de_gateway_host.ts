@@ -7,6 +7,8 @@ export const deGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Hermes-Host',
   webappHostDesc:
     'Die Webapp läuft immer auf dem Hermes-Host, der sie bereitstellt. Die gespeicherten Verbindungen unten sind die Liste dieses Rechners, geteilt mit der Hermes-Desktop-App; andere Gateways werden über diesen Host erreicht.',
+  useTokenInstead: 'Stattdessen Session-Token verwenden',
+  signInInstead: 'Stattdessen anmelden',
   webappOauthPaste: {
     title: 'Anmeldung abschließen',
     description:
@@ -75,6 +77,7 @@ export const deGatewayHost: GatewayHostTranslations = {
       'Zum Ausführen von Befehlen wird Git for Windows benötigt. Installiere es von git-scm.com und starte Hermes neu.',
     computerUseOn: 'Computersteuerung ist verfügbar.',
     computerUseOff: 'Computersteuerung ist auf diesem Computer nicht installiert.',
-    failed: 'Einstellung konnte nicht geändert werden'
+    failed: 'Einstellung konnte nicht geändert werden',
+    notAsked: 'Noch nicht gefragt: Hermes fragt, wenn dieser Agent zum ersten Mal auf diesen Computer zugreift.'
   }
 }

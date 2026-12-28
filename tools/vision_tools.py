@@ -35,6 +35,7 @@ def _load_auxiliary_client() -> None:
 
 
 from hermes_constants import get_hermes_dir
+from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.debug_helpers import DebugSession
 from tools.website_policy import check_website_access
 from tools.vision_tools_history_budget import (
@@ -54,6 +55,7 @@ from tools.vision_tools_image_prep import (
     _normalize_to_supported_image,
     _validate_raster_image_decodable)
 from tools.vision_tools_video_prep import (
+    analyze_video_via_hosted_read,
     analyze_video_via_sampled_media,
     is_codex_video_unsupported_error,
 )
@@ -632,6 +634,10 @@ class _ImagePrepError(ValueError):
     """Raised by :func:`_prepare_image`; the message is user-facing."""
 
 
+class _ImageSourceError(_ImagePrepError):
+    """Resolution failed before decoding or calling the provider."""
+
+
 class _PreparedImage(NamedTuple):
     """Temp image ready to encode; ``path`` is owned by the caller (delete it)."""
     path: Path
@@ -655,7 +661,7 @@ async def _prepare_image(
     try:
         resolved = await resolve_image_source(image_url, ResolveContext(task_id=task_id))
     except ImageResolutionError as exc:
-        raise _ImagePrepError(str(exc)) from exc
+        raise _ImageSourceError(str(exc)) from exc
     temp_dir = _secure_cache_dir("cache/vision", "temp_vision_images")
     path = temp_dir / f"temp_image_{uuid.uuid4()}.img"
     await asyncio.to_thread(_write_private_bytes, path, resolved.data)
@@ -833,10 +839,10 @@ async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     if response is None:
         response = await async_call_llm(**call_kwargs)
     analysis = extract_content_or_reasoning(response)
-    if not analysis:
+    if not analysis or not analysis.strip():
         logger.warning(empty_log)
         analysis = extract_content_or_reasoning(await async_call_llm(**call_kwargs))
-    return analysis
+    return analysis if analysis and analysis.strip() else ""
 
 
 async def _run_analysis(
@@ -868,7 +874,8 @@ async def _run_analysis(
         analysis, scale_note = await stage(user_prompt, debug_call_data, temp_paths)
         analysis_length = len(analysis) if analysis else 0
         logger.info("%s analysis completed (%s characters)", kind.capitalize(), analysis_length)
-        analysis = analysis or f"There was a problem with the request and the {kind} could not be analyzed."
+        if not analysis:  # nothing was described: a failure, never filler text under ``success: true``
+            raise RuntimeError("the vision model returned an empty response")
         result = {"success": True, "analysis": f"[{scale_note}] {analysis}" if scale_note else analysis}
         if scale_note:
             result["scale_note"] = scale_note
@@ -883,7 +890,12 @@ async def _run_analysis(
             f"There was a problem with the request and the {kind} could not be analyzed. Error: {{e}}")
         analysis = template.format(e=e, model=model)
         debug_call_data["error"] = error_msg
-        return finish({"success": False, "error": error_msg, "analysis": analysis})
+        failure = {"success": False, "error": error_msg, "analysis": analysis}
+        # A provider failure after a successful read does not invalidate the image path.
+        if (isinstance(e, _ImageSourceError) and os.path.isabs(source)
+                and not to_agent_visible_cache_path(source, host_spill=True)):
+            failure["source_unavailable"] = True
+        return finish(failure)
     finally:
         for path in temp_paths:
             if path and path.exists():
@@ -1149,6 +1161,8 @@ async def video_analyze_tool(
             raise ValueError(_unsupported_video_format(temp_video_path.suffix))
         if video_size_bytes > _VIDEO_SIZE_WARN_BYTES:
             logger.warning("Video is %.1f MB — may be slow or rejected", video_size_mb)
+        if hosted := await analyze_video_via_hosted_read(temp_video_path, prompt, model):
+            return hosted, None
         video_data_url = _video_to_base64_data_url(temp_video_path, mime_type=detected_mime)
         if len(video_data_url) > _MAX_VIDEO_BASE64_BYTES:
             raise ValueError(

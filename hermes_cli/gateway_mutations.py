@@ -45,7 +45,7 @@ class PreparedMutations:
                 # the tuple; never refresh its preconditions behind the user.
                 if str(exc) in {'invalid_params', 'revision_conflict', 'stale_generation',
                                 'session_busy', 'unknown_execution', 'permission_denied',
-                                'model_resolution_failed', 'nothing_to_compress',
+                                'model_resolution_failed', 'provider_reauth_required', 'nothing_to_compress',
                                 'unsupported_compress_options', 'compression_failed'}:
                     self.pending.pop(key)
                 raise
@@ -107,7 +107,7 @@ def compress_payload(arg):
     flag and ``here [N]`` a boundary instead of becoming a focus topic; ``--aggressive`` has no
     canonical implementation and is refused before anything reaches the authority.
     """
-    from agent.conversation_compression_manual import AGGRESSIVE_UNSUPPORTED, parse_compress_args
+    from agent.compaction.conversation_compression_manual import AGGRESSIVE_UNSUPPORTED, parse_compress_args
     request = parse_compress_args(arg)
     if request.aggressive:
         raise GatewayClientError(AGGRESSIVE_UNSUPPORTED)

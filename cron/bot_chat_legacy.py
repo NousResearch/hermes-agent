@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from time import time as _now
 from hermes_dir_acl import make_user_dir
 
 from hermes_constants import get_hermes_home
@@ -34,7 +35,7 @@ def defer(key: str, job: dict, content: str, home: Path, *, for_failure: bool) -
             home=str(home), for_failure=for_failure, sequence=time.time_ns()), fsync_dir=True, mode=0o600)
 
 
-def _queued(root: Path) -> list[tuple[Path, dict]]:
+def _records(root: Path, statuses: tuple[str, ...]) -> list[tuple[Path, dict]]:
     found = []
     for path in root.glob("*.json"):
         try:
@@ -46,17 +47,46 @@ def _queued(root: Path) -> list[tuple[Path, dict]]:
                 _warned.add(path)
                 logger.error("Unreadable legacy Bot Chat pending record %s kept as evidence: %s", path, exc)
             continue
-        if record.get("status") == "queued":
+        if record.get("status") in statuses:
             found.append((path, record))
     return sorted(found, key=lambda item: (item[1].get("sequence", 0), item[0].name))
 
 
-def parked_execution(execution_id: str) -> bool:
-    """True while a run's Bot Chat output still waits here: its delivery reached nobody yet, so the
-    run must not settle as delivered (``cron.delivery_outcome``)."""
+def parked_outcome(execution_id: str) -> tuple[str, str | None] | None:
+    """An accepted queue row is not a delivery while parked or after a final refusal."""
     root = get_hermes_home().resolve() / "cron" / "bot_chat_pending"
-    return root.is_dir() and any(
-        (record.get("job") or {}).get("execution_id") == execution_id for _, record in _queued(root))
+    failure = None
+    for _, record in _records(root, ("queued", "failed", "ambiguous", "claimed")):
+        job = record.get("job")
+        if isinstance(job, dict) and job.get("execution_id") == execution_id:
+            if record["status"] == "queued":
+                return "queued", None
+            # Like an unknown queue send, an uncertain legacy hand-off is
+            # never replayed and cannot inherit the queue's delivery ACK.
+            failure = ("failed", str(record.get("error") or "Bot Chat delivery failed"))
+    return failure
+
+
+def _retry(record: dict, exc: Exception) -> None:
+    """Only a definite rejection spends budget. Persist backoff separately."""
+    from hermes_cli.gateway_client import GatewayRPCError
+
+    if isinstance(exc, GatewayRPCError) and exc.data.get("admitted") is not True:
+        reason = str(exc)
+        # A suspended route also returns not_found. Only the authority can
+        # confirm the target row is gone or the pinned session was reset.
+        if reason in ("admission_conflict", "not_found") and exc.data.get("field") == "session_id":
+            reason = exc.data.get("detail")
+        if reason in ("permission_denied", "invalid_params", "profile_mismatch",
+                      "session_missing", "session_reset", "session_ended"):
+            record["refusals"] = record.get("refusals", 0) + 1
+            if record["refusals"] >= 3:
+                record.update(status="failed", error=f"Bot Chat delivery refused: {reason}")
+                return
+    # Allow one retry on the next tick, then space repeated failures up to 15 minutes.
+    record["delay"] = min(900, max(30, record.get("delay", 0) * 2))
+    if record["delay"] > 30:
+        record["retry_at"] = _now() + record["delay"]
 
 
 def deferrable_failure(exc: Exception) -> str | None:
@@ -103,13 +133,17 @@ def _dispose(path: Path, record: dict) -> bool:
     from bots.live_delivery import deliver_to_live_owner, find_canonical_live_owner
 
     if reason := _malformed(record):
-        record.update(status="ambiguous", error=reason)
+        job = record.get("job")
+        tracked = isinstance(job, dict) and job.get("execution_id")
+        record.update(status="failed" if tracked else "ambiguous", error=reason)
         return True
     home = Path(record["home"]).resolve()
     for_failure = bool(record.get("for_failure"))
     if not (home / "state.db").is_file():
-        record.update(status="ambiguous", error=f"bot-chat delivery target no longer exists: {home}")
-    elif for_failure and not warning_notifications_enabled(
+        # No send attempted: an inaccessible store is not evidence of a
+        # missing session. Retry discovery next tick without spending budget.
+        return False
+    if for_failure and not warning_notifications_enabled(
             BOT_CHAT_POLICY_PLATFORM, load_user_config_effective(home / "config.yaml")):
         record.update(status="suppressed", error=None)
     else:
@@ -122,17 +156,45 @@ def _dispose(path: Path, record: dict) -> bool:
         try:
             receipt = deliver_to_live_owner(
                 home, owner, bot_chat_message(record.get("job") or {}, record["content"]),
-                delivery_id=record["id"], notification_category="diagnostic" if for_failure else "result")
+                delivery_id=record["id"], notification_category="diagnostic" if for_failure else "result",
+                presentation="notice")
         except Exception as exc:
             # The door is idempotent per id (a replay returns the existing receipt), so the
             # record stays queued for the next tick; log loudly once, quietly after.
             logger.log(logging.DEBUG if path in _warned else logging.WARNING,
                        "Legacy Bot Chat pending record %s not handed off yet: %s", path, exc, exc_info=True)
             _warned.add(path)
-            return False
-        receipt_status = receipt.get("status") if isinstance(receipt, dict) else None
-        record.update(status="transferred", error=None, receipt_status=receipt_status)
+            _retry(record, exc)
+            return True
+        # A same-id replay also returns a terminal refusal receipt. Only an
+        # admission is a delivery, even when the queue hand-off succeeded.
+        record["receipt_status"] = receipt.get("status")
+        # Pre-ledger records have only a queue hand-off to track, not an
+        # execution to book as delivered. A legacy queue ACK suffices there.
+        legacy_ack = not (record.get("job") or {}).get("execution_id") and receipt.get("status") == "queued"
+        if receipt.get("admission_id") or legacy_ack:
+            record.update(status="transferred", error=None, admission_id=receipt.get("admission_id"))
+        else:
+            reason = receipt.get("reason") or receipt.get("error") or "no admission"
+            record.update(status="failed", error=f"Bot Chat delivery refused: {reason}")
     return True
+
+
+def _settle_parked(record: dict, job: dict) -> None:
+    from cron.delivery_outcome import record_delivery_result, settle_quietly
+    from cron.jobs import get_job
+
+    execution_id = job["execution_id"]
+    settle_quietly(job.get("id"), execution_id)
+    if record.get("for_failure") or record["status"] == "suppressed" or not job.get("id"):
+        return
+    # The parked record only keeps identity, not notification routing.
+    try:
+        full_job = get_job(job["id"])
+        if full_job is not None:
+            record_delivery_result(full_job, execution_id, record.get("error"))
+    except Exception:
+        logger.warning("Cron delivery %s: incident update failed", execution_id, exc_info=True)
 
 
 def drain_legacy_pending() -> None:
@@ -144,9 +206,9 @@ def drain_legacy_pending() -> None:
     root = get_hermes_home().resolve() / "cron" / "bot_chat_pending"
     if not root.is_dir():
         return
-    for path, record in _queued(root):
+    for path, record in _records(root, ("queued",)):
         try:
-            if not _dispose(path, record):
+            if record.get("retry_at", 0) > _now() or not _dispose(path, record):
                 continue
             atomic_json_write(path, record, fsync_dir=True, mode=0o600)
         except Exception as exc:
@@ -154,9 +216,10 @@ def drain_legacy_pending() -> None:
                        "Legacy Bot Chat pending record %s left queued: %s", path, exc, exc_info=True)
             _warned.add(path)
             continue
+        if record["status"] == "queued":
+            continue
         logger.info("Legacy Bot Chat pending record %s -> %s", path.name, record["status"])
         job = record.get("job") or {}
-        if record["status"] in ("transferred", "suppressed") and job.get("execution_id"):
+        if record["status"] in ("transferred", "suppressed", "failed") and job.get("execution_id"):
             # The run was held at ``delivery_queued`` while parked; the hand-off is its outcome.
-            from cron.delivery_outcome import settle_quietly
-            settle_quietly(job.get("id"), job["execution_id"])
+            _settle_parked(record, job)

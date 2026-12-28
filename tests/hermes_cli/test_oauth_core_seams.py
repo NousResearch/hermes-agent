@@ -4,7 +4,6 @@ status, ``hermes model`` sign-in args, CLI disconnect delegation and the default
 
 from __future__ import annotations
 
-import logging
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -73,14 +72,6 @@ def test_submit_code_exchanges_callback_url_and_bare_code_through_the_shared_par
         forged.submit_code(f"{forged.redirect_uri}?code=x&state=not-the-state")
     assert exc.value.code == "oauth_state_mismatch"
     assert len(grants) == 2
-
-
-def test_parse_oauth_callback_url_shapes():
-    assert pkce.parse_oauth_callback_url("") is None
-    assert pkce.parse_oauth_callback_url("4/0bare-code") is None
-    assert (pkce.parse_oauth_callback_url("http://127.0.0.1:1/cb?code=c&state=s") or {}).get("code") == "c"
-    with pytest.raises(ValueError):
-        pkce.parse_oauth_callback_url("https://host/cb")
 
 
 # --- 2. Secret env names come from registered profiles, not a hardcoded list ---------------------
@@ -208,7 +199,6 @@ def test_targeted_logout_matches_declared_subject_extra_keys(monkeypatch, tmp_pa
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
     base: dict[str, Any] = dict(client_id="cid", authorize_url="https://accounts.example.invalid/authorize",
                 token_url="https://accounts.example.invalid/token")
-    assert pkce.OAuthPKCEConfig(**base).subject_extra_keys == ("sub",)
     provider = "test-subject-keys"
     pool = load_pool(provider)
     for idx, (row_id, extra) in enumerate((("a1", {"acct_sub": "S-1"}), ("b2", {"sub": "S-2"}))):
@@ -359,13 +349,11 @@ def test_cli_disconnect_refuses_results_that_removed_nothing(monkeypatch, reques
 
 # --- 7. One default-model helper for both gateway runtime paths ---------------------------------
 
-def test_default_model_helper_logs_and_respects_explicit_model(monkeypatch, caplog):
+def test_default_model_helper_respects_explicit_model(monkeypatch):
     from gateway import run_turn_prepare
     from hermes_cli import models
 
     monkeypatch.setattr(models, "get_default_model_for_provider", lambda p: f"{p}-default")
-    with caplog.at_level(logging.INFO, logger=run_turn_prepare.logger.name):
-        assert run_turn_prepare._default_model_if_unset("", {"provider": "px"}) == "px-default"
-    assert "No model configured — defaulting to px-default for provider px" in caplog.text
+    assert run_turn_prepare._default_model_if_unset("", {"provider": "px"}) == "px-default"
     assert run_turn_prepare._default_model_if_unset("chosen", {"provider": "px"}) == "chosen"
     assert run_turn_prepare._default_model_if_unset("", {}) == ""

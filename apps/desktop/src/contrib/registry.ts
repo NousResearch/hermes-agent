@@ -11,6 +11,22 @@ type Listener = () => void
 
 const EMPTY: readonly Contribution[] = Object.freeze([])
 
+const byId = new WeakMap<readonly Contribution[], Map<string, Contribution>>()
+
+/** The contribution called `id` in a `getArea` / `useContributions` snapshot. A snapshot never
+ *  changes in place, so its index lives exactly as long as it does. Per-pane loops must use this
+ *  rather than `.find`: a scan inside a scan made each tab switch slower with every open tab. */
+export function contributionById(snapshot: readonly Contribution[], id: string): Contribution | undefined {
+  let index = byId.get(snapshot)
+
+  if (!index) {
+    index = new Map(snapshot.map(c => [c.id, c]))
+    byId.set(snapshot, index)
+  }
+
+  return index.get(id)
+}
+
 /**
  * The one registry every area reads from. Keyed by namespaced area id so the
  * same primitive resolves at any depth of the recursive Area scene graph

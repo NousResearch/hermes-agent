@@ -67,6 +67,8 @@ def test_reading_a_saved_page_back_is_framed_like_the_extract(home, mode, name, 
 
 @pytest.mark.platforms("posix")
 def test_a_link_to_the_saved_page_is_framed_and_a_neighbouring_folder_is_not(home):
+    (home / "real").mkdir()
+    (home / ".hermes").symlink_to(home / "real")  # a home kept elsewhere, e.g. with the dotfiles
     page = _saved_page()
     link = home / "page.md"
     link.symlink_to(page)
@@ -95,6 +97,7 @@ def test_the_page_path_a_sandbox_is_given_is_recognised_there(home, monkeypatch,
 
     assert source(page) == "web_extract"
     assert source("/workspace/src/cache/web/client.md") is None
+    assert source("/workspace/hermes-results/web-page-notes/README.md") is None
 
 
 def test_a_cell_reading_the_page_does_not_mark_the_cells_own_output(home):

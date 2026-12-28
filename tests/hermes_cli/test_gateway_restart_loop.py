@@ -1298,7 +1298,7 @@ class TestLifecycleGuardModule:
         script.write_text("#!/bin/sh\nhermes gateway restart\n", encoding="utf-8")
 
         assert contains_gateway_lifecycle_command_or_referenced_script(
-            f"runner ok # sh {script}", cwd=str(tmp_path)
+            f"runner ok # ; sh {script}", cwd=str(tmp_path)
         ) is False
 
     def test_command_after_comment_remains_visible(self, tmp_path):
@@ -1306,11 +1306,10 @@ class TestLifecycleGuardModule:
             contains_gateway_lifecycle_command_or_referenced_script,
         )
 
-        script = tmp_path / "restart.sh"
-        script.write_text("#!/bin/sh\nhermes gateway restart\n", encoding="utf-8")
-
+        # The apostrophe keeps both lines in one tokenized line, and the split quotes keep the raw
+        # text from matching: only a comment that ends at the newline leaves the command visible.
         assert contains_gateway_lifecycle_command_or_referenced_script(
-            f"runner ok # ignored\nsh {script}", cwd=str(tmp_path)
+            "echo ok # don't\nhermes gate\"way\" stop", cwd=str(tmp_path)
         ) is True
 
 

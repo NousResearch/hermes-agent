@@ -84,7 +84,7 @@ describe('createWakeRecovery', () => {
     expect(onReprobeForceClose).toHaveBeenCalledTimes(1)
   })
 
-  it('never lets passive focus or visibility timeouts close an idle socket', async () => {
+  it('gives an idle socket one re-probe after a passive wake, then closes it if still silent', async () => {
     const probes: Array<ReturnType<typeof deferred<unknown>>> = []
     const onReprobeForceClose = vi.fn()
 
@@ -101,20 +101,28 @@ describe('createWakeRecovery', () => {
       }
     })
 
-    const focus = recovery.probeLiveness('focus')
-    const visibility = recovery.probeLiveness('visibility')
-    expect(probes).toHaveLength(1)
-    probes[0].reject(new Error('renderer refresh delayed ping'))
-    expect((await focus).status).toBe('deferred')
-    expect((await visibility).status).toBe('deferred')
+    const wakeUnanswered = async () => {
+      const focus = recovery.probeLiveness('focus')
+      const visibility = recovery.probeLiveness('visibility')
+      probes.at(-1)!.reject(new Error('gateway busy'))
+      expect((await focus).status).toBe('deferred')
+      expect((await visibility).status).toBe('deferred')
+      await vi.advanceTimersByTimeAsync(LIVENESS_REPROBE_DELAY_MS)
+    }
 
-    await vi.advanceTimersByTimeAsync(LIVENESS_REPROBE_DELAY_MS)
-    expect(probes).toHaveLength(1)
+    // Busy: the re-probe is answered, and the next wake starts a clean streak.
+    await wakeUnanswered()
+    expect(probes).toHaveLength(2)
+    probes[1].resolve({})
+    await vi.advanceTimersByTimeAsync(0)
     expect(onReprobeForceClose).not.toHaveBeenCalled()
 
-    const laterFocus = recovery.probeLiveness('focus')
-    probes[1].reject(new Error('another passive timeout'))
-    expect((await laterFocus).status).toBe('deferred')
+    // Dead: silent through the re-probe too.
+    await wakeUnanswered()
+    expect(probes).toHaveLength(4)
+    probes[3].reject(new Error('still silent'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onReprobeForceClose).toHaveBeenCalledTimes(1)
   })
 
   it('upgrades a shared passive probe when a strong wake signal joins it', async () => {

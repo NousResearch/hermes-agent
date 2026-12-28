@@ -567,10 +567,11 @@ is 1,024 tokens, so an unusually small local trigger at or below that floor
 cannot preserve strict native first ordering.
 
 With an automatic native threshold, the stock compressor can let one ordinary
-Responses request cross the local trigger. The allowance is 10% of that trigger
-(54,000 at 60% of a 900,000-token input window). If a larger batch of messages
-or tool results crosses the trigger from a verified usage anchor, that batch
-can qualify too. Neither trigger moves. The final request must still carry the
+Responses request cross the local trigger. When the usage anchor matches the
+current transcript and pressure estimate, the known window governs admission,
+even if the last priced prompt already exceeded the trigger. Otherwise the
+allowance is at most 10% of the trigger (54,000 at 540,000).
+Neither trigger moves. The final request must still carry the
 expected `context_management` on the same route and fit the known window,
 including instructions, tools, media, at least 4,096 output tokens and a
 1,024-token margin. These are estimates, not a provider token count.

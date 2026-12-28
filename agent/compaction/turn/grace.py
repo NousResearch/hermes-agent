@@ -9,13 +9,6 @@ from agent.compaction.persistence.locks import configured_output_reserve, reques
 from agent.route_verdicts import route_visit
 
 
-def _limit(trigger: int, pressure: int, previous: int) -> int:
-    # One tenth of the effective local trigger, or the actual growth since
-    # the last priced prompt if this batch crossed the entire band at once.
-    growth = pressure - previous if 0 < previous < trigger else 0
-    return trigger + max(trigger // 10, growth)
-
-
 def fits(agent: Any, pressure: int, output: int = 0) -> bool:
     if type(pressure) is not int or pressure <= 0:
         return False
@@ -60,7 +53,7 @@ def wire_tokens(body: dict) -> int:
     rows = body.get("input")
     if not isinstance(rows, list) or not rows:
         return 0
-    fixed = {k: body[k] for k in ("instructions", "tools", "text", "tool_choice") if k in body}
+    fixed = {k: v for k, v in body.items() if k != "input"}
     return estimate_messages_tokens_rough(rows) + estimate_tokens_rough(json.dumps(fixed, ensure_ascii=False, default=str))
 
 
@@ -92,12 +85,11 @@ def proposal(agent: Any, pressure: int, messages: list) -> NativeGrace | None:
     if not management or llm_execution_middleware_active():
         return None
     trigger = compressor.threshold_tokens
-    previous = 0
-    if pressure > trigger + trigger // 10:
-        anchor = getattr(agent, "_usage_anchor", None)
-        if anchored_context_tokens(messages, anchor) == pressure:
-            previous = anchor["prompt_tokens"]
-    limit = _limit(trigger, pressure, previous)
+    # Only an unverified estimate needs a percentage ceiling. Even a
+    # small delta can cross it when the previous prompt was already high.
+    anchor = getattr(agent, "_usage_anchor", None)
+    priced = anchored_context_tokens(messages, anchor) == pressure
+    limit = compressor.context_length if priced else trigger + trigger // 10
     if pressure > limit:
         return None
     return NativeGrace(agent.session_id, route_visit(agent), agent.model, pressure, limit,

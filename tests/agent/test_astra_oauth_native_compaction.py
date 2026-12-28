@@ -503,6 +503,15 @@ def test_native_grace_requires_real_growth_and_final_wire_room(tmp_path, monkeyp
     assert not offer.admits(agent, {**body, "context_management": None}, 4096)
     assert not offer.admits(agent, {**body, "model": "different"}, 4096)
     rows = [{"role": "user", "content": "inspect"}]
+    for previous in (525000, 540001, 600000):
+        agent._usage_anchor = capture_usage_anchor(previous, 645000 - previous, rows)
+        priced = proposal(agent, 645000, rows)
+        assert priced and priced.admits(agent, body, 32000)
+        assert not priced.admits(agent, body, 254000)
+        assert not priced.admits(agent, {**body, "extra_body": {"schema": "中" * 950000}}, 4096)
+        assert proposal(agent, 645001, rows) is None
+    agent._usage_anchor = capture_usage_anchor(525000, 400000, rows)
+    assert proposal(agent, 925000, rows) is None
     agent._usage_anchor = capture_usage_anchor(535000, 70000, rows)
     rows.extend([{"role": "assistant", "content": "working"}, {"role": "tool", "content": "large" * 50000}])
     from agent.compaction.context_accounting import anchored_context_tokens

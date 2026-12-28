@@ -275,11 +275,25 @@ function ownedFsScope(via: OwnerScope | undefined, sessionId?: string): DesktopF
   return { owner: { connectionId: via?.connectionId ?? undefined, profile: via?.profile ?? undefined }, sessionId }
 }
 
+// sessionFileOwnerScope omits connectionId when the session lives on the
+// ambient connection, so restore LOCAL_CONNECTION_ID on local Electron
+// sessions to keep them on the native reader (honoring Settings size limits).
+function sessionReadOwner(sessionId?: string, indexedOwner?: OwnerScope): null | OwnerScope {
+  const indexed = indexedOwner?.profile ? indexedOwner : null
+  const session = sessionId ? (sessionFileOwnerScope(sessionId) ?? indexed) : null
+
+  return session && !session.connectionId && !isRemoteGateway()
+    ? { ...session, connectionId: LOCAL_CONNECTION_ID }
+    : session
+}
+
 export async function resolveMediaDisplaySrc(
   path: string,
   owner?: OwnerScope,
   sessionId?: string,
-  intent: MediaReadIntent = 'automatic'
+  intent: MediaReadIntent = 'automatic',
+  /** `owner` is known to own `sessionId` (an indexed chat), even when no chat list here has it. */
+  ownsSession = false
 ): Promise<string> {
   if (isInlineMediaSrc(path) || !isFileMediaPath(path)) {
     return path
@@ -288,17 +302,9 @@ export async function resolveMediaDisplaySrc(
   // A Docker agent's /workspace is its session's own sandbox. Only send
   // session_id alongside the profile/connection proven to own it; when the
   // owner is unknown, keep the read sessionless (#0ecbd041526).
-  // sessionFileOwnerScope omits connectionId when the session lives on the
-  // ambient connection, so restore LOCAL_CONNECTION_ID on local Electron
-  // sessions to keep them on the native reader (honoring Settings size limits).
-  const session = sessionId ? sessionFileOwnerScope(sessionId) : null
-  const via: OwnerScope | undefined = session
-    ? {
-        ...session,
-        ...(!session.connectionId && !isRemoteGateway() ? { connectionId: LOCAL_CONNECTION_ID } : {})
-      }
-    : owner
-  const scopedSessionId = session && sessionId ? sessionId : undefined
+  const session = sessionReadOwner(sessionId, ownsSession ? owner : undefined)
+  const via = session ?? owner
+  const scopedSessionId = session ? sessionId : undefined
   const nativeReader = window.hermesDesktop?.readFileDataUrl
 
   // An explicit local owner is this device, even with a remote foreground,

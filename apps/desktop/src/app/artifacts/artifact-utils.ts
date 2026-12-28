@@ -259,7 +259,7 @@ export async function artifactImageSrc(value: string, profile?: string, sessionI
   // readFileDataUrl, and bare non-path link values fall through untouched.
   // Reimplementing that ladder here would drift from resolveMediaDisplaySrc
   // and regress one of its legs (#83380).
-  return resolveMediaDisplaySrc(value, profile ? { profile } : undefined, sessionId)
+  return resolveMediaDisplaySrc(value, profile ? { profile } : undefined, sessionId, 'automatic', true)
 }
 
 function artifactLabel(value: string): string {

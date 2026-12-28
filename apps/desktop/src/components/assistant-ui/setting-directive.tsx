@@ -6,6 +6,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { type TranscriptOwner, useTranscriptOwner } from '@/app/chat/use-transcript-owner'
 import { hermesConfigCacheWriter, hermesConfigKey, useHermesConfigRecord } from '@/app/hooks/use-config-record'
 import { useAutosaveTimer } from '@/app/hooks/use-save-on-leave'
+import { PageCard } from '@/app/redesign/page-section'
 import { chatMayChangeSetting, settingHref, type SettingPlace, settingPlace } from '@/app/settings/chat-setting-policy'
 import { newConfigDraft, saveDraftSnapshot } from '@/app/settings/config-draft'
 import { ConfigField } from '@/app/settings/config-field'
@@ -150,7 +151,8 @@ function SettingControl({ owner, place, settingKey }: SettingControlProps) {
   const locked = schema.locked_keys?.includes(settingKey) ?? false
 
   return (
-    <div className="my-2 grid gap-2" data-setting-key={settingKey} data-slot="setting-directive">
+    // Not the bleeding card of a Settings page: the transcript clips at its column's edge.
+    <PageCard bleed={false} className="global-settings-card my-2" data-setting-key={settingKey}>
       {/* Desktop reads replies aloud by its own switch, which no config change reaches; Settings
           shows the two together, and either one alone would look like it did nothing. */}
       {settingKey === 'voice.auto_tts' && <VoiceDesktopRows subpage="speech" />}
@@ -171,7 +173,7 @@ function SettingControl({ owner, place, settingKey }: SettingControlProps) {
           />
         </fieldset>
       </SettingsCard>
-    </div>
+    </PageCard>
   )
 }
 

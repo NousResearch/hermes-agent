@@ -940,6 +940,20 @@ def agent_admission():
     return admission
 
 
+def admission_moved(admitted: tuple) -> bool:
+    """Whether any record of the whole admission (this profile's, its shared screen's, the host's) changed
+    since ``admitted``, so a takeover through another profile on the screen, even one already handed back,
+    voids the result. A record that no longer applies is ignored (starting a screen ends the host's). A
+    provider that failed meanwhile raises ``HumanHasControl`` with its own reason."""
+    try:
+        now = dict(agent_admission().epoch)
+    except lease.HumanHasControl as e:
+        if str(e) != lease.HUMAN_CONTROL_MESSAGE:
+            raise
+        return True
+    return any(now.get(label, epoch) != epoch for label, epoch in admitted) or not now.keys() <= dict(admitted).keys()
+
+
 def _binding_blocker(exc: Exception) -> str:
     return (f"{exc}: core cannot tell which screen this profile is on. Fix or remove "
             f"{lease._binding_path(None)}")

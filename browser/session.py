@@ -149,20 +149,6 @@ def human_holds_shared_browser(session_info: dict[str, Any]) -> bool:
         return True
 
 
-def _epoch_moved(admitted: tuple) -> bool:
-    """Whether any record of the whole admission (this profile's, its shared screen's, the host's) changed
-    since ``admitted``, so a takeover through another profile on the screen, even one already handed back,
-    voids the result. A record that no longer applies is ignored (starting a screen ends the host's). A
-    provider that failed meanwhile raises ``HumanHasControl`` with its own reason."""
-    try:
-        now = dict(desktop_runtime.agent_admission().epoch)
-    except _bd_lease.HumanHasControl as e:
-        if str(e) != _bd_lease.HUMAN_CONTROL_MESSAGE:
-            raise
-        return True
-    return any(now.get(label, epoch) != epoch for label, epoch in admitted) or not now.keys() <= dict(admitted).keys()
-
-
 def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     """Run ``fn`` under the Bot Desktop lease fence when ``session_info`` is a LOCAL browser the fence covers.
 
@@ -179,7 +165,7 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
         return {"success": False, "error": str(e), "code": "human_has_control"}
     result = fn()
     try:
-        moved = _epoch_moved(admitted.epoch)
+        moved = desktop_runtime.admission_moved(admitted.epoch)
     except _bd_lease.HumanHasControl as e:
         return {"success": False, "error": str(e), "code": "human_has_control"}
     if moved:

@@ -590,7 +590,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                 # Any lease transition since admission voids the frame — including a full take-over /
                 # hand-back cycle that already finished: it still belongs to the human's turn. Capture
                 # paths call this BEFORE the frame is persisted, spilled or sent to auxiliary vision.
-                if admitted is not None and _epoch_moved(admitted.epoch):
+                if admitted is not None and _bd_runtime.admission_moved(admitted.epoch):
                     raise _bd_lease.HumanHasControl(
                         "A human took over this desktop while the action ran; its result was discarded. "
                         "Tell the user what you need and re-capture once they hand back.")
@@ -612,21 +612,6 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     except Exception as e:
         logger.exception("computer_use %s failed", action)
         return json.dumps({"error": f"{action} failed: {e}"})
-
-def _epoch_moved(admitted: tuple) -> bool:
-    """Whether any record of the whole admission (this profile's, its shared screen's, the host's) changed
-    since ``admitted``, so a takeover through another profile on the screen, even one already handed back,
-    voids the result. A record that no longer applies is ignored (starting a screen ends the host's). A
-    provider that failed meanwhile raises with its own reason."""
-    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime  # health: allow PLC0415 -- the screen runtime loads on first use, not with computer_use (as idle_stop_seconds above)
-    try:
-        now = dict(_bd_runtime.agent_admission().epoch)
-    except _bd_lease.HumanHasControl as e:
-        if str(e) != _bd_lease.HUMAN_CONTROL_MESSAGE:
-            raise
-        return True
-    return any(now.get(label, epoch) != epoch for label, epoch in admitted) or not now.keys() <= dict(admitted).keys()
-
 
 def _still_bound(backend, target) -> bool:
     book = getattr(backend, "notebook", None)

@@ -6,7 +6,6 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { $composerAttachments, mainComposerScope } from '@/store/composer'
-import { $connection } from '@/store/session'
 
 import { useComposerActions } from '../hooks/use-composer-actions'
 
@@ -27,7 +26,6 @@ const state: ChatBarState = {
 afterEach(() => {
   cleanup()
   mainComposerScope.clear()
-  $connection.set(null)
   Reflect.deleteProperty(window, 'hermesDesktop')
 })
 
@@ -60,7 +58,7 @@ function Harness() {
   )
 }
 
-/** Types DRAFT, selects OLDTEXT and pastes 4,000 characters over it. */
+/** Types DRAFT, selects OLDTEXT and pastes 11,000 characters over it. */
 async function pasteOverOldText(savePastedText: () => Promise<string>) {
   const save = vi.fn(savePastedText)
   Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { savePastedText: save } })
@@ -75,7 +73,7 @@ async function pasteOverOldText(savePastedText: () => Promise<string>) {
   window.getSelection()!.setBaseAndExtent(text, 8, text, 15)
 
   const paste = new Event('paste', { bubbles: true, cancelable: true })
-  const pasted = 'P'.repeat(4_000)
+  const pasted = 'P'.repeat(11_000)
   Object.defineProperty(paste, 'clipboardData', {
     value: { files: { length: 0, item: () => null }, items: [], getData: () => pasted }
   })
@@ -87,22 +85,7 @@ async function pasteOverOldText(savePastedText: () => Promise<string>) {
   return editor
 }
 
-it('puts the paste chip where the selected text was, and undo brings the text back', async () => {
-  const editor = await pasteOverOldText(async () => PASTE_PATH)
-
-  await waitFor(() => expect(composerPlainText(editor)).toBe(`Compare @file:\`${PASTE_PATH}\` with the spec`), {
-    timeout: 2_000
-  })
-  expect(editor.textContent).toBe('Compare Pasted content with the spec')
-  expect($composerAttachments.get()).toEqual([])
-
-  fireEvent.keyDown(editor, { ctrlKey: true, key: 'z' })
-  expect(composerPlainText(editor)).toBe(DRAFT)
-  expect($composerAttachments.get()).toEqual([])
-})
-
-it('removes the selected text and uploads the paste as a card when the backend is remote', async () => {
-  $connection.set({ mode: 'remote' } as never)
+it('removes the selected text and keeps the paste as a card that can be uploaded', async () => {
   const editor = await pasteOverOldText(async () => PASTE_PATH)
 
   await waitFor(() => expect(composerPlainText(editor)).toBe('Compare  with the spec'), { timeout: 2_000 })

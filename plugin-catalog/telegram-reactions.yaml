@@ -8,13 +8,7 @@ description: >-
   puts on a message reach the model as context at the start of the next turn (a header
   and one line per pending reaction), tied to the user's message it most likely answers; a react_message tool
   puts a reaction on the user's latest message (back=0) or an earlier one.
-  Disclosure: reads TELEGRAM_BOT_TOKEN through Hermes (declared requires_env,
-  never opens .env); one HTTPS POST to api.telegram.org setMessageReaction per
-  react_message call, no other network, no telemetry; stores a small SQLite file
-  in its plugin data directory with the pending reactions of the active profile,
-  chat and topic and the user's latest 500 admitted Telegram message ids per
-  chat and topic (text on the latest 100, at most 7 days, cleared when quoted
-  and delivered); no shell commands, background processes or self-update.
+  Disclosure — Reads TELEGRAM_BOT_TOKEN through Hermes; each react_message call sends one HTTPS setMessageReaction request to api.telegram.org. Stores profile, chat, topic and message IDs, up to 200 characters of recent user messages, and reaction history in local SQLite (per chat/topic: 500 message IDs, 100 excerpts, 200 reactions). Excerpts expire after 7 days and reactions after 14, cleaned up the next time the plugin runs. Pending emoji, message IDs and matching excerpts are sent to the configured model provider. In forum topics, reactions to the bot's own replies are ignored. No telemetry, shell commands, background processes or self-update.
 maintainer: sandstorm12
 tier: community
 category: tools

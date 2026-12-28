@@ -735,7 +735,7 @@ function ConfigSettingsInner({
     // Auto-save is debounced with no undo, so confirm a non-empty → empty
     // transition before applying it. Every other edit passes through untouched.
     if (config && clearsEnabledToolsets(config, next)) {
-      void confirm({ destructive: true, title: c.toolsetsWipeConfirm }).then(ok => {
+      return confirm({ destructive: true, title: c.toolsetsWipeConfirm }).then(ok => {
         if (ok) {
           applyConfig(next)
 
@@ -744,9 +744,9 @@ function ConfigSettingsInner({
             saveDraft()
           }
         }
-      })
 
-      return
+        return ok
+      })
     }
 
     applyConfig(next, removed)

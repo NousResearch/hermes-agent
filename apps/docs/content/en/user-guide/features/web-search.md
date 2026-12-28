@@ -234,7 +234,7 @@ curl -s "http://localhost:8888/search?q=test&format=json" | python3 -c \
 
 You should see something like `10 results`. If you get a `403 Forbidden`, JSON format is still disabled — recheck step 4.
 
-:::note Unresponsive engines
+:::note[Unresponsive engines]
 The JSON reply also carries `unresponsive_engines` — every engine that failed this request: ones SearXNG has suspended after a CAPTCHA, `429` or `403` (`Suspended: ...`), and ones that merely timed out or returned an HTTP/parsing error on this one call. A reply with **no results and at least one unresponsive engine** is treated as a failed search, not an empty one: the error names each engine and reason (up to 10, then `and N more`), and with `web.keyless_rescue` on (the default) that single call is retried on the keyless free-tier ring, so the query leaves your instance. Set `web.keyless_rescue: false` to keep every query on your own instance — the model then sees the engine/reason list instead of an empty result. An empty reply with no unresponsive engines is still an ordinary empty success.
 :::
 
